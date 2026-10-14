@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { LargeFileRepair } from "../../../src/agent/loop/LargeFileRepair.js";
+import { LargeFileRepair } from "../../../src/agent/loop/recovery/LargeFileRepair.js";
 import type { PilotDeckToolResult } from "../../../src/tool/index.js";
 
 const NO_TRUNCATION = {

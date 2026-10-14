@@ -39,6 +39,7 @@ export type PilotConfigDiagnostic = {
 };
 
 export type PilotRawConfig = {
+  agentLoop?: unknown;
   schemaVersion?: unknown;
   agent?: unknown;
   model?: unknown;
@@ -269,6 +270,7 @@ export type PilotModulesConfig = {
 };
 
 export type PilotConfig = {
+  agentLoop?: import("../../agent/loop/plugins/protocol.js").LoopPluginConfig;
   agent: PilotAgentConfig;
   model: ModelConfig;
   extension: PilotExtensionConfig;

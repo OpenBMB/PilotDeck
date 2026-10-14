@@ -1,21 +1,5 @@
-import type { CanonicalMessage } from "../../model/index.js";
+import type { AgentSteerMessage, AgentSteerResult, AgentCancelSteerResult } from "../protocol/steer.js";
 import type { InboxMutationDraft } from "./AgentSessionEventRecorder.js";
-
-export type AgentSteerMessage = {
-  itemId: string;
-  message: CanonicalMessage;
-  allowedReadFiles?: string[];
-};
-
-export type AgentSteerResult = {
-  accepted: boolean;
-  reason?: "no_active_turn" | "turn_mismatch" | "turn_closing" | "cancelled";
-};
-
-export type AgentCancelSteerResult = {
-  cancelled: boolean;
-  reason?: "no_active_turn" | "turn_mismatch" | "too_late";
-};
 
 export type SteerMailboxOptions = {
   recordMutation?: (turnId: string, mutation: InboxMutationDraft) => void | Promise<void>;
@@ -94,42 +78,49 @@ export class SteerMailbox {
     });
   }
 
-  drain(turnId: string): AgentSteerMessage[] {
-    if (!this.open || this.turnId !== turnId) return [];
-    return this.offerPending();
+  // 与撤回共享操作队列：撤回持久化期间不能把同一条消息交给消费者。
+  drain(turnId: string): Promise<AgentSteerMessage[]> {
+    return this.serialize(async () => {
+      if (!this.open || this.turnId !== turnId) return [];
+      return this.offerPending();
+    });
   }
 
-  drainOrClose(turnId: string): { messages: AgentSteerMessage[]; closed: boolean } {
-    if (!this.open || this.turnId !== turnId) return { messages: [], closed: true };
-    const messages = this.offerPending();
-    if (messages.length > 0) return { messages, closed: false };
-    this.open = false;
-    return { messages: [], closed: true };
+  drainOrClose(turnId: string): Promise<{ messages: AgentSteerMessage[]; closed: boolean }> {
+    return this.serialize(async () => {
+      if (!this.open || this.turnId !== turnId) return { messages: [], closed: true };
+      const messages = this.offerPending();
+      if (messages.length > 0) return { messages, closed: false };
+      this.open = false;
+      return { messages: [], closed: true };
+    });
   }
 
   claim(turnId: string, itemId: string): Promise<void> {
     return this.serialize(async () => {
       const pending = this.pending.find((entry) => entry.itemId === itemId);
-      if (!pending || pending.state === "claimed") return;
-      if (this.turnId !== turnId || pending.state !== "offered") {
+      if (this.turnId !== turnId || !pending || pending.state === "pending") {
         throw new Error(`Steer ${itemId} is not offered for turn ${turnId}.`);
       }
+      if (pending.state === "claimed") return;
       await this.record(turnId, { mutation: "claim", itemId });
       pending.state = "claimed";
     });
   }
 
-  ack(turnId: string, itemId: string): void {
-    if (this.turnId !== turnId) return;
+  ack(turnId: string, itemId: string): boolean {
+    if (this.turnId !== turnId) return false;
     const pending = this.pending.find((entry) => entry.itemId === itemId);
-    if (!pending || pending.state !== "claimed") return;
+    if (!pending || pending.state !== "claimed") return false;
     this.remove(itemId);
+    return true;
   }
 
   close(turnId: string): Promise<AgentSteerMessage[]> {
     if (this.turnId !== turnId) return Promise.resolve([]);
     this.open = false;
     return this.serialize(async () => {
+      if (this.turnId !== turnId) return [];
       const discarded: AgentSteerMessage[] = [];
       while (this.pending.length > 0) {
         const entry = this.pending[0]!;

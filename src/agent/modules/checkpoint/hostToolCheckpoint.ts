@@ -1,4 +1,6 @@
-import type { AgentLoopSeedState } from "../../loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "./ToolCheckpointState.js";
+import { seedAgentReadState } from "../../../tool/builtin/filesystem/seedReadState.js";
+import type { PilotDeckToolRuntimeContext } from "../../../tool/index.js";
 import type {
   PilotDeckReadFileStateMap,
   PilotDeckWriteSnapshotMap,
@@ -11,8 +13,8 @@ import {
 /**
  * Host-owned mutable file state for one sidecar turn.
  *
- * The sidecar receives a serialized seed at execute admission, but tools run
- * in the host and must share the same maps as native tool execution.
+ * 文件工具共享本次执行的可变状态；构造和快照均复制，跨轮与子代理互不共享 Map。
+ * wire seed 仅为兼容投影，sidecar 内核不持有第二份文件状态。
  */
 export class HostToolCheckpoint {
   readonly readFileState: PilotDeckReadFileStateMap;
@@ -49,6 +51,18 @@ export class HostToolCheckpoint {
 
   allowReadFiles(filePaths: Iterable<string> | undefined): void {
     for (const filePath of filePaths ?? []) this.allowedReadFiles.add(filePath);
+  }
+
+  seedReadState(
+    config: Pick<PilotDeckToolRuntimeContext, "cwd" | "permissionMode" | "permissionContext">,
+    filePath: string,
+    mtimeMs: number,
+  ): Promise<{ applied: boolean }> {
+    return seedAgentReadState(config, {
+      readFileState: this.readFileState,
+      writeSnapshots: this.writeSnapshots,
+      allowedReadFiles: this.allowedReadFiles,
+    }, filePath, mtimeMs);
   }
 }
 

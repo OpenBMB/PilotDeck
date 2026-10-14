@@ -156,7 +156,7 @@ async function recover(): Promise<void> {
       { type: "text", text: "Continue after the child process restart." },
       { turnId: "post-restart", maxTurns: 1 },
     )) {
-      // Drain the ordinary native AgentLoop request after durable recovery.
+      // Drain the ordinary sidecar AgentLoop request after durable recovery.
     }
   } finally {
     await resumed.handle.dispose();

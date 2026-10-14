@@ -1,14 +1,18 @@
+import { priceUsage } from "../usage/cost.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { CanonicalUsage } from "../../model/index.js";
 import type { RouterStatsConfig } from "../config/schema.js";
 import { resolvePilotHome } from "../../pilot/paths.js";
 import type { RouterDecision } from "../protocol/decision.js";
-import { lookupModelPricing, lookupModelPricingWithSource } from "../utils/modelPricing.js";
 
 export type RouterCostSource = "provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown";
 
 export type RouterStatsRecord = {
+  invocationId?: string;
+  attemptId?: string;
+  status?: "completed" | "failed" | "cancelled";
+  usageSource?: "provider" | "estimated" | "unknown";
   sessionId: string;
   turnId?: string;
   projectPath?: string;
@@ -46,6 +50,7 @@ export type RouterModelUsageAggregate = RouterModelUsageRoleAggregate & {
 };
 
 export type RouterStatsAggregate = {
+  /** 实际执行 attempt 数；旧记录保留原有口径，不回填历史失败尝试。 */
   totalRequests: number;
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -383,16 +388,7 @@ export class TokenStatsCollector {
     breakdown: { input: number; output: number; cacheRead: number; total: number };
     source: Exclude<RouterCostSource, "legacy_unknown">;
   } {
-    if (typeof usage.nativeCost === "number" && Number.isFinite(usage.nativeCost) && usage.nativeCost >= 0) {
-      return {
-        breakdown: { input: 0, output: 0, cacheRead: 0, total: usage.nativeCost },
-        source: "provider_reported",
-      };
-    }
-    return {
-      breakdown: this.calculateCost(usage, provider, model),
-      source: lookupModelPricingWithSource(provider, model, this.modelPricing).source,
-    };
+    return priceUsage(usage, provider, model, this.modelPricing);
   }
 
   private calculateCost(
@@ -400,17 +396,7 @@ export class TokenStatsCollector {
     provider: string,
     model: string,
   ): { input: number; output: number; cacheRead: number; total: number } {
-    const pricing = lookupModelPricing(provider, model, this.modelPricing);
-    const inputCost = ((usage.inputTokens ?? 0) / 1_000_000) * (pricing.input ?? 0);
-    const outputCost = ((usage.outputTokens ?? 0) / 1_000_000) * (pricing.output ?? 0);
-    const cacheReadCost = ((usage.cacheReadTokens ?? 0) / 1_000_000) * (pricing.cacheRead ?? 0);
-    const cacheWriteCost = ((usage.cacheWriteTokens ?? 0) / 1_000_000) * (pricing.input ?? 0);
-    return {
-      input: inputCost,
-      output: outputCost,
-      cacheRead: cacheReadCost,
-      total: inputCost + outputCost + cacheReadCost + cacheWriteCost,
-    };
+    return priceUsage({ ...usage, nativeCost: undefined }, provider, model, this.modelPricing).breakdown;
   }
 
   private calculateBaselineCostForRecord(

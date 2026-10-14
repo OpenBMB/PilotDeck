@@ -29,7 +29,7 @@ test("native summary failure, cancellation, and child-process termination recove
   assert.equal(beforeRecovery.requests.length, 1);
   assertCompleteOriginalRecoveryRequest(beforeRecovery.requests[0]);
 
-  const failure = await runNativeFailure(root, "failure", "summary-failure");
+  const failure = await runSidecarFailure(root, "failure", "summary-failure");
   assert.equal(failure.outcome, "failed");
   assert.equal(failure.compactBoundaries, 0);
   assert.equal(failure.compactionFailures, 1);
@@ -38,7 +38,7 @@ test("native summary failure, cancellation, and child-process termination recove
   assert.equal(failureRecovery.compactBoundaries, 0);
   assertCompleteOriginalRecoveryRequest(failureRecovery.requests[0]);
 
-  const cancelled = await runNativeFailure(root, "cancel", "summary-cancel");
+  const cancelled = await runSidecarFailure(root, "cancel", "summary-cancel");
   assert.equal(cancelled.outcome, "aborted");
   assert.equal(cancelled.compactBoundaries, 0);
   assert.equal(cancelled.compactionFailures, 1);
@@ -107,7 +107,7 @@ async function recover(root: string, scenario: "before" | "after" | "failure" | 
   return JSON.parse(await readFile(join(root, `${scenario}.recover.report.json`), "utf8")) as RecoveryReport;
 }
 
-async function runNativeFailure(
+async function runSidecarFailure(
   root: string,
   scenario: "failure" | "cancel",
   phase: "summary-failure" | "summary-cancel",

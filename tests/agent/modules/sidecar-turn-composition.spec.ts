@@ -27,7 +27,17 @@ test("default sidecar turn composition owns permission mode outside transport", 
     config,
     modules,
   });
-  composition.forTurn({ sessionId: "session", turnId: "turn", messages: [], permissionMode: "plan", basePermissionMode: "default" });
+  composition.forTurn({
+    turn: {
+      sessionId: "session",
+      turnId: "turn",
+      messages: []
+    },
+    policy: {
+      permissionMode: "plan",
+      basePermissionMode: "default"
+    }
+  });
   assert.equal(config.permissionMode, "plan");
   assert.equal(config.permissionContext.mode, "plan");
 });
@@ -37,7 +47,13 @@ test("default sidecar turn composition keeps plan/todo handler turn-bound", asyn
     config: { ...config, permissionContext: { ...config.permissionContext } },
     modules,
   });
-  const turn = composition.forTurn({ sessionId: "session", turnId: "turn", messages: [] });
+  const turn = composition.forTurn({
+    turn: {
+      sessionId: "session",
+      turnId: "turn",
+      messages: []
+    }
+  });
   await assert.rejects(
     turn.planTodoHandler({ module: "capability", payload: {}, runId: "run", operationId: "operation", requestId: "request" } as never),
     /Host did not provide a plan\/todo capability/,
@@ -49,7 +65,13 @@ test("per-module handler factories receive only their own module port", () => {
   const registry = resolveSidecarTurnCompositionHandlers({
     config,
     modules,
-    turn: { sessionId: "session", turnId: "turn", messages: [] },
+    turn: {
+      turn: {
+        sessionId: "session",
+        turnId: "turn",
+        messages: []
+      }
+    },
   }, {
     capability: ({ port }) => {
       seen.push("runtimeContext" in port ? "capability" : "unexpected");
@@ -69,10 +91,14 @@ test("module handler factories receive a narrow turn view", () => {
     config,
     modules,
     turn: {
-      sessionId: "session",
-      turnId: "turn",
-      messages: [],
-      execution: { runId: "run", operationId: "operation", operationDeadline: "2099-01-01T00:00:00.000Z" },
+      turn: {
+        sessionId: "session",
+        turnId: "turn",
+        messages: []
+      },
+      execution: {
+        identity: { runId: "run", operationId: "operation", operationDeadline: "2099-01-01T00:00:00.000Z" }
+      }
     },
   }, {
     capability: ({ turn }) => {

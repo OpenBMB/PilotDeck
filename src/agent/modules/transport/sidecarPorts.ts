@@ -16,13 +16,13 @@ import type {
   ToolPort,
   ToolAuthorizationPort,
 } from "../protocol.js";
-import type { AgentTurnRoutingPort } from "../../loop/AgentTurnCapabilities.js";
+import type { ModelRequestMaterializationPort } from "../../loop/AgentTurnCapabilities.js";
 
 export type SidecarExecutionPorts = Readonly<{
   model: ModelInvokerPort;
   toolExecution: ToolPort;
   toolAuthorization?: ToolAuthorizationPort;
-  routing?: AgentTurnRoutingPort;
+  materializePreparedRequest?: ModelRequestMaterializationPort["materializePreparedRequest"];
 }>;
 
 export type SidecarModuleCall = Omit<ModuleCallRequest, "kind" | "messageId" | "method"> & {
@@ -85,7 +85,7 @@ export function createSidecarPorts(
   }),
     ...(authorization ? { toolAuthorization: authorization } : {}),
     ...(model.materializePreparedRequest
-      ? { routing: Object.freeze({ materializeRequest: model.materializePreparedRequest }) }
+      ? { materializePreparedRequest: model.materializePreparedRequest }
       : {}),
   };
 }

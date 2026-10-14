@@ -148,8 +148,8 @@ test("local gateway records file history and restores it from a legacy-compatibl
     __testModelFactory: () => TEST_MODEL,
     __testAgentLoopFactory: ({ dependencies }) => createRunner(async (input) => {
       assert.ok(dependencies.fileHistory);
-      firstTurnId = input.turnId;
-      await dependencies.fileHistory.trackEdit(filePath, input.turnId);
+      firstTurnId = input.turn.turnId;
+      await dependencies.fileHistory.trackEdit(filePath, input.turn.turnId);
       await writeFile(filePath, "after\n", "utf8");
     }),
   });
@@ -219,8 +219,8 @@ function createRunner(
       const result: AgentLoopRunResult = {
         result: {
           type: "success",
-          sessionId: input.sessionId,
-          turnId: input.turnId,
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
           finalMessage,
           stopReason: "completed",
           usage: {},
@@ -229,12 +229,12 @@ function createRunner(
           startedAt: "2026-09-06T00:00:00.000Z",
           completedAt: "2026-09-06T00:00:00.001Z",
         },
-        messages: [...input.messages, finalMessage],
+        messages: [...input.turn.messages, finalMessage],
       };
       yield {
         type: "turn_completed",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
+        sessionId: input.turn.sessionId,
+        turnId: input.turn.turnId,
         result: result.result,
       };
       return result;

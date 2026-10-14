@@ -202,8 +202,8 @@ function createUnknownLoopSidecar(moduleId: string, options: { capabilities?: Mo
           return {
             result: {
               type: "error",
-              sessionId: input.sessionId,
-              turnId: input.turnId,
+              sessionId: input.turn.sessionId,
+              turnId: input.turn.turnId,
               stopReason: "model_error",
               usage: {},
               permissionDenials: [],
@@ -217,16 +217,16 @@ function createUnknownLoopSidecar(moduleId: string, options: { capabilities?: Mo
         }
         yield {
           type: "warning",
-          sessionId: input.sessionId,
-          turnId: input.turnId,
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
           code: "UNKNOWN_IMPLEMENTATION",
           message: "unknown implementation executed",
         };
         return {
           result: {
             type: "success",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
+            sessionId: input.turn.sessionId,
+            turnId: input.turn.turnId,
             stopReason: "completed",
             usage: {},
             permissionDenials: [],
@@ -241,12 +241,9 @@ function createUnknownLoopSidecar(moduleId: string, options: { capabilities?: Mo
     return {
       loop: implementation,
       input: {
-        sessionId: request.sessionId,
-        turnId: request.turnId,
-        messages: [],
+        turn: { sessionId: request.sessionId, turnId: request.turnId, messages: [] },
         execution: {
-          runId: request.runId,
-          operationId: request.operationId,
+          identity: { runId: request.runId, operationId: request.operationId },
         },
       } as never,
     };

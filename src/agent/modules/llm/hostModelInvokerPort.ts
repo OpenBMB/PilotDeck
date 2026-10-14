@@ -144,6 +144,24 @@ export function createHostModelInvokerPort(
         );
       },
     } : {}),
+    ...(options.methods?.includes("settle_invocation") ? {
+      async settleInvocation({ prepared, context }: { prepared: PreparedModelInvocation; context: ModelExecutionContext }) {
+        const preparationId = readPreparationId(prepared, preparationIds);
+        const response = await callModule({
+          runId: context.runId, operationId: context.operationId ?? context.turnId,
+          idempotencyKey: context.idempotencyKey,
+          requestId: `model-settle-${preparationId}`, module: "model",
+          payload: { operation: "settle_invocation", preparationId, context: serializeModelExecutionContext(context) },
+        });
+        assertModelResponse(response, "Model settlement failed");
+        const accounting = response.payload?.accounting as import("../protocol.js").ModelInvocationAccounting | undefined;
+        if (!accounting || typeof accounting.invocationId !== "string" || !Array.isArray(accounting.attempts)
+          || !Number.isFinite(accounting.knownCostUsd) || accounting.knownCostUsd < 0) {
+          throw invalidModelResponse("Model settlement response must contain invocation accounting.");
+        }
+        return accounting;
+      },
+    } : {}),
     async *stream({ prepared, context }): AsyncIterable<CanonicalModelEvent> {
       let preparationId = readPreparationId(prepared, preparationIds);
       if (!preparationId) {

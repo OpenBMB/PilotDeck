@@ -1,0 +1,617 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AgentLoop.ts · 源码导读</title>
+<style>
+:root{--bg:#f5f4ef;--paper:#fffefa;--ink:#20312e;--muted:#64736d;--line:#d9dfd6;--green:#21694f;--soft:#e5efe5;--orange:#955323}*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.8 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}a{color:var(--green);text-underline-offset:4px}code{font: .88em/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}header{padding:72px max(6vw,24px) 46px;background:var(--ink);color:#f7f7ee}header .eyebrow{color:#a9cfb4;letter-spacing:.18em;font-size:12px}h1{font-size:clamp(38px,6vw,72px);line-height:1.12;letter-spacing:-.05em;margin:22px 0}header p{max-width:780px;color:#d2ddd3;font-size:19px}header .meta{font-size:13px;color:#aabbaf}main{display:grid;grid-template-columns:190px minmax(0,1fr);gap:52px;max-width:1260px;padding:40px 30px 90px;margin:auto}nav{position:sticky;top:24px;align-self:start;display:grid;gap:9px}nav a{text-decoration:none;font-size:14px;padding:6px 0}article{min-width:0}section{scroll-margin-top:24px;margin-bottom:64px}h2{font-size:28px;letter-spacing:-.03em;margin:0 0 20px}h2 small{font:12px ui-monospace;color:var(--green);display:block;letter-spacing:.12em;margin-bottom:8px}h3{font-size:18px;margin:0 0 8px}p{margin:8px 0 18px}.lead{font-size:20px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.card{background:var(--paper);padding:22px;border:1px solid var(--line);border-radius:12px}.card p:last-child{margin-bottom:0}.note{border-left:3px solid var(--green);padding:12px 20px;background:var(--soft);margin:20px 0}.small{font-size:13px;color:var(--muted)}.flow{display:flex;gap:8px;flex-wrap:wrap;margin:22px 0}.flow button{background:var(--paper);border:1px solid var(--line);color:var(--ink);border-radius:8px;padding:14px 12px;flex:1 1 110px;font:inherit;cursor:pointer}.flow button[aria-pressed=true]{background:var(--green);color:white}.flow button span{display:block;font:12px ui-monospace;margin-bottom:4px;opacity:.7}#stage-detail{min-height:140px}select{font:inherit;max-width:100%;padding:10px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:6px}label{display:block;margin-bottom:10px}ol.trace{padding-left:26px}ol.trace li{padding:6px 0}table{border-collapse:collapse;width:100%;font-size:14px}th,td{text-align:left;vertical-align:top;padding:14px 10px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{color:var(--green);font-weight:600}.table-wrap{overflow-x:auto}details{border-bottom:1px solid var(--line);padding:15px 0}summary{cursor:pointer;font-weight:600}details p{margin-top:14px}pre{padding:20px;overflow:auto;background:#20312e;color:#e2eddf;border-radius:10px;font:13px/1.7 ui-monospace,monospace}pre code{overflow-wrap:normal}#source-list{font:12px/1.8 ui-monospace,monospace;padding:16px;background:#20312e;color:#e2eddf;overflow:auto;max-height:680px;border-radius:10px}.source-line{display:block;white-space:pre;scroll-margin:80px}.source-line:target{background:#496646}.ln{display:inline-block;width:4em;color:#adc0af;text-decoration:none;user-select:none}.badge{display:inline-block;font-size:12px;border:1px solid var(--line);padding:3px 10px;border-radius:20px;margin-bottom:12px}footer{font-size:12px;color:var(--muted);border-top:1px solid var(--line);padding-top:20px}button:focus-visible,a:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #c18b3e;outline-offset:3px}@media(max-width:780px){main{grid-template-columns:1fr;padding:24px 20px;gap:24px}nav{position:static;display:flex;flex-wrap:wrap;gap:8px 20px}.grid{grid-template-columns:1fr}header{padding:40px 24px}h2{font-size:25px}th,td{padding:10px 6px}#stage-detail{min-height:0}}@media print{nav,.flow,select{display:none}main{display:block}header{background:white;color:#20312e}header p,header .meta{color:#20312e}section{break-inside:avoid}#source{display:none}}
+</style></head>
+<body><header><div class="eyebrow">PILOTDECK / SOURCE WALKTHROUGH</div><h1>AgentLoop.ts</h1><p>把一次用户提交，编排成模型请求、工具执行、恢复与结束。<br>读懂这个文件，就能看懂 Agent 为什么继续，以及何时停下。</p><div class="meta">当前工作区源码快照 · 2026-10-10 · 558 行 · 中文导读</div></header>
+<main><nav aria-label="章节"><a href="#role">01 / 文件定位</a><a href="#contract">02 / 输入与输出</a><a href="#flow">03 / 主循环</a><a href="#scenarios">04 / 分支示例</a><a href="#state">05 / 状态与边界</a><a href="#reading">06 / 阅读地图</a><a href="#traps">07 / 易误读之处</a><a href="#source">08 / 源码快照</a></nav><article>
+<section id="role"><h2><small>01 / ROLE</small>它是单次执行的编排内核</h2><p class="lead"><code>AgentLoop</code> 决定调用顺序与结束条件，通过注入的能力端口使用模型、工具和宿主服务。</p><div class="grid"><div class="card"><h3>本文件负责</h3><p>装配阶段对象；维护本次运行的工作上下文；在请求、恢复、工具与终态之间切换；向外产生事件并返回结果。</p></div><div class="card"><h3>委托给其他模块</h3><p>请求构建与压缩、模型流组装、工具调度、恢复策略、预算计价，以及宿主的持久化、权限判定和文件 checkpoint。</p></div></div><div class="note">当前文件头将其定义为 sidecar 内部执行内核。已核对的消费点是 <code>agentLoopSidecarServer.ts:274</code>：通过 <code>execution.loop.run(execution.input)</code> 驱动生成器。</div><p class="small">这里描述的是当前磁盘上的实现；页面中的分支示例用于解释代码，不代表一次真实模型运行的轨迹。</p></section>
+<section id="contract"><h2><small>02 / CONTRACT</small>四组主要输入，三种向外通道</h2><p><code>run(input)</code> 接收 <code>AgentLoopInput</code>。只有 <code>turn</code> 必填；类型还允许可选的 <code>extensions</code> 扩展输入。</p><div class="table-wrap"><table><thead><tr><th>输入组</th><th>内容</th><th>作用</th></tr></thead><tbody><tr><td><code>turn</code></td><td>sessionId、turnId、messages</td><td>这次提交属于谁，带着哪些消息开始。</td></tr><tr><td><code>policy</code></td><td>maxTurns、预算、runMode、权限策略、modelOverride</td><td>约束本次执行；具体能力与判定由相应模块提供。</td></tr><tr><td><code>execution</code></td><td>identity、workspaceId、storageConfigVersion、abortSignal</td><td>执行标识、截止时间、工作区与取消信号。</td></tr><tr><td><code>host</code></td><td>persistence、status、steer、invocationLogSink</td><td>宿主回调：保存消息、接收状态、领取追加指令、记录调用。</td></tr></tbody></table></div><div class="grid" style="margin-top:20px"><div class="card"><h3>① yield：实时事件</h3><p>模型流、<code>assistant_message</code>、工具事件、<code>turn_continued</code>、<code>turn_completed</code> 等，通过异步生成器逐个向外输出。</p><h3>② host：副作用回调</h3><p>例如 <code>onDurableMessage</code> 保存已提交消息。事件输出和持久化是不同的调用通道。</p></div><div class="card"><h3>③ return：最终值</h3><pre><code>AgentLoopRunResult = {
+  result: AgentTurnResult,
+  messages: CanonicalMessage[]
+}</code></pre><p><code>messages</code> 是运行后的模型工作上下文，可能已经压缩或删去临时恢复提示。</p></div></div><p class="small">依据：AgentLoopInput.ts；AgentLoop.ts <a href="#L65">L65–69</a>、<a href="#L121">L121–138</a>。普通 for-await 遍历不会直接取到生成器 return 值；消费方可用 next() 的 done/value 区分事件和最终返回。</p></section>
+<section id="flow"><h2><small>03 / CONTROL FLOW</small>一圈主循环，两个出口方向</h2><p><code>run()</code> 在外层统一时间线；<code>runOrdered()</code> 在内层做阶段编排。点击阶段查看具体职责和源码位置。</p><div class="flow" aria-label="循环阶段"><button data-stage="0" aria-pressed="true"><span>01</span>入口与 steer</button><button data-stage="1" aria-pressed="false"><span>02–03</span>准备请求</button><button data-stage="2" aria-pressed="false"><span>04–05</span>模型与预算</button><button data-stage="3" aria-pressed="false"><span>06</span>恢复与提交</button><button data-stage="4" aria-pressed="false"><span>07A</span>无工具 → 收尾</button><button data-stage="5" aria-pressed="false"><span>07B</span>有工具 → 回环</button></div><div id="stage-detail" class="card" aria-live="polite"></div><div class="note"><strong>回环的核心：</strong>恢复返回 <code>retry</code>，或工具结果需要模型继续处理，或结束前收到新的 steer，都可能回到循环顶部；返回 <code>stop</code> 或走到明确终态，才进入收尾。</div><pre><code>// 阅读用伪代码：省略事件与详细异常分支
+创建本次 RunContext
+while (true) {
+  检查取消 → 接收 steer → BeforeRequestPreparation 钩子
+  准备上下文、压缩与路由 → 流式请求模型 → 结算预算
+  检查恢复条件 → 提交 assistant 消息 → 检查模型错误恢复
+  if (没有工具调用) {
+    检查续写/修复 → 接收结束前 steer → Stop 钩子 → 完成
+  } else {
+    执行工具 → 提交工具结果 → 恢复判断
+    检查结构化输出终态 → 检查 maxTurns → 下一轮
+  }
+}</code></pre></section>
+<section id="scenarios"><h2><small>04 / BRANCH EXPLORER</small>换一种响应，循环如何变化</h2><label for="scenario">选择示意场景</label><select id="scenario"><option value="text">模型直接给出完整文本</option><option value="tool">模型调用工具，再总结结果</option><option value="retry">提交消息前，恢复模块要求重试</option><option value="steer">即将结束时，用户追加指令</option><option value="budget">本次调用结算后，预算策略要求停止</option><option value="limit">maxTurns = 1，第一轮调用了工具</option><option value="abort">模型流结束时检测到取消</option></select><div id="scenario-detail" class="card" style="margin-top:18px" aria-live="polite"></div></section>
+<section id="state"><h2><small>05 / OWNERSHIP</small>状态按生命周期分开保存</h2><div class="table-wrap"><table><thead><tr><th>范围</th><th>持有者</th><th>保存什么</th></tr></thead><tbody><tr><td>AgentLoop 实例</td><td><code>modelState</code> 与阶段服务对象</td><td>模型校准/会话状态及注入能力；<code>snapshotModelSessionState()</code> 导出可延续的模型状态。</td></tr><tr><td>每次 run</td><td><code>RunContext.state</code></td><td>messages、usage、turnCount、finalMessage、permissionDenials、structuredOutput。消息数组以浅拷贝初始化。</td></tr><tr><td>每次 run</td><td><code>RunRecovery</code>、budget、finalizer</td><td>恢复状态、运行预算、终态构造和通知。finalizer 不拥有消息历史，也不完成宿主 Session。</td></tr><tr><td>每次请求准备</td><td><code>modelContext</code></td><td>invocationId 和执行身份、deadline、取消与日志信息。序号在进入准备阶段时递增。</td></tr><tr><td>宿主</td><td>Session / 能力端口 / host 回调</td><td>长期会话与持久化、权限判定、文件 checkpoint、steer mailbox 等。</td></tr></tbody></table></div><p><code>createRunContext()</code> 先调用 <code>modelState.beginRun()</code>，应用模式和权限覆盖，再创建预算、恢复与收尾对象。<code>turnCount</code> 从 1 开始。</p><p class="small">依据：<a href="#L534">AgentLoop.ts L534–555</a>；RunContext.ts；TurnFinalizer.ts。</p></section>
+<section id="reading"><h2><small>06 / READING MAP</small>按职责阅读，比从 import 开始更快</h2><div class="table-wrap"><table><thead><tr><th>源码范围</th><th>关注点</th></tr></thead><tbody><tr><td><a href="#L87">L87–109 · constructor</a></td><td>能力如何接入：工具、事件、模型、生命周期、请求构建与准备。</td></tr><tr><td><a href="#L121">L121–138 · run</a></td><td>用同一 TurnTimeline 包装 host 和事件；消费者提前结束时调用内层 generator.return()。</td></tr><tr><td><a href="#L534">L534–555 · createRunContext</a></td><td>先理解一次执行有哪些初始状态，再回来看主循环。</td></tr><tr><td><a href="#L146">L146–250 · 循环入口和准备</a></td><td>取消、steer、BeforeRequestPreparation、请求身份与压缩溢出。</td></tr><tr><td><a href="#L251">L251–357 · 模型响应</a></td><td>流式调用、结算、预算停止、直接抛错、提交前检查和提交后错误恢复。</td></tr><tr><td><a href="#L358">L358–436 · 无工具分支</a></td><td>续写/修复、结束前 steer、Stop 钩子、success。</td></tr><tr><td><a href="#L438">L438–530 · 工具分支</a></td><td>执行与提交分离，结构化输出、轮次上限、下一轮。</td></tr></tbody></table></div><h3 style="margin-top:26px">继续深入时，去这些模块</h3><p><code>model/AgentLoopRequestPreparation.ts</code> → 压缩、路由及输出限额；<br><code>model/streamModelResponse.ts</code> → 流式模型事件与响应组装；<br><code>recovery/RunRecovery.ts</code> → 各恢复阶段的优先级和运行状态；<br><code>tools/toolBatchStages.ts</code> → 工具执行、结果配对、提交与恢复；<br><code>TurnFinalizer.ts</code> → 结果构造、上下文捕获、完成事件和最终返回。</p></section>
+<section id="traps"><h2><small>07 / DETAILS THAT MATTER</small>这些地方容易读错</h2><details open><summary>一次 run，不等于一次模型调用</summary><p>工具回环、恢复重试和 steer 都可能带来后续请求。<code>turnCount</code> 也不等于请求次数：多处恢复直接 <code>continue</code>，没有增加轮次。<code>modelInvocationSequence</code> 在请求准备前递增，也不能直接当成已完成调用数。</p></details><details open><summary>没有工具调用，不保证马上成功结束</summary><p>先经过 <code>beforeNaturalStop</code>，再尝试接收末尾 steer，最后执行 Stop 钩子。恢复可要求继续，Stop 阻断会变成错误结果。</p></details><details><summary>预算停止发生在调用结算之后</summary><p>主循环用 <code>settleInvocation</code> 获取核算信息，再交给 <code>run.budget.recordInvocation</code>。若外部策略返回 stop，则保留安全文本、发出失败状态并结束，不再执行响应中的工具调用。准备阶段的上下文 token 限额与这里的运行预算是不同层次。</p></details><details><summary>直接抛错与模型 error 响应，不走相同恢复路径</summary><p><code>response.type === "thrown"</code> 调用 <code>afterModelThrown</code>，该路径生成停止结果；正常组装后的模型错误交给 <code>afterModelError</code>，可能恢复或停止。不能概括成“所有错误都自动重试”。</p></details><details><summary>收到 assistant_message，不等于持久化已完成</summary><p>本文件的正常消息提交顺序是：加入工作消息 → yield assistant_message → await onDurableMessage。消费者继续推进生成器后，才执行后面的保存回调。工作上下文、实时事件、持久化记录各有自己的边界。</p></details><details><summary>maxTurns 控制续轮，检查点在工具提交之后</summary><p>工具正常提交、未触发重试或结构化终态时，计算 <code>nextTurnCount = turnCount + 1</code>。超过上限返回 <code>max_turns</code>，结果的 turns 使用 nextTurnCount。因此上限为 1 时，第一轮工具仍可能执行，返回 turns 为 2 并不意味着已经完成两次模型调用。</p></details><details><summary>取消与消费者提前结束遍历，是两个机制</summary><p><code>abortSignal</code> 在多个阶段边界被检查，并进入 aborted 处理。外部消费者提前关闭生成器时，<code>run()</code> 的 finally 向内层转发 return，让内层有机会清理；这本身不保证产生一份完整的业务终态。</p></details><details><summary>收尾器不吞掉所有异常</summary><p><code>TurnFinalizer.complete()</code> 只容忍附加的 <code>captureTurn</code> 失败，然后输出 <code>turn_completed</code> 并返回结果。持久化等必需回调不在这里统一吞错；本文件也没有覆盖整个 runOrdered 的总 catch。</p></details></section>
+<section id="source"><h2><small>08 / SOURCE SNAPSHOT</small>对照当前源码</h2><p class="small">点击上文行号跳转到下面的快照。原文件后续修改不会自动更新此页。</p><div id="source-list" aria-label="带行号的 AgentLoop.ts 源码"><span class="source-line" id="L1"><a class="ln" href="#L1">1</a>/**</span>
+<span class="source-line" id="L2"><a class="ln" href="#L2">2</a> * sidecar 内部的单次提交执行内核：在一次 run 中反复调用模型、请求工具执行并处理恢复。</span>
+<span class="source-line" id="L3"><a class="ln" href="#L3">3</a> * 阅读顺序：依赖装配 → run 时间线包装 → runOrdered 阶段编排；恢复与收尾见专用模块。</span>
+<span class="source-line" id="L4"><a class="ln" href="#L4">4</a> * 模型、工具、上下文及宿主服务通过 AgentTurnCapabilities 接入；本文件负责调用顺序和结束条件。</span>
+<span class="source-line" id="L5"><a class="ln" href="#L5">5</a> * yield 提供实时事件，持久化回调交给宿主保存消息，生成器 return 返回最终结果与上下文。</span>
+<span class="source-line" id="L6"><a class="ln" href="#L6">6</a> * Session、权限判定、文件 checkpoint 和持久化由宿主负责；内核通过能力端口协调这些行为。</span>
+<span class="source-line" id="L7"><a class="ln" href="#L7">7</a> */</span>
+<span class="source-line" id="L8"><a class="ln" href="#L8">8</a>import {</span>
+<span class="source-line" id="L9"><a class="ln" href="#L9">9</a>  createFinishReasonStatus,</span>
+<span class="source-line" id="L10"><a class="ln" href="#L10">10</a>  createLifecycleBlockedStatus,</span>
+<span class="source-line" id="L11"><a class="ln" href="#L11">11</a>  createMaxTurnsStatus,</span>
+<span class="source-line" id="L12"><a class="ln" href="#L12">12</a>  createStructuredOutputCompletedStatus,</span>
+<span class="source-line" id="L13"><a class="ln" href="#L13">13</a>  createTurnAbortedStatus,</span>
+<span class="source-line" id="L14"><a class="ln" href="#L14">14</a>  shouldSurfaceAbortStatus,</span>
+<span class="source-line" id="L15"><a class="ln" href="#L15">15</a>  stringifyAbortReason</span>
+<span class="source-line" id="L16"><a class="ln" href="#L16">16</a>} from &quot;../status/agentLoopStatus.js&quot;;</span>
+<span class="source-line" id="L17"><a class="ln" href="#L17">17</a>import { AgentEventPump } from &quot;../stream/eventPump.js&quot;;</span>
+<span class="source-line" id="L18"><a class="ln" href="#L18">18</a>import { AgentLoopModelState, type AgentLoopModelSessionState } from &quot;./model/AgentLoopModelState.js&quot;;</span>
+<span class="source-line" id="L19"><a class="ln" href="#L19">19</a>import { AgentLoopRequestBuilder } from &quot;./model/AgentLoopRequestBuilder.js&quot;;</span>
+<span class="source-line" id="L20"><a class="ln" href="#L20">20</a>import { AgentLoopRequestPreparation } from &quot;./model/AgentLoopRequestPreparation.js&quot;;</span>
+<span class="source-line" id="L21"><a class="ln" href="#L21">21</a>import { executeToolBatch, commitToolBatch } from &quot;./tools/toolBatchStages.js&quot;;</span>
+<span class="source-line" id="L22"><a class="ln" href="#L22">22</a>import type { RunContext } from &quot;./RunContext.js&quot;;</span>
+<span class="source-line" id="L23"><a class="ln" href="#L23">23</a>import { RunRecovery } from &quot;./recovery/RunRecovery.js&quot;;</span>
+<span class="source-line" id="L24"><a class="ln" href="#L24">24</a>import { mergeUsage } from &quot;./model/mergeUsage.js&quot;;</span>
+<span class="source-line" id="L25"><a class="ln" href="#L25">25</a>import { resolveBudgetUsage } from &quot;../modules/llm/resolveBudgetUsage.js&quot;;</span>
+<span class="source-line" id="L26"><a class="ln" href="#L26">26</a>import { stopAfterCompactionOverflow } from &quot;./compaction/stopAfterCompactionOverflow.js&quot;;</span>
+<span class="source-line" id="L27"><a class="ln" href="#L27">27</a>import { TurnFinalizer } from &quot;./TurnFinalizer.js&quot;;</span>
+<span class="source-line" id="L28"><a class="ln" href="#L28">28</a>import { LifecycleDispatcher, findLifecycleBlock } from &quot;./lifecycleDispatch.js&quot;;</span>
+<span class="source-line" id="L29"><a class="ln" href="#L29">29</a>import {</span>
+<span class="source-line" id="L30"><a class="ln" href="#L30">30</a>  safeFinalTextMessage,</span>
+<span class="source-line" id="L31"><a class="ln" href="#L31">31</a>  textFromMessage</span>
+<span class="source-line" id="L32"><a class="ln" href="#L32">32</a>} from &quot;./recovery/modelRecoveryMessages.js&quot;;</span>
+<span class="source-line" id="L33"><a class="ln" href="#L33">33</a>import type { ToolContextPort } from &quot;./ToolContextPort.js&quot;;</span>
+<span class="source-line" id="L34"><a class="ln" href="#L34">34</a>import { ToolExecution } from &quot;./tools/toolExecution.js&quot;;</span>
+<span class="source-line" id="L35"><a class="ln" href="#L35">35</a></span>
+<span class="source-line" id="L36"><a class="ln" href="#L36">36</a>import {</span>
+<span class="source-line" id="L37"><a class="ln" href="#L37">37</a>  type CanonicalMessage</span>
+<span class="source-line" id="L38"><a class="ln" href="#L38">38</a>} from &quot;../../model/index.js&quot;;</span>
+<span class="source-line" id="L39"><a class="ln" href="#L39">39</a>import type { ModelInvokerPort } from &quot;../modules/protocol.js&quot;;</span>
+<span class="source-line" id="L40"><a class="ln" href="#L40">40</a>import { agentError } from &quot;../protocol/errors.js&quot;;</span>
+<span class="source-line" id="L41"><a class="ln" href="#L41">41</a>import type { AgentEvent } from &quot;../protocol/events.js&quot;;</span>
+<span class="source-line" id="L42"><a class="ln" href="#L42">42</a>import { applyRunModeOverride } from &quot;../../plan-todo/runtime/runModePolicy.js&quot;;</span>
+<span class="source-line" id="L43"><a class="ln" href="#L43">43</a>import type { AgentTurnResult } from &quot;../protocol/result.js&quot;;</span>
+<span class="source-line" id="L44"><a class="ln" href="#L44">44</a>import type { AgentRuntimeConfig } from &quot;../runtime/AgentRuntimeConfig.js&quot;;</span>
+<span class="source-line" id="L45"><a class="ln" href="#L45">45</a>import { applySteerMessages } from &quot;../modules/steer/applySteerMessages.js&quot;;</span>
+<span class="source-line" id="L46"><a class="ln" href="#L46">46</a>import { TurnTimeline } from &quot;../stream/TurnTimeline.js&quot;;</span>
+<span class="source-line" id="L47"><a class="ln" href="#L47">47</a>import { withTurnTimeline } from &quot;../stream/withTurnTimeline.js&quot;;</span>
+<span class="source-line" id="L48"><a class="ln" href="#L48">48</a>import { applyAgentPermissionOverrides } from &quot;../turn/permissionOverrides.js&quot;;</span>
+<span class="source-line" id="L49"><a class="ln" href="#L49">49</a>import type { AgentLoopInput, AgentStatusMessage } from &quot;./AgentLoopInput.js&quot;;</span>
+<span class="source-line" id="L50"><a class="ln" href="#L50">50</a>import { type AgentTurnCapabilities } from &quot;./AgentTurnCapabilities.js&quot;;</span>
+<span class="source-line" id="L51"><a class="ln" href="#L51">51</a>import { collectToolCalls } from &quot;./tools/collectToolCalls.js&quot;;</span>
+<span class="source-line" id="L52"><a class="ln" href="#L52">52</a>import { completeAbortedResponse } from &quot;./completeAbortedResponse.js&quot;;</span>
+<span class="source-line" id="L53"><a class="ln" href="#L53">53</a>import { streamModelResponse } from &quot;./model/streamModelResponse.js&quot;;</span>
+<span class="source-line" id="L54"><a class="ln" href="#L54">54</a></span>
+<span class="source-line" id="L55"><a class="ln" href="#L55">55</a>export { parseAgentLoopModelSessionStateProjection, serializeAgentLoopModelSessionStateProjection } from &quot;../modules/transport/agentLoopModelStateProjection.js&quot;;</span>
+<span class="source-line" id="L56"><a class="ln" href="#L56">56</a></span>
+<span class="source-line" id="L57"><a class="ln" href="#L57">57</a>export { formatModelRequestFailureMessage, modelFailureAction } from &quot;../status/agentLoopStatus.js&quot;;</span>
+<span class="source-line" id="L58"><a class="ln" href="#L58">58</a></span>
+<span class="source-line" id="L59"><a class="ln" href="#L59">59</a>export type { AgentLoopModelSessionState } from &quot;./model/AgentLoopModelState.js&quot;;</span>
+<span class="source-line" id="L60"><a class="ln" href="#L60">60</a></span>
+<span class="source-line" id="L61"><a class="ln" href="#L61">61</a>export type { AgentLoopInput } from &quot;./AgentLoopInput.js&quot;;</span>
+<span class="source-line" id="L62"><a class="ln" href="#L62">62</a></span>
+<span class="source-line" id="L63"><a class="ln" href="#L63">63</a>export { buildTurnEnvironment } from &quot;../turn/TurnEnvironment.js&quot;;</span>
+<span class="source-line" id="L64"><a class="ln" href="#L64">64</a></span>
+<span class="source-line" id="L65"><a class="ln" href="#L65">65</a>/** messages 是执行后的模型上下文，可能已压缩或移除临时提示，不等于完整事件历史。 */</span>
+<span class="source-line" id="L66"><a class="ln" href="#L66">66</a>export type AgentLoopRunResult = {</span>
+<span class="source-line" id="L67"><a class="ln" href="#L67">67</a>  result: AgentTurnResult;</span>
+<span class="source-line" id="L68"><a class="ln" href="#L68">68</a>  messages: CanonicalMessage[];</span>
+<span class="source-line" id="L69"><a class="ln" href="#L69">69</a>};</span>
+<span class="source-line" id="L70"><a class="ln" href="#L70">70</a></span>
+<span class="source-line" id="L71"><a class="ln" href="#L71">71</a>/**</span>
+<span class="source-line" id="L72"><a class="ln" href="#L72">72</a> * 内核保存模型校准状态；文件 checkpoint 由宿主 runner 管理，工具调用只消费宿主能力。</span>
+<span class="source-line" id="L73"><a class="ln" href="#L73">73</a> * runOrdered 持有工作消息窗口；RunRecovery 统一持有本次提交的恢复状态。</span>
+<span class="source-line" id="L74"><a class="ln" href="#L74">74</a> */</span>
+<span class="source-line" id="L75"><a class="ln" href="#L75">75</a>export class AgentLoop {</span>
+<span class="source-line" id="L76"><a class="ln" href="#L76">76</a>  private readonly tools: ToolExecution;</span>
+<span class="source-line" id="L77"><a class="ln" href="#L77">77</a>  private readonly toolContextBuilder: ToolContextPort;</span>
+<span class="source-line" id="L78"><a class="ln" href="#L78">78</a>  private readonly eventPump: AgentEventPump;</span>
+<span class="source-line" id="L79"><a class="ln" href="#L79">79</a>  private readonly modelState: AgentLoopModelState;</span>
+<span class="source-line" id="L80"><a class="ln" href="#L80">80</a>  private readonly lifecycle: LifecycleDispatcher;</span>
+<span class="source-line" id="L81"><a class="ln" href="#L81">81</a>  private readonly requests: AgentLoopRequestBuilder;</span>
+<span class="source-line" id="L82"><a class="ln" href="#L82">82</a>  private readonly requestPreparation: AgentLoopRequestPreparation;</span>
+<span class="source-line" id="L83"><a class="ln" href="#L83">83</a>  private readonly capabilities: AgentTurnCapabilities;</span>
+<span class="source-line" id="L84"><a class="ln" href="#L84">84</a>  private readonly modelPort: ModelInvokerPort;</span>
+<span class="source-line" id="L85"><a class="ln" href="#L85">85</a></span>
+<span class="source-line" id="L86"><a class="ln" href="#L86">86</a>  /** 绑定 sidecar 执行端口，并恢复可跨子执行延续的模型状态。 */</span>
+<span class="source-line" id="L87"><a class="ln" href="#L87">87</a>  constructor(</span>
+<span class="source-line" id="L88"><a class="ln" href="#L88">88</a>    private readonly config: AgentRuntimeConfig,</span>
+<span class="source-line" id="L89"><a class="ln" href="#L89">89</a>    capabilities: AgentTurnCapabilities,</span>
+<span class="source-line" id="L90"><a class="ln" href="#L90">90</a>    modelSessionState?: AgentLoopModelSessionState,</span>
+<span class="source-line" id="L91"><a class="ln" href="#L91">91</a>  ) {</span>
+<span class="source-line" id="L92"><a class="ln" href="#L92">92</a>    this.capabilities = capabilities;</span>
+<span class="source-line" id="L93"><a class="ln" href="#L93">93</a>    this.eventPump = new AgentEventPump(capabilities.events);</span>
+<span class="source-line" id="L94"><a class="ln" href="#L94">94</a>    this.toolContextBuilder = capabilities.toolContext;</span>
+<span class="source-line" id="L95"><a class="ln" href="#L95">95</a>    this.tools = new ToolExecution(capabilities.toolExecution, this.now, capabilities.events, capabilities.toolResultObserver);</span>
+<span class="source-line" id="L96"><a class="ln" href="#L96">96</a>    this.lifecycle = new LifecycleDispatcher(config, capabilities.hooks.lifecycle);</span>
+<span class="source-line" id="L97"><a class="ln" href="#L97">97</a>    this.modelPort = this.capabilities.model.execution;</span>
+<span class="source-line" id="L98"><a class="ln" href="#L98">98</a>    this.modelState = new AgentLoopModelState(config, capabilities.model.metadata, modelSessionState);</span>
+<span class="source-line" id="L99"><a class="ln" href="#L99">99</a>    this.requests = new AgentLoopRequestBuilder(config, {</span>
+<span class="source-line" id="L100"><a class="ln" href="#L100">100</a>      requestPolicy: capabilities.requestPolicy,</span>
+<span class="source-line" id="L101"><a class="ln" href="#L101">101</a>      contextPreparation: capabilities.contextPreparation,</span>
+<span class="source-line" id="L102"><a class="ln" href="#L102">102</a>      model: capabilities.model,</span>
+<span class="source-line" id="L103"><a class="ln" href="#L103">103</a>      modelState: this.modelState,</span>
+<span class="source-line" id="L104"><a class="ln" href="#L104">104</a>      lifecycle: this.lifecycle,</span>
+<span class="source-line" id="L105"><a class="ln" href="#L105">105</a>      events: capabilities.events,</span>
+<span class="source-line" id="L106"><a class="ln" href="#L106">106</a>    });</span>
+<span class="source-line" id="L107"><a class="ln" href="#L107">107</a>    this.requestPreparation = new AgentLoopRequestPreparation(</span>
+<span class="source-line" id="L108"><a class="ln" href="#L108">108</a>      this.requests, this.modelState, this.modelPort, capabilities.contextCompaction, this.lifecycle, this.eventPump,</span>
+<span class="source-line" id="L109"><a class="ln" href="#L109">109</a>    );</span>
+<span class="source-line" id="L110"><a class="ln" href="#L110">110</a>  }</span>
+<span class="source-line" id="L111"><a class="ln" href="#L111">111</a></span>
+<span class="source-line" id="L112"><a class="ln" href="#L112">112</a>  /** 只导出可跨 sidecar 子执行延续的会话状态。 */</span>
+<span class="source-line" id="L113"><a class="ln" href="#L113">113</a>  snapshotModelSessionState(): AgentLoopModelSessionState {</span>
+<span class="source-line" id="L114"><a class="ln" href="#L114">114</a>    return this.modelState.snapshotModelSessionState();</span>
+<span class="source-line" id="L115"><a class="ln" href="#L115">115</a>  }</span>
+<span class="source-line" id="L116"><a class="ln" href="#L116">116</a></span>
+<span class="source-line" id="L117"><a class="ln" href="#L117">117</a>  /**</span>
+<span class="source-line" id="L118"><a class="ln" href="#L118">118</a>   * 对主循环产生的事件、持久化消息及压缩边界统一标注时间线位置。</span>
+<span class="source-line" id="L119"><a class="ln" href="#L119">119</a>   * 消费方提前结束遍历时，把 return 传给内层生成器，使其有机会收尾。</span>
+<span class="source-line" id="L120"><a class="ln" href="#L120">120</a>   */</span>
+<span class="source-line" id="L121"><a class="ln" href="#L121">121</a>  async *run(input: AgentLoopInput): AsyncGenerator&lt;AgentEvent, AgentLoopRunResult, unknown&gt; {</span>
+<span class="source-line" id="L122"><a class="ln" href="#L122">122</a>    const timeline = new TurnTimeline(input.turn.turnId);</span>
+<span class="source-line" id="L123"><a class="ln" href="#L123">123</a>    const generator = this.runOrdered({</span>
+<span class="source-line" id="L124"><a class="ln" href="#L124">124</a>      ...input,</span>
+<span class="source-line" id="L125"><a class="ln" href="#L125">125</a>      host: withTurnTimeline(input.host, timeline),</span>
+<span class="source-line" id="L126"><a class="ln" href="#L126">126</a>    });</span>
+<span class="source-line" id="L127"><a class="ln" href="#L127">127</a>    let completed = false;</span>
+<span class="source-line" id="L128"><a class="ln" href="#L128">128</a>    try {</span>
+<span class="source-line" id="L129"><a class="ln" href="#L129">129</a>      while (true) {</span>
+<span class="source-line" id="L130"><a class="ln" href="#L130">130</a>        const next = await generator.next();</span>
+<span class="source-line" id="L131"><a class="ln" href="#L131">131</a>        if (next.done) { completed = true; return next.value; }</span>
+<span class="source-line" id="L132"><a class="ln" href="#L132">132</a>        yield timeline.event(next.value);</span>
+<span class="source-line" id="L133"><a class="ln" href="#L133">133</a>      }</span>
+<span class="source-line" id="L134"><a class="ln" href="#L134">134</a>    } finally {</span>
+<span class="source-line" id="L135"><a class="ln" href="#L135">135</a>      // Forward consumer cancellation to the underlying agent iterator. Its</span>
+<span class="source-line" id="L136"><a class="ln" href="#L136">136</a>      // return value is intentionally unused when the consumer has stopped.</span>
+<span class="source-line" id="L137"><a class="ln" href="#L137">137</a>      if (!completed) await generator.return(undefined as never);</span>
+<span class="source-line" id="L138"><a class="ln" href="#L138">138</a>    }</span>
+<span class="source-line" id="L139"><a class="ln" href="#L139">139</a>  }</span>
+<span class="source-line" id="L140"><a class="ln" href="#L140">140</a></span>
+<span class="source-line" id="L141"><a class="ln" href="#L141">141</a>  /**</span>
+<span class="source-line" id="L142"><a class="ln" href="#L142">142</a>   * 主循环：接收 steer → 压缩/准备请求 → 路由并复核预算 → 流式调用模型</span>
+<span class="source-line" id="L143"><a class="ln" href="#L143">143</a>   * → 检查费用与恢复条件 → 无工具时收尾，或执行工具并将结果带入下一次迭代。</span>
+<span class="source-line" id="L144"><a class="ln" href="#L144">144</a>   * 各恢复分支可直接 continue；turnCount 并非所有模型请求（含重试）的总数。</span>
+<span class="source-line" id="L145"><a class="ln" href="#L145">145</a>   */</span>
+<span class="source-line" id="L146"><a class="ln" href="#L146">146</a>  private async *runOrdered(input: AgentLoopInput): AsyncGenerator&lt;AgentEvent, AgentLoopRunResult, unknown&gt; {</span>
+<span class="source-line" id="L147"><a class="ln" href="#L147">147</a>    const run = this.createRunContext(input);</span>
+<span class="source-line" id="L148"><a class="ln" href="#L148">148</a>    let modelInvocationSequence = 0;</span>
+<span class="source-line" id="L149"><a class="ln" href="#L149">149</a>    const emitStatus = (status: AgentStatusMessage) =&gt; run.finalizer.status(status);</span>
+<span class="source-line" id="L150"><a class="ln" href="#L150">150</a>    const createAbortStatus = (): AgentStatusMessage | undefined =&gt; {</span>
+<span class="source-line" id="L151"><a class="ln" href="#L151">151</a>      if (!shouldSurfaceAbortStatus(input.execution?.abortSignal?.reason)) return undefined;</span>
+<span class="source-line" id="L152"><a class="ln" href="#L152">152</a>      return createTurnAbortedStatus({ reason: stringifyAbortReason(input.execution?.abortSignal?.reason) });</span>
+<span class="source-line" id="L153"><a class="ln" href="#L153">153</a>    };</span>
+<span class="source-line" id="L154"><a class="ln" href="#L154">154</a></span>
+<span class="source-line" id="L155"><a class="ln" href="#L155">155</a>    while (true) {</span>
+<span class="source-line" id="L156"><a class="ln" href="#L156">156</a>      if (input.execution?.abortSignal?.aborted) {</span>
+<span class="source-line" id="L157"><a class="ln" href="#L157">157</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L158"><a class="ln" href="#L158">158</a>          type: &quot;aborted&quot;,</span>
+<span class="source-line" id="L159"><a class="ln" href="#L159">159</a>          stopReason: &quot;aborted_streaming&quot;,</span>
+<span class="source-line" id="L160"><a class="ln" href="#L160">160</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L161"><a class="ln" href="#L161">161</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L162"><a class="ln" href="#L162">162</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L163"><a class="ln" href="#L163">163</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L164"><a class="ln" href="#L164">164</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L165"><a class="ln" href="#L165">165</a>        });</span>
+<span class="source-line" id="L166"><a class="ln" href="#L166">166</a>        const status = createAbortStatus();</span>
+<span class="source-line" id="L167"><a class="ln" href="#L167">167</a>        if (status) {</span>
+<span class="source-line" id="L168"><a class="ln" href="#L168">168</a>          yield await emitStatus(status);</span>
+<span class="source-line" id="L169"><a class="ln" href="#L169">169</a>        }</span>
+<span class="source-line" id="L170"><a class="ln" href="#L170">170</a>        return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;);</span>
+<span class="source-line" id="L171"><a class="ln" href="#L171">171</a>      }</span>
+<span class="source-line" id="L172"><a class="ln" href="#L172">172</a></span>
+<span class="source-line" id="L173"><a class="ln" href="#L173">173</a>      // 阶段 1：请求前接收用户追加指令，让后续压缩和模型请求使用最新上下文。</span>
+<span class="source-line" id="L174"><a class="ln" href="#L174">174</a>      const pendingSteers = await input.host?.steer?.drainSteerMessages?.() ?? [];</span>
+<span class="source-line" id="L175"><a class="ln" href="#L175">175</a>      for await (const event of applySteerMessages({ ...input.turn, pending: pendingSteers, messages: run.state.messages, steer: input.host?.steer })) {</span>
+<span class="source-line" id="L176"><a class="ln" href="#L176">176</a>        yield event;</span>
+<span class="source-line" id="L177"><a class="ln" href="#L177">177</a>      }</span>
+<span class="source-line" id="L178"><a class="ln" href="#L178">178</a></span>
+<span class="source-line" id="L179"><a class="ln" href="#L179">179</a>      // 准备前钩子只接收独立快照；追加上下文仍需进入本次压缩和预算计算。</span>
+<span class="source-line" id="L180"><a class="ln" href="#L180">180</a>      const preparationHooks = await this.lifecycle.dispatchLifecycle(input, &quot;BeforeRequestPreparation&quot;, {</span>
+<span class="source-line" id="L181"><a class="ln" href="#L181">181</a>        turnId: input.turn.turnId,</span>
+<span class="source-line" id="L182"><a class="ln" href="#L182">182</a>        messages: structuredClone(run.state.messages),</span>
+<span class="source-line" id="L183"><a class="ln" href="#L183">183</a>      });</span>
+<span class="source-line" id="L184"><a class="ln" href="#L184">184</a>      run.state.messages.push(...preparationHooks.messages);</span>
+<span class="source-line" id="L185"><a class="ln" href="#L185">185</a>      // 等待钩子期间取消时，复用循环入口的 aborted 收尾，不再进入准备阶段。</span>
+<span class="source-line" id="L186"><a class="ln" href="#L186">186</a>      if (input.execution?.abortSignal?.aborted) continue;</span>
+<span class="source-line" id="L187"><a class="ln" href="#L187">187</a>      const preparationBlock = findLifecycleBlock(preparationHooks);</span>
+<span class="source-line" id="L188"><a class="ln" href="#L188">188</a>      if (preparationBlock) {</span>
+<span class="source-line" id="L189"><a class="ln" href="#L189">189</a>        const error = agentError(&quot;agent_unsupported_feature&quot;, preparationBlock.reason);</span>
+<span class="source-line" id="L190"><a class="ln" href="#L190">190</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L191"><a class="ln" href="#L191">191</a>          type: &quot;error&quot;,</span>
+<span class="source-line" id="L192"><a class="ln" href="#L192">192</a>          stopReason: &quot;tool_error&quot;,</span>
+<span class="source-line" id="L193"><a class="ln" href="#L193">193</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L194"><a class="ln" href="#L194">194</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L195"><a class="ln" href="#L195">195</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L196"><a class="ln" href="#L196">196</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L197"><a class="ln" href="#L197">197</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L198"><a class="ln" href="#L198">198</a>          structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L199"><a class="ln" href="#L199">199</a>          errors: [error],</span>
+<span class="source-line" id="L200"><a class="ln" href="#L200">200</a>        });</span>
+<span class="source-line" id="L201"><a class="ln" href="#L201">201</a>        yield await emitStatus(createLifecycleBlockedStatus({ error, stage: &quot;before_request_preparation&quot; }));</span>
+<span class="source-line" id="L202"><a class="ln" href="#L202">202</a>        return yield* run.finalizer.complete(result, run.state.messages, true, error);</span>
+<span class="source-line" id="L203"><a class="ln" href="#L203">203</a>      }</span>
+<span class="source-line" id="L204"><a class="ln" href="#L204">204</a></span>
+<span class="source-line" id="L205"><a class="ln" href="#L205">205</a>      // 阶段 2–3：准备模块处理压缩与路由；主循环接收工作窗口并决定是否终止。</span>
+<span class="source-line" id="L206"><a class="ln" href="#L206">206</a>      const modelContext = {</span>
+<span class="source-line" id="L207"><a class="ln" href="#L207">207</a>        invocationId: `${run.executionRunId}:model:${++modelInvocationSequence}`,</span>
+<span class="source-line" id="L208"><a class="ln" href="#L208">208</a>        sessionId: input.turn.sessionId,</span>
+<span class="source-line" id="L209"><a class="ln" href="#L209">209</a>        turnId: input.turn.turnId,</span>
+<span class="source-line" id="L210"><a class="ln" href="#L210">210</a>        runId: run.executionRunId,</span>
+<span class="source-line" id="L211"><a class="ln" href="#L211">211</a>        operationId: input.execution?.identity?.operationId,</span>
+<span class="source-line" id="L212"><a class="ln" href="#L212">212</a>        idempotencyKey: input.execution?.identity?.idempotencyKey,</span>
+<span class="source-line" id="L213"><a class="ln" href="#L213">213</a>        operationDeadline: input.execution?.identity?.operationDeadline,</span>
+<span class="source-line" id="L214"><a class="ln" href="#L214">214</a>        workspaceId: input.execution?.workspaceId,</span>
+<span class="source-line" id="L215"><a class="ln" href="#L215">215</a>        storageConfigVersion: input.execution?.storageConfigVersion,</span>
+<span class="source-line" id="L216"><a class="ln" href="#L216">216</a>        invocationLogSink: input.host?.invocationLogSink,</span>
+<span class="source-line" id="L217"><a class="ln" href="#L217">217</a>        abortSignal: input.execution?.abortSignal,</span>
+<span class="source-line" id="L218"><a class="ln" href="#L218">218</a></span>
+<span class="source-line" id="L219"><a class="ln" href="#L219">219</a>      };</span>
+<span class="source-line" id="L220"><a class="ln" href="#L220">220</a>      const preparation = yield* this.requestPreparation.prepare(input, run.state.messages, modelContext);</span>
+<span class="source-line" id="L221"><a class="ln" href="#L221">221</a>      run.state.messages = preparation.messages;</span>
+<span class="source-line" id="L222"><a class="ln" href="#L222">222</a>      if (preparation.type === &quot;context_overflow&quot;) {</span>
+<span class="source-line" id="L223"><a class="ln" href="#L223">223</a>        const outcome = yield* stopAfterCompactionOverflow(input, preparation.compact, run.state.messages, run.state.finalMessage, {</span>
+<span class="source-line" id="L224"><a class="ln" href="#L224">224</a>          lifecycle: this.lifecycle, emitStatus, now: this.now,</span>
+<span class="source-line" id="L225"><a class="ln" href="#L225">225</a>        });</span>
+<span class="source-line" id="L226"><a class="ln" href="#L226">226</a>        return yield* run.finalizer.completeStop(outcome, {</span>
+<span class="source-line" id="L227"><a class="ln" href="#L227">227</a>          usage: run.state.usage, permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L228"><a class="ln" href="#L228">228</a>          turns: run.state.turnCount, startedAt: run.startedAt, structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L229"><a class="ln" href="#L229">229</a>        });</span>
+<span class="source-line" id="L230"><a class="ln" href="#L230">230</a>      }</span>
+<span class="source-line" id="L231"><a class="ln" href="#L231">231</a>      if (preparation.type === &quot;aborted&quot;) {</span>
+<span class="source-line" id="L232"><a class="ln" href="#L232">232</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L233"><a class="ln" href="#L233">233</a>          type: &quot;aborted&quot;,</span>
+<span class="source-line" id="L234"><a class="ln" href="#L234">234</a>          stopReason: &quot;aborted_streaming&quot;,</span>
+<span class="source-line" id="L235"><a class="ln" href="#L235">235</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L236"><a class="ln" href="#L236">236</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L237"><a class="ln" href="#L237">237</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L238"><a class="ln" href="#L238">238</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L239"><a class="ln" href="#L239">239</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L240"><a class="ln" href="#L240">240</a>        });</span>
+<span class="source-line" id="L241"><a class="ln" href="#L241">241</a>        const status = createAbortStatus();</span>
+<span class="source-line" id="L242"><a class="ln" href="#L242">242</a>        if (status) {</span>
+<span class="source-line" id="L243"><a class="ln" href="#L243">243</a>          yield await emitStatus(status);</span>
+<span class="source-line" id="L244"><a class="ln" href="#L244">244</a>        }</span>
+<span class="source-line" id="L245"><a class="ln" href="#L245">245</a>        return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;);</span>
+<span class="source-line" id="L246"><a class="ln" href="#L246">246</a>      }</span>
+<span class="source-line" id="L247"><a class="ln" href="#L247">247</a>      const { prepared, routedMaxOutputTokens } = preparation;</span>
+<span class="source-line" id="L248"><a class="ln" href="#L248">248</a>      const request = prepared.request;</span>
+<span class="source-line" id="L249"><a class="ln" href="#L249">249</a>      const decision = { provider: prepared.provider, model: prepared.model };</span>
+<span class="source-line" id="L250"><a class="ln" href="#L250">250</a>      const ctx = this.capabilities.contextCompaction;</span>
+<span class="source-line" id="L251"><a class="ln" href="#L251">251</a></span>
+<span class="source-line" id="L252"><a class="ln" href="#L252">252</a>      // 阶段 4：流模块转发事件并组装响应；本层处理取消、错误与恢复。</span>
+<span class="source-line" id="L253"><a class="ln" href="#L253">253</a>      const response = yield* streamModelResponse(</span>
+<span class="source-line" id="L254"><a class="ln" href="#L254">254</a>        prepared, modelContext, this.modelPort, this.modelState, this.capabilities.model.budget,</span>
+<span class="source-line" id="L255"><a class="ln" href="#L255">255</a>      );</span>
+<span class="source-line" id="L256"><a class="ln" href="#L256">256</a>      const { assembled, requestInputEstimate } = response;</span>
+<span class="source-line" id="L257"><a class="ln" href="#L257">257</a>      const accounting = await this.modelPort.settleInvocation?.({ prepared, context: modelContext });</span>
+<span class="source-line" id="L258"><a class="ln" href="#L258">258</a>      const budgetDecision = accounting ? await run.budget.recordInvocation(accounting) : undefined;</span>
+<span class="source-line" id="L259"><a class="ln" href="#L259">259</a></span>
+<span class="source-line" id="L260"><a class="ln" href="#L260">260</a>      // 流可能在取消后正常结束而不抛错，因此消费组装结果前仍需检查取消。</span>
+<span class="source-line" id="L261"><a class="ln" href="#L261">261</a>      if (input.execution?.abortSignal?.aborted) {</span>
+<span class="source-line" id="L262"><a class="ln" href="#L262">262</a>        return yield* completeAbortedResponse(input, assembled, run, createAbortStatus);</span>
+<span class="source-line" id="L263"><a class="ln" href="#L263">263</a>      }</span>
+<span class="source-line" id="L264"><a class="ln" href="#L264">264</a></span>
+<span class="source-line" id="L265"><a class="ln" href="#L265">265</a>      const assistantMessage = assembled.message;</span>
+<span class="source-line" id="L266"><a class="ln" href="#L266">266</a>      const toolCalls = collectToolCalls(assistantMessage);</span>
+<span class="source-line" id="L267"><a class="ln" href="#L267">267</a>      const budgetUsage = !run.budget.tracksBudget</span>
+<span class="source-line" id="L268"><a class="ln" href="#L268">268</a>        ? assembled.usage</span>
+<span class="source-line" id="L269"><a class="ln" href="#L269">269</a>        : resolveBudgetUsage(assembled.usage, requestInputEstimate, assistantMessage);</span>
+<span class="source-line" id="L270"><a class="ln" href="#L270">270</a>      run.state.usage = mergeUsage(run.state.usage, budgetUsage);</span>
+<span class="source-line" id="L271"><a class="ln" href="#L271">271</a>      run.state.finalMessage = assistantMessage;</span>
+<span class="source-line" id="L272"><a class="ln" href="#L272">272</a>      run.state.messages = run.recovery.consumePrompts(run.state.messages);</span>
+<span class="source-line" id="L273"><a class="ln" href="#L273">273</a></span>
+<span class="source-line" id="L274"><a class="ln" href="#L274">274</a>      // 阶段 5：执行外部预算策略的停止决定；不在循环内计价或判断额度。</span>
+<span class="source-line" id="L275"><a class="ln" href="#L275">275</a>      if (budgetDecision?.stop) {</span>
+<span class="source-line" id="L276"><a class="ln" href="#L276">276</a>        const { error, statusEvent, stopReason } = budgetDecision.stop;</span>
+<span class="source-line" id="L277"><a class="ln" href="#L277">277</a>        const safeMessage = safeFinalTextMessage(</span>
+<span class="source-line" id="L278"><a class="ln" href="#L278">278</a>          assistantMessage,</span>
+<span class="source-line" id="L279"><a class="ln" href="#L279">279</a>          toolCalls,</span>
+<span class="source-line" id="L280"><a class="ln" href="#L280">280</a>        );</span>
+<span class="source-line" id="L281"><a class="ln" href="#L281">281</a>        run.state.finalMessage = safeMessage;</span>
+<span class="source-line" id="L282"><a class="ln" href="#L282">282</a>        if (safeMessage) {</span>
+<span class="source-line" id="L283"><a class="ln" href="#L283">283</a>          run.state.messages.push(safeMessage);</span>
+<span class="source-line" id="L284"><a class="ln" href="#L284">284</a>          yield { type: &quot;assistant_message&quot;, sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: safeMessage };</span>
+<span class="source-line" id="L285"><a class="ln" href="#L285">285</a>          await input.host?.persistence?.onDurableMessage?.(safeMessage);</span>
+<span class="source-line" id="L286"><a class="ln" href="#L286">286</a>        }</span>
+<span class="source-line" id="L287"><a class="ln" href="#L287">287</a>        await this.lifecycle.dispatchLifecycle(input, &quot;StopFailure&quot;, { error: error.message });</span>
+<span class="source-line" id="L288"><a class="ln" href="#L288">288</a>        yield { type: &quot;stop_failure&quot;, sessionId: input.turn.sessionId, turnId: input.turn.turnId, error: error.message };</span>
+<span class="source-line" id="L289"><a class="ln" href="#L289">289</a>        yield await emitStatus({</span>
+<span class="source-line" id="L290"><a class="ln" href="#L290">290</a>          event: statusEvent,</span>
+<span class="source-line" id="L291"><a class="ln" href="#L291">291</a>          kind: &quot;error&quot;,</span>
+<span class="source-line" id="L292"><a class="ln" href="#L292">292</a>          text: error.message,</span>
+<span class="source-line" id="L293"><a class="ln" href="#L293">293</a>          detail: error.details as Record&lt;string, unknown&gt;,</span>
+<span class="source-line" id="L294"><a class="ln" href="#L294">294</a>        });</span>
+<span class="source-line" id="L295"><a class="ln" href="#L295">295</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L296"><a class="ln" href="#L296">296</a>          type: &quot;error&quot;,</span>
+<span class="source-line" id="L297"><a class="ln" href="#L297">297</a>          stopReason,</span>
+<span class="source-line" id="L298"><a class="ln" href="#L298">298</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L299"><a class="ln" href="#L299">299</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L300"><a class="ln" href="#L300">300</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L301"><a class="ln" href="#L301">301</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L302"><a class="ln" href="#L302">302</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L303"><a class="ln" href="#L303">303</a>          structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L304"><a class="ln" href="#L304">304</a>          errors: [error],</span>
+<span class="source-line" id="L305"><a class="ln" href="#L305">305</a>        });</span>
+<span class="source-line" id="L306"><a class="ln" href="#L306">306</a>        yield { type: &quot;turn_failed&quot;, sessionId: input.turn.sessionId, turnId: input.turn.turnId, error };</span>
+<span class="source-line" id="L307"><a class="ln" href="#L307">307</a>        return yield* run.finalizer.complete(result, run.state.messages, true);</span>
+<span class="source-line" id="L308"><a class="ln" href="#L308">308</a>      }</span>
+<span class="source-line" id="L309"><a class="ln" href="#L309">309</a>      if (response.type === &quot;thrown&quot;) {</span>
+<span class="source-line" id="L310"><a class="ln" href="#L310">310</a>        const error = response.error;</span>
+<span class="source-line" id="L311"><a class="ln" href="#L311">311</a>        if (input.execution?.abortSignal?.aborted) {</span>
+<span class="source-line" id="L312"><a class="ln" href="#L312">312</a>          return yield* completeAbortedResponse(input, assembled, run);</span>
+<span class="source-line" id="L313"><a class="ln" href="#L313">313</a>        }</span>
+<span class="source-line" id="L314"><a class="ln" href="#L314">314</a>        const outcome = yield* run.recovery.afterModelThrown({</span>
+<span class="source-line" id="L315"><a class="ln" href="#L315">315</a>          input, messages: run.state.messages, finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L316"><a class="ln" href="#L316">316</a>        }, error, createAbortStatus);</span>
+<span class="source-line" id="L317"><a class="ln" href="#L317">317</a>        return yield* run.finalizer.completeStop(outcome, {</span>
+<span class="source-line" id="L318"><a class="ln" href="#L318">318</a>          usage: run.state.usage, permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L319"><a class="ln" href="#L319">319</a>          turns: run.state.turnCount, startedAt: run.startedAt, structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L320"><a class="ln" href="#L320">320</a>        });</span>
+<span class="source-line" id="L321"><a class="ln" href="#L321">321</a>      }</span>
+<span class="source-line" id="L322"><a class="ln" href="#L322">322</a></span>
+<span class="source-line" id="L323"><a class="ln" href="#L323">323</a></span>
+<span class="source-line" id="L324"><a class="ln" href="#L324">324</a>      // 阶段 6：恢复模块处理响应完整性；主循环决定继续请求或终止。</span>
+<span class="source-line" id="L325"><a class="ln" href="#L325">325</a>      {</span>
+<span class="source-line" id="L326"><a class="ln" href="#L326">326</a>        const recovered = yield* run.recovery.beforeMessageCommit({</span>
+<span class="source-line" id="L327"><a class="ln" href="#L327">327</a>          input, messages: run.state.messages, finalMessage: run.state.finalMessage, assembled, assistantMessage, toolCalls, request, decision, routedMaxOutputTokens,</span>
+<span class="source-line" id="L328"><a class="ln" href="#L328">328</a>        });</span>
+<span class="source-line" id="L329"><a class="ln" href="#L329">329</a>        run.state.messages = recovered.messages;</span>
+<span class="source-line" id="L330"><a class="ln" href="#L330">330</a>        run.state.finalMessage = recovered.finalMessage;</span>
+<span class="source-line" id="L331"><a class="ln" href="#L331">331</a>        if (recovered.type === &quot;stop&quot;) {</span>
+<span class="source-line" id="L332"><a class="ln" href="#L332">332</a>          return yield* run.finalizer.completeStop(recovered, {</span>
+<span class="source-line" id="L333"><a class="ln" href="#L333">333</a>            usage: run.state.usage, permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L334"><a class="ln" href="#L334">334</a>            turns: run.state.turnCount, startedAt: run.startedAt, structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L335"><a class="ln" href="#L335">335</a>          });</span>
+<span class="source-line" id="L336"><a class="ln" href="#L336">336</a>        }</span>
+<span class="source-line" id="L337"><a class="ln" href="#L337">337</a>        if (recovered.type === &quot;retry&quot;) continue;</span>
+<span class="source-line" id="L338"><a class="ln" href="#L338">338</a>      }</span>
+<span class="source-line" id="L339"><a class="ln" href="#L339">339</a></span>
+<span class="source-line" id="L340"><a class="ln" href="#L340">340</a>      // 通过前面的完整性检查后进入消息历史；后续错误恢复可能再裁剪工作上下文。</span>
+<span class="source-line" id="L341"><a class="ln" href="#L341">341</a>      run.state.messages.push(assistantMessage);</span>
+<span class="source-line" id="L342"><a class="ln" href="#L342">342</a>      yield { type: &quot;assistant_message&quot;, sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: assistantMessage };</span>
+<span class="source-line" id="L343"><a class="ln" href="#L343">343</a>      await input.host?.persistence?.onDurableMessage?.(assistantMessage);</span>
+<span class="source-line" id="L344"><a class="ln" href="#L344">344</a></span>
+<span class="source-line" id="L345"><a class="ln" href="#L345">345</a>      {</span>
+<span class="source-line" id="L346"><a class="ln" href="#L346">346</a>        const recovered = yield* run.recovery.afterModelError({</span>
+<span class="source-line" id="L347"><a class="ln" href="#L347">347</a>          input, messages: run.state.messages, finalMessage: run.state.finalMessage, assembled, assistantMessage, toolCalls, request, decision, routedMaxOutputTokens,</span>
+<span class="source-line" id="L348"><a class="ln" href="#L348">348</a></span>
+<span class="source-line" id="L349"><a class="ln" href="#L349">349</a>        });</span>
+<span class="source-line" id="L350"><a class="ln" href="#L350">350</a>        run.state.messages = recovered.messages;</span>
+<span class="source-line" id="L351"><a class="ln" href="#L351">351</a>        run.state.finalMessage = recovered.finalMessage;</span>
+<span class="source-line" id="L352"><a class="ln" href="#L352">352</a>        if (recovered.type === &quot;stop&quot;) {</span>
+<span class="source-line" id="L353"><a class="ln" href="#L353">353</a>          return yield* run.finalizer.completeStop(recovered, {</span>
+<span class="source-line" id="L354"><a class="ln" href="#L354">354</a>            usage: run.state.usage, permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L355"><a class="ln" href="#L355">355</a>            turns: run.state.turnCount, startedAt: run.startedAt, structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L356"><a class="ln" href="#L356">356</a>          });</span>
+<span class="source-line" id="L357"><a class="ln" href="#L357">357</a>        }</span>
+<span class="source-line" id="L358"><a class="ln" href="#L358">358</a>        if (recovered.type === &quot;retry&quot;) continue;</span>
+<span class="source-line" id="L359"><a class="ln" href="#L359">359</a>      }</span>
+<span class="source-line" id="L360"><a class="ln" href="#L360">360</a></span>
+<span class="source-line" id="L361"><a class="ln" href="#L361">361</a>      // 阶段 7A：无工具调用时检查续写、大文件修复和新 steer，之后才进入 Stop 钩子。</span>
+<span class="source-line" id="L362"><a class="ln" href="#L362">362</a>      if (toolCalls.length === 0) {</span>
+<span class="source-line" id="L363"><a class="ln" href="#L363">363</a>        const assistantText = textFromMessage(assistantMessage);</span>
+<span class="source-line" id="L364"><a class="ln" href="#L364">364</a></span>
+<span class="source-line" id="L365"><a class="ln" href="#L365">365</a>        const recovered = yield* run.recovery.beforeNaturalStop({</span>
+<span class="source-line" id="L366"><a class="ln" href="#L366">366</a>          input, messages: run.state.messages, finalMessage: run.state.finalMessage, assembled, assistantMessage, toolCalls, request, decision, routedMaxOutputTokens,</span>
+<span class="source-line" id="L367"><a class="ln" href="#L367">367</a></span>
+<span class="source-line" id="L368"><a class="ln" href="#L368">368</a>        });</span>
+<span class="source-line" id="L369"><a class="ln" href="#L369">369</a>        run.state.messages = recovered.messages;</span>
+<span class="source-line" id="L370"><a class="ln" href="#L370">370</a>        run.state.finalMessage = recovered.finalMessage;</span>
+<span class="source-line" id="L371"><a class="ln" href="#L371">371</a>        if (recovered.type === &quot;stop&quot;) {</span>
+<span class="source-line" id="L372"><a class="ln" href="#L372">372</a>          return yield* run.finalizer.completeStop(recovered, {</span>
+<span class="source-line" id="L373"><a class="ln" href="#L373">373</a>            usage: run.state.usage, permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L374"><a class="ln" href="#L374">374</a>            turns: run.state.turnCount, startedAt: run.startedAt, structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L375"><a class="ln" href="#L375">375</a>          });</span>
+<span class="source-line" id="L376"><a class="ln" href="#L376">376</a>        }</span>
+<span class="source-line" id="L377"><a class="ln" href="#L377">377</a>        if (recovered.type === &quot;retry&quot;) continue;</span>
+<span class="source-line" id="L378"><a class="ln" href="#L378">378</a>        // 结束前接收 steer 也会开启新迭代，必须遵守 maxTurns。</span>
+<span class="source-line" id="L379"><a class="ln" href="#L379">379</a>        // 额度用尽时保留 mailbox 中的指令，由宿主记录为未应用并决定后续处理。</span>
+<span class="source-line" id="L380"><a class="ln" href="#L380">380</a>        const canContinueForSteer = !input.policy?.maxTurns || run.state.turnCount &lt; input.policy?.maxTurns;</span>
+<span class="source-line" id="L381"><a class="ln" href="#L381">381</a>        const terminalSteers = canContinueForSteer</span>
+<span class="source-line" id="L382"><a class="ln" href="#L382">382</a>          ? await input.host?.steer?.drainOrCloseSteerMailbox?.()</span>
+<span class="source-line" id="L383"><a class="ln" href="#L383">383</a>          : undefined;</span>
+<span class="source-line" id="L384"><a class="ln" href="#L384">384</a>        if (terminalSteers &amp;&amp; terminalSteers.messages.length &gt; 0) {</span>
+<span class="source-line" id="L385"><a class="ln" href="#L385">385</a>          for await (const event of applySteerMessages({ ...input.turn, pending: terminalSteers.messages, messages: run.state.messages, steer: input.host?.steer })) {</span>
+<span class="source-line" id="L386"><a class="ln" href="#L386">386</a>            yield event;</span>
+<span class="source-line" id="L387"><a class="ln" href="#L387">387</a>          }</span>
+<span class="source-line" id="L388"><a class="ln" href="#L388">388</a>          run.state.turnCount += 1;</span>
+<span class="source-line" id="L389"><a class="ln" href="#L389">389</a>          yield {</span>
+<span class="source-line" id="L390"><a class="ln" href="#L390">390</a>            type: &quot;turn_continued&quot;,</span>
+<span class="source-line" id="L391"><a class="ln" href="#L391">391</a>            sessionId: input.turn.sessionId,</span>
+<span class="source-line" id="L392"><a class="ln" href="#L392">392</a>            turnId: input.turn.turnId,</span>
+<span class="source-line" id="L393"><a class="ln" href="#L393">393</a>            reason: &quot;user_steer&quot;,</span>
+<span class="source-line" id="L394"><a class="ln" href="#L394">394</a>          };</span>
+<span class="source-line" id="L395"><a class="ln" href="#L395">395</a>          continue;</span>
+<span class="source-line" id="L396"><a class="ln" href="#L396">396</a>        }</span>
+<span class="source-line" id="L397"><a class="ln" href="#L397">397</a></span>
+<span class="source-line" id="L398"><a class="ln" href="#L398">398</a>        // Stop 钩子的阻断效果会转为错误结果；正常结束仍需经过该生命周期检查。</span>
+<span class="source-line" id="L399"><a class="ln" href="#L399">399</a>        const stopHooks = await this.lifecycle.dispatchLifecycle(input, &quot;Stop&quot;, {</span>
+<span class="source-line" id="L400"><a class="ln" href="#L400">400</a>          stopHookActive: false,</span>
+<span class="source-line" id="L401"><a class="ln" href="#L401">401</a>          lastAssistantMessage: textFromMessage(assistantMessage),</span>
+<span class="source-line" id="L402"><a class="ln" href="#L402">402</a>        });</span>
+<span class="source-line" id="L403"><a class="ln" href="#L403">403</a>        yield { type: &quot;stop_requested&quot;, sessionId: input.turn.sessionId, turnId: input.turn.turnId };</span>
+<span class="source-line" id="L404"><a class="ln" href="#L404">404</a>        run.state.messages.push(...stopHooks.messages);</span>
+<span class="source-line" id="L405"><a class="ln" href="#L405">405</a>        const stopBlock = findLifecycleBlock(stopHooks);</span>
+<span class="source-line" id="L406"><a class="ln" href="#L406">406</a>        if (stopBlock) {</span>
+<span class="source-line" id="L407"><a class="ln" href="#L407">407</a>          const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L408"><a class="ln" href="#L408">408</a>            type: &quot;error&quot;,</span>
+<span class="source-line" id="L409"><a class="ln" href="#L409">409</a>            stopReason: &quot;tool_error&quot;,</span>
+<span class="source-line" id="L410"><a class="ln" href="#L410">410</a>            usage: run.state.usage,</span>
+<span class="source-line" id="L411"><a class="ln" href="#L411">411</a>            permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L412"><a class="ln" href="#L412">412</a>            turns: run.state.turnCount,</span>
+<span class="source-line" id="L413"><a class="ln" href="#L413">413</a>            startedAt: run.startedAt,</span>
+<span class="source-line" id="L414"><a class="ln" href="#L414">414</a>            finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L415"><a class="ln" href="#L415">415</a>            structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L416"><a class="ln" href="#L416">416</a>            errors: [agentError(&quot;agent_unsupported_feature&quot;, stopBlock.reason)],</span>
+<span class="source-line" id="L417"><a class="ln" href="#L417">417</a>          });</span>
+<span class="source-line" id="L418"><a class="ln" href="#L418">418</a>          yield await emitStatus(createLifecycleBlockedStatus({</span>
+<span class="source-line" id="L419"><a class="ln" href="#L419">419</a>            error: result.errors![0]!,</span>
+<span class="source-line" id="L420"><a class="ln" href="#L420">420</a>            stage: &quot;stop&quot;,</span>
+<span class="source-line" id="L421"><a class="ln" href="#L421">421</a>          }));</span>
+<span class="source-line" id="L422"><a class="ln" href="#L422">422</a>          return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;, result.errors![0]!);</span>
+<span class="source-line" id="L423"><a class="ln" href="#L423">423</a>        }</span>
+<span class="source-line" id="L424"><a class="ln" href="#L424">424</a>        const finishStatus = createFinishReasonStatus(assembled.finishReason, assistantText);</span>
+<span class="source-line" id="L425"><a class="ln" href="#L425">425</a>        if (finishStatus) {</span>
+<span class="source-line" id="L426"><a class="ln" href="#L426">426</a>          yield await emitStatus(finishStatus);</span>
+<span class="source-line" id="L427"><a class="ln" href="#L427">427</a>        }</span>
+<span class="source-line" id="L428"><a class="ln" href="#L428">428</a></span>
+<span class="source-line" id="L429"><a class="ln" href="#L429">429</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L430"><a class="ln" href="#L430">430</a>          type: &quot;success&quot;,</span>
+<span class="source-line" id="L431"><a class="ln" href="#L431">431</a>          stopReason: &quot;completed&quot;,</span>
+<span class="source-line" id="L432"><a class="ln" href="#L432">432</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L433"><a class="ln" href="#L433">433</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L434"><a class="ln" href="#L434">434</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L435"><a class="ln" href="#L435">435</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L436"><a class="ln" href="#L436">436</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L437"><a class="ln" href="#L437">437</a>          structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L438"><a class="ln" href="#L438">438</a>        });</span>
+<span class="source-line" id="L439"><a class="ln" href="#L439">439</a>        return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;);</span>
+<span class="source-line" id="L440"><a class="ln" href="#L440">440</a>      }</span>
+<span class="source-line" id="L441"><a class="ln" href="#L441">441</a></span>
+<span class="source-line" id="L442"><a class="ln" href="#L442">442</a>      // 阶段 7B：执行工具批次；等待期间持续转发进度和子代理状态。</span>
+<span class="source-line" id="L443"><a class="ln" href="#L443">443</a>      yield { type: &quot;tool_calls_detected&quot;, sessionId: input.turn.sessionId, turnId: input.turn.turnId, calls: toolCalls };</span>
+<span class="source-line" id="L444"><a class="ln" href="#L444">444</a>      if (input.execution?.abortSignal?.aborted) {</span>
+<span class="source-line" id="L445"><a class="ln" href="#L445">445</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L446"><a class="ln" href="#L446">446</a>          type: &quot;aborted&quot;,</span>
+<span class="source-line" id="L447"><a class="ln" href="#L447">447</a>          stopReason: &quot;aborted_streaming&quot;,</span>
+<span class="source-line" id="L448"><a class="ln" href="#L448">448</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L449"><a class="ln" href="#L449">449</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L450"><a class="ln" href="#L450">450</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L451"><a class="ln" href="#L451">451</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L452"><a class="ln" href="#L452">452</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L453"><a class="ln" href="#L453">453</a>        });</span>
+<span class="source-line" id="L454"><a class="ln" href="#L454">454</a>        return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;);</span>
+<span class="source-line" id="L455"><a class="ln" href="#L455">455</a>      }</span>
+<span class="source-line" id="L456"><a class="ln" href="#L456">456</a></span>
+<span class="source-line" id="L457"><a class="ln" href="#L457">457</a>      const results = yield* executeToolBatch({</span>
+<span class="source-line" id="L458"><a class="ln" href="#L458">458</a>        contextBuilder: this.toolContextBuilder, tools: this.tools, config: this.config, now: this.now,</span>
+<span class="source-line" id="L459"><a class="ln" href="#L459">459</a>      }, input, toolCalls, assembled, {</span>
+<span class="source-line" id="L460"><a class="ln" href="#L460">460</a>        sessionId: input.turn.sessionId, turnId: input.turn.turnId, runId: run.executionRunId,</span>
+<span class="source-line" id="L461"><a class="ln" href="#L461">461</a>        operationDeadline: input.execution?.identity?.operationDeadline, abortSignal: input.execution?.abortSignal,</span>
+<span class="source-line" id="L462"><a class="ln" href="#L462">462</a>      });</span>
+<span class="source-line" id="L463"><a class="ln" href="#L463">463</a>      if (input.execution?.abortSignal?.aborted) {</span>
+<span class="source-line" id="L464"><a class="ln" href="#L464">464</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L465"><a class="ln" href="#L465">465</a>          type: &quot;aborted&quot;,</span>
+<span class="source-line" id="L466"><a class="ln" href="#L466">466</a>          stopReason: &quot;aborted_streaming&quot;,</span>
+<span class="source-line" id="L467"><a class="ln" href="#L467">467</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L468"><a class="ln" href="#L468">468</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L469"><a class="ln" href="#L469">469</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L470"><a class="ln" href="#L470">470</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L471"><a class="ln" href="#L471">471</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L472"><a class="ln" href="#L472">472</a>        });</span>
+<span class="source-line" id="L473"><a class="ln" href="#L473">473</a>        return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;);</span>
+<span class="source-line" id="L474"><a class="ln" href="#L474">474</a>      }</span>
+<span class="source-line" id="L475"><a class="ln" href="#L475">475</a>      const committed = yield* commitToolBatch({</span>
+<span class="source-line" id="L476"><a class="ln" href="#L476">476</a>        config: this.config, now: this.now, eventPump: this.eventPump,</span>
+<span class="source-line" id="L477"><a class="ln" href="#L477">477</a>        contextToolResults: this.capabilities.contextToolResults,</span>
+<span class="source-line" id="L478"><a class="ln" href="#L478">478</a>      }, input, { messages: run.state.messages, finalMessage: run.state.finalMessage, permissionDenials: run.state.permissionDenials, structuredOutput: run.state.structuredOutput }, toolCalls, results, assembled, run.recovery);</span>
+<span class="source-line" id="L479"><a class="ln" href="#L479">479</a>      run.state.messages = committed.messages;</span>
+<span class="source-line" id="L480"><a class="ln" href="#L480">480</a>      run.state.finalMessage = committed.finalMessage;</span>
+<span class="source-line" id="L481"><a class="ln" href="#L481">481</a>      run.state.permissionDenials = committed.permissionDenials;</span>
+<span class="source-line" id="L482"><a class="ln" href="#L482">482</a>      run.state.structuredOutput = committed.structuredOutput;</span>
+<span class="source-line" id="L483"><a class="ln" href="#L483">483</a>      if (committed.type === &quot;stop&quot;) {</span>
+<span class="source-line" id="L484"><a class="ln" href="#L484">484</a>        return yield* run.finalizer.completeStop(committed, {</span>
+<span class="source-line" id="L485"><a class="ln" href="#L485">485</a>          usage: run.state.usage, permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L486"><a class="ln" href="#L486">486</a>          turns: run.state.turnCount, startedAt: run.startedAt, structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L487"><a class="ln" href="#L487">487</a>        });</span>
+<span class="source-line" id="L488"><a class="ln" href="#L488">488</a>      }</span>
+<span class="source-line" id="L489"><a class="ln" href="#L489">489</a>      if (committed.type === &quot;retry&quot;) continue;</span>
+<span class="source-line" id="L490"><a class="ln" href="#L490">490</a></span>
+<span class="source-line" id="L491"><a class="ln" href="#L491">491</a>      // 结构化输出可直接作为终态；否则检查迭代上限，再让模型消费本批工具结果。</span>
+<span class="source-line" id="L492"><a class="ln" href="#L492">492</a>      if (this.config.stopOnStructuredOutput &amp;&amp; run.state.structuredOutput !== undefined) {</span>
+<span class="source-line" id="L493"><a class="ln" href="#L493">493</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L494"><a class="ln" href="#L494">494</a>          type: &quot;success&quot;,</span>
+<span class="source-line" id="L495"><a class="ln" href="#L495">495</a>          stopReason: &quot;completed&quot;,</span>
+<span class="source-line" id="L496"><a class="ln" href="#L496">496</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L497"><a class="ln" href="#L497">497</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L498"><a class="ln" href="#L498">498</a>          turns: run.state.turnCount,</span>
+<span class="source-line" id="L499"><a class="ln" href="#L499">499</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L500"><a class="ln" href="#L500">500</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L501"><a class="ln" href="#L501">501</a>          structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L502"><a class="ln" href="#L502">502</a>        });</span>
+<span class="source-line" id="L503"><a class="ln" href="#L503">503</a>        const status = createStructuredOutputCompletedStatus();</span>
+<span class="source-line" id="L504"><a class="ln" href="#L504">504</a>        yield await emitStatus(status);</span>
+<span class="source-line" id="L505"><a class="ln" href="#L505">505</a>        return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;);</span>
+<span class="source-line" id="L506"><a class="ln" href="#L506">506</a>      }</span>
+<span class="source-line" id="L507"><a class="ln" href="#L507">507</a></span>
+<span class="source-line" id="L508"><a class="ln" href="#L508">508</a>      const nextTurnCount = run.state.turnCount + 1;</span>
+<span class="source-line" id="L509"><a class="ln" href="#L509">509</a>      if (input.policy?.maxTurns &amp;&amp; nextTurnCount &gt; input.policy?.maxTurns) {</span>
+<span class="source-line" id="L510"><a class="ln" href="#L510">510</a>        const maxTurnsError = agentError(</span>
+<span class="source-line" id="L511"><a class="ln" href="#L511">511</a>          &quot;agent_max_turns_reached&quot;,</span>
+<span class="source-line" id="L512"><a class="ln" href="#L512">512</a>          `Reached maximum number of turns (${input.policy?.maxTurns}).`,</span>
+<span class="source-line" id="L513"><a class="ln" href="#L513">513</a>          undefined,</span>
+<span class="source-line" id="L514"><a class="ln" href="#L514">514</a>          &quot;Max turn limit reached. Increase maxTurns in config or break the task into smaller steps.&quot;,</span>
+<span class="source-line" id="L515"><a class="ln" href="#L515">515</a>        );</span>
+<span class="source-line" id="L516"><a class="ln" href="#L516">516</a>        const result = run.finalizer.createResult({</span>
+<span class="source-line" id="L517"><a class="ln" href="#L517">517</a>          type: &quot;max_turns&quot;,</span>
+<span class="source-line" id="L518"><a class="ln" href="#L518">518</a>          stopReason: &quot;max_turns&quot;,</span>
+<span class="source-line" id="L519"><a class="ln" href="#L519">519</a>          usage: run.state.usage,</span>
+<span class="source-line" id="L520"><a class="ln" href="#L520">520</a>          permissionDenials: run.state.permissionDenials,</span>
+<span class="source-line" id="L521"><a class="ln" href="#L521">521</a>          turns: nextTurnCount,</span>
+<span class="source-line" id="L522"><a class="ln" href="#L522">522</a>          startedAt: run.startedAt,</span>
+<span class="source-line" id="L523"><a class="ln" href="#L523">523</a>          finalMessage: run.state.finalMessage,</span>
+<span class="source-line" id="L524"><a class="ln" href="#L524">524</a>          structuredOutput: run.state.structuredOutput,</span>
+<span class="source-line" id="L525"><a class="ln" href="#L525">525</a>          errors: [maxTurnsError],</span>
+<span class="source-line" id="L526"><a class="ln" href="#L526">526</a>        });</span>
+<span class="source-line" id="L527"><a class="ln" href="#L527">527</a>        const status = createMaxTurnsStatus({ maxTurns: input.policy?.maxTurns, error: maxTurnsError });</span>
+<span class="source-line" id="L528"><a class="ln" href="#L528">528</a>        yield await emitStatus(status);</span>
+<span class="source-line" id="L529"><a class="ln" href="#L529">529</a>        return yield* run.finalizer.complete(result, run.state.messages, result.type === &quot;error&quot;);</span>
+<span class="source-line" id="L530"><a class="ln" href="#L530">530</a>      }</span>
+<span class="source-line" id="L531"><a class="ln" href="#L531">531</a></span>
+<span class="source-line" id="L532"><a class="ln" href="#L532">532</a>      run.state.turnCount = nextTurnCount;</span>
+<span class="source-line" id="L533"><a class="ln" href="#L533">533</a>      yield { type: &quot;turn_continued&quot;, sessionId: input.turn.sessionId, turnId: input.turn.turnId, reason: &quot;next_turn&quot; };</span>
+<span class="source-line" id="L534"><a class="ln" href="#L534">534</a>    }</span>
+<span class="source-line" id="L535"><a class="ln" href="#L535">535</a>  }</span>
+<span class="source-line" id="L536"><a class="ln" href="#L536">536</a></span>
+<span class="source-line" id="L537"><a class="ln" href="#L537">537</a>  /** 每次 run 唯一的初始化入口；顺序与原内联初始化保持一致。 */</span>
+<span class="source-line" id="L538"><a class="ln" href="#L538">538</a>  private createRunContext(input: AgentLoopInput): RunContext {</span>
+<span class="source-line" id="L539"><a class="ln" href="#L539">539</a>    this.modelState.beginRun();</span>
+<span class="source-line" id="L540"><a class="ln" href="#L540">540</a>    applyRunModeOverride(this.config, input.policy?.runMode);</span>
+<span class="source-line" id="L541"><a class="ln" href="#L541">541</a>    applyAgentPermissionOverrides(this.config, input.policy ?? {});</span>
+<span class="source-line" id="L542"><a class="ln" href="#L542">542</a>    const startedAt = this.now().toISOString();</span>
+<span class="source-line" id="L543"><a class="ln" href="#L543">543</a>    const state: RunContext[&quot;state&quot;] = {</span>
+<span class="source-line" id="L544"><a class="ln" href="#L544">544</a>      messages: [...input.turn.messages], turnCount: 1, usage: {},</span>
+<span class="source-line" id="L545"><a class="ln" href="#L545">545</a>      permissionDenials: [], structuredOutput: undefined, finalMessage: undefined,</span>
+<span class="source-line" id="L546"><a class="ln" href="#L546">546</a>    };</span>
+<span class="source-line" id="L547"><a class="ln" href="#L547">547</a>    const budget = this.capabilities.model.createRunBudget(input.policy);</span>
+<span class="source-line" id="L548"><a class="ln" href="#L548">548</a>    const finalizer = new TurnFinalizer(input, budget, this.capabilities.contextCapture, this.now);</span>
+<span class="source-line" id="L549"><a class="ln" href="#L549">549</a>    const recovery = new RunRecovery({</span>
+<span class="source-line" id="L550"><a class="ln" href="#L550">550</a>      config: this.config, modelState: this.modelState, requests: this.requests,</span>
+<span class="source-line" id="L551"><a class="ln" href="#L551">551</a>      contextCompaction: this.capabilities.contextCompaction, contextRecovery: this.capabilities.contextRecovery,</span>
+<span class="source-line" id="L552"><a class="ln" href="#L552">552</a>      lifecycle: this.lifecycle, eventPump: this.eventPump, now: this.now,</span>
+<span class="source-line" id="L553"><a class="ln" href="#L553">553</a>      uuid: () =&gt; this.capabilities.clock.uuid?.(), emitStatus: status =&gt; finalizer.status(status),</span>
+<span class="source-line" id="L554"><a class="ln" href="#L554">554</a>    });</span>
+<span class="source-line" id="L555"><a class="ln" href="#L555">555</a>    const executionRunId = input.execution?.identity?.runId</span>
+<span class="source-line" id="L556"><a class="ln" href="#L556">556</a>      ?? this.capabilities.clock.uuid?.()</span>
+<span class="source-line" id="L557"><a class="ln" href="#L557">557</a>      ?? `${input.turn.sessionId}:${input.turn.turnId}`;</span>
+<span class="source-line" id="L558"><a class="ln" href="#L558">558</a>    return { state, startedAt, executionRunId, budget, recovery, finalizer };</span>
+<span class="source-line" id="L559"><a class="ln" href="#L559">559</a>  }</span>
+<span class="source-line" id="L560"><a class="ln" href="#L560">560</a></span>
+<span class="source-line" id="L561"><a class="ln" href="#L561">561</a>  private readonly now = (): Date =&gt; this.capabilities.clock.now?.() ?? new Date();</span>
+<span class="source-line" id="L562"><a class="ln" href="#L562">562</a>}</span></div></section>
+<footer>依据当前工作区 AgentLoop.ts 及直接相关输入、状态、请求准备、恢复、工具阶段和收尾模块整理。未运行真实模型或工具任务。原文件：src/agent/loop/AgentLoop.ts。</footer>
+</article></main>
+<script>
+const stages=[
+['入口、追加指令与准备前钩子','先检查 abortSignal；领取并应用 pending steer。BeforeRequestPreparation 接收消息的独立快照，钩子新增消息进入后续预算与压缩。钩子阻断则以错误终止。',153],
+['把工作上下文变成可执行请求','构造含 invocationId 的 modelContext，委托 requestPreparation.prepare 处理压缩、路由和请求准备。用返回的 messages 更新工作窗口；context_overflow 或 aborted 进入收尾。',205],
+['消费模型流，再接受预算策略的决定','streamModelResponse 转发流事件并组装响应；settleInvocation 提供核算信息。检查取消、汇总 usage，再执行预算 stop 决定；直接抛错则进入 afterModelThrown。',251],
+['先验证，再提交，再检查模型错误','beforeMessageCommit 可返回 retry / stop；通过后才 push assistantMessage、输出事件并调用持久化。接着 afterModelError 仍可能裁剪上下文、恢复重试或停止。',322],
+['无工具：先确认能否结束','beforeNaturalStop 检查续写和修复；若轮次允许且领取到末尾 steer，turnCount 加一并继续。否则调用 Stop 钩子，通过后构造 success / completed。',358],
+['有工具：执行与提交分成两个阶段','executeToolBatch 执行工具并转发进度，取消检查通过才 commitToolBatch。回写消息、权限拒绝和结构化输出；恢复可重试/停止。随后检查结构化终态、maxTurns，或增加轮次继续。',438]
+];
+const scenarios={
+text:['完整文本 → 正常收尾',['准备请求，模型返回无工具调用的文本。','提交前检查通过，输出并保存 assistant 消息。','自然停止恢复不要求继续，末尾没有新的 steer。','Stop 钩子通过 → success / completed → turn_completed。'],'前提：无取消、预算停止或生命周期阻断。'],
+tool:['模型 → 工具 → 模型',['第一轮模型返回工具调用；assistant 消息先提交。','executeToolBatch 执行；通过取消检查后提交工具结果。','没有恢复重试或结构化终态，轮次未超上限 → turnCount 加一。','下一轮模型读取工具结果，输出完整文本并正常结束。'],'工具结果进入工作上下文后，模型才能在下一次请求中使用。'],
+retry:['恢复重试 → 回到入口',['模型返回响应，完成使用量汇总。','beforeMessageCommit 返回 retry，并给出更新后的 messages / finalMessage。','直接 continue，重新检查取消、领取 steer、准备请求。','此分支没有执行正常 assistant 消息提交，也没有增加 turnCount。'],'仅演示提交前恢复；提交后错误恢复的消息顺序不同。'],
+steer:['即将停止 → 追加一轮',['模型返回文本，自然停止恢复允许结束。','轮次尚有余量，drainOrCloseSteerMailbox 领取到追加指令。','应用 steer，turnCount 加一，输出 reason=user_steer 的 turn_continued。','回到循环顶部，下一次模型请求使用更新后的上下文。'],'若轮次额度耗尽，此处不领取 mailbox 中的指令，交宿主处理。'],
+budget:['结算 → 预算停止',['模型流返回，settleInvocation 产生核算信息。','run.budget.recordInvocation 返回 stop 决定。','safeFinalTextMessage 提取可保留文本（若有），并输出、持久化。','执行 StopFailure，输出失败状态，构造 error 结果并收尾。'],'此路径不会进入后续工具执行；计价和额度策略位于外部模块。'],
+limit:['上限 1 → 工具提交后终止',['初始 turnCount = 1，第一轮模型请求产生工具调用。','工具执行和结果提交完成；没有提前终态或恢复重试。','计算 nextTurnCount = 2，大于 maxTurns = 1。','返回 type=max_turns、stopReason=max_turns、turns=2。'],'这里的 turns=2 是代码使用的下一轮计数，不是完成了两轮模型调用。'],
+abort:['模型流结束 → aborted',['模型流即使在取消后正常结束，也可能没有抛异常。','主循环在消费组装结果前再次检查 abortSignal。','交给 completeAbortedResponse 处理该响应与当前运行状态。','从此分支返回，不继续正常消息提交与工具执行。'],'取消在循环入口、准备后、模型后以及工具前后都有相应检查。']
+};
+function showStage(i){const [title,body,line]=stages[i];document.getElementById('stage-detail').innerHTML='<h3>'+title+'</h3><p>'+body+'</p><a href="#L'+line+'">查看源码 L'+line+' →</a>';document.querySelectorAll('[data-stage]').forEach(b=>b.setAttribute('aria-pressed',String(Number(b.dataset.stage)===i)));}
+document.querySelectorAll('[data-stage]').forEach(b=>b.addEventListener('click',()=>showStage(Number(b.dataset.stage))));
+function showScenario(){const [title,steps,note]=scenarios[document.getElementById('scenario').value];document.getElementById('scenario-detail').innerHTML='<h3>'+title+'</h3><ol class="trace">'+steps.map(s=>'<li>'+s+'</li>').join('')+'</ol><p class="small">'+note+'</p>';}
+document.getElementById('scenario').addEventListener('change',showScenario);showStage(0);showScenario();
+</script></body></html>

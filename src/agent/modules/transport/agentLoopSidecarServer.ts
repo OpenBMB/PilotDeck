@@ -1,11 +1,7 @@
 import { createInterface } from "node:readline";
 import type { Writable, Readable } from "node:stream";
-import {
-  serializeAgentLoopModelSessionStateProjection,
-  type AgentLoop,
-  type AgentLoopInput,
-} from "../../loop/AgentLoop.js";
-import { serializeAgentLoopSeedStateProjection } from "../checkpoint/seedStateProjection.js";
+import { type AgentLoop } from "../../loop/AgentLoop.js";
+import type { AgentLoopInput } from "../../loop/AgentLoopInput.js";
 import type { SidecarModuleCall, SidecarModuleCallClient } from "./sidecarPorts.js";
 import { ModuleOperationHost } from "./moduleRuntime.js";
 import { SidecarStreamReplayStore } from "./streamReplayStore.js";
@@ -682,16 +678,7 @@ function writeSidecarLine(output: Writable, line: string): Promise<void> {
 }
 
 function snapshotVolatileState(loop: AgentLoop): Record<string, unknown> {
-  const snapshot = (loop as Partial<Pick<AgentLoop, "snapshotFileState">>).snapshotFileState;
-  const modelSnapshot = (loop as Partial<Pick<AgentLoop, "snapshotModelSessionState">>).snapshotModelSessionState;
-  return {
-    ...(typeof snapshot === "function"
-    ? { seedState: serializeAgentLoopSeedStateProjection(snapshot.call(loop)) }
-    : {}),
-    ...(typeof modelSnapshot === "function"
-      ? { modelState: serializeAgentLoopModelSessionStateProjection(modelSnapshot.call(loop)) }
-      : {}),
-  };
+  return typeof loop.snapshotPluginState === "function" ? { pluginState: loop.snapshotPluginState() } : {};
 }
 
 function earliestDeadline(...values: Array<string | undefined>): number | undefined {
@@ -764,6 +751,7 @@ class SidecarAbortError extends Error {
 function defaultCapabilities(): ModuleCapabilities {
   return {
     capabilitiesVersion: "1",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], cancel: true, resumeSupport: "none", retry: "retry_after_status" },
       { name: "cancel", enabled: true },

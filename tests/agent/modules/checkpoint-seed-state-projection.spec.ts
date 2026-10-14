@@ -2,6 +2,29 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { parseAgentLoopSeedStateProjection } from "../../../src/agent/modules/checkpoint/index.js";
+import { HostToolCheckpoint } from "../../../src/agent/modules/checkpoint/hostToolCheckpoint.js";
+
+test("host checkpoint isolates parent, child and exported snapshots while accumulating read grants", () => {
+  const parent = new HostToolCheckpoint({
+    readFileState: new Map([["/workspace/input.txt", { mtimeMs: 10, kind: "text" }]]),
+    writeSnapshots: new Map([["/workspace/output.txt", {
+      absolutePath: "/workspace/output.txt", mtimeMs: 20, contentHash: "original",
+    }]]),
+    allowedReadFiles: ["/workspace/input.txt"],
+  });
+  const snapshot = parent.snapshot();
+  const child = new HostToolCheckpoint(snapshot);
+  child.readFileState.get("/workspace/input.txt")!.mtimeMs = 99;
+  child.writeSnapshots.get("/workspace/output.txt")!.contentHash = "child";
+  child.allowReadFiles(["/workspace/child.txt", "/workspace/child.txt"]);
+  snapshot.readFileState!.clear();
+  snapshot.writeSnapshots!.clear();
+  snapshot.allowedReadFiles!.push("/workspace/export.txt");
+  assert.equal(parent.readFileState.get("/workspace/input.txt")?.mtimeMs, 10);
+  assert.equal(parent.writeSnapshots.get("/workspace/output.txt")?.contentHash, "original");
+  assert.deepEqual(parent.snapshot().allowedReadFiles, ["/workspace/input.txt"]);
+  assert.deepEqual(child.snapshot().allowedReadFiles, ["/workspace/input.txt", "/workspace/child.txt"]);
+});
 
 test("checkpoint seed projection validates all AgentLoop file state", () => {
   const projection = {

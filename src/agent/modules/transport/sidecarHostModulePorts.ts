@@ -1,6 +1,8 @@
+import { createHostModelModule, type HostModelRoutingPort, type HostModelModulePort } from "../llm/hostModelModule.js";
+import { finalizeDefaultRequestContext } from "../../request/DefaultRequestPolicy.js";
+import type { RequestPolicyPort } from "../../loop/RequestPolicyPort.js";
 import type { AgentEvent, AgentEventEmitter } from "../../protocol/events.js";
 import type {
-  AgentTurnCapabilities,
   AgentTurnContextPort,
   AuxiliaryModelPort,
   InteractionPort,
@@ -13,16 +15,14 @@ import type {
   ToolExecutionPort,
   ToolResultObserver,
   ModelExecutionPort,
-  AgentTurnRoutingPort,
 } from "../../loop/AgentTurnCapabilities.js";
-import { isNoopAgentTurnContextPort } from "../../loop/AgentTurnCapabilities.js";
 import type { GoalPort } from "../../../goal/protocol/types.js";
 import type { PermissionContext } from "../../../permission/index.js";
 import type { PilotDeckPlanTodoStateHandle } from "../../../tool/protocol/types.js";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../../../tool/index.js";
 import type { AgentExecutionContext, ModuleCallRequest, PreparedModelInvocation } from "../protocol.js";
 import type { CanonicalModelRequest } from "../../../model/index.js";
-import type { AgentLoopInput } from "../../loop/AgentLoop.js";
+import type { AgentLoopInput } from "../../loop/AgentLoopInput.js";
 import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
 import type { HostToolCheckpoint } from "../checkpoint/hostToolCheckpoint.js";
 import type { AgentLoopOperationLedger } from "./operationLedger.js";
@@ -33,14 +33,7 @@ import {
   createSidecarToolRuntimeServices,
 } from "./sidecarToolContext.js";
 
-export type SidecarModelModulePort = Readonly<{
-  execution: ModelExecutionPort;
-  metadata?: ModelMetadataPort;
-  /** Applies host-owned routing policy to an existing prepared invocation. */
-  materializeRequest?: AgentTurnRoutingPort["materializeRequest"];
-  /** Resolves host-owned routing state once for an active sidecar turn. */
-  bindTurn?(input: Readonly<{ sessionId: string; turnId: string }>, execution?: ModelExecutionPort): SidecarModelModulePort;
-}>;
+export type SidecarModelModulePort = HostModelModulePort;
 
 export type SidecarBudgetModulePort = ModelBudgetPort;
 
@@ -128,6 +121,7 @@ export type SidecarToolContextPorts = Readonly<{
 
 /** The only domain composition shape consumed by a sidecar turn. */
 export type SidecarModuleComposition = Readonly<{
+  requestPolicy: Pick<RequestPolicyPort, "finalize">;
   model: SidecarModelModulePort;
   budget?: SidecarBudgetModulePort;
   interaction?: Readonly<{ elicitationAvailable: boolean }>;
@@ -142,13 +136,12 @@ export type SidecarModuleComposition = Readonly<{
 /**
  * Narrow host capability view consumed by one sidecar protocol turn.
  *
- * The sidecar transport never receives AgentTurnCapabilities directly. This
- * adapter is the sole compatibility boundary for native/session composition.
+ * 宿主显式装配模型、工具和策略模块；transport 只消费这些独立端口。
  */
 export type SidecarHostModulePorts = Readonly<{
   model: ModelExecutionPort;
   /** Host-only routing view used to bind model execution per turn. */
-  routing?: Pick<AgentTurnRoutingPort, "invalidateSticky" | "materializeRequest">;
+  routing?: Pick<HostModelRoutingPort, "invalidateSticky" | "materializeRequest">;
   metadata?: ModelMetadataPort;
   budget?: ModelBudgetPort;
   toolExecution: ToolExecutionPort;
@@ -183,7 +176,7 @@ export type SidecarTransportContext = Readonly<{
   transportObserver?: AgentLoopSidecarTransportObserver;
 }>;
 
-/** Project a legacy/native capability facade once, outside sidecar transport. */
+/** 将宿主模块端口装配为一次 sidecar 执行所需的协议服务。 */
 export function createSidecarModuleComposition(
   ports: SidecarHostModulePorts,
 ): SidecarModuleComposition {
@@ -201,7 +194,8 @@ export function createSidecarModuleComposition(
   const permissionContext = createSidecarPermissionRequestContextServices(toolContext);
   const contextIdentity = createSidecarContextRequestIdentityServices(toolContext);
   return Object.freeze({
-    model: createSidecarModelModulePort(ports),
+    requestPolicy: Object.freeze({ finalize: finalizeDefaultRequestContext }),
+    model: createHostModelModule(ports),
     ...(ports.budget ? { budget: ports.budget } : {}),
     ...(ports.interaction?.elicitationAvailable === true || ports.interaction?.elicitation
       ? { interaction: Object.freeze({ elicitationAvailable: true }) }
@@ -234,89 +228,4 @@ export function createSidecarModuleComposition(
       }),
     } : {}),
   });
-}
-
-/** @deprecated Native compatibility projection; compose SidecarHostModulePorts directly for new sidecars. */
-export function createSidecarHostModulePorts(
-  capabilities: AgentTurnCapabilities,
-): SidecarHostModulePorts {
-  return Object.freeze({
-    model: capabilities.model.execution,
-    ...(capabilities.model.routing ? { routing: capabilities.model.routing } : {}),
-    ...(hasModelMetadata(capabilities.model.metadata) ? { metadata: capabilities.model.metadata } : {}),
-    budget: capabilities.model.budget,
-    toolExecution: capabilities.toolExecution,
-    toolResultObserver: capabilities.toolResultObserver,
-    permission: capabilities.permission,
-    ...(isNoopAgentTurnContextPort(capabilities.context) ? {} : { context: capabilities.context }),
-    lifecycle: capabilities.hooks.lifecycle,
-    eventEmitter: capabilities.events.emit,
-    drainEvents: capabilities.events.drain,
-    auxiliaryModel: capabilities.model.auxiliary,
-    interaction: capabilities.interaction,
-    planMode: capabilities.planMode,
-    subagent: capabilities.subagent,
-    goal: capabilities.goal,
-    toolRuntimeServices: capabilities.toolExecution,
-    clock: capabilities.clock,
-  });
-}
-
-function createSidecarModelModulePort(ports: SidecarHostModulePorts): SidecarModelModulePort {
-  const metadata = hasModelMetadata(ports.metadata) ? { metadata: ports.metadata } : {};
-  const materialize = ports.routing?.materializeRequest
-    ? {
-        materializeRequest: (prepared: PreparedModelInvocation, request: CanonicalModelRequest) =>
-          ports.routing!.materializeRequest!.call(ports.routing, prepared, request),
-      }
-    : {};
-  if (!ports.routing?.invalidateSticky) {
-    return Object.freeze({ execution: ports.model, ...metadata, ...materialize });
-  }
-  return Object.freeze({
-    execution: ports.model,
-    ...metadata,
-    bindTurn: ({ sessionId }, recordingExecution?: ModelExecutionPort) => {
-      const model = recordingExecution ?? ports.model;
-      const sticky = ports.routing!.invalidateSticky!(sessionId);
-      let previousTier = sticky?.previousTier;
-      const routeMetadata = (): Record<string, unknown> | undefined => {
-        if (sticky) {
-          return {
-            ...(previousTier ? { previousTier } : {}),
-            ...(sticky.previousProvider ? { previousProvider: sticky.previousProvider } : {}),
-            ...(sticky.previousModel ? { previousModel: sticky.previousModel } : {}),
-          };
-        }
-        return previousTier ? { previousTier } : undefined;
-      };
-      const execution: ModelExecutionPort = Object.freeze({
-        prepare: ({ request, context }) => model.prepare.call(model, {
-          request,
-          context: {
-            ...context,
-            ...(routeMetadata()
-              ? { metadata: { ...context.metadata, ...routeMetadata() } }
-              : {}),
-          },
-        }),
-        async *stream(input) {
-          try {
-            yield* model.stream.call(model, input);
-          } finally {
-            if (!sticky?.orchestrating) previousTier = undefined;
-          }
-        },
-      });
-      return Object.freeze({ execution, ...metadata, ...materialize });
-    },
-  });
-}
-
-function hasModelMetadata(metadata: ModelMetadataPort | undefined): metadata is ModelMetadataPort {
-  return metadata?.getModelMaxContextTokens !== undefined
-    || metadata?.getModelMaxOutputTokens !== undefined
-    || metadata?.getModelTokenLimits !== undefined
-    || metadata?.getModelProtocol !== undefined
-    || metadata?.getModelSupportsPromptCache !== undefined;
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createNativeOneShotSubagentPort } from "../../../src/agent/sub/OneShotSubagentPort.js";
+import { createOneShotSubagentPort } from "../../../src/agent/sub/OneShotSubagentPort.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
 import type { ResolvedSubagentRunRequest, SubagentProvider } from "../../../src/agent/sub/SubagentProvider.js";
@@ -75,7 +75,7 @@ test("one-shot subagent port selects the provider and retains parent lifecycle o
       }),
     },
   };
-  const port = createNativeOneShotSubagentPort({
+  const port = createOneShotSubagentPort({
     config: config(),
     dependencies,
   });
@@ -108,7 +108,7 @@ test("one-shot subagent port disposes a selected sidechain once before recording
   const order: string[] = [];
   let sidechainDisposals = 0;
   const provider = settledProvider();
-  const port = createNativeOneShotSubagentPort({
+  const port = createOneShotSubagentPort({
     config: config(),
     dependencies: oneShotDependencies({
       provider,
@@ -135,7 +135,7 @@ test("one-shot subagent port disposes a selected sidechain once before recording
 
 test("one-shot subagent port disposes a selected sidechain once on provider failure", async () => {
   let sidechainDisposals = 0;
-  const port = createNativeOneShotSubagentPort({
+  const port = createOneShotSubagentPort({
     config: config(),
     dependencies: oneShotDependencies({
       provider: failingProvider(new Error("provider failed")),
@@ -166,7 +166,7 @@ test("one-shot subagent port disposes a selected sidechain once on timeout and p
     await t.test(mode, async () => {
       let sidechainDisposals = 0;
       const parent = new AbortController();
-      const port = createNativeOneShotSubagentPort({
+      const port = createOneShotSubagentPort({
         config: config(),
         dependencies: oneShotDependencies({
           provider: abortAwareProvider(),

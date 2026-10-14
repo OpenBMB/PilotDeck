@@ -61,19 +61,19 @@ class SubagentTraceNormalizationTests(unittest.TestCase):
             "main Gateway client does not expose seed_read_state",
         )
         self.assertIsNone(baseline_not_applicable_reason({"scenarioId": "sidecar_live_model_stream", "suite": "sidecar-production"}))
-        self.assertEqual(baseline_comparison_mode({"scenarioId": "sidecar_budget_limit"}), "unavailable")
+        self.assertEqual(baseline_comparison_mode({"scenarioId": "sidecar_invocation_hook"}), "unavailable")
         self.assertEqual(baseline_comparison_mode({"scenarioId": "pure_text"}), "shared")
 
     def test_unavailable_main_extension_does_not_forge_a_baseline_oracle(self) -> None:
         scenario = {
             "scenarioId": "sidecar_durable_compaction",
             "expected": {"terminalOutcome": "completed"},
-            "expectedByPair": {"pilotdeck-native->pilotdeck-sidecar": {"terminalOutcome": "completed"}},
+            "expectedByPair": {"pilotdeck-baseline-sidecar->pilotdeck-current-sidecar": {"terminalOutcome": "completed"}},
             "expectedByAdapter": {"pilotdeck-sidecar": {"terminalOutcome": "completed"}},
         }
-        baseline = scenario_for_adapter(scenario, "pilotdeck-baseline-native")
+        baseline = scenario_for_adapter(scenario, "pilotdeck-baseline-sidecar")
         self.assertEqual(baseline, scenario)
-        self.assertEqual(scenario_for_adapter(scenario, "pilotdeck-native"), scenario)
+        self.assertEqual(scenario_for_adapter(scenario, "pilotdeck-sidecar"), scenario)
 
     def test_request_output_target_and_terminal_result_type_are_semantic(self) -> None:
         left = [{
@@ -514,10 +514,10 @@ class SubagentTraceNormalizationTests(unittest.TestCase):
         scenario = {"baselineComparison": {
             "mode": "extension",
             "allowedDifferencesByAdapter": {
-                "pilotdeck-current-native": [{
+                "pilotdeck-current-sidecar": [{
                     "pathSuffix": "resultType", "baseline": None, "current": "aborted",
                 }],
-                "pilotdeck-current-sidecar": [],
+                "other-adapter": [],
             },
         }}
         difference = type("Difference", (), {
@@ -526,12 +526,12 @@ class SubagentTraceNormalizationTests(unittest.TestCase):
         self.assertTrue(declared_extension_matches(
             scenario,
             [difference],
-            adapter="pilotdeck-current-native",
+            adapter="pilotdeck-current-sidecar",
         ))
         self.assertFalse(declared_extension_matches(
             scenario,
             [difference],
-            adapter="pilotdeck-current-sidecar",
+            adapter="other-adapter",
         ))
 
     def test_partial_order_extension_contract_cannot_match_the_wrong_side(self) -> None:

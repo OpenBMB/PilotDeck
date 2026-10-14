@@ -1,0 +1,6 @@
+{
+  "name": "example-loop-context",
+  "version": "1.0.0",
+  "description": "Inject configured context before a model request.",
+  "agentLoop": { "apiVersion": 2, "entry": "./agent-loop.mjs" }
+}

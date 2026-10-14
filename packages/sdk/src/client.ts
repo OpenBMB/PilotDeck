@@ -604,24 +604,9 @@ function validateOptions(options: PilotDeckOptions): void {
   if (options.maxTurns !== undefined && (!Number.isInteger(options.maxTurns) || options.maxTurns <= 0)) {
     throw new PilotDeckError({ code: "validation_error", message: "maxTurns must be a positive integer." });
   }
-  if (options.maxBudgetUsd !== undefined && (!Number.isFinite(options.maxBudgetUsd) || options.maxBudgetUsd <= 0)) {
-    throw new PilotDeckError({ code: "validation_error", message: "maxBudgetUsd must be a positive finite number." });
-  }
-  if (options.taskBudget !== undefined
-    && (typeof options.taskBudget !== "object" || options.taskBudget === null
-      || !Number.isFinite(options.taskBudget.total) || options.taskBudget.total <= 0)) {
-    throw new PilotDeckError({ code: "validation_error", message: "taskBudget.total must be a positive finite USD amount." });
-  }
-  if (options.taskBudget?.scope !== undefined
-    && options.taskBudget.scope !== "session" && options.taskBudget.scope !== "project") {
-    throw new PilotDeckError({ code: "validation_error", message: "taskBudget.scope must be session or project when provided." });
-  }
-  if (options.taskBudget?.projectRetentionMs !== undefined
-    && (!Number.isSafeInteger(options.taskBudget.projectRetentionMs) || options.taskBudget.projectRetentionMs <= 0)) {
-    throw new PilotDeckError({ code: "validation_error", message: "taskBudget.projectRetentionMs must be a positive safe integer in milliseconds." });
-  }
-  if (options.taskBudget?.projectRetentionMs !== undefined && options.taskBudget.scope !== "project") {
-    throw new PilotDeckError({ code: "validation_error", message: "taskBudget.projectRetentionMs requires taskBudget.scope to be project." });
+  for (const field of ["maxBudgetUsd", "taskBudget", "taskBudgetUsd", "initialTaskBudgetSpentUsd"]) {
+    if (field in options) throw new PilotDeckError({ code: "validation_error",
+      message: `${field} is no longer supported. Use a PostModelInvocation hook to implement caller-owned limits.` });
   }
   if (options.outputStyle !== undefined && (typeof options.outputStyle !== "string" || !options.outputStyle.trim())) {
     throw new PilotDeckError({ code: "validation_error", message: "outputStyle must be a non-empty style name." });
@@ -1160,7 +1145,6 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       ...(this.turnSubmission?.uploadedAttachments ? { uploadedAttachments: this.turnSubmission.uploadedAttachments } : {}),
       ...(this.turnSubmission?.trustedContext ? { trustedContext: this.turnSubmission.trustedContext } : {}),
       maxTurns: this.options.maxTurns,
-      maxBudgetUsd: this.options.maxBudgetUsd,
       timeoutMs: this.options.timeoutMs,
       canPrompt: this.options.permissionMode !== "dontAsk"
         && this.options.permissionPrompts !== "none"
@@ -2099,7 +2083,7 @@ function normalizeThinkingOption(
 }
 
 function sdkSessionConfig(
-  options: Pick<PilotDeckOptions, "systemPrompt" | "appendSystemPrompt" | "outputStyle" | "planModeInstructions" | "toolAliases" | "deferredTools" | "additionalDirectories" | "outputFormat" | "agents" | "includeHookEvents" | "agentProgressSummaries" | "forwardSubagentText" | "promptSuggestions" | "supportedDialogKinds" | "permissionMode" | "skills" | "plugins" | "persistSession" | "fallbackModel" | "taskBudget" | "managedSettings" | "settings" | "settingSources" | "sandbox">,
+  options: Pick<PilotDeckOptions, "systemPrompt" | "appendSystemPrompt" | "outputStyle" | "planModeInstructions" | "toolAliases" | "deferredTools" | "additionalDirectories" | "outputFormat" | "agents" | "includeHookEvents" | "agentProgressSummaries" | "forwardSubagentText" | "promptSuggestions" | "supportedDialogKinds" | "permissionMode" | "skills" | "plugins" | "persistSession" | "fallbackModel" | "managedSettings" | "settings" | "settingSources" | "sandbox">,
   hooks?: HostedHookConfig,
 ): {
   systemPrompt?: string;
@@ -2123,7 +2107,6 @@ function sdkSessionConfig(
   sandbox?: { filesystem?: "read_only" | "deny"; network?: "deny"; process?: "deny" };
   persistSession?: false;
   fallbackModel?: string;
-  taskBudget?: { total: number; scope?: "session" | "project"; projectRetentionMs?: number };
   managedPermissions?: { deny: string[]; ask: string[]; defaultMode?: "plan"; canPrompt?: false };
   managedTools?: { allow: string[]; deny: string[] };
   managedModels?: { allow: string[]; deny: string[] };
@@ -2164,22 +2147,13 @@ function sdkSessionConfig(
   const userDialogKinds = options.supportedDialogKinds
     ?.filter((kind): kind is "input" | "select" | "confirm" | "form" => kind !== "elicitation");
   const sandbox = normalizeSandbox(options.sandbox);
-  const taskBudget = options.taskBudget
-    ? {
-        total: options.taskBudget.total,
-        ...(options.taskBudget.scope === "project" ? { scope: "project" as const } : {}),
-        ...(options.taskBudget.projectRetentionMs !== undefined
-          ? { projectRetentionMs: options.taskBudget.projectRetentionMs }
-          : {}),
-      }
-    : undefined;
   const managedSettings = normalizeManagedSettings(options.managedSettings);
   const managedPermissions = managedSettings?.permissions;
   const managedTools = managedSettings?.tools;
   const managedModels = managedSettings?.models;
   const settings = normalizeSessionSettings(options.settings);
   const settingSources = normalizeSettingSources(options.settingSources);
-  if (systemPrompt === undefined && appendSystemPrompt === undefined && outputStyle === undefined && planModeInstructions === undefined && !permissionMode && !toolAliases && !deferredTools?.length && !additionalWorkingDirectories && !outputFormat && !agents && skills === undefined && !plugins && !hooks && options.includeHookEvents !== true && options.agentProgressSummaries === undefined && options.forwardSubagentText === undefined && options.promptSuggestions === undefined && !userDialogKinds?.length && !sandbox && persistSession === undefined && fallbackModel === undefined && taskBudget === undefined && !managedPermissions && !managedTools && !managedModels && !settings && !settingSources) return undefined;
+  if (systemPrompt === undefined && appendSystemPrompt === undefined && outputStyle === undefined && planModeInstructions === undefined && !permissionMode && !toolAliases && !deferredTools?.length && !additionalWorkingDirectories && !outputFormat && !agents && skills === undefined && !plugins && !hooks && options.includeHookEvents !== true && options.agentProgressSummaries === undefined && options.forwardSubagentText === undefined && options.promptSuggestions === undefined && !userDialogKinds?.length && !sandbox && persistSession === undefined && fallbackModel === undefined && !managedPermissions && !managedTools && !managedModels && !settings && !settingSources) return undefined;
   return {
     ...(systemPrompt !== undefined ? { systemPrompt } : {}),
     ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
@@ -2206,7 +2180,6 @@ function sdkSessionConfig(
     ...(sandbox ? { sandbox } : {}),
     ...(persistSession === false ? { persistSession: false } : {}),
     ...(fallbackModel ? { fallbackModel } : {}),
-    ...(taskBudget ? { taskBudget } : {}),
     ...(managedPermissions ? { managedPermissions } : {}),
     ...(managedTools ? { managedTools } : {}),
     ...(managedModels ? { managedModels } : {}),

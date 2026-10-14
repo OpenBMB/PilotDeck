@@ -1,4 +1,8 @@
+import { HostSteerCommit } from "../../../src/agent/modules/steer/HostSteerCommit.js";
+import { finalizeDefaultRequestContext } from "../../../src/agent/request/DefaultRequestPolicy.js";
+import { PLAN_MODE_REMINDER_MESSAGE } from "../../../src/plan-todo/runtime/planRequestPolicy.js";
 import assert from "node:assert/strict";
+import { defineAgentLoopExtension } from "../../../src/agent/modules/transport/agentLoopExtensions.js";
 import { mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,7 +22,7 @@ import { createSidecarExecution } from "../../../src/cli/pilotdeck-agent-loop-de
 import { createAgentSession } from "../../../src/agent/session/createAgentSession.js";
 import type { AgentEvent } from "../../../src/agent/protocol/events.js";
 import { createDefaultPermissionContext, PermissionRuntime } from "../../../src/permission/index.js";
-import type { AgentLoopSeedState } from "../../../src/agent/loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "../../../src/agent/modules/checkpoint/ToolCheckpointState.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
 import { HostToolCheckpoint } from "../../../src/agent/modules/checkpoint/hostToolCheckpoint.js";
@@ -39,6 +43,82 @@ import {
   type PilotDeckToolDefinition,
   type PilotDeckToolRuntimeContext,
 } from "../../../src/tool/index.js";
+
+test("sidecar extensions validate before connecting and release on completion, cancellation and iterator closure", async () => {
+  for (const mode of ["complete", "cancel", "close"] as const) {
+    let binds = 0;
+    let cleanups = 0;
+    let connects = 0;
+    const sent: unknown[] = [];
+    const controller = new AbortController();
+    const extension = defineAgentLoopExtension({
+      key: "example.model",
+      parseInput(raw) {
+        if (typeof raw !== "string") throw new Error("expected string");
+        return raw;
+      },
+      bindTurn(text, ctx) {
+        binds++;
+        return {
+          modules: {
+            ...ctx.modules,
+            model: createSidecarModuleComposition({
+              model: {
+                async prepare({ request }) { return { request, provider: request.provider, model: request.model }; },
+                async *stream() {
+                  yield { type: "message_start" as const, role: "assistant" as const };
+                  yield { type: "text_delta" as const, text };
+                  yield { type: "message_end" as const, finishReason: "stop" as const };
+                },
+              },
+              toolExecution: noopTools(),
+            }).model,
+          },
+          dispose() { cleanups++; },
+        };
+      },
+    });
+    const factory = createAgentLoopSidecarRuntimeFactory({
+      extensions: [extension],
+      connect() {
+        connects++;
+        const connection = loopbackConnection();
+        return { ...connection, send(message) { sent.push(message); return connection.send(message); } };
+      },
+    });
+    const runner = factory({
+      config: config(),
+      sidecarModules: createSidecarModuleComposition({ model: noopModel(), toolExecution: noopTools() }),
+    });
+    const turn = { sessionId: "extension-session", turnId: mode, messages: [] };
+    const invalid = runner.run({ turn, extensions: { "example.model": 3 } } as never);
+    await assert.rejects(invalid.next(), /expected string/);
+    assert.equal(connects, 0);
+    assert.equal(binds, 0);
+    const iterator = runner.run({
+      turn,
+      extensions: { "example.model": "extension output" },
+      execution: { abortSignal: controller.signal },
+    });
+    let next = await iterator.next();
+    if (mode === "close") {
+      await iterator.return({ result: { type: "aborted" } as never, messages: [] });
+    } else {
+      if (mode === "cancel") controller.abort();
+      while (!next.done) next = await iterator.next();
+      assert.equal(next.value.result.type, mode === "cancel" ? "aborted" : "success");
+    }
+    assert.equal(binds, 1);
+    assert.equal(cleanups, 1);
+    assert.equal(connects, 1);
+    assert.equal(JSON.stringify(sent).includes("example.model"), false);
+    // A later turn starts from the original module view with a fresh binding.
+    const second = runner.run({ turn: { ...turn, turnId: mode + "-next" }, extensions: { "example.model": "next" } });
+    while (!(await second.next()).done) {}
+    assert.equal(binds, 2);
+    assert.equal(cleanups, 2);
+  }
+});
 
 test("capability-only sidecar factory completes a durable host tool turn and restores terminal seed state", async () => {
   let modelCalls = 0;
@@ -222,7 +302,7 @@ test("production sidecar closes the host provider iterator when its consumer sto
   assert.equal(providerClosed, true);
 });
 
-test("production sidecar budget module stops before host tool side effects and persists one status", async () => {
+test("production sidecar lifecycle hook stops before host tool side effects and persists one status", async () => {
   let toolExecutions = 0;
   const transcript = new InMemoryTranscriptWriter();
   const model: ModelInvokerPort = {
@@ -257,6 +337,7 @@ test("production sidecar budget module stops before host tool side effects and p
     config: config(),
     transcript,
     dependencies: {
+      lifecycle: { dispatch: async (input: any) => ({ effects: input.event === "PostModelInvocation" ? [{ type: "block", reason: "caller limit" }] : [], messages: [], events: [], blockingErrors: [], nonBlockingErrors: [] }) } as any,
       router: {} as never,
       ports: {
         model,
@@ -277,16 +358,15 @@ test("production sidecar budget module stops before host tool side effects and p
   const events = [];
   for await (const event of session.submit({ type: "text", text: "write" }, {
     turnId: "sidecar-budget-turn",
-    maxBudgetUsd: 0.5,
   })) events.push(event);
 
   assert.equal(toolExecutions, 0);
   assert.equal(events.find((event) => event.type === "turn_failed")?.type, "turn_failed");
   const completed = events.find((event) => event.type === "turn_completed");
-  assert.equal(completed?.type === "turn_completed" && completed.result.stopReason, "max_budget");
+  assert.equal(completed?.type === "turn_completed" && completed.result.stopReason, "tool_error");
   const statuses = transcript.entries.filter((entry) => entry.type === "agent_status_message");
   assert.equal(statuses.length, 1);
-  assert.equal(statuses[0]?.type === "agent_status_message" && statuses[0].event, "max_budget_reached");
+  assert.equal(statuses[0]?.type === "agent_status_message" && statuses[0].event, "lifecycle_blocked");
 });
 
 test("production sidecar does not acknowledge a status event when durable persistence fails", async () => {
@@ -310,6 +390,7 @@ test("production sidecar does not acknowledge a status event when durable persis
     config: config(),
     transcript,
     dependencies: {
+      lifecycle: { dispatch: async (input: any) => ({ effects: input.event === "PostModelInvocation" ? [{ type: "block", reason: "caller limit" }] : [], messages: [], events: [], blockingErrors: [], nonBlockingErrors: [] }) } as any,
       router: {} as never,
       ports: {
         model,
@@ -327,7 +408,6 @@ test("production sidecar does not acknowledge a status event when durable persis
   const events = [];
   for await (const event of session.submit({ type: "text", text: "persist status" }, {
       turnId: "sidecar-status-failure-turn",
-      maxBudgetUsd: 0.5,
   })) events.push(event);
 
   const completed = events.find((event) => event.type === "turn_completed");
@@ -335,8 +415,13 @@ test("production sidecar does not acknowledge a status event when durable persis
   assert.equal(events.some((event) => event.type === "turn_completed" && event.result.type === "success"), false);
 });
 
-test("production sidecar turn module drains and acknowledges live steer exactly once", async () => {
+for (const failSecondSteer of [false, true]) test(`production sidecar commits live steer before acknowledgement (partial failure=${failSecondSteer})`, async () => {
   const transcript = new InMemoryTranscriptWriter();
+  const save = transcript.recordDurableMessage.bind(transcript);
+  transcript.recordDurableMessage = (sessionId, turnId, message) => {
+    if (failSecondSteer && message.metadata?.queueItemId === "steer-2") throw new Error("steer persistence failed");
+    return save(sessionId, turnId, message);
+  };
   let modelRequests = 0;
   let session: ReturnType<typeof createAgentSession>;
   const model: ModelInvokerPort = {
@@ -346,15 +431,18 @@ test("production sidecar turn module drains and acknowledges live steer exactly 
     async *stream() {
       modelRequests += 1;
       if (modelRequests === 1) {
-        assert.deepEqual(await session.steer({
-          turnId: "sidecar-steer-turn",
-          itemId: "steer-1",
-          message: {
-            role: "user",
-            content: [{ type: "text", text: "revise through the host mailbox" }],
-            metadata: { purpose: "mid_turn_steer", queueItemId: "steer-1" },
-          },
-        }), { accepted: true });
+        for (const itemId of ["steer-1", "steer-2"]) {
+          assert.deepEqual(await session.steer({
+            turnId: "sidecar-steer-turn",
+            itemId,
+            message: {
+              role: "user",
+              content: [{ type: "text", text: itemId }],
+              metadata: { purpose: "mid_turn_steer", queueItemId: itemId },
+            },
+            allowedReadFiles: [`/workspace/${itemId}.txt`],
+          }), { accepted: true });
+        }
       }
       yield { type: "message_start", role: "assistant" } as const;
       yield { type: "text_delta", text: modelRequests === 1 ? "first" : "revised" } as const;
@@ -379,14 +467,33 @@ test("production sidecar turn module drains and acknowledges live steer exactly 
   const events = [];
   for await (const event of session.submit({ type: "text", text: "draft" }, {
     turnId: "sidecar-steer-turn",
-  })) events.push(event);
+  })) {
+    if (event.type === "steer_applied") {
+      const saved = transcript.entries.filter((entry) => entry.type === "durable_message"
+        && entry.message.metadata?.queueItemId === event.itemId);
+      assert.equal(saved.length, 1);
+      const entry = saved[0];
+      assert.ok(entry.type === "durable_message");
+      assert.deepEqual(entry.message.content[0].timeline, event.message.content[0].timeline);
+      assert.equal(event.message.content[0].timeline?.id, `steer:${event.itemId}`);
+    }
+    events.push(event);
+  }
 
-  assert.equal(modelRequests, 2);
-  assert.equal(events.filter((event) => event.type === "steer_applied").length, 1);
-  assert.equal(events.filter((event) => event.type === "turn_continued").length, 1);
+  const appliedIds = failSecondSteer ? ["steer-1"] : ["steer-1", "steer-2"];
+  assert.equal(modelRequests, failSecondSteer ? 1 : 2);
+  assert.deepEqual(events.flatMap((event) => event.type === "steer_applied" ? [event.itemId] : []), appliedIds);
+  assert.deepEqual(events.flatMap((event) => event.type === "steer_unapplied" ? [event.itemId] : []), failSecondSteer ? ["steer-2"] : []);
   const durableSteers = transcript.entries.filter((entry) =>
-    entry.type === "durable_message" && entry.message.metadata?.queueItemId === "steer-1");
-  assert.equal(durableSteers.length, 1);
+    entry.type === "durable_message" && entry.message.metadata?.purpose === "mid_turn_steer");
+  assert.equal(durableSteers.length, appliedIds.length);
+  assert.deepEqual(session.snapshot().messages.flatMap((message) => message.metadata?.queueItemId ? [message.metadata.queueItemId] : []), appliedIds);
+  assert.deepEqual(session.snapshotForRuntimeReload().fileState?.allowedReadFiles, appliedIds.map((itemId) => `/workspace/${itemId}.txt`));
+  const completed = events.find((event) => event.type === "turn_completed");
+  assert.equal(completed?.type === "turn_completed" && completed.result.type, failSecondSteer ? "error" : "success");
+  if (failSecondSteer) {
+    assert.ok(events.findIndex((event) => event.type === "steer_unapplied") < events.findIndex((event) => event.type === "turn_completed"));
+  }
 });
 
 test("production sidecar persists compaction before the compacted model request", async () => {
@@ -636,9 +743,6 @@ test("sidecar execute wire preserves AgentLoop turn limits and model configurati
   for await (const _event of session.submit({ type: "text", text: "preserve wire configuration" }, {
     turnId: "wire-config-turn",
     maxTurns: 7,
-    maxBudgetUsd: 1.5,
-    taskBudgetUsd: 4,
-    initialTaskBudgetSpentUsd: 0.25,
     canElicit: true,
     modelOverride: {
       provider: "override-provider",
@@ -651,7 +755,15 @@ test("sidecar execute wire preserves AgentLoop turn limits and model configurati
   }
 
   assert.equal(executeRequests.length, 1);
-  const payload = executeRequests[0]?.payload as Record<string, unknown>;
+  const request = executeRequests[0] as Record<string, unknown>;
+  const payload = request.payload as Record<string, unknown>;
+  assert.equal("host" in request, false);
+  assert.equal("abortSignal" in request, false);
+  assert.equal("execution" in request, false);
+  assert.equal(request.sessionId, "wire-config-session");
+  assert.equal(request.turnId, "wire-config-turn");
+  assert.equal(typeof request.runId, "string");
+  assert.equal(typeof request.operationId, "string");
   assert.deepEqual(payload.modelOverride, {
     provider: "override-provider",
     model: "override-model",
@@ -659,9 +771,6 @@ test("sidecar execute wire preserves AgentLoop turn limits and model configurati
     thinking: { enabled: true, mode: "medium" },
   });
   assert.equal(payload.maxTurns, 7);
-  assert.equal(payload.maxBudgetUsd, 1.5);
-  assert.equal(payload.taskBudgetUsd, 4);
-  assert.equal(payload.initialTaskBudgetSpentUsd, 0.25);
   assert.equal(payload.canElicit, true);
   const agent = payload.agent as Record<string, unknown>;
   assert.equal(agent.appendSystemPrompt, "append instructions");
@@ -705,6 +814,7 @@ test("sidecar runner reprojects child and host events onto one visible timeline"
         if (request.method === "hello") {
           responses.push(handshakeResponse(request, {}, "projected-events", {
             capabilitiesVersion: "2.0",
+            agentLoopPlugins: 2,
             methods: [{ name: "execute", enabled: true, profiles: ["streaming"] }],
           }));
           return;
@@ -712,6 +822,7 @@ test("sidecar runner reprojects child and host events onto one visible timeline"
         if (request.method === "capabilities") {
           const capabilities = {
             capabilitiesVersion: "2.0",
+            agentLoopPlugins: 2,
             methods: [{ name: "execute", enabled: true, profiles: ["streaming"] }],
           };
           responses.push(handshakeResponse(request, capabilities, "projected-events", capabilities));
@@ -895,9 +1006,10 @@ test("sidecar known terminal keeps host tool checkpoint state and current attach
         listDefinitions: () => [{ id: "checkpoint", description: "Checkpoint inspection" }],
         isAllowedDefinition: (id) => id === "checkpoint",
         async fork() {
+          assert.deepEqual(input.parentFileState?.allowedReadFiles, ["/workspace/seed-attachment.txt", currentAttachment]);
           forkSnapshots.push({
-            readFiles: [...(input.parentReadFileState?.keys() ?? [])],
-            writeFiles: [...(input.parentWriteSnapshots?.keys() ?? [])],
+            readFiles: [...(input.parentFileState?.readFileState?.keys() ?? [])],
+            writeFiles: [...(input.parentFileState?.writeSnapshots?.keys() ?? [])],
           });
           return {
             markdown: "checkpoint complete",
@@ -932,6 +1044,11 @@ test("sidecar known terminal keeps host tool checkpoint state and current attach
           mtimeMs: 2,
           contentHash: "host-first",
         });
+        const liveSnapshot = session.snapshotForRuntimeReload().fileState;
+        assert.equal(liveSnapshot?.readFileState?.get(firstHostRead)?.mtimeMs, 2);
+        assert.equal(liveSnapshot?.writeSnapshots?.get(firstHostWrite)?.contentHash, "host-first");
+        liveSnapshot?.readFileState?.clear();
+        assert.ok(context.readFileState.has(firstHostRead), "exported snapshots must not share the active checkpoint Map");
       } else {
         assert.equal(context.readFileState, toolContexts[0]?.readFileState);
         assert.equal(context.writeSnapshots, toolContexts[0]?.writeSnapshots);
@@ -1057,7 +1174,7 @@ test("sidecar permission callback uses the canonical host tool cwd", async () =>
     execute: async () => ({ content: [] }),
   };
 
-  const run = async (mode: "native" | "sidecar") => {
+  const run = async (mode: "stdio" | "loopback") => {
     const permissionRuntime = new PermissionRuntime();
     const permissionContexts: PilotDeckToolRuntimeContext[] = [];
     let executed = 0;
@@ -1129,7 +1246,7 @@ test("sidecar permission callback uses the canonical host tool cwd", async () =>
         tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
         permission,
       },
-      ...(mode === "sidecar"
+      ...(mode === "loopback"
         ? {
             agentLoopFactory: createAgentLoopSidecarRuntimeFactory({
               connect: () => loopbackConnection(),
@@ -1145,10 +1262,10 @@ test("sidecar permission callback uses the canonical host tool cwd", async () =>
     return { executed, permissionContexts, events };
   };
 
-  const native = await run("native");
-  const sidecar = await run("sidecar");
+  const stdio = await run("stdio");
+  const sidecar = await run("loopback");
 
-  for (const result of [native, sidecar]) {
+  for (const result of [stdio, sidecar]) {
     assert.equal(result.executed, 1);
     assert.ok(result.permissionContexts.length > 0);
     assert.deepEqual(result.permissionContexts.map((context) => context.cwd), result.permissionContexts.map(() => actualCwd));
@@ -1191,7 +1308,7 @@ test("sidecar host owns tool-driven plan mode across callbacks and turns", async
   };
 
   const run = async (
-    kind: "native" | "sidecar",
+    kind: "stdio" | "loopback",
     baseMode: "default" | "bypassPermissions",
   ) => {
     const runtimeConfig: AgentRuntimeConfig = baseMode === "bypassPermissions"
@@ -1297,7 +1414,7 @@ test("sidecar host owns tool-driven plan mode across callbacks and turns", async
         permission,
         lifecycle,
       },
-      ...(kind === "sidecar" ? {
+      ...(kind === "loopback" ? {
         agentLoopFactory: createAgentLoopSidecarRuntimeFactory({
           connect: () => loopbackConnection(),
           uuid: deterministicIds(),
@@ -1322,10 +1439,10 @@ test("sidecar host owns tool-driven plan mode across callbacks and turns", async
   };
 
   const results = await Promise.all([
-    run("native", "default"),
-    run("sidecar", "default"),
-    run("native", "bypassPermissions"),
-    run("sidecar", "bypassPermissions"),
+    run("stdio", "default"),
+    run("loopback", "default"),
+    run("stdio", "bypassPermissions"),
+    run("loopback", "bypassPermissions"),
   ]);
 
   for (const result of results) {
@@ -1472,7 +1589,7 @@ test("sidecar host canonicalizes forged context policy to its live config", asyn
   for await (const _event of session.submit({ type: "text", text: "continue inspecting" }, {
     turnId: "forged-policy-next-turn",
   })) {
-    // The omitted override must preserve the native live run mode.
+    // The omitted override must preserve the host live run mode.
   }
 
   assert.deepEqual(connectedRunModes, ["ask", "ask"]);
@@ -1530,7 +1647,7 @@ test("sidecar factory maps an unknown terminal to a failure without publishing a
   assert.deepEqual(observations, ["handshake_completed", "stream_accepted", "result_unknown_fail_closed"]);
 });
 
-test("sidecar omits context host methods when composition supplies its no-op context port", async () => {
+test("sidecar advertises the explicit default host context so SOP can decorate it", async () => {
   const executePayloads: Array<Record<string, unknown>> = [];
   const factory = createAgentLoopSidecarRuntimeFactory({
     connect: () => unknownTerminalConnection(executePayloads),
@@ -1555,7 +1672,7 @@ test("sidecar omits context host methods when composition supplies its no-op con
 
   assert.equal(executePayloads.length, 1);
   const hostModules = executePayloads[0]?.hostModules as Record<string, unknown>;
-  assert.equal("context" in hostModules, false);
+  assert.equal("context" in hostModules, true);
 });
 
 test("sidecar factory projects a preflight final execute rejection as one failed turn", async () => {
@@ -1815,6 +1932,7 @@ test("sidecar factory sends cancel only after the streaming execute accepted res
         } else if (request.method === "capabilities") {
           responses.push(handshakeResponse(request, {
             capabilitiesVersion: "1",
+            agentLoopPlugins: 2,
             methods: [{ name: "execute", enabled: true, profiles: ["streaming"], cancel: true }],
           }));
         } else if (request.method === "execute") {
@@ -1911,6 +2029,7 @@ test("sidecar maps a compaction persistence cancellation without a terminal resu
         } else if (request.method === "capabilities") {
           responses.push(handshakeResponse(request, {
             capabilitiesVersion: "1",
+            agentLoopPlugins: 2,
             methods: [{ name: "execute", enabled: true, profiles: ["streaming"], cancel: true }],
           }));
         } else if (request.method === "execute") {
@@ -2330,6 +2449,7 @@ test("sidecar keeps a timed-out result_unknown fail-closed without terminal evid
         } else if (request.method === "capabilities") {
           responses.push(handshakeResponse(request, {
             capabilitiesVersion: "1",
+            agentLoopPlugins: 2,
             methods: [{ name: "execute", enabled: true, profiles: ["streaming"], cancel: true }],
           }));
         } else if (request.method === "execute") {
@@ -2599,7 +2719,8 @@ test("sidecar host capability calls reconstruct plan/todo and host execution ser
   assert.equal(terminal?.result?.type, "success");
 });
 
-test("sidecar compaction rebuilds candidate requests through host context and the bound preparation", async () => {
+for (const permissionMode of ["default", "plan"] as const) {
+test(`sidecar compaction rebuilds candidate requests through host context and the bound preparation (${permissionMode})`, async () => {
   const inputs: Array<Record<string, unknown>> = [];
   const preparationInputs: Array<Record<string, unknown>> = [];
   const modelPreparationRequests: Array<Record<string, unknown>> = [];
@@ -2613,7 +2734,7 @@ test("sidecar compaction rebuilds candidate requests through host context and th
   });
   const session = createAgentSession({
     sessionId: "compaction-host-session",
-    config: { ...config(), maxContextTokens: 128_000 },
+    config: { ...config(), permissionMode, maxContextTokens: 128_000 },
     dependencies: {
       router: {} as never,
       ports: {
@@ -2747,7 +2868,14 @@ test("sidecar compaction rebuilds candidate requests through host context and th
   }, {
     role: "user",
     content: [{ type: "text", text: "candidate" }],
-  }]);
+  }, ...(permissionMode === "plan" ? [{
+    role: "user", content: [{ type: "text", text: PLAN_MODE_REMINDER_MESSAGE }],
+    metadata: { synthetic: true, purpose: "plan_mode_reminder" },
+  }] : [])]);
+  for (const evaluation of evaluatedRequests) {
+    const messages = (evaluation.request as { messages: Array<{ metadata?: { purpose?: string } }> }).messages;
+    assert.equal(messages.filter(m => m.metadata?.purpose === "plan_mode_reminder").length, permissionMode === "plan" ? 1 : 0);
+  }
   assert.equal(JSON.stringify((evaluatedRequests[0]?.request as Record<string, unknown>).messages).includes("orphan tool result"), false);
   assert.equal((evaluatedRequests[0]?.options as Record<string, unknown>).maxContextTokens, 128_000);
   assert.equal((evaluatedRequests[1]?.options as Record<string, unknown>).maxContextTokens, 32_000);
@@ -2756,20 +2884,25 @@ test("sidecar compaction rebuilds candidate requests through host context and th
   assert.equal(((evaluatedRequests[1]?.request as Record<string, unknown>).tools as Array<{ name: string }>)[0]?.name, "routed_tool");
   assert.match(String((evaluatedRequests[2]?.request as Record<string, unknown>).systemPrompt), /^router materialized:/);
 });
+}
 
 test("sidecar compaction rejects malformed or cross-route calibration before host context", async () => {
   let contextCalls = 0;
   const dispatcher = createSidecarDefaultModuleDispatcher({
+    steerCommit: new HostSteerCommit(undefined, message => message),
     config: config(),
     input: {
-      sessionId: "calibration-host-session",
-      turnId: "calibration-host-turn",
-      messages: [],
+      turn: {
+        sessionId: "calibration-host-session",
+        turnId: "calibration-host-turn",
+        messages: []
+      }
     },
     checkpoint: new HostToolCheckpoint({}),
     capabilityResultObserver: { onCapabilityResults: async () => undefined },
     planTodoHandler: async () => ({}),
     modules: {
+      requestPolicy: { finalize: finalizeDefaultRequestContext },
       model: { execution: noopModel() },
       budget: {
         async evaluateRequestBudget() {
@@ -2846,12 +2979,20 @@ test("sidecar compaction rejects malformed or cross-route calibration before hos
 
 test("sidecar dispatcher advertises and serves a narrow host model metadata snapshot", async () => {
   const dispatcher = createSidecarDefaultModuleDispatcher({
+    steerCommit: new HostSteerCommit(undefined, message => message),
     config: config(),
-    input: { sessionId: "metadata-host-session", turnId: "metadata-host-turn", messages: [] },
+    input: {
+      turn: {
+        sessionId: "metadata-host-session",
+        turnId: "metadata-host-turn",
+        messages: []
+      }
+    },
     checkpoint: new HostToolCheckpoint({}),
     capabilityResultObserver: { onCapabilityResults: async () => undefined },
     planTodoHandler: async () => ({}),
     modules: {
+      requestPolicy: { finalize: finalizeDefaultRequestContext },
       model: {
         execution: noopModel(),
         metadata: {
@@ -2877,7 +3018,7 @@ test("sidecar dispatcher advertises and serves a narrow host model metadata snap
   });
 
   assert.deepEqual((dispatcher.manifest.hostModules.model as { methods: string[] }).methods, [
-    "prepare", "stream", "stream_next", "close_stream", "get_metadata",
+    "prepare", "stream", "stream_next", "close_stream", "settle_invocation", "get_metadata",
   ]);
   const response = await dispatcher.handlers.model!({
     kind: "request",
@@ -2906,12 +3047,20 @@ test("sidecar dispatcher advertises and serves a narrow host model metadata snap
 test("sidecar dispatcher legacy stream uses its cached prepared request when omitted", async () => {
   let streamedRequest: Record<string, unknown> | undefined;
   const dispatcher = createSidecarDefaultModuleDispatcher({
+    steerCommit: new HostSteerCommit(undefined, message => message),
     config: config(),
-    input: { sessionId: "legacy-stream-session", turnId: "legacy-stream-turn", messages: [] },
+    input: {
+      turn: {
+        sessionId: "legacy-stream-session",
+        turnId: "legacy-stream-turn",
+        messages: []
+      }
+    },
     checkpoint: new HostToolCheckpoint({}),
     capabilityResultObserver: { onCapabilityResults: async () => undefined },
     planTodoHandler: async () => ({}),
     modules: {
+      requestPolicy: { finalize: finalizeDefaultRequestContext },
       model: {
         execution: {
           async prepare({ request }) {
@@ -2978,12 +3127,20 @@ test("sidecar dispatcher legacy stream uses its cached prepared request when omi
 test("sidecar dispatcher materializes a prepared request through the narrow host routing capability", async () => {
   const materialized: Array<Record<string, unknown>> = [];
   const dispatcher = createSidecarDefaultModuleDispatcher({
+    steerCommit: new HostSteerCommit(undefined, message => message),
     config: config(),
-    input: { sessionId: "materialize-session", turnId: "materialize-turn", messages: [] },
+    input: {
+      turn: {
+        sessionId: "materialize-session",
+        turnId: "materialize-turn",
+        messages: []
+      }
+    },
     checkpoint: new HostToolCheckpoint({}),
     capabilityResultObserver: { onCapabilityResults: async () => undefined },
     planTodoHandler: async () => ({}),
     modules: {
+      requestPolicy: { finalize: finalizeDefaultRequestContext },
       model: {
         execution: {
           async prepare({ request }) {
@@ -3050,7 +3207,7 @@ test("sidecar agent tool delegates through the host-owned one-shot subagent port
       forkBindings.push({
         sessionId: input.sessionId,
         turnId: input.turnId,
-        parentFiles: input.parentReadFileState?.size ?? 0,
+        parentFiles: input.parentFileState?.readFileState?.size ?? 0,
       });
       return {
         depth: 0,
@@ -3553,9 +3710,9 @@ test("production sidecar preserves host prepare request materialization through 
   await session.dispose();
 });
 
-test("prepared output caps constrain normal native and sidecar requests before provider limits", async () => {
+test("prepared output caps constrain normal stdio and loopback sidecar requests before provider limits", async () => {
   const run = async (
-    kind: "native" | "sidecar",
+    kind: "stdio" | "loopback",
     providerLimit?: number,
   ): Promise<number | undefined> => {
     let streamedCap: number | undefined;
@@ -3588,7 +3745,7 @@ test("prepared output caps constrain normal native and sidecar requests before p
         },
         tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
       },
-      ...(kind === "sidecar" ? {
+      ...(kind === "loopback" ? {
         agentLoopFactory: createAgentLoopSidecarRuntimeFactory({
           connect: () => loopbackConnection(),
           uuid: deterministicIds(),
@@ -3603,12 +3760,12 @@ test("prepared output caps constrain normal native and sidecar requests before p
   };
 
   assert.deepEqual(await Promise.all([
-    run("native"),
-    run("sidecar"),
+    run("stdio"),
+    run("loopback"),
   ]), [64, 64]);
   assert.deepEqual(await Promise.all([
-    run("native", 48),
-    run("sidecar", 48),
+    run("stdio", 48),
+    run("loopback", 48),
   ]), [48, 48]);
 });
 
@@ -3884,6 +4041,7 @@ test("production sidecar keeps the host file checkpoint when tool-result durabil
 
 function config(): AgentRuntimeConfig {
   return {
+    agentLoop: { preset: "legacy" },
     provider: "host-provider",
     model: "host-model",
     cwd: "/workspace",
@@ -4013,6 +4171,7 @@ function planTodoFenceConnection(moduleResponses: Array<Record<string, unknown>>
   let requestId = "";
   const capabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [{ name: "execute", enabled: true, profiles: ["streaming"] }],
   };
   const moduleCall = (
@@ -4132,6 +4291,7 @@ function lifecycleFenceConnection(moduleResponses: Array<Record<string, unknown>
   let requestId = "";
   const capabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [{ name: "execute", enabled: true, profiles: ["streaming"] }],
   };
   return {
@@ -4207,6 +4367,7 @@ function compactionContextConnection(
   let requestId = "";
   const capabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [{ name: "execute", enabled: true, profiles: ["streaming"] }],
   };
   const moduleCall = (messageId: string, input: Record<string, unknown>) => ({
@@ -4385,6 +4546,7 @@ function forgedPolicyContextConnection(sessionId: string, turnId: string) {
   let requestId = "";
   const capabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [{ name: "execute", enabled: true, profiles: ["streaming"] }],
   };
   return {
@@ -4471,6 +4633,7 @@ function unknownTerminalConnection(executePayloads?: Array<Record<string, unknow
       if (request.method === "capabilities") {
         responses.push(handshakeResponse(request, {
           capabilitiesVersion: "1",
+          agentLoopPlugins: 2,
           methods: [{ name: "execute", enabled: true, profiles: ["streaming"] }],
         }));
         return;
@@ -4510,6 +4673,7 @@ function reconnectingConnection(reconnects: Array<Record<string, unknown>>) {
   let activeRequestId = "";
   const capabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -4609,6 +4773,7 @@ function restartingConnection(reconnects: Array<Record<string, unknown>>, method
   let activeRequestId = "";
   const capabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -4682,6 +4847,7 @@ function replayedModuleCallConnection(responses: Array<Record<string, unknown>>)
   const second = queue<unknown>();
   const capabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -4862,4 +5028,38 @@ async function waitForSignal(signal: Promise<void>, timeoutMs: number, message: 
   } finally {
     if (timeout) clearTimeout(timeout);
   }
+}
+
+for (const policyOverride of [undefined, { provider: "host", model: "selected" }]) {
+  test(`host model policy override precedence: ${policyOverride ? "host" : "remote compatibility"}`, async () => {
+    const seen: unknown[] = [];
+    const dispatcher = createSidecarDefaultModuleDispatcher({
+    steerCommit: new HostSteerCommit(undefined, message => message),
+      config: config(),
+      input: { turn: { sessionId: "override", turnId: "turn", messages: [] }, policy: { modelOverride: policyOverride } },
+      checkpoint: new HostToolCheckpoint({}),
+      capabilityResultObserver: { onCapabilityResults: async () => undefined },
+      planTodoHandler: async () => ({}),
+      modules: createSidecarModuleComposition({
+        toolExecution: noopTools(),
+        model: {
+          async prepare({ request, context }) {
+            seen.push(context.modelOverride);
+            return { request, provider: request.provider, model: request.model };
+          },
+          async *stream() {},
+        },
+      }),
+    });
+    try {
+      for (const remote of [{ provider: "remote", model: "legacy" }, undefined]) {
+        await dispatcher.handlers.model!({
+          kind: "module_call", messageId: "message", method: "call", module: "model",
+          runId: "run", operationId: "operation", requestId: "request",
+          payload: { operation: "prepare", preparationId: "prepared", request: { provider: "p", model: "m", messages: [] }, context: { modelOverride: remote } },
+        } as never);
+      }
+      assert.deepEqual(seen, [policyOverride ?? { provider: "remote", model: "legacy" }, policyOverride]);
+    } finally { await dispatcher.dispose(); }
+  });
 }

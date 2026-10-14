@@ -1,4 +1,11 @@
+import { parseLoopPluginState } from "../../loop/plugins/config.js";
+import { describeLoopPlugins, type LoopPluginDescriptor } from "../../loop/plugins/loader.js";
+import type { LoopPluginState } from "../../loop/plugins/protocol.js";
+import { HostSteerCommit } from "../steer/HostSteerCommit.js";
 import { randomUUID } from "node:crypto";
+import { applyRunModeOverride } from "../../../plan-todo/runtime/runModePolicy.js";
+import { AgentLoopExtensionRegistry, type AgentLoopExtension, type AgentLoopExtensionBinding, type AgentLoopExtensionInputs } from "./agentLoopExtensions.js";
+import type { AgentLoopRuntimeInput } from "../../loop/AgentLoopInput.js";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CanonicalContentBlock, CanonicalMessage, CanonicalToolCall } from "../../../model/index.js";
@@ -38,16 +45,9 @@ import type {
   ModuleResponse,
 } from "../protocol.js";
 import { MODULE_PROTOCOL_VERSION, validateModuleMessage } from "../protocol.js";
-import type { AgentLoopRuntimeFactory } from "../../loop/AgentLoopRuntimeFactory.js";
-import {
-  parseAgentLoopModelSessionStateProjection,
-  serializeAgentLoopModelSessionStateProjection,
-  type AgentLoopInput,
-  type AgentLoopModelSessionState,
-  type AgentLoopRunResult,
-  type AgentLoopSeedState,
-} from "../../loop/AgentLoop.js";
-import { seedAgentReadState } from "../../loop/seedReadState.js";
+import type { AgentLoopRuntimeFactory } from "../../runtime/AgentLoopRuntimeFactory.js";
+import { type AgentLoopInput, type AgentLoopRunResult } from "../../loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "../checkpoint/ToolCheckpointState.js";
 import { TurnTimeline } from "../../stream/TurnTimeline.js";
 import { applyAgentPermissionOverrides } from "../../turn/permissionOverrides.js";
 import type { AgentEvent } from "../../protocol/events.js";
@@ -57,8 +57,6 @@ import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
 import type { AgentLoopRunner } from "../../turn/TurnRunner.js";
 import { createSidecarDefaultModuleDispatcher } from "./sidecarDefaultModuleDispatcher.js";
 import {
-  createSidecarHostModulePorts,
-  createSidecarModuleComposition,
   type SidecarCapabilityModulePort,
   type SidecarContextModulePort,
   type SidecarEventModulePort,
@@ -127,11 +125,9 @@ export type AgentLoopSidecarRuntimeFactoryOptions = {
    * Omitting it intentionally keeps result_unknown fail-closed.
    */
   reconcileResultUnknown?: AgentLoopSidecarResultUnknownReconciler;
-  /** Optional explicit host ledger. Session composition supplies one by default. */
-  operationLedger?: AgentLoopOperationLedger;
   /** Passive deployment telemetry. It cannot affect transport or turn semantics. */
   transportObserver?: AgentLoopSidecarTransportObserver;
-  /** Preferred explicit transport/session-owned context. */
+  /** Explicit transport/session-owned context. */
   transportContext?: SidecarTransportContext;
   /** Optional host-specific module handlers composed for each sidecar turn. */
   moduleHandlers?: SidecarModuleHandlerFactory;
@@ -139,6 +135,7 @@ export type AgentLoopSidecarRuntimeFactoryOptions = {
   capabilityResultObserver?: SidecarCapabilityResultObserver;
   /** Optional host composition for turn-scoped policy and module callbacks. */
   turnComposition?: SidecarTurnCompositionFactory;
+  extensions?: readonly AgentLoopExtension[];
   uuid?: () => string;
 };
 
@@ -231,39 +228,36 @@ export type SidecarEventHandlerFactoryInput = Readonly<{
  * Module-Protocol sidecar. It deliberately has no Session, Router, Gateway,
  * scheduler, or persistence dependency.
  */
-export function createAgentLoopSidecarRuntimeFactory(
-  options: AgentLoopSidecarRuntimeFactoryOptions,
-): AgentLoopRuntimeFactory {
-  return ({ config, capabilities, sidecarModules, seedState, sidecarTransportContext }) => new AgentLoopSidecarRunner({
+export function createAgentLoopSidecarRuntimeFactory<const P extends readonly AgentLoopExtension[] = readonly AgentLoopExtension[]>(
+  options: Omit<AgentLoopSidecarRuntimeFactoryOptions, "extensions"> & { extensions?: P },
+): AgentLoopRuntimeFactory<AgentLoopExtensionInputs<P>> {
+  return ({ config, sidecarModules, seedState, sidecarTransportContext }) => new AgentLoopSidecarRunner({
     config,
-    modules: sidecarModules
-      ?? createSidecarModuleComposition(createSidecarHostModulePorts(capabilities)),
+    modules: sidecarModules,
     seedState,
     connect: options.connect,
     expectedModuleId: options.expectedModuleId,
     reconcileResultUnknown: options.reconcileResultUnknown,
-    operationLedger: options.transportContext?.operationLedger
-      ?? sidecarTransportContext?.operationLedger
-      ?? options.operationLedger
-      // @deprecated Native compatibility fallback. New sidecar composition
-      // supplies transportContext explicitly from its session owner.
-      ?? capabilities.transport.operationLedger,
+    operationLedger: options.transportContext?.operationLedger ?? sidecarTransportContext?.operationLedger,
     transportObserver: options.transportContext?.transportObserver
       ?? sidecarTransportContext?.transportObserver
       ?? options.transportObserver,
     moduleHandlers: options.moduleHandlers,
     capabilityResultObserver: options.capabilityResultObserver,
     turnComposition: options.turnComposition,
+    extensions: options.extensions,
     uuid: options.uuid ?? randomUUID,
   });
 }
 
 class AgentLoopSidecarRunner implements AgentLoopRunner {
   private seedState: AgentLoopSeedState | undefined;
-  private modelState: AgentLoopModelSessionState | undefined;
+  private activeCheckpoint: HostToolCheckpoint | undefined;
+  private pluginState: LoopPluginState = {};
   private active = false;
   private readonly turnComposition: SidecarTurnComposition;
   private readonly modules: SidecarModuleComposition;
+  private readonly extensionRegistry: AgentLoopExtensionRegistry;
 
   constructor(private readonly options: {
     config: AgentRuntimeConfig;
@@ -277,10 +271,12 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
     moduleHandlers?: SidecarModuleHandlerFactory;
     capabilityResultObserver?: SidecarCapabilityResultObserver;
     turnComposition?: SidecarTurnCompositionFactory;
+    extensions?: readonly AgentLoopExtension[];
     uuid: () => string;
   }) {
     this.seedState = cloneSeedState(options.seedState);
     this.modules = options.modules;
+    this.extensionRegistry = new AgentLoopExtensionRegistry(options.extensions);
     this.turnComposition = options.turnComposition?.({
       config: options.config,
       modules: this.modules,
@@ -295,50 +291,52 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
   }
 
   snapshotFileState(): AgentLoopSeedState {
-    return cloneSeedState(this.seedState) ?? {};
+    return this.activeCheckpoint?.snapshot() ?? cloneSeedState(this.seedState) ?? {};
   }
 
   async seedReadState(filePath: string, mtimeMs: number): Promise<{ applied: boolean }> {
-    const state = cloneSeedState(this.seedState) ?? {};
-    const mutable = {
-      readFileState: state.readFileState ?? new Map(),
-      writeSnapshots: state.writeSnapshots ?? new Map(),
-      allowedReadFiles: new Set(state.allowedReadFiles ?? []),
-    };
-    const result = await seedAgentReadState(this.options.config, mutable, filePath, mtimeMs);
-    this.seedState = {
-      readFileState: mutable.readFileState,
-      writeSnapshots: mutable.writeSnapshots,
-      allowedReadFiles: [...mutable.allowedReadFiles],
-    };
+    const checkpoint = this.activeCheckpoint ?? new HostToolCheckpoint(this.seedState);
+    const result = await checkpoint.seedReadState(this.options.config, filePath, mtimeMs);
+    this.seedState = checkpoint.snapshot();
     return result;
   }
 
-  async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+  async *run(input: AgentLoopRuntimeInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
     if (this.active) throw new Error("AgentLoop sidecar runner does not support concurrent turns.");
     this.active = true;
     let connection: AgentLoopSidecarConnection | undefined;
     let protocol: SidecarTurnProtocol | undefined;
     let dispatcher: ReturnType<typeof createSidecarDefaultModuleDispatcher> | undefined;
     let hostToolCheckpoint: HostToolCheckpoint | undefined;
+    let extensionBinding: AgentLoopExtensionBinding | undefined;
     try {
-      // Native AgentLoop applies submit overrides before it evaluates this
-      // turn. The host keeps the resulting live policy for later turns too.
-      this.applyRunModeOverride(input);
-      applyAgentPermissionOverrides(this.options.config, input);
-      const turnComposition = this.turnComposition.forTurn(input);
-      if (input.abortSignal?.aborted) return abortedResult(input);
-      const model = this.modules.model.bindTurn?.({
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-      }) ?? this.modules.model;
-      const modules = Object.freeze({ ...this.modules, model });
+      extensionBinding = await this.extensionRegistry.bindTurn(input, {
+        turn: sidecarTransportTurn(input),
+        abortSignal: input.execution?.abortSignal,
+        modules: this.modules,
+      });
+      if (input.execution?.abortSignal?.aborted) return abortedResult(input);
+      // The host retains submitted policy overrides for subsequent turns.
+      // 宿主在能力调用前应用 plan-todo 策略，工具运行时不从 sidecar 回传载荷推导模式。
+      applyRunModeOverride(this.options.config, input.policy?.runMode);
+      applyAgentPermissionOverrides(this.options.config, input.policy ?? {});
+      const turnComposition = this.turnComposition.forTurn(input, extensionBinding.modules);
+      if (input.execution?.abortSignal?.aborted) return abortedResult(input);
+      const model = extensionBinding.modules.model.bindTurn?.({
+        sessionId: input.turn.sessionId,
+        turnId: input.turn.turnId,
+      }, extensionBinding.modules.model.execution) ?? extensionBinding.modules.model;
+      const modules = Object.freeze({ ...extensionBinding.modules, model });
       // The connection provider and host module dispatcher must observe one
       // immutable checkpoint for this turn. A transport receives its own
       // clone so it cannot alter the host-owned seed used by capability calls.
       const turnSeedState = this.snapshotFileState();
-      hostToolCheckpoint = new HostToolCheckpoint(turnSeedState, input.allowedReadFiles);
+      hostToolCheckpoint = new HostToolCheckpoint(turnSeedState, input.policy?.allowedReadFiles);
+      this.activeCheckpoint = hostToolCheckpoint;
+      const hostEventProjector = new SidecarHostEventProjector(input, () => protocol?.moduleId);
+      const steerCommit = new HostSteerCommit(input.host?.steer, message => hostEventProjector.projectTerminalMessage(message));
       dispatcher = createSidecarDefaultModuleDispatcher({
+        steerCommit,
         config: this.options.config,
         modules,
         input,
@@ -360,13 +358,14 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
           transportObserver: this.options.transportObserver,
         }),
       });
-      const hostEventProjector = new SidecarHostEventProjector(input, () => protocol?.moduleId);
+
       protocol = new SidecarTurnProtocol({
         config: this.options.config,
         input,
         checkpoint: hostToolCheckpoint,
         manifest: dispatcher.manifest,
-        modelState: this.modelState,
+        pluginState: this.pluginState,
+        loopPlugins: await describeLoopPlugins(this.options.config.agentLoop, this.options.config.cwd),
         expectedModuleId: this.options.expectedModuleId,
         uuid: this.options.uuid,
         reconcileResultUnknown: this.options.reconcileResultUnknown,
@@ -376,7 +375,7 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
         projectTerminal: (terminal) => hostEventProjector.projectTerminal(terminal),
       });
       const iterator = protocol.execute(connection);
-      const drainHostEvents = (): AgentEvent[] => hostEventProjector.drain(this.options.modules.event?.drain?.() ?? []);
+      const drainHostEvents = (): AgentEvent[] => hostEventProjector.drain(modules.event?.drain?.() ?? []);
       let result: SidecarTerminal;
       let pendingNext = iterator.next();
       while (true) {
@@ -399,46 +398,50 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
         }
         const event = hostEventProjector.project(next.value);
         if (event.type === "steer_applied") {
-          await input.onDurableMessage?.(event.message);
-          dispatcher.applySteerAuthorization(event.itemId);
-          input.onSteerApplied?.(event.itemId);
+          const message = steerCommit.confirm(event.itemId, dispatcher.applySteerAuthorization);
+          if (!message) {
+            pendingNext = iterator.next();
+            continue;
+          }
+          event.message = message;
         }
         if (event.type === "agent_status") {
-          await input.onAgentStatusMessage?.(sidecarStatusMessage(event));
+          await input.host?.status?.onAgentStatusMessage?.(sidecarStatusMessage(event));
         }
         yield event;
         if (event.type === "assistant_message" || event.type === "tool_results_projected") {
-          await input.onDurableMessage?.(event.message);
+          await input.host?.persistence?.onDurableMessage?.(event.message);
         }
         pendingNext = iterator.next();
       }
       this.seedState = result.seedState;
-      this.modelState = result.modelState;
+      this.pluginState = result.pluginState ?? {};
       return { result: result.result, messages: result.messages };
     } finally {
       // Tool code is host-owned. Retain its checkpoint even when a later
       // transcript callback rejects; that failure must not erase safe read/
       // write state or change the terminal outcome classification.
       if (hostToolCheckpoint) this.seedState = hostToolCheckpoint.snapshot();
-      this.active = false;
+      this.activeCheckpoint = undefined;
       try {
         await protocol?.close("agent_loop_turn_finished") ?? connection?.close?.("agent_loop_turn_finished");
       } finally {
-        await dispatcher?.dispose();
+        try {
+          await dispatcher?.dispose();
+        } finally {
+          try { await extensionBinding?.dispose?.(); }
+          finally { this.active = false; }
+        }
       }
     }
   }
 
-  private applyRunModeOverride(input: AgentLoopInput): void {
-    // Mirror AgentLoop.applyRunModeOverride(). The host ToolRuntime and
-    // lifecycle callbacks cannot treat a sidecar payload as policy authority.
-    this.options.config.runMode = input.runMode ?? this.options.config.runMode ?? "agent";
-  }
 }
 
 type SidecarTerminal = AgentLoopRunResult & {
   seedState?: AgentLoopSeedState;
-  modelState?: AgentLoopModelSessionState;
+  pluginState?: LoopPluginState;
+  loopPlugins?: LoopPluginDescriptor[];
 };
 
 type SidecarBinding = {
@@ -506,7 +509,8 @@ class SidecarTurnProtocol {
     input: AgentLoopInput;
     checkpoint: HostToolCheckpoint;
     manifest: ReturnType<typeof createSidecarDefaultModuleDispatcher>["manifest"];
-    modelState?: AgentLoopModelSessionState;
+    pluginState?: LoopPluginState;
+  loopPlugins?: LoopPluginDescriptor[];
     expectedModuleId?: string;
     uuid: () => string;
     reconcileResultUnknown?: AgentLoopSidecarResultUnknownReconciler;
@@ -519,8 +523,8 @@ class SidecarTurnProtocol {
     this.helloMessageId = `hello-${options.uuid()}`;
     this.capabilitiesMessageId = `capabilities-${options.uuid()}`;
     this.executeMessageId = `execute-${options.uuid()}`;
-    this.runId = options.input.execution?.runId ?? `run-${options.uuid()}`;
-    this.operationId = options.input.execution?.operationId ?? options.input.turnId;
+    this.runId = options.input.execution?.identity?.runId ?? `run-${options.uuid()}`;
+    this.operationId = options.input.execution?.identity?.operationId ?? options.input.turn.turnId;
     this.requestId = `request-${options.uuid()}`;
     this.handlers = options.moduleHandlers;
     this.manifest = options.manifest;
@@ -590,15 +594,15 @@ class SidecarTurnProtocol {
               await this.send(this.resumeRequest());
             } else {
               phase = "execute";
-              if (this.options.input.abortSignal?.aborted) return abortedResult(this.options.input);
+              if (this.options.input.execution?.abortSignal?.aborted) return abortedResult(this.options.input);
               const recovered = await this.options.operationLedger?.recover?.(this.operationIdentity());
               if (recovered?.state === "terminal") {
                 const terminal = readResolvedTerminal(recovered.resolution, this.options.input);
                 terminalObserved = true;
                 yield {
                   type: "turn_completed",
-                  sessionId: this.options.input.sessionId,
-                  turnId: this.options.input.turnId,
+                  sessionId: this.options.input.turn.sessionId,
+                  turnId: this.options.input.turn.turnId,
                   result: terminal.result,
                 };
                 return terminal;
@@ -619,8 +623,8 @@ class SidecarTurnProtocol {
                 terminalObserved = true;
                 yield {
                   type: "turn_completed",
-                  sessionId: this.options.input.sessionId,
-                  turnId: this.options.input.turnId,
+                  sessionId: this.options.input.turn.sessionId,
+                  turnId: this.options.input.turn.turnId,
                   result: terminal.result,
                 };
                 return terminal;
@@ -645,8 +649,8 @@ class SidecarTurnProtocol {
             terminalObserved = true;
             yield {
               type: "turn_completed",
-              sessionId: this.options.input.sessionId,
-              turnId: this.options.input.turnId,
+              sessionId: this.options.input.turn.sessionId,
+              turnId: this.options.input.turn.turnId,
               result: hostTerminal.result,
             };
             return hostTerminal;
@@ -671,8 +675,8 @@ class SidecarTurnProtocol {
           // sidecar turn_completed event and publish exactly this validated one.
           yield {
             type: "turn_completed",
-            sessionId: this.options.input.sessionId,
-            turnId: this.options.input.turnId,
+            sessionId: this.options.input.turn.sessionId,
+            turnId: this.options.input.turn.turnId,
             result: terminal.result,
           };
           return terminal;
@@ -701,8 +705,8 @@ class SidecarTurnProtocol {
           terminalObserved = true;
           yield {
             type: "turn_completed",
-            sessionId: this.options.input.sessionId,
-            turnId: this.options.input.turnId,
+            sessionId: this.options.input.turn.sessionId,
+            turnId: this.options.input.turn.turnId,
             result: terminal.result,
           };
           return terminal;
@@ -748,31 +752,25 @@ class SidecarTurnProtocol {
       runId: this.runId,
       operationId: this.operationId,
       requestId: this.requestId,
-      sessionId: input.sessionId,
-      turnId: input.turnId,
-      ...(input.execution?.idempotencyKey ? { idempotencyKey: input.execution.idempotencyKey } : {}),
-      ...(input.execution?.operationDeadline ? { operationDeadline: input.execution.operationDeadline } : {}),
+      sessionId: input.turn.sessionId,
+      turnId: input.turn.turnId,
+      ...(input.execution?.identity?.idempotencyKey ? { idempotencyKey: input.execution?.identity.idempotencyKey } : {}),
+      ...(input.execution?.identity?.operationDeadline ? { operationDeadline: input.execution?.identity.operationDeadline } : {}),
       payload: {
         agent: serializeAgentConfig(config),
-        messages: input.messages,
-        ...(input.maxTurns !== undefined ? { maxTurns: input.maxTurns } : {}),
-        ...(input.maxBudgetUsd !== undefined ? { maxBudgetUsd: input.maxBudgetUsd } : {}),
-        ...(input.taskBudgetUsd !== undefined ? { taskBudgetUsd: input.taskBudgetUsd } : {}),
-        ...(input.initialTaskBudgetSpentUsd !== undefined
-          ? { initialTaskBudgetSpentUsd: input.initialTaskBudgetSpentUsd }
-          : {}),
-        ...(input.canElicit !== undefined ? { canElicit: input.canElicit } : {}),
-        ...(input.modelOverride !== undefined ? { modelOverride: input.modelOverride } : {}),
-        ...(input.basePermissionMode !== undefined ? { basePermissionMode: input.basePermissionMode } : {}),
-        ...(input.allowPlanModeTools !== undefined ? { allowPlanModeTools: input.allowPlanModeTools } : {}),
+        loopPlugins: this.options.loopPlugins ?? [],
+        pluginState: this.options.pluginState ?? {},
+        messages: input.turn.messages,
+        ...(input.policy?.maxTurns !== undefined ? { maxTurns: input.policy?.maxTurns } : {}),
+        ...(input.policy?.canElicit !== undefined ? { canElicit: input.policy?.canElicit } : {}),
+        ...(input.policy?.modelOverride !== undefined ? { modelOverride: input.policy?.modelOverride } : {}),
+        ...(input.policy?.basePermissionMode !== undefined ? { basePermissionMode: input.policy?.basePermissionMode } : {}),
+        ...(input.policy?.allowPlanModeTools !== undefined ? { allowPlanModeTools: input.policy?.allowPlanModeTools } : {}),
         tools: this.manifest.tools,
         permissionContext: this.manifest.permissionContext,
         hostModules: this.manifest.hostModules,
         interactionCapabilities: this.manifest.interactionCapabilities,
         ...(seedState ? { seedState: serializeAgentLoopSeedStateProjection(seedState) } : {}),
-        ...(this.options.modelState
-          ? { modelState: serializeAgentLoopModelSessionStateProjection(this.options.modelState) }
-          : {}),
       },
     };
   }
@@ -832,6 +830,9 @@ class SidecarTurnProtocol {
     const execute = capabilities.methods.find((method) => method.name === "execute");
     if (!execute || execute.enabled === false || !execute.profiles?.includes("streaming")) {
       throw new Error("Sidecar does not advertise a streaming execute capability.");
+    }
+    if (capabilities.agentLoopPlugins !== 2) {
+      throw new Error("Sidecar does not support AgentLoop plugins v1/minimal defaults; upgrade the sidecar.");
     }
     this.supportsCancel = capabilities.methods.some((method) => method.name === "cancel" && method.enabled !== false)
       || execute.cancel === true;
@@ -929,7 +930,7 @@ class SidecarTurnProtocol {
   }
 
   private linkCancellation(): () => void {
-    const signal = this.options.input.abortSignal;
+    const signal = this.options.input.execution?.abortSignal;
     if (!signal) return () => undefined;
     const requestCancel = () => {
       this.cancelRequested = true;
@@ -943,7 +944,7 @@ class SidecarTurnProtocol {
   private sendCancelIfReady(): void {
     if (!this.cancelRequested || this.cancelSent || !this.streamId || !this.supportsCancel) return;
     this.cancelSent = true;
-    const signalReason = this.options.input.abortSignal?.reason;
+    const signalReason = this.options.input.execution?.abortSignal?.reason;
     const reason = typeof signalReason === "string" && signalReason.length > 0
       ? signalReason
       : "host_abort";
@@ -1043,14 +1044,14 @@ class SidecarTurnProtocol {
       runId: this.runId,
       operationId: this.operationId,
       requestId: this.requestId,
-      sessionId: this.options.input.sessionId,
-      turnId: this.options.input.turnId,
+      sessionId: this.options.input.turn.sessionId,
+      turnId: this.options.input.turn.turnId,
       binding: {
         moduleInstanceId: this.binding.moduleInstanceId,
         connectionGeneration: this.binding.connectionGeneration,
       },
-      ...(this.options.input.execution?.idempotencyKey
-        ? { idempotencyKey: this.options.input.execution.idempotencyKey }
+      ...(this.options.input.execution?.identity?.idempotencyKey
+        ? { idempotencyKey: this.options.input.execution?.identity.idempotencyKey }
         : {}),
     };
   }
@@ -1281,6 +1282,7 @@ function errorNumber(error: unknown, field: string): number | undefined {
 
 function serializeAgentConfig(config: AgentRuntimeConfig): Record<string, unknown> {
   return {
+    agentLoop: config.agentLoop ?? { preset: "minimal", plugins: [] },
     provider: config.provider,
     model: config.model,
     cwd: config.cwd,
@@ -1310,7 +1312,7 @@ function serializeAgentConfig(config: AgentRuntimeConfig): Record<string, unknow
 function readAgentEvent(event: ModuleEvent, input: AgentLoopInput): AgentEvent {
   const value = asRecord(event.payload);
   if (!value || typeof value.type !== "string") throw new Error("Sidecar event payload is not an AgentEvent.");
-  if (value.sessionId !== input.sessionId || ("turnId" in value && value.turnId !== input.turnId)) {
+  if (value.sessionId !== input.turn.sessionId || ("turnId" in value && value.turnId !== input.turn.turnId)) {
     throw new Error("Sidecar AgentEvent does not match the active session or turn.");
   }
   return value as unknown as AgentEvent;
@@ -1322,16 +1324,17 @@ function readTerminal(event: ModuleEvent, input: AgentLoopInput): SidecarTermina
   const result = payload?.result;
   const messages = payload?.messages;
   if (!isAgentTurnResult(result) || !Array.isArray(messages)) {
-    throw new Error("Sidecar terminal payload does not contain an AgentLoop result.");
+    const failure = asRecord(payload?.error);
+    throw new Error(`Sidecar terminal payload does not contain an AgentLoop result.${
+      typeof failure?.message === "string" ? ` ${failure.message}` : ""
+    }`);
   }
   assertTerminalResult(event.outcome, result, input);
   return {
     result,
     messages: messages as CanonicalMessage[],
+    ...(payload?.pluginState === undefined ? {} : { pluginState: parseLoopPluginState(payload.pluginState) }),
     ...(payload?.seedState === undefined ? {} : { seedState: parseAgentLoopSeedStateProjection(payload.seedState) }),
-    ...(payload?.modelState === undefined
-      ? {}
-      : { modelState: parseAgentLoopModelSessionStateProjection(payload.modelState) }),
   };
 }
 
@@ -1342,9 +1345,11 @@ function readFinalTerminal(event: ModuleEvent, input: AgentLoopInput): SidecarTe
   }
   if (
     event.outcome === "cancelled"
-    && input.abortSignal?.aborted
-    && input.abortSignal.reason === "compaction_persistence_failed"
+    && input.execution?.abortSignal?.aborted
   ) {
+    // A module call can reject before the kernel produces a result. A known
+    // cancelled terminal acknowledges the host abort; disconnects still follow
+    // result_unknown reconciliation instead of taking this path.
     return abortedResult(input);
   }
   return readTerminal(event, input);
@@ -1368,8 +1373,8 @@ function rejectedExecuteTerminal(message: ModuleResponse, input: AgentLoopInput)
   return {
     result: {
       type: "error",
-      sessionId: input.sessionId,
-      turnId: input.turnId,
+      sessionId: input.turn.sessionId,
+      turnId: input.turn.turnId,
       // Native execution aborts the active model stream at the same deadline.
       // Preserve that terminal classification even when the sidecar rejects
       // before an execute stream can be accepted.
@@ -1384,7 +1389,7 @@ function rejectedExecuteTerminal(message: ModuleResponse, input: AgentLoopInput)
         ...(message.error === undefined ? {} : { sidecarError: message.error }),
       })],
     },
-    messages: input.messages,
+    messages: input.turn.messages,
   };
 }
 
@@ -1408,7 +1413,7 @@ function assertTerminalResult(
   result: AgentTurnResult,
   input: AgentLoopInput,
 ): void {
-  if (result.sessionId !== input.sessionId || result.turnId !== input.turnId) {
+  if (result.sessionId !== input.turn.sessionId || result.turnId !== input.turn.turnId) {
     throw new Error("Sidecar terminal result does not match the active session or turn.");
   }
   if (outcome === "completed" && result.type !== "success") {
@@ -1436,8 +1441,8 @@ function abortedResult(input: AgentLoopInput): AgentLoopRunResult {
   return {
     result: {
       type: "aborted",
-      sessionId: input.sessionId,
-      turnId: input.turnId,
+      sessionId: input.turn.sessionId,
+      turnId: input.turn.turnId,
       stopReason: "aborted_streaming",
       usage: {},
       permissionDenials: [],
@@ -1445,7 +1450,7 @@ function abortedResult(input: AgentLoopInput): AgentLoopRunResult {
       startedAt: now,
       completedAt: now,
     },
-    messages: input.messages,
+    messages: input.turn.messages,
   };
 }
 
@@ -1462,17 +1467,17 @@ function isAgentTurnResult(value: unknown): value is AgentTurnResult {
 }
 
 function cloneSeedState(seedState: AgentLoopSeedState | undefined): AgentLoopSeedState | undefined {
-  return seedState ? parseAgentLoopSeedStateProjection(serializeAgentLoopSeedStateProjection(seedState)) : undefined;
+  return seedState ? new HostToolCheckpoint(seedState).snapshot() : undefined;
 }
 
 function sidecarTransportTurn(input: AgentLoopInput): SidecarTransportTurn {
   return Object.freeze({
-    sessionId: input.sessionId,
-    turnId: input.turnId,
-    runId: input.execution?.runId ?? `run-${input.turnId}`,
-    operationId: input.execution?.operationId ?? input.turnId,
-    ...(input.execution?.idempotencyKey ? { idempotencyKey: input.execution.idempotencyKey } : {}),
-    ...(input.execution?.operationDeadline ? { operationDeadline: input.execution.operationDeadline } : {}),
+    sessionId: input.turn.sessionId,
+    turnId: input.turn.turnId,
+    runId: input.execution?.identity?.runId ?? `run-${input.turn.turnId}`,
+    operationId: input.execution?.identity?.operationId ?? input.turn.turnId,
+    ...(input.execution?.identity?.idempotencyKey ? { idempotencyKey: input.execution?.identity.idempotencyKey } : {}),
+    ...(input.execution?.identity?.operationDeadline ? { operationDeadline: input.execution?.identity.operationDeadline } : {}),
   });
 }
 
@@ -1498,7 +1503,7 @@ class SidecarHostEventProjector {
     private readonly input: AgentLoopInput,
     private readonly moduleId: () => string | undefined,
   ) {
-    this.timeline = new TurnTimeline(input.turnId);
+    this.timeline = new TurnTimeline(input.turn.turnId);
   }
 
   drain(events: readonly AgentEvent[]): AgentEvent[] {
@@ -1542,7 +1547,7 @@ class SidecarHostEventProjector {
     };
   }
 
-  private projectTerminalMessage(message: CanonicalMessage): CanonicalMessage {
+  projectTerminalMessage(message: CanonicalMessage): CanonicalMessage {
     const projected = stripMessageTimeline(message);
     const moduleId = this.moduleId();
     if (moduleId && isModuleOwnedTerminalMessage(projected)) {
@@ -1563,8 +1568,8 @@ class SidecarHostEventProjector {
       state.lastHeartbeatMs = nowMs;
       result.push(this.timeline.event({
         type: "subagent_status",
-        sessionId: this.input.sessionId,
-        turnId: this.input.turnId,
+        sessionId: this.input.turn.sessionId,
+        turnId: this.input.turn.turnId,
         subagentId: state.subagentId,
         subagentType: state.subagentType,
         status: state.currentToolName ? "running" : "waiting_model",
@@ -1610,8 +1615,8 @@ class SidecarHostEventProjector {
     this.activeSubagents.set(subagentId, state);
     return {
       type: "subagent_status",
-      sessionId: this.input.sessionId,
-      turnId: this.input.turnId,
+      sessionId: this.input.turn.sessionId,
+      turnId: this.input.turn.turnId,
       subagentId,
       subagentType: state.subagentType,
       status: event.type === "pre_tool_execute" ? "tool_started" : "tool_completed",
@@ -1760,8 +1765,6 @@ function sidecarStatusMessage(event: Extract<AgentEvent, { type: "agent_status" 
 function isFailureStatusEvent(event: string, detail: Record<string, unknown>): boolean {
   if (detail.severity === "error") return true;
   return new Set([
-    "max_budget_reached",
-    "task_budget_reached",
     "model_request_failed",
     "tool_call_recovery_exhausted",
     "max_turns_reached",

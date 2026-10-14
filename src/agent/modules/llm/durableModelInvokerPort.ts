@@ -8,6 +8,7 @@ export function createDurableModelInvokerPort(
 ): ModelInvokerPort {
   return {
     validateSelection: delegate.validateSelection?.bind(delegate),
+    settleInvocation: delegate.settleInvocation?.bind(delegate),
     prepare: (input) => delegate.prepare(input),
     async *stream(input) {
       const { turnId } = input.context;

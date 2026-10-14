@@ -3,7 +3,8 @@ import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { AgentLoop, AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../helpers/agentLoopFixture.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 import { TurnRunner } from "../../src/agent/turn/TurnRunner.js";
 import type { CanonicalMessage } from "../../src/model/index.js";
@@ -47,7 +48,7 @@ test("TurnRunner commits the entire snapshot before the active turn completes", 
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
       // The loop supplies a boundary plus messages, not a pre-built snapshot.
-      await input.onCompactPersisted!({
+      await input.host?.persistence?.onCompactPersisted!({
         boundary: { kind: "compact", subtype: "compact_boundary", compactMetadata: { trigger: "auto", preTokens: 100 } },
         messages: snapshotMessages,
       });
@@ -61,7 +62,7 @@ test("TurnRunner commits the entire snapshot before the active turn completes", 
       return {
         messages: snapshotMessages,
         result: {
-          type: "success", sessionId: input.sessionId, turnId: input.turnId,
+          type: "success", sessionId: input.turn.sessionId, turnId: input.turn.turnId,
           stopReason: "completed", usage: {}, permissionDenials: [], turns: 1,
           startedAt: base.createdAt, completedAt: base.createdAt,
         },

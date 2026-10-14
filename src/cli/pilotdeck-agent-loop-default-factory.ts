@@ -1,3 +1,5 @@
+import { parseLoopPluginConfig, parseLoopPluginState } from "../agent/loop/plugins/config.js";
+import { loadLoopPlugins, type LoopPluginDescriptor } from "../agent/loop/plugins/loader.js";
 import {
   createSidecarPorts,
   type SidecarExecution,
@@ -28,11 +30,9 @@ import {
   readHostPermissionModuleMethods,
   readHostTurnModuleMethods,
 } from "../agent/modules/protocol.js";
-import {
-  AgentLoop,
-  parseAgentLoopModelSessionStateProjection,
-} from "../agent/loop/AgentLoop.js";
-import { createSidecarAgentTurnCapabilities, type ModelMetadataPort } from "../agent/loop/AgentTurnCapabilities.js";
+import { AgentLoop } from "../agent/loop/AgentLoop.js";
+import { type ModelMetadataPort } from "../agent/loop/AgentTurnCapabilities.js";
+import { createSidecarAgentTurnCapabilities } from "../agent/runtime/createSidecarAgentTurnCapabilities.js";
 import type { AgentRuntimeConfig } from "../agent/runtime/AgentRuntimeConfig.js";
 import { parseAgentRunMode } from "../agent/protocol/input.js";
 import {
@@ -74,7 +74,6 @@ export type SidecarAgentLoopPayload = {
   permissionContext?: unknown;
   seedState?: unknown;
   /** Volatile host-owned state restored only for the current sidecar session. */
-  modelState?: unknown;
   executionContext?: unknown;
 };
 
@@ -114,6 +113,7 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
   const runMode = parseAgentRunMode(agent.runMode ?? payload.runMode);
   const subagentModel = asSubagentModel(agent.subagentModel ?? payload.subagentModel);
   const config: AgentRuntimeConfig = {
+    agentLoop: parseLoopPluginConfig(agent.agentLoop),
     provider: String(agent.provider ?? payload.provider ?? "default"),
     model: String(agent.model ?? payload.model ?? "default"),
     cwd,
@@ -183,7 +183,7 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
     ports: {
       model: sidecarPorts.model,
       toolExecution: sidecarPorts.toolExecution,
-      ...(sidecarPorts.routing ? { routing: sidecarPorts.routing } : {}),
+      ...(sidecarPorts.materializePreparedRequest ? { materializePreparedRequest: sidecarPorts.materializePreparedRequest } : {}),
       ...(budget ? { budget } : {}),
       ...(metadata ? { metadata } : {}),
     },
@@ -195,43 +195,48 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
     ...(planTodo ? { toolResultObserver: createPlanTodoResultObserver({ planTodo, sessionId, turnId }) } : {}),
     elicitationAvailable: interactionCapabilities?.elicitationAvailable === true,
   };
+  // Validate legacy seed envelopes at admission; file state remains authoritative in the host.
+  parseAgentLoopSeedStateProjection(payload.seedState);
   const loop = new AgentLoop(
     config,
     createSidecarAgentTurnCapabilities(config, dependencies),
-    parseAgentLoopSeedStateProjection(payload.seedState),
-    parseAgentLoopModelSessionStateProjection(payload.modelState),
+    await loadLoopPlugins(config.agentLoop, cwd, payload.loopPlugins as LoopPluginDescriptor[] | undefined),
+    parseLoopPluginState(payload.pluginState),
   );
   return {
     loop,
     input: {
-      sessionId,
-      turnId,
-      messages: buildInitialMessages(
-        task,
-        hasOverrideMessages ? contextOverride.messages : payload.messages,
-        hasOverrideMessages,
-      ),
-      maxTurns: asPositiveInteger(agent.maxTurns ?? payload.maxTurns),
-      maxBudgetUsd: asPositiveFiniteNumber(payload.maxBudgetUsd),
-      taskBudgetUsd: asPositiveFiniteNumber(payload.taskBudgetUsd),
-      initialTaskBudgetSpentUsd: asNonNegativeFiniteNumber(payload.initialTaskBudgetSpentUsd),
-      runMode,
-      abortSignal,
-      permissionMode,
-      basePermissionMode: isPermissionMode(payload.basePermissionMode)
-        ? payload.basePermissionMode
-        : undefined,
-      allowPlanModeTools: payload.allowPlanModeTools === true,
-      canPrompt,
-      canElicit: payload.canElicit === true,
-      ...turnCallbacks,
-      permissionRules: asPermissionRules(permissionContextInput.rules),
-      modelOverride,
+      host: turnCallbacks,
+      turn: {
+        sessionId,
+        turnId,
+        messages: buildInitialMessages(
+          task,
+          hasOverrideMessages ? contextOverride.messages : payload.messages,
+          hasOverrideMessages,
+        ),
+      },
+      policy: {
+        maxTurns: asPositiveInteger(agent.maxTurns ?? payload.maxTurns),
+        runMode,
+        permissionMode,
+        basePermissionMode: isPermissionMode(payload.basePermissionMode)
+          ? payload.basePermissionMode
+          : undefined,
+        allowPlanModeTools: payload.allowPlanModeTools === true,
+        canPrompt,
+        canElicit: payload.canElicit === true,
+        permissionRules: asPermissionRules(permissionContextInput.rules),
+        modelOverride,
+      },
       execution: {
-        runId: request.runId,
-        operationId: request.operationId,
-        idempotencyKey: request.idempotencyKey,
-        operationDeadline: request.operationDeadline,
+        abortSignal,
+        identity: {
+          runId: request.runId,
+          operationId: request.operationId,
+          idempotencyKey: request.idempotencyKey,
+          operationDeadline: request.operationDeadline,
+        },
       },
     },
     ...(eventBridge ? { flush: eventBridge.flush } : {}),

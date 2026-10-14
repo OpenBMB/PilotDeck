@@ -206,3 +206,17 @@ test("invalid unused providers are isolated from the Gateway without deleting th
     assert.throws(() => loadPilotConfig({ configPath: path, env: {} }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("AgentLoop configuration defaults to minimal and accepts explicit legacy/plugin composition", () => {
+  const directory = mkdtempSync(join(tmpdir(), "pilotdeck-loop-config-"));
+  const path = join(directory, "pilotdeck.yaml");
+  try {
+    writeFileSync(path, configYaml("model-a"));
+    const options = { env: { PILOTDECK_CONFIG_PATH: path, PILOT_HOME: directory } };
+    assert.deepEqual(loadPilotConfig(options).config.agentLoop, { preset: "minimal", plugins: [] });
+    writeFileSync(path, `${configYaml("model-a")}\nagentLoop:\n  preset: legacy\n  plugins:\n    - id: custom-policy\n      options: { mode: strict }\n`);
+    assert.deepEqual(loadPilotConfig(options).config.agentLoop, { preset: "legacy", plugins: [{ id: "custom-policy", options: { mode: "strict" } }] });
+    writeFileSync(path, `${configYaml("model-a")}\nagentLoop:\n  preset: invalid\n`);
+    assert.throws(() => loadPilotConfig(options), /agentLoop.preset/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

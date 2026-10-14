@@ -22,7 +22,7 @@ export type HostAgentEventBridge = {
 
 /**
  * Serializes volatile AgentLoop-emitted events into ordered host module calls.
- * Delivery failures do not change the AgentLoop terminal, matching the native
+ * Delivery failures do not change the AgentLoop terminal, matching the kernel
  * fire-and-forget event-emitter contract.
  */
 export function createHostAgentEventBridge(

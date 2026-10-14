@@ -1,7 +1,7 @@
 import type { PermissionContext } from "../../../permission/index.js";
 import type { PilotDeckPlanTodoStateHandle, } from "../../../tool/protocol/types.js";
 import type { PilotDeckToolRuntimeContext } from "../../../tool/index.js";
-import type { AgentLoopInput } from "../../loop/AgentLoop.js";
+import type { AgentLoopInput } from "../../loop/AgentLoopInput.js";
 import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
 import { buildTurnEnvironment } from "../../turn/TurnEnvironment.js";
 import type { AgentExecutionContext, ModuleCallRequest } from "../protocol.js";
@@ -63,8 +63,8 @@ export function createSidecarToolContextBuilder(options: {
   const auxiliaryModel = options.includeAuxiliaryModel === false
     ? undefined
     : options.ports.model?.forTurn?.({
-        sessionId: options.input.sessionId,
-        turnId: options.input.turnId,
+        sessionId: options.input.turn.sessionId,
+        turnId: options.input.turn.turnId,
         projectPath: options.config.cwd,
       }) ?? options.ports.model;
 
@@ -80,11 +80,11 @@ export function createSidecarToolContextBuilder(options: {
       const planDirectoryPath = ports.planMode?.planFileManager?.getPlanDirectoryPath();
       const fileState = checkpoint.toolContextState();
       return {
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        messageId: input.turnId,
+        sessionId: input.turn.sessionId,
+        turnId: input.turn.turnId,
+        messageId: input.turn.turnId,
         cwd: config.cwd,
-        ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+        ...(input.execution?.abortSignal ? { abortSignal: input.execution?.abortSignal } : {}),
         ...(config.subagentTimeoutMs ? { subagentTimeoutMs: config.subagentTimeoutMs } : {}),
         ...(typeof remote?.currentToolCallId === "string" ? { currentToolCallId: remote.currentToolCallId } : {}),
         ...(remote?.outputTruncated === undefined
@@ -102,7 +102,7 @@ export function createSidecarToolContextBuilder(options: {
         // This is host-owned availability, not a channel serialized over the
         // wire. ToolRuntime needs it to distinguish dedicated elicitation from
         // ordinary prompt-based interaction.
-        canElicit: input.canElicit === true && ports.interaction?.elicitation !== undefined,
+        canElicit: input.policy?.canElicit === true && ports.interaction?.elicitation !== undefined,
         ...(ports.toolExecution?.auditRecorder ? { auditRecorder: ports.toolExecution.auditRecorder } : {}),
         ...(ports.clock?.now ? { now: ports.clock.now } : {}),
         ...(config.includeToolProgress === true && ports.eventEmitter
@@ -110,8 +110,8 @@ export function createSidecarToolContextBuilder(options: {
               progress: (event) => {
                 ports.eventEmitter?.({
                   type: "tool_progress",
-                  sessionId: input.sessionId,
-                  turnId: input.turnId,
+                  sessionId: input.turn.sessionId,
+                  turnId: input.turn.turnId,
                   toolCallId: event.toolCallId,
                   toolName: event.toolName,
                   message: event.message,
@@ -121,7 +121,7 @@ export function createSidecarToolContextBuilder(options: {
               },
             }
           : {}),
-        env: buildTurnEnvironment(config.env, config.cwd, input.sessionId, input.turnId),
+        env: buildTurnEnvironment(config.env, config.cwd, input.turn.sessionId, input.turn.turnId),
         ...(config.maxResultBytes ? { maxResultBytes: config.maxResultBytes } : {}),
         ...(auxiliaryModel ? { model: auxiliaryModel } : {}),
         ...(ports.interaction?.elicitation ? { elicitation: ports.interaction.elicitation } : {}),
@@ -131,10 +131,9 @@ export function createSidecarToolContextBuilder(options: {
         ...(includeOneShotSubagent && ports.subagent?.oneShot
           ? {
               subagent: ports.subagent.oneShot.createForkApi({
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                parentReadFileState: fileState.readFileState,
-                parentWriteSnapshots: fileState.writeSnapshots,
+                sessionId: input.turn.sessionId,
+                turnId: input.turn.turnId,
+                parentFileState: fileState,
               }),
             }
           : {}),
@@ -145,7 +144,7 @@ export function createSidecarToolContextBuilder(options: {
         writeSnapshots: fileState.writeSnapshots,
         ...(ports.toolExecution?.fileUpdateNotifier ? { fileUpdateNotifier: ports.toolExecution.fileUpdateNotifier } : {}),
         ...(planTodo ? { planTodo } : {}),
-        ...(ports.goal ? { goal: ports.goal.forSession(input.sessionId) } : {}),
+        ...(ports.goal ? { goal: ports.goal.forSession(input.turn.sessionId) } : {}),
         ...(planDirectoryPath
           ? {
               planDirectory: {
@@ -160,25 +159,25 @@ export function createSidecarToolContextBuilder(options: {
     executionContext(call: ModuleCallRequest): AgentExecutionContext {
       const { input } = options;
       return {
-        sessionId: input.sessionId,
-        turnId: input.turnId,
+        sessionId: input.turn.sessionId,
+        turnId: input.turn.turnId,
         runId: call.runId,
         operationId: call.operationId,
         ...(call.idempotencyKey ? { idempotencyKey: call.idempotencyKey } : {}),
-        ...(input.execution?.operationDeadline ? { operationDeadline: input.execution.operationDeadline } : {}),
-        ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+        ...(input.execution?.identity?.operationDeadline ? { operationDeadline: input.execution?.identity.operationDeadline } : {}),
+        ...(input.execution?.abortSignal ? { abortSignal: input.execution?.abortSignal } : {}),
       };
     },
     contextIdentity(source: Record<string, unknown> | undefined): Record<string, unknown> {
       const { config, input } = options;
       return {
         ...(source ?? {}),
-        sessionId: input.sessionId,
-        turnId: input.turnId,
+        sessionId: input.turn.sessionId,
+        turnId: input.turn.turnId,
         cwd: config.cwd,
         permissionMode: config.permissionMode,
         runMode: config.runMode ?? "agent",
-        ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+        ...(input.execution?.abortSignal ? { abortSignal: input.execution?.abortSignal } : {}),
       };
     },
   };
@@ -189,7 +188,7 @@ function effectivePermissionContext(config: AgentRuntimeConfig, input: AgentLoop
     ...config.permissionContext,
     cwd: config.cwd,
     mode: config.permissionMode,
-    canPrompt: input.canPrompt ?? config.permissionContext.canPrompt,
+    canPrompt: input.policy?.canPrompt ?? config.permissionContext.canPrompt,
     rules: config.permissionContext.rules,
   };
 }

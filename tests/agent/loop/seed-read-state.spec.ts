@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import { createDefaultPermissionContext } from "../../../src/permission/index.js";
 import { createWriteFileTool } from "../../../src/tool/builtin/writeFile.js";
 

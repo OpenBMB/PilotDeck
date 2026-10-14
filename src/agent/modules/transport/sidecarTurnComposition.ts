@@ -3,7 +3,7 @@ import {
   HostPermissionModeState,
   createHostPermissionModeResultObserver,
 } from "../permission/hostPermissionModeState.js";
-import type { AgentLoopInput } from "../../loop/AgentLoop.js";
+import type { AgentLoopInput } from "../../loop/AgentLoopInput.js";
 import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
 import type { SidecarModuleComposition } from "./sidecarHostModulePorts.js";
 import type {
@@ -15,7 +15,7 @@ import type {
 
 /** Per-turn domain callbacks supplied to the transport protocol. */
 export type SidecarTurnComposition = Readonly<{
-  forTurn(input: AgentLoopInput): Readonly<{
+  forTurn(input: AgentLoopInput, modules?: SidecarModuleComposition): Readonly<{
     capabilityResultObserver: SidecarCapabilityResultObserver;
     planTodoHandler: SidecarModuleHandler;
     moduleHandlers?: SidecarModuleHandlerRegistry;
@@ -39,15 +39,15 @@ export function createDefaultSidecarTurnComposition(
 ): SidecarTurnComposition {
   const permissionMode = new HostPermissionModeState(input.config);
   return {
-    forTurn: (turn) => {
-      permissionMode.applyTurnInput(turn);
+    forTurn: (turn, modules = input.modules) => {
+      permissionMode.applyTurnInput(turn.policy ?? {});
       return {
         capabilityResultObserver: input.capabilityResultObserver
           ?? createHostPermissionModeResultObserver(permissionMode),
         planTodoHandler: createHostPlanTodoModuleHandler({
-          sessionId: turn.sessionId,
-          turnId: turn.turnId,
-          resolve: () => input.modules.planTodo?.forSession(turn.sessionId),
+          sessionId: turn.turn.sessionId,
+          turnId: turn.turn.turnId,
+          resolve: () => modules.planTodo?.forSession(turn.turn.sessionId),
         }),
       };
     },
@@ -68,12 +68,12 @@ export function resolveSidecarTurnCompositionHandlers(
 ): SidecarModuleHandlerRegistry | undefined {
   if (!factory) return undefined;
   const identity = Object.freeze({
-    sessionId: input.turn.sessionId,
-    turnId: input.turn.turnId,
-    runId: input.turn.execution?.runId ?? `run-${input.turn.turnId}`,
-    operationId: input.turn.execution?.operationId ?? input.turn.turnId,
-    ...(input.turn.execution?.operationDeadline ? { operationDeadline: input.turn.execution.operationDeadline } : {}),
-    ...(input.turn.abortSignal ? { abortSignal: input.turn.abortSignal } : {}),
+    sessionId: input.turn.turn.sessionId,
+    turnId: input.turn.turn.turnId,
+    runId: input.turn.execution?.identity?.runId ?? `run-${input.turn.turn.turnId}`,
+    operationId: input.turn.execution?.identity?.operationId ?? input.turn.turn.turnId,
+    ...(input.turn.execution?.identity?.operationDeadline ? { operationDeadline: input.turn.execution?.identity.operationDeadline } : {}),
+    ...(input.turn.execution?.abortSignal ? { abortSignal: input.turn.execution?.abortSignal } : {}),
   });
   return createSidecarModuleHandlerRegistry({
     ...(factory.model ? { model: factory.model({ port: input.modules.model, turn: Object.freeze({ ...identity, projectPath: input.config.cwd }) }) } : {}),

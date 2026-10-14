@@ -1,8 +1,9 @@
+import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
-import { createSidecarAgentTurnCapabilities } from "../../../src/agent/loop/AgentTurnCapabilities.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
+import { createSidecarAgentTurnCapabilities } from "../../../src/agent/runtime/createSidecarAgentTurnCapabilities.js";
 
 const config = {
   provider: "test-provider",
@@ -19,26 +20,26 @@ const config = {
   },
 };
 
-test("native and sidecar compositions preserve the B0 agent-status event shape", async () => {
-  const native = AgentLoop.fromDependencies(config, {
+test("kernel fixture and explicit sidecar ports preserve the B0 agent-status event shape", async () => {
+  const kernelFixture = createTestAgentLoop(config, {
     router: {} as never,
     tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
   });
   const sidecar = new AgentLoop(config, createSidecarAgentTurnCapabilities(config, {
     ports: {
-      model: {} as never,
+      model: { async prepare({ request }) { return { request, provider: request.provider, model: request.model }; }, async *stream() {} },
       toolExecution: { list: () => [], executeAll: async () => [] } as never,
     },
   }));
 
-  const nativeStatus = await abortedStatus(native);
+  const kernelFixtureStatus = await abortedStatus(kernelFixture);
   const sidecarStatus = await abortedStatus(sidecar);
 
-  assert.equal(nativeStatus.kind, undefined);
-  assert.equal(nativeStatus.text, undefined);
+  assert.equal(kernelFixtureStatus.kind, undefined);
+  assert.equal(kernelFixtureStatus.text, undefined);
   assert.equal(sidecarStatus.kind, undefined);
   assert.equal(sidecarStatus.text, undefined);
-  assert.deepEqual(sidecarStatus, nativeStatus);
+  assert.deepEqual(sidecarStatus, kernelFixtureStatus);
 });
 
 async function abortedStatus(loop: AgentLoop): Promise<Extract<Awaited<ReturnType<typeof collectEvents>>[number], { type: "agent_status" }>> {
@@ -53,10 +54,14 @@ async function abortedStatus(loop: AgentLoop): Promise<Extract<Awaited<ReturnTyp
 async function collectEvents(loop: AgentLoop, abortSignal: AbortSignal) {
   const events = [] as import("../../../src/agent/protocol/events.js").AgentEvent[];
   for await (const event of loop.run({
-    sessionId: "status-session",
-    turnId: "status-turn",
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
-    abortSignal,
+    turn: {
+      sessionId: "status-session",
+      turnId: "status-turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    },
+    execution: {
+      abortSignal
+    }
   })) {
     events.push(event);
   }

@@ -21,7 +21,7 @@ export type HostedHookConfig = {
 
 const NATIVE_HOOK_EVENTS = new Set<PilotDeckHookEvent>([
   "PreToolUse", "PostToolUse", "PostToolUseFailure", "UserPromptSubmit",
-  "PreModelRequest", "SessionStart", "SessionEnd", "Stop", "StopFailure", "SubagentStart",
+  "PreModelRequest", "PostModelInvocation", "SessionStart", "SessionEnd", "Stop", "StopFailure", "SubagentStart",
   "SubagentStop", "PreCompact", "PostCompact", "PermissionRequest", "PermissionDenied",
   "Setup", "ConfigChange", "InstructionsLoaded", "FileChanged", "Elicitation", "ElicitationResult",
 ]);

@@ -189,8 +189,6 @@ export type GatewaySubmitTurnInput = {
   canElicit?: boolean;
   runId?: string;
   maxTurns?: number;
-  /** Gateway-owned USD ceiling for this submitted turn. */
-  maxBudgetUsd?: number;
   /** Hard wall-clock limit for this turn. The gateway aborts and closes the session when exceeded. */
   timeoutMs?: number;
   /** SDK tool surface filters applied when creating the session runtime. */
@@ -338,18 +336,6 @@ export type GatewaySessionSdkConfig = {
    * never selects a provider itself.
    */
   fallbackModel?: string;
-  /**
-   * Gateway-owned USD budget. `session` scopes the ceiling to one SDK
-   * session; `project` shares it across SDK sessions for this project. A
-   * project budget may define an inactivity retention period. The Gateway is
-   * responsible for persistence and enforcement; the SDK only serializes the
-   * requested ceiling.
-   */
-  taskBudget?: {
-    total: number;
-    scope?: "session" | "project";
-    projectRetentionMs?: number;
-  };
   /**
    * Gateway-owned restrictive policy tier supplied by an embedding SDK.
    * It cannot grant access or persist configuration; deny/ask entries are

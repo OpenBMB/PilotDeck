@@ -1,3 +1,4 @@
+export type { ModelInvocationAccounting, ModelAttemptAccounting } from "../../model/protocol/accounting.js";
 export const MODULE_PROTOCOL_VERSION = "2.0" as const;
 
 export type ModuleOutcome = "completed" | "failed" | "cancelled" | "result_unknown";
@@ -20,6 +21,7 @@ export const HOST_MODEL_MODULE_METHODS = [
   "stream",
   "stream_next",
   "close_stream",
+  "settle_invocation",
   "get_metadata",
 ] as const;
 
@@ -34,6 +36,7 @@ export const HOST_BUDGET_MODULE_METHODS = [
 export const HOST_TURN_MODULE_METHODS = [
   "drain_steer",
   "drain_or_close_steer",
+  "persist_steer",
   "persist_compaction",
 ] as const;
 
@@ -115,6 +118,8 @@ export type ModuleBinding = {
 };
 
 export type ModuleCapabilities = {
+  /** AgentLoop policy loading and minimal-default contract. */
+  agentLoopPlugins?: 2;
   capabilitiesVersion: string;
   methods: Array<{
     name: "execute" | "cancel" | "status" | "resume" | "ack";
@@ -411,6 +416,8 @@ function invalid(code: string, message: string): ModuleProtocolValidation {
 
 /** Narrow model adapter contract used by AgentLoop. */
 export type ModelExecutionContext = {
+  /** Stable logical model call identity, including across transport replay. */
+  invocationId?: string;
   sessionId: string;
   turnId: string;
   runId: string;
@@ -437,6 +444,8 @@ export type PreparedModelInvocation = {
 };
 
 export type ModelInvokerPort = {
+  /** Idempotent accounting snapshot after the stream finishes or closes; undefined denotes legacy coverage. */
+  settleInvocation?(input: { prepared: PreparedModelInvocation; context: ModelExecutionContext }): Promise<import("../../model/protocol/accounting.js").ModelInvocationAccounting | undefined>;
   /** Validate an explicit model without routing or invoking it. Host-only admission hook. */
   validateSelection?(model: { provider: string; model: string }): void | Promise<void>;
   prepare(input: {

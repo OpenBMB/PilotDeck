@@ -308,22 +308,6 @@ export type PilotDeckOptions = {
    */
   deferredTools?: PilotDeckDeferredTool[];
   maxTurns?: number;
-  /** Gateway-owned USD budget for the lifetime of this SDK session. */
-  maxBudgetUsd?: number;
-  /**
-   * Gateway-owned USD budget. `session` (the default) applies to one SDK
-   * session; `project` shares one Gateway-owned ceiling across every SDK
-   * session for the same Gateway project. For a project budget,
-   * `projectRetentionMs` optionally starts a new Gateway-owned ledger after
-   * that much inactivity. The SDK never accumulates streamed events to
-   * enforce either form.
-   */
-  taskBudget?: {
-    total: number;
-    scope?: "session" | "project";
-    /** Positive millisecond inactivity window; only valid with `scope: "project"`. */
-    projectRetentionMs?: number;
-  };
   loadTimeoutMs?: number;
   pathToClaudeCodeExecutable?: string;
   planModeInstructions?: string;
@@ -699,15 +683,36 @@ export type PilotDeckHookEvent =
   | "WorktreeCreate" | "WorktreeRemove" | "InstructionsLoaded"
   | "CwdChanged" | "FileChanged" | "DirectoryAdded" | "MessageDisplay"
   /** PilotDeck's native pre-model lifecycle event. */
-  | "PreModelRequest";
+  | "PreModelRequest" | "PostModelInvocation";
 
 /**
  * Claude-compatible hook payload shape. The SDK projects PilotDeck's native
  * camelCase lifecycle payload at the process boundary; nested tool input is
  * deliberately opaque and keeps its tool-defined schema.
  */
+/** Settled execution facts; knownCostUsd excludes attempts whose price is unknown. */
+export type PilotDeckInvocationAccounting = {
+  invocationId: string;
+  coverage: "attempts" | "single_attempt_estimate";
+  knownCostUsd: number;
+  attempts: Array<{
+    attemptId: string;
+    provider: string;
+    model: string;
+    status: "completed" | "failed" | "cancelled";
+    usage?: Record<string, unknown>;
+    usageSource: "provider" | "estimated" | "unknown";
+    costUsd?: number;
+    costSource: string;
+  }>;
+};
+
 export type PilotDeckHookInput = Record<string, unknown> & {
   hook_event_name: PilotDeckHookEvent;
+  /** Present for PostModelInvocation. Nested accounting fields keep camelCase. */
+  turn_id?: string;
+  run_id?: string;
+  accounting?: PilotDeckInvocationAccounting;
   session_id: string;
   cwd: string;
   transcript_path: string;

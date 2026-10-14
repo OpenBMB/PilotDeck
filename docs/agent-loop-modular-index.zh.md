@@ -6,7 +6,26 @@
 PilotDeck；宿主产品的 session、turn、permission、tool、checkpoint、SOP/Harness
 和最终状态仍由宿主维护。
 
+## 循环目录与默认装配
+
+- `loop/` 根目录保留入口、输入和能力契约、单次 run 状态、生命周期与终态收尾。
+- `loop/model/` 负责请求构建和准备、流式响应、模型状态与用量合并；`compactionSupport.ts` 集中压缩快照持久化和错误分类。
+- `loop/tools/` 负责批次执行与提交、调用结果配对和消息投影；具体工具服务仍由外层提供。
+- `loop/recovery/` 包含 RunRecovery、各恢复阶段及恢复状态；模型限额和校准仍由模型状态模块持有。
+- `runtime/createSidecarAgentTurnCapabilities.ts` 拥有默认策略、模型计费包装、工具上下文及 context/lifecycle 适配装配；`loop/AgentTurnCapabilities.ts` 只提供消费契约和共享身份标记。
+- `runtime/AgentLoopRuntimeFactory.ts` 定义宿主创建 runner 的边界。仓库内直接引用定义文件，统一出口保留有效符号，不保留旧路径转发壳。
+
 ## 阅读顺序
+
+非 UI 代码维护与简化另见 [代码瘦身范围、起点与验收](architecture/core-slimming-plan.zh.md)。
+
+2026-10-10 更新：生产 AgentLoop 统一经 sidecar，默认 stdio，显式 TCP 保留；`native` transport
+已移除且不会作为故障回退。主会话、一次性/后台/可续接子代理与 SOP 独立节点共用宿主部署工厂。
+宿主显式装配 `sidecarModules`，操作账本放在 transport context；内核构造器仅接受
+`AgentTurnCapabilities`。模型、工具、权限与持久化继续由宿主负责。
+`HostToolCheckpoint` 是文件读写状态和授权的唯一 owner，子代理及跨轮快照复制，不共享可变容器。
+该计划以 `standalone_alpha1` 为分析基线，从 core（AgentLoop）边界、构造输入和内部重复逻辑开始，不扩充模块化交付范围。
+模块边界参照见 [Pi harness 与 PilotDeck 对比](architecture/pi-pilotdeck-module-boundaries.zh.md)。
 
 1. [人类开发流程文档目录](agent-loop-human-development-directory.zh.md)
 
@@ -61,6 +80,82 @@ PilotDeck；宿主产品的 session、turn、permission、tool、checkpoint、SO
    跨宿主对拍 harness、mock provider/tool、canonical trace 和 StaffDeck 真实部署验证方法；
    PilotDeck-only 工具则位于本仓库的 `tools/agent-loop-parity/`。
 
+## AgentLoop 内部责任与生命周期
+
+`AgentLoop.ts` 保留时间线包装、阶段顺序、取消/预算检查、steer、轮次推进与继续/停止控制。
+模型恢复策略和计数归恢复模块；内核终态投影与通知归 `TurnFinalizer`。
+内部模块按责任调用既有能力端口，不改变宿主 ownership 或 sidecar wire schema。
+
+| 模块（相对 `src/agent/`） | 责任 | 状态生命周期 |
+| --- | --- | --- |
+| `loop/model/AgentLoopModelState.ts` | 按 provider/model 管理校准、限额、请求覆盖及会话快照 | 随内核实例；runner 传递会话字段 |
+| `modules/transport/agentLoopModelStateProjection.ts` | sidecar 模型状态解析、校验和序列化 | 无运行状态 |
+| `loop/model/AgentLoopRequestBuilder.ts` | 请求准备、工具可见性、路由后物化和压缩预算预览 | 实时读取配置；无会话副本 |
+| `loop/model/AgentLoopRequestPreparation.ts` | 路由前后压缩、请求物化与限额消费；返回 prepared/aborted/context_overflow | 每次模型请求的预算快照与工作窗口 |
+| `loop/model/streamModelResponse.ts` | 流事件、assembler、实际执行路由与用量校准；区分端口抛错和模型 error 事件 | 每次模型请求新建 assembler 和估算基线 |
+| `loop/tools/applyToolResultMessages.ts` | 工具结果体积处理、远程消息身份重接、事件与持久化顺序 | 单批工具结果；返回更新后的工作窗口 |
+| `loop/TurnBudgetTracker.ts` | 费用估算、提交/任务费用累计及结果预算投影 | 每次 run 新建 |
+| `loop/recovery/RunRecovery.ts`、`loop/recovery/` | 模型恢复、大文件修复和工具失败恢复的阶段组合；返回 proceed/retry/stop | 每次 run 新建，持有模型恢复状态、临时提示、LargeFileRepair 和 ToolFailureRecovery；不复制主循环历史 |
+| `loop/recovery/ModelRecoveryState.ts`、`loop/recovery/modelRecoveryMessages.ts` | 恢复模块内部的独立计数、消息转换和临时提示 | RunRecovery 内部持有，提示消费后移除 |
+| `loop/TurnFinalizer.ts` | 构造结果、状态回调、显式 capture 标记和内核终态事件 | 每次 run 新建；不拥有持久化状态，不做恢复决策 |
+| `loop/recovery/toolFailureRecovery.ts` | 重复工具失败注解、参数失败指纹及一次宽限 | RunRecovery 每次 run 创建并持有 |
+| `loop/recovery/LargeFileRepair.ts` | 大文件截断、写入前后修复决策及次数 | RunRecovery 每次 run 创建并持有，跨阶段连续 |
+| `tools/ToolContextBuilder.ts` | 从能力视图提取服务，每批绑定工具上下文 | 持有配置与服务引用；每批读取实时权限，不缓存 turn 绑定 |
+| `loop/tools/toolExecution.ts`、`stream/eventPump.ts` | 工具批次执行、事件排空、心跳和观察者通知 | 活跃子代理集合属于单批工具执行 |
+| `loop/model/compactionSupport.ts`、`loop/lifecycleDispatch.ts` | 压缩持久化适配、生命周期参数和阻断结果 | 无独立持久化状态 |
+| `status/agentLoopStatus.ts`、`loop/tools/projectToolResults.ts` | 用户状态、错误操作提示和工具结果投影 | 无运行状态 |
+
+模型输出额度按 attempt、本次 run、session、基线/配置顺序选择，并继续受硬上限及模型上限约束。
+`beginRun()` 清除短期覆盖；准备好的请求消费 attempt 覆盖；快照只保留会话字段并复制数据。
+会话快照不属于文件 checkpoint，不新增磁盘恢复；恢复计数不随 sidecar 快照传递。
+
+模块不反向运行时引用 AgentLoop；现有模型状态类型、编解码及错误提示导出在 AgentLoop 保留兼容 re-export。
+`AgentLoopInput` 的 `{ turn, policy, execution, host }` 边界不变，宿主回调和 AbortSignal 不进入 wire 投影。
+
+2026-10-10 的阶段拆分参考 Pi `f1b2e77f5b13b2a199b1052cb79c235451afe7d7`
+`packages/agent/src/agent-loop.ts` 的 `prepareRequest` / `streamAssistantResponse` / 工具阶段边界。
+新阶段通过 `yield*` 返回事件和显式结果，保留消费者取消向内层迭代器传递。
+恢复策略由 RunRecovery 及内部阶段管理，`runOrdered` 根据返回结果推进或停止。
+Provider/router 重试与 fallback、Context 压缩算法以及宿主完成记录保持各自所有权。
+
+### 恢复入口与终态边界（2026-10-10）
+
+执行顺序为：模型响应 → 累计费用并检查预算 → `beforeMessageCommit` →
+assistant 事件/持久化 → `afterModelError`。无工具时：`beforeNaturalStop`（续写及大文件修复）→ steer → Stop。
+有工具时：执行/配对 → `prepareToolResults` → 结果事件/持久化 → `afterToolResultsCommitted` → 结构化输出和轮次上限。
+完整性与输出策略分别位于 `responseIntegrity`、`outputBeforeCommit` / `outputBeforeStop`；
+已提交错误响应的恢复位于 `modelErrorRecovery`。RunRecovery 固定入口顺序并管理状态生命周期。
+
+每个入口通过异步生成器实时转发恢复事件，返回工作窗口、finalMessage 与 proceed/retry/stop。
+恢复模块不执行模型/工具、不构造完整 AgentTurnResult、不发终态事件。stop 携带错误、结果类型、
+capture 标记及原构造时点；主循环补充用量/轮次/结构化输出，交给 Finalizer。
+大文件策略由 RunRecovery 在原阶段边界调用，其次数独立于模型恢复计数。
+
+Finalizer 的 `createResult`、`status`、`complete` 分开调用以保留原时序。
+`complete` 顺序固定为可选 turn_failed → capture → turn_completed → return；capture 失败忽略。
+Stop / StopFailure 仍由相应执行阶段显式调用，Finalizer 不自动补钩子。
+持久化和必需回调失败向外传播；消费者提前关闭迭代器时不强行发完成事件。
+宿主 TurnRunner 仍先收集内核终态，再完成文件产物、未应用 steer、Session 记录和元数据后转发。
+
+| 路径 | 消息/生命周期边界 | 结果与 capture | 终态前事件 |
+| --- | --- | --- | --- |
+| 正常无工具结束 | assistant 已保存；steer 后调用 Stop | success / false | stop_requested、可选结束状态 |
+| Stop 阻断 | 保留 hook 消息；不补 StopFailure | error / true | stop_requested、状态、turn_failed |
+| 结构化工具输出 | 工具结果已保存；不走 Stop | success / false | 结构化输出状态 |
+| 达到 maxTurns | 工具结果已保存；保留原 nextTurnCount | max_turns / false | 轮次上限状态 |
+| 预算耗尽 | 仅保留安全文本；StopFailure；不执行工具/恢复 | error / true | stop_failure、状态、turn_failed |
+| 流中断/未知结束耗尽 | 保存安全文本；StopFailure | error / true | stop_failure、状态、turn_failed |
+| 修复过的截断工具调用耗尽 | 不保存该 assistant、不执行调用；不补 StopFailure | error / true | 状态、turn_failed |
+| 空回复耗尽 | 不持久化临时提示；保留既有 finalMessage 选择 | success / true | 空回复状态；不发 turn_failed |
+| 文本续写耗尽 | 保留已保存片段，继续自然结束检查 | 通常 success / false | 耗尽状态，随后 Stop 路径 |
+| 不可恢复模型 error 事件 | 错误 assistant/缺失工具结果按原顺序保存；StopFailure | error / true | stop_failure、状态、turn_failed |
+| 大文件或工具连续失败耗尽 | 按策略清理工作窗口；工具结果先保存 | error / true | 状态、turn_failed |
+| 取消 | 流中保留安全部分文本；工具调用半成品不执行 | aborted / false | 保留不同取消路径原有状态差异 |
+
+验证：新增 `recovery-contract.spec.ts` 覆盖策略优先级、耗尽、完成时间、钩子和工具边界；
+`phase-boundaries.spec.ts` 覆盖取消、持久化失败与 capture 特例。13 个确定性场景另与改动前内核
+比较模型请求、持久化消息、事件、回调顺序及结果，仅规范化随机 UUID，全部一致。
+
 ## 架构边界
 
 ```text
@@ -89,7 +184,7 @@ descriptors、permission context、seed state 和 execution identity。
 
 - AgentLoop 通过冻结的 `AgentTurnContextPort` 和 `LifecycleDispatchPort` 消费 context/lifecycle；完整 runtime
   仍由 session scope 持有和释放。
-- AgentLoop 的模型面向 consumer ports 分层：`ModelExecutionPort` 是必需核心，`AgentTurnRoutingPort`、
+- AgentLoop 的模型面向 consumer ports 分层：`ModelExecutionPort` 是必需核心，`ModelRequestMaterializationPort`、
   `ModelMetadataPort`、`ModelBudgetPort` 与 `AuxiliaryModelPort` 均可独立注入；Router 只是兼容 facade，
   不拥有 AgentLoop 或 provider registry。第三方 provider 只能通过 adapter 接入 canonical request/event contract。
 - Session durable backend 由 `ProjectSessionPersistenceProvider` 定义；application 在启动时组合
@@ -105,12 +200,12 @@ descriptors、permission context、seed state 和 execution identity。
 
 ```text
 provider client / SDK
-        -> provider adapter（native 或 host）
+        -> 宿主 provider adapter（默认 sidecar，历史 provider 标识读取兼容）
         -> ModelExecutionPort
         -> SidecarAgentTurnCapabilityComposition
         -> AgentLoop
 
-AgentTurnRoutingPort / ModelMetadataPort / ModelBudgetPort / AuxiliaryModelPort
+ModelRequestMaterializationPort / ModelMetadataPort / ModelBudgetPort / AuxiliaryModelPort
         -> application composition（可与 execution provider 分开选择）
 Router facade --------------------------^（legacy/default adapter，可选）
 ```
@@ -141,7 +236,7 @@ model module 优先通过 `stream_next` 逐批拉取 canonical events，并在 g
 
 当 post-routing compaction 要替换消息窗口时，sidecar 可选调用 model 的
 `materialize_prepared_request`。它只携带 `preparationId` 和 canonical candidate request；host 使用同一条已准备
-的 invocation 调用窄 `AgentTurnRoutingPort.materializeRequest`，再返回 materialized request。Router/opaque
+的 invocation 调用窄 `HostModelRoutingPort.materializeRequest`，再返回 materialized request。Router/opaque
 routing state 不进入 wire，且没有此 capability 的 direct provider path 只替换 messages，保留 `prepare()` 已决定的
 system prompt、tool schema、cache plan 与 output cap。
 
@@ -157,8 +252,8 @@ limits、protocol 和 prompt-cache capability；sidecar 只保留当前 turn 的
 compaction wire 只携带 canonical request template 与 `budgetStage`。host 将 candidate messages 替换进该 template，
 重新运行 preview context preparation，但不会第二次调用 `ModelExecutionPort.prepare()` 或重跑 Router selection；再用 active
 turn 的 `ModelBudgetPort`、abort signal、有效 context limit 和 reserved output tokens 重建 request-level
-snapshot；未广告 budget capability 时才保留 message-only fallback。`seedReadState` 则由 native/sidecar runner 共同
-调用共享 helper，更新 host-owned read/write seed snapshot，下一 turn 仍经既有 seed projection 进入 sidecar。
+snapshot；未广告 budget capability 时才保留 message-only fallback。`seedReadState` 由宿主 checkpoint
+调用文件工具 helper，更新 host-owned read/write snapshot；既有 wire seed projection 仅作边界兼容，内核不保存文件容器。
 
 sidecar runner 是 host 与 child event 的唯一外部 timeline allocator：child-local wire position 不直接作为对外坐标；
 host buffer 经过同一 projector 后才输出，并从 child session tool events 派生 `subagent_status`/heartbeat。该投影仍是
@@ -170,10 +265,9 @@ Session/EventStore writer 持有，不进入 sidecar wire；完整 snapshot 可�
 snapshot 绝不替换旧历史，legacy `replacementMessages` 仍只读兼容。JSONL owner 在 compact boundary 后 flush，并在下一次
 append 前修复中断尾行；这些是持久化/replay 语义，不改变 Module Protocol v2 或 Router policy。
 
-`AgentTurnCapabilities.ts` 是纯 consumer view；native 的宽 dependency bag、Router 与 scheduler adapter
-只在 `nativeAgentTurnCapabilitiesAdapter.ts` 中保留为 deprecated compatibility facade。AgentLoop 不读取
-`PreparedModelInvocation.opaque`，也不引用 Router 类型；legacy Router decision/materialization 仅由该
-native adapter 适配为通用 routing port。
+`AgentTurnCapabilities.ts` 是纯 consumer view；`nativeAgentTurnCapabilitiesAdapter.ts`、双形态构造器
+和 `fromDependencies()` 已删除。AgentLoop 不读取 `PreparedModelInvocation.opaque`，也不引用 Router 类型；
+宿主在 `hostModelServices.ts` 和 RuntimeBundle 中直接装配 model、budget、metadata、routing 与工具模块。
 
 Context 同样拆为 `ContextPreparationPort`、`ContextToolResultPort`、`ContextRecoveryPort`、
 `ContextCapturePort` 和 `ContextCompactionPort`；host 只广告实际支持的 operation，预算 projection 仍由
@@ -215,8 +309,8 @@ registry 与 manifest 冻结后交给 protocol；protocol 仅处理 transport、
 
 `ModelExecutionPort` 是 AgentLoop 的核心 consumer contract。直接构造 capabilities 时 Router 不是必需 owner，但完整
 `AgentRuntimeDependencies`/session/Gateway composition 仍保留 Router 依赖。显式 execution provider 可以绕过 Router，空
-Router 不能提供模型执行。`ModelInvokerPort`、旧 aggregate 字段和 `PreparedModelInvocation.opaque` 仅在兼容
-adapter 中保留，直到 native/sidecar/session/subagent/Gateway 回归证明可以删除。详见
+Router 不能提供模型执行。`ModelInvokerPort` 与 `PreparedModelInvocation.opaque` 属于宿主模型装配，
+不会通过 native capabilities facade 再拆回 sidecar modules。详见
 [AgentLoop Modular Framework TRD](trd/03-agent-loop-modular.zh.md)、[接入开发 SOP](agent-loop-development-sop.zh.md)
 和[当前执行 Roadmap](trd/05-dsh-pilotdeck-current-roadmap.zh.md)。
 
@@ -252,7 +346,14 @@ Workflow、Agent Terminal、Goal round driver、SQLite query 与跨平台 sandbo
 副作用和恢复策略。不得把宿主专属字段放进 PilotDeck 默认 factory，也不得用宽泛的
 normalization 规则隐藏 semantic diff。
 
-## 当前验收状态
+## 本次验证与历史验收
+
+2026-10-10 sidecar 唯一路径：TypeScript 编译通过，最终受影响回归 142/142、SDK/持久化/Gateway
+集成 111/111、原 B0 七场景 sidecar 行为断言 7/7。真实 stdio/TCP 握手覆盖主会话、子代理与 SOP 节点。
+正式审批的三个外部 SOP 场景需要 `STAFFDECK_SOP_ROOT`，本地环境未满足，未算通过。
+完整范围与删除清单见 [Core 瘦身计划](architecture/core-slimming-plan.zh.md#8-本次验证记录2026-10-10)。
+
+以下保留 2026-09 双路径时期的历史验收记录，不代表本次迁移后的线上验收。
 
 ### 2026-09-19 merge regression closure
 
@@ -328,3 +429,41 @@ Cron/Always-On/Goal/Web 仍是 host-owned，逐项归属和测试映射已列出
 19 个 main 缺少能力的场景在 baseline summary 中保留为 `notApplicable`，不计为 PASS；
 Frontend integration、真实外部 provider、remote/queued deployment、StaffDeck workflow
 和 Desktop 原生视觉检查明确未覆盖。
+
+### RunRecovery 的工具阶段边界
+
+- `beforeMessageCommit` 组合响应完整性、截断调用、大文件截断修复和空回复；`afterModelError` 处理已保存错误；`beforeNaturalStop` 先处理续写，再处理未完成的大文件修复。
+- `prepareToolResults` 在主循环完成调用/结果配对后，注解重复失败并分析大文件风险。返回显式 `PreparedToolRecoveryBatch`，将注解结果和本批修复决策一起交回主循环，不隐藏待应用决策。
+- 主循环继续负责权限汇总、模式切换、结构化输出提取、结果事件和消息写回；保存失败直接传播，不进入恢复完成阶段。
+- `afterToolResultsCommitted` 仅在保存成功后调用，顺序固定为：本批大文件修复决策 → 工具生命周期阻断 → 参数失败时的待完成大文件修复 → 工具失败宽限/终止 → 非整批参数失败时的局部重置。
+- 大文件次数、重复工具失败指纹及宽限、模型恢复计数都随本次 run 创建和销毁。工具进展只重置原有输出、空响应和图片恢复状态，保留独立的压缩、reasoning、JSON、流中断和未知结束保护。
+- `RunRecovery` 不调用模型或工具，不开启内部重试循环，不发终态事件。主循环处理 `retry`/`stop`，恢复允许继续后才检查结构化输出及轮次上限；`TurnFinalizer` 和宿主完成顺序不变。
+
+### 工具上下文与执行边界
+
+`AgentLoop` 在原工具执行 try 内调用 `ToolContextBuilder.build(input)`，再根据模型响应设置 `outputTruncated`，最后将调用列表、context 和 `ToolBatchExecution` 交给 `ToolExecution`。上下文构造或执行失败保持原处理路径；批次完成后继续检查取消、配对结果并进入 RunRecovery。
+
+- 实例依赖：Builder 持有配置、时钟和可选工具服务；装配辅助函数消费 AgentTurnCapabilities，Builder 不依赖完整能力视图。ToolExecution 仅依赖 executeAll、时钟、可选事件排空和结果观察者。
+- 每批数据：sessionId、turnId、runId、可选 deadline/AbortSignal；每批重新绑定辅助模型、todo、goal 和子代理，读取当前权限模式。进度回调始终携带所属 turn 身份。
+- 每调用数据：currentToolCallId、currentPermissionDecision 与递归 executeTool 由 ToolRuntime 补齐，Builder 不预填。
+- 上下文必需字段仍为 sessionId、turnId、cwd、permissionMode、permissionContext。其余字段可选；具体工具的能力要求与缺失能力行为沿用已有注册/执行契约。
+- 宿主状态：sidecarToolContext 继续负责宿主服务绑定、文件状态及身份校正；本地函数和服务实例不进入 wire。本次拆分不合并两侧构造器，也不修改序列化协议。
+
+### RunContext 与工具阶段编排
+
+`AgentLoop.createRunContext` 是单次运行的初始化入口：beginRun → 模式/权限覆盖 → 时间与消息窗口 → Budget/Finalizer/Recovery → sticky 失效 → 执行身份。`RunContext.state` 是消息、usage、轮次、最终消息、权限拒绝、结构化结果和 previousTier 的唯一运行状态；它不持有完整 capabilities，也不复制恢复或模型预算状态。
+
+`runOrdered` 保留取消、steer、预算、自然停止、结构化输出和轮次推进。工具分支按 executeToolBatch → 取消检查 → commitToolBatch → 恢复结果判断执行；后者负责事件排空、配对、恢复准备、模式切换及消息保存，只有保存成功才进入恢复完成阶段。阶段以窄依赖和显式返回结果连接，主循环接回更新状态。
+
+终态继续在明确停止分支交给 TurnFinalizer；没有统一 finally/endRun 自动完成逻辑。消费者提前关闭通过 yield* 传入内层，异常及取消保留原边界。宿主 TurnRunner 的完成记录和资源清理不变。
+
+### 路由状态与请求物化边界
+
+生产 AgentLoop 仅在 sidecar 内运行。宿主 `modules/llm/hostModelModule.ts` 按 turn
+绑定 sticky 路由状态：每轮初始化一次，流关闭时非编排档位清空，编排档位保留；
+上轮 provider/model 在本轮内延续。内核不保存 previousTier/stickyInfo，也不调用 invalidateSticky。
+
+内核只消费 `model.materializePreparedRequest`，在压缩或预算调整后沿用已选模型物化请求；
+Module Protocol 的 `materialize_prepared_request` 与 preparation ID 不变。
+显式模型由宿主 dispatcher 从本轮 policy 注入，旧远端 context override 仅作为缺省兼容。
+历史 pilotdeck-native 记录继续映射到 sidecar；native 执行配置仍报迁移错误。

@@ -1,3 +1,5 @@
+import { invocationAccounting, type ModelAttemptAccounting } from "../../../model/protocol/accounting.js";
+import { withInvocationAccounting } from "./accountingModelInvokerPort.js";
 import { snapshotCanonicalModelRequest, type CanonicalModelRequest } from "../../../model/index.js";
 import type { RouterDecision } from "../../../router/index.js";
 import type { AgentRouterRuntime } from "../../runtime/AgentRuntimeDependencies.js";
@@ -17,12 +19,17 @@ export type RouterModelInvokerAdapterOptions = {
   materialize?: (decision: RouterDecision, request: CanonicalModelRequest) => CanonicalModelRequest;
 };
 
-/** Native provider adapter from PilotDeck's Router runtime to ModelInvokerPort. */
+/** Host provider adapter from PilotDeck's Router runtime to ModelInvokerPort. */
 export function createRouterModelInvokerPort(
   router: AgentRouterRuntime,
   options: RouterModelInvokerAdapterOptions = {},
 ): ModelInvokerPort {
-  return {
+  const attempts = new WeakMap<PreparedModelInvocation, Map<string, ModelAttemptAccounting[]>>();
+  return withInvocationAccounting({
+    async settleInvocation({ prepared, context }) {
+      const entries = attempts.get(prepared)?.get(context.invocationId!);
+      return entries?.length ? invocationAccounting(context.invocationId!, entries) : undefined;
+    },
     validateSelection: (model) => router.validateModelSelection?.(model, options.managedModelPolicy),
     async prepare({ request, context }): Promise<PreparedModelInvocation> {
       const decision = context.modelOverride
@@ -56,7 +63,13 @@ export function createRouterModelInvokerPort(
     stream: ({ prepared, context }) => {
       const decision = prepared.opaque as RouterDecision | undefined;
       if (!decision) throw new Error("Router model adapter received an unprepared invocation.");
+      const records: ModelAttemptAccounting[] = [];
+      let entries = attempts.get(prepared);
+      if (!entries) { entries = new Map(); attempts.set(prepared, entries); }
+      entries.set(context.invocationId!, records);
       return router.execute(decision, prepared.request, {
+        logicalCallId: context.invocationId,
+        onAttemptAccounting: attempt => records.push(attempt),
         sessionId: context.sessionId,
         turnId: context.turnId,
         runId: context.runId,
@@ -70,5 +83,5 @@ export function createRouterModelInvokerPort(
         managedModelPolicy: options.managedModelPolicy,
       });
     },
-  };
+  }, router.estimateUsageCost?.bind(router));
 }

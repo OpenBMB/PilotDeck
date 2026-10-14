@@ -30,13 +30,13 @@ test("local gateway wires continuable tools through live and cold follow-up path
     dependencies: AgentRuntimeDependencies;
   }) =>
     createScriptedRunner(async (input) => {
-      if (input.sessionId !== "gateway-session") return;
+      if (input.turn.sessionId !== "gateway-session") return;
       const name = childSessionId ? "send_message" : "subagent";
       const toolInput = childSessionId
         ? { subagent_id: childSessionId, message: "Continue the durable checks." }
         : { description: "Inspect the runtime", prompt: "Inspect the runtime." };
       const results = await executeTools(dependencies, config, input, [{
-        id: `call-${input.turnId}`,
+        id: `call-${input.turn.turnId}`,
         name,
         input: toolInput,
       }]);
@@ -97,23 +97,23 @@ test("closing a gateway parent session drains a running continuable child first"
   }) => ({
     snapshotFileState: () => ({}),
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      if (input.sessionId === "close-parent") {
+      if (input.turn.sessionId === "close-parent") {
         const results = await executeTools(dependencies, config, input, [{
-          id: `call-${input.turnId}`,
+          id: `call-${input.turn.turnId}`,
           name: "subagent",
           input: { description: "Block until closed", prompt: "Wait for parent shutdown." },
         }]);
         assert.equal(results[0]?.type, "success", JSON.stringify(results[0]));
         const completed = completeResult(input, "success");
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: completed.result };
+        yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: completed.result };
         return completed;
       }
 
       childStarted.resolve();
-      await waitForAbort(input.abortSignal);
+      await waitForAbort(input.execution?.abortSignal);
       childAborted = true;
       const aborted = completeResult(input, "aborted");
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: aborted.result };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: aborted.result };
       return aborted;
     },
   });
@@ -157,12 +157,12 @@ test("gateway binds a depth-authorized native child to its own continuation port
   }) => ({
     snapshotFileState: () => ({}),
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      if (input.sessionId === "nested-root" || input.sessionId === childSessionId) {
+      if (input.turn.sessionId === "nested-root" || input.turn.sessionId === childSessionId) {
         const results = await executeTools(dependencies, config, input, [{
-          id: `call-${input.turnId}`,
+          id: `call-${input.turn.turnId}`,
           name: "subagent",
           input: {
-            description: input.sessionId === "nested-root" ? "Create child" : "Create grandchild",
+            description: input.turn.sessionId === "nested-root" ? "Create child" : "Create grandchild",
             prompt: "Wait for parent shutdown.",
             subagent_type: "general-purpose",
           },
@@ -171,19 +171,19 @@ test("gateway binds a depth-authorized native child to its own continuation port
         const data = results[0]?.type === "success"
           ? results[0].data as { subagentId?: string }
           : undefined;
-        if (input.sessionId === "nested-root") childSessionId = data?.subagentId;
+        if (input.turn.sessionId === "nested-root") childSessionId = data?.subagentId;
         else grandchildSessionId = data?.subagentId;
         assert.ok(data?.subagentId);
         const completed = completeResult(input, "success");
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: completed.result };
+        yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: completed.result };
         return completed;
       }
 
       grandchildStarted.resolve();
-      await waitForAbort(input.abortSignal);
+      await waitForAbort(input.execution?.abortSignal);
       grandchildAborted = true;
       const aborted = completeResult(input, "aborted");
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: aborted.result };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: aborted.result };
       return aborted;
     },
   });
@@ -231,13 +231,13 @@ async function executeTools(
   calls: Parameters<AgentRuntimeDependencies["tools"]["scheduler"]["executeAll"]>[0],
 ) {
   return dependencies.tools.scheduler.executeAll(calls, {
-    sessionId: input.sessionId,
-    turnId: input.turnId,
+    sessionId: input.turn.sessionId,
+    turnId: input.turn.turnId,
     cwd: config.cwd,
     permissionMode: config.permissionMode,
     permissionContext: config.permissionContext,
     canPrompt: false,
-    currentToolCallId: `call-${input.turnId}`,
+    currentToolCallId: `call-${input.turn.turnId}`,
   } as never);
 }
 
@@ -253,8 +253,8 @@ function createScriptedRunner(onRun: (input: AgentLoopInput) => Promise<void>) {
       const result: AgentLoopRunResult = {
         result: {
           type: "success",
-          sessionId: input.sessionId,
-          turnId: input.turnId,
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
           finalMessage,
           stopReason: "completed",
           usage: {},
@@ -263,9 +263,9 @@ function createScriptedRunner(onRun: (input: AgentLoopInput) => Promise<void>) {
           startedAt: new Date().toISOString(),
           completedAt: new Date().toISOString(),
         },
-        messages: [...input.messages, finalMessage],
+        messages: [...input.turn.messages, finalMessage],
       };
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: result.result };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: result.result };
       return result;
     },
   };
@@ -282,8 +282,8 @@ function completeResult(
   return {
     result: {
       type,
-      sessionId: input.sessionId,
-      turnId: input.turnId,
+      sessionId: input.turn.sessionId,
+      turnId: input.turn.turnId,
       ...(type === "success" ? { finalMessage } : {}),
       stopReason: type === "success" ? "completed" : "aborted_streaming",
       usage: {},
@@ -292,7 +292,7 @@ function completeResult(
       startedAt: new Date().toISOString(),
       completedAt: new Date().toISOString(),
     },
-    messages: type === "success" ? [...input.messages, finalMessage] : input.messages,
+    messages: type === "success" ? [...input.turn.messages, finalMessage] : input.turn.messages,
   };
 }
 

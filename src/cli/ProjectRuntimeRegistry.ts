@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join as joinPath, resolve } from "node:path";
+import { join as joinPath, resolve } from "node:path";
 
 import type { SessionConfigOverrides } from "../always-on/runtime/SessionConfigOverrides.js";
 import type {
@@ -121,22 +120,6 @@ export type ProjectRuntime = ProjectRuntimeResources & {
   unavailableTools?: PilotDeckUnavailableToolDiagnostic[];
   projectStorage: GatewayProjectStorageOptions;
 };
-
-type SdkTaskBudgetScope = "session" | "project";
-type SdkTaskBudgetLedger = {
-  spentUsd: number;
-  settledRunIds: Set<string>;
-  totalUsd?: number;
-  projectRetentionMs?: number;
-  lastActivityAtMs?: number;
-};
-type SdkTaskBudgetLedgerRecord =
-  | { version: 1; kind: "snapshot"; projectRoot: string; sessionKey: string; scope: SdkTaskBudgetScope; spentUsd: number; settledRunIds: string[]; totalUsd?: number; projectRetentionMs?: number; lastActivityAtMs?: number }
-  | { version: 1; kind: "configured"; projectRoot: string; sessionKey: string; scope: "project"; totalUsd: number; projectRetentionMs?: number; lastActivityAtMs?: number }
-  | { version: 1; kind: "settled"; projectRoot: string; sessionKey: string; scope?: SdkTaskBudgetScope; runId: string; turnSpentUsd: number; lastActivityAtMs?: number }
-  | { version: 1; kind: "cleared"; projectRoot: string; sessionKey: string; scope?: SdkTaskBudgetScope };
-
-const DEFAULT_SDK_TASK_BUDGET_LEDGER_COMPACT_AFTER_RECORDS = 512;
 
 export type ProjectRuntimeRegistryOptions = {
   sessionAdmission?(runtime: ProjectRuntime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission']>;
@@ -259,10 +242,6 @@ export class ProjectRuntimeRegistry {
   private readonly recoveredUserDialogs = new Map<string, GatewayRecoveredUserDialog[]>();
   private readonly recoveringUserDialogs = new Map<string, Promise<boolean>>();
   private readonly recoveredUserDialogWriteQueues = new Map<string, Promise<void>>();
-  private readonly sdkTaskBudgetLedgers = new Map<string, SdkTaskBudgetLedger>();
-  private taskBudgetLedgerLoad?: Promise<void>;
-  private taskBudgetLedgerRecordCount = 0;
-  private readonly taskBudgetLedgerCompactAfterRecords: number;
   private readonly recoveredNativeStorageChatDirs = new Set<string>();
   private readonly sessionFactory: ProjectSessionFactory<ProjectRuntime>;
 
@@ -278,9 +257,6 @@ export class ProjectRuntimeRegistry {
   constructor(private readonly options: ProjectRuntimeRegistryOptions) {
     this._extraTools = options.extraTools ? [...options.extraTools] : [];
     this._sessionOverrides = options.sessionOverrides;
-    this.taskBudgetLedgerCompactAfterRecords = readPositiveIntegerEnv(
-      options.env.PILOTDECK_SDK_TASK_BUDGET_LEDGER_COMPACT_AFTER_RECORDS,
-    ) ?? DEFAULT_SDK_TASK_BUDGET_LEDGER_COMPACT_AFTER_RECORDS;
     this.sharedSessionState = options.routerSessionState ?? createNativeRouterSessionStateProvider({
       now: () => options.now().getTime(),
     });
@@ -774,8 +750,6 @@ export class ProjectRuntimeRegistry {
   }
 
   clearSdkSessionState(sessionKey: string): void {
-    const projectRoot = this.sdkSessionProjects.get(sessionKey);
-    if (projectRoot) this.clearTaskBudgetLedger(projectRoot, sessionKey);
     this.sdkSessionConfigs.delete(sessionKey);
     this.sdkSessionPlugins.delete(sessionKey);
     this.sdkSessionMcpServers.delete(sessionKey);
@@ -961,7 +935,6 @@ export class ProjectRuntimeRegistry {
   ): Promise<{ changed: boolean }> {
     signal?.throwIfAborted();
     const next = structuredClone(config);
-    applyOrganizationTaskBudgetCap(next, this.options.organizationPolicy?.limits?.maxTaskBudgetUsd);
     validateSdkManagedPermissions(next.managedPermissions);
     validateSdkSelectorPolicy(next.managedTools, "tools");
     validateSdkSelectorPolicy(next.managedModels, "models");
@@ -1013,7 +986,6 @@ export class ProjectRuntimeRegistry {
       this.assertOrganizationModelAllowed(runtime.projectRoot, resolvedFallback);
       assertSdkManagedModelAllowed(next.managedModels, resolvedFallback);
     }
-    await this.configureProjectTaskBudget(runtime.projectRoot, sessionKey, next.taskBudget, signal);
     signal?.throwIfAborted();
     this.sdkSessionConfigs.set(sessionKey, next);
     if (sessionPlugins.length > 0) this.sdkSessionPlugins.set(sessionKey, sessionPlugins);
@@ -1053,23 +1025,6 @@ export class ProjectRuntimeRegistry {
     } catch (error) {
       throw mapPilotSdkSettingsError(error);
     }
-  }
-
-  async taskBudgetSnapshotForSdk(input: {
-    sessionKey: string;
-    projectKey?: string;
-  }): Promise<{ totalUsd: number; spentUsd: number } | undefined> {
-    const taskBudget = this.sdkSessionConfigs.get(input.sessionKey)?.taskBudget;
-    if (!taskBudget) return undefined;
-    const runtime = this.resolve(input.projectKey ?? this.sdkSessionProjects.get(input.sessionKey));
-    const scope = sdkTaskBudgetScope(taskBudget);
-    await this.ensureTaskBudgetLedgerLoaded();
-    const key = taskBudgetLedgerKey(runtime.projectRoot, scope, input.sessionKey);
-    const ledger = this.sdkTaskBudgetLedgers.get(key);
-    return {
-      totalUsd: scope === "project" ? ledger?.totalUsd ?? taskBudget.total : taskBudget.total,
-      spentUsd: ledger?.spentUsd ?? 0,
-    };
   }
 
   async outputStylesListForSdk(
@@ -1370,171 +1325,6 @@ export class ProjectRuntimeRegistry {
         }])),
       })),
     };
-  }
-
-  async recordTaskBudgetSpendForSdk(input: {
-    sessionKey: string;
-    projectKey?: string;
-    runId: string;
-    turnSpentUsd: number;
-  }): Promise<void> {
-    if (!Number.isFinite(input.turnSpentUsd) || input.turnSpentUsd < 0) return;
-    const taskBudget = this.sdkSessionConfigs.get(input.sessionKey)?.taskBudget;
-    if (!taskBudget) return;
-    const runtime = this.resolve(input.projectKey ?? this.sdkSessionProjects.get(input.sessionKey));
-    const scope = sdkTaskBudgetScope(taskBudget);
-    await this.ensureTaskBudgetLedgerLoaded();
-    const key = taskBudgetLedgerKey(runtime.projectRoot, scope, input.sessionKey);
-    const ledger = this.sdkTaskBudgetLedgers.get(key) ?? { spentUsd: 0, settledRunIds: new Set<string>() };
-    this.sdkTaskBudgetLedgers.set(key, ledger);
-    if (ledger.settledRunIds.has(input.runId)) return;
-    ledger.settledRunIds.add(input.runId);
-    ledger.spentUsd += input.turnSpentUsd;
-    if (scope === "project" && ledger.projectRetentionMs !== undefined) {
-      ledger.lastActivityAtMs = this.options.now().getTime();
-    }
-    this.appendTaskBudgetLedgerRecord({
-      version: 1,
-      kind: "settled",
-      projectRoot: runtime.projectRoot,
-      sessionKey: input.sessionKey,
-      ...(scope === "project" ? { scope } : {}),
-      runId: input.runId,
-      turnSpentUsd: input.turnSpentUsd,
-      ...(ledger.lastActivityAtMs !== undefined ? { lastActivityAtMs: ledger.lastActivityAtMs } : {}),
-    });
-  }
-
-  private async configureProjectTaskBudget(
-    projectRoot: string,
-    sessionKey: string,
-    taskBudget: GatewaySessionSdkConfig["taskBudget"],
-    signal?: AbortSignal,
-  ): Promise<void> {
-    if (!taskBudget || sdkTaskBudgetScope(taskBudget) !== "project") return;
-    await this.ensureTaskBudgetLedgerLoaded();
-    signal?.throwIfAborted();
-    const key = taskBudgetLedgerKey(projectRoot, "project", sessionKey);
-    let ledger = this.sdkTaskBudgetLedgers.get(key);
-    if (ledger && this.expireProjectTaskBudgetLedgerIfInactive(key, ledger)) ledger = undefined;
-    if (!ledger) {
-      ledger = { spentUsd: 0, settledRunIds: new Set() };
-      this.sdkTaskBudgetLedgers.set(key, ledger);
-    }
-    if (ledger.totalUsd !== undefined) {
-      if (ledger.totalUsd !== taskBudget.total) {
-        throw new DialogGatewayError(
-          "SDK_PROJECT_TASK_BUDGET_TOTAL_CONFLICT",
-          `Project taskBudget.total is fixed at $${ledger.totalUsd.toFixed(6)}; received $${taskBudget.total.toFixed(6)}.`,
-        );
-      }
-      if (ledger.projectRetentionMs !== taskBudget.projectRetentionMs) {
-        throw new DialogGatewayError(
-          "SDK_PROJECT_TASK_BUDGET_RETENTION_CONFLICT",
-          "Project taskBudget.projectRetentionMs is fixed by the first project budget configuration.",
-        );
-      }
-      return;
-    }
-    ledger.totalUsd = taskBudget.total;
-    ledger.projectRetentionMs = taskBudget.projectRetentionMs;
-    if (taskBudget.projectRetentionMs !== undefined) ledger.lastActivityAtMs = this.options.now().getTime();
-    this.appendTaskBudgetLedgerRecord({
-      version: 1,
-      kind: "configured",
-      projectRoot,
-      sessionKey,
-      scope: "project",
-      totalUsd: taskBudget.total,
-      ...(taskBudget.projectRetentionMs !== undefined
-        ? { projectRetentionMs: taskBudget.projectRetentionMs, lastActivityAtMs: ledger.lastActivityAtMs! }
-        : {}),
-    });
-  }
-
-  private expireProjectTaskBudgetLedgerIfInactive(key: string, ledger: SdkTaskBudgetLedger): boolean {
-    if (ledger.projectRetentionMs === undefined || ledger.lastActivityAtMs === undefined) return false;
-    if (this.options.now().getTime() - ledger.lastActivityAtMs < ledger.projectRetentionMs) return false;
-    const identity = taskBudgetLedgerIdentity(key);
-    this.sdkTaskBudgetLedgers.delete(key);
-    this.appendTaskBudgetLedgerRecord({ version: 1, kind: "cleared", ...identity });
-    return true;
-  }
-
-  private async ensureTaskBudgetLedgerLoaded(): Promise<void> {
-    if (this.taskBudgetLedgerLoad) return this.taskBudgetLedgerLoad;
-    this.taskBudgetLedgerLoad = (async () => {
-      const raw = await readFile(this.taskBudgetLedgerPath(), "utf8").catch((error: unknown) => {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
-        throw error;
-      });
-      for (const line of raw.split("\n")) {
-        if (!line.trim()) continue;
-        let record: unknown;
-        try { record = JSON.parse(line); } catch { continue; }
-        if (!isSdkTaskBudgetLedgerRecord(record)) continue;
-        this.taskBudgetLedgerRecordCount += 1;
-        const scope = normalizeSdkTaskBudgetScope(record.scope);
-        const key = taskBudgetLedgerKey(record.projectRoot, scope, record.sessionKey);
-        if (record.kind === "cleared") {
-          this.sdkTaskBudgetLedgers.delete(key);
-          continue;
-        }
-        const ledger = this.sdkTaskBudgetLedgers.get(key) ?? { spentUsd: 0, settledRunIds: new Set<string>() };
-        this.sdkTaskBudgetLedgers.set(key, ledger);
-        if (record.kind === "snapshot") {
-          ledger.spentUsd = record.spentUsd;
-          ledger.settledRunIds = new Set(record.settledRunIds);
-          ledger.totalUsd = record.totalUsd;
-          ledger.projectRetentionMs = record.projectRetentionMs;
-          ledger.lastActivityAtMs = record.lastActivityAtMs;
-        } else if (record.kind === "configured") {
-          ledger.totalUsd ??= record.totalUsd;
-          ledger.projectRetentionMs ??= record.projectRetentionMs;
-          ledger.lastActivityAtMs ??= record.lastActivityAtMs;
-        } else if (!ledger.settledRunIds.has(record.runId)) {
-          ledger.settledRunIds.add(record.runId);
-          ledger.spentUsd += record.turnSpentUsd;
-          if (record.lastActivityAtMs !== undefined) {
-            ledger.lastActivityAtMs = Math.max(ledger.lastActivityAtMs ?? 0, record.lastActivityAtMs);
-          }
-        }
-      }
-    })();
-    return this.taskBudgetLedgerLoad;
-  }
-
-  private clearTaskBudgetLedger(projectRoot: string, sessionKey: string): void {
-    this.sdkTaskBudgetLedgers.delete(taskBudgetLedgerKey(projectRoot, "session", sessionKey));
-    this.appendTaskBudgetLedgerRecord({ version: 1, kind: "cleared", projectRoot, sessionKey });
-  }
-
-  private taskBudgetLedgerPath(): string {
-    return joinPath(this.options.pilotHome, "gateway", "sdk-task-budget-ledger.jsonl");
-  }
-
-  private appendTaskBudgetLedgerRecord(record: SdkTaskBudgetLedgerRecord): void {
-    const filePath = this.taskBudgetLedgerPath();
-    mkdirSync(dirname(filePath), { recursive: true });
-    appendFileSync(filePath, `${JSON.stringify(record)}\n`, "utf8");
-    this.taskBudgetLedgerRecordCount += 1;
-    if (this.taskBudgetLedgerRecordCount >= this.taskBudgetLedgerCompactAfterRecords) {
-      const snapshots = [...this.sdkTaskBudgetLedgers.entries()].map(([key, ledger]) => ({
-        version: 1 as const,
-        kind: "snapshot" as const,
-        ...taskBudgetLedgerIdentity(key),
-        spentUsd: ledger.spentUsd,
-        settledRunIds: [...ledger.settledRunIds].sort(),
-        ...(ledger.totalUsd !== undefined ? { totalUsd: ledger.totalUsd } : {}),
-        ...(ledger.projectRetentionMs !== undefined
-          ? { projectRetentionMs: ledger.projectRetentionMs, lastActivityAtMs: ledger.lastActivityAtMs! }
-          : {}),
-      } satisfies SdkTaskBudgetLedgerRecord));
-      const temporaryPath = `${filePath}.${randomUUID()}.tmp`;
-      writeFileSync(temporaryPath, snapshots.map((snapshot) => `${JSON.stringify(snapshot)}\n`).join(""), "utf8");
-      renameSync(temporaryPath, filePath);
-      this.taskBudgetLedgerRecordCount = snapshots.length;
-    }
   }
 
   resolve(projectKey?: string): ProjectRuntime {
@@ -1973,19 +1763,6 @@ function validateSdkSelectorPolicy(
   }
 }
 
-function applyOrganizationTaskBudgetCap(
-  config: GatewaySessionSdkConfig,
-  cap: number | undefined,
-): void {
-  if (cap === undefined) return;
-  const budget = config.taskBudget;
-  config.taskBudget = {
-    total: budget ? Math.min(budget.total, cap) : cap,
-    ...(budget?.scope === "project" ? { scope: "project" as const } : {}),
-    ...(budget?.projectRetentionMs !== undefined ? { projectRetentionMs: budget.projectRetentionMs } : {}),
-  };
-}
-
 function assertOrganizationSettingSourcesAllowed(
   policy: ResolvedGatewayOrganizationPolicy | undefined,
   sources: GatewaySessionSdkConfig["settingSources"],
@@ -2011,8 +1788,7 @@ function hasOrganizationSdkSessionDefaults(policy: ResolvedGatewayOrganizationPo
   return policy?.settings?.sessionDefaults !== undefined
     || policy?.settings?.managedSessionSettings !== undefined
     || policy?.settings?.sessionDefaultSources !== undefined
-    || policy?.settings?.enforcedSessionSettings !== undefined
-    || policy?.limits?.maxTaskBudgetUsd !== undefined;
+    || policy?.settings?.enforcedSessionSettings !== undefined;
 }
 
 function isOrganizationModelAllowed(
@@ -2201,56 +1977,4 @@ function resolveSdkSubagentMcpServers(
     }
   }
   return resolved;
-}
-
-function readPositiveIntegerEnv(value: string | undefined): number | undefined {
-  if (value === undefined) return undefined;
-  const parsed = Number.parseInt(value.trim(), 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-function sdkTaskBudgetScope(
-  budget: GatewaySessionSdkConfig["taskBudget"],
-): SdkTaskBudgetScope {
-  return budget?.scope === "project" ? "project" : "session";
-}
-
-function normalizeSdkTaskBudgetScope(scope: unknown): SdkTaskBudgetScope {
-  return scope === "project" ? "project" : "session";
-}
-
-function taskBudgetLedgerKey(
-  projectRoot: string,
-  scope: SdkTaskBudgetScope,
-  sessionKey: string,
-): string {
-  return `${resolve(projectRoot)}\u0000${scope}\u0000${scope === "project" ? "*" : sessionKey}`;
-}
-
-function taskBudgetLedgerIdentity(key: string): {
-  projectRoot: string;
-  scope: SdkTaskBudgetScope;
-  sessionKey: string;
-} {
-  const [projectRoot = "", scope = "session", sessionKey = ""] = key.split("\u0000");
-  return { projectRoot, scope: normalizeSdkTaskBudgetScope(scope), sessionKey };
-}
-
-function isSdkTaskBudgetLedgerRecord(value: unknown): value is SdkTaskBudgetLedgerRecord {
-  if (!value || typeof value !== "object") return false;
-  const record = value as Record<string, unknown>;
-  if (record.version !== 1 || typeof record.kind !== "string"
-    || typeof record.projectRoot !== "string" || typeof record.sessionKey !== "string") return false;
-  if (record.scope !== undefined && record.scope !== "session" && record.scope !== "project") return false;
-  if (record.kind === "cleared") return true;
-  if (record.kind === "configured") {
-    return record.scope === "project" && typeof record.totalUsd === "number";
-  }
-  if (record.kind === "settled") {
-    return typeof record.runId === "string" && typeof record.turnSpentUsd === "number";
-  }
-  return record.kind === "snapshot"
-    && typeof record.spentUsd === "number"
-    && Array.isArray(record.settledRunIds)
-    && record.settledRunIds.every((runId) => typeof runId === "string");
 }

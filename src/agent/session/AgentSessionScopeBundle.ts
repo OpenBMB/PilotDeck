@@ -6,7 +6,7 @@ import type { PilotDeckElicitationChannel } from "../../tool/elicitation/PilotDe
 import type { AgentEventEmitter } from "../protocol/events.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
 import { AgentRuntimeScope } from "../scope/AgentRuntimeScope.js";
-import { createNativeSubagentProvider } from "../sub/SubagentProvider.js";
+import { createSidecarSubagentProvider } from "../sub/SubagentProvider.js";
 import { SubagentProviderRegistry } from "../sub/SubagentProviderRegistry.js";
 
 /** Native session inputs before ToolRuntime and scope defaults are composed. */
@@ -62,7 +62,7 @@ export class AgentSessionScopeBundle {
     const configuredSubagentProviders = dependencies.subagentProviders;
     const subagentProvider = dependencies.subagentProvider
       ?? configuredSubagentProviders?.list()[0]
-      ?? (configuredSubagentProviders ? undefined : createNativeSubagentProvider());
+      ?? (configuredSubagentProviders ? undefined : createSidecarSubagentProvider());
     const ownedSubagentProvider = dependencies.ownedSubagentProvider === true
       || (dependencies.subagentProvider === undefined
         && configuredSubagentProviders === undefined

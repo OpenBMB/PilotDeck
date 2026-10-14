@@ -184,7 +184,7 @@ run.close();
 
 `getContextUsage({ detail: "summary" | "full" })` 会返回 Gateway 原生 TokenBudgetSnapshot（使用量、上下文窗口、输出预留、估算来源、校准信息和 warning/blocking 状态）。`full` 还会给出 Gateway-owned local-tokenizer 的 additive `system`、`tools`、`messages`、`MCP`、`memory` 分类；provider 的精确总量不会被伪装为精确分类。旧 Gateway 或 `summary` 会显式返回 `breakdownAvailable: false`。
 
-`maxBudgetUsd` 是单个 submitted turn 的 Gateway-owned USD ceiling。若需要跨 turn 控制，使用 experimental `taskBudget: { total, scope }`：省略 `scope` 时为一个 SDK session 计账，`scope: "project"` 时同一 Gateway project 的所有 SDK session 共享一个 durable ceiling，并在 Gateway 重启后恢复。project budget 的第一个成功配置会固定 `total`；后续 session 必须传入同一 total，冲突值会在 native session/model 创建前返回 `SDK_PROJECT_TASK_BUDGET_TOTAL_CONFLICT`。SDK 只传 ceiling，绝不会上传或从流式事件累加 spent cost。可运行示例见 `examples/task-budget.mjs`。
+美元预算由调用方通过 `PostModelInvocation` hook 实现，默认 AgentLoop 不维护额度或预算账本。SDK 的 `usage()` / `modelUsage()` 仍可读取计量信息。可运行示例见 `examples/task-budget.mjs`，迁移说明见 [Usage 与预算策略](../../docs/sdk/public/guides/usage-and-budget.zh.md)。
 
 通过 `createPilotDeckClient()` 还可以使用 `client.cron` 的 `create/list/update/delete/stop/runNow` 资源方法。它们是对 PilotDeck 原生 `cron_*` Gateway 协议的类型化包装，属于 PilotDeck 专有的产品调度能力。它们不实现、也不声称实现 Claude Query 的 `stopTask()` 或 `backgroundTasks()`：Claude 方法控制的是活动 Bash/subagent task，而 PilotDeck cron 控制的是持久化的定时任务及其运行实例，两者的身份、所有权和生命周期不同。
 

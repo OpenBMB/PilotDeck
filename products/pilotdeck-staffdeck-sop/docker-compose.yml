@@ -31,7 +31,7 @@ services:
       PILOTDECK_LIGHT_MODEL: ${PILOTDECK_LIGHT_MODEL:-openai/gpt-4.1-mini}
       PILOTDECK_API_URL: ${PILOTDECK_API_URL:-https://api.openai.com/v1}
       PILOTDECK_API_KEY: ${PILOTDECK_API_KEY:?set PILOTDECK_API_KEY in .env}
-      PILOTDECK_AGENT_LOOP_TRANSPORT: native
+      PILOTDECK_AGENT_LOOP_TRANSPORT: stdio
       PILOTDECK_STAFFDECK_SOP_ENDPOINT: http://sop-runtime:8091
       PILOTDECK_STAFFDECK_SOP_DEFINITIONS_PATH: /root/.pilotdeck/sops/operator-approval.yaml
       PILOTDECK_STAFFDECK_SOP_DEFAULT_ID: operator_approval

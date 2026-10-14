@@ -8,7 +8,8 @@ import { SessionRouter } from "../../src/gateway/SessionRouter.js";
 
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 import type { AgentTurnResult } from "../../src/agent/protocol/result.js";
-import type { AgentLoop, AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../helpers/agentLoopFixture.js";
 import { AgentSession } from "../../src/agent/session/AgentSession.js";
 import { TurnRunner } from "../../src/agent/turn/TurnRunner.js";
 import type { LifecycleRuntime } from "../../src/lifecycle/index.js";
@@ -46,8 +47,8 @@ async function runWithResult(throws: boolean): Promise<InMemoryTranscriptWriter>
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
       if (throws) throw new Error("model unavailable");
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: successfulResult };
-      return { result: successfulResult, messages: input.messages };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: successfulResult };
+      return { result: successfulResult, messages: input.turn.messages };
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;
@@ -93,8 +94,8 @@ test("prompt suggestion failure cannot rewrite a completed turn", async () => {
   };
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      yield { type: "turn_completed", sessionId, turnId: input.turnId, result: successfulResult };
-      return { result: successfulResult, messages: input.messages };
+      yield { type: "turn_completed", sessionId, turnId: input.turn.turnId, result: successfulResult };
+      return { result: successfulResult, messages: input.turn.messages };
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;
@@ -179,8 +180,8 @@ test("TurnRunner persists a bounded prompt when title generation produces no tit
   const successfulResult = result(sessionId);
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: successfulResult };
-      return { result: successfulResult, messages: input.messages };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: successfulResult };
+      return { result: successfulResult, messages: input.turn.messages };
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;
@@ -238,8 +239,8 @@ test("TurnRunner records title provider provenance and accepted-input sequence",
   };
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: successfulResult };
-      return { result: successfulResult, messages: input.messages };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: successfulResult };
+      return { result: successfulResult, messages: input.turn.messages };
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;
@@ -287,9 +288,9 @@ test("TurnRunner retries a title with prior human context and preserves provider
   };
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      const successfulResult = result(input.sessionId);
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: successfulResult };
-      return { result: successfulResult, messages: input.messages };
+      const successfulResult = result(input.turn.sessionId);
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: successfulResult };
+      return { result: successfulResult, messages: input.turn.messages };
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;
@@ -335,9 +336,9 @@ test("TurnRunner updates lastPrompt on subsequent accepted turns", async () => {
   });
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      const successfulResult = result(input.sessionId);
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: successfulResult };
-      return { result: successfulResult, messages: input.messages };
+      const successfulResult = result(input.turn.sessionId);
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: successfulResult };
+      return { result: successfulResult, messages: input.turn.messages };
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;
@@ -489,9 +490,9 @@ test("pending title generation does not hold subsequent turns and cannot overwri
     let titleCalls = 0;
     const loop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-        const completed = { ...result(sessionId), turnId: input.turnId };
-        yield { type: "turn_completed", sessionId, turnId: input.turnId, result: completed };
-        return { result: completed, messages: input.messages };
+        const completed = { ...result(sessionId), turnId: input.turn.turnId };
+        yield { type: "turn_completed", sessionId, turnId: input.turn.turnId, result: completed };
+        return { result: completed, messages: input.turn.messages };
       },
     } as AgentLoop;
     const runner = new TurnRunner(loop, transcript, undefined, () => new Date(), undefined,
@@ -529,8 +530,8 @@ for (const selection of ["override", "saved"] as const) {
     const loop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
         const completed = result(sessionId);
-        yield { type: "turn_completed", sessionId, turnId: input.turnId, result: completed };
-        return { result: completed, messages: input.messages };
+        yield { type: "turn_completed", sessionId, turnId: input.turn.turnId, result: completed };
+        return { result: completed, messages: input.turn.messages };
       },
     } as AgentLoop;
     const runner = new TurnRunner(loop, transcript, undefined, () => new Date(), undefined,
@@ -562,9 +563,9 @@ test("title request failure does not fail a completed conversation", async () =>
   const title = new Promise<string>((_, reject) => { rejectTitle = reject; });
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      const completed = { ...result(sessionId), turnId: input.turnId };
-      yield { type: "turn_completed", sessionId, turnId: input.turnId, result: completed };
-      return { result: completed, messages: input.messages };
+      const completed = { ...result(sessionId), turnId: input.turn.turnId };
+      yield { type: "turn_completed", sessionId, turnId: input.turn.turnId, result: completed };
+      return { result: completed, messages: input.turn.messages };
     },
   } as AgentLoop;
   const runner = new TurnRunner(loop, transcript, undefined, () => new Date(), undefined,
@@ -592,8 +593,8 @@ for (const replace of [false, true]) {
     const loop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
         const completed = result(sessionId);
-        yield { type: "turn_completed", sessionId, turnId: input.turnId, result: completed };
-        return { result: completed, messages: input.messages };
+        yield { type: "turn_completed", sessionId, turnId: input.turn.turnId, result: completed };
+        return { result: completed, messages: input.turn.messages };
       },
     } as AgentLoop;
     const runner = new TurnRunner(loop, transcript, undefined, () => new Date(), undefined,

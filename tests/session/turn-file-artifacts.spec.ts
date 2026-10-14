@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 import type { AgentTurnResult } from "../../src/agent/protocol/result.js";
-import type { AgentLoop, AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../helpers/agentLoopFixture.js";
 import { TurnRunner } from "../../src/agent/turn/TurnRunner.js";
 import { FileArtifactCollector } from "../../src/session/artifacts/FileArtifactCollector.js";
 import { InMemoryTranscriptWriter } from "../../src/session/transcript/InMemoryTranscriptWriter.js";
@@ -30,15 +31,15 @@ test("TurnRunner emits and persists file artifacts before completing the turn", 
         await mkdir(join(projectRoot, "app"), { recursive: true });
         await writeFile(join(projectRoot, "app", "page.tsx"), "export default function Page() {}\n");
         await writeFile(join(projectRoot, "app", "globals.css"), "body { margin: 0; }\n");
-        await mkdir(join(projectRoot, ".pilotdeck", "work", input.sessionId, input.turnId), { recursive: true });
+        await mkdir(join(projectRoot, ".pilotdeck", "work", input.turn.sessionId, input.turn.turnId), { recursive: true });
         await writeFile(
-          join(projectRoot, ".pilotdeck", "work", input.sessionId, input.turnId, "builder.mjs"),
+          join(projectRoot, ".pilotdeck", "work", input.turn.sessionId, input.turn.turnId, "builder.mjs"),
           "// internal\n",
         );
         yield {
           type: "tool_result",
-          sessionId: input.sessionId,
-          turnId: input.turnId,
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
           result: {
             type: "success",
             toolCallId: "bash-1",
@@ -48,8 +49,8 @@ test("TurnRunner emits and persists file artifacts before completing the turn", 
             completedAt: "2026-07-21T10:00:00.500Z",
           },
         };
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages: input.messages };
+        yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result };
+        return { result, messages: input.turn.messages };
       },
       snapshotFileState: () => ({}),
     } as unknown as AgentLoop;
@@ -120,9 +121,9 @@ test("TurnRunner does not collect generated files when artifacts are disabled", 
     const fakeLoop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
         await writeFile(join(generalRoot, "generated.md"), "# Generated in general chat\n");
-        await writeFile(join(generalRoot, `${input.sessionId}.jsonl`), '{"type":"turn_result"}\n');
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages: input.messages };
+        await writeFile(join(generalRoot, `${input.turn.sessionId}.jsonl`), '{"type":"turn_result"}\n');
+        yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result };
+        return { result, messages: input.turn.messages };
       },
       snapshotFileState: () => ({}),
     } as unknown as AgentLoop;
@@ -169,8 +170,8 @@ test("TurnRunner unregisters its artifact collector when the event stream closes
     };
     const fakeLoop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages: input.messages };
+        yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result };
+        return { result, messages: input.turn.messages };
       },
       snapshotFileState: () => ({}),
     } as unknown as AgentLoop;

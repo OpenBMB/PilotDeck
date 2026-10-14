@@ -9,6 +9,7 @@ import { SUBAGENT_DEFINITIONS, type SubagentDefinition } from "./builtinSubagent
 import { SubAgentSession } from "./SubAgentSession.js";
 import type { SidechainTranscriptWriter } from "./SubagentProvider.js";
 import type { AgentEvent } from "../protocol/events.js";
+import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
 
 export type OneShotSubagentPortOptions = {
   config: AgentRuntimeConfig;
@@ -18,6 +19,7 @@ export type OneShotSubagentPortOptions = {
 export type OneShotSubagentPortRequest = {
   sessionId: string;
   turnId: string;
+  parentFileState?: AgentLoopSeedState;
   parentReadFileState?: PilotDeckReadFileStateMap;
   parentWriteSnapshots?: PilotDeckWriteSnapshotMap;
   workspaceId?: string;
@@ -49,17 +51,17 @@ const OBSERVER_MAX_TEXT_CHARS = 12_000;
  *
  * It supplies the `agent` tool's fork contract without making a sidecar own
  * child session state. Named provider selection, child composition, sidechain
- * persistence and run disposal remain inside the native subagent family.
+ * persistence and run disposal remain inside the host subagent composition.
  */
-export function createNativeOneShotSubagentPort(
+export function createOneShotSubagentPort(
   options: OneShotSubagentPortOptions,
 ): OneShotSubagentPort {
   return {
-    createForkApi: (input) => createNativeForkApi({ ...options, ...input }),
+    createForkApi: (input) => createSubagentForkApi({ ...options, ...input }),
   };
 }
 
-function createNativeForkApi(
+function createSubagentForkApi(
   options: OneShotSubagentPortOptions & OneShotSubagentPortRequest,
 ): PilotDeckSubagentForkApi {
   const depth = options.config.subagentDepth ?? 0;
@@ -160,6 +162,7 @@ function createNativeForkApi(
             isSubagent: true,
           },
           parentDependencies: options.dependencies,
+          parentFileState: options.parentFileState,
           parentReadFileState: options.parentReadFileState,
           parentWriteSnapshots: options.parentWriteSnapshots,
           parentSessionId: options.sessionId,

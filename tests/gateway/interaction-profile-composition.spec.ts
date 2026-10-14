@@ -157,7 +157,7 @@ test("local gateway exposes only capability-scoped input to an external AgentLoo
     pilotHome: root,
     agentLoopFactory: (input) => {
       factoryInputs.push(input);
-      assert.equal(isAgentTurnCapabilities(input.capabilities), true);
+      assert.ok(input.sidecarModules.model && input.sidecarModules.capability);
       assert.equal("dependencies" in (input as object), false);
       return createRunner(async () => {});
     },
@@ -182,12 +182,12 @@ test("local gateway exposes only capability-scoped input to an external AgentLoo
 
 test("local gateway preserves its run identity through an external AgentLoop runner", async (t) => {
   const root = await createFixture(t);
-  let execution: AgentLoopInput["execution"];
+  let execution: NonNullable<AgentLoopInput["execution"]>["identity"];
   const local = createLocalGateway({
     projectRoot: root,
     pilotHome: root,
     agentLoopFactory: () => createRunner(async (input) => {
-      execution = input.execution;
+      execution = input.execution?.identity;
     }),
   });
   t.after(() => local.dispose());
@@ -245,8 +245,8 @@ function createRunner(onRun: (input: AgentLoopInput) => Promise<void>) {
       const result: AgentLoopRunResult = {
         result: {
           type: "success",
-          sessionId: input.sessionId,
-          turnId: input.turnId,
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
           finalMessage,
           stopReason: "completed",
           usage: {},
@@ -255,9 +255,9 @@ function createRunner(onRun: (input: AgentLoopInput) => Promise<void>) {
           startedAt: new Date().toISOString(),
           completedAt: new Date().toISOString(),
         },
-        messages: [...input.messages, finalMessage],
+        messages: [...input.turn.messages, finalMessage],
       };
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: result.result };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: result.result };
       return result;
     },
   };

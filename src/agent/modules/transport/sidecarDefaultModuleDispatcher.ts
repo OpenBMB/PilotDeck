@@ -1,4 +1,7 @@
-import type { CanonicalModelEvent, CanonicalModelRequest } from "../../../model/index.js";
+import type { HostSteerCommit } from "../steer/HostSteerCommit.js";
+import { withInvocationAccounting } from "../llm/accountingModelInvokerPort.js";
+import type { ModelInvocationAccounting } from "../protocol.js";
+import type { CanonicalMessage, CanonicalModelEvent, CanonicalModelRequest } from "../../../model/index.js";
 import type { LifecycleDispatchResult } from "../../../lifecycle/index.js";
 import { isPilotDeckHookEvent } from "../../../extension/hooks/protocol/events.js";
 import type { PilotDeckToolCall, PilotDeckToolDefinition } from "../../../tool/index.js";
@@ -21,7 +24,7 @@ import type { SidecarModuleComposition } from "./sidecarHostModulePorts.js";
 import {
   finalizePreparedModelRequest,
   normalizeMessagesForModelRequest,
-} from "../../loop/modelRequestAssembly.js";
+} from "../../loop/model/modelRequestAssembly.js";
 import { COMPACTION_BUDGET_CONTRACT_ERROR_CODE } from "../../../context/index.js";
 
 export type SidecarModuleManifest = Readonly<{
@@ -32,6 +35,7 @@ export type SidecarModuleManifest = Readonly<{
 }>;
 
 export function createSidecarDefaultModuleDispatcher(options: {
+  steerCommit: HostSteerCommit;
   config: AgentRuntimeConfig;
   modules: SidecarModuleComposition;
   input: AgentLoopInput;
@@ -60,6 +64,8 @@ export function createSidecarDefaultModuleDispatcher(options: {
     input: options.input,
     checkpoint: options.checkpoint,
   });
+  const modelExecution = withInvocationAccounting(options.modules.model.execution, options.modules.budget?.estimateUsageCost?.bind(options.modules.budget));
+  const settled = new Map<string, ModelInvocationAccounting>();
   const preparations = new Map<string, PreparedModelInvocation>();
   const modelStreams = new Map<string, AsyncIterator<CanonicalModelEvent>>();
   const pendingSteerAuthorizations = new Map<string, string[]>();
@@ -78,9 +84,21 @@ export function createSidecarDefaultModuleDispatcher(options: {
         };
       }
       const preparationId = stringField(call.payload, "preparationId");
-      const context = modelExecutionContext(call, options.input, options.input.abortSignal);
+      const context = modelExecutionContext(call, options.input, options.input.execution?.abortSignal);
+      context.invocationId ??= preparationId;
+      if (operation === "settle_invocation") {
+        const prior = settled.get(preparationId);
+        if (prior) return { accounting: prior };
+        const prepared = preparations.get(preparationId);
+        if (!prepared) throw new Error(`Unknown model settlement: ${preparationId}`);
+        const accounting = await modelExecution.settleInvocation!({ prepared, context });
+        if (!accounting) throw new Error("Model accounting unavailable.");
+        settled.set(preparationId, accounting);
+        preparations.delete(preparationId);
+        return { accounting };
+      }
       if (operation === "prepare") {
-        const prepared = await options.modules.model.execution.prepare({ request: canonicalModelRequest(call.payload.request), context });
+        const prepared = await modelExecution.prepare({ request: canonicalModelRequest(call.payload.request), context });
         preparations.set(preparationId, prepared);
         return {
           prepared: serializablePreparedInvocation(prepared),
@@ -113,7 +131,8 @@ export function createSidecarDefaultModuleDispatcher(options: {
             ? prepared.request
             : canonicalModelRequest(call.payload.request),
         };
-        for await (const event of options.modules.model.execution.stream({ prepared: currentPrepared, context })) events.push(event);
+        preparations.set(preparationId, currentPrepared);
+        for await (const event of modelExecution.stream({ prepared: currentPrepared, context })) events.push(event);
         return { events };
       }
       if (operation === "stream_next") {
@@ -122,34 +141,32 @@ export function createSidecarDefaultModuleDispatcher(options: {
           const prepared = preparations.get(preparationId);
           if (!prepared) throw new Error(`Unknown sidecar model preparation: ${preparationId}`);
           const currentPrepared = { ...prepared, request: canonicalModelRequest(call.payload.request) };
-          iterator = options.modules.model.execution.stream({ prepared: currentPrepared, context })[Symbol.asyncIterator]();
+          preparations.set(preparationId, currentPrepared);
+          iterator = modelExecution.stream({ prepared: currentPrepared, context })[Symbol.asyncIterator]();
           modelStreams.set(preparationId, iterator);
         }
         try {
           const next = await iterator.next();
           if (next.done) {
             modelStreams.delete(preparationId);
-            preparations.delete(preparationId);
             return { events: [], done: true };
           }
           return { events: [next.value], done: false };
         } catch (error) {
           modelStreams.delete(preparationId);
-          preparations.delete(preparationId);
           throw error;
         }
       }
       if (operation === "close_stream") {
         const iterator = modelStreams.get(preparationId);
         modelStreams.delete(preparationId);
-        preparations.delete(preparationId);
         await iterator?.return?.();
         return { closed: true };
       }
       throw new Error(`Unsupported sidecar model operation: ${operation}`);
     },
-    ...(options.modules.budget ? { budget: async (call: ModuleCallRequest) => dispatchBudget(options, call) } : {}),
-    turn: async (call: ModuleCallRequest) => dispatchTurn(options.input, call, pendingSteerAuthorizations),
+    budget: async (call: ModuleCallRequest) => dispatchBudget(options, call),
+    turn: async (call: ModuleCallRequest) => dispatchTurn(options.input, call, options.steerCommit, pendingSteerAuthorizations),
     capability: async (call) => {
       const operation = stringField(call.payload, "operation");
       if (operation === "plan_todo") return options.planTodoHandler(call);
@@ -157,7 +174,7 @@ export function createSidecarDefaultModuleDispatcher(options: {
         await options.modules.capability.execution.refresh?.();
         return { tools: options.modules.capability.execution.list().map(serializeToolDescriptor) };
       }
-      const planTodo = options.modules.planTodo?.forSession(options.input.sessionId);
+      const planTodo = options.modules.planTodo?.forSession(options.input.turn.sessionId);
       const context = capabilityContext.toolRuntimeContext(call.payload.context, planTodo, true);
       const execution = capabilityContext.executionContext(call);
       if (operation === "execute_batch") {
@@ -211,6 +228,7 @@ export function createSidecarDefaultModuleDispatcher(options: {
       const iterators = [...modelStreams.values()];
       modelStreams.clear();
       preparations.clear();
+      settled.clear();
       await Promise.allSettled(iterators.map((iterator) => iterator.return?.()));
     },
     manifest: Object.freeze({
@@ -248,7 +266,7 @@ async function dispatchBudget(
           ? { useProviderCount: booleanField(rawOptions, "useProviderCount") }
           : {}),
         ...(asRecord(rawOptions?.calibration) ? { calibration: rawOptions!.calibration as never } : {}),
-        ...(options.input.abortSignal ? { signal: options.input.abortSignal } : {}),
+        ...(options.input.execution?.abortSignal ? { signal: options.input.execution?.abortSignal } : {}),
       }),
     };
   }
@@ -269,33 +287,41 @@ async function dispatchBudget(
 async function dispatchTurn(
   input: AgentLoopInput,
   call: ModuleCallRequest,
+  steerCommit: HostSteerCommit,
   pendingSteerAuthorizations?: Map<string, string[]>,
 ): Promise<Record<string, unknown>> {
   const operation = stringField(call.payload, "operation");
-  if (operation === "drain_steer" && input.drainSteerMessages) {
-    const messages = await input.drainSteerMessages();
+  if (operation === "persist_steer") {
+    const message = asRecord(call.payload.message);
+    if (!message || !Array.isArray(message.content) || (message.role !== "user" && message.role !== "assistant")) {
+      throw new Error("Steer persistence requires a canonical message.");
+    }
+    return { message: await steerCommit.persist(stringField(call.payload, "itemId"), message as unknown as CanonicalMessage) };
+  }
+  if (operation === "drain_steer" && input.host?.steer?.drainSteerMessages) {
+    const messages = await input.host?.steer?.drainSteerMessages();
     rememberSteerAuthorizations(messages, pendingSteerAuthorizations);
     return { messages };
   }
-  if (operation === "drain_or_close_steer" && input.drainOrCloseSteerMailbox) {
-    const result = await input.drainOrCloseSteerMailbox();
+  if (operation === "drain_or_close_steer" && input.host?.steer?.drainOrCloseSteerMailbox) {
+    const result = await input.host?.steer?.drainOrCloseSteerMailbox();
     rememberSteerAuthorizations(result.messages, pendingSteerAuthorizations);
     return result;
   }
-  if (operation === "persist_compaction" && input.onCompactPersisted) {
+  if (operation === "persist_compaction" && input.host?.persistence?.onCompactPersisted) {
     const boundary = asRecord(call.payload.boundary);
     const messages = call.payload.messages;
     if (!boundary || !Array.isArray(messages)) {
       throw new Error("Compaction persistence requires boundary and messages.");
     }
-    await input.onCompactPersisted({ boundary: boundary as never, messages: messages as never });
+    await input.host?.persistence?.onCompactPersisted({ boundary: boundary as never, messages: messages as never });
     return { persisted: true };
   }
   throw new Error(`Host turn capability does not support ${operation}.`);
 }
 
 function rememberSteerAuthorizations(
-  messages: readonly import("../../session/SteerMailbox.js").AgentSteerMessage[],
+  messages: readonly import("../../protocol/steer.js").AgentSteerMessage[],
   pending: Map<string, string[]> | undefined,
 ): void {
   if (!pending) return;
@@ -348,16 +374,17 @@ async function dispatchContext(
           request,
           preparation,
           candidateMessages,
+          requestPolicy: options.modules.requestPolicy,
           config: options.config,
           context: options.modules.context?.execution,
           stage: input.budgetStage as "pre_route" | "routed" | "recovery" | undefined,
           prepared,
           materializeRequest: options.modules.model.materializeRequest,
-          signal: options.input.abortSignal,
+          signal: options.input.execution?.abortSignal,
         }), {
           maxContextTokens,
           ...(reservedOutputTokens !== undefined ? { reservedOutputTokens } : {}),
-          ...(options.input.abortSignal ? { signal: options.input.abortSignal } : {}),
+          ...(options.input.execution?.abortSignal ? { signal: options.input.execution?.abortSignal } : {}),
           ...(calibration ? { calibration } : {}),
         });
         asCompactionContract(() => validateBudgetSnapshot(snapshot));
@@ -382,11 +409,11 @@ async function dispatchLifecycle(options: Parameters<typeof createSidecarDefault
   const payload = call.payload.payload === undefined ? undefined : asRecord(call.payload.payload) ?? (() => { throw new Error("Lifecycle payload must be an object."); })();
   const result = await options.modules.lifecycle!.dispatch({
     event,
-    baseInput: { sessionId: options.input.sessionId, transcriptPath: "", cwd: options.config.cwd, permissionMode: options.config.permissionMode },
+    baseInput: { sessionId: options.input.turn.sessionId, transcriptPath: "", cwd: options.config.cwd, permissionMode: options.config.permissionMode },
     ...(payload ? { payload } : {}),
     matchQuery: event,
-    ...(options.input.abortSignal ? { signal: options.input.abortSignal } : {}),
-    env: buildTurnEnvironment(options.config.env, options.config.cwd, options.input.sessionId, options.input.turnId),
+    ...(options.input.execution?.abortSignal ? { signal: options.input.execution?.abortSignal } : {}),
+    env: buildTurnEnvironment(options.config.env, options.config.cwd, options.input.turn.sessionId, options.input.turn.turnId),
   });
   return { result: serializeLifecycleDispatchResult(result) };
 }
@@ -402,26 +429,26 @@ function hostModuleCapabilities(modules: SidecarModuleComposition, input: AgentL
         "stream",
         "stream_next",
         "close_stream",
+        "settle_invocation",
         ...(modules.model.metadata ? ["get_metadata"] : []),
       ],
     },
-    ...(modules.budget ? {
-      budget: {
-        methods: [
-          ...(modules.budget.estimateRequestInput ? ["estimate_request_input"] : []),
-          ...(modules.budget.evaluateRequestBudget ? ["evaluate_request_budget"] : []),
-          ...(modules.budget.estimateUsageCost ? ["estimate_usage_cost"] : []),
-        ],
-      },
-    } : {}),
+    budget: {
+      methods: [
+        ...(modules.budget?.estimateRequestInput ? ["estimate_request_input"] : []),
+        ...(modules.budget?.evaluateRequestBudget ? ["evaluate_request_budget"] : []),
+        ...(modules.budget?.estimateUsageCost ? ["estimate_usage_cost"] : []),
+      ],
+    },
     ...(
-      input.drainSteerMessages || input.drainOrCloseSteerMailbox || input.onCompactPersisted
+      input.host?.steer?.drainSteerMessages || input.host?.steer?.drainOrCloseSteerMailbox || input.host?.persistence?.onCompactPersisted
         ? {
             turn: {
               methods: [
-                ...(input.drainSteerMessages ? ["drain_steer"] : []),
-                ...(input.drainOrCloseSteerMailbox ? ["drain_or_close_steer"] : []),
-                ...(input.onCompactPersisted ? ["persist_compaction"] : []),
+                ...(input.host?.steer?.persistSteerMessage ? ["persist_steer"] : []),
+                ...(input.host?.steer?.drainSteerMessages ? ["drain_steer"] : []),
+                ...(input.host?.steer?.drainOrCloseSteerMailbox ? ["drain_or_close_steer"] : []),
+                ...(input.host?.persistence?.onCompactPersisted ? ["persist_compaction"] : []),
               ],
             },
           }
@@ -438,7 +465,24 @@ function hostModuleCapabilities(modules: SidecarModuleComposition, input: AgentL
 }
 
 function serializeToolDescriptor(tool: PilotDeckToolDefinition): Record<string, unknown> { return { name: tool.name, description: tool.description, kind: tool.kind, inputSchema: tool.inputSchema, readOnly: safely(() => tool.isReadOnly({}), false), concurrencySafe: safely(() => tool.isConcurrencySafe({}), false), requiresUserInteraction: safely(() => tool.requiresUserInteraction?.({}) ?? false, false), ...(tool.requiredRuntimeCapabilities ? { requiredRuntimeCapabilities: [...tool.requiredRuntimeCapabilities] } : {}) }; }
-function modelExecutionContext(call: ModuleCallRequest, input: AgentLoopInput, abortSignal?: AbortSignal): ModelExecutionContext { const remote = asRecord(call.payload.context); return { sessionId: input.sessionId, turnId: input.turnId, runId: call.runId, operationId: call.operationId, ...(call.idempotencyKey ? { idempotencyKey: call.idempotencyKey } : {}), ...(input.execution?.operationDeadline ? { operationDeadline: input.execution.operationDeadline } : {}), ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}), ...(input.storageConfigVersion ? { storageConfigVersion: input.storageConfigVersion } : {}), ...(input.invocationLogSink ? { invocationLogSink: input.invocationLogSink } : {}), ...(abortSignal ? { abortSignal } : {}), ...(modelOverride(remote?.modelOverride) ? { modelOverride: modelOverride(remote?.modelOverride) } : {}), ...(asRecord(remote?.metadata) ? { metadata: asRecord(remote?.metadata) } : {}) }; }
+function modelExecutionContext(call: ModuleCallRequest, input: AgentLoopInput, abortSignal?: AbortSignal): ModelExecutionContext {
+  const remote = asRecord(call.payload.context);
+  // 宿主本轮策略优先；旧 sidecar 仍可通过上下文传递显式模型。
+  const override = modelOverride(input.policy?.modelOverride ?? remote?.modelOverride);
+  return {
+    ...(typeof remote?.invocationId === "string" ? { invocationId: remote.invocationId } : {}),
+    sessionId: input.turn.sessionId, turnId: input.turn.turnId,
+    runId: call.runId, operationId: call.operationId,
+    ...(call.idempotencyKey ? { idempotencyKey: call.idempotencyKey } : {}),
+    ...(input.execution?.identity?.operationDeadline ? { operationDeadline: input.execution.identity.operationDeadline } : {}),
+    ...(input.execution?.workspaceId ? { workspaceId: input.execution.workspaceId } : {}),
+    ...(input.execution?.storageConfigVersion ? { storageConfigVersion: input.execution.storageConfigVersion } : {}),
+    ...(input.host?.invocationLogSink ? { invocationLogSink: input.host.invocationLogSink } : {}),
+    ...(abortSignal ? { abortSignal } : {}),
+    ...(override ? { modelOverride: override } : {}),
+    ...(asRecord(remote?.metadata) ? { metadata: asRecord(remote?.metadata) } : {}),
+  };
+}
 function parseToolCall(value: unknown): PilotDeckToolCall { const record = asRecord(value); return { id: stringField(record, "toolCallId"), name: stringField(record, "name"), input: record?.arguments ?? {} }; }
 function canonicalModelRequest(value: unknown): CanonicalModelRequest { const request = asRecord(value); if (!request || typeof request.provider !== "string" || typeof request.model !== "string" || !Array.isArray(request.messages)) throw new Error("Sidecar model call contains an invalid canonical request."); return request as unknown as CanonicalModelRequest; }
 function serializablePreparedInvocation(prepared: PreparedModelInvocation): Record<string, unknown> { return { request: prepared.request, provider: prepared.provider, model: prepared.model, ...(prepared.maxContextTokens ? { maxContextTokens: prepared.maxContextTokens } : {}), ...(prepared.maxOutputTokens ? { maxOutputTokens: prepared.maxOutputTokens } : {}) }; }
@@ -468,7 +512,7 @@ function serializeModelMetadata(metadata: NonNullable<SidecarModuleComposition["
   };
 }
 function validateMetadataNumber(value: unknown, field: string): void { if (value !== undefined && (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)) throw new Error(`Host model metadata returned an invalid ${field}.`); }
-function readHostEmittedEvent(value: unknown, input: AgentLoopInput): AgentEvent { const event = asRecord(value); if (!event || typeof event.type !== "string" || event.sessionId !== input.sessionId || ("turnId" in event && event.turnId !== input.turnId)) throw new Error("Sidecar host event does not match the active turn."); return event as unknown as AgentEvent; }
+function readHostEmittedEvent(value: unknown, input: AgentLoopInput): AgentEvent { const event = asRecord(value); if (!event || typeof event.type !== "string" || event.sessionId !== input.turn.sessionId || ("turnId" in event && event.turnId !== input.turn.turnId)) throw new Error("Sidecar host event does not match the active turn."); return event as unknown as AgentEvent; }
 function serializeLifecycleDispatchResult(result: LifecycleDispatchResult): Record<string, unknown> { return { effects: result.effects, messages: result.messages, events: result.events, blockingErrors: result.blockingErrors, nonBlockingErrors: result.nonBlockingErrors, ...(result.pendingAsyncHooks ? { pendingAsyncHooks: result.pendingAsyncHooks } : {}) }; }
 function modelOverride(value: unknown): { provider: string; model: string } | undefined { const record = asRecord(value); return record && typeof record.provider === "string" && typeof record.model === "string" ? { provider: record.provider, model: record.model } : undefined; }
 function stringField(value: Record<string, unknown> | undefined, field: string): string { const candidate = value?.[field]; if (typeof candidate !== "string" || candidate.length === 0) throw new Error(`Sidecar payload field ${field} must be a non-empty string.`); return candidate; }
@@ -545,6 +589,7 @@ async function createCompactionBudgetRequest(input: {
   request: CanonicalModelRequest;
   preparation: Record<string, unknown>;
   candidateMessages: CanonicalModelRequest["messages"];
+  requestPolicy: SidecarModuleComposition["requestPolicy"];
   config: AgentRuntimeConfig;
   context: NonNullable<SidecarModuleComposition["context"]>["execution"] | undefined;
   stage?: "pre_route" | "routed" | "recovery";
@@ -563,8 +608,7 @@ async function createCompactionBudgetRequest(input: {
   // prepare here: that would rerun routing after the stream route is fixed.
   const candidate = (await finalizePreparedModelRequest({
     request: input.request,
-    prepared,
-    permissionMode: input.config.permissionMode,
+    prepared: input.requestPolicy.finalize(prepared, { permissionMode: input.config.permissionMode }),
     fallbackSystemPrompt: input.request.systemPrompt,
   })).request;
   if (input.prepared && input.materializeRequest) {

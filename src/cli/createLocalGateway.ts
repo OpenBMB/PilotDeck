@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { SessionConfigOverrides } from "../always-on/runtime/SessionConfigOverrides.js";
 import type { AlwaysOnControlPort } from "../always-on/protocol/AlwaysOnControlPort.js";
 import {
-  AgentLoop,
   type AgentRuntimeConfig,
   type AgentRuntimeDependencies,
   type AgentLoopRuntimeFactory,
@@ -437,9 +436,6 @@ export type GatewayOrganizationPolicy = {
    */
   limits?: {
     maxTurns?: number;
-    maxBudgetUsd?: number;
-    /** Gateway-owned total budget for an SDK session/project. */
-    maxTaskBudgetUsd?: number;
     /** Non-negative cap for agent-tool fork depth; zero disables forks. */
     maxSubagentDepth?: number;
   };
@@ -527,8 +523,6 @@ type RestrictiveSettingSourcePolicy = {
 
 type RestrictiveTurnLimitPolicy = {
   maxTurns?: number;
-  maxBudgetUsd?: number;
-  maxTaskBudgetUsd?: number;
   maxSubagentDepth?: number;
 };
 
@@ -640,8 +634,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         ? createSopCapabilityAuthorityPort(knowledge) : undefined;
       return createStaffDeckSopAgentLoop(input, sop, selectedFactory, authority);
     }
-    return selectedFactory?.(input)
-      ?? new AgentLoop(input.config, input.capabilities, input.seedState);
+    return selectedFactory(input);
   };
   const sessionDataPlane = options.sessionDataPlane ?? createProjectSessionDataPlane({
     ...(options.persistenceProvider ? { persistenceProvider: options.persistenceProvider } : {}),
@@ -1028,8 +1021,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     sdkSessionDefaults: organizationPolicy?.settings?.sessionDefaults !== undefined
       || organizationPolicy?.settings?.managedSessionSettings !== undefined
       || organizationPolicy?.settings?.sessionDefaultSources !== undefined
-      || organizationPolicy?.settings?.enforcedSessionSettings !== undefined
-      || organizationPolicy?.limits?.maxTaskBudgetUsd !== undefined,
+      || organizationPolicy?.settings?.enforcedSessionSettings !== undefined,
     turnLimits: organizationPolicy?.limits,
     trustedContextAuthorizer: options.trustedContextAuthorizer,
     nativeArchiveAuthorizer,
@@ -1432,8 +1424,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
       await registry.clearRecoveredUserDialogsForSdk(projectKey, input.sessionKey);
     },
-    taskBudgetSnapshot: (input) => registry.taskBudgetSnapshotForSdk(input),
-    recordTaskBudgetSpend: (input) => registry.recordTaskBudgetSpendForSdk(input),
     rewindFiles: (input) => registry.rewindFilesForSdk(input),
     stopBackgroundTask: (input) => registry.stopBackgroundTaskForSdk(input),
     backgroundTasks: (input) => registry.backgroundTasksForSdk(input),
@@ -1902,26 +1892,22 @@ function normalizeOrganizationProviders(value: unknown): RestrictiveProviderPoli
 
 function normalizeOrganizationLimits(value: unknown): RestrictiveTurnLimitPolicy | undefined {
   const record = organizationRecord(value, "organizationPolicy.limits");
-  assertOrganizationKeys(record, ["maxTurns", "maxBudgetUsd", "maxTaskBudgetUsd", "maxSubagentDepth"]);
+  for (const field of ["maxBudgetUsd", "maxTaskBudgetUsd"]) {
+    if (field in record) throw organizationPolicyError(`${field} is no longer supported. Use a PostModelInvocation hook.`, true);
+  }
+  assertOrganizationKeys(record, ["maxTurns", "maxSubagentDepth"]);
   const positiveInteger = (key: "maxTurns") => {
     const item = record[key];
     if (item !== undefined && (typeof item !== "number" || !Number.isSafeInteger(item) || item <= 0)) throw organizationPolicyError(`organizationPolicy.limits.${key} must be a positive safe integer.`);
     return item as number | undefined;
   };
-  const positiveNumber = (key: "maxBudgetUsd" | "maxTaskBudgetUsd") => {
-    const item = record[key];
-    if (item !== undefined && (typeof item !== "number" || !Number.isFinite(item) || item <= 0)) throw organizationPolicyError(`organizationPolicy.limits.${key} must be a positive finite number.`);
-    return item as number | undefined;
-  };
   const maxTurns = positiveInteger("maxTurns");
-  const maxBudgetUsd = positiveNumber("maxBudgetUsd");
-  const maxTaskBudgetUsd = positiveNumber("maxTaskBudgetUsd");
   const maxSubagentDepth = record.maxSubagentDepth;
   if (maxSubagentDepth !== undefined && (typeof maxSubagentDepth !== "number" || !Number.isSafeInteger(maxSubagentDepth) || maxSubagentDepth < 0)) {
     throw organizationPolicyError("organizationPolicy.limits.maxSubagentDepth must be a non-negative safe integer.");
   }
-  return maxTurns !== undefined || maxBudgetUsd !== undefined || maxTaskBudgetUsd !== undefined || maxSubagentDepth !== undefined
-    ? { maxTurns, maxBudgetUsd, maxTaskBudgetUsd, maxSubagentDepth: maxSubagentDepth as number | undefined }
+  return maxTurns !== undefined || maxSubagentDepth !== undefined
+    ? { maxTurns, maxSubagentDepth: maxSubagentDepth as number | undefined }
     : undefined;
 }
 

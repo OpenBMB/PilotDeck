@@ -1,9 +1,10 @@
+import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
-import { createSidecarAgentTurnCapabilities } from "../../../src/agent/loop/AgentTurnCapabilities.js";
-import { createAgentTurnCapabilities } from "../../../src/agent/loop/nativeAgentTurnCapabilitiesAdapter.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
+import { createSidecarAgentTurnCapabilities } from "../../../src/agent/runtime/createSidecarAgentTurnCapabilities.js";
+import { createKernelTestCapabilities as createAgentTurnCapabilities } from "../../helpers/agentLoopFixture.js";
 import { createAgentSession } from "../../../src/agent/session/createAgentSession.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
@@ -164,10 +165,16 @@ test("compaction persistence failure prevents a direct runner from reaching the 
 
   await assert.rejects(async () => {
     for await (const _event of loop.run({
-      sessionId: "persist-failure-session",
-      turnId: "persist-failure-turn",
-      messages: [{ role: "user", content: [{ type: "text", text: "compact" }] }],
-      onCompactPersisted: async () => { throw new Error("injected persistence failure"); },
+      turn: {
+        sessionId: "persist-failure-session",
+        turnId: "persist-failure-turn",
+        messages: [{ role: "user", content: [{ type: "text", text: "compact" }] }]
+      },
+      host: {
+        persistence: {
+          onCompactPersisted: async () => { throw new Error("injected persistence failure"); }
+        }
+      }
     })) {
       // Drain until the durable callback rejects.
     }
@@ -186,7 +193,7 @@ test("session compaction persistence failure remains an aborted durable turn wit
   const transcript = new FailingCompactionTranscript();
   const session = createAgentSession({
     sessionId: "persist-failure-session",
-    config,
+    config: { ...config, agentLoop: { preset: "legacy" } },
     transcript,
     dependencies: {
       router: {} as AgentRuntimeDependencies["router"],
@@ -275,9 +282,11 @@ test("session output recovery caps survive sidecar state without overriding a pr
       },
     );
     for await (const _event of loop.run({
-      sessionId: "session-output-cap",
-      turnId: `session-output-cap-${preparedCap ?? "default"}`,
-      messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
+      turn: {
+        sessionId: "session-output-cap",
+        turnId: `session-output-cap-${preparedCap ?? "default"}`,
+        messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }]
+      }
     })) {
       // Drain the completed request.
     }
@@ -347,10 +356,17 @@ test("AgentLoop capabilities accept an explicit model port without a router", as
   const capabilities = createAgentTurnCapabilities(config, {
     ports: { model, tools: { list: () => [], executeAll: async () => [] } },
   });
-  assert.equal(capabilities.model.execution, model);
-  assert.equal(capabilities.model.routing, undefined);
+  assert.equal(typeof capabilities.model.execution.settleInvocation, "function");
+  assert.equal(capabilities.model.execution, capabilities.model.invoker);
+  assert.equal("routing" in capabilities.model, false);
   const loop = new AgentLoop(config, capabilities);
-  const run = loop.run({ sessionId: "s1", turnId: "t1", messages: [] });
+  const run = loop.run({
+    turn: {
+      sessionId: "s1",
+      turnId: "t1",
+      messages: []
+    }
+  });
   while (!(await run.next()).done) {}
 });
 
@@ -360,12 +376,12 @@ test("sidecar capabilities compose explicit ports without a router or native aux
     async *stream() { yield { type: "message_end", finishReason: "stop" } as const; },
   };
   const tools: ToolPort = { list: () => [], executeAll: async () => [] };
-  const routing = {};
   const capabilities = createSidecarAgentTurnCapabilities(config, {
-    ports: { model, toolExecution: tools, routing },
+    ports: { model, toolExecution: tools },
   });
-  assert.equal(capabilities.model.execution, model);
-  assert.equal(capabilities.model.legacyAuxiliaryFallback, false);
+  assert.equal(typeof capabilities.model.execution.settleInvocation, "function");
+  assert.equal(capabilities.model.execution, capabilities.model.invoker);
+  assert.equal("legacyAuxiliaryFallback" in capabilities.model, false);
   assert.equal(capabilities.model.auxiliary, undefined);
   assert.equal("dispose" in capabilities.context, false);
   assert.deepEqual(capabilities.toolExecution.list(), tools.list());
@@ -469,15 +485,17 @@ test("AgentLoop forwards the profile-selected runtime context surface to Context
     },
   };
   const tools: ToolPort = { list: () => [], executeAll: async () => [] };
-  const loop = AgentLoop.fromDependencies(
+  const loop = createTestAgentLoop(
     { ...config, runtimeContextSurface: "user_message" },
     contextDependencies({ model, tools }, (input) => surfaces.push(input.runtimeContextSurface)),
   );
 
   for await (const _event of loop.run({
-    sessionId: "session-context-surface",
-    turnId: "turn-context-surface",
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    turn: {
+      sessionId: "session-context-surface",
+      turnId: "turn-context-surface",
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    }
   })) {
     // Consume the complete turn.
   }
@@ -499,13 +517,17 @@ test("AgentLoop consumes an injected ModelInvokerPort and propagates host runId"
     },
   };
   const tools: ToolPort = { list: () => [], executeAll: async () => [] };
-  const loop = AgentLoop.fromDependencies(config, contextDependencies({ model, tools }));
+  const loop = createTestAgentLoop(config, contextDependencies({ model, tools }));
   const events = [];
   for await (const event of loop.run({
-    sessionId: "session-port",
-    turnId: "turn-port",
-    execution: { runId: "host-run-1" },
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    turn: {
+      sessionId: "session-port",
+      turnId: "turn-port",
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    },
+    execution: {
+      identity: { runId: "host-run-1" }
+    }
   })) events.push(event);
 
   assert.deepEqual(contexts, ["host-run-1"]);
@@ -553,13 +575,17 @@ test("AgentLoop uses injected ToolPort for tool loops without changing result pa
       }];
     },
   };
-  const loop = AgentLoop.fromDependencies(config, contextDependencies({ model, tools }));
+  const loop = createTestAgentLoop(config, contextDependencies({ model, tools }));
   const events = [];
   for await (const event of loop.run({
-    sessionId: "session-tool-port",
-    turnId: "turn-tool-port",
-    execution: { runId: "host-run-2" },
-    messages: [{ role: "user", content: [{ type: "text", text: "lookup" }] }],
+    turn: {
+      sessionId: "session-tool-port",
+      turnId: "turn-tool-port",
+      messages: [{ role: "user", content: [{ type: "text", text: "lookup" }] }]
+    },
+    execution: {
+      identity: { runId: "host-run-2" }
+    }
   })) events.push(event);
 
   assert.deepEqual(toolRuns, ["host-run-2:call-1"]);
@@ -642,9 +668,11 @@ test("AgentLoop obtains one-shot delegation from the composition-bound port", as
   const loop = new AgentLoop(config, createAgentTurnCapabilities(config, dependencies));
 
   for await (const _event of loop.run({
-    sessionId: "session-delegation-port",
-    turnId: "turn-delegation-port",
-    messages: [{ role: "user", content: [{ type: "text", text: "delegate" }] }],
+    turn: {
+      sessionId: "session-delegation-port",
+      turnId: "turn-delegation-port",
+      messages: [{ role: "user", content: [{ type: "text", text: "delegate" }] }]
+    }
   })) {
     // Consume the complete turn.
   }

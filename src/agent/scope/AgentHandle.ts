@@ -3,7 +3,7 @@ import type { CanonicalMessage } from "../../model/index.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentSubmitOptions } from "../protocol/input.js";
 import type { AgentSession, AgentSessionRuntimeReloadSnapshot } from "../session/AgentSession.js";
-import type { AgentCancelSteerResult, AgentSteerResult } from "../session/SteerMailbox.js";
+import type { AgentCancelSteerResult, AgentSteerResult } from "../protocol/steer.js";
 import type { AgentQueuedTurn } from "../session/AgentTurnInbox.js";
 import type { ManualCompactionResult } from "../session/ManualCompactionController.js";
 

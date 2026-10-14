@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { createSidecarExecution } from "../../../src/cli/pilotdeck-agent-loop-default-factory.js";
 import { AgentLoopSidecarServer, type SidecarExecutionFactory } from "../../../src/agent/modules/sidecar.js";
-import type { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import type { ModuleCapabilities } from "../../../src/agent/modules/protocol.js";
 
 test("sidecar capabilities do not advertise unsupported stream resume", async () => {
@@ -66,6 +66,7 @@ test("resumable sidecar rebinds a live stream without replaying an applied event
   const terminalGate = new Promise<void>((resolve) => { releaseTerminal = resolve; });
   const capabilities: ModuleCapabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], cancel: true, resumeSupport: "streaming" },
       { name: "cancel", enabled: true },
@@ -221,6 +222,7 @@ test("sidecar resume replays a pending module call and fences a stale host respo
   let settledCalls = 0;
   const capabilities: ModuleCapabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },

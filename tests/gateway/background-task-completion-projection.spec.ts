@@ -126,7 +126,7 @@ function createRunner(backgroundTasks: BackgroundTaskRuntime, cwd: string, settl
       await backgroundTasks.start({
         command: "echo task",
         cwd,
-        sessionId: input.sessionId,
+        sessionId: input.turn.sessionId,
       });
       settleTask();
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -134,8 +134,8 @@ function createRunner(backgroundTasks: BackgroundTaskRuntime, cwd: string, settl
       const result: AgentLoopRunResult = {
         result: {
           type: "success",
-          sessionId: input.sessionId,
-          turnId: input.turnId,
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
           finalMessage,
           stopReason: "completed",
           usage: {},
@@ -144,9 +144,9 @@ function createRunner(backgroundTasks: BackgroundTaskRuntime, cwd: string, settl
           startedAt: new Date().toISOString(),
           completedAt: new Date().toISOString(),
         },
-        messages: [...input.messages, finalMessage],
+        messages: [...input.turn.messages, finalMessage],
       };
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: result.result };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: result.result };
       return result;
     },
   };

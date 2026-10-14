@@ -42,7 +42,7 @@
 | --- | --- | --- |
 | `src/pilot/config/parseModulesConfig.ts` | 已解析六个 core slot 的原生/外部 binding；SOP 保留独立契约 | 继续补组合依赖和完整 profile 验证 |
 | `src/cli/createLocalGateway.ts` | 根据 SOP 配置构造专用 wrapper | 消费已验证的 composition plan |
-| `src/agent/loop/AgentLoopRuntimeFactory.ts` | 已有 runner 注入点 | 复用；外部 runner 仍受能力边界约束 |
+| `src/agent/runtime/AgentLoopRuntimeFactory.ts` | 已有 runner 注入点 | 复用；外部 runner 仍受能力边界约束 |
 | `src/agent/modules/protocol.ts` | Module Protocol v2 已扩展 skills/knowledge callback 目标 | 优先复用，不另建简化版通用 RPC |
 | `src/sop/staffdeck/` | 客户端、上下文与工具 wrapper、宿主状态存储 | 分离协议级实现与 StaffDeck 兼容入口 |
 | StaffDeck `portable_sop/.../original_runtime.py` | 调用原生 validator、graph、lifecycle | 保持 owner 委托和现有 manifest |
@@ -352,7 +352,7 @@ deployment/
 
 - 配置入口：[parseModulesConfig.ts](../../src/pilot/config/parseModulesConfig.ts)
 - 装配入口：[createLocalGateway.ts](../../src/cli/createLocalGateway.ts)
-- runner 注入点：[AgentLoopRuntimeFactory.ts](../../src/agent/loop/AgentLoopRuntimeFactory.ts)
+- runner 注入点：[AgentLoopRuntimeFactory.ts](../../src/agent/runtime/AgentLoopRuntimeFactory.ts)
 - 既有模块协议与 Port：[protocol.ts](../../src/agent/modules/protocol.ts)
 - SOP 协议：[types.ts](../../src/sop/staffdeck/types.ts)
 - SOP 宿主装饰层：[SopAgentLoop.ts](../../src/sop/staffdeck/SopAgentLoop.ts)

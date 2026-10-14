@@ -59,7 +59,7 @@ export type SubagentDefinition = {
   effort?: "low" | "medium" | "high";
   /**
    * A Gateway-resolved model for this definition. Built-in definitions leave
-   * this absent and retain the native subagent-model/parent-model inheritance.
+   * this absent and retain the default subagent-model/parent-model inheritance.
    */
   modelOverride?: {
     provider: string;

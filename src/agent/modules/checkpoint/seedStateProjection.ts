@@ -1,4 +1,4 @@
-import type { AgentLoopSeedState } from "../../loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "./ToolCheckpointState.js";
 import type {
   PilotDeckReadFileStateEntry,
   PilotDeckReadFileStateMap,

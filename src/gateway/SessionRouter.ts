@@ -5,7 +5,7 @@ import {
   type AgentSession,
 } from "../agent/index.js";
 import type { CanonicalMessage } from "../model/index.js";
-import type { AgentCancelSteerResult, AgentSteerResult } from "../agent/session/SteerMailbox.js";
+import type { AgentCancelSteerResult, AgentSteerResult } from "../agent/protocol/steer.js";
 import type { ManualCompactionResult } from "../agent/session/ManualCompactionController.js";
 import type { GatewaySessionInfo, ListSessionsInput, ListSessionsResult } from "./protocol/types.js";
 import type { AgentStatusMessageInput } from "../session/transcript/TranscriptWriter.js";

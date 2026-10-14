@@ -3,11 +3,8 @@ import test from "node:test";
 
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 import type { AgentTurnResult } from "../../src/agent/protocol/result.js";
-import type {
-  AgentLoop,
-  AgentLoopInput,
-  AgentLoopRunResult,
-} from "../../src/agent/loop/AgentLoop.js";
+import { AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../helpers/agentLoopFixture.js";
 import { TurnRunner } from "../../src/agent/turn/TurnRunner.js";
 import { InMemoryTranscriptWriter } from "../../src/session/transcript/InMemoryTranscriptWriter.js";
 
@@ -34,20 +31,20 @@ test("TurnRunner aborts before the next dispatch when replacement persistence fa
   let runner!: TurnRunner;
   const fakeLoop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      await runner.sessionEventRecorder.recordCompactionStarted(input.sessionId, input.turnId, {
+      await runner.sessionEventRecorder.recordCompactionStarted(input.turn.sessionId, input.turn.turnId, {
         operationId: "op-replacement",
         trigger: "auto",
-        messageCount: input.messages.length,
+        messageCount: input.turn.messages.length,
       });
-      runner.sessionEventRecorder.deferCompactionCompletion(input.sessionId, input.turnId, {
+      runner.sessionEventRecorder.deferCompactionCompletion(input.turn.sessionId, input.turn.turnId, {
         operationId: "op-replacement",
         status: "compacted",
         tier: "full",
         compactionId: "compact-1",
-        messageCount: input.messages.length,
+        messageCount: input.turn.messages.length,
       });
 
-      await input.onCompactPersisted?.({
+      await input.host?.persistence?.onCompactPersisted?.({
         boundary: {
           kind: "compact",
           subtype: "compact_boundary",
@@ -55,9 +52,9 @@ test("TurnRunner aborts before the next dispatch when replacement persistence fa
         },
         messages: [{ role: "assistant", content: [{ type: "text", text: "summary" }] }],
       });
-      if (!input.abortSignal?.aborted) dispatches += 1;
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-      return { result, messages: input.messages };
+      if (!input.execution?.abortSignal?.aborted) dispatches += 1;
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result };
+      return { result, messages: input.turn.messages };
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;

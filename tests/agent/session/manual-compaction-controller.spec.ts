@@ -259,7 +259,7 @@ test("cancelled manual compaction before replacement commit replays original his
       { type: "text", text: "continue after recovery" },
       { turnId: "after-recovery", maxTurns: 1 },
     )) {
-      // Drain the native AgentLoop to its recorded model request.
+      // Drain the sidecar AgentLoop to its recorded model request.
     }
   } finally {
     await resumed.handle.dispose();
@@ -342,7 +342,7 @@ test("manual compaction missing a durable summary preserves original history aft
       { type: "text", text: "continue after missing summary" },
       { turnId: "after-missing-summary", maxTurns: 1 },
     )) {
-      // Drain the native AgentLoop to its recorded model request.
+      // Drain the sidecar AgentLoop to its recorded model request.
     }
   } finally {
     await resumed.handle.dispose();
@@ -419,7 +419,7 @@ test("abort during an uncommitted replacement write preserves original history a
       { type: "text", text: "continue after write race" },
       { turnId: "after-write-race", maxTurns: 1 },
     )) {
-      // Drain the native AgentLoop to its recorded model request.
+      // Drain the sidecar AgentLoop to its recorded model request.
     }
   } finally {
     await resumed.handle.dispose();
@@ -524,7 +524,7 @@ test("committed manual compaction replays one replacement into the next model re
       { type: "text", text: "continue from the checkpoint" },
       { turnId: "after-commit-recovery", maxTurns: 1 },
     )) {
-      // Drain the native AgentLoop to its recorded model request.
+      // Drain the sidecar AgentLoop to its recorded model request.
     }
   } finally {
     await resumed.handle.dispose();

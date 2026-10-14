@@ -26,7 +26,6 @@ import type { OneShotSubagentPort } from "../sub/OneShotSubagentPort.js";
 import type { InteractionDeadlinePolicy, InteractionPolicy, InteractionReconnectPort } from "../../interaction/index.js";
 import type { AgentTurnResult } from "../protocol/result.js";
 import type { SessionEventDraft } from "../../session/events/SessionEventStore.js";
-import type { AgentLoopOperationLedger } from "../modules/transport/operationLedger.js";
 import type { GoalPort } from "../../goal/protocol/types.js";
 
 export type AgentRuntimePorts = {
@@ -134,6 +133,8 @@ export type AgentSubagentTranscriptHooks = {
 };
 
 export type AgentRuntimeDependencies = {
+  /** Host-selected sidecar execution factory, inherited by child sessions. */
+  agentLoopFactory?: import("./AgentLoopRuntimeFactory.js").AgentLoopRuntimeFactory;
   router: AgentRouterRuntime;
   /** Current agent scope. Child agents inherit scoped services from this owner. */
   scope?: AgentRuntimeScope;
@@ -186,7 +187,7 @@ export type AgentRuntimeDependencies = {
   ownedLifecycle?: boolean;
   /** C3 sidechain transcript hooks (optional). */
   subagentTranscript?: AgentSubagentTranscriptHooks;
-  /** Named delegation provider; native in-process provider is used when omitted. */
+  /** Named delegation provider; sidecar session provider is used when omitted. */
   subagentProvider?: SubagentProvider;
   subagentProviders?: SubagentProviderRegistry;
   /** Composition-bound one-shot delegation consumer for the `agent` tool. */
@@ -248,12 +249,6 @@ export type AgentRuntimeDependencies = {
   planTodoManager?: PlanTodoPort;
   /** Session-scoped durable goal provider. */
   goalManager?: GoalPort;
-  /**
-   * Host-owned durable status ledger for a sidecar execution. The AgentLoop
-   * never reads it; an external transport factory may use it to reconcile a
-   * result_unknown attempt without inventing an outcome.
-   */
-  sidecarOperationLedger?: AgentLoopOperationLedger;
   eventEmitter?: AgentEventEmitter;
   drainEvents?: () => AgentEvent[];
 };

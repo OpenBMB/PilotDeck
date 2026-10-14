@@ -44,6 +44,7 @@ export type SidechainTranscriptWriter = {
 
 /** Provider-neutral request for one bounded subagent run. */
 export type SubagentRunRequest = {
+  parentFileState?: import("../modules/checkpoint/ToolCheckpointState.js").AgentLoopSeedState;
   definition: SubagentDefinition;
   directive: string;
   parentConfig: AgentRuntimeConfig;
@@ -60,7 +61,7 @@ export type SubagentRunRequest = {
   subagentId: string;
   maxTurns?: number;
   abortSignal?: AbortSignal;
-  /** Read-only activity tap used by the native observer composition. */
+  /** Read-only activity tap used by the host observer composition. */
   onActivity?: (event: import("../protocol/events.js").AgentEvent) => void;
   sidechainTranscript?: SidechainTranscriptWriter;
   mode?: "one-shot" | "continuable";
@@ -121,11 +122,11 @@ export type SubagentProvider = {
   dispose?(): void | Promise<void>;
 };
 
-/** Native in-process provider factory. The implementation is kept in the
+/** Sidecar provider factory. The implementation is kept in the
  * compatibility session facade so existing direct callers retain behavior. */
-export function createNativeSubagentProvider(): SubagentProvider {
+export function createSidecarSubagentProvider(): SubagentProvider {
   return {
-    name: "pilotdeck-native",
+    name: "pilotdeck-sidecar",
     capabilities: {
       continuation: true,
       depthLimit: true,
@@ -141,7 +142,7 @@ export function createNativeSubagentProvider(): SubagentProvider {
           subagentProvider: undefined,
           subagentProviders: undefined,
         },
-      }).runNative(request.descriptor);
+      }).runSidecar(request.descriptor);
       return {
         result,
         dispose: async () => undefined,

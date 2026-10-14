@@ -1,9 +1,9 @@
 import {
   AgentRegistry,
-  NativeSubagentContinuationHost,
+  SubagentSessionHost,
   SubagentContinuationManager,
   SubagentProviderRegistry,
-  createNativeSubagentProvider,
+  createSidecarSubagentProvider,
 } from "../agent/index.js";
 import { SessionSubagentContinuationBundle, type SessionSubagentContinuationRuntime } from "./SessionSubagentContinuationBundle.js";
 
@@ -18,16 +18,16 @@ export type GatewaySubagentRuntimeBundleOptions = {
 };
 
 /**
- * Native application composition for continuable subagents.
+ * Host application composition for continuable subagents.
  *
  * The manager remains the sole child-activation owner, the host remains the
  * sole child-session constructor, and each Agent scope owns its own tool
- * registration. This bundle only wires the native provider family together.
+ * registration. This bundle only wires the sidecar provider family together.
  */
 export class GatewaySubagentRuntimeBundle {
   readonly agents: AgentRegistry;
   readonly providers: SubagentProviderRegistry;
-  readonly host: NativeSubagentContinuationHost;
+  readonly host: SubagentSessionHost;
   readonly manager: SubagentContinuationManager;
   readonly continuations: GatewaySubagentContinuations;
 
@@ -36,11 +36,11 @@ export class GatewaySubagentRuntimeBundle {
   constructor(options: GatewaySubagentRuntimeBundleOptions = {}) {
     this.agents = new AgentRegistry({ name: options.agentRegistryName ?? "local-gateway-agents" });
     this.providers = new SubagentProviderRegistry();
-    const nativeProvider = createNativeSubagentProvider();
-    this.providers.register(nativeProvider.name, nativeProvider, {
+    const sidecarProvider = createSidecarSubagentProvider();
+    this.providers.register(sidecarProvider.name, sidecarProvider, {
       dispose: (provider) => provider.dispose?.(),
     });
-    this.host = new NativeSubagentContinuationHost({ onCleanupError: options.onCleanupError });
+    this.host = new SubagentSessionHost({ onCleanupError: options.onCleanupError });
     this.manager = new SubagentContinuationManager({
       agents: this.agents,
       providers: this.providers,
@@ -48,7 +48,7 @@ export class GatewaySubagentRuntimeBundle {
       uuid: options.uuid,
     });
     this.continuations = {
-      provider: nativeProvider.name,
+      provider: sidecarProvider.name,
       host: this.host,
       manager: this.manager,
       providers: this.providers,

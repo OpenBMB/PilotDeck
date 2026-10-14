@@ -19,7 +19,7 @@ import {
 } from "../../../src/cli/AgentLoopDeploymentProfile.js";
 import { createSidecarExecution } from "../../../src/cli/pilotdeck-agent-loop-default-factory.js";
 import { createAgentSession } from "../../../src/agent/session/createAgentSession.js";
-import type { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { SidecarExecutionFactory } from "../../../src/agent/modules/transport/agentLoopSidecarServer.js";
 import type { ModuleCapabilities, ModelInvokerPort, ToolPort } from "../../../src/agent/modules/protocol.js";
@@ -36,6 +36,7 @@ test("TCP sidecar provider reconnects one live stream without duplicating the ho
   const terminalGate = new Promise<void>((resolve) => { releaseTerminal = resolve; });
   const capabilities: ModuleCapabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -140,6 +141,7 @@ test("TCP sidecar process restart reconciles through the host without replaying 
   const firstExecution = new Promise<void>((resolve) => { releaseFirstExecution = resolve; });
   const capabilities: ModuleCapabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -296,6 +298,7 @@ test("TCP sidecar replays a pending permission module call after interaction rec
   };
   const capabilities: ModuleCapabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -470,6 +473,7 @@ test("TCP sidecar replays a pending capability question after interaction reconn
   };
   const capabilities: ModuleCapabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -544,6 +548,7 @@ test("TCP sidecar replays a plan-mode capability result without repeating its ho
   let modelCalls = 0;
   const capabilities: ModuleCapabilities = {
     capabilitiesVersion: "2.0",
+    agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
       { name: "resume", enabled: true },
@@ -1068,6 +1073,7 @@ async function withTimeout<T>(promise: Promise<T>, label: string, timeoutMs = 2_
 
 function config(permissionMode: AgentRuntimeConfig["permissionMode"] = "default"): AgentRuntimeConfig {
   return {
+    agentLoop: { preset: "legacy" },
     provider: "host-provider",
     model: "host-model",
     cwd: "/workspace",
@@ -1160,4 +1166,113 @@ async function stopChild(child: ChildProcess): Promise<void> {
     child.kill("SIGKILL");
     await once(child, "exit");
   }
+}
+
+test("TCP sidecar passes the complete invocation bill to the caller hook before host tools", async (t) => {
+  const tcpServer = new AgentLoopSidecarTcpServer(new AgentLoopSidecarServer(createSidecarExecution));
+  const address = await tcpServer.listen({ port: 0 });
+  t.after(() => tcpServer.close());
+  let toolCalls = 0, settlements = 0;
+  const model: ModelInvokerPort = {
+    async prepare({ request }) { return { request, provider: request.provider, model: request.model }; },
+    async *stream() {
+      yield { type: "tool_call_end", toolCall: { id: "budget-tool", name: "write_file", input: {} } };
+      yield { type: "usage", usage: { inputTokens: 7, nativeCost: 0.3 } };
+      yield { type: "message_end", finishReason: "tool_call" };
+    },
+    async settleInvocation({ context }) {
+      settlements++;
+      return {
+        invocationId: context.invocationId!, coverage: "attempts", knownCostUsd: 0.5,
+        attempts: [
+          { attemptId: "failed", provider: "a", model: "a", status: "failed", usageSource: "provider", costSource: "provider_reported", costUsd: 0.2 },
+          { attemptId: "succeeded", provider: "b", model: "b", status: "completed", usageSource: "provider", costSource: "provider_reported", costUsd: 0.3 },
+        ],
+      };
+    },
+  };
+  const session = createAgentSession({
+    sessionId: "tcp-budget-session", config: config("bypassPermissions"), transcript: new InMemoryTranscriptWriter(),
+    dependencies: {
+      lifecycle: { dispatch: async (input: any) => {
+        if (input.event === "PostModelInvocation") {
+          assert.equal(input.payload.accounting.knownCostUsd, 0.5);
+          assert.equal(input.payload.accounting.attempts.length, 2);
+        }
+        return { effects: input.event === "PostModelInvocation" ? [{ type: "block", reason: "caller limit" }] : [], messages: [], events: [], blockingErrors: [], nonBlockingErrors: [] };
+      } } as any,
+      router: {} as never,
+      ports: { model, tools: { list: () => [], executeAll: async () => { toolCalls++; return []; } } },
+      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } },
+    },
+    agentLoopFactory: createAgentLoopSidecarRuntimeFactory({ connect: createTcpAgentLoopSidecarConnectionFactory(address), uuid: deterministicIds() }),
+  });
+  const events = await collect(session.submit({ type: "text", text: "try a tool" }, { turnId: "tcp-budget-turn" }));
+  const completed = events.find(event => event.type === "turn_completed") as { result?: { stopReason?: string; usage?: { inputTokens?: number } } } | undefined;
+  assert.equal(toolCalls, 0);
+  assert.equal(settlements, 1);
+  assert.equal(completed?.result?.stopReason, "tool_error");
+  assert.equal(completed?.result?.usage?.inputTokens, 7);
+});
+
+for (const transport of ["stdio", "tcp"] as const) {
+  test(`${transport} steer waits for durable receipt before continuing and shares host timeline`, { timeout: 20_000 }, async (t) => {
+    const server = transport === "tcp"
+      ? new AgentLoopSidecarTcpServer(new AgentLoopSidecarServer(createSidecarExecution)) : undefined;
+    const address = await server?.listen({ port: 0 });
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const saving = new Promise<void>(resolve => { entered = resolve; });
+    const transcript = new InMemoryTranscriptWriter();
+    const save = transcript.recordDurableMessage.bind(transcript);
+    transcript.recordDurableMessage = async (sessionId, turnId, message) => {
+      if (message.metadata?.queueItemId === "durable-steer") { entered(); await gate; }
+      await save(sessionId, turnId, message);
+    };
+    let requests = 0;
+    let session: ReturnType<typeof createAgentSession>;
+    let modelSteer: import("../../../src/model/index.js").CanonicalMessage | undefined;
+    const model: ModelInvokerPort = {
+      async prepare({ request }) {
+        requests++;
+        if (requests === 2) {
+          modelSteer = request.messages.find(message => message.metadata?.queueItemId === "durable-steer");
+          assert.ok(modelSteer);
+          assert.ok(transcript.entries.some(entry => entry.type === "durable_message" && entry.message.metadata?.queueItemId === "durable-steer"));
+        }
+        return { request, provider: request.provider, model: request.model };
+      },
+      async *stream() {
+        if (requests === 1) assert.deepEqual(await session.steer({ turnId: "turn", itemId: "durable-steer",
+          message: { role: "user", content: [{ type: "text", text: "continue" }], metadata: { queueItemId: "durable-steer" } },
+        }), { accepted: true });
+        yield { type: "message_start", role: "assistant" };
+        yield { type: "text_delta", text: "done" };
+        yield { type: "message_end", finishReason: "stop" };
+      },
+    };
+    session = createAgentSession({ sessionId: "durable-session", config: config(), transcript,
+      dependencies: { router: {} as never, ports: { model, tools: noopTools() },
+        tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never } },
+      ...(address ? { agentLoopFactory: createAgentLoopSidecarRuntimeFactory({ connect: createTcpAgentLoopSidecarConnectionFactory(address) }) } : {}),
+    });
+    t.after(async () => { release(); await session.dispose(); await server?.close(); });
+    const events: import("../../../src/agent/protocol/events.js").AgentEvent[] = [];
+    const run = (async () => { for await (const event of session.submit({ type: "text", text: "start" }, { turnId: "turn" })) events.push(event); })();
+    await Promise.race([saving, run.then(() => { throw new Error("Turn ended before saving steer"); })]);
+    assert.equal(requests, 1);
+    assert.equal(events.some(event => event.type === "steer_applied"), false);
+    release();
+    await run;
+    assert.equal(requests, 2);
+    const applied = events.filter(event => event.type === "steer_applied");
+    assert.equal(applied.length, 1);
+    const saved = transcript.entries.filter(entry => entry.type === "durable_message" && entry.message.metadata?.queueItemId === "durable-steer");
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].type, "durable_message");
+    if (saved[0].type !== "durable_message" || applied[0].type !== "steer_applied") throw new Error("Missing steer");
+    assert.deepEqual(applied[0].message, saved[0].message);
+    assert.deepEqual(modelSteer?.content[0].timeline, saved[0].message.content[0].timeline);
+  });
 }

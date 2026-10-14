@@ -1,7 +1,8 @@
+import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import type { ModelInvokerPort } from "../../../src/agent/modules/protocol.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRouterRuntime, AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
@@ -63,7 +64,7 @@ test("native provider retry keeps the assembled prompt snapshot while registry c
       });
     },
   };
-  const loop = AgentLoop.fromDependencies(runtimeConfig(), {
+  const loop = createTestAgentLoop(runtimeConfig(), {
     router: inertRouter(),
     context: new DefaultContextRuntime({ promptContributions: contributions }),
     ports: { model },
@@ -88,9 +89,11 @@ test("native provider retry keeps the assembled prompt snapshot while registry c
 
 async function run(loop: AgentLoop, turnId: string): Promise<void> {
   for await (const _event of loop.run({
-    sessionId: "provider-retry-snapshot",
-    turnId,
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    turn: {
+      sessionId: "provider-retry-snapshot",
+      turnId,
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    }
   })) {
     // Consume the complete turn so the next request has a separate admission.
   }

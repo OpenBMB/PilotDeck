@@ -30,7 +30,7 @@ const config = {
 
 const registry = { list: () => [] } as never;
 
-test("the native session runtime bundle owns its fallback scope and in-memory projection", async () => {
+test("the host session runtime bundle owns its fallback scope and in-memory projection", async () => {
   const resources = new AgentSessionRuntimeBundle({
     sessionId: "fallback-session",
     config,

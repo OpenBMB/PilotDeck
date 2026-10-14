@@ -84,6 +84,7 @@ export type RouterDecisionInput = {
 };
 
 export type RouterExecuteContext = {
+  onAttemptAccounting?: (attempt: import("../../model/protocol/accounting.js").ModelAttemptAccounting) => void;
   sessionId: string;
   turnId: string;
   runId?: string;

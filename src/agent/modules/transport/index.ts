@@ -5,6 +5,14 @@ export {
   type InProcessModuleOptions,
 } from "./moduleRuntime.js";
 export {
+  defineAgentLoopExtension,
+  AgentLoopExtensionRegistry,
+  type AgentLoopExtension,
+  type AgentLoopExtensionInputs,
+  type AgentLoopExtensionContext,
+  type AgentLoopExtensionBinding,
+} from "./agentLoopExtensions.js";
+export {
   createSidecarPorts,
   type SidecarModuleBinding,
   type SidecarModuleCall,
@@ -18,7 +26,6 @@ export {
   type SidecarToolContextPorts,
 } from "./sidecarToolContext.js";
 export {
-  createSidecarHostModulePorts,
   createSidecarModuleComposition,
   type SidecarModelModulePort,
   type SidecarBudgetModulePort,

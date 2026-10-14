@@ -293,7 +293,7 @@ test("agent handle disposal discards queued turns and drains the active queued t
   const session = sessionWithLoop(transcript, async (input) => {
     prompts.push(latestText(input));
     firstStarted();
-    await aborted(input.abortSignal);
+    await aborted(input.execution?.abortSignal);
     return abortedResult(input);
   });
   const handle = new AgentHandle(session);
@@ -338,7 +338,7 @@ test("agent handle disposal reports a durable discard failure without deadlockin
   };
   const session = sessionWithLoop(transcript, async (input) => {
     turnStarted();
-    await aborted(input.abortSignal);
+    await aborted(input.execution?.abortSignal);
     return abortedResult(input);
   });
   const handle = new AgentHandle(session);
@@ -368,8 +368,8 @@ function sessionWithLoop(
     snapshotFileState: () => ({}),
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
       const result = await run(input);
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-      return { result, messages: input.messages };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result };
+      return { result, messages: input.turn.messages };
     },
   };
   const recorder = new AgentSessionEventRecorder(transcript);
@@ -399,7 +399,7 @@ function queuedTurn(itemId: string, turnId: string, text: string) {
 }
 
 function latestText(input: AgentLoopInput): string {
-  const message = input.messages.at(-1);
+  const message = input.turn.messages.at(-1);
   const block = message?.content[0];
   return block?.type === "text" ? block.text : "";
 }
@@ -407,8 +407,8 @@ function latestText(input: AgentLoopInput): string {
 function successResult(input: AgentLoopInput): AgentTurnResult {
   return {
     type: "success",
-    sessionId: input.sessionId,
-    turnId: input.turnId,
+    sessionId: input.turn.sessionId,
+    turnId: input.turn.turnId,
     stopReason: "completed",
     usage: {},
     permissionDenials: [],
@@ -421,8 +421,8 @@ function successResult(input: AgentLoopInput): AgentTurnResult {
 function abortedResult(input: AgentLoopInput): AgentTurnResult {
   return {
     type: "aborted",
-    sessionId: input.sessionId,
-    turnId: input.turnId,
+    sessionId: input.turn.sessionId,
+    turnId: input.turn.turnId,
     stopReason: "aborted_streaming",
     usage: {},
     permissionDenials: [],

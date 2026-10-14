@@ -30,7 +30,7 @@ export type HostPlanTodoPortOptions = {
  * Session-bound plan/todo consumer backed by the host capability module.
  *
  * SessionRuntime remains the only durable owner. The sidecar only retains the
- * last validated projection so AgentLoop's synchronous capability view can
+ * last validated projection so the request policy and tool adapters can
  * build prompts and gate tools without accessing host persistence directly.
  */
 export type HostPlanTodoPort = PlanTodoPort & {

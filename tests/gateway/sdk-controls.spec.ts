@@ -27,8 +27,8 @@ test("Gateway host turn limits reject invalid caps", () => {
       { code: "INVALID_GATEWAY_TURN_LIMIT" },
     );
     assert.throws(
-      () => new InProcessGateway(router, { turnLimits: { maxBudgetUsd: Number.NaN } }),
-      { code: "INVALID_GATEWAY_TURN_LIMIT" },
+      () => new InProcessGateway(router, { turnLimits: { maxBudgetUsd: Number.NaN } as any }),
+      { code: "UNSUPPORTED_BUDGET_OPTION" },
     );
   } finally {
     router.shutdown();
@@ -917,124 +917,15 @@ for (const blockedStage of ["session_creation", "attachment_preparation", "model
   });
 }
 
-test("submit_turn validates and forwards maxBudgetUsd without making it SDK-client state", async () => {
-  let received: unknown;
-  const session = {
-    async *submit(_input: unknown, options: unknown) {
-      received = options;
-      yield { type: "input_accepted", sessionId: "sdk:budget", turnId: "run-budget", messages: [] };
-      yield {
-        type: "turn_completed",
-        sessionId: "sdk:budget",
-        turnId: "run-budget",
-        result: {
-          type: "success",
-          sessionId: "sdk:budget",
-          turnId: "run-budget",
-          stopReason: "completed",
-          usage: {},
-          permissionDenials: [],
-          turns: 1,
-          startedAt: "2026-09-09T00:00:00.000Z",
-          completedAt: "2026-09-09T00:00:00.001Z",
-        },
-      };
-    },
-  } as unknown as AgentSession;
-  const router = {
-    hasActiveTurn: () => false,
-    beginTurn: () => true,
-    getOrCreate: async () => session,
-    endTurn: () => undefined,
-  } as unknown as SessionRouter;
+test("submit_turn rejects removed budget options before starting a turn", async () => {
+  const router = { hasActiveTurn: () => false, beginTurn: () => { throw new Error("must not begin"); } } as unknown as SessionRouter;
   const gateway = new InProcessGateway(router);
-
-  for await (const _event of gateway.submitTurn({
-    sessionKey: "sdk:budget",
-    channelKey: "api_server",
-    message: "hello",
-    runId: "run-budget",
-    maxBudgetUsd: 0.125,
-  })) { /* consume */ }
-  assert.equal((received as { maxBudgetUsd?: number }).maxBudgetUsd, 0.125);
-
-  const invalid = [];
-  for await (const event of gateway.submitTurn({
-    sessionKey: "sdk:budget",
-    channelKey: "api_server",
-    message: "hello",
-    maxBudgetUsd: 0,
-  })) invalid.push(event);
-  assert.equal(invalid[0]?.type, "error");
-  assert.equal((invalid[0] as { code?: string }).code, "INVALID_MAX_BUDGET_USD");
-});
-
-test("Gateway owns taskBudget accounting across turns and never lets the SDK supply spent cost", async () => {
-  let received: unknown;
-  let nativeTurns = 0;
-  const settled: Array<{ runId: string; turnSpentUsd: number }> = [];
-  let spentUsd = 0.1;
-  const session = {
-    async *submit(_input: unknown, options: unknown) {
-      nativeTurns += 1;
-      received = options;
-      yield { type: "input_accepted", sessionId: "sdk:task-budget", turnId: "run-1", messages: [] };
-      yield {
-        type: "turn_completed",
-        sessionId: "sdk:task-budget",
-        turnId: "run-1",
-        result: {
-          type: "success",
-          sessionId: "sdk:task-budget",
-          turnId: "run-1",
-          stopReason: "completed",
-          usage: {},
-          permissionDenials: [],
-          turns: 1,
-          startedAt: "2026-09-09T00:00:00.000Z",
-          completedAt: "2026-09-09T00:00:00.001Z",
-          budget: { turnSpentUsd: 0.05, taskBudgetUsd: 0.2, taskSpentUsd: 0.15 },
-        },
-      };
-    },
-  } as unknown as AgentSession;
-  const router = {
-    hasActiveTurn: () => false,
-    beginTurn: () => true,
-    getOrCreate: async () => session,
-    endTurn: () => undefined,
-  } as unknown as SessionRouter;
-  const gateway = new InProcessGateway(router, {
-    setSdkSessionConfig: () => ({ changed: false }),
-    taskBudgetSnapshot: () => ({ totalUsd: 0.2, spentUsd }),
-    recordTaskBudgetSpend: ({ runId, turnSpentUsd }) => {
-      settled.push({ runId, turnSpentUsd });
-    },
-  });
-
-  for await (const _event of gateway.submitTurn({
-    sessionKey: "sdk:task-budget",
-    channelKey: "api_server",
-    message: "hello",
-    runId: "run-1",
-    sdkSessionConfig: { taskBudget: { total: 0.2 } },
-  })) { /* consume */ }
-  assert.equal((received as { taskBudgetUsd?: number }).taskBudgetUsd, 0.2);
-  assert.equal((received as { initialTaskBudgetSpentUsd?: number }).initialTaskBudgetSpentUsd, 0.1);
-  assert.equal((received as { turnId?: string }).turnId, "run-1");
-  assert.deepEqual(settled, [{ runId: "run-1", turnSpentUsd: 0.05 }]);
-
-  spentUsd = 0.2;
-  const exhausted = [];
-  for await (const event of gateway.submitTurn({
-    sessionKey: "sdk:task-budget",
-    channelKey: "api_server",
-    message: "must not reach the native session",
-    runId: "run-2",
-  })) exhausted.push(event);
-  assert.equal(nativeTurns, 1);
-  assert.equal((exhausted[0] as { code?: string }).code, "agent_task_budget_reached");
-  assert.equal((exhausted[1] as { finishReason?: string }).finishReason, "task_budget");
+  for (const field of ["maxBudgetUsd", "taskBudget", "taskBudgetUsd", "initialTaskBudgetSpentUsd"]) {
+    const events = [];
+    for await (const event of gateway.submitTurn({ sessionKey: "sdk:budget", channelKey: "test", message: "hello", [field]: 1 })) events.push(event);
+    assert.equal((events[0] as any)?.code, "UNSUPPORTED_BUDGET_OPTION");
+    assert.match((events[0] as any)?.message, /PostModelInvocation/);
+  }
 });
 
 test("SDK session config fails before a native turn starts when unavailable or malformed", async () => {
@@ -1142,18 +1033,18 @@ test("SDK session config fails before a native turn starts when unavailable or m
     sessionKey: "sdk:s6",
     channelKey: "api_server",
     message: "hello",
-    sdkSessionConfig: { taskBudget: { total: 0 } },
+    sdkSessionConfig: { taskBudget: { total: 0 } } as any,
   })) invalidTaskBudget.push(event);
-  assert.equal((invalidTaskBudget[0] as any)?.code, "INVALID_SDK_SESSION_CONFIG");
+  assert.equal((invalidTaskBudget[0] as any)?.code, "UNSUPPORTED_BUDGET_OPTION");
 
   const invalidTaskBudgetScope = [];
   for await (const event of malformed.submitTurn({
     sessionKey: "sdk:s6",
     channelKey: "api_server",
     message: "hello",
-    sdkSessionConfig: { taskBudget: { total: 1, scope: "workspace" as any } },
+    sdkSessionConfig: { taskBudget: { total: 1, scope: "workspace" } } as any,
   })) invalidTaskBudgetScope.push(event);
-  assert.equal((invalidTaskBudgetScope[0] as any)?.code, "INVALID_SDK_SESSION_CONFIG");
+  assert.equal((invalidTaskBudgetScope[0] as any)?.code, "UNSUPPORTED_BUDGET_OPTION");
 });
 
 test("RemoteGateway forwards SDK controls without changing wire semantics", async () => {

@@ -1,6 +1,6 @@
 import type { PermissionMode } from "../../../permission/index.js";
 import type { PilotDeckToolResult } from "../../../tool/index.js";
-import type { AgentLoopInput } from "../../loop/AgentLoop.js";
+import type { AgentLoopPolicy } from "../../loop/AgentLoopInput.js";
 import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
 
 /**
@@ -9,12 +9,12 @@ import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
  * The sidecar can request a mode transition only by returning a successful
  * host-executed capability result. Keeping the state beside the runner makes
  * later host permission/capability/lifecycle callbacks observe the same mode
- * as the native AgentLoop without granting authority to a wire payload.
+ * as the AgentLoop kernel without granting authority to a wire payload.
  */
 export class HostPermissionModeState {
   constructor(private readonly config: AgentRuntimeConfig) {}
 
-  applyTurnInput(input: Pick<AgentLoopInput, "permissionMode" | "basePermissionMode">): void {
+  applyTurnInput(input: Pick<AgentLoopPolicy, "permissionMode" | "basePermissionMode">): void {
     const requestedMode = input.permissionMode;
     if (!requestedMode) return;
 

@@ -104,11 +104,11 @@ function recordingRunner(messagesBySession: Map<string, CanonicalMessage[]>): Ag
   return {
     snapshotFileState: () => ({}),
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      messagesBySession.set(input.sessionId, input.messages.map((message) => ({ ...message })));
+      messagesBySession.set(input.turn.sessionId, input.turn.messages.map((message) => ({ ...message })));
       const result: AgentLoopRunResult["result"] = {
         type: "success",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
+        sessionId: input.turn.sessionId,
+        turnId: input.turn.turnId,
         finalMessage: { role: "assistant", content: [{ type: "text", text: "ok" }] },
         stopReason: "completed",
         usage: {},
@@ -117,8 +117,8 @@ function recordingRunner(messagesBySession: Map<string, CanonicalMessage[]>): Ag
         startedAt: "2026-09-10T00:00:00.000Z",
         completedAt: "2026-09-10T00:00:00.001Z",
       };
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-      return { result, messages: input.messages };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result };
+      return { result, messages: input.turn.messages };
     },
   };
 }

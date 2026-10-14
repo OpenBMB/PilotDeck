@@ -2,6 +2,8 @@ import type { PilotDeckHooksSettings } from "../../hooks/protocol/settings.js";
 
 export type PilotDeckPluginManifest = {
   name: string;
+  /** Optional ESM policy entry loaded only by the AgentLoop sidecar. */
+  agentLoop?: { apiVersion: 2; entry: string };
   version?: string;
   description?: string;
   commands?: string | string[];

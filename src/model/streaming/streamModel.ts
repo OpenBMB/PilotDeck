@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
 import { normalizeModelError } from "../errors/normalizeModelError.js";
 import { createGoogleClient, type GoogleClientFactory } from "../providers/google/client.js";
-import { parseGoogleResponse } from "../providers/google/response.js";
+import { modelResponseEvents } from "./modelResponseEvents.js";
+import { parseCompleteResponse } from "../response/parseCompleteResponse.js";
 import type { GoogleRequestBody } from "../providers/google/request.js";
 import { buildModelRequest } from "../request/buildModelRequest.js";
 import { validateModelRequest } from "../request/validateModelRequest.js";
@@ -14,7 +15,6 @@ import type {
   ProviderConfig,
 } from "../protocol/canonical.js";
 import { isPrematureStreamCloseMessage, ModelProviderError, parseRetryAfterHeader } from "../protocol/errors.js";
-import { parseModelResponse } from "../response/parseModelResponse.js";
 import { createStreamNormalizerState, normalizeStreamEvent } from "./normalizeStreamEvent.js";
 import { createGoogleStreamState, normalizeGoogleStreamEvent } from "../providers/google/stream.js";
 import { normalizeProviderBaseUrl } from "../normalizeProviderBaseUrl.js";
@@ -100,8 +100,10 @@ export async function complete(
           nonStreamingRequest,
           options,
         );
+        throwIfAborted(options.signal);
+        const parsed = parseCompleteResponse(provider, raw);
         finishInvocation(invocation, options, "success", JSON.stringify(raw), undefined, undefined, true);
-        return parseGoogleResponse(raw, provider.id);
+        return parsed;
       } catch (error) {
         finishInvocation(invocation, options, "transport_error", undefined, undefined, error);
         if (attempt < maxRetries && isRetryableRequestError(error)) {
@@ -145,10 +147,16 @@ export async function complete(
       );
     }
 
-    const rawText = await response.text();
-    const raw = parseRawJson(rawText);
-    finishInvocation(invocation, options, "success", rawText, response.status, undefined, true);
-    return parseModelResponse(provider.protocol, raw, provider.id);
+    let rawText: string | undefined;
+    try {
+      rawText = await readCompleteResponseText(response, options.signal, provider.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+      const parsed = parseCompleteResponse(provider, JSON.parse(rawText));
+      finishInvocation(invocation, options, "success", rawText, response.status, undefined, true);
+      return parsed;
+    } catch (error) {
+      finishInvocation(invocation, options, error instanceof ModelProviderError ? "provider_error" : "transport_error", rawText, response.status, error, false);
+      throw error;
+    }
   }
 
   throw new Error("complete() exhausted all retry attempts without a result.");
@@ -161,8 +169,22 @@ export async function* streamModel(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ): AsyncIterable<CanonicalModelEvent> {
+  // 内部事件流不等于 provider 的网络流；不支持 streaming 的模型走完整请求。
+  const { provider, model } = validateModelRequest({ ...request, stream: false }, config);
+  if (request.stream === false || !model.capabilities.supportsStreaming) {
+    const completeRequest = { ...request, stream: false };
+    throwIfAborted(options.signal);
+    yield {
+      type: "request_started", provider: provider.id, model: request.model,
+      providerBaseUrl: normalizeProviderBaseUrl(provider.url),
+      requestFingerprint: requestFingerprint(completeRequest), metadata: request.metadata,
+    };
+    const response = await complete(completeRequest, config, options);
+    throwIfAborted(options.signal);
+    yield* modelResponseEvents(response);
+    return;
+  }
   const streamingRequest = { ...request, stream: true };
-  const { provider } = validateModelRequest(streamingRequest, config);
   const retryPolicy = options.retryPolicy ?? createNativeRetryPolicy({ defaultMaxRetries: DEFAULT_STREAM_MAX_RETRIES });
   const maxRetries = retryPolicy.decide({ provider, kind: "stream", attempt: 0 }).maxRetries;
 
@@ -274,6 +296,15 @@ export async function* streamModel(
     };
 
     try {
+      const mediaType = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
+      if (mediaType === "application/json" || /^application\/[^;]+\+json$/.test(mediaType ?? "")) {
+        decodedRawResponse = await readCompleteResponseText(response, options.signal, streamIdleTimeoutMs);
+        rawResponseBytes = Buffer.byteLength(decodedRawResponse);
+        const parsed = parseCompleteResponse(provider, JSON.parse(decodedRawResponse));
+        finishInvocation(invocation, options, "success", decodedRawResponse, response.status, undefined, true, rawResponseBytes);
+        yield* modelResponseEvents(parsed);
+        return;
+      }
       for await (const sseEvent of readServerSentEvents(response.body, options.signal, streamIdleTimeoutMs, (chunk) => {
         const copy = Buffer.from(chunk);
         rawResponseChunks.push(copy);
@@ -1068,6 +1099,30 @@ function* parseServerSentEventChunk(chunk: string): Iterable<ServerSentEvent> {
       continue;
     }
     yield { type: "data", data: JSON.parse(data) };
+  }
+}
+
+/** 完整响应同样需要在读取 body 时响应取消和超时。 */
+async function readCompleteResponseText(response: Response, signal: AbortSignal | undefined, timeoutMs: number): Promise<string> {
+  throwIfAborted(signal);
+  if (!response.body) throw new Error("Missing response body.");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const deadline = Date.now() + timeoutMs;
+  let text = "";
+  try {
+    while (true) {
+      throwIfAborted(signal);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new StreamIdleTimeoutError(timeoutMs);
+      const { value, done } = await readWithIdleTimeout(reader, remaining, signal);
+      throwIfAborted(signal);
+      if (done) return text + decoder.decode();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }
 

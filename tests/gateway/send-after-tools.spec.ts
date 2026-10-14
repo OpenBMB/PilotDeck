@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AgentSession } from '../../src/agent/session/AgentSession.js';
 import { TurnRunner } from '../../src/agent/turn/TurnRunner.js';
-import type { AgentLoop, AgentLoopInput, AgentLoopRunResult } from '../../src/agent/loop/AgentLoop.js';
+import { AgentLoopInput, AgentLoopRunResult } from '../../src/agent/loop/AgentLoop.js';
+import { KernelTestLoop as AgentLoop } from "../helpers/agentLoopFixture.js";
 import type { AgentEvent } from '../../src/agent/protocol/events.js';
 import { InMemoryTranscriptWriter } from '../../src/session/transcript/InMemoryTranscriptWriter.js';
 import { InProcessGateway } from '../../src/gateway/client/InProcessGateway.js';
@@ -28,18 +29,18 @@ test('tool task followed by explicit models and Auto accepts each turn once and 
     const resolver = createRegisteredWebProjectResolver({pilotHome});
     const loop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-        requestedModels.push(input.modelOverride?.model);
-        if (input.turnId === 'tools') {
+        requestedModels.push(input.policy?.modelOverride?.model);
+        if (input.turn.turnId === 'tools') {
           await writeFile(join(project, 'game.html'), '<h1>Game</h1>');
-          yield {type:'tool_result',sessionId:input.sessionId,turnId:input.turnId,result:{
+          yield {type:'tool_result',sessionId:input.turn.sessionId,turnId:input.turn.turnId,result:{
             type:'success',toolCallId:'write',toolName:'write_file',content:[{type:'file',path:join(project,'game.html')}],
             startedAt:new Date().toISOString(),completedAt:new Date().toISOString(),
           }};
         }
-        const result = {type:'success' as const,sessionId:input.sessionId,turnId:input.turnId,stopReason:'completed' as const,
+        const result = {type:'success' as const,sessionId:input.turn.sessionId,turnId:input.turn.turnId,stopReason:'completed' as const,
           usage:{},permissionDenials:[],turns:1,startedAt:new Date().toISOString(),completedAt:new Date().toISOString()};
-        yield {type:'turn_completed',sessionId:input.sessionId,turnId:input.turnId,result};
-        return {result,messages:input.messages};
+        yield {type:'turn_completed',sessionId:input.turn.sessionId,turnId:input.turn.turnId,result};
+        return {result,messages:input.turn.messages};
       },
     } as unknown as AgentLoop;
     router = new SessionRouter({createSession: async ({sessionKey}) => new AgentSession({sessionId:sessionKey,

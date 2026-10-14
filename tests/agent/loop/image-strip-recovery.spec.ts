@@ -1,7 +1,8 @@
+import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type {
   AgentRouterRuntime,
@@ -45,9 +46,11 @@ test("agent loop strips images and retries a rejected multimodal request", async
 
   const events: Array<{ type: string }> = [];
   for await (const event of loop.run({
-    sessionId: "image-strip-success",
-    turnId: "turn-1",
-    messages: imageMessages(),
+    turn: {
+      sessionId: "image-strip-success",
+      turnId: "turn-1",
+      messages: imageMessages()
+    }
   })) {
     events.push(event);
   }
@@ -70,9 +73,11 @@ test("agent loop attempts image-strip recovery only once per failing request", a
 
   const events: Array<{ type: string }> = [];
   for await (const event of loop.run({
-    sessionId: "image-strip-failure",
-    turnId: "turn-2",
-    messages: imageMessages(),
+    turn: {
+      sessionId: "image-strip-failure",
+      turnId: "turn-2",
+      messages: imageMessages()
+    }
   })) {
     events.push(event);
   }
@@ -124,6 +129,7 @@ function createLoop(
     captureTurn: async () => undefined,
   };
   const config: AgentRuntimeConfig = {
+    agentLoop: { preset: "legacy" },
     provider: "custom",
     model: "text-model",
     cwd: "/workspace/project",
@@ -137,7 +143,7 @@ function createLoop(
     }),
   };
 
-  return AgentLoop.fromDependencies(config, {
+  return createTestAgentLoop(config, {
     router,
     tools: {
       registry: new ToolRegistry(),

@@ -27,13 +27,13 @@ export {
   type SubAgentSessionOptions,
 } from "./SubAgentSession.js";
 export {
-  createNativeOneShotSubagentPort,
+  createOneShotSubagentPort,
   type OneShotSubagentPort,
   type OneShotSubagentPortRequest,
   type OneShotSubagentPortOptions,
 } from "./OneShotSubagentPort.js";
 export {
-  createNativeSubagentProvider,
+  createSidecarSubagentProvider,
   type ContinuableSubagentCreateSpec,
   type ContinuableSubagentPrepareRequest,
   type ResolvedSubagentRunRequest,
@@ -90,11 +90,11 @@ export {
 } from "./SubagentContinuationManager.js";
 export { bindSubagentContinuationPort } from "./SubagentContinuationPort.js";
 export {
-  NativeSubagentContinuationHost,
-  type NativeSubagentChildConfigurator,
-  type NativeSubagentContinuationHostOptions,
-  type NativeSubagentParentBinding,
-} from "./NativeSubagentContinuationHost.js";
+  SubagentSessionHost,
+  type SubagentChildConfigurator,
+  type SubagentSessionHostOptions,
+  type SubagentParentBinding,
+} from "./SubagentSessionHost.js";
 export {
   buildSubagentRuntimeConfig,
   createSubagentRuntimeComposition,

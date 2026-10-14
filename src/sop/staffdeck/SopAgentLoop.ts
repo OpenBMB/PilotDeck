@@ -1,17 +1,20 @@
+import { withLoopPlugin } from "../../agent/loop/plugins/config.js";
+import { NullContextRuntime } from "../../context/NullContextRuntime.js";
+import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../../agent/modules/transport/AgentLoopDeploymentProfile.js";
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { AgentLoop, type AgentLoopSeedState } from "../../agent/loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "../../agent/modules/checkpoint/ToolCheckpointState.js";
 import type {
   AgentTurnCapabilities,
-  ToolExecutionPort,
 } from "../../agent/loop/AgentTurnCapabilities.js";
-import type { AgentLoopRuntimeFactoryInput } from "../../agent/loop/AgentLoopRuntimeFactory.js";
-import type { AgentLoopRuntimeFactory } from "../../agent/loop/AgentLoopRuntimeFactory.js";
+import type { AgentLoopRuntimeFactoryInput } from "../../agent/runtime/AgentLoopRuntimeFactory.js";
+import type { AgentLoopRuntimeFactory } from "../../agent/runtime/AgentLoopRuntimeFactory.js";
 import type { AgentRuntimeConfig } from "../../agent/runtime/AgentRuntimeConfig.js";
 import type { AgentLoopRunner } from "../../agent/turn/TurnRunner.js";
 import type { AgentEvent } from "../../agent/protocol/events.js";
-import type { AgentLoopInput, AgentLoopRunResult } from "../../agent/loop/AgentLoop.js";
+import type { AgentLoopInput } from "../../agent/loop/AgentLoopInput.js";
+import type { AgentLoopRunResult } from "../../agent/loop/AgentLoop.js";
 import type { AgentModelOverride } from "../../agent/protocol/input.js";
 import type { ModelExecutionContext, ToolPort } from "../../agent/modules/protocol.js";
 import type { CanonicalMessage } from "../../model/index.js";
@@ -57,7 +60,7 @@ type SopAgentLoopOptions = Readonly<{
   authorityPort?: SopCapabilityAuthorityPort;
   /** Optional externally deployed loop. SOP remains a host-side decorator. */
   runnerFactory?: AgentLoopRuntimeFactory;
-  sidecarModules?: SidecarModuleComposition;
+  auditRecorder?: import("../../tool/index.js").PilotDeckToolAuditRecorder;
   sidecarTransportContext?: AgentLoopRuntimeFactoryInput["sidecarTransportContext"];
   sessionStorage?: AgentLoopRuntimeFactoryInput["sessionStorage"];
   contextRuntime?: AgentLoopRuntimeFactoryInput["contextRuntime"];
@@ -66,7 +69,7 @@ type SopAgentLoopOptions = Readonly<{
 
 /**
  * Adds the StaffDeck SOP control plane around, rather than into, PilotDeck's
- * native AgentLoop. Model, tools, context, transcript and session ownership
+ * sidecar AgentLoop. Model, tools, context, transcript and session ownership
  * remain on the PilotDeck side of the boundary.
  */
 export class SopAgentLoop implements AgentLoopRunner {
@@ -76,7 +79,8 @@ export class SopAgentLoop implements AgentLoopRunner {
   private readonly selectedSops = new Map<string, string | undefined>();
   private readonly sessionContext = new AsyncLocalStorage<string>();
   private readonly discovery: StaffDeckSopDiscoveryPort | undefined;
-  private readonly native: AgentLoopRunner;
+  private readonly runner: AgentLoopRunner;
+  private readonly context: import("../../agent/loop/AgentTurnCapabilities.js").AgentTurnContextPort;
   private readonly preparedSteps = new Map<string, StaffDeckSopPrepareResponse["step"]>();
   private readonly protocolCorrections = new Map<string, string>();
   private readonly collectInputs = new Map<string, string>();
@@ -93,12 +97,14 @@ export class SopAgentLoop implements AgentLoopRunner {
 
   constructor(
     private readonly config: AgentRuntimeConfig,
-    private readonly capabilities: AgentTurnCapabilities,
+    private readonly modules: SidecarModuleComposition,
     seedState: AgentLoopSeedState | undefined,
     private readonly options: SopAgentLoopOptions,
   ) {
     config.stopOnStructuredOutput = true;
-    assertRequiredSopTools(options.bundle, options.profile.defaultSopId, capabilities.toolExecution.list());
+    config.agentLoop = withLoopPlugin(config.agentLoop, "pilotdeck.structured-output");
+    this.context = modules.context?.execution ?? new NullContextRuntime();
+    assertRequiredSopTools(options.bundle, options.profile.defaultSopId, modules.capability.execution.list());
     this.stateStore = options.stateStore ?? new SopStateStore(join(config.staffDeckSop!.stateRoot, "sessions"));
     this.client = options.client ?? new StaffDeckSopClient(options.profile.endpoint, {
       timeoutMs: options.profile.timeoutMs,
@@ -126,8 +132,8 @@ export class SopAgentLoop implements AgentLoopRunner {
       : undefined;
 
     const controlPort = new SopControlToolPort({
-      delegate: { list: () => capabilities.toolExecution.list(), executeAll: (calls, context, execution) =>
-        (this.nodeTools ?? capabilities.toolExecution).executeAll(calls, context, execution) },
+      delegate: { list: () => modules.capability.execution.list(), executeAll: (calls, context, execution) =>
+        (this.nodeTools ?? modules.capability.execution).executeAll(calls, context, execution) },
       client: this.client,
       stateStore: this.stateStore,
       authorityPort: options.authorityPort,
@@ -153,114 +159,82 @@ export class SopAgentLoop implements AgentLoopRunner {
         return true;
       },
     });
-    const toolExecution: ToolExecutionPort = Object.freeze({
-      list: () => controlPort.list(),
-      executeAll: (calls, context, execution) => controlPort.executeAll(calls, context, execution),
-      auditRecorder: capabilities.toolExecution.auditRecorder,
-      fileHistory: capabilities.toolExecution.fileHistory,
-      fileUpdateNotifier: capabilities.toolExecution.fileUpdateNotifier,
+    const runnerFactory = options.runnerFactory ?? createAgentLoopDeploymentFactory(
+      resolveAgentLoopDeploymentProfile({ env: process.env, cwd: config.cwd }),
+    );
+    this.runner = runnerFactory({
+      config,
+      sidecarModules: wrapSidecarModules(modules, controlPort, input => this.prepareContext(input),
+        sessionId => this.preparedSteps.get(sessionId), sessionId => this.contextSessionId(sessionId),
+        () => this.nodeContext, () => this.nodeModel),
+      seedState,
+      auditRecorder: options.auditRecorder,
+      sidecarTransportContext: options.sidecarTransportContext,
     });
-    const contextPreparation = Object.freeze({
-      prepareForModel: (input: Parameters<AgentTurnCapabilities["contextPreparation"]["prepareForModel"]>[0]) =>
-        this.prepareContext(capabilities, input),
-    });
-    const wrappedCapabilities = Object.freeze({
-      ...capabilities,
-      model: Object.freeze({
-        ...capabilities.model,
-        execution: {
-          prepare: (input: Parameters<typeof capabilities.model.execution.prepare>[0]) =>
-            (this.nodeModel ?? capabilities.model.execution).prepare({ ...input, request: {
-              ...input.request,
-              ...sopModelTools(this.preparedSteps.get(input.context.sessionId), input.request.tools),
-            } }),
-          stream: (input: Parameters<typeof capabilities.model.execution.stream>[0]) => (this.nodeModel ?? capabilities.model.execution).stream({
-            ...input,
-            prepared: { ...input.prepared, request: { ...input.prepared.request,
-              ...sopModelTools(this.preparedSteps.get(input.context.sessionId), input.prepared.request.tools),
-            } },
-          }),
-        },
-      }),
-      toolExecution,
-      contextPreparation,
-      ...(capabilities.contextRecovery ? { contextRecovery: { recoverFromModelError:
-        (input: Parameters<NonNullable<AgentTurnCapabilities["contextRecovery"]>["recoverFromModelError"]>[0]) =>
-          (this.nodeContext?.recoverFromModelError?.bind(this.nodeContext) ?? capabilities.contextRecovery!.recoverFromModelError)(
-            { ...input, sessionId: this.contextSessionId(input.sessionId) }) } } : {}),
-      ...(capabilities.contextToolResults ? { contextToolResults: { applyToolResults:
-        (input: Parameters<NonNullable<AgentTurnCapabilities["contextToolResults"]>["applyToolResults"]>[0]) =>
-          (this.nodeContext?.applyToolResults?.bind(this.nodeContext) ?? capabilities.contextToolResults!.applyToolResults)(
-            { ...input, sessionId: this.contextSessionId(input.sessionId) }) } } : {}),
-      ...(capabilities.contextCompaction ? { contextCompaction: { tryAutoCompact:
-        (input: Parameters<NonNullable<AgentTurnCapabilities["contextCompaction"]>["tryAutoCompact"]>[0]) =>
-          (this.nodeContext?.tryAutoCompact?.bind(this.nodeContext) ?? capabilities.contextCompaction!.tryAutoCompact)({ ...input,
-            sessionId: input.sessionId ? this.contextSessionId(input.sessionId) : input.sessionId }) } } : {}),
-      ...(capabilities.contextCapture ? { contextCapture: { captureTurn:
-        (input: Parameters<NonNullable<AgentTurnCapabilities["contextCapture"]>["captureTurn"]>[0]) =>
-          (this.nodeContext?.captureTurn?.bind(this.nodeContext) ?? capabilities.contextCapture!.captureTurn)(
-            { ...input, sessionId: this.contextSessionId(input.sessionId) }) } } : {}),
-      tools: Object.freeze({
-        ...capabilities.tools,
-        port: controlPort,
-      }),
-    }) as AgentTurnCapabilities;
-    this.native = options.runnerFactory
-      ? options.runnerFactory({
-          config,
-          capabilities: wrappedCapabilities,
-          sidecarModules: options.sidecarModules
-            ? wrapSidecarModules(options.sidecarModules, controlPort, (input) => this.prepareContext(capabilities, input),
-                (sessionId) => this.preparedSteps.get(sessionId), sessionId => this.contextSessionId(sessionId), () => this.nodeContext, () => this.nodeModel)
-            : undefined,
-          seedState,
-          sidecarTransportContext: options.sidecarTransportContext,
-        })
-      : new AgentLoop(config, wrappedCapabilities, seedState);
     const self = this;
     this.nodeSessions = new SopNodeSessions({ cwd: config.cwd, stateRoot: options.profile.stateRoot,
-      auditRecorder: capabilities.toolExecution.auditRecorder,
+      auditRecorder: options.auditRecorder,
       storage: options.sessionStorage, context: options.contextRuntime, ports: options.internalSessionPorts, runner: {
-        snapshotFileState: () => self.native.snapshotFileState(),
+        snapshotFileState: () => self.runner.snapshotFileState(),
         async *run(nodeInput) {
           const parent = self.nodeRunInput!;
-          let nativeInput: AgentLoopInput = { ...parent, messages: nodeInput.messages,
-            onDurableMessage: nodeInput.onDurableMessage,
-            onCompactPersisted: nodeInput.onCompactPersisted };
+          let runnerInput: AgentLoopInput = {
+            ...parent,
+            turn: {
+              ...parent.turn,
+              messages: nodeInput.turn.messages
+            },
+            host: {
+              ...parent.host,
+              persistence: {
+                ...parent.host?.persistence,
+                onDurableMessage: nodeInput.host?.persistence?.onDurableMessage,
+                onCompactPersisted: nodeInput.host?.persistence?.onCompactPersisted
+              }
+            }
+          };
           let corrected = false;
           let previousResult: AgentLoopRunResult["result"] | undefined;
           while (true) {
-            const iterator = self.native.run(nativeInput);
+            const iterator = self.runner.run(runnerInput);
             let sawToolError = false;
             try {
             while (true) {
               const next = await iterator.next();
               if (next.done) {
-                const state = await self.stateStore.status(parent.sessionId);
-                if (!sawToolError && !self.submissions.has(parent.sessionId)
+                const state = await self.stateStore.status(parent.turn.sessionId);
+                if (!sawToolError && !self.submissions.has(parent.turn.sessionId)
                   && state?.state.status === "active" && next.value.result.stopReason === "completed"
-                  && (nativeInput.maxTurns === undefined || next.value.result.turns < nativeInput.maxTurns)
+                  && (runnerInput.policy?.maxTurns === undefined || next.value.result.turns < runnerInput.policy?.maxTurns)
                   && !next.value.result.structuredOutput) {
                   if (corrected) throw new Error("SOP_STEP_RESULT_REQUIRED: model ended without submitting the active node result");
                   corrected = true;
-                  const step = self.preparedSteps.get(parent.sessionId)!;
-                  self.protocolCorrections.set(parent.sessionId, sopStepKey(step.skillId, step.nodeId));
+                  const step = self.preparedSteps.get(parent.turn.sessionId)!;
+                  self.protocolCorrections.set(parent.turn.sessionId, sopStepKey(step.skillId, step.nodeId));
                   previousResult = next.value.result;
-                  nativeInput = continueNodeInput(nativeInput, next.value);
-                  if (self.options.runnerFactory) nativeInput = { ...nativeInput, execution: { ...nativeInput.execution!,
-                    operationId: `${nativeInput.execution!.operationId}:correction` } };
+                  runnerInput = continueNodeInput(runnerInput, next.value);
+                  if (runnerInput.execution?.identity) runnerInput = {
+                    ...runnerInput,
+                    execution: {
+                      ...runnerInput.execution,
+                      identity: {
+                        ...runnerInput.execution?.identity!,
+                        operationId: `${runnerInput.execution?.identity!.operationId}:correction`,
+                      },
+                    },
+                  };
                   break;
                 }
                 const completed = { ...next.value, result: mergeNodeResults(previousResult, next.value.result) };
                 self.nodeRunResult = completed;
-                yield { type: "turn_completed", sessionId: nodeInput.sessionId,
-                  turnId: nodeInput.turnId, result: { ...completed.result, sessionId: nodeInput.sessionId } };
-                return { ...completed, result: { ...completed.result, sessionId: nodeInput.sessionId } };
+                yield { type: "turn_completed", sessionId: nodeInput.turn.sessionId,
+                  turnId: nodeInput.turn.turnId, result: { ...completed.result, sessionId: nodeInput.turn.sessionId } };
+                return { ...completed, result: { ...completed.result, sessionId: nodeInput.turn.sessionId } };
               }
               if (next.value.type === "tool_result" && next.value.result.type === "error"
                 && next.value.result.error.code !== "invalid_tool_input") sawToolError = true;
               if (next.value.type === "turn_completed") continue;
-              yield { ...next.value, sessionId: nodeInput.sessionId } as AgentEvent;
+              yield { ...next.value, sessionId: nodeInput.turn.sessionId } as AgentEvent;
             }
             } finally { await iterator.return(undefined as never); }
           }
@@ -270,7 +244,7 @@ export class SopAgentLoop implements AgentLoopRunner {
 
   async dispose(): Promise<void> {
     await this.nodeSessions.dispose();
-    await this.native.dispose?.();
+    await this.runner.dispose?.();
   }
 
   private contextSessionId(parentSessionId: string): string {
@@ -280,79 +254,92 @@ export class SopAgentLoop implements AgentLoopRunner {
   }
 
   snapshotFileState(): AgentLoopSeedState {
-    return this.native.snapshotFileState();
+    return this.runner.snapshotFileState();
   }
 
   seedReadState(filePath: string, mtimeMs: number): Promise<{ applied: boolean }> {
-    return this.native.seedReadState?.(filePath, mtimeMs) ?? Promise.resolve({ applied: false });
+    return this.runner.seedReadState?.(filePath, mtimeMs) ?? Promise.resolve({ applied: false });
   }
 
   async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-    this.submissions.delete(input.sessionId);
-    this.protocolCorrections.delete(input.sessionId);
-    this.collectCorrectionTurns.delete(`${input.sessionId}:${input.turnId}`);
-    this.collectInputs.set(input.sessionId, latestUserMessage(input.messages));
-    this.userInputs.set(input.sessionId, latestUserMessageOnly(input.messages)[0]);
-    const recoverableDelivery = await this.stateStore.replyDelivery(input.sessionId);
+    this.submissions.delete(input.turn.sessionId);
+    this.protocolCorrections.delete(input.turn.sessionId);
+    this.collectCorrectionTurns.delete(`${input.turn.sessionId}:${input.turn.turnId}`);
+    this.collectInputs.set(input.turn.sessionId, latestUserMessage(input.turn.messages));
+    this.userInputs.set(input.turn.sessionId, latestUserMessageOnly(input.turn.messages)[0]);
+    const recoverableDelivery = await this.stateStore.replyDelivery(input.turn.sessionId);
     if (recoverableDelivery) {
-      const active = (await this.stateStore.status(input.sessionId))?.state.status === "active";
+      const active = (await this.stateStore.status(input.turn.sessionId))?.state.status === "active";
       const recovered = yield* this.deliverReply(input, recoverableDelivery, !active);
       if (!active) return recovered;
-      input = { ...input, messages: recovered.messages };
+      input = {
+        ...input,
+        turn: {
+          ...input.turn,
+          messages: recovered.messages
+        }
+      };
     }
     await this.selectSop(input, this.discovery);
     let completed: AgentLoopRunResult;
     let delayedCompletion: Extract<AgentEvent, { type: "turn_completed" }> | undefined;
     const correctionsByStep = new Map<string, number>();
     let sawToolError = false;
-    const visibleMessages = [...input.messages];
-    const persistMain = input.onDurableMessage;
-    input = { ...input, onDurableMessage: async message => {
+    const visibleMessages = [...input.turn.messages];
+    const persistMain = input.host?.persistence?.onDurableMessage;
+    input = {
+      ...input,
+      host: {
+        ...input.host,
+        persistence: {
+          ...input.host?.persistence,
+          onDurableMessage: async message => {
       visibleMessages.push(message);
       await persistMain?.(message);
-    } };
+    }
+        }
+      }
+    };
     let totalTurns = 0;
-    let totalSpentUsd = 0;
     let totalUsage: AgentLoopRunResult["result"]["usage"] = {};
     const permissionDenials: AgentLoopRunResult["result"]["permissionDenials"] = [];
     let iterator = this.runNode(input);
     while (true) {
-      const next = await this.sessionContext.run(input.sessionId, () => iterator.next());
+      const next = await this.sessionContext.run(input.turn.sessionId, () => iterator.next());
       if (next.done) {
         completed = next.value;
         totalTurns += completed.result.turns;
         permissionDenials.push(...completed.result.permissionDenials);
-        totalSpentUsd += completed.result.budget?.turnSpentUsd ?? 0;
         for (const [key, value] of Object.entries(completed.result.usage)) {
           if (typeof value === "number") (totalUsage as Record<string, unknown>)[key] =
             ((totalUsage as Record<string, number>)[key] ?? 0) + value;
         }
-        const state = await this.stateStore.status(input.sessionId);
+        const state = await this.stateStore.status(input.turn.sessionId);
         if (state?.state.status === "active" && completed.result.stopReason === "completed"
-          && input.maxTurns !== undefined && completed.result.turns >= input.maxTurns) {
+          && input.policy?.maxTurns !== undefined && completed.result.turns >= input.policy?.maxTurns) {
           completed = { ...completed, result: { ...completed.result, type: "max_turns", stopReason: "max_turns" } };
           break;
         }
         if (state?.state.status === "active" && completed.result.structuredOutput) {
           // A successful submission ends only the internal node turn.
           input = continueNodeInput(input, completed);
-          this.protocolCorrections.delete(input.sessionId);
+          this.protocolCorrections.delete(input.turn.sessionId);
           iterator = this.runNode(input);
           continue;
         }
-        if (!sawToolError && this.selectedSops.get(input.sessionId)
-          && !this.submissions.has(input.sessionId) && state?.state.status === "active"
+        if (!sawToolError && this.selectedSops.get(input.turn.sessionId)
+          && !this.submissions.has(input.turn.sessionId) && state?.state.status === "active"
           && completed.result.stopReason === "completed") {
           // A provider can ignore tool_choice and end with prose. Give each
           // active node one correction in this turn, without fabricating a result.
           const stepKey = sopStepKey(
-            state.state.active_skill_id ?? state.state.selected_skill_id ?? this.selectedSops.get(input.sessionId),
-            state.state.active_step_id ?? this.preparedSteps.get(input.sessionId)?.nodeId,
+            state.state.active_skill_id ?? state.state.selected_skill_id ?? this.selectedSops.get(input.turn.sessionId),
+            state.state.active_step_id ?? this.preparedSteps.get(input.turn.sessionId)?.nodeId,
           );
           const attempted = correctionsByStep.get(stepKey) ?? 0;
           if (attempted >= 1) throw new Error("SOP_STEP_RESULT_REQUIRED: model ended without submitting the active node result");
           correctionsByStep.set(stepKey, attempted + 1);
-          this.protocolCorrections.set(input.sessionId, stepKey);
+          this.protocolCorrections.set(input.turn.sessionId, stepKey);
           input = continueNodeInput(input, completed);
           iterator = this.runNode(input);
           continue;
@@ -367,18 +354,17 @@ export class SopAgentLoop implements AgentLoopRunner {
       }
       yield next.value;
     }
-    completed = { ...completed, result: { ...completed.result, turns: totalTurns, usage: totalUsage, permissionDenials,
-      ...(completed.result.budget ? { budget: { ...completed.result.budget, turnSpentUsd: totalSpentUsd } } : {}) } };
+    completed = { ...completed, result: { ...completed.result, turns: totalTurns, usage: totalUsage, permissionDenials } };
 
-    const submission = this.submissions.get(input.sessionId);
+    const submission = this.submissions.get(input.turn.sessionId);
     if (!submission) {
       if (delayedCompletion) yield { ...delayedCompletion, result: completed.result };
       return { ...completed, messages: visibleMessages };
     }
-    const finalMessage = replyMessage(submission.result, input.turnId);
-    await input.onDurableMessage?.(finalMessage);
-    await this.stateStore.markReplyDurable(input.sessionId, input.turnId);
-    yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: finalMessage };
+    const finalMessage = replyMessage(submission.result, input.turn.turnId);
+    await input.host?.persistence?.onDurableMessage?.(finalMessage);
+    await this.stateStore.markReplyDurable(input.turn.sessionId, input.turn.turnId);
+    yield { type: "assistant_message", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: finalMessage };
     const rewritten: AgentLoopRunResult = {
       result: {
         ...completed.result,
@@ -392,7 +378,7 @@ export class SopAgentLoop implements AgentLoopRunner {
     if (delayedCompletion) {
       yield { ...delayedCompletion, result: rewritten.result };
     }
-    await this.stateStore.clearReplyDelivery(input.sessionId, input.turnId);
+    await this.stateStore.clearReplyDelivery(input.turn.sessionId, input.turn.turnId);
     return rewritten;
   }
 
@@ -400,38 +386,44 @@ export class SopAgentLoop implements AgentLoopRunner {
     this.nodeContext = undefined;
     this.nodeModel = undefined;
     this.nodeTools = undefined;
-    const prepared = await this.prepareStep({ sessionId: input.sessionId, turnId: input.turnId,
+    const prepared = await this.prepareStep({ sessionId: input.turn.sessionId, turnId: input.turn.turnId,
       cwd: this.config.cwd, provider: this.config.provider, model: this.config.model,
       permissionMode: this.config.permissionMode, runMode: this.config.runMode ?? "agent",
       additionalWorkingDirectories: this.config.permissionContext.additionalWorkingDirectories,
-      messages: input.messages, tools: [], abortSignal: input.abortSignal });
-    const nodeModelOverride = this.nodeModelOverrides.get(input.sessionId);
-    const nodeInput = { ...input,
-      ...(nodeModelOverride ? { modelOverride: { ...input.modelOverride, ...nodeModelOverride } } : {}) };
-    if (prepared && this.options.runnerFactory) {
+      messages: input.turn.messages, tools: [], abortSignal: input.execution?.abortSignal });
+    const nodeModelOverride = this.nodeModelOverrides.get(input.turn.sessionId);
+    const nodeInput: AgentLoopInput = { ...input,
+      ...(nodeModelOverride ? { policy: {
+        ...input.policy,
+        modelOverride: { ...input.policy?.modelOverride, ...nodeModelOverride },
+      } } : {}) };
+    if (prepared) {
       nodeInput.execution = { ...nodeInput.execution,
-        runId: nodeInput.execution?.runId ?? `sop:${nodeInput.sessionId}:${nodeInput.turnId}`,
-        operationId: `${nodeInput.execution?.operationId ?? nodeInput.turnId}:sop-node:${encodeURIComponent(prepared.step.skillId)}:${encodeURIComponent(prepared.step.nodeId)}` };
+        identity: {
+          ...nodeInput.execution?.identity,
+          runId: nodeInput.execution?.identity?.runId ?? `sop:${nodeInput.turn.sessionId}:${nodeInput.turn.turnId}`,
+          operationId: `${nodeInput.execution?.identity?.operationId ?? nodeInput.turn.turnId}:sop-node:${encodeURIComponent(prepared.step.skillId)}:${encodeURIComponent(prepared.step.nodeId)}`,
+        } };
     }
-    if (prepared) this.preflightSteps.set(nodeInput.sessionId, prepared);
-    if (!prepared || prepared.step.contextMode === "inherit") return yield* this.native.run(nodeInput);
-    const runtime = await this.nodeSessions.get(nodeInput.sessionId, prepared.step.skillId, prepared.step.nodeId);
+    if (prepared) this.preflightSteps.set(nodeInput.turn.sessionId, prepared);
+    if (!prepared || prepared.step.contextMode === "inherit") return yield* this.runner.run(nodeInput);
+    const runtime = await this.nodeSessions.get(nodeInput.turn.sessionId, prepared.step.skillId, prepared.step.nodeId);
     const node = runtime.session;
     this.nodeContext = runtime.context;
     this.nodeModel = runtime.model;
     this.nodeTools = runtime.tools;
     this.nodeRunInput = nodeInput;
     this.nodeRunResult = undefined;
-    const current = this.userInputs.get(input.sessionId);
+    const current = this.userInputs.get(input.turn.sessionId);
     const iterator = node.submit({ type: "blocks", content: current?.content ?? [] }, {
-      turnId: nodeInput.turnId, execution: nodeInput.execution, maxTurns: nodeInput.maxTurns,
-      modelOverride: nodeInput.modelOverride,
-      metadata: { parentSessionId: nodeInput.sessionId },
+      turnId: nodeInput.turn.turnId, execution: nodeInput.execution?.identity, maxTurns: nodeInput.policy?.maxTurns,
+      modelOverride: nodeInput.policy?.modelOverride,
+      metadata: { parentSessionId: nodeInput.turn.sessionId },
     });
     for await (const event of iterator) {
       if (event.type === "turn_started" || event.type === "input_accepted") continue;
-      yield { ...event, sessionId: input.sessionId,
-        ...(event.type === "turn_completed" ? { result: { ...event.result, sessionId: input.sessionId } } : {}) } as AgentEvent;
+      yield { ...event, sessionId: input.turn.sessionId,
+        ...(event.type === "turn_completed" ? { result: { ...event.result, sessionId: input.turn.sessionId } } : {}) } as AgentEvent;
     }
     const result = this.nodeRunResult as AgentLoopRunResult | undefined;
     if (!result) {
@@ -445,17 +437,17 @@ export class SopAgentLoop implements AgentLoopRunner {
     delivery: StaffDeckSopReplyDelivery,
     finishTurn = true,
   ): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-    const finalMessage = replyMessage(delivery.result, finishTurn ? input.turnId : `${input.turnId}:recovered-step`);
-    if (delivery.phase === "pending" || delivery.turnId !== input.turnId) {
-      await input.onDurableMessage?.(finalMessage);
-      await this.stateStore.markReplyDurable(input.sessionId, delivery.turnId, input.turnId);
-      yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: finalMessage };
+    const finalMessage = replyMessage(delivery.result, finishTurn ? input.turn.turnId : `${input.turn.turnId}:recovered-step`);
+    if (delivery.phase === "pending" || delivery.turnId !== input.turn.turnId) {
+      await input.host?.persistence?.onDurableMessage?.(finalMessage);
+      await this.stateStore.markReplyDurable(input.turn.sessionId, delivery.turnId, input.turn.turnId);
+      yield { type: "assistant_message", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: finalMessage };
     }
     const now = new Date().toISOString();
     const result: AgentLoopRunResult["result"] = {
       type: "success",
-      sessionId: input.sessionId,
-      turnId: input.turnId,
+      sessionId: input.turn.sessionId,
+      turnId: input.turn.turnId,
       finalMessage,
       stopReason: "completed",
       usage: {},
@@ -465,21 +457,20 @@ export class SopAgentLoop implements AgentLoopRunner {
       completedAt: now,
       structuredOutput: { sop: delivery.result },
     };
-    if (finishTurn) yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-    await this.stateStore.clearReplyDelivery(input.sessionId, input.turnId);
-    return { result, messages: appendReplyOnce(input.messages, finalMessage) };
+    if (finishTurn) yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result };
+    await this.stateStore.clearReplyDelivery(input.turn.sessionId, input.turn.turnId);
+    return { result, messages: appendReplyOnce(input.turn.messages, finalMessage) };
   }
 
   private async prepareContext(
-    capabilities: AgentTurnCapabilities,
     input: Parameters<AgentTurnCapabilities["contextPreparation"]["prepareForModel"]>[0],
   ) {
     const preflight = this.preflightSteps.get(input.sessionId);
     this.preflightSteps.delete(input.sessionId);
     const prepared = preflight ?? await this.prepareStep(input);
-    if (!prepared) return capabilities.contextPreparation.prepareForModel(input);
+    if (!prepared) return this.context.prepareForModel(input);
     const modelContext = await this.stateStore.modelContext(input.sessionId);
-    return (this.nodeContext ?? capabilities.contextPreparation).prepareForModel({
+    return (this.nodeContext ?? this.context).prepareForModel({
       ...input,
       sessionId: prepared.step.contextMode === "new_session"
         ? sopNodeSessionId(input.sessionId, prepared.step.skillId, prepared.step.nodeId) : input.sessionId,
@@ -493,7 +484,7 @@ export class SopAgentLoop implements AgentLoopRunner {
   }
 
   private async prepareStep(input: Parameters<AgentTurnCapabilities["contextPreparation"]["prepareForModel"]>[0]) {
-    const capabilities = this.capabilities;
+    const modules = this.modules;
     const selectedSopId = this.selectedSops.get(input.sessionId);
     this.preparedSteps.delete(input.sessionId);
     this.nodeModelOverrides.delete(input.sessionId);
@@ -534,7 +525,7 @@ export class SopAgentLoop implements AgentLoopRunner {
     const nodeModelOverride = resolveNodeModelOverride(prepared.step, persisted.bundle, prepared.step.skillId);
     if (nodeModelOverride) {
       try {
-        await capabilities.model.execution.validateSelection?.(nodeModelOverride);
+        await modules.model.execution.validateSelection?.(nodeModelOverride);
       } catch (error) {
         const code = (error as { code?: string }).code ?? "SOP_NODE_MODEL_UNAVAILABLE";
         throw new StaffDeckSopClientError(code,
@@ -543,7 +534,7 @@ export class SopAgentLoop implements AgentLoopRunner {
     }
     const saved = await this.stateStore.replace(input.sessionId, persisted.bundle, prepared.state, persisted.revision);
     if (this.options.authorityPort && prepared.step.node.type === "response"
-      && capabilities.toolExecution.list().some(tool => tool.name === "knowledge_query")) {
+      && modules.capability.execution.list().some(tool => tool.name === "knowledge_query")) {
       const context = { sessionKey: input.sessionId, projectKey: input.cwd,
         expectedRevision: saved.revision, requestId: `sop.authority:${input.sessionId}:${input.turnId}:${saved.revision}` };
       try {
@@ -567,20 +558,20 @@ export class SopAgentLoop implements AgentLoopRunner {
     input: AgentLoopInput,
     discovery: StaffDeckSopDiscoveryPort | undefined,
   ): Promise<void> {
-    const existing = await this.stateStore.status(input.sessionId);
+    const existing = await this.stateStore.status(input.turn.sessionId);
     const persistedSelection = existing?.state.selected_skill_id ?? existing?.state.active_skill_id;
     if (persistedSelection) {
       ensureBundleSop(this.options.bundle, persistedSelection);
-      this.selectedSops.set(input.sessionId, persistedSelection);
+      this.selectedSops.set(input.turn.sessionId, persistedSelection);
       return;
     }
     if (!discovery) {
-      this.selectedSops.set(input.sessionId, this.options.profile.defaultSopId);
+      this.selectedSops.set(input.turn.sessionId, this.options.profile.defaultSopId);
       return;
     }
     const result = await discovery.route({
-      message: latestUserMessage(input.messages),
-      sessionId: input.sessionId,
+      message: latestUserMessage(input.turn.messages),
+      sessionId: input.turn.sessionId,
     });
     const selected = result.selectedSopId ?? undefined;
     if (selected && result.candidateSopIds && !result.candidateSopIds.includes(selected)) {
@@ -590,27 +581,29 @@ export class SopAgentLoop implements AgentLoopRunner {
       );
     }
     if (selected) ensureBundleSop(this.options.bundle, selected);
-    this.selectedSops.set(input.sessionId, selected);
+    this.selectedSops.set(input.turn.sessionId, selected);
   }
 }
 
-/** Creates a native PilotDeck loop decorated with one StaffDeck SOP profile. */
+/** Creates a sidecar PilotDeck runner decorated with one StaffDeck SOP profile. */
 export function createStaffDeckSopAgentLoop(
   input: AgentLoopRuntimeFactoryInput,
   profile: SopRuntimeConfig,
-  runnerFactory?: AgentLoopRuntimeFactory,
+  runnerFactory: AgentLoopRuntimeFactory = createAgentLoopDeploymentFactory(
+    resolveAgentLoopDeploymentProfile({ env: process.env, cwd: input.config?.cwd }),
+  ),
   authorityPort?: SopCapabilityAuthorityPort,
 ): SopAgentLoop {
   const bundle = loadStaffDeckSopDefinitions(profile.definitionsPath);
   if (!bundle.sops.some((definition) => sopId(definition) === profile.defaultSopId)) {
     throw new Error(`StaffDeck SOP defaultSopId '${profile.defaultSopId}' is not present in ${profile.definitionsPath}.`);
   }
-  return new SopAgentLoop(input.config, input.capabilities, input.seedState, {
+  return new SopAgentLoop(input.config, input.sidecarModules, input.seedState, {
     profile,
     bundle,
     ...(authorityPort ? { authorityPort } : {}),
-    ...(runnerFactory ? { runnerFactory } : {}),
-    ...(input.sidecarModules ? { sidecarModules: input.sidecarModules } : {}),
+    runnerFactory,
+    auditRecorder: input.auditRecorder,
     ...(input.sidecarTransportContext ? { sidecarTransportContext: input.sidecarTransportContext } : {}),
     ...(input.sessionStorage ? { sessionStorage: input.sessionStorage } : {}),
     ...(input.contextRuntime ? { contextRuntime: input.contextRuntime } : {}),
@@ -627,21 +620,32 @@ function wrapSidecarModules(
   nodeContext: () => AgentLoopRuntimeFactoryInput["contextRuntime"],
   nodeModel: () => NonNullable<AgentLoopRuntimeFactoryInput["internalSessionPorts"]>["model"] | undefined,
 ): SidecarModuleComposition {
+  // SOP 会替换请求对象；结算必须回到实际流使用的端口和 prepared 身份。
+  type StreamInput = Parameters<typeof modules.model.execution.stream>[0];
+  const invocationBindings = new WeakMap<StreamInput["prepared"], { execution: typeof modules.model.execution; input: StreamInput }>();
+  const settleInvocation = async (input: StreamInput) => {
+    const binding = invocationBindings.get(input.prepared);
+    return binding?.execution.settleInvocation?.(binding.input);
+  };
   const wrapModelExecution = (execution: typeof modules.model.execution) => ({
+    settleInvocation,
     prepare: (input: Parameters<typeof modules.model.execution.prepare>[0]) => execution.prepare({
       ...input, request: { ...input.request, ...sopModelTools(currentStep(input.context.sessionId), input.request.tools) },
     }),
-    stream: (input: Parameters<typeof modules.model.execution.stream>[0]) => execution.stream({
-      ...input, prepared: { ...input.prepared, request: { ...input.prepared.request,
+    stream: (input: StreamInput) => {
+      const actual = { ...input, prepared: { ...input.prepared, request: { ...input.prepared.request,
         ...sopModelTools(currentStep(input.context.sessionId), input.prepared.request.tools),
-      } },
-    }),
+      } } };
+      invocationBindings.set(input.prepared, { execution, input: actual });
+      return execution.stream(actual);
+    },
   });
   return Object.freeze({
     ...modules,
     model: Object.freeze({
       ...modules.model,
       execution: {
+        settleInvocation,
         prepare: input => wrapModelExecution(nodeModel() ?? modules.model.execution).prepare(input),
         stream: input => wrapModelExecution(nodeModel() ?? modules.model.execution).stream(input),
       } as typeof modules.model.execution,
@@ -935,9 +939,9 @@ function replyMessage(result: StaffDeckSopSubmitResult, turnId: string) {
 }
 
 function appendReplyOnce(
-  messages: AgentLoopInput["messages"],
+  messages: AgentLoopInput["turn"]["messages"],
   reply: ReturnType<typeof replyMessage>,
-): AgentLoopInput["messages"] {
+): AgentLoopInput["turn"]["messages"] {
   const duplicate = messages.some((message) => message.metadata?.transientId === reply.metadata.transientId);
   return duplicate ? messages : [...messages, reply];
 }
@@ -1178,11 +1182,17 @@ function latestUserMessageOnly(messages: readonly CanonicalMessage[]): Canonical
 }
 
 function continueNodeInput(input: AgentLoopInput, completed: AgentLoopRunResult): AgentLoopInput {
-  const spent = completed.result.budget?.turnSpentUsd ?? 0;
-  return { ...input, messages: completed.messages,
-    maxTurns: input.maxTurns === undefined ? undefined : Math.max(0, input.maxTurns - completed.result.turns),
-    initialTaskBudgetSpentUsd: (input.initialTaskBudgetSpentUsd ?? 0) + spent,
-    maxBudgetUsd: input.maxBudgetUsd === undefined ? undefined : Math.max(0, input.maxBudgetUsd - spent) };
+  return {
+    ...input,
+    turn: {
+      ...input.turn,
+      messages: completed.messages
+    },
+    policy: {
+      ...input.policy,
+      maxTurns: input.policy?.maxTurns === undefined ? undefined : Math.max(0, input.policy?.maxTurns - completed.result.turns),
+    }
+  };
 }
 
 function mergeNodeResults(previous: AgentLoopRunResult["result"] | undefined, current: AgentLoopRunResult["result"]) {
@@ -1194,8 +1204,7 @@ function mergeNodeResults(previous: AgentLoopRunResult["result"] | undefined, cu
   }
   return { ...current, usage, turns: previous.turns + current.turns, startedAt: previous.startedAt,
     permissionDenials: [...previous.permissionDenials, ...current.permissionDenials],
-    ...(current.budget ? { budget: { ...current.budget,
-      turnSpentUsd: (previous.budget?.turnSpentUsd ?? 0) + current.budget.turnSpentUsd } } : {}) };
+  };
 }
 
 function resolveContextMode(

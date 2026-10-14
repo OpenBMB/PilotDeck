@@ -1,7 +1,12 @@
+import { AgentLoopModelState } from "../../../src/agent/loop/model/AgentLoopModelState.js";
+import { LifecycleDispatcher } from "../../../src/agent/loop/lifecycleDispatch.js";
+import { AgentLoopRequestBuilder } from "../../../src/agent/loop/model/AgentLoopRequestBuilder.js";
+import { createTestAgentLoop, createKernelTestCapabilities } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AgentLoop, type AgentLoopInput } from "../../../src/agent/loop/AgentLoop.js";
+import { type AgentLoopInput } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
 import { DefaultContextRuntime } from "../../../src/context/DefaultContextRuntime.js";
@@ -25,7 +30,7 @@ test("provider and model overrides retain configured speed and thinking defaults
       bypassAvailable: true,
     }),
   };
-  const loop = AgentLoop.fromDependencies(config, {
+  const requests = createRequests(config, {
     router: {} as AgentRuntimeDependencies["router"],
     tools: {
       registry: new ToolRegistry(),
@@ -34,19 +39,17 @@ test("provider and model overrides retain configured speed and thinking defaults
   });
   const messages: CanonicalMessage[] = [{ role: "user", content: [{ type: "text", text: "hello" }] }];
   const input: AgentLoopInput = {
-    sessionId: "session-1",
-    turnId: "turn-1",
-    messages,
-    modelOverride: { provider: "anthropic", model: "selected-model", speed: 0.7 },
+    turn: {
+      sessionId: "session-1",
+      turnId: "turn-1",
+      messages
+    },
+    policy: {
+      modelOverride: { provider: "anthropic", model: "selected-model", speed: 0.7 }
+    }
   };
 
-  const request = await (loop as unknown as {
-    createModelRequest(
-      messages: CanonicalMessage[],
-      input: AgentLoopInput,
-      options: { emitInstructionEvents?: boolean },
-    ): Promise<CanonicalModelRequest>;
-  }).createModelRequest(messages, input, { emitInstructionEvents: false });
+  const request = await requests.createModelRequest(messages, input, { emitInstructionEvents: false });
 
   assert.equal(request.provider, "anthropic");
   assert.equal(request.model, "selected-model");
@@ -68,7 +71,7 @@ test("plan-mode reminder is appended after projection and recent3 cache indices 
       bypassAvailable: true,
     }),
   };
-  const loop = AgentLoop.fromDependencies(config, {
+  const requests = createRequests(config, {
     router: {} as AgentRuntimeDependencies["router"],
     context: new DefaultContextRuntime(),
     tools: {
@@ -83,18 +86,14 @@ test("plan-mode reminder is appended after projection and recent3 cache indices 
     content: [{ type: "text" as const, text: `message-${index}` }],
   }));
   const input: AgentLoopInput = {
-    sessionId: "plan-cache-session",
-    turnId: "plan-cache-turn",
-    messages,
+    turn: {
+      sessionId: "plan-cache-session",
+      turnId: "plan-cache-turn",
+      messages
+    }
   };
 
-  const request = await (loop as unknown as {
-    createModelRequest(
-      messages: CanonicalMessage[],
-      input: AgentLoopInput,
-      options: { emitInstructionEvents?: boolean },
-    ): Promise<CanonicalModelRequest>;
-  }).createModelRequest(messages, input, { emitInstructionEvents: false });
+  const request = await requests.createModelRequest(messages, input, { emitInstructionEvents: false });
 
   assert.equal(request.messages.length, 6);
   assert.equal(request.messages[5]?.metadata?.purpose, "plan_mode_reminder");
@@ -116,7 +115,7 @@ test("plan-mode reminder does not consume the context message limit", async () =
     }),
     maxContextMessages: 1,
   };
-  const loop = AgentLoop.fromDependencies(config, {
+  const requests = createRequests(config, {
     router: {} as AgentRuntimeDependencies["router"],
     context: new DefaultContextRuntime(),
     tools: {
@@ -127,18 +126,14 @@ test("plan-mode reminder does not consume the context message limit", async () =
     getModelSupportsPromptCache: () => true,
   });
   const input: AgentLoopInput = {
-    sessionId: "plan-limit-session",
-    turnId: "plan-limit-turn",
-    messages: [{ role: "user", content: [{ type: "text", text: "REAL USER REQUEST" }] }],
+    turn: {
+      sessionId: "plan-limit-session",
+      turnId: "plan-limit-turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "REAL USER REQUEST" }] }]
+    }
   };
 
-  const request = await (loop as unknown as {
-    createModelRequest(
-      messages: CanonicalMessage[],
-      input: AgentLoopInput,
-      options: { emitInstructionEvents?: boolean },
-    ): Promise<CanonicalModelRequest>;
-  }).createModelRequest(input.messages, input, { emitInstructionEvents: false });
+  const request = await requests.createModelRequest(input.turn.messages, input, { emitInstructionEvents: false });
 
   assert.equal(request.messages.length, 2);
   assert.equal(request.messages[0]?.content[0]?.type, "text");
@@ -168,7 +163,7 @@ test("plan-mode memory retrieval uses the real user request", async () => {
       bypassAvailable: true,
     }),
   };
-  const loop = AgentLoop.fromDependencies(config, {
+  const requests = createRequests(config, {
     router: {} as AgentRuntimeDependencies["router"],
     context: new DefaultContextRuntime({ memoryResolver }),
     tools: {
@@ -177,18 +172,14 @@ test("plan-mode memory retrieval uses the real user request", async () => {
     },
   });
   const input: AgentLoopInput = {
-    sessionId: "plan-memory-session",
-    turnId: "plan-memory-turn",
-    messages: [{ role: "user", content: [{ type: "text", text: "REAL USER REQUEST" }] }],
+    turn: {
+      sessionId: "plan-memory-session",
+      turnId: "plan-memory-turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "REAL USER REQUEST" }] }]
+    }
   };
 
-  await (loop as unknown as {
-    createModelRequest(
-      messages: CanonicalMessage[],
-      input: AgentLoopInput,
-      options: { emitInstructionEvents?: boolean },
-    ): Promise<CanonicalModelRequest>;
-  }).createModelRequest(input.messages, input, { emitInstructionEvents: false });
+  await requests.createModelRequest(input.turn.messages, input, { emitInstructionEvents: false });
 
   assert.equal(query, "REAL USER REQUEST");
 });
@@ -206,7 +197,7 @@ test("direct model execution replaces cache indices with the compacted request p
       bypassAvailable: true,
     }),
   };
-  const loop = AgentLoop.fromDependencies(config, {
+  const requests = createRequests(config, {
     ports: {
       model: {
         prepare: async ({ request }) => ({
@@ -254,15 +245,22 @@ test("direct model execution replaces cache indices with the compacted request p
     },
   };
 
-  const materialized = await (loop as unknown as {
-    materializePreparedRequest(
-      prepared: { provider: string; model: string; request: CanonicalModelRequest },
-      candidate: CanonicalModelRequest,
-    ): Promise<CanonicalModelRequest>;
-  }).materializePreparedRequest({ provider: "anthropic", model: "cache-model", request: original }, compacted);
+  const materialized = await requests.materializePreparedRequest({ provider: "anthropic", model: "cache-model", request: original }, compacted);
 
   assert.deepEqual(materialized.messages, compacted.messages);
   assert.deepEqual(materialized.cacheBreakpoints, [0]);
   assert.deepEqual(materialized.cachePlan, compacted.cachePlan);
   assert.equal(materialized.systemPrompt, "stable");
 });
+
+function createRequests(config: AgentRuntimeConfig, dependencies: Parameters<typeof createTestAgentLoop>[1]): AgentLoopRequestBuilder {
+  const capabilities = createKernelTestCapabilities(config, dependencies);
+  return new AgentLoopRequestBuilder(config, {
+    requestPolicy: capabilities.requestPolicy,
+    contextPreparation: capabilities.contextPreparation,
+    model: capabilities.model,
+    modelState: new AgentLoopModelState(config, capabilities.model.metadata),
+    lifecycle: new LifecycleDispatcher(config, capabilities.hooks.lifecycle),
+    events: capabilities.events,
+  });
+}

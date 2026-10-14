@@ -1,6 +1,6 @@
 # PilotDeck AgentLoop 对拍工具
 
-这是 PilotDeck 仓库内的 PilotDeck-only 对拍工具，只比较当前（或指定 baseline）的 native 与 sidecar AgentLoop。它不包含 StaffDeck Harness、TaskFrame、SOP、lease、fencing 或其他宿主状态机。
+这是 PilotDeck 仓库内的 PilotDeck-only 对拍工具，验证当前 sidecar AgentLoop，并支持与指定 sidecar baseline 比较。它不包含 StaffDeck Harness、TaskFrame、SOP、lease、fencing 或其他宿主状态机。
 
 ## 目录
 
@@ -8,7 +8,7 @@
 - `scenarios.json`：共享确定性场景 fixture，runner 只选择 `pairs` 含 `pilotdeck` 的场景；
 - `mock_backend.py`：确定性 mock model/tool provider；
 - `trace.py`：canonical trace、oracle 和语义比较器；
-- `adapters/`：PilotDeck native、sidecar 和 gateway adapter。
+- `adapters/`：PilotDeck sidecar 和 gateway adapter。
 
 StaffDeck fork 仍维护跨宿主 orchestrator、StaffDeck adapter 和真实 Harness 对拍。两边的 PilotDeck adapter 应保持协议和 trace 契约一致，但不复制宿主业务代码。
 
@@ -41,7 +41,7 @@ python tools/agent-loop-parity/run.py \
   --output /tmp/pilotdeck-agent-loop-parity-baseline
 ```
 
-`same-version` 是 sidecar parity gate；`baseline`/`both` 的 baseline drift 单独报告，不计入 sidecar 语义结论。缺少 Node、构建产物、adapter 入口、依赖或 trace 时返回 `BLOCKED`，不合成成功结果。
+`same-version` 运行当前 sidecar 的场景断言与传输证据检查（不再执行 native 对拍）；`baseline`/`both` 的 baseline drift 单独报告，不计入 sidecar 语义结论。缺少 Node、构建产物、adapter 入口、依赖或 trace 时返回 `BLOCKED`，不合成成功结果。
 
 Gateway sidecar adapter 必须设置 `PILOTDECK_AGENT_LOOP_TRANSPORT=stdio` 并进入正式 deployment profile 和
 `createAgentLoopSidecarRuntimeFactory`。trace 中必须存在 transport selection、sidecar handshake/binding，以及场景

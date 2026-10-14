@@ -242,12 +242,14 @@ test("local Gateway abort cancels a TCP sidecar agent-tool child through the hos
 test("local Gateway abort cancels a stdio sidecar agent-tool child through the host one-shot subagent port", async (t) => {
   const root = await createFixture(t);
   const model = new AbortableDelegatingModel();
+  const observations: string[] = [];
   const local = createLocalGateway({
     projectRoot: root,
     pilotHome: root,
     permissionMode: "bypassPermissions",
     env: { PILOTDECK_AGENT_LOOP_TRANSPORT: "stdio" },
     __testModelFactory: () => model,
+    agentLoopTransportObserver: { observe: event => { observations.push(event.type); } },
   });
   t.after(() => local.dispose());
 
@@ -285,6 +287,9 @@ test("local Gateway abort cancels a stdio sidecar agent-tool child through the h
   const operationTerminals = persisted.entries.filter((entry) => entry.type === "agent_loop_operation_terminal");
 
   assert.equal(model.requests, 2, `outer stdio sidecar turn plus one child run: ${JSON.stringify({ events })}`);
+  assert.equal(observations.filter(type => type === "handshake_completed").length, 2,
+    "parent and child must both inherit the stdio deployment and handshake");
+  assert.equal(observations.filter(type => type === "stream_accepted").length, 2);
   assert.equal(model.childAbortSignals, 1, "the stdio sidecar child must receive the parent abort signal exactly once");
   assert.equal(events.filter((event) => event.type === "tool_call_started").length, 1);
   assert.equal(events.filter((event) => event.type === "tool_call_finished").length, 0, "an aborted host child must not publish a completed tool result");
@@ -678,6 +683,7 @@ class AbortableDelegatingModel implements ModelRuntime {
 
 const RESUMABLE_TCP_CAPABILITIES: ModuleCapabilities = {
   capabilitiesVersion: "2.0",
+  agentLoopPlugins: 2,
   methods: [
     { name: "execute", enabled: true, profiles: ["streaming"], resumeSupport: "streaming" },
     { name: "resume", enabled: true },

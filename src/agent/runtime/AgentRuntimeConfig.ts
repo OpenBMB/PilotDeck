@@ -8,6 +8,7 @@ import type { CoreModuleBinding } from "../../composition/types.js";
 import type { RuntimeModuleBindings } from "../../composition/runtimePorts.js";
 
 export type AgentRuntimeConfig = {
+  agentLoop?: import("../loop/plugins/protocol.js").LoopPluginConfig;
   provider: string;
   model: string;
   /** Gateway-resolved session fallback candidates for pre-content model failures. */

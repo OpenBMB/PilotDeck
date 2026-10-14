@@ -37,12 +37,6 @@ export type AgentSubmitOptions = {
    */
   execution?: Pick<import("../modules/protocol.js").AgentExecutionContext, "runId" | "operationId" | "idempotencyKey" | "operationDeadline">;
   maxTurns?: number;
-  /** Gateway-owned USD ceiling for this submitted turn. */
-  maxBudgetUsd?: number;
-  /** Gateway-owned USD ceiling shared by every turn in an SDK session. */
-  taskBudgetUsd?: number;
-  /** Gateway-owned amount already charged to `taskBudgetUsd` before this turn. */
-  initialTaskBudgetSpentUsd?: number;
   metadata?: Record<string, unknown>;
   runMode?: AgentRunMode;
   permissionMode?: PermissionMode;

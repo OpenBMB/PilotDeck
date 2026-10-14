@@ -25,14 +25,11 @@ import type {
   AgentStatusMessageInput,
   AgentTranscriptWriterState,
 } from "../../session/transcript/TranscriptWriter.js";
-import type { AgentLoopSeedState } from "../loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
 import type { SessionMetadataValue } from "../../session/transcript/TranscriptEntry.js";
 import type { CanonicalMessage } from "../../model/index.js";
-import {
-  SteerMailbox,
-  type AgentCancelSteerResult,
-  type AgentSteerResult,
-} from "./SteerMailbox.js";
+import { SteerMailbox } from "./SteerMailbox.js";
+import type { AgentCancelSteerResult, AgentSteerResult } from "../protocol/steer.js";
 import type { AgentSessionEventRecorder } from "./AgentSessionEventRecorder.js";
 import {
   AgentTurnInbox,
@@ -216,9 +213,6 @@ export class AgentSession {
         storageConfigVersion: submitOptions.storageConfigVersion,
         invocationLogSink: submitOptions.invocationLogSink,
         maxTurns: submitOptions.maxTurns,
-        maxBudgetUsd: submitOptions.maxBudgetUsd,
-        taskBudgetUsd: submitOptions.taskBudgetUsd,
-        initialTaskBudgetSpentUsd: submitOptions.initialTaskBudgetSpentUsd,
         runMode: submitOptions.runMode,
         permissionMode: submitOptions.permissionMode,
         allowedReadFiles: submitOptions.allowedReadFiles,
@@ -231,12 +225,14 @@ export class AgentSession {
         modelOverride: submitOptions.modelOverride,
         modelSelection: submitOptions.modelSelection,
         abortSignal: this.state.abortController.signal,
-        openSteerMailbox: () => this.steerMailbox.start(turnId),
-        drainSteerMessages: () => this.steerMailbox.drain(turnId),
-        drainOrCloseSteerMailbox: () => this.steerMailbox.drainOrClose(turnId),
-        claimSteerMessage: (itemId) => this.steerMailbox.claim(turnId, itemId),
-        ackSteerMessage: (itemId) => this.steerMailbox.ack(turnId, itemId),
-        closeSteerMailbox: () => this.steerMailbox.close(turnId),
+        steer: {
+          open: () => this.steerMailbox.start(turnId),
+          drain: () => this.steerMailbox.drain(turnId),
+          drainOrClose: () => this.steerMailbox.drainOrClose(turnId),
+          claim: (itemId) => this.steerMailbox.claim(turnId, itemId),
+          ack: (itemId) => this.steerMailbox.ack(turnId, itemId),
+          close: () => this.steerMailbox.close(turnId),
+        },
         turnAlreadyStarted,
       });
     } catch (error) {

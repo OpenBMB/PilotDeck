@@ -1,7 +1,8 @@
-import { AgentLoop, type AgentLoopSeedState } from "../loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
+import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../modules/transport/AgentLoopDeploymentProfile.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
-import type { AgentLoopRuntimeFactory } from "../loop/AgentLoopRuntimeFactory.js";
+import type { AgentLoopRuntimeFactory } from "../runtime/AgentLoopRuntimeFactory.js";
 import { AGENT_TRANSCRIPT_PROJECTION_NAMES } from "../../session/projection/AgentTranscriptProjections.js";
 import { requireSessionProjectionValue } from "../../session/projection/SessionProjection.js";
 import { SessionMetadataStore } from "../../session/metadata/SessionMetadataStore.js";
@@ -113,23 +114,26 @@ function buildAgentSession(
   let resources: AgentSessionRuntimeResources | undefined;
   let configuredDisposer: AgentSessionDisposer | undefined;
   try {
-    const runtimeResources = new AgentSessionRuntimeBundle(options).compose(onRollback);
+    const agentLoopFactory = options.agentLoopFactory ?? options.dependencies.agentLoopFactory ?? createAgentLoopDeploymentFactory(
+      resolveAgentLoopDeploymentProfile({ env: process.env, cwd: options.config.cwd }),
+    );
+    const runtimeResources = new AgentSessionRuntimeBundle({ ...options, agentLoopFactory }).compose(onRollback);
     resources = runtimeResources;
-    const { capabilities, context, dependencies, eventRecorder, projections, scope, storage, transcript, sidecarModules, sidecarTransportContext } = runtimeResources;
+    const { context, dependencies, eventRecorder, projections, scope, storage, transcript, sidecarModules, sidecarTransportContext } = runtimeResources;
     const loop = options.__agentLoopFactory?.({
       config: options.config,
       dependencies,
       seedState: options.seedState,
-    }) ?? options.agentLoopFactory?.({
+    }) ?? agentLoopFactory({
       config: options.config,
-      capabilities,
+      auditRecorder: dependencies.auditRecorder,
       sessionStorage: storage,
       contextRuntime: context,
       internalSessionPorts: runtimeResources.internalSessionPorts,
       sidecarModules,
       seedState: options.seedState,
       sidecarTransportContext,
-    }) ?? new AgentLoop(options.config, capabilities, options.seedState);
+    });
     const metadataStore = new SessionMetadataStore({
       transcript,
       sessionId: options.sessionId,

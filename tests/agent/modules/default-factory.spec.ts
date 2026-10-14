@@ -33,9 +33,6 @@ test("default sidecar factory maps host-neutral execution payloads", async () =>
           runMode: "ask",
         },
         maxTurns: 2,
-        maxBudgetUsd: 1.5,
-        taskBudgetUsd: 4,
-        initialTaskBudgetSpentUsd: 0.25,
         canElicit: true,
         modelOverride: {
           provider: "provider-b",
@@ -62,19 +59,16 @@ test("default sidecar factory maps host-neutral execution payloads", async () =>
     callModule: async () => ({ kind: "response", messageId: "response-1", inReplyTo: "call-1", ok: true }),
   });
 
-  assert.equal(execution.input.sessionId, "session-1");
-  assert.equal(execution.input.turnId, "turn-1");
-  assert.equal(execution.input.maxTurns, 2);
-  assert.equal(execution.input.maxBudgetUsd, 1.5);
-  assert.equal(execution.input.taskBudgetUsd, 4);
-  assert.equal(execution.input.initialTaskBudgetSpentUsd, 0.25);
-  assert.equal(execution.input.runMode, "ask");
-  assert.equal(execution.input.permissionMode, "plan");
-  assert.equal(execution.input.basePermissionMode, "default");
-  assert.equal(execution.input.allowPlanModeTools, true);
-  assert.equal(execution.input.canPrompt, true);
-  assert.equal(execution.input.canElicit, true);
-  assert.deepEqual(execution.input.modelOverride, {
+  assert.equal(execution.input.turn.sessionId, "session-1");
+  assert.equal(execution.input.turn.turnId, "turn-1");
+  assert.equal(execution.input.policy?.maxTurns, 2);
+  assert.equal(execution.input.policy?.runMode, "ask");
+  assert.equal(execution.input.policy?.permissionMode, "plan");
+  assert.equal(execution.input.policy?.basePermissionMode, "default");
+  assert.equal(execution.input.policy?.allowPlanModeTools, true);
+  assert.equal(execution.input.policy?.canPrompt, true);
+  assert.equal(execution.input.policy?.canElicit, true);
+  assert.deepEqual(execution.input.policy?.modelOverride, {
     provider: "provider-b",
     model: "model-b",
     speed: 2,
@@ -89,13 +83,13 @@ test("default sidecar factory maps host-neutral execution payloads", async () =>
   assert.equal(loopConfig.maxContextMessages, 12);
   assert.equal(loopConfig.stopOnStructuredOutput, true);
   assert.equal(loopConfig.jsonSelfCorrect, true);
-  assert.deepEqual(execution.input.execution, {
+  assert.deepEqual(execution.input.execution?.identity, {
     runId: "run-1",
     operationId: "operation-1",
     idempotencyKey: undefined,
     operationDeadline: "2026-09-02T00:01:00.000Z",
   });
-  assert.deepEqual(execution.input.messages, [
+  assert.deepEqual(execution.input.turn.messages, [
     { role: "user", content: [{ type: "text", text: "Additional context" }, { type: "image", source: "base64", mimeType: "image/png", data: "abc" }] },
     { role: "assistant", content: [{ type: "text", text: "Acknowledged" }] },
   ]);
@@ -344,7 +338,7 @@ test("default sidecar factory preserves every canonical media and reference bloc
     callModule: async () => ({ kind: "response", messageId: "response-media", inReplyTo: "call-media", ok: true }),
   });
 
-  assert.deepEqual(execution.input.messages, [{ role: "user", content }]);
+  assert.deepEqual(execution.input.turn.messages, [{ role: "user", content }]);
 });
 
 test("default sidecar factory preserves canonical message lifecycle metadata", async () => {
@@ -388,7 +382,7 @@ test("default sidecar factory preserves canonical message lifecycle metadata", a
     callModule: async () => ({ kind: "response", messageId: "response-metadata", inReplyTo: "call-metadata", ok: true }),
   });
 
-  assert.deepEqual(execution.input.messages, [{
+  assert.deepEqual(execution.input.turn.messages, [{
     role: "assistant",
     content: [{
       type: "text",
@@ -515,11 +509,11 @@ test("default sidecar factory validates and restores generic seed state", async 
     callModule: async () => ({ kind: "response", messageId: "response-1", inReplyTo: "call-1", ok: true }),
   });
 
-  assert.equal(execution.input.sessionId, "operation-1");
-  assert.deepEqual(execution.input.messages, [
+  assert.equal(execution.input.turn.sessionId, "operation-1");
+  assert.deepEqual(execution.input.turn.messages, [
     { role: "user", content: [{ type: "text", text: "Resumed task" }] },
   ]);
-  assert.deepEqual(execution.loop.snapshotFileState().allowedReadFiles, ["/workspace/input.txt"]);
+  assert.equal("snapshotFileState" in execution.loop, false, "sidecar kernel must not own file state");
 });
 
 test("default sidecar factory rejects malformed generic seed state", async () => {
@@ -571,7 +565,7 @@ test("default sidecar factory gives contextOverride precedence and merges metada
     callModule: async () => ({ kind: "response", messageId: "response-1", inReplyTo: "call-1", ok: true }),
   });
 
-  assert.deepEqual(execution.input.messages, [
+  assert.deepEqual(execution.input.turn.messages, [
     { role: "assistant", content: [{ type: "text", text: "host history" }] },
   ]);
   const runtimeConfig = (execution.loop as any).config;
@@ -897,7 +891,7 @@ test("default sidecar factory preserves host tool interaction metadata", async (
     callModule: async () => ({ kind: "response", messageId: "response-1", inReplyTo: "call-1", ok: true }),
   });
 
-  const [tool] = (execution.loop as any).toolPort.list();
+  const [tool] = (execution.loop as any).capabilities.toolExecution.list();
   assert.equal(tool.requiresUserInteraction?.({}), true);
   assert.deepEqual(tool.requiredRuntimeCapabilities, ["plan_workflow", "user_interaction"]);
 });
@@ -925,7 +919,7 @@ test("default sidecar factory retains agent capability requirements", async () =
     callModule: async () => ({ kind: "response", messageId: "response-agent-capability", inReplyTo: "call-agent-capability", ok: true }),
   });
 
-  const [tool] = (execution.loop as any).toolPort.list();
+  const [tool] = (execution.loop as any).capabilities.toolExecution.list();
   assert.equal(tool.kind, "agent");
   assert.deepEqual(tool.requiredRuntimeCapabilities, ["plan_workflow", "subagent_fork"]);
 });
@@ -950,7 +944,7 @@ test("default sidecar factory installs only advertised budget, turn, and interac
             methods: ["estimate_request_input", "evaluate_request_budget", "estimate_usage_cost"],
           },
           turn: {
-            methods: ["drain_steer", "drain_or_close_steer", "persist_compaction"],
+            methods: ["drain_steer", "drain_or_close_steer", "persist_steer", "persist_compaction"],
           },
         },
       },
@@ -994,6 +988,7 @@ test("default sidecar factory installs only advertised budget, turn, and interac
         };
       }
       if (operation === "drain_or_close_steer") return { ...base, payload: { messages: [], closed: true } };
+      if (operation === "persist_steer") return { ...base, payload: { message: call.payload.message } };
       if (operation === "persist_compaction") return { ...base, payload: { persisted: true } };
       throw new Error(`Unexpected operation: ${operation}`);
     },
@@ -1008,9 +1003,10 @@ test("default sidecar factory installs only advertised budget, turn, and interac
     { maxContextTokens: 100 },
   )).tokens, 12);
   assert.equal(await capabilities.model.budget.estimateUsageCost(undefined, "p", "m"), 1);
-  assert.equal((await execution.input.drainSteerMessages?.())?.[0]?.itemId, "steer-1");
-  assert.deepEqual(await execution.input.drainOrCloseSteerMailbox?.(), { messages: [], closed: true });
-  await execution.input.onCompactPersisted?.({
+  assert.equal((await execution.input.host?.steer?.drainSteerMessages?.())?.[0]?.itemId, "steer-1");
+  assert.deepEqual(await execution.input.host?.steer?.drainOrCloseSteerMailbox?.(), { messages: [], closed: true });
+  await execution.input.host?.steer?.persistSteerMessage?.("steer-1", { role: "user", content: [{ type: "text", text: "continue" }] });
+  await execution.input.host?.persistence?.onCompactPersisted?.({
     boundary: { kind: "compact", subtype: "compact_boundary", compactMetadata: {} as never },
     messages: [],
   });
@@ -1020,6 +1016,7 @@ test("default sidecar factory installs only advertised budget, turn, and interac
     "budget.estimate_usage_cost",
     "turn.drain_steer",
     "turn.drain_or_close_steer",
+    "turn.persist_steer",
     "turn.persist_compaction",
   ]);
 });
@@ -1071,7 +1068,7 @@ test("default sidecar factory leaves unadvertised optional host capabilities abs
 
   assert.equal((execution.loop as any).capabilities.model.budget, undefined);
   assert.equal((execution.loop as any).capabilities.interaction.elicitationAvailable, false);
-  assert.equal(execution.input.drainSteerMessages, undefined);
-  assert.equal(execution.input.drainOrCloseSteerMailbox, undefined);
-  assert.equal(execution.input.onCompactPersisted, undefined);
+  assert.equal(execution.input.host?.steer?.drainSteerMessages, undefined);
+  assert.equal(execution.input.host?.steer?.drainOrCloseSteerMailbox, undefined);
+  assert.equal(execution.input.host?.persistence?.onCompactPersisted, undefined);
 });

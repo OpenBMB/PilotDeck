@@ -6,7 +6,7 @@ import { withBuiltinAgentToolDescription } from "../../tool/builtin/agent.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
 import { AgentRuntimeScope } from "../scope/AgentRuntimeScope.js";
-import { createNativeOneShotSubagentPort } from "./OneShotSubagentPort.js";
+import { createOneShotSubagentPort } from "./OneShotSubagentPort.js";
 import { applySystemPromptFilters } from "./contextInheritance.js";
 import { buildSubagentSystemPrompt, type SubagentDefinition } from "./builtinSubagentTypes.js";
 
@@ -26,7 +26,7 @@ export type SubagentRuntimeComposition = {
   dispose(): Promise<void>;
 };
 
-/** Shared native child composition used by one-shot and continuable providers. */
+/** Shared host child composition used by one-shot and continuable providers. */
 export function createSubagentRuntimeComposition(
   options: SubagentRuntimeCompositionOptions,
 ): SubagentRuntimeComposition {
@@ -59,7 +59,7 @@ export function createSubagentRuntimeComposition(
       disallowedTools: options.definition.disallowedTools,
       // The child may receive the continuable consumer only when the same
       // depth contract that governs the legacy `agent` tool permits another
-      // descendant. A recognized native agent definition receives a local,
+      // descendant. A recognized agent definition receives a local,
       // description-only shadow; third-party definitions remain inherited.
       runtimeCapabilities: childDepth < maxSubagentDepth ? ["subagent_fork"] : [],
     }),
@@ -100,6 +100,7 @@ export function createSubagentRuntimeComposition(
   const services = childScope.services;
   const config = buildSubagentRuntimeConfig(options);
   const dependencies: AgentRuntimeDependencies = {
+    agentLoopFactory: parentDependencies.agentLoopFactory,
     router: services.router,
     scope: childScope,
     permission: services.permission,
@@ -128,7 +129,7 @@ export function createSubagentRuntimeComposition(
     ownedElicitation: false,
     ownedLifecycle: false,
   };
-  dependencies.oneShotSubagentPort = createNativeOneShotSubagentPort({
+  dependencies.oneShotSubagentPort = createOneShotSubagentPort({
     config,
     dependencies,
   });

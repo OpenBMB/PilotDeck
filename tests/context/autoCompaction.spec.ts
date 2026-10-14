@@ -10,7 +10,7 @@ import {
 import { MicroCompactionEngine } from "../../src/context/compaction/MicroCompactionEngine.js";
 import { SnipEngine } from "../../src/context/compaction/SnipEngine.js";
 import { isRealUserRequestMessage } from "../../src/context/compaction/toolPairIntegrity.js";
-import { projectToolResults } from "../../src/agent/loop/projectToolResults.js";
+import { projectToolResults } from "../../src/agent/loop/tools/projectToolResults.js";
 import { TokenBudgetManager } from "../../src/context/budget/TokenBudgetManager.js";
 import type { CanonicalMessage, CanonicalModelRequest } from "../../src/model/index.js";
 

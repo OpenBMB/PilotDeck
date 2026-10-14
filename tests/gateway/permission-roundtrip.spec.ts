@@ -25,7 +25,7 @@ test("local gateway permission provider completes an allow round-trip", async (t
     __testAgentLoopFactory: ({ config, dependencies }) => createRunner(async (input) => {
       const result = await dependencies.lifecycle!.dispatch({
         event: "PermissionRequest",
-        baseInput: { sessionId: input.sessionId, transcriptPath: "", cwd: fixture.root },
+        baseInput: { sessionId: input.turn.sessionId, transcriptPath: "", cwd: fixture.root },
         payload: { toolName: "write_file", toolCallId: "call-1", toolInput: { path: "note.txt" } },
         matchQuery: "write_file",
       });
@@ -88,7 +88,7 @@ test("local gateway permission composition times out and rejects a late answer",
     __testAgentLoopFactory: ({ dependencies }) => createRunner(async (input) => {
       const result = await dependencies.lifecycle!.dispatch({
         event: "PermissionRequest",
-        baseInput: { sessionId: input.sessionId, transcriptPath: "", cwd: fixture.root },
+        baseInput: { sessionId: input.turn.sessionId, transcriptPath: "", cwd: fixture.root },
         payload: { toolName: "write_file", toolCallId: "call-1", toolInput: { path: "note.txt" } },
         matchQuery: "write_file",
       });
@@ -185,18 +185,18 @@ test("local Gateway preserves live permission mode across dirty session recreati
       snapshotFileState: () => ({}),
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
         runs += 1;
-        observedModes.push(input.permissionMode);
-        observedBaseModes.push(input.basePermissionMode);
+        observedModes.push(input.policy?.permissionMode);
+        observedBaseModes.push(input.policy?.basePermissionMode);
         if (runs === 1) {
-          yield { type: "mode_change_requested", sessionId: input.sessionId, turnId: input.turnId, mode: "plan" };
+          yield { type: "mode_change_requested", sessionId: input.turn.sessionId, turnId: input.turn.turnId, mode: "plan" };
         } else {
-          yield { type: "mode_change_requested", sessionId: input.sessionId, turnId: input.turnId, mode: "default" };
+          yield { type: "mode_change_requested", sessionId: input.turn.sessionId, turnId: input.turn.turnId, mode: "default" };
         }
         const result: AgentLoopRunResult = {
           result: {
             type: "success",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
+            sessionId: input.turn.sessionId,
+            turnId: input.turn.turnId,
             finalMessage: { role: "assistant", content: [{ type: "text", text: "done" }] },
             stopReason: "completed",
             usage: {},
@@ -205,9 +205,9 @@ test("local Gateway preserves live permission mode across dirty session recreati
             startedAt: new Date().toISOString(),
             completedAt: new Date().toISOString(),
           },
-          messages: input.messages,
+          messages: input.turn.messages,
         };
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: result.result };
+        yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: result.result };
         return result;
       },
     }),
@@ -262,8 +262,8 @@ function createRunner(onRun: (input: AgentLoopInput) => Promise<void>) {
       const result: AgentLoopRunResult = {
         result: {
           type: "success",
-          sessionId: input.sessionId,
-          turnId: input.turnId,
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
           finalMessage,
           stopReason: "completed",
           usage: {},
@@ -272,9 +272,9 @@ function createRunner(onRun: (input: AgentLoopInput) => Promise<void>) {
           startedAt: new Date().toISOString(),
           completedAt: new Date().toISOString(),
         },
-        messages: [...input.messages, finalMessage],
+        messages: [...input.turn.messages, finalMessage],
       };
-      yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: result.result };
+      yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: result.result };
       return result;
     },
   };

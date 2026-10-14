@@ -10,7 +10,6 @@
  */
 
 import {
-  AgentLoop,
   type AgentLoopRunResult,
 } from "../loop/AgentLoop.js";
 import type { AgentEvent } from "../protocol/events.js";
@@ -20,7 +19,8 @@ import {
   AgentSessionRuntimeBundle,
   type AgentSessionRuntimeResources,
 } from "../session/AgentSessionRuntimeBundle.js";
-import { createAgentTurnCapabilities } from "../loop/nativeAgentTurnCapabilitiesAdapter.js";
+import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../modules/transport/AgentLoopDeploymentProfile.js";
+import type { AgentLoopRunner } from "../turn/TurnRunner.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import { ToolRegistry } from "../../tool/registry/ToolRegistry.js";
 import { McpRuntime, createMcpToolDefinitionsFromRuntime } from "../../mcp/index.js";
@@ -35,15 +35,11 @@ import {
 } from "./buildForkedMessages.js";
 import type { SubagentDefinition, SubagentMcpServerConfig } from "./builtinSubagentTypes.js";
 import {
-  cloneReadFileState,
-  cloneWriteSnapshots,
-} from "./contextInheritance.js";
-import {
   buildSubagentRuntimeConfig,
   createSubagentRuntimeComposition,
 } from "./SubagentRuntimeComposition.js";
 import {
-  createNativeSubagentProvider,
+  createSidecarSubagentProvider,
   type SidechainTranscriptWriter,
   type SubagentReport,
   type SubagentRunRequest,
@@ -118,7 +114,7 @@ export class SubAgentSession {
     }
     const provider = this.options.parentDependencies.scope?.services.subagentProvider
       ?? this.options.parentDependencies.subagentProvider
-      ?? createNativeSubagentProvider();
+      ?? createSidecarSubagentProvider();
     const request = {
       ...this.options,
       mode: "one-shot" as const,
@@ -141,10 +137,10 @@ export class SubAgentSession {
   }
 
   /**
-   * Native provider implementation. Kept public for the provider adapter and
+   * Sidecar provider implementation. Kept public for the provider adapter and
    * intentionally bypasses the optional provider on parent dependencies.
    */
-  async runNative(descriptor?: SubagentDescriptorData): Promise<SubagentReport> {
+  async runSidecar(descriptor?: SubagentDescriptorData): Promise<SubagentReport> {
     const startedAt = Date.now();
 
     const messages = this.buildInitialMessages();
@@ -160,34 +156,37 @@ export class SubAgentSession {
     const sidechain = this.resolveSidechainTranscript();
     let sidechainRuntime: AgentSessionRuntimeResources | undefined;
     let definitionMcp: McpRuntimePort | undefined;
+    let loop: AgentLoopRunner | undefined;
     try {
       definitionMcp = await this.attachDefinitionMcpTools(subDependencies.tools.registry);
       this.options.parentDependencies.subagentComposition?.configureTools?.(
         this.options.definition,
         subDependencies.tools.registry,
       );
-      sidechainRuntime = sidechain?.recordSessionEvent
-        ? new AgentSessionRuntimeBundle({
-            sessionId: this.options.subagentSessionId,
-            config: subConfig,
-            dependencies: subDependencies,
-            transcript: createSidechainTranscriptWriter(sidechain),
-            ownedScope: false,
-          }).compose()
-        : undefined;
-      const executionDependencies = sidechainRuntime?.dependencies ?? subDependencies;
-      const executionCapabilities = sidechainRuntime?.capabilities
-        ?? createAgentTurnCapabilities(subConfig, executionDependencies);
-      const loop = new AgentLoop(subConfig, executionCapabilities, {
-        readFileState: cloneReadFileState(this.options.parentReadFileState),
-        writeSnapshots: cloneWriteSnapshots(this.options.parentWriteSnapshots),
+      const agentLoopFactory = subDependencies.agentLoopFactory ?? createAgentLoopDeploymentFactory(
+        resolveAgentLoopDeploymentProfile({ env: process.env, cwd: subConfig.cwd }),
+      );
+      sidechainRuntime = new AgentSessionRuntimeBundle({
+        sessionId: this.options.subagentSessionId,
+        config: subConfig,
+        dependencies: subDependencies,
+        agentLoopFactory,
+        ...(sidechain?.recordSessionEvent ? { transcript: createSidechainTranscriptWriter(sidechain) } : {}),
+        ownedScope: false,
+      }).compose();
+      loop = agentLoopFactory({
+        config: subConfig,
+        sidecarModules: sidechainRuntime.sidecarModules,
+        sidecarTransportContext: sidechainRuntime.sidecarTransportContext,
+        seedState: this.options.parentFileState ?? {
+          readFileState: this.options.parentReadFileState,
+          writeSnapshots: this.options.parentWriteSnapshots,
+        },
       });
 
       let last: AgentLoopRunResult | undefined;
       const turnId = `${this.options.subagentId}-t0`;
-      if (sidechainRuntime) {
-        await sidechainRuntime.eventRecorder.startTurn(this.options.subagentSessionId, turnId);
-      }
+      await sidechainRuntime.eventRecorder.startTurn(this.options.subagentSessionId, turnId);
       if (sidechain) {
         await sidechain.recordAcceptedInput(
           this.options.subagentSessionId,
@@ -196,21 +195,29 @@ export class SubAgentSession {
           {
             [SUBAGENT_DESCRIPTOR_METADATA_KEY]: descriptor ?? snapshotSubagentDescriptor({
               mode: "one-shot",
-              provider: "pilotdeck-native",
+              provider: "pilotdeck-sidecar",
               definitionId: this.options.definition.id,
             }),
           },
         );
       }
       const generator = loop.run({
-        sessionId: this.options.subagentSessionId,
-        turnId,
-        workspaceId: this.options.workspaceId,
-        storageConfigVersion: this.options.storageConfigVersion,
-        invocationLogSink: this.options.invocationLogSink,
-        messages,
-        maxTurns: this.options.maxTurns,
-        abortSignal: this.options.abortSignal,
+        turn: {
+          sessionId: this.options.subagentSessionId,
+          turnId,
+          messages
+        },
+        policy: {
+          maxTurns: this.options.maxTurns
+        },
+        execution: {
+          workspaceId: this.options.workspaceId,
+          storageConfigVersion: this.options.storageConfigVersion,
+          abortSignal: this.options.abortSignal
+        },
+        host: {
+          invocationLogSink: this.options.invocationLogSink
+        }
       });
       while (true) {
         const next = await generator.next();
@@ -258,8 +265,13 @@ export class SubAgentSession {
         turns: last.result.turns,
         durationMs: Date.now() - startedAt,
       };
-      } finally {
+    } finally {
       const errors: unknown[] = [];
+      try {
+        await loop?.dispose?.();
+      } catch (error) {
+        errors.push(error);
+      }
       try {
         await sidechainRuntime?.dispose();
       } catch (error) {

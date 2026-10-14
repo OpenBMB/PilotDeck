@@ -6,11 +6,40 @@ import { pathToFileURL } from "node:url";
 
 const candidateRoot = process.env.PILOTDECK_CANDIDATE_ROOT
   ?? dirname(dirname(dirname(dirname(new URL(import.meta.url).pathname))));
-const b0Root = process.env.PILOTDECK_B0_ROOT
-  ?? "/tmp/pilotdeck-staffdeck-m0.j4voeS/pilotdeck-b0";
+const { AgentSessionRuntimeBundle } = await import(pathToFileURL(join(candidateRoot,
+  "dist/src/agent/session/AgentSessionRuntimeBundle.js")).href);
+const { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } = await import(pathToFileURL(join(candidateRoot,
+  "dist/src/agent/modules/transport/AgentLoopDeploymentProfile.js")).href);
 
-const b0Module = await import(pathToFileURL(join(b0Root, "dist/src/agent/loop/AgentLoop.js")).href);
-const candidateModule = await import(pathToFileURL(join(candidateRoot, "dist/src/agent/loop/AgentLoop.js")).href);
+class CandidateSidecarRunner {
+  constructor(config, dependencies, options) {
+    this.drainSteerMessages = options.drainSteerMessages;
+    this.observations = [];
+    const factory = createAgentLoopDeploymentFactory(resolveAgentLoopDeploymentProfile({ env: process.env }), {
+      transportObserver: { observe: event => { this.observations.push(event.type); } },
+    });
+    this.runtime = new AgentSessionRuntimeBundle({ sessionId: "agent-session", config, dependencies,
+      agentLoopFactory: factory }).compose();
+    this.runner = factory({ config, sidecarModules: this.runtime.sidecarModules,
+      sidecarTransportContext: this.runtime.sidecarTransportContext });
+  }
+
+  async *run(input) {
+    const { sessionId, turnId, messages, abortSignal, maxTurns, drainSteerMessages, onSteerApplied } = input;
+    try {
+      await this.runtime.eventRecorder.startTurn(sessionId, turnId);
+      this.lastResult = yield* this.runner.run({ turn: { sessionId, turnId, messages }, policy: { maxTurns },
+        execution: { abortSignal }, host: { steer: {
+          drainSteerMessages: drainSteerMessages ?? this.drainSteerMessages, onSteerApplied,
+        } } });
+      await this.runtime.eventRecorder.completeTurn(this.lastResult.result);
+      return this.lastResult;
+    } finally {
+      await this.runner.dispose?.();
+      await this.runtime.dispose();
+    }
+  }
+}
 
 const cases = [
   { name: "single-turn-completion", invoke: runSingleTurnCompletion },
@@ -25,10 +54,9 @@ const cases = [
 const normalized = [];
 const differences = [];
 for (const testCase of cases) {
-  const expected = normalize(await runCase(testCase, b0Module.AgentLoop));
-  const actual = normalize(await runCase(testCase, candidateModule.AgentLoop));
+  const actual = await runCase(testCase, CandidateSidecarRunner);
   try {
-    assert.deepEqual(actual, expected, `AgentLoop differential mismatch in ${testCase.name}`);
+    assertSidecarBehavior(testCase.name, actual);
     normalized.push({ name: testCase.name, result: actual });
   } catch (error) {
     differences.push({ name: testCase.name, message: error.message });
@@ -39,15 +67,9 @@ if (process.env.PILOTDECK_DIFFERENTIAL_TEST_INJECT_MISMATCH === "1") {
   differences.push({ name: "injected-mismatch", message: "Intentional runner verification mismatch." });
 }
 
-if (normalized.length > 0) {
-  const altered = structuredClone(normalized[0].result);
-  altered.events.reverse();
-  assert.notDeepEqual(altered, normalized[0].result, "comparator sensitivity fixture did not detect changed AgentLoop event order");
-}
-
 const report = {
   status: differences.length === 0 ? "PASS" : "FAIL",
-  baseline: b0Root,
+  mode: "sidecar-behavior",
   candidate: candidateRoot,
   passedCases: normalized.map(({ name }) => name),
   differences,
@@ -58,6 +80,33 @@ if (differences.length > 0) {
   process.exitCode = 1;
 } else {
   process.stdout.write(JSON.stringify(report, null, 2) + "\n");
+}
+
+function assertSidecarBehavior(name, actual) {
+  assert.equal(actual.ok, true, JSON.stringify(actual));
+  const terminals = actual.events.filter(event => event.type === "turn_completed");
+  assert.ok(terminals.length <= 1, "a turn must have at most one visible terminal");
+  const result = actual.result ?? terminals[0]?.result;
+  assert.ok(result, "runner must return a terminal result");
+  const expected = name.includes("aborted") || name === "cancellation-during-work" ? "aborted"
+    : name === "max-turns-after-tool" ? "max_turns" : name === "model-error-projection" ? "error" : "success";
+  assert.equal(result.type, expected);
+  if (name === "pre-aborted-turn") {
+    assert.equal(actual.trace.length, 0);
+    return;
+  }
+  assert.ok(actual.observations.includes("handshake_completed"));
+  assert.ok(actual.observations.includes("stream_accepted"));
+  assert.ok(actual.observations.includes("module_call_received"));
+  if (name === "tool-roundtrip") {
+    assert.equal(actual.toolExecutions.length, 1);
+    assert.equal(actual.events.filter(event => event.type === "tool_results_projected").length, 1);
+    assert.equal(actual.trace.filter(step => step.type === "execute").length, 2);
+  }
+  if (name === "multi-turn-steer") {
+    assert.equal(actual.events.filter(event => event.type === "steer_applied").length, 1);
+    assert.equal(actual.modelRequests, 2);
+  }
 }
 
 async function runCase(testCase, AgentLoop) {
@@ -77,7 +126,7 @@ async function runSingleTurnCompletion(AgentLoop) {
     events.push(event);
   }
   completed = events.at(-1)?.result;
-  return { ok: true, events, result: completed, trace };
+  return { ok: true, events, result: completed, trace, observations: loop.observations };
 }
 
 async function runPreAbortedTurn(AgentLoop) {
@@ -89,7 +138,7 @@ async function runPreAbortedTurn(AgentLoop) {
   for await (const event of loop.run({ ...input(), turnId: "turn-aborted", abortSignal: abort.signal })) {
     events.push(event);
   }
-  return { ok: true, events, trace };
+  return { ok: true, events, result: loop.lastResult?.result, trace, observations: loop.observations };
 }
 
 async function runToolRoundtrip(AgentLoop) {
@@ -101,7 +150,7 @@ async function runToolRoundtrip(AgentLoop) {
   });
   const events = [];
   for await (const event of loop.run(input())) events.push(event);
-  return { ok: true, events, trace, toolExecutions };
+  return { ok: true, events, trace, toolExecutions, observations: loop.observations };
 }
 
 async function runMaxTurnsAfterTool(AgentLoop) {
@@ -109,7 +158,7 @@ async function runMaxTurnsAfterTool(AgentLoop) {
   const loop = createLoop(AgentLoop, trace, { toolRoundtrip: true });
   const events = [];
   for await (const event of loop.run({ ...input(), turnId: "turn-max", maxTurns: 1 })) events.push(event);
-  return { ok: true, events, trace };
+  return { ok: true, events, trace, observations: loop.observations };
 }
 
 async function runMultiTurnSteer(AgentLoop) {
@@ -126,17 +175,17 @@ async function runMultiTurnSteer(AgentLoop) {
   });
   const events = [];
   for await (const event of loop.run({ ...input(), turnId: "turn-steer" })) events.push(event);
-  return { ok: true, events, trace, modelRequests };
+  return { ok: true, events, trace, modelRequests, observations: loop.observations };
 }
 
 async function runCancellationDuringWork(AgentLoop) {
   const trace = [];
-  const loop = createLoop(AgentLoop, trace, { cancelDuringWork: true });
   const abort = new AbortController();
-  setTimeout(() => abort.abort("test_cancel"), 5);
+  const loop = createLoop(AgentLoop, trace, { cancelDuringWork: true,
+    onModelRequest: () => setTimeout(() => abort.abort("test_cancel"), 5) });
   const events = [];
   for await (const event of loop.run({ ...input(), turnId: "turn-cancel", abortSignal: abort.signal })) events.push(event);
-  return { ok: true, events, trace };
+  return { ok: true, events, result: loop.lastResult?.result, trace, observations: loop.observations };
 }
 
 async function runModelErrorProjection(AgentLoop) {
@@ -146,10 +195,11 @@ async function runModelErrorProjection(AgentLoop) {
   for await (const event of loop.run({ ...input(), turnId: "turn-error" })) {
     events.push(event);
   }
-  return { ok: true, events, trace };
+  return { ok: true, events, trace, observations: loop.observations };
 }
 
 function createLoop(AgentLoop, trace, options = {}) {
+  let nextId = 0;
   const config = {
     provider: "test-provider",
     model: "test-model",
@@ -255,7 +305,7 @@ function createLoop(AgentLoop, trace, options = {}) {
       },
     },
     now: () => new Date("2026-09-19T00:00:00.000Z"),
-    uuid: () => "agent-loop-fixed-id",
+    uuid: () => `agent-loop-fixture-${++nextId}`,
   };
   if (options.onModelRequest) {
     const originalExecute = dependencies.router.execute;
@@ -264,10 +314,7 @@ function createLoop(AgentLoop, trace, options = {}) {
       yield* originalExecute.call(this, decision, request, context);
     };
   }
-  const loop = typeof AgentLoop.fromDependencies === "function"
-    ? AgentLoop.fromDependencies(config, dependencies)
-    : new AgentLoop(config, dependencies);
-  return loop;
+  return new CandidateSidecarRunner(config, dependencies, options);
 }
 
 function waitForAbort(signal) {

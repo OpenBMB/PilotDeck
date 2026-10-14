@@ -9,7 +9,9 @@ export const PILOTDECK_HOOK_EVENTS = [
    */
   "Notification",
   "UserPromptSubmit",
-  "PreModelRequest",
+  /** Awaited after steer delivery, before context compaction and request preparation. */
+  "BeforeRequestPreparation",
+  "PreModelRequest", "PostModelInvocation",
   "SessionStart",
   "SessionEnd",
   "Stop",

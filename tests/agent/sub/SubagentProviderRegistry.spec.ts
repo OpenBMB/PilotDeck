@@ -41,6 +41,24 @@ function request(): SubagentRunRequest {
   };
 }
 
+test("historical pilotdeck-native provider names resolve to the sidecar registration", async () => {
+  const registry = new SubagentProviderRegistry();
+  let selected: string | undefined;
+  const sidecar = provider("pilotdeck-sidecar", () => undefined);
+  const start = sidecar.start!;
+  sidecar.start = async input => { selected = input.descriptor.provider; return start(input); };
+  registry.register("pilotdeck-sidecar", sidecar);
+  assert.equal(registry.get("pilotdeck-native"), sidecar);
+  const run = await registry.start("pilotdeck-native", request());
+  try {
+    await run.result;
+    assert.equal(selected, "pilotdeck-sidecar");
+  } finally {
+    await run.dispose();
+    await registry.dispose();
+  }
+});
+
 test("subagent provider registry replaces by generation and drains old runs", async () => {
   const registry = new SubagentProviderRegistry();
   let oldDisposed = 0;

@@ -1,6 +1,25 @@
-export { AgentLoop, type AgentLoopInput, type AgentLoopRunResult, type AgentLoopSeedState } from "./loop/AgentLoop.js";
+export type { RequestPolicyPort } from "./loop/RequestPolicyPort.js";
+export type { ToolContextPort } from "./loop/ToolContextPort.js";
+export { AgentLoop, type AgentLoopRunResult } from "./loop/AgentLoop.js";
+export type { AgentLoopSeedState } from "./modules/checkpoint/ToolCheckpointState.js";
 export {
-  createSidecarAgentTurnCapabilities,
+  defineAgentLoopExtension,
+  AgentLoopExtensionRegistry,
+  type AgentLoopExtension,
+  type AgentLoopExtensionInputs,
+  type AgentLoopExtensionContext,
+  type AgentLoopExtensionBinding,
+} from "./modules/transport/agentLoopExtensions.js";
+export {
+  type AgentLoopInput,
+  type AgentLoopRuntimeInput,
+  type AgentLoopTurnInput,
+  type AgentLoopPolicy,
+  type AgentLoopExecution,
+  type AgentLoopHost,
+  type AgentStatusMessage,
+} from "./loop/AgentLoopInput.js";
+export {
   isAgentTurnCapabilities,
   isNoopAgentTurnContextPort,
   type AgentTurnCapabilities,
@@ -11,9 +30,7 @@ export {
   type ContextCapturePort,
   type ContextCompactionPort,
   type AgentTurnModelCapabilities,
-  type AgentTurnRoutingPort,
-  type SidecarAgentTurnCapabilityComposition,
-  type SidecarAgentLoopPorts,
+  type ModelRequestMaterializationPort,
   type ModelExecutionPort,
   type ModelMetadataPort,
   type ModelBudgetPort,
@@ -28,9 +45,10 @@ export {
   type ToolResultObserver,
 } from "./loop/AgentTurnCapabilities.js";
 export {
-  createAgentTurnCapabilities,
-  type AgentTurnCapabilityComposition,
-} from "./loop/nativeAgentTurnCapabilitiesAdapter.js";
+  createSidecarAgentTurnCapabilities,
+  type SidecarAgentTurnCapabilityComposition,
+  type SidecarAgentLoopPorts,
+} from "./runtime/createSidecarAgentTurnCapabilities.js";
 export {
   createAgentLoopSidecarRuntimeFactory,
   type AgentLoopSidecarConnection,
@@ -61,7 +79,6 @@ export {
   type SidecarTurnCompositionFactory,
 } from "./modules/transport/sidecarTurnComposition.js";
 export {
-  createSidecarHostModulePorts,
   createSidecarModuleComposition,
   type SidecarModelModulePort,
   type SidecarBudgetModulePort,
@@ -137,9 +154,9 @@ export {
 export type {
   AgentLoopRuntimeFactory,
   AgentLoopRuntimeFactoryInput,
-} from "./loop/AgentLoopRuntimeFactory.js";
+} from "./runtime/AgentLoopRuntimeFactory.js";
 export {
-  createNativeSubagentProvider,
+  createSidecarSubagentProvider,
   type ContinuableSubagentCreateSpec,
   type ContinuableSubagentPrepareRequest,
   type ResolvedSubagentRunRequest,
@@ -147,7 +164,7 @@ export {
   type SubagentRunRequest,
 } from "./sub/SubagentProvider.js";
 export {
-  createNativeOneShotSubagentPort,
+  createOneShotSubagentPort,
   type OneShotSubagentPort,
   type OneShotSubagentPortRequest,
   type OneShotSubagentPortOptions,
@@ -196,15 +213,14 @@ export {
 } from "./sub/SubagentContinuationManager.js";
 export { bindSubagentContinuationPort } from "./sub/SubagentContinuationPort.js";
 export {
-  NativeSubagentContinuationHost,
-  type NativeSubagentChildConfigurator,
-  type NativeSubagentContinuationHostOptions,
-  type NativeSubagentParentBinding,
-} from "./sub/NativeSubagentContinuationHost.js";
-export { collectToolCalls } from "./loop/collectToolCalls.js";
-export { decideLoopContinuation, type LoopContinuationDecision } from "./loop/decideLoopContinuation.js";
-export { createMissingToolResult, ensureToolResultPairing } from "./loop/ensureToolResultPairing.js";
-export { projectToolResults } from "./loop/projectToolResults.js";
+  SubagentSessionHost,
+  type SubagentChildConfigurator,
+  type SubagentSessionHostOptions,
+  type SubagentParentBinding,
+} from "./sub/SubagentSessionHost.js";
+export { collectToolCalls } from "./loop/tools/collectToolCalls.js";
+export { createMissingToolResult, ensureToolResultPairing } from "./loop/tools/ensureToolResultPairing.js";
+export { projectToolResults } from "./loop/tools/projectToolResults.js";
 export { AgentSession, type AgentSessionOptions } from "./session/AgentSession.js";
 export {
   AgentTurnInbox,
@@ -246,8 +262,19 @@ export {
   type CreatedAgentSession,
   type CreateAgentSessionOptions,
 } from "./session/createAgentSession.js";
-export { AgentRuntimeError, agentError, normalizeAgentError, type AgentError, type AgentErrorCode } from "./protocol/errors.js";
-export { createAgentEventBuffer, type AgentEvent, type AgentEventEmitter, type AgentEventBufferHandle } from "./protocol/events.js";
+export {
+  AgentRuntimeError,
+  agentError,
+  normalizeAgentError,
+  type AgentError,
+  type AgentErrorCode,
+} from "./protocol/errors.js";
+export {
+  createAgentEventBuffer,
+  type AgentEvent,
+  type AgentEventEmitter,
+  type AgentEventBufferHandle,
+} from "./protocol/events.js";
 export {
   AGENT_RUN_MODES,
   parseAgentRunMode,
@@ -256,7 +283,12 @@ export {
   type AgentSubmitOptions,
 } from "./protocol/input.js";
 export type { AgentPermissionDenial, AgentStopReason, AgentTurnResult } from "./protocol/result.js";
-export type { AgentLoopState, AgentLoopTransition, AgentLoopTransitionReason, AgentSessionState } from "./protocol/state.js";
+export type {
+  AgentLoopState,
+  AgentLoopTransition,
+  AgentLoopTransitionReason,
+  AgentSessionState,
+} from "./protocol/state.js";
 export type { AgentRuntimeConfig } from "./runtime/AgentRuntimeConfig.js";
 export type {
   AgentLegacyModelRuntime,

@@ -347,18 +347,7 @@ export type InProcessGatewayOptions = {
   sdkSessionDefaults?: boolean;
   turnLimits?: {
     maxTurns?: number;
-    maxBudgetUsd?: number;
   };
-  taskBudgetSnapshot?: (input: {
-    sessionKey: string;
-    projectKey?: string;
-  }) => Promise<{ totalUsd: number; spentUsd: number } | undefined> | { totalUsd: number; spentUsd: number } | undefined;
-  recordTaskBudgetSpend?: (input: {
-    sessionKey: string;
-    projectKey?: string;
-    runId: string;
-    turnSpentUsd: number;
-  }) => Promise<void> | void;
   listRecoveredUserDialogs?: (
     input: GatewayListUserDialogsInput,
   ) => Promise<GatewayRecoveredUserDialog[]> | GatewayRecoveredUserDialog[];
@@ -484,14 +473,8 @@ function validateGatewayTurnLimits(limits: InProcessGatewayOptions["turnLimits"]
       "turnLimits.maxTurns must be a positive safe integer.",
     );
   }
-  if (limits.maxBudgetUsd !== undefined && (
-    !Number.isFinite(limits.maxBudgetUsd) || limits.maxBudgetUsd <= 0
-  )) {
-    throw new DialogGatewayError(
-      "INVALID_GATEWAY_TURN_LIMIT",
-      "turnLimits.maxBudgetUsd must be a positive finite number.",
-    );
-  }
+  const removedBudget = validateRemovedBudgetOptions(limits);
+  if (removedBudget) throw new DialogGatewayError("UNSUPPORTED_BUDGET_OPTION", removedBudget);
 }
 
 type PendingAsyncHook = {
@@ -807,12 +790,12 @@ export class InProcessGateway implements Gateway {
       yield { type: "error", runId: input.runId, code: "INVALID_TRUSTED_CONTEXT", message: invalidTrustedContext, recoverable: true };
       return;
     }
-    const invalidMaxBudget = validateGatewayMaxBudget(input);
-    if (invalidMaxBudget) {
+    const invalidBudgetOptions = validateRemovedBudgetOptions(input);
+    if (invalidBudgetOptions) {
       yield {
         type: "error",
-        code: "INVALID_MAX_BUDGET_USD",
-        message: invalidMaxBudget,
+        code: "UNSUPPORTED_BUDGET_OPTION",
+        message: invalidBudgetOptions,
         recoverable: true,
       };
       return;
@@ -1130,54 +1113,6 @@ export class InProcessGateway implements Gateway {
         });
         return;
       }
-    }
-    let taskBudget: { totalUsd: number; spentUsd: number } | undefined;
-    if (this.options.taskBudgetSnapshot) {
-      try {
-        taskBudget = await this.options.taskBudgetSnapshot({
-          sessionKey: input.sessionKey,
-          projectKey: input.projectKey,
-        });
-        if (turnCompletion?.signal.aborted) {
-          releasePreflight();
-          yield await persistPreflightEvent({ type: "turn_completed", runId, usage: {}, finishReason: "aborted_streaming" });
-          return;
-        }
-      } catch (error) {
-        releasePreflight();
-        yield await persistPreflightEvent({
-          type: "error",
-          runId,
-          code: error instanceof DialogGatewayError ? error.code : "TASK_BUDGET_UNAVAILABLE",
-          message: error instanceof Error ? error.message : String(error),
-          recoverable: true,
-        });
-        return;
-      }
-      if (taskBudget && taskBudget.spentUsd >= taskBudget.totalUsd) {
-        releasePreflight();
-        const message = `Reached Gateway-owned taskBudget.total ($${taskBudget.totalUsd.toFixed(6)}) after spending $${taskBudget.spentUsd.toFixed(6)}.`;
-        yield await persistPreflightEvent({
-          type: "error",
-          runId,
-          code: "agent_task_budget_reached",
-          message,
-          recoverable: false,
-          userHint: "Increase taskBudget.total or start a new SDK session with a larger budget.",
-        });
-        yield await persistPreflightEvent({ type: "turn_completed", runId, usage: {}, finishReason: "task_budget" });
-        return;
-      }
-    } else if (input.sdkSessionConfig?.taskBudget) {
-      releasePreflight();
-      yield await persistPreflightEvent({
-        type: "error",
-        runId,
-        code: "CAPABILITY_UNAVAILABLE",
-        message: "Gateway task-budget accounting is unavailable.",
-        recoverable: true,
-      });
-      return;
     }
     try {
       await this.options.clearRecoveredUserDialogs?.({
@@ -1551,11 +1486,6 @@ export class InProcessGateway implements Gateway {
               ...(operationDeadline ? { operationDeadline } : {}),
             },
             maxTurns: capGatewayTurnLimit(input.maxTurns, this.options.turnLimits?.maxTurns),
-            maxBudgetUsd: capGatewayTurnLimit(input.maxBudgetUsd, this.options.turnLimits?.maxBudgetUsd),
-            ...(taskBudget ? {
-              taskBudgetUsd: taskBudget.totalUsd,
-              initialTaskBudgetSpentUsd: taskBudget.spentUsd,
-            } : {}),
             runMode,
             permissionMode,
             basePermissionMode,
@@ -1646,14 +1576,6 @@ export class InProcessGateway implements Gateway {
           }
           if (event.type === "model_event" && event.event.type === "request_started") {
             actualRequestModel = event.event.model;
-          }
-          if (event.type === "turn_completed" && event.result.budget?.taskBudgetUsd !== undefined) {
-            await this.options.recordTaskBudgetSpend?.({
-              sessionKey: input.sessionKey,
-              projectKey: input.projectKey,
-              runId,
-              turnSpentUsd: event.result.budget.turnSpentUsd,
-            });
           }
           if (event.type === "model_event" && event.event.type === "request_started"
             && lastEmittedModel !== `${event.event.provider}\0${event.event.model}`) {
@@ -3080,11 +3002,9 @@ function validateGatewayPermissionModes(input: GatewaySubmitTurnInput): string |
   return undefined;
 }
 
-function validateGatewayMaxBudget(input: GatewaySubmitTurnInput): string | undefined {
-  const value = input.maxBudgetUsd;
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-    return "maxBudgetUsd must be a positive finite number.";
+function validateRemovedBudgetOptions(input: object): string | undefined {
+  for (const field of ["maxBudgetUsd", "taskBudget", "taskBudgetUsd", "initialTaskBudgetSpentUsd"]) {
+    if (field in input) return `${field} is no longer supported. Use a PostModelInvocation hook.`;
   }
   return undefined;
 }
@@ -3299,28 +3219,8 @@ function validateSdkSessionConfig(config: GatewaySessionSdkConfig): void {
       "userDialogKinds must be a non-empty unique array containing only input, select, confirm, or form.",
     );
   }
-  if (config.taskBudget !== undefined
-    && (typeof config.taskBudget !== "object" || config.taskBudget === null
-      || !Number.isFinite(config.taskBudget.total) || config.taskBudget.total <= 0)) {
-    throw new DialogGatewayError("INVALID_SDK_SESSION_CONFIG", "taskBudget.total must be a positive finite USD amount.");
-  }
-  if (config.taskBudget?.scope !== undefined
-    && config.taskBudget.scope !== "session" && config.taskBudget.scope !== "project") {
-    throw new DialogGatewayError("INVALID_SDK_SESSION_CONFIG", "taskBudget.scope must be session or project when provided.");
-  }
-  if (config.taskBudget?.projectRetentionMs !== undefined
-    && (!Number.isSafeInteger(config.taskBudget.projectRetentionMs) || config.taskBudget.projectRetentionMs <= 0)) {
-    throw new DialogGatewayError(
-      "INVALID_SDK_SESSION_CONFIG",
-      "taskBudget.projectRetentionMs must be a positive safe integer in milliseconds.",
-    );
-  }
-  if (config.taskBudget?.projectRetentionMs !== undefined && config.taskBudget.scope !== "project") {
-    throw new DialogGatewayError(
-      "INVALID_SDK_SESSION_CONFIG",
-      "taskBudget.projectRetentionMs requires taskBudget.scope to be project.",
-    );
-  }
+  const removedBudget = validateRemovedBudgetOptions(config);
+  if (removedBudget) throw new DialogGatewayError("UNSUPPORTED_BUDGET_OPTION", removedBudget);
   if (config.settings !== undefined) {
     if (!config.settings || typeof config.settings !== "object" || Array.isArray(config.settings)) {
       throw new DialogGatewayError("INVALID_SDK_SETTINGS", "settings must be an object.");

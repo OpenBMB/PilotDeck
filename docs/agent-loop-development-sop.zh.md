@@ -4,6 +4,9 @@
 适用范围：PilotDeck AgentLoop 的新模块、sidecar、跨语言 adapter，以及 StaffDeck、DSH 或其他宿主的接入。
 维护者：Agent Runtime 团队
 
+AgentLoop 生产执行统一使用 sidecar（默认 stdio，可选 TCP），不提供 native 回退。
+动态宿主参数通过 [AgentLoop sidecar 扩展输入](agent-loop-sidecar-input.zh.md) 注册和传递。
+
 本 SOP 规定一次模块接入从需求到发布的执行顺序。它不替代通信协议和架构文档：
 
 - [Module Communication SOP](pilotdeck-module-communication-sop.zh.md) 定义 wire protocol、身份、状态、终态和恢复语义；
@@ -31,6 +34,32 @@
 
 产物：`scope.md` 或设计任务单，包含 ownership 图、状态边界和明确的非目标。
 
+### 目录与装配约定
+
+循环入口、跨阶段契约及终态收尾留在 `loop/`；模型请求与压缩支持归入 `loop/model/`，工具批次和消息处理归入 `loop/tools/`，恢复阶段及其 run 级状态归入 `loop/recovery/`。
+
+`loop/AgentTurnCapabilities.ts` 只定义消费契约、能力与 NOOP context 标记及识别函数。默认策略、NullContextRuntime、计费包装、工具上下文及端口适配在 `runtime/createSidecarAgentTurnCapabilities.ts` 装配；装配侧引用契约，契约不运行时引用默认实现。共享标记只定义一次，保留端口方法的 this 绑定与冻结行为。
+
+宿主 runner 工厂类型位于 `runtime/AgentLoopRuntimeFactory.ts`。目录调整不改变 sidecar wire、请求和恢复顺序或状态生命周期，也不将策略收拢到 AgentSession。
+
+### AgentLoop 恢复与收尾的内部边界
+
+| 组件 | 职责与状态所有权 |
+| --- | --- |
+| RequestPreparation | 准备、压缩与路由，报告工作消息窗口及 context_overflow |
+| RunRecovery | 按 run 持有恢复计数、临时提示、大文件和工具失败状态；产出恢复事件及 proceed / retry / stop 决定 |
+| AgentLoop | 持有工作消息窗口和统计，应用恢复返回值，决定 continue / return；负责取消、预算、Stop 钩子、结构化输出完成和轮次上限 |
+| TurnFinalizer | 合并统计和停止说明，执行 capture，发 turn_failed / turn_completed；不决定重试、不完成宿主 Session |
+
+恢复阶段依次为：请求准备 overflow → 模型流直接抛错（取消检查优先）或响应完整性检查 → 提交前输出修复 → assistant 消息保存 → 模型 error 事件恢复 → 无工具时的自然结束前恢复，或工具结果保存后的恢复。
+
+- 请求准备和模型错误恢复共享紧急压缩失败生成器；直接抛错保持立即终止，不进入 error 事件的重试策略。
+- 工具批次先配对、注解、发事件并保存结果，再按“已判定大文件修复 → 生命周期阻断 → 参数修复 → 宽限/熔断 → 进展重置”应用恢复决定。持久化失败不能继续模型请求。
+- 请求准备与恢复阶段的停止共用 `TurnStopOutcome`，主循环调用 `completeStop`；压缩超限的停止转换归属 `loop/compaction/stopAfterCompactionOverflow.ts`。Recovery 不依赖 finalizer 或完整 run，消息窗口显式传入和返回；模型 token cap 与校准仍由模型状态模块管理。
+- `completedAt` 在各分支原有时点采样；`includeStructuredOutput`、`captureErrored`、`failure` 显式传递。空输出耗尽仍可为 success 且 captureErrored=true，不能按结果类型推导 capture 标记。
+- 直接抛错路径在 StopFailure 生命周期及 stop_failure 事件之后读取取消状态。此时取消可改变展示状态，但不追溯改变已选定的错误终态。
+- 恢复状态随 run 创建；成功工具进展仅重置原策略允许的计数。临时恢复提示不作为 durable 消息保存；宿主仍拥有持久历史。
+
 ## 2. 参考模块分层：DSH v0.1.2-alpha.2
 
 PilotDeck 的模块划分参考 DeepSeek Harness DSH `v0.1.2-alpha.2` 的能力族设计，但不复制 DSH 的包名或 Cordis 实现。接入时应先确定功能属于哪一层，再决定它是 AgentLoop port、宿主 module 还是应用组合层。
@@ -38,7 +67,7 @@ PilotDeck 的模块划分参考 DeepSeek Harness DSH `v0.1.2-alpha.2` 的能力�
 | DSH 能力族 | 典型职责 | PilotDeck 对应边界 | 接入规则 |
 | --- | --- | --- | --- |
 | `core` | scope、session、system-prompt、tools、agent、agent-loop | AgentLoop 核心和宿主 session/context/tool port | 核心只消费 port；不依赖具体 provider |
-| `llm` | 消息词汇、LLM registry、provider adapter、retry、token meter | `ModelExecutionPort`、`AgentTurnRoutingPort`、`ModelMetadataPort`、`ModelBudgetPort`、`AuxiliaryModelPort` 和 model module | provider 协议只在 adapter 内转换为 canonical model request/events；Router 只是可选兼容 facade |
+| `llm` | 消息词汇、LLM registry、provider adapter、retry、token meter | `ModelExecutionPort`、`ModelRequestMaterializationPort`、`ModelMetadataPort`、`ModelBudgetPort`、`AuxiliaryModelPort` 和 model module | provider 协议只在 adapter 内转换为 canonical model request/events；Router 只是可选兼容 facade |
 | `context` | workspace 指令、文件/会话引用、时间和运行位置 | `AgentContextRuntime` / context module | 模型可见上下文由宿主组装并可恢复，sidecar 不自行拼接宿主提示词 |
 | `interaction` | approval、permission preset、user question、ask-user tool | permission module、交互能力和 `canPrompt` | 决策由宿主持有；未配置时不得默认放行 |
 | 执行能力族 | fs、shell、terminal、code-runtime、subprocess、sandbox、web、lsp、skill、subagent、jobs、workflow、goal、todo、plan、attachment、spill | capability/tool module | 通过 `ToolPort` 或 capability descriptor 暴露；副作用、并发和超时由宿主执行层控制 |
@@ -78,7 +107,7 @@ AgentLoop-facing model contract 按以下依赖方向固定：
         -> AgentLoop
 ```
 
-`ModelExecutionPort` 是核心必需能力；`AgentTurnRoutingPort`、metadata、budget 和 auxiliary port 可分别注入，不能通过一个宽
+`ModelExecutionPort` 是核心必需能力；`ModelRequestMaterializationPort`、metadata、budget 和 auxiliary port 可分别注入，不能通过一个宽
 `tools`/`router` 对象间接暴露。Router 可以为 legacy/native composition 提供默认 adapter，但不再是 AgentLoop 执行模型
 的必需 owner。这里的 no-Router 仅适用于直接构造 capabilities 的 AgentLoop consumer；`AgentRuntimeDependencies` 和
 完整 session/Gateway composition 仍保留 Router 作为 legacy 必填资源。显式 execution port 存在时，AgentLoop 不得读取

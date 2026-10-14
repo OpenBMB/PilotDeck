@@ -563,16 +563,18 @@ if (["plan_mode_host_policy", "plan_mode_bypass_host_policy"].includes(scenario.
 }
 const gatewayEnv = {
   ...process.env,
-  ...(mode === "sidecar" ? {
-    PILOTDECK_AGENT_LOOP_TRANSPORT: "stdio",
-    PILOTDECK_AGENT_LOOP_SIDECAR_COMMAND: process.execPath,
-    PILOTDECK_AGENT_LOOP_SIDECAR_PATH: path.join(sidecarRoot, "dist/src/cli/pilotdeck-agent-loop-sidecar.js"),
-  } : {
-    PILOTDECK_AGENT_LOOP_TRANSPORT: "native",
-  }),
+  PILOTDECK_AGENT_LOOP_TRANSPORT: "stdio",
+  PILOTDECK_AGENT_LOOP_SIDECAR_COMMAND: process.execPath,
+  PILOTDECK_AGENT_LOOP_SIDECAR_PATH: path.join(sidecarRoot, "dist/src/cli/pilotdeck-agent-loop-sidecar.js"),
 };
-push("harness.proof", { state: "transport_selected", transport: mode === "sidecar" ? "stdio" : "native" });
+push("harness.proof", { state: "transport_selected", transport: "stdio" });
 
+let invocationHookServer;
+if (scenario.blockPostModelInvocation) {
+  const { HostedHookServer } = await importFrom(sourceRoot, "packages/sdk/dist/hook-server.js");
+  invocationHookServer = new HostedHookServer({ PostModelInvocation: [{ hooks: [() => ({ continue: false, stopReason: "Caller policy blocked invocation." })] }] });
+  scenario.sdkSessionConfig = { ...scenario.sdkSessionConfig, hooks: await invocationHookServer.start() };
+}
 const observedPersistenceProvider = createObservedPersistenceProvider();
 const local = createLocalGateway({
   projectRoot,
@@ -592,13 +594,13 @@ const local = createLocalGateway({
   ...(["sidecar_durable_compaction", "sidecar_full_request_compaction_budget", "sidecar_projected_request_compaction_budget"].includes(scenario.scenarioId)
     ? { compactionProviderFactory: () => createParityCompactionProvider() }
     : {}),
-  ...(mode === "sidecar" ? {
+  ...{
     agentLoopTransportObserver: {
       observe(observation) {
         push("harness.proof", { state: observation.type, ...observation });
       },
     },
-  } : {}),
+  },
 });
 const server = await startPilotDeckServer({
   gateway: local.gateway,
@@ -616,6 +618,7 @@ if (process.env.PARITY_SERVE_ONLY === "1") {
   });
   await server.close();
   await local.dispose();
+  await invocationHookServer?.close();
   if (!keepRuntime) await rm(runtimeRoot, { recursive: true, force: true });
   process.exit(0);
 }
@@ -796,7 +799,6 @@ try {
       : {}),
     runId,
     maxTurns: limits.maxTurns,
-    maxBudgetUsd: limits.maxBudgetUsd,
     timeoutMs: limits.deadlineMs,
   });
   const cancelAfterMs = limits.cancelAfterToolStartMs ?? limits.cancelAfterMs;
@@ -990,7 +992,7 @@ try {
     });
   }
   const durableStatusCount = transcriptEntries.filter((entry) =>
-    entry.type === "agent_status_message" && entry.event === "max_budget_reached"
+    entry.type === "agent_status_message" && entry.event === "lifecycle_blocked"
   ).length;
   const durableSteerCount = transcriptEntries.filter((entry) =>
     entry.type === "durable_message" && entry.message?.metadata?.queueItemId === (scenario.steer?.itemId ?? "parity-steer-1")
@@ -1012,7 +1014,7 @@ try {
     try {
       const history = await replayClient.request("read_session_messages", { sessionKey });
       replayedStatusCount = (history.messages ?? []).filter((message) =>
-        message.payload?.event === "max_budget_reached"
+        message.payload?.event === "lifecycle_blocked"
       ).length;
     } finally {
       replayClient.close();
@@ -1045,5 +1047,6 @@ try {
   controlClient.close();
   await server.close();
   await local.dispose();
+  await invocationHookServer?.close();
   if (!keepRuntime) await rm(runtimeRoot, { recursive: true, force: true });
 }

@@ -68,7 +68,7 @@ class SeedReadStateModel implements ModelRuntime {
   getProviderBaseUrl() { return undefined; }
 }
 
-for (const transport of ["native", "stdio"] as const) test(
+for (const transport of [undefined, "stdio"] as const) test(
   `createLocalGateway seed_read_state preserves ${transport} write freshness semantics`,
   async () => {
   const root = await mkdtemp(join(tmpdir(), "pilotdeck-sdk-seed-e2e-"));

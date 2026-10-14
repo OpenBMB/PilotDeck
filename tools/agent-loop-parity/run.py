@@ -1,4 +1,4 @@
-"""Run and compare PilotDeck native and sidecar AgentLoop adapters."""
+"""Run and compare PilotDeck sidecar AgentLoop adapters."""
 from __future__ import annotations
 
 import argparse
@@ -38,7 +38,7 @@ REQUIRED_GATEWAY_SCENARIOS = frozenset({
     "malformed_model_response", "stream_interruption", "cancel_during_tool", "deadline_during_tool",
     "multimodal_image_and_text", "allowed_read_files", "denied_read_files", "write_snapshot_resume", "auto_compact",
     "plan_mode_host_policy", "plan_mode_bypass_host_policy",
-    "sidecar_budget_limit", "sidecar_elicitation", "sidecar_elicitation_execution", "sidecar_sdk_tool_progress",
+    "sidecar_invocation_hook", "sidecar_elicitation", "sidecar_elicitation_execution", "sidecar_sdk_tool_progress",
     "sidecar_live_steer", "sidecar_durable_compaction", "sidecar_full_request_compaction_budget",
     "sidecar_projected_request_compaction_budget", "sidecar_seed_read_state", "sidecar_live_model_stream",
     "sidecar_model_metadata", "sidecar_empty_system_prompt", "sidecar_additional_working_directories",
@@ -63,11 +63,6 @@ BASELINE_COMPARISONS: dict[str, dict[str, Any]] = {
     # intentionally narrow: the visible timeout remains shared, while the
     # terminal fields below prove durable-before-visible for both transports.
     "deadline": {"mode": "extension", "allowedDifferencesByAdapter": {
-        "pilotdeck-current-native": [
-            {"path": "trace.partialOrder.left.durable_status_missing.turn_timeout[0]", "baseline": "durable_before_visible", "current": "missing"},
-            {"pathSuffix": "durableStopReason", "baseline": None, "current": "aborted_streaming"},
-            {"pathSuffix": "resultType", "baseline": None, "current": "aborted"},
-        ],
         "pilotdeck-current-sidecar": [
             {"path": "trace.partialOrder.left.durable_status_missing.turn_timeout[0]", "baseline": "durable_before_visible", "current": "missing"},
         ],
@@ -80,7 +75,7 @@ BASELINE_COMPARISONS: dict[str, dict[str, Any]] = {
     ]},
     "plan_mode_host_policy": {"mode": "unavailable", "reason": "main lacks the host-owned plan-mode lifecycle exercised by this scenario"},
     "plan_mode_bypass_host_policy": {"mode": "unavailable", "reason": "main lacks the host-owned plan-mode lifecycle exercised by this scenario"},
-    "sidecar_budget_limit": {"mode": "unavailable", "reason": "main Gateway has no ModelBudgetPort capability"},
+    "sidecar_invocation_hook": {"mode": "unavailable", "reason": "main has no PostModelInvocation lifecycle hook"},
     "sidecar_elicitation": {"mode": "unavailable", "reason": "main Gateway cannot advertise elicitation availability as a sidecar capability"},
     "sidecar_elicitation_execution": {"mode": "unavailable", "reason": "main Gateway cannot route host-backed elicitation through a sidecar capability"},
     "sidecar_sdk_tool_progress": {"mode": "unavailable", "reason": "main Gateway has no SDK session progress control"},
@@ -104,7 +99,7 @@ SAME_VERSION_COMPARISONS: dict[str, dict[str, Any]] = {
         {"pathSuffix": "durableStopReason", "baseline": "aborted_streaming", "current": None},
         {"pathSuffix": "resultType", "baseline": "aborted", "current": None},
     ]},
-    # Native and stdio sidecar continuable runs share model-visible behavior
+    # Sidecar continuable runs preserve model-visible behavior
     # but independently observe parent/child actors. The dedicated comparator
     # keeps actor-local core order and all semantic values strict while allowing
     # only the reviewed generated metadata and state insertion positions.
@@ -277,7 +272,7 @@ def declared_extension_matches(
 
 
 def scenario_for_adapter(scenario: dict[str, Any], adapter: str) -> dict[str, Any]:
-    if adapter != "pilotdeck-baseline-native":
+    if adapter != "pilotdeck-baseline-sidecar":
         return scenario
     comparison = baseline_comparison(scenario)
     expected = comparison.get("expected")
@@ -409,7 +404,7 @@ def adapter_env(scenario: dict[str, Any], mode: str, source: Path, mock: str, ou
         "PARITY_RUN_KEY": f"{mode}-{scenario['scenarioId']}-{ref.replace('/', '_')}",
         "PARITY_INVOCATION_ID": invocation_id,
     })
-    if mode in {"native", "sidecar"}:
+    if mode == "sidecar":
         env["PARITY_RUNTIME_ROOT"] = str(output.parent / ".runtime" / str(scenario["scenarioId"]))
     return env
 
@@ -433,8 +428,6 @@ def run_adapter(
         command = override
     elif surface == "gateway":
         command = f"node {shlex.quote(str(ROOT / 'adapters' / 'pilotdeck_gateway_impl.mjs'))}"
-    elif mode == "native":
-        command = f"node {shlex.quote(str(ROOT / 'adapters' / 'pilotdeck_native_impl.mjs'))}"
     else:
         command = f"{shlex.quote(sys.executable)} {shlex.quote(str(ROOT / 'adapters' / 'pilotdeck_sidecar_impl.py'))}"
     scenario_timeout = scenario.get("adapterTimeoutSeconds")
@@ -489,7 +482,6 @@ def main() -> int:
     parser.add_argument("--surface", "--pilotdeck-surface", choices=("loop", "gateway"), default="gateway")
     parser.add_argument("--scenario-file", type=Path, default=ROOT / "scenarios.json")
     parser.add_argument("--output", type=Path, default=ROOT / "artifacts")
-    parser.add_argument("--pilotdeck-native-cmd")
     parser.add_argument("--pilotdeck-sidecar-cmd")
     parser.add_argument("--adapter-timeout-seconds", type=float, default=30)
     args = parser.parse_args()
@@ -515,7 +507,6 @@ def main() -> int:
                     jobs: dict[str, tuple[str, Path, str, str | None]] = {}
                     if args.comparison in {"same-version", "both"}:
                         jobs.update({
-                            "pilotdeck-current-native": ("native", args.pilotdeck_root, "working-tree", args.pilotdeck_native_cmd),
                             "pilotdeck-current-sidecar": ("sidecar", args.pilotdeck_root, "working-tree", args.pilotdeck_sidecar_cmd),
                         })
                     if args.comparison in {"baseline", "both"}:
@@ -524,8 +515,7 @@ def main() -> int:
                             not_applicable.append(f"{sid}: {reason}")
                         else:
                             jobs.update({
-                                "pilotdeck-baseline-native": ("native", baseline, args.pilotdeck_baseline, args.pilotdeck_native_cmd),
-                                "pilotdeck-current-native": ("native", args.pilotdeck_root, "working-tree", args.pilotdeck_native_cmd),
+                                "pilotdeck-baseline-sidecar": ("sidecar", baseline, args.pilotdeck_baseline, args.pilotdeck_sidecar_cmd),
                                 "pilotdeck-current-sidecar": ("sidecar", args.pilotdeck_root, "working-tree", args.pilotdeck_sidecar_cmd),
                             })
                     traces: dict[str, Path] = {}
@@ -540,9 +530,7 @@ def main() -> int:
                         for failure in validate_trace_expectations(load_trace(trace_path), oracle_scenario, "pilotdeck", name):
                             oracle_failures.append(f"{sid}/{name}: {failure.path} expected={failure.left!r} actual={failure.right!r}")
                     comparisons = [
-                        ("PilotDeck", "pilotdeck-current-native", "pilotdeck-current-sidecar", False),
-                        ("PilotDeck baseline drift", "pilotdeck-baseline-native", "pilotdeck-current-native", True),
-                        ("PilotDeck baseline sidecar drift", "pilotdeck-baseline-native", "pilotdeck-current-sidecar", True),
+                        ("PilotDeck baseline sidecar drift", "pilotdeck-baseline-sidecar", "pilotdeck-current-sidecar", True),
                     ]
                     for label, left_name, right_name, is_baseline in comparisons:
                         if left_name not in traces or right_name not in traces:

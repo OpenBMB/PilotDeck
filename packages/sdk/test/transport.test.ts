@@ -1597,7 +1597,7 @@ test("query rejects unsupported Claude option fields instead of silently ignorin
   for (const key of ["agent", "pathToClaudeCodeExecutable"]) {
     const run = query({
       prompt: "hello",
-      options: { gatewayUrl: "ws://fake", authToken: "token", [key]: key === "maxBudgetUsd" ? 1 : true } as any,
+      options: { gatewayUrl: "ws://fake", authToken: "token", [key]: true } as any,
     });
     await assert.rejects(() => run.next(), (error: unknown) => (error as any)?.code === "unsupported_capability");
   }
@@ -1714,92 +1714,11 @@ test("query rejects malformed session-scoped skills before opening the Gateway s
   }
 });
 
-class BudgetWebSocket extends FakeWebSocket {
-  static maxBudgetUsd: unknown;
-  static taskBudget: unknown;
-
-  override send(raw: string): void {
-    const frame = JSON.parse(raw);
-    if (frame.method === "submit_turn") {
-      BudgetWebSocket.maxBudgetUsd = frame.params.maxBudgetUsd;
-      BudgetWebSocket.taskBudget = frame.params.sdkSessionConfig?.taskBudget;
-    }
-    super.send(raw);
+test("query rejects all removed budget parameters before connecting", async () => {
+  for (const field of ["maxBudgetUsd", "taskBudget", "taskBudgetUsd", "initialTaskBudgetSpentUsd"]) {
+    const run = query({ prompt: "hello", options: { gatewayUrl: "ws://fake", authToken: "token", [field]: 1 } });
+    await assert.rejects(() => run.next(), { code: "validation_error", message: new RegExp(`${field}.*PostModelInvocation`) });
   }
-}
-
-test("query forwards maxBudgetUsd to the Gateway-owned turn envelope", async () => {
-  BudgetWebSocket.maxBudgetUsd = undefined;
-  (globalThis as any).WebSocket = BudgetWebSocket;
-  const run = query({
-    prompt: "hello",
-    options: { gatewayUrl: "ws://fake", authToken: "token", maxBudgetUsd: 0.125 },
-  });
-  for await (const _event of run) { /* consume */ }
-  assert.equal(BudgetWebSocket.maxBudgetUsd, 0.125);
-});
-
-test("query rejects an invalid maxBudgetUsd before connecting", async () => {
-  (globalThis as any).WebSocket = FakeWebSocket;
-  const run = query({
-    prompt: "hello",
-    options: { gatewayUrl: "ws://fake", authToken: "token", maxBudgetUsd: 0 },
-  });
-  await assert.rejects(() => run.next(), { code: "validation_error" });
-});
-
-test("query forwards taskBudget through Gateway-owned session config", async () => {
-  BudgetWebSocket.taskBudget = undefined;
-  (globalThis as any).WebSocket = BudgetWebSocket;
-  const run = query({
-    prompt: "hello",
-    options: {
-      gatewayUrl: "ws://fake",
-      authToken: "token",
-      taskBudget: { total: 0.5, scope: "project", projectRetentionMs: 60_000 },
-    },
-  });
-  for await (const _event of run) { /* consume */ }
-  assert.deepEqual(BudgetWebSocket.taskBudget, {
-    total: 0.5,
-    scope: "project",
-    projectRetentionMs: 60_000,
-  });
-});
-
-test("query rejects an invalid taskBudget before connecting", async () => {
-  (globalThis as any).WebSocket = FakeWebSocket;
-  const run = query({
-    prompt: "hello",
-    options: { gatewayUrl: "ws://fake", authToken: "token", taskBudget: { total: 0 } },
-  });
-  await assert.rejects(() => run.next(), { code: "validation_error" });
-});
-
-test("query rejects an unknown taskBudget scope before connecting", async () => {
-  (globalThis as any).WebSocket = FakeWebSocket;
-  const run = query({
-    prompt: "hello",
-    options: {
-      gatewayUrl: "ws://fake",
-      authToken: "token",
-      taskBudget: { total: 0.5, scope: "workspace" as any },
-    },
-  });
-  await assert.rejects(() => run.next(), { code: "validation_error" });
-});
-
-test("query rejects taskBudget retention outside a project scope before connecting", async () => {
-  (globalThis as any).WebSocket = FakeWebSocket;
-  const run = query({
-    prompt: "hello",
-    options: {
-      gatewayUrl: "ws://fake",
-      authToken: "token",
-      taskBudget: { total: 0.5, projectRetentionMs: 60_000 },
-    },
-  });
-  await assert.rejects(() => run.next(), { code: "validation_error" });
 });
 
 class ContextUsageWebSocket extends FakeWebSocket {

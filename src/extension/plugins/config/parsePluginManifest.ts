@@ -10,6 +10,7 @@ export function parsePluginManifest(raw: unknown): PilotDeckPluginManifest {
 
   return {
     name: raw.name,
+    ...(raw.agentLoop === undefined ? {} : { agentLoop: parseLoopEntry(raw.agentLoop) }),
     version: stringOrUndefined(raw.version),
     description: stringOrUndefined(raw.description),
     commands: stringOrStringArray(raw.commands),
@@ -55,4 +56,11 @@ function stringOrStringArray(value: unknown): string | string[] | undefined {
 
 function parseMarketplaceSource(value: unknown): "marketplace" | "git" | "zip" | "mcpb" | undefined {
   return value === "marketplace" || value === "git" || value === "zip" || value === "mcpb" ? value : undefined;
+}
+
+function parseLoopEntry(raw: unknown): { apiVersion: 2; entry: string } {
+  if (!isRecord(raw) || raw.apiVersion !== 2 || typeof raw.entry !== "string" || !raw.entry.trim()) {
+    throw new Error("Plugin agentLoop requires apiVersion: 2 and an ESM entry.");
+  }
+  return { apiVersion: 2, entry: raw.entry };
 }

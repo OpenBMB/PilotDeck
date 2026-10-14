@@ -5,7 +5,7 @@ import type {
   AgentSessionConfigureContext,
   AgentSessionDisposer,
   CreateAgentSessionOptions,
-  NativeSubagentContinuationHost,
+  SubagentSessionHost,
   SubagentContinuationManager,
 } from "../agent/index.js";
 import { bindSubagentContinuationPort } from "../agent/index.js";
@@ -17,7 +17,7 @@ import {
 
 export type SessionSubagentContinuationRuntime = {
   provider: string;
-  host: Pick<NativeSubagentContinuationHost, "bindParent">;
+  host: Pick<SubagentSessionHost, "bindParent">;
   manager: Pick<SubagentContinuationManager, "start" | "followup" | "drainDescendants">;
 };
 
@@ -38,7 +38,7 @@ export type AttachSessionSubagentContinuationOptions = Pick<
 /**
  * Attaches the continuable-subagent tool consumer to one exact AgentHandle.
  *
- * The manager owns child activation and teardown; the native host owns child
+ * The manager owns child activation and teardown; the session host owns child
  * session construction. This bundle owns only parent binding and the two
  * session-local tool registrations, releasing them in reverse order.
  */

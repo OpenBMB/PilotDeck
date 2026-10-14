@@ -122,42 +122,42 @@ test("native discovery routes two SOPs, leaves no-match ordinary, rejects invisi
         },
         tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
       },
-      agentLoopFactory: (input) => new SopAgentLoop(input.config, input.capabilities, input.seedState, {
+      agentLoopFactory: (input) => new SopAgentLoop(input.config, input.sidecarModules, input.seedState, {
         profile,
         bundle: BUNDLE,
         client,
         stateStore: new SopStateStore(join(root, "sessions")),
-        runnerFactory: ({ capabilities }) => ({
+        runnerFactory: ({ sidecarModules }) => ({
           snapshotFileState: () => ({}),
           async *run(runInput) {
-            const tools = capabilities.toolExecution.list().map((tool) => tool.name);
-            const prepared = await capabilities.contextPreparation.prepareForModel({
-              sessionId: runInput.sessionId,
-              turnId: runInput.turnId,
+            const tools = sidecarModules.capability.execution.list().map((tool) => tool.name);
+            const prepared = await sidecarModules.context!.execution.prepareForModel({
+              sessionId: runInput.turn.sessionId,
+              turnId: runInput.turn.turnId,
               cwd: root,
               provider: "test",
               model: "test-model",
               permissionMode: "bypassPermissions",
               additionalWorkingDirectories: [],
-              messages: runInput.messages,
+              messages: runInput.turn.messages,
               tools: [],
             } as never);
             const prompt = [
               prepared.systemPrompt ?? "",
               ...(prepared.systemPromptParts ?? []),
             ].join("\n");
-            observations.push({ sessionId: runInput.sessionId, tools, prompt });
+            observations.push({ sessionId: runInput.turn.sessionId, tools, prompt });
             if (tools.includes('submit_step_result')) {
-              const results = await capabilities.toolExecution.executeAll([
+              const results = await sidecarModules.capability.execution.executeAll([
                 { id: 'discovery-result', name: 'submit_step_result', input: { status: 'awaiting_user', replyFragment: 'Please provide the next input.' } },
-              ], { sessionId: runInput.sessionId, turnId: runInput.turnId, cwd: root } as never,
-              { sessionId: runInput.sessionId, turnId: runInput.turnId, runId: 'fixture-run', operationId: 'fixture-op' });
+              ], { sessionId: runInput.turn.sessionId, turnId: runInput.turn.turnId, cwd: root } as never,
+              { sessionId: runInput.turn.sessionId, turnId: runInput.turn.turnId, runId: 'fixture-run', operationId: 'fixture-op' });
               assert.equal(results[0]?.type, 'success');
             }
             const result = {
               type: "success" as const,
-              sessionId: runInput.sessionId,
-              turnId: runInput.turnId,
+              sessionId: runInput.turn.sessionId,
+              turnId: runInput.turn.turnId,
               stopReason: "completed" as const,
               usage: {},
               permissionDenials: [],
@@ -165,8 +165,8 @@ test("native discovery routes two SOPs, leaves no-match ordinary, rejects invisi
               startedAt: "2026-09-22T00:00:00.000Z",
               completedAt: "2026-09-22T00:00:01.000Z",
             };
-            yield { type: "turn_completed", sessionId: runInput.sessionId, turnId: runInput.turnId, result };
-            return { result, messages: runInput.messages };
+            yield { type: "turn_completed", sessionId: runInput.turn.sessionId, turnId: runInput.turn.turnId, result };
+            return { result, messages: runInput.turn.messages };
           },
         }),
       }),

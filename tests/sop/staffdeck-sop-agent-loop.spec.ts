@@ -1,3 +1,5 @@
+import { HookRuntime } from "../../src/extension/hooks/execution/HookRuntime.js";
+import { LifecycleRuntime } from "../../src/lifecycle/index.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -120,7 +122,7 @@ test("SOP loop admits a completed step only after a PilotDeck tool result", asyn
         ports: { model, tools: toolPort(lookup) },
         tools: { registry: { list: () => [lookup] } as never, scheduler: { executeAll: async () => [] } as never },
       },
-      agentLoopFactory: (input) => new SopAgentLoop(input.config, input.capabilities, input.seedState, {
+      agentLoopFactory: (input) => new SopAgentLoop(input.config, input.sidecarModules, input.seedState, {
         profile,
         bundle: BUNDLE,
         client,
@@ -656,7 +658,7 @@ test("an invalid owner contextMode is rejected before replacing SOP state or cre
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-for (const limit of ["maxBudgetUsd", "taskBudgetUsd", "maxTurns"] as const)
+for (const limit of ["maxTurns", "hook"] as const)
 test(`node switches preserve the parent ${limit} and aggregate usage`, async () => {
   const root = mkdtempSync(join(tmpdir(), "pilotdeck-sop-shared-budget-"));
   try {
@@ -680,18 +682,23 @@ test(`node switches preserve the parent ${limit} and aggregate usage`, async () 
       yield* yieldToolCall(`budget-${calls++}`, "submit_step_result", { status: "completed", replyFragment: "Done" });
       yield { type: "usage", usage: { inputTokens: 10, outputTokens: 5, nativeCost: 0.1 } };
     });
-    const session = createSopSession({ root, sessionId: "shared-budget", client, model });
+    let spent = 0;
+    const hooks = new HookRuntime({ PostModelInvocation: [{ hooks: [{ type: "callback", name: "caller-budget" }] }] });
+    hooks.getCallbackExecutor().register("caller-budget", ({ hookInput }) => {
+      spent += (hookInput.accounting as { knownCostUsd: number }).knownCostUsd;
+      return JSON.stringify(spent >= 0.15 ? { continue: false, stopReason: "caller limit" } : {});
+    });
+    const lifecycle = limit === "hook" ? new LifecycleRuntime(hooks) : undefined;
+    const session = createSopSession({ root, sessionId: "shared-budget", client, model, lifecycle });
     const events: AgentEvent[] = [];
     for await (const event of session.submit({ type: "text", text: "Start" },
-      { turnId: "budget-turn", [limit]: limit === "maxTurns" ? 1 : 0.15, initialTaskBudgetSpentUsd: 0.03 })) events.push(event);
+      { turnId: "budget-turn", ...(limit === "maxTurns" ? { maxTurns: 1 } : {}) })) events.push(event);
     assert.equal(calls, limit === "maxTurns" ? 1 : 2);
     assert.deepEqual(submitted, ["A"], "B cannot reset the parent budget and submit another result");
     const result = events.find(event => event.type === "turn_completed")?.result;
     assert.equal(result?.sessionId, "shared-budget");
-    assert.equal(result?.stopReason, limit === "maxTurns" ? "max_turns" : limit === "maxBudgetUsd" ? "max_budget" : "task_budget");
+    assert.equal(result?.stopReason, limit === "maxTurns" ? "max_turns" : "tool_error");
     assert.equal(result?.usage.inputTokens, limit === "maxTurns" ? 10 : 20);
-    assert.equal(result?.budget?.turnSpentUsd, limit === "maxTurns" ? undefined : 0.2);
-    if (limit === "taskBudgetUsd") assert.ok(Math.abs(result!.budget!.taskSpentUsd! - 0.23) < 1e-9);
     assert.equal((await new SopStateStore(join(root, "sessions")).status("shared-budget"))?.state.status, "active");
     await session.dispose();
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -1357,12 +1364,11 @@ test("SOP glue decorates an externally supplied AgentLoop runner through sidecar
         context: new DefaultContextRuntime(),
         tools: { registry: { list: () => [lookupTool()] } as never, scheduler: { executeAll: async () => [] } as never },
       },
-      agentLoopFactory: (input) => new SopAgentLoop(input.config, input.capabilities, input.seedState, {
+      agentLoopFactory: (input) => new SopAgentLoop(input.config, input.sidecarModules, input.seedState, {
         profile,
         bundle: BUNDLE,
         client,
         stateStore: new SopStateStore(join(root, "sessions")),
-        sidecarModules: input.sidecarModules,
         sidecarTransportContext: input.sidecarTransportContext,
         runnerFactory: (runnerInput) => {
           const modules = runnerInput.sidecarModules;
@@ -1373,17 +1379,17 @@ test("SOP glue decorates an externally supplied AgentLoop runner through sidecar
               const tools = modules.capability.execution.list();
               assert.ok(tools.some((tool) => tool.name === "submit_step_result"));
               await modules.context?.execution.prepareForModel({
-                sessionId: runInput.sessionId,
-                turnId: runInput.turnId,
+                sessionId: runInput.turn.sessionId,
+                turnId: runInput.turn.turnId,
                 cwd: root,
                 provider: "test",
                 model: "test-model",
                 permissionMode: "bypassPermissions",
                 additionalWorkingDirectories: [],
-                messages: runInput.messages,
+                messages: runInput.turn.messages,
                 tools: [],
               } as never);
-              const modelContext = { sessionId: runInput.sessionId, turnId: runInput.turnId, runId: "external-run" };
+              const modelContext = { sessionId: runInput.turn.sessionId, turnId: runInput.turn.turnId, runId: "external-run" };
               const offered = [
                 { name: "lookup_account", description: "lookup", parameters: { type: "object" } },
                 { name: "submit_step_result", description: "submit", parameters: { type: "object" } },
@@ -1398,14 +1404,14 @@ test("SOP glue decorates an externally supplied AgentLoop runner through sidecar
               })) {}
               const [submitted] = await modules.capability.execution.executeAll(
                 [{ id: "external-submit", name: "submit_step_result", input: { status: "completed", replyFragment: "External loop completed." } }],
-                { sessionId: runInput.sessionId, turnId: runInput.turnId, cwd: root } as never,
-                { sessionId: runInput.sessionId, turnId: runInput.turnId, runId: "external-run", operationId: "external-op" },
+                { sessionId: runInput.turn.sessionId, turnId: runInput.turn.turnId, cwd: root } as never,
+                { sessionId: runInput.turn.sessionId, turnId: runInput.turn.turnId, runId: "external-run", operationId: "external-op" },
               );
               assert.equal(submitted?.type, "success");
               const result = {
                 type: "success" as const,
-                sessionId: runInput.sessionId,
-                turnId: runInput.turnId,
+                sessionId: runInput.turn.sessionId,
+                turnId: runInput.turn.turnId,
                 stopReason: "completed" as const,
                 usage: {},
                 permissionDenials: [],
@@ -1413,7 +1419,7 @@ test("SOP glue decorates an externally supplied AgentLoop runner through sidecar
                 startedAt: "2026-09-18T00:00:00.000Z",
                 completedAt: "2026-09-18T00:00:01.000Z",
               };
-              yield { type: "turn_completed", sessionId: runInput.sessionId, turnId: runInput.turnId, result };
+              yield { type: "turn_completed", sessionId: runInput.turn.sessionId, turnId: runInput.turn.turnId, result };
               return { result, messages: [] };
             },
           };
@@ -1651,7 +1657,8 @@ test("interrupted model output cannot submit or advance the SOP", async () => {
     }
 
     assert.equal(submits, 0);
-    assert.equal(events.find((event) => event.type === "turn_completed")?.result.type, "aborted");
+    assert.equal(events.find((event) => event.type === "turn_completed")?.result.type, "aborted",
+      JSON.stringify(events.filter(event => event.type === "turn_failed" || event.type === "turn_completed")));
     const state = await new SopStateStore(join(root, "sessions")).status("stream-interruption");
     assert.equal(state?.state.status, "active");
     assert.equal(await new SopStateStore(join(root, "sessions")).replyDelivery("stream-interruption"), undefined);
@@ -2168,6 +2175,7 @@ function createSopSession(input: {
   authorityPort?: SopCapabilityAuthorityPort;
   bundle?: StaffDeckSopBundle;
   contextMode?: "new_session" | "inherit";
+  lifecycle?: LifecycleRuntime;
   initialMessages?: import("../../src/model/index.js").CanonicalMessage[];
 }) {
   const profile: StaffDeckSopRuntimeConfig = {
@@ -2183,6 +2191,7 @@ function createSopSession(input: {
     sessionId: input.sessionId,
     ...(input.initialMessages ? { initialState: { ...createInitialAgentSessionState(input.sessionId), messages: input.initialMessages } } : {}),
     config: {
+      agentLoop: { preset: "legacy" },
       provider: "test",
       model: "test-model",
       cwd: input.root,
@@ -2193,11 +2202,12 @@ function createSopSession(input: {
     dependencies: {
       router: {} as never,
       ports: { model: input.model, tools: input.tools ?? toolPort(lookup) },
+      lifecycle: input.lifecycle,
       ...(input.context ? { context: input.context } : {}),
       tools: { registry: { list: () => [lookup] } as never, scheduler: { executeAll: async () => [] } as never },
     },
     transcript: input.transcript,
-    agentLoopFactory: (factoryInput) => new SopAgentLoop(factoryInput.config, factoryInput.capabilities, factoryInput.seedState, {
+    agentLoopFactory: (factoryInput) => new SopAgentLoop(factoryInput.config, factoryInput.sidecarModules, factoryInput.seedState, {
       profile,
       bundle: input.bundle ?? BUNDLE,
       client: input.client,

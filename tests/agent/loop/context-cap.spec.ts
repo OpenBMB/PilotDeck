@@ -1,8 +1,9 @@
+import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { createAgentEventBuffer, type AgentEvent } from "../../../src/agent/protocol/events.js";
-import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRouterRuntime, AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
 import { TokenBudgetManager } from "../../../src/context/budget/TokenBudgetManager.js";
@@ -77,6 +78,7 @@ test("agent loop respects agent maxContextTokens before and after routing", asyn
   };
 
   const config: AgentRuntimeConfig = {
+    agentLoop: { preset: "legacy" },
     provider: "openai",
     model: "model-a",
     cwd: "/workspace/project",
@@ -125,18 +127,20 @@ test("agent loop respects agent maxContextTokens before and after routing", asyn
     },
   };
 
-  const loop = AgentLoop.fromDependencies(config, dependencies);
+  const loop = createTestAgentLoop(config, dependencies);
 
   const events: AgentEvent[] = [];
   for await (const event of loop.run({
-    sessionId: "session-1",
-    turnId: "turn-1",
-    messages: [
+    turn: {
+      sessionId: "session-1",
+      turnId: "turn-1",
+      messages: [
       {
         role: "user",
         content: [{ type: "text", text: "hello" }],
       },
-    ],
+    ]
+    }
   })) {
     events.push(event);
   }
@@ -210,7 +214,7 @@ test("post-routing compaction preserves the prepared route and reuses it for str
     },
     stream: async function* (): AsyncIterable<CanonicalModelEvent> {},
   };
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "openai",
     model: "default",
     cwd: "/workspace/project",
@@ -233,9 +237,11 @@ test("post-routing compaction preserves the prepared route and reuses it for str
   });
 
   for await (const _event of loop.run({
-    sessionId: "route-stability-session",
-    turnId: "route-stability-turn",
-    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
+    turn: {
+      sessionId: "route-stability-session",
+      turnId: "route-stability-turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }]
+    }
   })) {}
 
   assert.deepEqual(decisions, ["route-a"]);
@@ -280,7 +286,13 @@ test("pre-route compaction carries calibration for an explicit model override", 
     },
     stream: async function* (): AsyncIterable<CanonicalModelEvent> {},
   };
-  const loop = AgentLoop.fromDependencies({
+  const calibration = {
+    provider: "override-provider",
+    model: "override-model",
+    actualInputTokens: 100,
+    estimatedInputTokens: 90,
+  };
+  const loop = createTestAgentLoop({
     provider: "default-provider",
     model: "default-model",
     cwd: "/workspace/project",
@@ -296,21 +308,18 @@ test("pre-route compaction carries calibration for an explicit model override", 
     router,
     context,
     tools: { registry: new ToolRegistry(), scheduler: { async executeAll() { return []; } } },
-  });
-  const calibration = {
-    provider: "override-provider",
-    model: "override-model",
-    actualInputTokens: 100,
-    estimatedInputTokens: 90,
-  };
-  (loop as unknown as { tokenCalibrationByRoute: Map<string, unknown> }).tokenCalibrationByRoute
-    .set("override-provider\u0000override-model", calibration);
+  }, undefined, { tokenCalibration: [calibration] });
+
 
   for await (const _event of loop.run({
-    sessionId: "override-calibration-session",
-    turnId: "override-calibration-turn",
-    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
-    modelOverride: { provider: "override-provider", model: "override-model" },
+    turn: {
+      sessionId: "override-calibration-session",
+      turnId: "override-calibration-turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }]
+    },
+    policy: {
+      modelOverride: { provider: "override-provider", model: "override-model" }
+    }
   })) {
     // Drain the turn.
   }
@@ -371,7 +380,7 @@ test("main agent loop ignores matching subagent baseline caps", async () => {
     observeUsage: () => undefined,
   };
 
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "openai",
     model: "same-model",
     cwd: "/workspace/project",
@@ -414,9 +423,11 @@ test("main agent loop ignores matching subagent baseline caps", async () => {
   });
 
   for await (const _event of loop.run({
-    sessionId: "main-agent-matching-subagent-baseline",
-    turnId: "turn-main-agent-matching-subagent-baseline",
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    turn: {
+      sessionId: "main-agent-matching-subagent-baseline",
+      turnId: "turn-main-agent-matching-subagent-baseline",
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    }
   })) {
     // Drain the turn.
   }
@@ -478,7 +489,7 @@ test("subagent loop applies baseline caps after router keeps the baseline model"
     observeUsage: () => undefined,
   };
 
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "child",
     model: "baseline",
     cwd: "/workspace/project",
@@ -520,9 +531,11 @@ test("subagent loop applies baseline caps after router keeps the baseline model"
   });
 
   for await (const _event of loop.run({
-    sessionId: "subagent-baseline-caps",
-    turnId: "turn-baseline-caps",
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    turn: {
+      sessionId: "subagent-baseline-caps",
+      turnId: "turn-baseline-caps",
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    }
   })) {
     // Drain the turn.
   }
@@ -581,7 +594,7 @@ test("subagent loop uses routed model caps when router picks a smaller model tha
     observeUsage: () => undefined,
   };
 
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "child",
     model: "large-baseline",
     cwd: "/workspace/project",
@@ -627,9 +640,11 @@ test("subagent loop uses routed model caps when router picks a smaller model tha
   });
 
   for await (const _event of loop.run({
-    sessionId: "subagent-routed-smaller-caps",
-    turnId: "turn-routed-smaller-caps",
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    turn: {
+      sessionId: "subagent-routed-smaller-caps",
+      turnId: "turn-routed-smaller-caps",
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    }
   })) {
     // Drain the turn.
   }
@@ -688,7 +703,7 @@ test("subagent loop does not precompress to a smaller baseline when router picks
     observeUsage: () => undefined,
   };
 
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "child",
     model: "small-baseline",
     cwd: "/workspace/project",
@@ -734,9 +749,11 @@ test("subagent loop does not precompress to a smaller baseline when router picks
   });
 
   for await (const _event of loop.run({
-    sessionId: "subagent-routed-larger-caps",
-    turnId: "turn-routed-larger-caps",
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    turn: {
+      sessionId: "subagent-routed-larger-caps",
+      turnId: "turn-routed-larger-caps",
+      messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }]
+    }
   })) {
     // Drain the turn.
   }
@@ -810,6 +827,7 @@ test("agent loop does not reserve catalog max output for compaction unless reque
   };
 
   const config: AgentRuntimeConfig = {
+    agentLoop: { preset: "legacy" },
     provider: "deepseek",
     model: "deepseek-v4-pro",
     cwd: "/workspace/project",
@@ -853,17 +871,19 @@ test("agent loop does not reserve catalog max output for compaction unless reque
     },
   };
 
-  const loop = AgentLoop.fromDependencies(config, dependencies);
+  const loop = createTestAgentLoop(config, dependencies);
 
   for await (const _event of loop.run({
-    sessionId: "session-no-catalog-reserve",
-    turnId: "turn-no-catalog-reserve",
-    messages: [
+    turn: {
+      sessionId: "session-no-catalog-reserve",
+      turnId: "turn-no-catalog-reserve",
+      messages: [
       {
         role: "user",
         content: [{ type: "text", text: "hello" }],
       },
-    ],
+    ]
+    }
   })) {
     // Drain the turn.
   }
@@ -972,6 +992,7 @@ test("agent loop records a compact boundary when auto compaction fires and strea
   };
 
   const config: AgentRuntimeConfig = {
+    agentLoop: { preset: "legacy" },
     provider: "openai",
     model: "model-a",
     cwd: "/workspace/project",
@@ -1013,13 +1034,14 @@ test("agent loop records a compact boundary when auto compaction fires and strea
     },
   };
 
-  const loop = AgentLoop.fromDependencies(config, dependencies);
+  const loop = createTestAgentLoop(config, dependencies);
 
   const events: AgentEvent[] = [];
   for await (const event of loop.run({
-    sessionId: "session-2",
-    turnId: "turn-2",
-    messages: [
+    turn: {
+      sessionId: "session-2",
+      turnId: "turn-2",
+      messages: [
       {
         role: "user",
         content: [{ type: "text", text: "hello" }],
@@ -1028,10 +1050,15 @@ test("agent loop records a compact boundary when auto compaction fires and strea
         role: "assistant",
         content: [{ type: "text", text: "old reply" }],
       },
-    ],
-    onCompactPersisted: ({ boundary, messages }) => {
-      persistedCompacts.push({ boundary, messages });
+    ]
     },
+    host: {
+      persistence: {
+        onCompactPersisted: ({ boundary, messages }) => {
+      persistedCompacts.push({ boundary, messages });
+    }
+      }
+    }
   })) {
     events.push(event);
     if (event.type === "compact_started") {
@@ -1155,7 +1182,7 @@ test("agent loop persists a full compaction after recovering from a context erro
     observeUsage: () => undefined,
   };
 
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "openai",
     model: "model-a",
     cwd: "/workspace/project",
@@ -1178,25 +1205,25 @@ test("agent loop persists a full compaction after recovering from a context erro
         return tokenBudget.snapshotFromTokens(20, 100);
       },
     } as unknown as AgentRuntimeDependencies["tokenAccounting"],
-  });
-  const calibrations = (loop as unknown as { tokenCalibrationByRoute: Map<string, unknown> }).tokenCalibrationByRoute;
-  calibrations.set("openai/model-a", {
-    provider: "openai",
-    model: "model-a",
-    actualInputTokens: 90,
-    estimatedInputTokens: 60,
-  });
+  }, undefined, { tokenCalibration: [{ provider: "openai", model: "model-a", actualInputTokens: 90, estimatedInputTokens: 60 }] });
+
 
   for await (const _event of loop.run({
-    sessionId: "session-reactive-compact",
-    turnId: "turn-reactive-compact",
-    messages: [
+    turn: {
+      sessionId: "session-reactive-compact",
+      turnId: "turn-reactive-compact",
+      messages: [
       { role: "user", content: [{ type: "text", text: "large earlier request" }] },
       { role: "assistant", content: [{ type: "text", text: "large earlier response" }] },
-    ],
-    onCompactPersisted: ({ boundary, messages }) => {
-      persistedCompacts.push({ boundary, messages });
+    ]
     },
+    host: {
+      persistence: {
+        onCompactPersisted: ({ boundary, messages }) => {
+      persistedCompacts.push({ boundary, messages });
+    }
+      }
+    }
   })) {
     // Drain the recovered turn.
   }
@@ -1206,7 +1233,7 @@ test("agent loop persists a full compaction after recovering from a context erro
   assert.equal((persistedCompacts[0]!.boundary as { kind?: string }).kind, "compact");
   assert.equal(persistedCompacts[0]!.messages[0]!.metadata?.compactReplacement, true);
   assert.deepEqual(recoveryBudgetRequests, [{ provider: "openai", model: "model-a" }]);
-  assert.equal(calibrations.size, 0);
+  assert.equal((loop.snapshotPluginState()["pilotdeck.model-state"]?.value as { tokenCalibration?: unknown[] } | undefined)?.tokenCalibration?.length ?? 0, 0);
 });
 
 test("agent loop does not calibrate a primary route from fallback usage", async () => {
@@ -1229,7 +1256,7 @@ test("agent loop does not calibrate a primary route from fallback usage", async 
     },
     stream: async function* (): AsyncIterable<CanonicalModelEvent> {},
   };
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "primary",
     model: "model-a",
     cwd: "/workspace/project",
@@ -1249,15 +1276,16 @@ test("agent loop does not calibrate a primary route from fallback usage", async 
   });
 
   for await (const _event of loop.run({
-    sessionId: "fallback-calibration",
-    turnId: "fallback-turn",
-    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
+    turn: {
+      sessionId: "fallback-calibration",
+      turnId: "fallback-turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }]
+    }
   })) {
     // Drain the completed turn.
   }
 
-  const calibrations = (loop as unknown as { tokenCalibrationByRoute: Map<string, unknown> }).tokenCalibrationByRoute;
-  assert.equal(calibrations.size, 0);
+  assert.equal((loop.snapshotPluginState()["pilotdeck.model-state"]?.value as { tokenCalibration?: unknown[] } | undefined)?.tokenCalibration?.length ?? 0, 0);
 });
 
 test("agent loop skips calibration when a same-route request was transformed", async () => {
@@ -1291,7 +1319,7 @@ test("agent loop skips calibration when a same-route request was transformed", a
     materializeRequest: (_decision, request) => request,
     observeUsage: () => undefined,
   };
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "openai",
     model: "model-a",
     cwd: "/workspace/project",
@@ -1311,15 +1339,16 @@ test("agent loop skips calibration when a same-route request was transformed", a
   });
 
   for await (const _event of loop.run({
-    sessionId: "transformed-calibration",
-    turnId: "transformed-turn",
-    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
+    turn: {
+      sessionId: "transformed-calibration",
+      turnId: "transformed-turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }]
+    }
   })) {
     // Drain the completed turn.
   }
 
-  const calibrations = (loop as unknown as { tokenCalibrationByRoute: Map<string, unknown> }).tokenCalibrationByRoute;
-  assert.equal(calibrations.size, 0);
+  assert.equal((loop.snapshotPluginState()["pilotdeck.model-state"]?.value as { tokenCalibration?: unknown[] } | undefined)?.tokenCalibration?.length ?? 0, 0);
 });
 
 test("agent loop fails closed before model execution on a compaction contract error", async () => {
@@ -1353,7 +1382,7 @@ test("agent loop fails closed before model execution on a compaction contract er
     },
     stream: async function* (): AsyncIterable<CanonicalModelEvent> {},
   };
-  const loop = AgentLoop.fromDependencies({
+  const loop = createTestAgentLoop({
     provider: "openai",
     model: "model-a",
     cwd: "/workspace/project",
@@ -1372,9 +1401,11 @@ test("agent loop fails closed before model execution on a compaction contract er
 
   await assert.rejects(async () => {
     for await (const _event of loop.run({
-      sessionId: "contract-failure",
-      turnId: "contract-turn",
-      messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
+      turn: {
+        sessionId: "contract-failure",
+        turnId: "contract-turn",
+        messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }]
+      }
     })) {}
   }, (error: unknown) => (
     typeof error === "object" && error !== null

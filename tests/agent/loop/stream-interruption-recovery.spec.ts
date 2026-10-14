@@ -1,7 +1,8 @@
+import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
+import { KernelTestLoop as AgentLoop } from "../../helpers/agentLoopFixture.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRouterRuntime, AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
 import type { CanonicalMessage, CanonicalModelEvent, CanonicalModelRequest, CanonicalToolCall } from "../../../src/model/protocol/canonical.js";
@@ -24,9 +25,16 @@ test("output-limit continuation preserves distinct block identities through live
     yield { type: "message_end", finishReason: requests === 1 ? "length" : "stop" };
   }, () => undefined);
   for await (const event of loop.run({
-    sessionId: "output-continuation", turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }],
-    onDurableMessage: async message => { durable.push(JSON.parse(JSON.stringify(message))); },
+    turn: {
+      sessionId: "output-continuation",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "continue" }] }]
+    },
+    host: {
+      persistence: {
+        onDurableMessage: async message => { durable.push(JSON.parse(JSON.stringify(message))); }
+      }
+    }
   })) events.push(event);
 
   assert.equal(requests, 2);
@@ -77,9 +85,11 @@ for (const completeFirst of [false, true]) test(`agent loop drops interrupted re
 
   const events: AgentEvent[] = [];
   for await (const event of loop.run({
-    sessionId: "stream-interruption",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "write a deck builder" }] }],
+    turn: {
+      sessionId: "stream-interruption",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a deck builder" }] }]
+    }
   })) {
     events.push(event);
   }
@@ -116,9 +126,11 @@ test("agent loop recovers an unknown finish reason before treating the turn as s
 
   const events: Array<{ type: string }> = [];
   for await (const event of loop.run({
-    sessionId: "unknown-finish",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "write an answer" }] }],
+    turn: {
+      sessionId: "unknown-finish",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write an answer" }] }]
+    }
   })) {
     events.push(event);
   }
@@ -149,9 +161,11 @@ test("unknown finish with literal tool syntax uses ordinary finish recovery", as
   }, () => { scheduledToolCalls += 1; });
 
   for await (const _event of loop.run({
-    sessionId: "unknown-partial-tool",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "write a deck builder" }] }],
+    turn: {
+      sessionId: "unknown-partial-tool",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a deck builder" }] }]
+    }
   })) {
     // Consume the complete recovery flow.
   }
@@ -192,9 +206,11 @@ test("stream interruption preserves incomplete tool examples as text", async () 
   }, () => undefined);
 
   for await (const _event of loop.run({
-    sessionId: "interrupted-partial-tool",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }],
+    turn: {
+      sessionId: "interrupted-partial-tool",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }]
+    }
   })) {
     // Consume the complete recovery flow.
   }
@@ -231,10 +247,14 @@ test("cancelling stream interruption recovery preserves literal tool syntax", as
 
   const events: Array<{ type: string; result?: { finalMessage?: CanonicalMessage } }> = [];
   for await (const event of loop.run({
-    sessionId: "cancel-interrupted-partial-tool",
-    turnId: "turn-1",
-    abortSignal: controller.signal,
-    messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }],
+    turn: {
+      sessionId: "cancel-interrupted-partial-tool",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }]
+    },
+    execution: {
+      abortSignal: controller.signal
+    }
   })) {
     events.push(event as typeof events[number]);
     if (event.type === "turn_continued") {
@@ -260,10 +280,14 @@ test("incomplete tool syntax with stop completes without recovery", async () => 
 
   const events: Array<{ type: string; result?: { finalMessage?: CanonicalMessage } }> = [];
   for await (const event of loop.run({
-    sessionId: "cancel-partial-tool-recovery",
-    turnId: "turn-1",
-    abortSignal: controller.signal,
-    messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }],
+    turn: {
+      sessionId: "cancel-partial-tool-recovery",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }]
+    },
+    execution: {
+      abortSignal: controller.signal
+    }
   })) {
     events.push(event as typeof events[number]);
     if (event.type === "turn_continued") {
@@ -303,9 +327,11 @@ test("stream interruption preserves complete tool examples as text", async () =>
   }, () => undefined);
 
   for await (const _event of loop.run({
-    sessionId: "interrupted-complete-tool",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }],
+    turn: {
+      sessionId: "interrupted-complete-tool",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }]
+    }
   })) {
     // Consume the complete recovery flow.
   }
@@ -339,12 +365,18 @@ test("stream interruption exhaustion persists the final safe text fragment", asy
   }, () => undefined);
 
   for await (const _event of loop.run({
-    sessionId: "interrupted-exhausted",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "answer" }] }],
-    onDurableMessage: async (message) => {
-      durable.push(message.content.filter((block) => block.type === "text").map((block) => block.text).join(""));
+    turn: {
+      sessionId: "interrupted-exhausted",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "answer" }] }]
     },
+    host: {
+      persistence: {
+        onDurableMessage: async (message) => {
+      durable.push(message.content.filter((block) => block.type === "text").map((block) => block.text).join(""));
+    }
+      }
+    }
   })) {
     // Consume the complete recovery flow.
   }
@@ -363,12 +395,18 @@ test("unknown finish exhaustion persists the final safe text fragment", async ()
   }, () => undefined);
 
   for await (const _event of loop.run({
-    sessionId: "unknown-exhausted",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "answer" }] }],
-    onDurableMessage: async (message) => {
-      durable.push(message.content.filter((block) => block.type === "text").map((block) => block.text).join(""));
+    turn: {
+      sessionId: "unknown-exhausted",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "answer" }] }]
     },
+    host: {
+      persistence: {
+        onDurableMessage: async (message) => {
+      durable.push(message.content.filter((block) => block.type === "text").map((block) => block.text).join(""));
+    }
+      }
+    }
   })) {
     // Consume the complete recovery flow.
   }
@@ -387,9 +425,11 @@ test("literal tool syntax without message_end does not trigger tool recovery", a
 
   const events: Array<{ type: string; result?: { finalMessage?: CanonicalMessage } }> = [];
   for await (const event of loop.run({
-    sessionId: "partial-tool-exhausted",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }],
+    turn: {
+      sessionId: "partial-tool-exhausted",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }]
+    }
   })) {
     events.push(event as typeof events[number]);
   }
@@ -419,9 +459,11 @@ test("stream interruption exhaustion preserves literal tool syntax", async () =>
 
   const events: Array<{ type: string; result?: { finalMessage?: CanonicalMessage } }> = [];
   for await (const event of loop.run({
-    sessionId: "interrupted-unsafe-final",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }],
+    turn: {
+      sessionId: "interrupted-unsafe-final",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "write a file" }] }]
+    }
   })) {
     events.push(event as typeof events[number]);
   }
@@ -466,10 +508,16 @@ for (const [name, text] of Object.entries(literalToolExamples)) {
 
       const events = [];
       for await (const event of loop.run({
-        sessionId: `literal-${name}`,
-        turnId: "turn-1",
-        messages: [{ role: "user", content: [{ type: "text", text: "Explain special tokens and tool-call formats." }] }],
-        onDurableMessage: async (message) => { durable.push(message); },
+        turn: {
+          sessionId: `literal-${name}`,
+          turnId: "turn-1",
+          messages: [{ role: "user", content: [{ type: "text", text: "Explain special tokens and tool-call formats." }] }]
+        },
+        host: {
+          persistence: {
+            onDurableMessage: async (message) => { durable.push(message); }
+          }
+        }
       })) events.push(event);
 
       assert.equal(requests, 1);
@@ -512,10 +560,16 @@ test("native OpenAI tool calls still dispatch exactly once alongside literal exa
 
   const events = [];
   for await (const event of loop.run({
-    sessionId: "native-with-example",
-    turnId: "turn-1",
-    messages: [{ role: "user", content: [{ type: "text", text: "Read actual.txt." }] }],
-    onDurableMessage: async (message) => { durable.push(message); },
+    turn: {
+      sessionId: "native-with-example",
+      turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "Read actual.txt." }] }]
+    },
+    host: {
+      persistence: {
+        onDurableMessage: async (message) => { durable.push(message); }
+      }
+    }
   })) events.push(event);
 
   assert.equal(requests, 2);
@@ -549,6 +603,7 @@ function createLoop(
     observeUsage: () => undefined,
   };
   const config: AgentRuntimeConfig = {
+    agentLoop: { preset: "legacy" },
     provider: "test",
     model: "test-model",
     cwd: "/workspace/project",
@@ -574,7 +629,7 @@ function createLoop(
     recoverFromModelError: async () => ({ type: "give_up", reason: "test" }),
     captureTurn: async () => undefined,
   };
-  return AgentLoop.fromDependencies(config, {
+  return createTestAgentLoop(config, {
     router,
     tools: {
       registry: new ToolRegistry(),

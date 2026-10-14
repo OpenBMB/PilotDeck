@@ -1815,7 +1815,7 @@ test("createLocalGateway isolates Gateway-local SDK plugins to their configured 
   const pluginRoot = join(root, "sdk-plugin");
   await Promise.all([
     mkdir(projectRoot, { recursive: true }),
-    mkdir(join(pluginRoot, "skills"), { recursive: true }),
+    mkdir(join(pluginRoot, "skills", "review"), { recursive: true }),
     mkdir(join(pluginRoot, "output-styles"), { recursive: true }),
   ]);
   await Promise.all([
@@ -1825,7 +1825,7 @@ test("createLocalGateway isolates Gateway-local SDK plugins to their configured 
       skills: "skills",
       outputStyles: "output-styles",
     }), "utf8"),
-    writeFile(join(pluginRoot, "skills", "review.md"), "# SDK review skill\n\nSDK PLUGIN SKILL BODY", "utf8"),
+    writeFile(join(pluginRoot, "skills", "review", "SKILL.md"), "# SDK review skill\n\nSDK PLUGIN SKILL BODY", "utf8"),
     writeFile(join(pluginRoot, "output-styles", "brief.md"), "SDK PLUGIN STYLE", "utf8"),
   ]);
 
@@ -1857,8 +1857,9 @@ test("createLocalGateway isolates Gateway-local SDK plugins to their configured 
       skills: ["sdk-plugin:review"],
       outputStyle: "sdk-plugin:brief",
     });
+    assert.ok(model.requests.length > 0, JSON.stringify(events));
     const prompt = requestWithSkills(model).systemPrompt ?? "";
-    assert.match(prompt, /- sdk-plugin:review .*review\.md/);
+    assert.match(prompt, /- sdk-plugin:review .*review\/SKILL\.md/);
     assert.match(prompt, /SDK PLUGIN STYLE/);
     assert.match(JSON.stringify(events), /SDK PLUGIN SKILL BODY/);
 
@@ -2594,8 +2595,8 @@ test("createLocalGateway applies SDK dynamic agent definitions before native ses
           const result: AgentLoopRunResult = {
             result: {
               type: "success",
-              sessionId: options.sessionId,
-              turnId: options.turnId,
+              sessionId: options.turn.sessionId,
+              turnId: options.turn.turnId,
               finalMessage,
               stopReason: "completed",
               usage: {},
@@ -2604,12 +2605,12 @@ test("createLocalGateway applies SDK dynamic agent definitions before native ses
               startedAt: "2026-09-08T00:00:00.000Z",
               completedAt: "2026-09-08T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
           yield {
             type: "turn_completed",
-            sessionId: options.sessionId,
-            turnId: options.turnId,
+            sessionId: options.turn.sessionId,
+            turnId: options.turn.turnId,
             result: result.result,
           };
           return result;
@@ -2730,8 +2731,8 @@ test("Gateway resolves AgentDefinition MCP references to immutable SDK-session e
           const result: AgentLoopRunResult = {
             result: {
               type: "success",
-              sessionId: options.sessionId,
-              turnId: options.turnId,
+              sessionId: options.turn.sessionId,
+              turnId: options.turn.turnId,
               finalMessage,
               stopReason: "completed",
               usage: {},
@@ -2740,12 +2741,12 @@ test("Gateway resolves AgentDefinition MCP references to immutable SDK-session e
               startedAt: "2026-09-08T00:00:00.000Z",
               completedAt: "2026-09-08T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
           yield {
             type: "turn_completed",
-            sessionId: options.sessionId,
-            turnId: options.turnId,
+            sessionId: options.turn.sessionId,
+            turnId: options.turn.turnId,
             result: result.result,
           };
           return result;
@@ -2844,12 +2845,14 @@ test("createLocalGateway runs SDK background AgentDefinitions after the parent t
   await writeFile(join(projectRoot, "pilotdeck.yaml"), TEST_CONFIG, "utf8");
   const storage = createAgentProjectSessionStorage({ projectRoot, pilotHome: projectRoot, sessionId: sessionKey });
   const model = new BackgroundAgentDefinitionModel();
+  const observations: string[] = [];
   const local = createLocalGateway({
     projectRoot,
     pilotHome: projectRoot,
     fallbackProjectRoot: projectRoot,
     permissionMode: "bypassPermissions",
     __testModelFactory: () => model,
+    agentLoopTransportObserver: { observe: event => { observations.push(event.type); } },
   });
 
   try {
@@ -2879,6 +2882,9 @@ test("createLocalGateway runs SDK background AgentDefinitions after the parent t
     assert.ok(local.gateway.backgroundTasks, "Gateway must expose the background-task control capability");
     const active = await local.gateway.backgroundTasks({ sessionKey, projectKey: projectRoot });
     assert.equal(active.backgrounded, true, "the child must outlive its parent turn");
+    assert.equal(observations.filter(type => type === "handshake_completed").length, 2,
+      "main session and background child must both execute through the inherited sidecar factory");
+    assert.equal(observations.filter(type => type === "stream_accepted").length, 2);
     assert.equal(active.taskIds?.length, 1);
     const taskId = active.taskIds?.[0];
     assert.ok(taskId);
@@ -4919,9 +4925,10 @@ test("file host dialog store lets a second Gateway renderer continue the owning 
     }), { delivered: true });
 
     const completed: import("../../src/gateway/protocol/types.js").GatewayEvent[] = [];
+    let pendingNext = iterator.next();
     for (let index = 0; index < 60; index += 1) {
       const next = await Promise.race([
-        iterator.next(),
+        pendingNext,
         new Promise<IteratorResult<import("../../src/gateway/protocol/types.js").GatewayEvent>>((resolve) => setTimeout(() => resolve({ done: true, value: undefined as never }), 100)),
       ]);
       if (next.done) {
@@ -4930,6 +4937,7 @@ test("file host dialog store lets a second Gateway renderer continue the owning 
       }
       completed.push(next.value);
       if (next.value.type === "turn_completed") break;
+      pendingNext = iterator.next();
     }
     assert.equal(completed.some((event) => event.type === "turn_completed"), true);
     assert.equal(model.requests[1]?.messages.flatMap((message) => message.content).some((block) => (
@@ -5067,9 +5075,10 @@ test("HTTP host dialog store lets a second Gateway validate and answer an owning
     }), { delivered: true });
 
     const completed: import("../../src/gateway/protocol/types.js").GatewayEvent[] = [];
+    let pendingNext = iterator.next();
     for (let index = 0; index < 60; index += 1) {
       const next = await Promise.race([
-        iterator.next(),
+        pendingNext,
         new Promise<IteratorResult<import("../../src/gateway/protocol/types.js").GatewayEvent>>((resolve) => setTimeout(() => resolve({ done: true, value: undefined as never }), 100)),
       ]);
       if (next.done) {
@@ -5078,6 +5087,7 @@ test("HTTP host dialog store lets a second Gateway validate and answer an owning
       }
       completed.push(next.value);
       if (next.value.type === "turn_completed") break;
+      pendingNext = iterator.next();
     }
     assert.equal(completed.some((event) => event.type === "turn_completed"), true);
     const answer = model.requests[1]?.messages.flatMap((message) => message.content)
@@ -5400,9 +5410,10 @@ test("Gateway host dialog store lets a second Gateway renderer answer the owning
     }), { delivered: true });
 
     const completed: import("../../src/gateway/protocol/types.js").GatewayEvent[] = [];
+    let pendingNext = iterator.next();
     for (let index = 0; index < 60; index += 1) {
       const next = await Promise.race([
-        iterator.next(),
+        pendingNext,
         new Promise<IteratorResult<import("../../src/gateway/protocol/types.js").GatewayEvent>>((resolve) => setTimeout(() => resolve({ done: true, value: undefined as never }), 100)),
       ]);
       if (next.done) {
@@ -5411,6 +5422,7 @@ test("Gateway host dialog store lets a second Gateway renderer answer the owning
       }
       completed.push(next.value);
       if (next.value.type === "turn_completed") break;
+      pendingNext = iterator.next();
     }
     assert.equal(completed.some((event) => event.type === "turn_completed"), true);
     assert.equal(model.requests[1]?.messages.flatMap((message) => message.content).some((block) => (
@@ -7538,13 +7550,13 @@ test("Gateway applies SDK managedSettings as a restrictive session policy", asyn
           const finalMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] };
           const result: AgentLoopRunResult = {
             result: {
-              type: "success", sessionId: options.sessionId, turnId: options.turnId,
+              type: "success", sessionId: options.turn.sessionId, turnId: options.turn.turnId,
               finalMessage, stopReason: "completed", usage: {}, permissionDenials: [], turns: 1,
               startedAt: "2026-09-10T00:00:00.000Z", completedAt: "2026-09-10T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
-          yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result: result.result };
+          yield { type: "turn_completed", sessionId: options.turn.sessionId, turnId: options.turn.turnId, result: result.result };
           return result;
         },
       };
@@ -7830,11 +7842,11 @@ test("Gateway host organization policy cannot be relaxed by SDK session controls
       },
       models: { allow: ["test/test"] },
       tools: { deny: ["bash", "web_*", "organization_*"] },
+      limits: { maxTurns: 3, maxSubagentDepth: 0 },
       // The host can prevent an SDK caller from reading a Gateway-local
       // project/local settings layer. deny remains authoritative even when
       // that source also appears in the host allow list.
       settingSources: { allow: ["user", "project", "local"], deny: ["local"] },
-      limits: { maxTurns: 3, maxBudgetUsd: 0.5, maxTaskBudgetUsd: 0.25, maxSubagentDepth: 0 },
       settings: {
         canUpdateLocalSettings: false,
         sessionDefaults: {
@@ -7869,17 +7881,17 @@ test("Gateway host organization policy cannot be relaxed by SDK session controls
       return {
         snapshotFileState: () => ({}),
         async *run(options): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-          receivedTurnOptions = options;
+          receivedTurnOptions = options.policy;
           const finalMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] };
           const result: AgentLoopRunResult = {
             result: {
-              type: "success", sessionId: options.sessionId, turnId: options.turnId,
+              type: "success", sessionId: options.turn.sessionId, turnId: options.turn.turnId,
               finalMessage, stopReason: "completed", usage: {}, permissionDenials: [], turns: 1,
               startedAt: "2026-09-10T00:00:00.000Z", completedAt: "2026-09-10T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
-          yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result: result.result };
+          yield { type: "turn_completed", sessionId: options.turn.sessionId, turnId: options.turn.turnId, result: result.result };
           return result;
         },
       };
@@ -7907,8 +7919,6 @@ test("Gateway host organization policy cannot be relaxed by SDK session controls
     assert.equal(receivedConfig.maxOutputTokens, 512);
     assert.deepEqual(receivedConfig.thinking, { enabled: true, budgetTokens: 64 });
     assert.equal(receivedTurnOptions.maxTurns, 3);
-    assert.equal(receivedTurnOptions.maxBudgetUsd, 0.5);
-    assert.equal(receivedTurnOptions.taskBudgetUsd, 0.25);
     assert.equal(receivedConfig.subagentTimeoutMs, 123);
     assert.equal(receivedConfig.maxSubagentDepth, 0);
 
@@ -7921,14 +7931,11 @@ test("Gateway host organization policy cannot be relaxed by SDK session controls
       message: "Use the native Gateway path.",
       mode: "bypassPermissions",
       maxTurns: 99,
-      maxBudgetUsd: 5,
     })) { /* consume */ }
     assert.equal(receivedConfig.maxContextTokens, 4096);
     assert.equal(receivedConfig.maxOutputTokens, 1024);
     assert.deepEqual(receivedConfig.thinking, { enabled: true, budgetTokens: 64 });
     assert.equal(receivedTurnOptions.maxTurns, 3);
-    assert.equal(receivedTurnOptions.maxBudgetUsd, 0.5);
-    assert.equal(receivedTurnOptions.taskBudgetUsd, undefined);
     assert.equal(receivedConfig.subagentTimeoutMs, 123);
     assert.equal(receivedConfig.maxSubagentDepth, 0);
 
@@ -7940,7 +7947,6 @@ test("Gateway host organization policy cannot be relaxed by SDK session controls
       // A remote caller can still request this mode, but cannot relax host policy.
       mode: "bypassPermissions",
       maxTurns: 99,
-      maxBudgetUsd: 5,
       sdkSessionConfig: {
         agents: {
           organization_worker: {
@@ -7949,7 +7955,6 @@ test("Gateway host organization policy cannot be relaxed by SDK session controls
             maxTurns: 99,
           },
         },
-        taskBudget: { total: 5 },
         settings: { agent: { subagents: { timeoutMs: 999, maxDepth: 5 } } },
         managedPermissions: {
           deny: ["Bash(git status *)"],
@@ -7965,8 +7970,6 @@ test("Gateway host organization policy cannot be relaxed by SDK session controls
     assert.equal(receivedConfig.maxOutputTokens, 512);
     assert.deepEqual(receivedConfig.thinking, { enabled: true, budgetTokens: 64 });
     assert.equal(receivedTurnOptions.maxTurns, 3);
-    assert.equal(receivedTurnOptions.maxBudgetUsd, 0.5);
-    assert.equal(receivedTurnOptions.taskBudgetUsd, 0.25);
     assert.equal(receivedConfig.subagentTimeoutMs, 123);
     assert.equal(receivedConfig.maxSubagentDepth, 0);
     assert.equal(receivedConfig.subagentDefinitions.organization_worker.maxTurns, 3);
@@ -8281,13 +8284,13 @@ test("Gateway host-managed SDK setting source is selectable without exposing hos
           const finalMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] };
           const result: AgentLoopRunResult = {
             result: {
-              type: "success", sessionId: options.sessionId, turnId: options.turnId,
+              type: "success", sessionId: options.turn.sessionId, turnId: options.turn.turnId,
               finalMessage, stopReason: "completed", usage: {}, permissionDenials: [], turns: 1,
               startedAt: "2026-09-11T00:00:00.000Z", completedAt: "2026-09-11T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
-          yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result: result.result };
+          yield { type: "turn_completed", sessionId: options.turn.sessionId, turnId: options.turn.turnId, result: result.result };
           return result;
         },
       };
@@ -8433,13 +8436,13 @@ test("Gateway host enforced SDK settings override remote controls without changi
           const finalMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] };
           const result: AgentLoopRunResult = {
             result: {
-              type: "success", sessionId: options.sessionId, turnId: options.turnId,
+              type: "success", sessionId: options.turn.sessionId, turnId: options.turn.turnId,
               finalMessage, stopReason: "completed", usage: {}, permissionDenials: [], turns: 1,
               startedAt: "2026-09-11T00:00:00.000Z", completedAt: "2026-09-11T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
-          yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result: result.result };
+          yield { type: "turn_completed", sessionId: options.turn.sessionId, turnId: options.turn.turnId, result: result.result };
           return result;
         },
       };
@@ -8647,13 +8650,13 @@ test("SDK settings sources and session overlay are Gateway-owned and affect only
           const finalMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] };
           const result: AgentLoopRunResult = {
             result: {
-              type: "success", sessionId: options.sessionId, turnId: options.turnId,
+              type: "success", sessionId: options.turn.sessionId, turnId: options.turn.turnId,
               finalMessage, stopReason: "completed", usage: {}, permissionDenials: [], turns: 1,
               startedAt: "2026-09-10T00:00:00.000Z", completedAt: "2026-09-10T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
-          yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result: result.result };
+          yield { type: "turn_completed", sessionId: options.turn.sessionId, turnId: options.turn.turnId, result: result.result };
           return result;
         },
       };
@@ -8791,13 +8794,13 @@ test("SDK MCP permission overrides inject a session-scoped ask rule and clear cl
           const finalMessage = { role: "assistant" as const, content: [{ type: "text" as const, text: "ok" }] };
           const result: AgentLoopRunResult = {
             result: {
-              type: "success", sessionId: options.sessionId, turnId: options.turnId,
+              type: "success", sessionId: options.turn.sessionId, turnId: options.turn.turnId,
               finalMessage, stopReason: "completed", usage: {}, permissionDenials: [], turns: 1,
               startedAt: "2026-09-08T00:00:00.000Z", completedAt: "2026-09-08T00:00:00.001Z",
             },
-            messages: [...options.messages, finalMessage],
+            messages: [...options.turn.messages, finalMessage],
           };
-          yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result: result.result };
+          yield { type: "turn_completed", sessionId: options.turn.sessionId, turnId: options.turn.turnId, result: result.result };
           return result;
         },
       };

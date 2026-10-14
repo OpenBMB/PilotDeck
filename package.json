@@ -3,6 +3,13 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "exports": {
+    "./agent-loop": {
+      "types": "./dist/src/agent/loop/plugins/index.d.ts",
+      "import": "./dist/src/agent/loop/plugins/index.js"
+    },
+    "./*": "./*"
+  },
   "engines": {
     "node": ">=22.13.0 <23"
   },

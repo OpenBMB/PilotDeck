@@ -268,37 +268,6 @@ test("Gateway records a terminal registry event when admission rejects an accept
   assert.equal((await registry.events({ projectKey: root, sessionKey: "session:busy", runId: "rejected-run" })).at(-1)?.event.type, "error");
 });
 
-test("Gateway persists the task-budget terminal event after budget admission rejection", async (t) => {
-  const root = await mkdtemp(join(tmpdir(), "pilotdeck-run-registry-budget-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const registry = new FileRunRegistry(join(root, "registry.json"));
-  const router = new SessionRouter({ idleSweepIntervalMs: 0, createSession: () => ({} as AgentSession) });
-  const gateway = new InProcessGateway(router, {
-    runRegistry: registry,
-    taskBudgetSnapshot: async () => ({ totalUsd: 1, spentUsd: 1 }),
-  });
-  t.after(() => {
-    gateway.dispose();
-    router.shutdown();
-  });
-
-  const events: GatewayEvent[] = [];
-  for await (const event of gateway.submitTurn({
-    sessionKey: "session:budget",
-    channelKey: "test",
-    projectKey: root,
-    message: "budget is exhausted",
-    runId: "budget-run",
-  })) events.push(event);
-
-  assert.deepEqual(events.map((event) => event.type), ["error", "turn_completed"]);
-  const terminal = events.at(-1);
-  assert.equal(terminal?.type === "turn_completed" ? terminal.finishReason : undefined, "task_budget");
-  const record = await registry.get({ projectKey: root, sessionKey: "session:budget", runId: "budget-run" });
-  assert.equal(record?.state, "completed");
-  assert.equal((await registry.events({ projectKey: root, sessionKey: "session:budget", runId: "budget-run" })).at(-1)?.event.type, "turn_completed");
-});
-
 test("Gateway exposes a durable registry failure as result_unknown", async (t) => {
   let executions = 0;
   const session = {

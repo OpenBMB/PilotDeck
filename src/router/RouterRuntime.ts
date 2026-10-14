@@ -1,3 +1,4 @@
+import { priceUsage } from "./usage/cost.js";
 import { randomUUID } from "node:crypto";
 import type {
   CanonicalModelEvent,
@@ -578,6 +579,7 @@ export function createRouterRuntime(
     request: CanonicalModelRequest,
     ctx: RouterExecuteContext,
   ): AsyncIterable<CanonicalModelEvent> {
+    ctx = { ...ctx, logicalCallId: ctx.logicalCallId ?? randomUUID() };
     const requestedAttempt: RouterModelRef = {
       id: `${decision.provider}/${decision.model}`,
       provider: decision.provider,
@@ -628,7 +630,6 @@ export function createRouterRuntime(
       return;
     }
 
-    const startedAt = (deps.now?.() ?? new Date()).toISOString();
     // SDK fallbacks are scoped to this session execution and must also work
     // for explicit model selections, where project fallback policy is skipped.
     const fallbackPlan = sessionFallbackAttempts.length > 0
@@ -655,7 +656,6 @@ export function createRouterRuntime(
     ];
     let lastBuffered: CanonicalModelEvent[] = [];
     let lastError: import("../model/index.js").CanonicalModelError | undefined;
-    let lastUsage: import("../model/index.js").CanonicalUsage | undefined;
     let lastAttempt: RouterModelRef | undefined;
     let lastDecision: RouterDecision = decision;
     let lastHasYieldedContent = false;
@@ -741,30 +741,63 @@ export function createRouterRuntime(
         const pending: CanonicalModelEvent[] = [];
         let outcome: AttemptOutcome | undefined;
 
-        for await (const item of streamAttempt(attemptRequest, modelInvoker, ctx, events)) {
-          if (item.kind === "outcome") {
-            outcome = item.outcome;
-            break;
-          }
-          const event = item.event;
-          if (!hasYieldedContent && isContentEvent(event)) {
-            // Flush any framing events queued before the first content delta
-            // (request_started / message_start) and the content event itself.
-            for (const queued of pending) {
-              yield queued;
+        const attemptId = randomUUID();
+        const attemptStartedAt = (deps.now?.() ?? new Date()).toISOString();
+        const observedEvents: CanonicalModelEvent[] = [];
+        let attemptFinished = false;
+        try {
+          for await (const item of streamAttempt(attemptRequest, modelInvoker, ctx, events)) {
+            if (item.kind === "outcome") {
+              outcome = item.outcome;
+              break;
             }
-            pending.length = 0;
-            yield event;
-            hasYieldedContent = true;
-            continue;
+            const event = item.event;
+            observedEvents.push(event);
+            if (!hasYieldedContent && isContentEvent(event)) {
+              // Flush any framing events queued before the first content delta
+              // (request_started / message_start) and the content event itself.
+              for (const queued of pending) {
+                yield queued;
+              }
+              pending.length = 0;
+              yield event;
+              hasYieldedContent = true;
+              continue;
+            }
+            if (hasYieldedContent) {
+              yield event;
+              continue;
+            }
+            // Pre-content phase: defer framing events; we may need to swallow
+            // them and replay from a fallback attempt.
+            pending.push(event);
           }
-          if (hasYieldedContent) {
-            yield event;
-            continue;
-          }
-          // Pre-content phase: defer framing events; we may need to swallow
-          // them and replay from a fallback attempt.
-          pending.push(event);
+
+          attemptFinished = true;
+        } finally {
+          // 每个真实尝试仅在此结算；包括被消费者关闭或取消的流。
+          const observedUsage = outcome?.usage ?? observedEvents.filter((e) => e.type === "usage").at(-1)?.usage;
+          const reported = observedUsage && Object.values(observedUsage).some(v => typeof v === "number" && Number.isFinite(v) && v >= 0);
+          const usage = reported ? observedUsage : (() => {
+            const inputTokens = tokenMeter.estimateInput(attemptRequest.messages);
+            const outputTokens = tokenMeter.estimateOutput(outcome?.buffered ?? observedEvents);
+            return { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens };
+          })();
+          const priced = priceUsage(usage!, attempt.provider, attempt.model, statsConfig?.modelPricing);
+          const status = ctx.abortSignal?.aborted ? "cancelled" as const
+            : outcome?.error || observedEvents.some(e => e.type === "error") ? "failed" as const
+            : !attemptFinished ? "cancelled" as const : "completed" as const;
+          const usageSource = reported ? "provider" as const : "estimated" as const;
+          usageObserver.observeRequest({
+            sessionId: ctx.sessionId, turnId: ctx.turnId, projectPath: ctx.projectPath,
+            invocationId: ctx.logicalCallId, attemptId, status, usageSource,
+            scenarioType: attemptDecision.scenarioType, resolvedFrom: attemptDecision.resolvedFrom,
+            provider: attempt.provider, model: attempt.model, tier: decision.tokenSaverTier,
+            role: decision.isSubagent ? "subagent" : "main", usage: usage!,
+            startedAt: attemptStartedAt, endedAt: (deps.now?.() ?? new Date()).toISOString(),
+          });
+          ctx.onAttemptAccounting?.({ attemptId, provider: attempt.provider, model: attempt.model,
+            status, usage, usageSource, costUsd: priced.breakdown.total, costSource: priced.source });
         }
 
         if (!outcome) {
@@ -773,7 +806,6 @@ export function createRouterRuntime(
         }
 
         lastBuffered = outcome.buffered;
-        lastUsage = outcome.usage;
 
         if (outcome.error) {
           lastError = outcome.error;
@@ -933,7 +965,6 @@ export function createRouterRuntime(
           }
         }
 
-        const endedAt = (deps.now?.() ?? new Date()).toISOString();
         let finalUsage = outcome.usage;
         if (!finalUsage || (!finalUsage.inputTokens && !finalUsage.outputTokens)) {
           const inputEst = tokenMeter.estimateInput(attemptRequest.messages);
@@ -941,20 +972,7 @@ export function createRouterRuntime(
           finalUsage = { inputTokens: inputEst, outputTokens: outputEst, totalTokens: inputEst + outputEst };
         }
         usageObserver.observeSessionUsage(ctx.sessionId, finalUsage);
-        usageObserver.observeRequest({
-          sessionId: ctx.sessionId,
-          turnId: ctx.turnId,
-          projectPath: ctx.projectPath,
-          scenarioType: attemptDecision.scenarioType,
-          resolvedFrom: attemptDecision.resolvedFrom,
-          provider: attempt.provider,
-          model: attempt.model,
-          tier: decision.tokenSaverTier,
-          role: decision.isSubagent ? "subagent" : "main",
-          usage: finalUsage,
-          startedAt,
-          endedAt,
-        });
+
         return;
       }
     }
@@ -968,27 +986,6 @@ export function createRouterRuntime(
         provider: lastAttempt.provider,
         model: lastAttempt.model,
         error: lastError,
-      });
-      const endedAt = (deps.now?.() ?? new Date()).toISOString();
-      let failUsage = lastUsage;
-      if (!failUsage || (!failUsage.inputTokens && !failUsage.outputTokens)) {
-        const inputEst = tokenMeter.estimateInput(request.messages);
-        const outputEst = tokenMeter.estimateOutput(lastBuffered);
-        failUsage = { inputTokens: inputEst, outputTokens: outputEst, totalTokens: inputEst + outputEst };
-      }
-      usageObserver.observeRequest({
-        sessionId: ctx.sessionId,
-        turnId: ctx.turnId,
-        projectPath: ctx.projectPath,
-        scenarioType: lastDecision.scenarioType,
-        resolvedFrom: lastDecision.resolvedFrom,
-        provider: lastAttempt.provider,
-        model: lastAttempt.model,
-        tier: decision.tokenSaverTier,
-        role: decision.isSubagent ? "subagent" : "main",
-        usage: failUsage,
-        startedAt,
-        endedAt,
       });
       if (!lastHasYieldedContent) {
         for (const event of lastBuffered) {

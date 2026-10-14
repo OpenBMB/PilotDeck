@@ -1,5 +1,5 @@
 import type { CanonicalMessage } from "../../../model/index.js";
-import type { AgentLoopSeedState } from "../../loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "../checkpoint/ToolCheckpointState.js";
 import type { AgentTurnResult } from "../../protocol/result.js";
 import type { ModuleBinding, ModuleOutcome } from "../protocol.js";
 

@@ -15,7 +15,7 @@ import {
   SubAgentSession,
   type SubAgentSessionOptions,
 } from "../../../src/agent/sub/SubAgentSession.js";
-import { createNativeOneShotSubagentPort } from "../../../src/agent/sub/OneShotSubagentPort.js";
+import { createOneShotSubagentPort } from "../../../src/agent/sub/OneShotSubagentPort.js";
 import type {
   ResolvedSubagentRunRequest,
   SubagentProvider,
@@ -180,7 +180,7 @@ function createSubagentForkHarness(
       events.push(event);
     },
   };
-  const fork = createNativeOneShotSubagentPort({
+  const fork = createOneShotSubagentPort({
     config,
     dependencies,
   }).createForkApi({
@@ -324,7 +324,7 @@ test("SubAgentSession delegates to the named subagent provider", async () => {
   assert.equal(report.markdown, FINAL_REPORT);
 });
 
-test("native subagent hands its resolved descriptor to sidechain persistence before running", async () => {
+test("sidecar subagent hands its resolved descriptor to sidechain persistence before running", async () => {
   let acceptedMetadata: Record<string, unknown> | undefined;
   const session = new SubAgentSession({
     definition: SUBAGENT_DEFINITIONS.explore,
@@ -351,12 +351,12 @@ test("native subagent hands its resolved descriptor to sidechain persistence bef
     definitionId: "explore",
   });
 
-  await session.runNative(descriptor);
+  await session.runSidecar(descriptor);
 
   assert.deepEqual(acceptedMetadata?.[SUBAGENT_DESCRIPTOR_METADATA_KEY], descriptor);
 });
 
-test("native one-shot subagent completes its durable child turn without releasing caller-owned sidechain storage", async () => {
+test("sidecar one-shot subagent completes its durable child turn without releasing caller-owned sidechain storage", async () => {
   const transcript = new InMemoryTranscriptWriter();
   let sidechainDisposals = 0;
   const session = new SubAgentSession({
@@ -388,7 +388,7 @@ test("native one-shot subagent completes its durable child turn without releasin
     definitionId: "explore",
   });
 
-  await session.runNative(descriptor);
+  await session.runSidecar(descriptor);
 
   assert.deepEqual(
     transcript.entries.map((entry) => entry.type),
@@ -396,11 +396,14 @@ test("native one-shot subagent completes its durable child turn without releasin
       "turn_started",
       "subagent_descriptor",
       "accepted_input",
+      "agent_loop_operation_started",
+      "agent_loop_operation_accepted",
       "step_started",
       "model_request",
       "model_stream_event",
       "model_stream_event",
       "durable_message",
+      "agent_loop_operation_terminal",
       "step_completed",
       "turn_result",
     ],
@@ -629,7 +632,7 @@ model:
   );
 });
 
-test("explore subagent does not probe tool safety before execution", async () => {
+test("explore sidecar catalog only inspects the allowed read tool", async () => {
   const readOnlyChecks: string[] = [];
   const registry = new ToolRegistry();
   registry.register(createNoopTool("execute_code", (input) => {
@@ -673,7 +676,8 @@ test("explore subagent does not probe tool safety before execution", async () =>
 
   assert.equal(report.definitionId, "explore");
   assert.equal(report.markdown, FINAL_REPORT);
-  assert.deepEqual(readOnlyChecks, []);
+  assert.ok(readOnlyChecks.length > 0, "sidecar descriptors include allowed-tool safety metadata");
+  assert.ok(readOnlyChecks.every(name => name === "read_file"));
 });
 
 test("custom SDK subagent definitions scope tools, mode, and turn budget", () => {
@@ -869,7 +873,7 @@ test("subagent config uses configured default model without copying caps to top-
   assert.equal(config.isSubagent, true);
 });
 
-test("definition model overrides the native subagent default without changing its inheritance state", () => {
+test("definition model overrides the sidecar subagent default without changing its inheritance state", () => {
   const registry = new ToolRegistry();
   const session = new SubAgentSession({
     definition: {

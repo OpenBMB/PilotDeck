@@ -13,13 +13,14 @@ import { sopNodeSessionId, sopNodeSidechainId } from "../../src/sop/staffdeck/So
 import { SopStateStore } from "../../src/sop/staffdeck/SopStateStore.js";
 
 for (const sidecarMode of [false, true])
-for (const waitStatus of ["awaiting_user", "handoff"] as const) test(`Gateway restores real ${sidecarMode ? "sidecar" : "native"} node sessions after ${waitStatus} and restart`, async () => {
+for (const waitStatus of ["awaiting_user", "handoff"] as const) test(`Gateway restores real ${sidecarMode ? "TCP" : "default stdio"} sidecar node sessions after ${waitStatus} and restart`, async () => {
   const root = await mkdtemp(join(tmpdir(), "sop-node-session-e2e-"));
   const main = "sop-real-main";
   const store = new SopStateStore(join(root, "sop", "sessions"));
   const requests: Record<string, unknown>[] = [];
   const ownerSessions: string[] = [];
   const submittedNodes: string[] = [];
+  const transportObservations: string[] = [];
   let agentCalls = 0;
   const owner = createServer(async (req, res) => {
     if (req.method === "GET") {
@@ -123,7 +124,8 @@ ${sidecarAddress ? `  agentLoop:
     defaultSopId: example
 `);
     const start = () => createLocalGateway({ projectRoot: root, pilotHome: root, fallbackProjectRoot: root,
-      permissionMode: "bypassPermissions" });
+      permissionMode: "bypassPermissions",
+      agentLoopTransportObserver: { observe: event => { transportObservations.push(event.type); } } });
     local = start();
     const turn = async (message: string) => {
       const events = [];
@@ -137,6 +139,9 @@ ${sidecarAddress ? `  agentLoop:
     const initialEvents = await turn("Start workflow");
     assert.equal(initialEvents.filter(e => e.type === "turn_completed").length, 1);
     assert.equal(agentCalls, 2);
+    assert.equal(transportObservations.filter(type => type === "handshake_completed").length, 2,
+      "each independent SOP node must perform a real sidecar handshake");
+    assert.equal(transportObservations.filter(type => type === "stream_accepted").length, 2);
     assert.equal(requests[0]?.model, "node-a");
     assert.equal(requests[1]?.model, "node-b");
     assert.ok(!JSON.stringify(requests[1]).includes("A-internal-evidence"));
@@ -191,6 +196,7 @@ ${sidecarAddress ? `  agentLoop:
       assert.equal((await store.status(main))?.revision, accepted.revision);
     }
     await turn("name: Ada");
+    assert.equal(transportObservations.filter(type => type === "handshake_completed").length, 3);
     assert.deepEqual(submittedNodes, ["A", "B", "B"]);
     assert.ok(JSON.stringify(requests[2]).includes("node-call-1"), "current node history survives Gateway restart");
     assert.equal(requests[2]?.model, "node-b");

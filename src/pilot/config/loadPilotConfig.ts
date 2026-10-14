@@ -1,3 +1,4 @@
+import { parseLoopPluginConfig } from "../../agent/loop/plugins/config.js";
 import { existsSync, readFileSync } from "node:fs";
 import { parseDocument } from "yaml";
 import { parseAlwaysOnConfig } from "../../always-on/config/parseAlwaysOnConfig.js";
@@ -163,6 +164,7 @@ export function loadPilotConfig(options: PilotConfigLoadOptions = {}): PilotConf
   const cron = parseCronConfig(rawConfig.cron, diagnostics);
   const tools = parseToolsConfig(rawConfig.tools, diagnostics);
   const modules = parseModulesConfig(rawConfig.modules, pilotHome, diagnostics, env);
+  const agentLoop = parseLoopPluginConfig(rawConfig.agentLoop);
   const runPolicy = parseRunPolicyConfig(rawConfig.runPolicy, diagnostics);
   const telemetry = parseTelemetryConfig(rawConfig.telemetry);
   const proxy = parseProxyConfig(rawConfig, diagnostics);
@@ -183,6 +185,7 @@ export function loadPilotConfig(options: PilotConfigLoadOptions = {}): PilotConf
     proxy,
     modules,
     runPolicy,
+    agentLoop,
   });
   return deepFreeze({
     version: options.version ?? 1,
@@ -192,6 +195,7 @@ export function loadPilotConfig(options: PilotConfigLoadOptions = {}): PilotConf
     sources,
     diagnostics,
     config: {
+      agentLoop,
       agent,
       model,
       extension,
@@ -360,6 +364,7 @@ function validateTopLevel(rawConfig: PilotRawConfig, diagnostics: PilotConfigDia
     "telemetry",
     "modules",
     "runPolicy",
+    "agentLoop",
   ]);
   for (const key of Object.keys(rawConfig)) {
     if (!allowedKeys.has(key)) {

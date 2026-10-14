@@ -1,6 +1,6 @@
 import type { CanonicalMessage } from "../../../model/index.js";
-import type { AgentLoopInput } from "../../loop/AgentLoop.js";
-import type { AgentSteerMessage } from "../../session/SteerMailbox.js";
+import type { AgentLoopHost } from "../../loop/AgentLoopInput.js";
+import type { AgentSteerMessage } from "../../protocol/steer.js";
 import type {
   HostTurnModuleMethod,
   ModuleCallRequest,
@@ -25,7 +25,7 @@ export function createHostTurnCallbacks(
   binding: HostTurnModuleBinding,
   methods: readonly HostTurnModuleMethod[],
   uuid: () => string = () => Math.random().toString(36).slice(2),
-): Pick<AgentLoopInput, "drainSteerMessages" | "drainOrCloseSteerMailbox" | "onCompactPersisted"> {
+): AgentLoopHost {
   const supported = new Set(methods);
   const invoke = async (
     operation: HostTurnModuleMethod,
@@ -48,21 +48,32 @@ export function createHostTurnCallbacks(
   };
 
   return Object.freeze({
-    ...(supported.has("drain_steer") ? {
-      drainSteerMessages: async () => steerMessages((await invoke("drain_steer")).messages),
-    } : {}),
-    ...(supported.has("drain_or_close_steer") ? {
-      drainOrCloseSteerMailbox: async () => {
-        const payload = await invoke("drain_or_close_steer");
-        if (typeof payload.closed !== "boolean") throw invalidResponse("Turn drain response must contain closed.");
-        return { messages: steerMessages(payload.messages), closed: payload.closed };
-      },
-    } : {}),
-    ...(supported.has("persist_compaction") ? {
-      onCompactPersisted: async (input: Parameters<NonNullable<AgentLoopInput["onCompactPersisted"]>>[0]) => {
-        await invoke("persist_compaction", { boundary: input.boundary, messages: input.messages });
-      },
-    } : {}),
+    steer: {
+      ...(supported.has("persist_steer") ? {
+        persistSteerMessage: async (itemId: string, message: CanonicalMessage) => {
+          const payload = await invoke("persist_steer", { itemId, message });
+          if (!isCanonicalMessage(payload.message)) throw invalidResponse("Turn persist response must contain message.");
+          return payload.message;
+        },
+      } : {}),
+      ...(supported.has("drain_steer") ? {
+        drainSteerMessages: async () => steerMessages((await invoke("drain_steer")).messages),
+      } : {}),
+      ...(supported.has("drain_or_close_steer") ? {
+        drainOrCloseSteerMailbox: async () => {
+          const payload = await invoke("drain_or_close_steer");
+          if (typeof payload.closed !== "boolean") throw invalidResponse("Turn drain response must contain closed.");
+          return { messages: steerMessages(payload.messages), closed: payload.closed };
+        },
+      } : {}),
+    },
+    persistence: {
+      ...(supported.has("persist_compaction") ? {
+        onCompactPersisted: async (input: Parameters<NonNullable<NonNullable<AgentLoopHost["persistence"]>["onCompactPersisted"]>>[0]) => {
+          await invoke("persist_compaction", { boundary: input.boundary, messages: input.messages });
+        },
+      } : {}),
+    },
   });
 }
 

@@ -58,7 +58,7 @@ _TOOL_LIFECYCLE_PHASE = {
     "tool.result": 3,
 }
 _HARNESS_PROOF_KINDS = {"harness.proof", "operation.terminal"}
-_REQUIRED_DURABLE_STATUS_EVENTS = {"turn_timeout", "max_budget_reached", "context_budget"}
+_REQUIRED_DURABLE_STATUS_EVENTS = {"turn_timeout", "lifecycle_blocked", "context_budget"}
 
 
 def _generated_id_placeholder(
@@ -603,7 +603,7 @@ def compare_continuable_trace_details(
     left: list[dict[str, Any]],
     right: list[dict[str, Any]],
 ) -> Comparison:
-    """Compare the explicitly declared native/sidecar continuable contract.
+    """Compare the explicitly declared continuable-session comparison contract.
 
     Parent and child are independent actors. Their core event order is strict
     within each actor, while the reviewed context/status records may be

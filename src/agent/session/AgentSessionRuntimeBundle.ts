@@ -1,4 +1,5 @@
 import { InMemoryTranscriptWriter } from "../../session/transcript/InMemoryTranscriptWriter.js";
+import { NullContextRuntime } from "../../context/NullContextRuntime.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import { InMemorySessionEventStore } from "../../session/events/InMemorySessionEventStore.js";
 import { createDefaultSessionProjectionRegistry } from "../../session/projection/BuiltinSessionProjections.js";
@@ -33,13 +34,10 @@ import {
   AgentSessionScopeBundle,
   type AgentSessionScopeBundleDependencies,
 } from "./AgentSessionScopeBundle.js";
-import { createNativeOneShotSubagentPort } from "../sub/OneShotSubagentPort.js";
-import {
-  createAgentTurnContextPort,
-  createLifecycleDispatchPort,
-  type AgentTurnCapabilities,
-} from "../loop/AgentTurnCapabilities.js";
-import { createAgentTurnCapabilities } from "../loop/nativeAgentTurnCapabilitiesAdapter.js";
+import { createOneShotSubagentPort } from "../sub/OneShotSubagentPort.js";
+import { createAgentTurnContextPort, createLifecycleDispatchPort } from "../runtime/createSidecarAgentTurnCapabilities.js";
+import { createHostModelServices } from "../modules/llm/hostModelServices.js";
+import type { AgentLoopRuntimeFactory } from "../runtime/AgentLoopRuntimeFactory.js";
 import { SessionAgentLoopOperationLedger } from "../modules/transport/sessionOperationLedger.js";
 import {
   createSidecarModuleComposition,
@@ -49,13 +47,14 @@ import {
 import { composeToolPorts, createRuntimeModulePorts } from "../../composition/runtimePorts.js";
 
 /**
- * Inputs used to compose the native resources consumed by one AgentSession.
+ * Inputs used to compose the host resources consumed by one AgentSession.
  *
  * This is deliberately an application/runtime composition boundary, not an
  * AgentLoop dependency bag. Callers may inject a scope, storage, ports, or
- * providers they already own; native defaults are created only when absent.
+ * providers they already own; host defaults are created only when absent.
  */
 export type AgentSessionRuntimeBundleOptions = {
+  agentLoopFactory?: AgentLoopRuntimeFactory;
   sessionId: string;
   config: AgentRuntimeConfig;
   dependencies: AgentSessionScopeBundleDependencies;
@@ -81,8 +80,7 @@ export type AgentSessionRuntimeResources = {
   scope: AgentRuntimeScope;
   context: AgentRuntimeDependencies["context"];
   dependencies: AgentRuntimeDependencies;
-  capabilities: AgentTurnCapabilities;
-  internalSessionPorts: NonNullable<import("../loop/AgentLoopRuntimeFactory.js").AgentLoopRuntimeFactoryInput["internalSessionPorts"]>;
+  internalSessionPorts: NonNullable<import("../runtime/AgentLoopRuntimeFactory.js").AgentLoopRuntimeFactoryInput["internalSessionPorts"]>;
   sidecarModules: SidecarModuleComposition;
   eventRecorder: AgentSessionEventRecorder;
   sidecarTransportContext: SidecarTransportContext;
@@ -154,7 +152,7 @@ export class AgentSessionRuntimeBundle {
         { sessionId: this.options.sessionId },
       );
       const externalPorts = createRuntimeModulePorts(this.options.config.moduleBindings, this.options.sessionId);
-      const selectedContext = externalPorts.context ?? this.options.dependencies.context;
+      const selectedContext = externalPorts.context ?? this.options.dependencies.context ?? new NullContextRuntime();
       const context = selectedContext
         ? createDurableContextRuntime(
             unwrapDurableContextRuntime(selectedContext),
@@ -191,23 +189,25 @@ export class AgentSessionRuntimeBundle {
         },
       );
       const modelPort = {
+        settleInvocation: selectedModelPort.settleInvocation?.bind(selectedModelPort),
         prepare: selectedModelPort.prepare.bind(selectedModelPort),
         stream: selectedModelPort.stream.bind(selectedModelPort),
         validateSelection: selectedModelPort.validateSelection?.bind(selectedModelPort)
           ?? ((model: { provider: string; model: string }) => this.options.dependencies.router.validateModelSelection?.(
             model, this.options.config.managedModelPolicy)),
       };
-      const nativeToolPort = this.options.dependencies.ports?.tools ?? createToolSchedulerPort(
+      const hostToolPort = this.options.dependencies.ports?.tools ?? createToolSchedulerPort(
         this.options.dependencies.tools.registry,
         sessionScope.scheduler,
       );
       const toolPort = externalPorts.tools
-        ? composeToolPorts(externalPorts.tools, nativeToolPort)
-        : nativeToolPort;
+        ? composeToolPorts(externalPorts.tools, hostToolPort)
+        : hostToolPort;
       const durableModelPort = createDurableModelInvokerPort(modelPort, eventRecorder);
       const durableToolPort = createDurableToolPort(toolPort, eventRecorder);
       const dependencies: AgentRuntimeDependencies = {
         ...this.options.dependencies,
+        agentLoopFactory: this.options.agentLoopFactory ?? this.options.dependencies.agentLoopFactory,
         scope,
         context,
         elicitation: scopedElicitation,
@@ -233,25 +233,24 @@ export class AgentSessionRuntimeBundle {
         eventEmitter: emitter,
         drainEvents: this.options.dependencies.drainEvents ?? eventBuf?.drain,
         auditRecorder,
-        sidecarOperationLedger,
       };
-      dependencies.oneShotSubagentPort ??= createNativeOneShotSubagentPort({
+      dependencies.oneShotSubagentPort ??= createOneShotSubagentPort({
         config: this.options.config,
         dependencies,
       });
-      const capabilities = createAgentTurnCapabilities(this.options.config, dependencies);
+      const modelServices = createHostModelServices(dependencies, this.options.config.cwd);
       const sidecarModules = createSidecarModuleComposition({
         model: durableModelPort,
-        routing: capabilities.model.routing,
-        metadata: capabilities.model.metadata,
-        budget: capabilities.model.budget,
+        routing: modelServices.routing,
+        metadata: modelServices.metadata,
+        budget: modelServices.budget,
         toolExecution: durableToolPort,
         permission: sessionScope.permission,
         ...(context ? { context: createAgentTurnContextPort(context) } : {}),
         ...(scopedLifecycle ? { lifecycle: createLifecycleDispatchPort(scopedLifecycle) } : {}),
         eventEmitter: emitter,
         drainEvents: this.options.dependencies.drainEvents ?? eventBuf?.drain,
-        auxiliaryModel: capabilities.model.auxiliary,
+        auxiliaryModel: modelServices.auxiliary,
         interaction: {
           elicitation: scopedElicitation,
           userDialog: this.options.dependencies.userDialog,
@@ -287,7 +286,6 @@ export class AgentSessionRuntimeBundle {
         scope,
         context,
         dependencies,
-        capabilities,
         // These are the undecorated ports. SopNodeSessions binds them to the
         // child recorder; passing durable parent ports here would write child
         // admissions into the parent recorder before the child turn opens.

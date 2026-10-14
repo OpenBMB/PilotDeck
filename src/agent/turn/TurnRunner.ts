@@ -3,7 +3,8 @@ import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentModelOverride } from "../protocol/input.js";
 import type { AgentRunMode } from "../protocol/input.js";
 import type { AgentTurnResult } from "../protocol/result.js";
-import type { AgentLoop, AgentLoopSeedState } from "../loop/AgentLoop.js";
+import type { AgentLoopInput } from "../loop/AgentLoopInput.js";
+import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import { TurnInputProcessor } from "./TurnInputProcessor.js";
 import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
@@ -17,7 +18,7 @@ import type { SessionTitlePort } from "../../session/title/SessionTitlePort.js";
 import type { PromptSuggestionGenerator } from "../../session/prompt/PromptSuggestionGenerator.js";
 import { createVisibleErrorStatusDetail } from "../../status/agentStatus.js";
 import { FileArtifactCollector, type FileArtifact } from "../../session/artifacts/index.js";
-import type { AgentSteerMessage } from "../session/SteerMailbox.js";
+import { TurnSteerDelivery, type TurnSteerPort } from "./TurnSteerDelivery.js";
 import { AgentSessionEventRecorder } from "../session/AgentSessionEventRecorder.js";
 import { isAgentLoopResultUnknownError } from "../modules/transport/operationLedger.js";
 
@@ -31,13 +32,9 @@ export type TurnRunnerOptions = {
   workspaceId?: string;
   storageConfigVersion?: string;
   invocationLogSink?: import("../../storage/invocationStorage.js").ModelInvocationLogSink;
+  /** Host-only parameters for the installed sidecar extensions. */
+  extensions?: Readonly<Record<string, unknown>>;
   maxTurns?: number;
-  /** Gateway-owned USD ceiling for this submitted turn. */
-  maxBudgetUsd?: number;
-  /** Gateway-owned USD ceiling shared by every turn in an SDK session. */
-  taskBudgetUsd?: number;
-  /** Amount already charged to `taskBudgetUsd` before this turn. */
-  initialTaskBudgetSpentUsd?: number;
   runMode?: AgentRunMode;
   permissionMode?: PermissionMode;
   allowedReadFiles?: string[];
@@ -53,12 +50,7 @@ export type TurnRunnerOptions = {
   syntheticMessages?: CanonicalMessage[];
   modelOverride?: AgentModelOverride;
   modelSelection?: NonNullable<SessionMetadataValue["modelSelection"]>;
-  openSteerMailbox?: () => void;
-  drainSteerMessages?: () => AgentSteerMessage[];
-  drainOrCloseSteerMailbox?: () => { messages: AgentSteerMessage[]; closed: boolean };
-  claimSteerMessage?: (itemId: string) => void | Promise<void>;
-  ackSteerMessage?: (itemId: string) => void;
-  closeSteerMailbox?: () => AgentSteerMessage[] | Promise<AgentSteerMessage[]>;
+  steer?: TurnSteerPort;
   /** @internal The queued-turn path committed turn_started before session hooks. */
   turnAlreadyStarted?: boolean;
 };
@@ -81,8 +73,12 @@ export type TurnRunnerRuntimeReloadSnapshot = {
   metadata?: SessionMetadataValue;
 };
 
-export type AgentLoopRunner = Pick<AgentLoop, "run" | "snapshotFileState"> &
-  Partial<Pick<AgentLoop, "seedReadState">> & { dispose?(): Promise<void> };
+export interface AgentLoopRunner<E extends object = Record<string, unknown>> {
+  run(input: AgentLoopInput<E>): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown>;
+  snapshotFileState(): AgentLoopSeedState;
+  seedReadState?(filePath: string, mtimeMs: number): Promise<{ applied: boolean }>;
+  dispose?(): Promise<void>;
+}
 
 export type TurnRunnerDependencies = {
   metadataStore?: SessionMetadataStore;
@@ -151,26 +147,8 @@ export class TurnRunner {
     const loopAbortController = new AbortController();
     const unlinkLoopAbort = linkAbortSignal(options.abortSignal, loopAbortController);
     let artifactCollector: FileArtifactCollector | undefined;
+    let steerDelivery: TurnSteerDelivery | undefined;
     try {
-      const unacknowledgedSteers = new Map<string, AgentSteerMessage>();
-      const trackDrainedSteers = (steers: AgentSteerMessage[]): AgentSteerMessage[] => {
-        for (const steer of steers) unacknowledgedSteers.set(steer.itemId, steer);
-        return steers;
-      };
-      const closeSteerMailbox = async (): Promise<AgentEvent[]> => {
-        const unapplied = new Map(unacknowledgedSteers);
-        for (const steer of await options.closeSteerMailbox?.() ?? []) {
-          unapplied.set(steer.itemId, steer);
-        }
-        unacknowledgedSteers.clear();
-        return [...unapplied.values()].map((steer) => ({
-          type: "steer_unapplied" as const,
-          sessionId: options.sessionId,
-          turnId: options.turnId,
-          itemId: steer.itemId,
-          reason: "turn_ended" as const,
-        }));
-      };
       let artifactsFinished = false;
       const finishArtifacts = async (result: AgentTurnResult): Promise<FileArtifact[]> => {
         if (!artifactCollector || artifactsFinished) return [];
@@ -192,6 +170,13 @@ export class TurnRunner {
       const accepted = this.inputProcessor.accept(options.input);
       const allAcceptedMessages = [...accepted.messages, ...(options.syntheticMessages ?? [])];
       const messages = [...options.messages, ...allAcceptedMessages];
+      if (options.steer) {
+        steerDelivery = new TurnSteerDelivery(
+          options.sessionId, options.turnId, options.steer,
+          (message) => this.transcript.recordDurableMessage(options.sessionId, options.turnId, message),
+          (message) => { messages.push(message); },
+        );
+      }
 
       try {
         await this.transcript.recordAcceptedInput(
@@ -284,94 +269,87 @@ export class TurnRunner {
         return { result, messages };
       }
 
-      options.openSteerMailbox?.();
+      steerDelivery?.open();
       try {
         let hasRecordedVisibleFailureStatus = false;
         const generator = this.loop.run({
-          sessionId: options.sessionId,
-          turnId: options.turnId,
-          messages,
-          execution: options.execution,
-          workspaceId: options.workspaceId,
-          storageConfigVersion: options.storageConfigVersion,
-          invocationLogSink: options.invocationLogSink,
-          maxTurns: options.maxTurns,
-          maxBudgetUsd: options.maxBudgetUsd,
-          taskBudgetUsd: options.taskBudgetUsd,
-          initialTaskBudgetSpentUsd: options.initialTaskBudgetSpentUsd,
-          runMode: options.runMode,
-          permissionMode: options.permissionMode,
-          allowedReadFiles: options.allowedReadFiles,
-          basePermissionMode: options.basePermissionMode,
-          allowPlanModeTools: options.allowPlanModeTools,
-          canPrompt: options.canPrompt,
-          canElicit: options.canElicit,
-          permissionRules: options.permissionRules,
-          modelOverride: options.modelOverride,
-          abortSignal: loopAbortController.signal,
-          drainSteerMessages: options.drainSteerMessages
-            ? () => trackDrainedSteers(options.drainSteerMessages?.() ?? [])
-            : undefined,
-          drainOrCloseSteerMailbox: options.drainOrCloseSteerMailbox
-            ? () => {
-                const drained = options.drainOrCloseSteerMailbox?.() ?? { messages: [], closed: true };
-                return { ...drained, messages: trackDrainedSteers(drained.messages) };
-              }
-            : undefined,
-          onSteerApplied: (itemId) => {
-            const applied = unacknowledgedSteers.get(itemId);
-            if (applied) messages.push(applied.message);
-            unacknowledgedSteers.delete(itemId);
-            options.ackSteerMessage?.(itemId);
+          extensions: options.extensions,
+          turn: {
+            sessionId: options.sessionId,
+            turnId: options.turnId,
+            messages
           },
-          onDurableMessage: async (msg) => {
-            const itemId = msg.metadata?.queueItemId;
-            if (itemId) await options.claimSteerMessage?.(itemId);
-            await this.transcript.recordDurableMessage(options.sessionId, options.turnId, msg);
+          policy: {
+            maxTurns: options.maxTurns,
+            runMode: options.runMode,
+            permissionMode: options.permissionMode,
+            allowedReadFiles: options.allowedReadFiles,
+            basePermissionMode: options.basePermissionMode,
+            allowPlanModeTools: options.allowPlanModeTools,
+            canPrompt: options.canPrompt,
+            canElicit: options.canElicit,
+            permissionRules: options.permissionRules,
+            modelOverride: options.modelOverride
           },
-          onAgentStatusMessage: async (status) => {
-            if (isVisibleFailureStatus(status)) {
-              hasRecordedVisibleFailureStatus = true;
-            }
-            await this.transcript.recordAgentStatusMessage?.(options.sessionId, options.turnId, status);
+          execution: {
+            identity: options.execution,
+            workspaceId: options.workspaceId,
+            storageConfigVersion: options.storageConfigVersion,
+            abortSignal: loopAbortController.signal
           },
-          onCompactPersisted: async ({ boundary, messages: compactMessages }) => {
-            try {
-              if (
-                boundary.kind === "compact" &&
-                "subtype" in boundary &&
-                boundary.subtype === "compact_boundary" &&
-                this.transcript.recordCompactionReplacement
-              ) {
-                await this.transcript.recordCompactionReplacement(
-                  options.sessionId,
-                  options.turnId,
-                  boundary,
-                  compactMessages,
-                );
-              } else if (
-                boundary.kind === "compact" &&
-                "subtype" in boundary &&
-                boundary.subtype === "compact_boundary" &&
-                this.transcript.recordControlBoundary
-              ) {
-                await this.transcript.recordControlBoundary(options.sessionId, options.turnId, {
-                  ...boundary,
-                  snapshot: { version: 1, messages: compactMessages.map((message) => structuredClone(message)) },
-                });
-              } else {
-                throw new Error("Transcript writer does not support atomic compaction replacement.");
-              }
-              await this.sessionEventRecorder.commitDeferredCompaction(options.sessionId, options.turnId);
-            } catch (error) {
-              // AgentLoop deliberately treats this callback as best-effort.
-              // Close the durable bracket here and abort the outer run so a
-              // compacted-but-unpersisted surface is never sent to the model.
-              await this.sessionEventRecorder
-                .failDeferredCompaction(options.sessionId, options.turnId, error)
-                .catch(() => {});
-              loopAbortController.abort("compaction_persistence_failed");
-            }
+          host: {
+            persistence: {
+              onDurableMessage: async (msg) => {
+                await this.transcript.recordDurableMessage(options.sessionId, options.turnId, msg);
+              },
+              onCompactPersisted: async ({ boundary, messages: compactMessages }) => {
+                try {
+                  if (
+                    boundary.kind === "compact" &&
+                    "subtype" in boundary &&
+                    boundary.subtype === "compact_boundary" &&
+                    this.transcript.recordCompactionReplacement
+                  ) {
+                    await this.transcript.recordCompactionReplacement(
+                      options.sessionId,
+                      options.turnId,
+                      boundary,
+                      compactMessages,
+                    );
+                  } else if (
+                    boundary.kind === "compact" &&
+                    "subtype" in boundary &&
+                    boundary.subtype === "compact_boundary" &&
+                    this.transcript.recordControlBoundary
+                  ) {
+                    await this.transcript.recordControlBoundary(options.sessionId, options.turnId, {
+                      ...boundary,
+                      snapshot: { version: 1, messages: compactMessages.map((message) => structuredClone(message)) },
+                    });
+                  } else {
+                    throw new Error("Transcript writer does not support atomic compaction replacement.");
+                  }
+                  await this.sessionEventRecorder.commitDeferredCompaction(options.sessionId, options.turnId);
+                } catch (error) {
+                  // Close the durable bracket and abort before an unpersisted
+                  // compacted context can reach the model.
+                  await this.sessionEventRecorder
+                    .failDeferredCompaction(options.sessionId, options.turnId, error)
+                    .catch(() => {});
+                  loopAbortController.abort("compaction_persistence_failed");
+                }
+              },
+            },
+            status: {
+              onAgentStatusMessage: async (status) => {
+                if (isVisibleFailureStatus(status)) {
+                  hasRecordedVisibleFailureStatus = true;
+                }
+                await this.transcript.recordAgentStatusMessage?.(options.sessionId, options.turnId, status);
+              },
+            },
+            steer: steerDelivery?.host,
+            invocationLogSink: options.invocationLogSink,
           },
         });
         let runResult: TurnRunnerResult | undefined;
@@ -405,7 +383,7 @@ export class TurnRunner {
           await generator.return(undefined as never);
         }
 
-        const unappliedSteers = await closeSteerMailbox();
+        const unappliedSteers = await steerDelivery?.close() ?? [];
         const artifacts = await finishArtifacts(runResult.result);
         if (artifacts.length > 0) {
           yield { type: "file_artifacts", sessionId: options.sessionId, turnId: options.turnId, artifacts };
@@ -420,7 +398,7 @@ export class TurnRunner {
         if (turnCompletedEvent) yield turnCompletedEvent;
         return runResult;
       } catch (error) {
-        const unappliedSteers = await closeSteerMailbox();
+        const unappliedSteers = await steerDelivery?.close() ?? [];
         if (isTimedOutUnknownOperation(error, options)) {
           throw error;
         }
@@ -441,7 +419,7 @@ export class TurnRunner {
       }
     } finally {
       unlinkLoopAbort();
-      await options.closeSteerMailbox?.();
+      await steerDelivery?.close();
       artifactCollector?.dispose();
     }
   }

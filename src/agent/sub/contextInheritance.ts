@@ -17,6 +17,7 @@
 
 import type { SubagentDefinition } from "./builtinSubagentTypes.js";
 import type { PilotDeckReadFileStateMap, PilotDeckWriteSnapshotMap } from "../../tool/index.js";
+import { HostToolCheckpoint } from "../modules/checkpoint/hostToolCheckpoint.js";
 
 /** Read-file freshness cache contract. Match the shape used by `read_file`. */
 export type ReadFileStateMap = PilotDeckReadFileStateMap;
@@ -26,22 +27,12 @@ export type WriteSnapshotEntry = WriteSnapshotMap extends Map<string, infer T> ?
 
 /** S5 — deep clone the parent's read-file cache. */
 export function cloneReadFileState(parent: ReadFileStateMap | undefined): ReadFileStateMap {
-  if (!parent) return new Map();
-  const out: ReadFileStateMap = new Map();
-  for (const [key, value] of parent.entries()) {
-    out.set(key, { ...value });
-  }
-  return out;
+  return new HostToolCheckpoint({ readFileState: parent }).readFileState;
 }
 
 /** Deep clone the parent's write snapshot cache. */
 export function cloneWriteSnapshots(parent: WriteSnapshotMap | undefined): WriteSnapshotMap {
-  if (!parent) return new Map();
-  const out: WriteSnapshotMap = new Map();
-  for (const [key, value] of parent.entries()) {
-    out.set(key, { ...value });
-  }
-  return out;
+  return new HostToolCheckpoint({ writeSnapshots: parent }).writeSnapshots;
 }
 
 /** S7+S8 — drop project-instructions / git-status blocks from the assembled system prompt. */

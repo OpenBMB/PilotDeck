@@ -1,3 +1,4 @@
+import { withLoopPlugin } from "../agent/loop/plugins/config.js";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import type { AgentRuntimeConfig } from "../agent/index.js";
 import type { SubagentDefinition } from "../agent/sub/builtinSubagentTypes.js";
@@ -153,6 +154,9 @@ export class SessionAgentConfigBundle {
       ...(this.options.testAgentConfigOverrides ?? {}),
       maxOutputTokens,
       runtimeContextSurface: runtime.profile.runtimeContextSurface,
+      agentLoop: sdk?.outputFormat
+        ? withLoopPlugin(runtime.snapshot.config.agentLoop, "pilotdeck.structured-output")
+        : runtime.snapshot.config.agentLoop,
       ...(runtime.snapshot.config.modules?.sop ? { staffDeckSop: runtime.snapshot.config.modules.sop } : {}),
       ...(runtime.snapshot.config.modules ? {
         agentLoopBinding: runtime.snapshot.config.modules.agentLoop,

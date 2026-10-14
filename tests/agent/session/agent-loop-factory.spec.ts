@@ -10,7 +10,8 @@ import {
   createAgentSessionWithStorageAsync,
 } from "../../../src/agent/session/createAgentSession.js";
 import { PromptContributionRegistry } from "../../../src/context/index.js";
-import type { AgentLoopRunResult, AgentLoopSeedState } from "../../../src/agent/loop/AgentLoop.js";
+import type { AgentLoopRunResult } from "../../../src/agent/loop/AgentLoop.js";
+import type { AgentLoopSeedState } from "../../../src/agent/modules/checkpoint/ToolCheckpointState.js";
 import type { AgentEvent } from "../../../src/agent/protocol/events.js";
 import type { SubagentProvider } from "../../../src/agent/sub/SubagentProvider.js";
 import { createAgentProjectSessionStorage } from "../../../src/session/storage/ProjectSessionStorage.js";
@@ -55,7 +56,7 @@ test("createAgentSession can run a turn through an injected AgentLoop transport"
     agentLoopFactory: (input) => {
       factoryCalls += 1;
       assert.equal(input.seedState, seedState);
-      assert.equal(input.capabilities.permission, permission);
+      assert.equal(input.sidecarModules.permission?.decision, permission);
       return {
         snapshotFileState: () => seedState,
         async *run(options): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
@@ -63,8 +64,8 @@ test("createAgentSession can run a turn through an injected AgentLoop transport"
           const result: AgentLoopRunResult = {
             result: {
               type: "success",
-              sessionId: options.sessionId,
-              turnId: options.turnId,
+              sessionId: options.turn.sessionId,
+              turnId: options.turn.turnId,
               finalMessage: { role: "assistant", content: [{ type: "text", text: "sidecar" }] },
               stopReason: "completed",
               usage: {},
@@ -73,12 +74,12 @@ test("createAgentSession can run a turn through an injected AgentLoop transport"
               startedAt: "2026-09-03T00:00:00.000Z",
               completedAt: "2026-09-03T00:00:00.001Z",
             },
-            messages: options.messages,
+            messages: options.turn.messages,
           };
           yield {
             type: "turn_completed",
-            sessionId: options.sessionId,
-            turnId: options.turnId,
+            sessionId: options.turn.sessionId,
+            turnId: options.turn.turnId,
             result: result.result,
           };
           return result;
@@ -273,8 +274,8 @@ test("the agent handle disposes an owned lifecycle runtime through its scope", a
       ownedLifecycle: true,
       tools: { registry: { list: () => [] } as never },
     },
-    agentLoopFactory: ({ capabilities }) => {
-      captured = capabilities.hooks.lifecycle;
+    agentLoopFactory: ({ sidecarModules }) => {
+      captured = sidecarModules.lifecycle;
       return {
         snapshotFileState: () => ({}),
         async *run(): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
@@ -344,7 +345,7 @@ test("the session scope owns an explicitly marked subagent provider", async () =
   assert.equal(disposed, 1);
 });
 
-test("the session composition selects a native subagent provider by default", async () => {
+test("the session composition selects a sidecar subagent provider by default", async () => {
   let capturedProvider: unknown;
   const { handle } = createAgentSessionWithStorage({
     sessionId: "session-default-subagent-provider",
@@ -460,7 +461,7 @@ test("AgentSession reads cumulative usage and permission denials from the live p
     __agentLoopFactory: () => ({
       snapshotFileState: () => ({}),
       async *run(options): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-        assert.deepEqual(options.messages.map((message) => message.content[0]), [
+        assert.deepEqual(options.turn.messages.map((message) => message.content[0]), [
           { type: "text", text: "prior prompt" },
           { type: "text", text: "prior answer" },
           { type: "text", text: "continue" },
@@ -469,12 +470,12 @@ test("AgentSession reads cumulative usage and permission denials from the live p
           role: "assistant" as const,
           content: [{ type: "text" as const, text: "current answer" }],
         };
-        await options.onDurableMessage?.(currentAssistant);
+        await options.host?.persistence?.onDurableMessage?.(currentAssistant);
         const result: AgentLoopRunResult = {
           result: {
             type: "success",
-            sessionId: options.sessionId,
-            turnId: options.turnId,
+            sessionId: options.turn.sessionId,
+            turnId: options.turn.turnId,
             stopReason: "completed",
             usage: { inputTokens: 7, outputTokens: 4, totalTokens: 11 },
             permissionDenials: [currentDenial],
@@ -482,12 +483,12 @@ test("AgentSession reads cumulative usage and permission denials from the live p
             startedAt: "2026-09-06T00:00:01.000Z",
             completedAt: "2026-09-06T00:00:01.001Z",
           },
-          messages: [...options.messages, currentAssistant],
+          messages: [...options.turn.messages, currentAssistant],
         };
         yield {
           type: "turn_completed",
-          sessionId: options.sessionId,
-          turnId: options.turnId,
+          sessionId: options.turn.sessionId,
+          turnId: options.turn.turnId,
           result: result.result,
         };
         return result;

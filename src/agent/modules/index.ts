@@ -19,6 +19,8 @@ export {
   type AgentExecutionContext,
   type ModelExecutionContext,
   type ModelInvokerPort,
+  type ModelInvocationAccounting,
+  type ModelAttemptAccounting,
   type ModuleBinding,
   type ModuleCapabilities,
   type ModuleCallRequest,
