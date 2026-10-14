@@ -1,6 +1,8 @@
 # Steer 应用与确认
 
-AgentLoop 只在请求准备前和自然结束前选择消费时机，调用 `applySteerMessages`。
+`SteerLifecycle` 通过内部生命周期前置处理器，在 `beforeRequest` 和 `beforeComplete` 消费消息并调用 `applySteerMessages`。装配层提供轮次读写，AgentLoop 只处理通用阶段结果。
+
+请求前消费先于 `BeforeRequestPreparation` hook 和压缩。完成前消费在恢复策略之后、`Stop` hook 之前；有消息时增加一次轮次并以 `user_steer` 继续，额度耗尽时不领取消息。该续跑不计入插件恢复重试额度。保存异常直接向外抛出。
 
 1. sidecar 通过 turn module 的 `persist_steer { itemId, message }` 请求宿主 claim 并保存消息。
 2. 宿主 `HostSteerCommit` 返回 `{ message }`，携带宿主时间线坐标；同一 turn/item 的重复调用复用提交收据，包括正在进行的提交。

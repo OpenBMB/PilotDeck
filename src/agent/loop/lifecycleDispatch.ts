@@ -2,9 +2,6 @@
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
 import type { LifecycleDispatchResult } from "../../lifecycle/index.js";
 import type { PilotDeckToolResult } from "../../tool/index.js";
-import type { CanonicalMessage } from "../../model/index.js";
-import { applySteerMessages } from "../modules/steer/applySteerMessages.js";
-import type { AgentEvent } from "../protocol/events.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import { buildTurnEnvironment } from "../turn/TurnEnvironment.js";
 import type { AgentLoopInput } from "./AgentLoopInput.js";
@@ -13,21 +10,6 @@ import { type AgentTurnCapabilities } from "./AgentTurnCapabilities.js";
 export class LifecycleDispatcher {
   constructor(private readonly config: Pick<AgentRuntimeConfig, "cwd" | "env" | "permissionMode">,
     private readonly lifecycle: AgentTurnCapabilities["hooks"]["lifecycle"]) { }
-
-  /** 准备生命周期先提交追加指令，再向钩子提供最新快照；压缩和请求随后消费同一上下文。 */
-  async *beforeRequestPreparation(
-    input: AgentLoopInput,
-    messages: CanonicalMessage[],
-  ): AsyncGenerator<AgentEvent, LifecycleDispatchResult, unknown> {
-    const pending = await input.host?.steer?.drainSteerMessages?.() ?? [];
-    yield* applySteerMessages({ ...input.turn, pending, messages, steer: input.host?.steer });
-    const result = await this.dispatchLifecycle(input, "BeforeRequestPreparation", {
-      turnId: input.turn.turnId,
-      messages: structuredClone(messages),
-    });
-    messages.push(...result.messages);
-    return result;
-  }
 
   /** 统一补齐钩子的会话、目录和权限信息；未配置钩子时返回空效果。 */
   async dispatchLifecycle(

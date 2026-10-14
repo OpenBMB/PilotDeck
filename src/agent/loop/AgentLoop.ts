@@ -38,7 +38,6 @@ import { agentError } from "../protocol/errors.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentTurnResult } from "../protocol/result.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
-import { applySteerMessages } from "../modules/steer/applySteerMessages.js";
 import { TurnTimeline } from "../stream/TurnTimeline.js";
 import { withTurnTimeline } from "../stream/withTurnTimeline.js";
 import type { AgentLoopInput, AgentStatusMessage } from "./AgentLoopInput.js";
@@ -136,7 +135,7 @@ export class AgentLoop {
   snapshotPluginState(): LoopPluginState { return structuredClone(this.pluginState); }
 
   /**
-   * 主循环：接收 steer → 压缩/准备请求 → 路由并复核预算 → 流式调用模型
+   * 主循环：请求前生命周期 → 压缩/准备请求 → 路由并复核预算 → 流式调用模型
    * → 等待调用后 hook 并检查恢复条件 → 无工具时收尾，或执行工具并将结果带入下一次迭代。
    * 各恢复分支可直接 continue；turnCount 并非所有模型请求（含重试）的总数。
    */
@@ -160,10 +159,6 @@ export class AgentLoop {
       }
 
       // 阶段 1：准备生命周期接收追加上下文；主循环只处理取消和阻断。
-      const pending = await input.host?.steer?.drainSteerMessages?.() ?? [];
-      yield* applySteerMessages({ ...input.turn, pending, messages: run.state.messages, steer: input.host?.steer });
-      if (input.execution?.abortSignal?.aborted) continue;
-
       const beforeRequest = yield* run.plugins.dispatch("beforeRequest", { input, messages: run.state.messages, finalMessage: run.state.finalMessage });
       run.state.messages = beforeRequest.messages;
       run.state.finalMessage = beforeRequest.finalMessage;
@@ -293,7 +288,7 @@ export class AgentLoop {
         return yield* completeRunStop(run, run.plugins.stop({ input, messages: run.state.messages, finalMessage: safeFinalTextMessage(assistantMessage, toolCalls) }, assembled.error.message));
       }
 
-      // 阶段 7A：无工具调用时检查续写、大文件修复和新 steer，之后才进入 Stop 钩子。
+      // 阶段 7A：无工具调用时检查恢复与完成生命周期。
       if (toolCalls.length === 0) {
         const assistantText = textFromMessage(assistantMessage);
 
@@ -305,26 +300,6 @@ export class AgentLoop {
         }
         if (recovered.type === "retry") continue;
         if (input.execution?.abortSignal?.aborted) return yield* completeAborted(run, createAbortStatus);
-        // 结束前接收 steer 也会开启新迭代，必须遵守 maxTurns。
-        // 额度用尽时保留 mailbox 中的指令，由宿主记录为未应用并决定后续处理。
-        const canContinueForSteer = !input.policy?.maxTurns || run.state.turnCount < input.policy?.maxTurns;
-        const terminalSteers = canContinueForSteer
-          ? await input.host?.steer?.drainOrCloseSteerMailbox?.()
-          : undefined;
-        if (terminalSteers && terminalSteers.messages.length > 0) {
-          for await (const event of applySteerMessages({ ...input.turn, pending: terminalSteers.messages, messages: run.state.messages, steer: input.host?.steer })) {
-            yield event;
-          }
-          run.state.turnCount += 1;
-          yield {
-            type: "turn_continued",
-            sessionId: input.turn.sessionId,
-            turnId: input.turn.turnId,
-            reason: "user_steer",
-          };
-          continue;
-        }
-
         // Stop 钩子的阻断效果会转为错误结果；正常结束仍需经过该生命周期检查。
         const stopHooks = yield* run.plugins.dispatch("beforeComplete", createRecoveryFrame());
         if (input.execution?.abortSignal?.aborted) return yield* completeAborted(run, createAbortStatus);

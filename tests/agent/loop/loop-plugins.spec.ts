@@ -12,8 +12,45 @@ import type { AgentEvent } from "../../../src/agent/protocol/events.js";
 import type { LoopPlugin, LoopPluginConfig } from "../../../src/agent/loop/plugins/protocol.js";
 import { parseLoopPluginConfig } from "../../../src/agent/loop/plugins/config.js";
 import { loadLoopPlugins, describeLoopPlugins } from "../../../src/agent/loop/plugins/loader.js";
+import { LoopPluginRuntime } from "../../../src/agent/loop/plugins/LoopPluginRuntime.js";
+import type { PolicyFrame } from "../../../src/agent/loop/plugins/internal.js";
 
 const done: CanonicalModelEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_end", finishReason: "stop" }];
+
+test("internal continuation does not consume plugin recovery retries or dispatch later hooks", async () => {
+  let later = 0;
+  const runtime = new LoopPluginRuntime({
+    now: () => new Date(), services: {} as never, options: [],
+    emitStatus: async () => { assert.fail("internal continuation must not emit plugin status"); },
+    beforeStage: { beforeComplete: async function* (frame) {
+      yield { type: "turn_continued", sessionId: "s", turnId: "t", reason: "user_steer" };
+      return { type: "retry", messages: frame.messages, finalMessage: frame.finalMessage };
+    } },
+  }, [{ id: "test", apiVersion: 2, create: () => ({ hooks: {
+    beforeComplete: () => { later++; return {}; },
+    beforeStop: () => ({ decision: { type: "retry", reason: "recover", advance: false, notify: false } }),
+  } }) }]);
+  const frame: PolicyFrame = { input: { turn: { sessionId: "s", turnId: "t", messages: [] }, policy: { maxTurns: 2 } }, messages: [] };
+  await runtime.initialize(frame.input);
+  async function dispatch(stage: "beforeComplete" | "beforeStop") {
+    const events: AgentEvent[] = [];
+    const iterator = runtime.dispatch(stage, frame);
+    while (true) {
+      const next = await iterator.next();
+      if (next.done) return { outcome: next.value, events };
+      events.push(next.value);
+    }
+  }
+  for (let i = 0; i < 3; i++) {
+    const result = await dispatch("beforeComplete");
+    assert.equal(result.outcome.type, "retry");
+    assert.deepEqual(result.events, [{ type: "turn_continued", sessionId: "s", turnId: "t", reason: "user_steer" }]);
+  }
+  assert.equal(later, 0);
+  assert.equal((await dispatch("beforeStop")).outcome.type, "retry");
+  assert.equal((await dispatch("beforeStop")).outcome.type, "stop");
+  await runtime.dispose();
+});
 function fixture(plugins: LoopPlugin[] = [], config?: LoopPluginConfig, response: (attempt: number) => CanonicalModelEvent[] = () => done) {
   const requests: CanonicalModelRequest[] = [];
   let compactions = 0, tools = 0;

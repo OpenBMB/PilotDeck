@@ -24,6 +24,7 @@ export class LoopPluginRuntime {
     services: LoopServices;
     options: ReadonlyArray<{ id: string; options?: import("./protocol.js").JsonValue }>;
     sync?(frame: PolicyFrame): void;
+    beforeStage?: Partial<Record<LoopStage, (frame: PolicyFrame) => AsyncGenerator<AgentEvent, RecoveryOutcome, unknown>>>;
   }, private readonly definitions: readonly LoopPlugin[], private readonly restored: LoopPluginState = {},
     private readonly iteration?: { read(): number; advance(): void }) {}
 
@@ -51,6 +52,17 @@ export class LoopPluginRuntime {
     }
   }
   async *dispatch(stage: LoopStage, frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
+    // Internal host boundaries retain their own failure semantics and retry accounting.
+    const beforeStage = this.dependencies.beforeStage?.[stage];
+    if (beforeStage && !this.signal?.aborted) {
+      let outcome: RecoveryOutcome;
+      try { outcome = yield* beforeStage(frame); }
+      finally { this.dependencies.sync?.(frame); }
+      frame.messages = outcome.messages;
+      frame.finalMessage = outcome.finalMessage;
+      this.dependencies.sync?.(frame);
+      if (outcome.type !== "proceed") return outcome;
+    }
     try {
       for (const entry of orderPlugins(this.entries, stage)) {
         if (this.signal?.aborted) return proceed(frame);

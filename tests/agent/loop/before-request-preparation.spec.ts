@@ -14,13 +14,13 @@ import { createDefaultPermissionContext } from "../../../src/permission/index.js
 
 const message = (text: string): CanonicalMessage => ({ role: "user", content: [{ type: "text", text }] });
 const done: CanonicalModelEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_end", finishReason: "stop" }];
-function fixture(hook?: (input: LifecycleDispatchInput) => Promise<LifecycleDispatchResult>, response = (_attempt: number): CanonicalModelEvent[] => done) {
+function fixture(hook?: (input: LifecycleDispatchInput) => Promise<LifecycleDispatchResult>, response = (_attempt: number): CanonicalModelEvent[] => done, preset: "minimal" | "legacy" = "legacy") {
   const order: string[] = [];
   const prepared: CanonicalMessage[][] = [];
   const compacted: CanonicalMessage[][] = [];
   let attempt = 0;
   const config: AgentRuntimeConfig = {
-    agentLoop: { preset: "legacy" },
+    agentLoop: { preset },
     provider: "p", model: "m", cwd: "/workspace", permissionMode: "bypassPermissions",
     permissionContext: createDefaultPermissionContext({ cwd: "/workspace", mode: "bypassPermissions", canPrompt: false, bypassAvailable: true }),
   };
@@ -164,4 +164,85 @@ test("dispatch exception becomes one plugin failure terminal", async () => {
   assert.equal(run.events.filter(e => e.type === "turn_completed").length, 1);
   assert.equal(f.compacted.length, 0);
   assert.equal(f.prepared.length, 0);
+});
+
+for (const preset of ["minimal", "legacy"] as const) {
+  test(`${preset}: terminal steer continues once before Stop and uses the saved message`, async () => {
+    const f = fixture(async input => {
+      if (f.prepared.length === 0) assert.deepEqual(input.payload?.messages, [message("hello"), message("saved initial")]);
+      return emptyLifecycleDispatchResult();
+    }, () => done, preset);
+    let initial = true;
+    let drains = 0;
+    const result = await f.run({ policy: { maxTurns: 3 }, host: { steer: {
+      drainSteerMessages: () => {
+        if (!initial) return [];
+        initial = false;
+        return [{ itemId: "initial", message: message("initial") }];
+      },
+      drainOrCloseSteerMailbox: () => {
+        f.order.push("terminal_drain");
+        return ++drains === 1
+          ? { messages: [{ itemId: "terminal", message: message("terminal") }], closed: false }
+          : { messages: [], closed: true };
+      },
+      persistSteerMessage: (id) => { f.order.push(`persist_${id}`); return message(`saved ${id}`); },
+    } } });
+    assert.equal(result.result.type, "success");
+    assert.equal(result.result.turns, 2);
+    assert.equal(f.prepared.length, 2);
+    assert.deepEqual(f.prepared[1].at(-1), message("saved terminal"));
+    assert.equal(f.order.filter(event => event === "Stop").length, 1);
+    assert.ok(f.order.indexOf("Stop") > f.order.lastIndexOf("terminal_drain"));
+    assert.deepEqual(result.events.filter(event => event.type === "turn_continued").map(event => event.reason), ["user_steer"]);
+    assert.deepEqual(result.events.filter(event => event.type === "steer_applied").map(event => event.message), [message("saved initial"), message("saved terminal")]);
+  });
+
+  test(`${preset}: exhausted budget leaves terminal mailbox untouched`, async () => {
+    const f = fixture(async () => emptyLifecycleDispatchResult(), () => done, preset);
+    const result = await f.run({ policy: { maxTurns: 1 }, host: { steer: {
+      drainOrCloseSteerMailbox: () => { assert.fail("must not drain at the turn limit"); },
+    } } });
+    assert.equal(result.result.type, "success");
+    assert.equal(f.prepared.length, 1);
+    assert.equal(f.order.filter(event => event === "Stop").length, 1);
+  });
+
+  test(`${preset}: cancellation during steer persistence skips preparation hooks`, async () => {
+    const controller = new AbortController();
+    const f = fixture(async () => { assert.fail("must not dispatch after cancellation"); }, () => done, preset);
+    const result = await f.run({ execution: { abortSignal: controller.signal }, host: { steer: {
+      drainSteerMessages: () => [{ itemId: "i", message: message("steer") }],
+      persistSteerMessage: () => { controller.abort(); return message("saved"); },
+    } } });
+    assert.equal(result.result.type, "aborted");
+    assert.equal(f.prepared.length, 0);
+    assert.equal(result.events.filter(event => event.type === "steer_applied").length, 1);
+    assert.equal(result.events.filter(event => event.type === "turn_completed").length, 1);
+  });
+}
+
+test("response recovery precedes terminal steer consumption", async () => {
+  const f = fixture(async () => emptyLifecycleDispatchResult(), attempt => attempt === 1
+    ? [{ type: "text_delta", text: "partial" }, { type: "message_end", finishReason: "length" }]
+    : done);
+  let drains = 0;
+  const result = await f.run({ host: { steer: {
+    drainOrCloseSteerMailbox: () => {
+      assert.equal(f.prepared.length, 2);
+      drains++;
+      return { messages: [], closed: true };
+    },
+  } } });
+  assert.equal(result.result.type, "success");
+  assert.equal(drains, 1);
+});
+
+test("terminal steer persistence failure propagates before Stop", async () => {
+  const f = fixture(async () => emptyLifecycleDispatchResult());
+  await assert.rejects(f.run({ host: { steer: {
+    drainOrCloseSteerMailbox: () => ({ messages: [{ itemId: "i", message: message("steer") }], closed: false }),
+    persistSteerMessage: () => { throw new Error("steer storage unavailable"); },
+  } } }), /steer storage unavailable/);
+  assert.equal(f.order.includes("Stop"), false);
 });
