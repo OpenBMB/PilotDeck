@@ -22,7 +22,7 @@
 
 目标：<要拆分的模块（语义边界，如tool，权限等）>
 禁止修改：src/agent/loop/AgentLoop.ts 核心循环，以及<其他范围>
-语义要求：native/direct 行为保持不变；sidecar 不生成宿主专属语义。
+语义要求：现有 sidecar 执行行为保持不变；sidecar 不生成宿主专属语义。
 
 请先阅读：
 1. docs/agent-loop-human-operation-sop.zh.md
@@ -43,7 +43,7 @@ agent 第一次回复必须能回答：
 - 哪些逻辑属于 PilotDeck core，哪些属于宿主 glue；
 - 哪些字段进入通用 payload，哪些字段留在宿主；
 - 哪些模块由宿主提供：context、model、capability、permission、lifecycle 和 live event；并说明每项是 durable、live 还是 volatile；
-- 是否会改变 native/direct 语义**（一般不允许）**；
+- 是否会改变现有 sidecar 执行语义**（一般不允许）**；
 - 是否需要更新 Schema、SOP、TRD 或接口文档；
 - 哪些测试能证明问题，而不是只证明最终文本相同。
 
@@ -81,7 +81,7 @@ agent 第一次回复必须能回答：
 
 ## 4. 对拍有差异时让 agent 修复
 
-当 native/sidecar 对拍出现差异时，直接把对拍结果和差异报告交给 agent：
+当 sidecar 行为回归或 stdio/TCP 对拍出现差异时，直接把验证结果和差异报告交给 agent：
 
 ```text
 请根据这次对拍结果修复 semantic diff：<粘贴 summary、最早分叉事件或差异报告>
@@ -108,7 +108,7 @@ agent 第一次回复必须能回答：
 修改文件：
 未修改但审计过的文件：
 mapping/协议变化：
-native/direct 语义是否变化：
+sidecar 执行语义是否变化：
 测试命令和实际结果：
 对拍结果和最早差异：
 known gap：

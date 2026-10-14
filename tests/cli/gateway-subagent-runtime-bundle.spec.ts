@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { GatewaySubagentRuntimeBundle } from "../../src/cli/GatewaySubagentRuntimeBundle.js";
 
-test("gateway subagent runtime bundle composes one native provider family and drains it once", async () => {
+test("gateway subagent runtime bundle composes one sidecar provider family and drains it once", async () => {
   const bundle = new GatewaySubagentRuntimeBundle({ agentRegistryName: "test-gateway-subagents" });
 
   assert.equal(bundle.agents.state, "active");

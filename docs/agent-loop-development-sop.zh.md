@@ -138,7 +138,7 @@ boundary，token accounting 由独立 budget/meter consumer 提供，bundle/prof
 | 宿主集成 | 不在 PilotDeck core 修改；由 StaffDeck/DSH/第三方 glue 完成 | 把宿主 TaskFrame、Harness、租约、数据库对象加入 PilotDeck 默认 factory |
 
 “不改 AgentLoop”是本 SOP 的默认门槛：接入、跨语言、sidecar 和 parity 修复不得修改
-`src/agent/loop/AgentLoop.ts`。如果确实需要改变核心循环语义，必须另开 core 设计任务，先更新 TRD、协议影响分析和 direct/native 回归，再与宿主接入任务分开评审。
+`src/agent/loop/AgentLoop.ts`。如果确实需要改变核心循环语义，必须另开 core 设计任务，先更新 TRD、协议影响分析和内核及 sidecar 回归，再与宿主接入任务分开评审。
 
 ### 历史实现审计
 
@@ -151,8 +151,8 @@ boundary，token accounting 由独立 budget/meter consumer 提供，bundle/prof
 | `07797eda0` | 补齐 context、batch、终态和对拍契约，并保留 port 接入 | 该提交本身未再修改 `AgentLoop.ts`，但所在分支包含前一基础提交的 seam wiring；不应作为以后宿主接入的先例 |
 
 因此，历史记录不能表述为“从未修改过 `AgentLoop.ts`”。可验证的结论是：基础提交对
-`AgentLoop.ts` 做了 88 行新增、40 行删除的 port wiring；当前分支已有 modular/native
-对拍和 focused tests 用于证明默认 adapter 的语义保持。此后新增宿主、跨语言 sidecar 或
+`AgentLoop.ts` 做了 88 行新增、40 行删除的 port wiring；当时分支使用 modular/native
+对拍和 focused tests 证明默认 adapter 的语义保持。这是双路径时期的历史记录；当前生产执行仅使用 sidecar。此后新增宿主、跨语言 sidecar 或
 parity 修复必须遵守本节前述门槛，不再修改该文件；若必须改变核心语义，应另开 core
 设计任务并单独评审。
 
@@ -213,7 +213,7 @@ TRD 至少说明：
 - unary/streaming/batch 的时序；
 - 正常、失败、取消、超时、`result_unknown` 和恢复路径；
 - idempotency、并发、重试和副作用确认；
-- direct/native 与 sidecar 的语义保持范围。
+- 现有 sidecar 执行语义的保持范围。
 
 接口文档必须同时给出：
 
@@ -252,7 +252,7 @@ TRD 至少说明：
 3. 实现 sidecar 输入 mapping 和终态出口；
 4. 添加 transport adapter（stdio、Unix Socket、HTTP/RPC 或 WS）；
 5. 接入真实宿主状态、持久化和取消信号；
-6. 保留 direct/native 路径，确保 feature flag 关闭时行为不变。
+6. 验证默认 stdio 和显式 TCP 路径，确保模块接入前后的执行行为一致。
 
 实现约束：
 
@@ -421,9 +421,9 @@ session/operation；sidecar 不自行执行宿主工具，也不自行决定权�
 
 1. 在宿主 glue 中生成上面的通用 payload 和 identity mapping；
 2. 实现 model、capability、context module dispatch，并声明 `hostModules`；
-3. 只在必要时实现 stdio/HTTP/WS transport adapter，先保留 direct/native 路径；
+3. 只在必要时实现 transport adapter，保持 AgentLoop 通过 sidecar 执行；
 4. 增加 malformed、cancel、deadline、permission、batch、seedState 和终态契约测试；
-5. 运行 `pnpm build`、modular focused tests 和 gateway native/sidecar 对拍；
+5. 运行 `pnpm build`、modular focused tests 和 Gateway stdio/TCP sidecar 行为验证；
 6. 将命令、commit、运行时版本、退出码和 known gap 记录到实验结果文档。
 
 对拍工具的具体入口是 [`tools/agent-loop-parity/README.md`](../tools/agent-loop-parity/README.md)。
@@ -450,13 +450,13 @@ Python 宿主同时运行项目约定的 Ruff、类型检查和 focused pytest�
 
 覆盖 parser、identity filter、sequence 去重、deadline timer、终态 mapping、seedState、图片 message、tool batch 和 permission adapter。
 
-### 8.3 Direct/native 回归
+### 8.3 内核与宿主回归
 
-关闭 sidecar feature flag，运行原有 AgentLoop、session、tool、permission、context 和 checkpoint 测试。任何 legacy 行为变化都必须单独解释，不能归因给 sidecar。
+运行与改动相关的 AgentLoop 内核、session、tool、permission、context 和 checkpoint 测试。直接实例化内核仅用于单元测试，生产入口保持 sidecar 执行。任何 legacy 行为变化都必须单独解释。
 
 ### 8.4 确定性 mock 对拍
 
-使用相同的 `q`、scenario、模型响应和工具响应，比较 native/direct 与 sidecar：
+使用相同的 `q`、scenario、模型响应和工具响应，验证 sidecar 行为契约，并比较 stdio 与 TCP 的适用场景：
 
 - system prompt、messages 和媒体 block；
 - 模型请求/响应和 attempt；
@@ -507,7 +507,7 @@ mock 对拍通过后，启动真实 Gateway、HTTP/WebSocket、Session、Context
 提交前必须确认：
 
 - 文档、Schema、测试和实现同步；
-- direct/native 回归通过；
+- 内核与宿主的相关回归通过；
 - 适用场景的真实对拍和端到端部署通过；
 - 没有 token、真实 API key、数据库、trace、日志、coverage 或临时 worktree；
 - `git diff --check` 无输出；
@@ -520,7 +520,7 @@ mock 对拍通过后，启动真实 Gateway、HTTP/WebSocket、Session、Context
 3. 宿主 glue 和真实部署 harness；
 4. 文档和实验结果。
 
-发布时记录 commit、Node/pnpm/Python 版本、命令、退出码、适用 profile、known gaps 和产物目录。出现严重行为回归时，关闭 sidecar feature flag 或回滚 adapter 提交；不得删除宿主 checkpoint 或盲目重试非幂等副作用。
+发布时记录 commit、Node/pnpm/Python 版本、命令、退出码、适用 profile、known gaps 和产物目录。出现严重行为回归时，回滚 adapter 提交或恢复上一可用 sidecar 部署；不得删除宿主 checkpoint 或盲目重试非幂等副作用。
 
 ## 11. 接入任务模板
 
@@ -533,7 +533,7 @@ mock 对拍通过后，启动真实 Gateway、HTTP/WebSocket、Session、Context
 [ ] Schema、接口示例和错误码已更新
 [ ] 契约失败测试已先添加
 [ ] context/model/tool/permission adapter 已实现
-[ ] direct/native 回归通过
+[ ] 内核与宿主的相关回归通过
 [ ] mock provider/tool 对拍通过
 [ ] 真实 Gateway/sidecar 端到端通过
 [ ] cancel/deadline/resume/idempotency 已验证

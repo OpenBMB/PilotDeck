@@ -21,7 +21,7 @@ test("subagent descriptor is persisted before accepted input and remains model-h
   });
   const descriptor = snapshotSubagentDescriptor({
     mode: "one-shot",
-    provider: "pilotdeck-native",
+    provider: "pilotdeck-sidecar",
     definitionId: "explore",
   });
 
@@ -47,18 +47,18 @@ test("subagent descriptor is persisted before accepted input and remains model-h
   const accepted = writer.entries[1];
   assert.ok(accepted?.type === "accepted_input");
   assert.deepEqual(accepted.metadata, { source: "parent" });
-  assert.equal(JSON.stringify(accepted).includes("pilotdeck-native"), false);
+  assert.equal(JSON.stringify(accepted).includes("pilotdeck-sidecar"), false);
 });
 
 test("one-shot descriptor keeps its version 1 durable shape", () => {
   assert.deepEqual(snapshotSubagentDescriptor({
     mode: "one-shot",
-    provider: "pilotdeck-native",
+    provider: "pilotdeck-sidecar",
     definitionId: "explore",
   }), {
     version: SUBAGENT_DESCRIPTOR_VERSION,
     mode: "one-shot",
-    provider: "pilotdeck-native",
+    provider: "pilotdeck-sidecar",
     definitionId: "explore",
   });
 });
@@ -67,7 +67,7 @@ test("continuable descriptor snapshots and folds its cold-resume composition", a
   const writer = new InMemoryTranscriptWriter();
   const descriptor = snapshotSubagentDescriptor({
     mode: "continuable",
-    provider: "pilotdeck-native",
+    provider: "pilotdeck-sidecar",
     definitionId: "explore",
     parentSessionId: "parent-session",
     label: "Inspect the runtime",
@@ -77,7 +77,7 @@ test("continuable descriptor snapshots and folds its cold-resume composition", a
   assert.deepEqual(descriptor, {
     version: SUBAGENT_CONTINUABLE_DESCRIPTOR_VERSION,
     mode: "continuable",
-    provider: "pilotdeck-native",
+    provider: "pilotdeck-sidecar",
     definitionId: "explore",
     parentSessionId: "parent-session",
     label: "Inspect the runtime",
@@ -98,7 +98,7 @@ test("continuable descriptor parser rejects schema drift and ignores unsupported
   const descriptor = {
     version: SUBAGENT_CONTINUABLE_DESCRIPTOR_VERSION,
     mode: "continuable",
-    provider: "pilotdeck-native",
+    provider: "pilotdeck-sidecar",
     definitionId: "explore",
     parentSessionId: "parent-session",
     label: "Inspect the runtime",
@@ -122,7 +122,7 @@ test("continuable descriptor parser rejects schema drift and ignores unsupported
     () => parseSubagentDescriptor({
       version: SUBAGENT_DESCRIPTOR_VERSION,
       mode: "continuable",
-      provider: "pilotdeck-native",
+      provider: "pilotdeck-sidecar",
       definitionId: "explore",
     }),
     /mode must be "one-shot"/,

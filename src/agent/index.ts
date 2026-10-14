@@ -1,6 +1,6 @@
 export type { RequestPolicyPort } from "./loop/RequestPolicyPort.js";
 export type { ToolContextPort } from "./loop/ToolContextPort.js";
-export { AgentLoop, type AgentLoopRunResult } from "./loop/AgentLoop.js";
+export type { AgentLoopRunResult } from "./loop/AgentLoop.js";
 export type { AgentLoopSeedState } from "./modules/checkpoint/ToolCheckpointState.js";
 export {
   defineAgentLoopExtension,

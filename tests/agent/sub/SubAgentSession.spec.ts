@@ -384,7 +384,7 @@ test("sidecar one-shot subagent completes its durable child turn without releasi
   });
   const descriptor = snapshotSubagentDescriptor({
     mode: "one-shot",
-    provider: "pilotdeck-native",
+    provider: "pilotdeck-sidecar",
     definitionId: "explore",
   });
 

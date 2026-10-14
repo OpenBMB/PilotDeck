@@ -140,7 +140,7 @@ test("closing a gateway parent session drains a running continuable child first"
   }
 });
 
-test("gateway binds a depth-authorized native child to its own continuation port", async (t) => {
+test("gateway binds a depth-authorized sidecar child to its own continuation port", async (t) => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-gateway-nested-continuation-"));
   t.after(async () => {
     await rm(projectRoot, { recursive: true, force: true });

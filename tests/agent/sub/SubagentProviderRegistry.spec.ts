@@ -63,16 +63,16 @@ test("subagent provider registry replaces by generation and drains old runs", as
   const registry = new SubagentProviderRegistry();
   let oldDisposed = 0;
   let newDisposed = 0;
-  const oldRegistration = registry.register("native", provider("native", () => { oldDisposed += 1; }));
-  const run = await registry.start("native", request());
-  const replacement = registry.replace("native", provider("native", () => { newDisposed += 1; }));
+  const oldRegistration = registry.register("pilotdeck-sidecar", provider("pilotdeck-sidecar", () => { oldDisposed += 1; }));
+  const run = await registry.start("pilotdeck-sidecar", request());
+  const replacement = registry.replace("pilotdeck-sidecar", provider("pilotdeck-sidecar", () => { newDisposed += 1; }));
 
   assert.equal(replacement.registration.generation > oldRegistration.generation, true);
   assert.equal(oldDisposed, 0);
   await run.dispose();
   await replacement.previousDisposed;
   assert.equal(oldDisposed, 1);
-  assert.equal(registry.get("native")?.name, "native");
+  assert.equal(registry.get("pilotdeck-sidecar")?.name, "pilotdeck-sidecar");
 
   await registry.dispose();
   assert.equal(newDisposed, 1);
@@ -81,9 +81,9 @@ test("subagent provider registry replaces by generation and drains old runs", as
 
 test("subagent provider registry rejects new starts after drain", async () => {
   const registry = new SubagentProviderRegistry();
-  registry.register("native", provider("native", () => undefined));
+  registry.register("pilotdeck-sidecar", provider("pilotdeck-sidecar", () => undefined));
   const disposing = registry.dispose();
-  await assert.rejects(() => registry.start("native", request()), /registry is draining|not available/);
+  await assert.rejects(() => registry.start("pilotdeck-sidecar", request()), /registry is draining|not available/);
   await disposing;
 });
 
@@ -91,9 +91,9 @@ test("subagent provider lifecycle publishes replacement before draining and remo
   const registry = new SubagentProviderRegistry();
   const events: SubagentProviderLifecycleEvent[] = [];
   const subscription = registry.subscribeLifecycle((event) => events.push(event));
-  const first = registry.register("native", provider("native", () => undefined));
-  const run = await registry.start("native", request());
-  const replacement = registry.replace("native", provider("native", () => undefined));
+  const first = registry.register("pilotdeck-sidecar", provider("pilotdeck-sidecar", () => undefined));
+  const run = await registry.start("pilotdeck-sidecar", request());
+  const replacement = registry.replace("pilotdeck-sidecar", provider("pilotdeck-sidecar", () => undefined));
 
   assert.deepEqual(events.map((event) => [event.type, event.generation]), [
     ["registered", first.generation],
@@ -111,11 +111,11 @@ test("subagent provider lifecycle publishes replacement before draining and remo
   assert.equal(oldRemoved, true);
   assert.deepEqual(events.at(-1), {
     type: "removed",
-    name: "native",
+    name: "pilotdeck-sidecar",
     generation: first.generation,
     reason: "replaced",
   });
-  assert.equal(registry.get("native")?.name, "native");
+  assert.equal(registry.get("pilotdeck-sidecar")?.name, "pilotdeck-sidecar");
 
   await registry.dispose();
   assert.equal(subscription.active, false);

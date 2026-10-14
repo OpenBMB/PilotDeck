@@ -406,7 +406,7 @@ class RegistrationImpl implements SubagentProviderRegistration {
 function normalizeName(name: string): string {
   const normalized = name.trim();
   if (normalized.length === 0) throw new Error("Subagent provider name must not be empty.");
-  // Historical descriptors resume through the current sidecar provider.
+  // Read compatibility for historical descriptors; current runs use pilotdeck-sidecar.
   return normalized === "pilotdeck-native" ? "pilotdeck-sidecar" : normalized;
 }
 

@@ -4,9 +4,9 @@ import test from "node:test";
 import {
   AgentLoopSidecarServer,
   AgentLoopSidecarTcpServer,
-  type AgentLoop,
   type AgentLoopRunResult,
 } from "../../src/agent/index.js";
+import type { AgentLoop } from "../../src/agent/loop/AgentLoop.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 import { createAgentLoopBindingFactory } from "../../src/cli/AgentLoopDeploymentProfile.js";
 import { createAgentSession } from "../../src/agent/session/createAgentSession.js";

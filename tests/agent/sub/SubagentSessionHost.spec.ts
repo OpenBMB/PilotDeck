@@ -27,7 +27,7 @@ import { InMemorySessionProjectionCheckpointStore } from "../../../src/session/p
 import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../../../src/agent/modules/transport/AgentLoopDeploymentProfile.js";
 
 test("sidecar continuation host persists child JSONL and cold-resumes historical provider descriptors", async (t) => {
-  const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-native-continuation-host-"));
+  const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-sidecar-continuation-host-"));
   t.after(() => rm(projectRoot, { recursive: true, force: true }));
 
   const parentConfig = createConfig(projectRoot);
@@ -119,7 +119,7 @@ test("sidecar continuation host persists child JSONL and cold-resumes historical
 });
 
 test("continuation inspection reads child persistence without flushing a projection checkpoint", async (t) => {
-  const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-native-continuation-inspect-"));
+  const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-sidecar-continuation-inspect-"));
   t.after(() => rm(projectRoot, { recursive: true, force: true }));
 
   let checkpointSaves = 0;

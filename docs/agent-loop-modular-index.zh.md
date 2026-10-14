@@ -68,7 +68,7 @@ PilotDeck；宿主产品的 session、turn、permission、tool、checkpoint、SO
    StaffDeck 的具体 glue、TaskFrame/Harness mapping、checkpoint 投影、权限聚合和
    result_unknown 处理只在 StaffDeck 仓库维护，不成为 PilotDeck core contract。
 
-10. [PilotDeck Native / Sidecar 对拍 SOP](pilotdeck-agent-loop-parity-sop.zh.md)
+10. PilotDeck Native / Sidecar 对拍 SOP（双路径时期的历史文档；当前验证见 [分层验证](agent-loop-development-sop.zh.md#8-分层验证)）
 
    PilotDeck 原生与 sidecar 的比较范围、adapter 契约、scenario 矩阵、canonical trace、
    normalization、退出码和 gateway 验收门槛。

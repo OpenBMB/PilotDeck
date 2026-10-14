@@ -112,7 +112,7 @@ test("projection checkpoint validates both descriptor versions without accepting
     descriptor: {
       version: 1,
       mode: "one-shot",
-      provider: "pilotdeck-native",
+      provider: "pilotdeck-sidecar",
       definitionId: "explore",
     },
   } as const;
@@ -121,7 +121,7 @@ test("projection checkpoint validates both descriptor versions without accepting
     descriptor: {
       version: 2,
       mode: "continuable",
-      provider: "pilotdeck-native",
+      provider: "pilotdeck-sidecar",
       definitionId: "explore",
       parentSessionId: "parent-session",
       label: "Inspect the runtime",
