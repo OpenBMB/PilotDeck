@@ -2,7 +2,7 @@
 
 适用对象：从通用 PilotDeck 应用基线开始承接新需求的开发者与编码代理。目标是用最小必要改动完成可验证的业务交付。本文只覆盖后端；兰台示例是新应用设计，不是已有系统迁移复盘。
 
-配套材料：[可复制模板](delivery-templates.zh.md)、[兰台合同审查完整示例](lantay-contract-review-example.zh.md)、[当前基线说明](../sdk-application-base.zh.md)。
+配套材料：[可复制模板](delivery-templates.zh.md)、[兰台合同审查完整示例](delivery-templates.zh.md)、[当前基线说明](../sdk-application-base.zh.md)。
 
 ## 使用方法与责任边界
 

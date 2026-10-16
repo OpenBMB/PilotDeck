@@ -4,7 +4,7 @@ AgentLoop 保留模型/工具迭代、消息提交、工具结果配对、取消
 
 阶段处理器的统一身份、排序、执行策略、运行时查询与观测遵循 [生命周期 unit 统一协议](lifecycle-units.zh.md)。Loop 清单覆盖已注册的插件处理器、Steer 内部 units 和固定提交操作；宿主启动、输入与最终提交链通过独立的 TurnRunner/AgentSession 入口查询，不合并到 Loop 清单。工具内部等行为仍需逐步接入。本文继续规定外部插件 API v2 的安装与使用。
 
-目标状态所有权与消息修改规范见 [Agent Runtime 架构契约](agent-runtime-contract.zh.md)，接入次序见[迁移方案](agent-runtime-migration.zh.md)。目前插件继续使用 API v2 effects；统一 ContextStore、收据及 logger 属于待实施设计，不要求插件直接写入状态或承担宿主持久化。
+目标状态所有权与消息修改规范见 [Agent Runtime 架构契约](agent-runtime-contract.zh.md)，接入次序见[迁移方案](agent-runtime-migration.zh.md)。插件继续使用 API v2 effects；ContextStore、逐操作收据及 runtime observation 已按 runtime 契约接入，具体覆盖和限制以实施证据为准。插件仍只提交候选，不直接写入权威状态或承担宿主持久化。
 
 ## 默认行为与迁移
 
@@ -96,3 +96,9 @@ agentLoop:
 2026-10-12 v2 验证：Loop、插件、端口及扩展装配 224 项通过；sidecar、Gateway 和 SOP 173 项通过。补充限制重试次数后，相关插件与恢复契约 62 项复测通过。TypeScript 类型检查通过。以上为本地确定性和子进程/loopback 集成验证，未调用真实模型、未部署。
 
 最终边界补充验证：插件、提交/取消阶段及恢复契约 81 项通过；模型状态与 sidecar 状态传递 21 项通过。这些复测与前述测试有重叠，不累加为独立用例总数。
+
+扩展贡献、私有状态恢复及资源装配的目标补充见[扩展、输入与会话恢复契约](extension-session-contract.zh.md)。该文不改变现有 API v2，也不表示统一外部扩展入口已经实现。
+
+## 兼容与生效合同补充（目标）
+
+公开兼容面、两个后续 minor release 的废弃窗口、旧快照迁移与冻结插件验收，统一遵循[模块合同](module-entity-contract.zh.md#插件兼容与生效回执)。该政策不追认历史 API v1/v2 兼容。安装/启用不等于运行中生效；管理界面与 SDK 后续应返回立即生效、延后生效、重启要求及失败原因。现有 Loop 配置后续装配生效、代码替换重启 sidecar 的规则继续有效，不新增热替换承诺。生效回执与兼容验证尚待实现，不能沿用上方历史测试结论作为证明。

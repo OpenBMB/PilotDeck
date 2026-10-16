@@ -48,4 +48,4 @@ console.log(await run.result());
 warm.close();
 ```
 
-更多主题见 [Sessions](guides/sessions.zh.md)、[Tools](guides/custom-tools.zh.md) 和 [Errors](reference/errors.zh.md)。
+更多主题见 [Sessions](guides/sessions.zh.md)、[Tools](guides/custom-tools.zh.md) 和 [Troubleshooting](troubleshooting.zh.md)。

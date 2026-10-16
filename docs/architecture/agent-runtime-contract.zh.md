@@ -217,3 +217,18 @@ RuntimeObservationSink 只负责事实的观测副本，不是业务事务提交
 | Observability | unit/model 身份映射、span、变更/提交事件、日志及完整性 |
 
 验收必须证明：消息变更可归因、修改不绕过 owner、请求版本可定位、提交与清理不混淆、跨进程日志可关联。精确重建需要初始快照、变更内容/顺序及请求快照；仅有 ID、长度或诊断日志不满足重建要求。迁移测试与兼容策略见[迁移方案](agent-runtime-migration.zh.md)。
+
+## 模块与实体协议试点
+
+全局代码模块职责、审核状态和冲突登记见 [模块台账](module-responsibilities-review.zh.md)；Session Execution Provider 的增量试点见 [实体/模块/SDK 契约](module-entity-contract.zh.md)。试点尚未完成全生命周期及真实 nsjail 验收，不代表四阶段迁移或逐模块审查完成。
+
+
+## 模块内与跨模块合同的适用边界
+
+[模块内与跨模块契约补全](module-entity-contract.zh.md#模块内与跨模块契约补全) 规定组件 owner、依赖与资源树、方法语义、版本迁移、请求重建及实体查询；[维护卡与双层验收矩阵](module-responsibilities-review.zh.md#模块内与跨模块维护卡补充规范接入未验收) 将内部组件承诺与跨模块 Port 承诺对应。两份规范均不改变本文件的 ContextStore、宿主持久 owner、operation-bound receipt 和完成屏障。
+
+模块内部实现必须能兑现对外合同：候选不能直接写权威状态，借用句柄不能由消费者提前释放，内部并发失败不能让外部提前收到排空成功。跨模块命令的结果确认、持久提交与观测副本分别解释；部分成功和未知结果由原 owner 核对，不由 adapter 或 SDK 补业务状态机。
+
+临时 Context 不强制写成 Transcript；若要声明请求可精确重建，必须保存对应来源、变换、canonical request 和 provider attempt 的实际输入。记录缺失返回不可重建，不能由观测完整推导业务完整。强制持久重建能力须由 profile 明确声明，不能把现有可选观测隐式改成提交前置条件。
+
+上述内容是新增规范及后续验收要求，不表示 schema、持久迁移、实体分页或全模块接入已经实现。本次仅更新 Markdown，既有试点证据和未完成项保持原状态。

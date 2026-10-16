@@ -26,6 +26,5 @@ SDK 不实现第二套 AgentLoop、权限系统、transcript 或预算账本。G
 - [Quickstart](quickstart.zh.md)
 - [Core Concepts](concepts/README.zh.md)
 - [Capability Guides](guides/README.zh.md)
-- [TypeScript API Reference](reference/README.zh.md)
 - [Examples](examples/README.zh.md)
 - [Operations](operations/README.zh.md)

@@ -11,3 +11,9 @@
 7. 断连后的业务状态向原 owner 查询；无法确认保持 result_unknown，禁止从观测 completed 推导业务提交或重放副作用。
 
 公开 AgentEvent 的顺序不受 observation 改变。观测发送使用有界缓冲，拥塞不加入业务 write chain；结束标记缺失或序号缺失使查询降级。收据事实与业务 entry 同次写入，异步 trace collector 只保存副本。
+
+## 模块内与跨模块合同入口
+
+[通用模块合同](architecture/module-entity-contract.zh.md#hermes-contract-addendum)维护内部 owner/扩展点、跨模块调用卡、兼容/生效、类型权威和验收场景。本页只维护已有 Module Protocol v2 的通信语义；新增目标 manifest/lifecycle/schema 检查尚未实现，不因文档补充发布新 wire 能力。
+
+[ACP 接入合同](architecture/acp-integration-contract.zh.md)规定外部编辑器到 Gateway 的目标映射；ACP JSON-RPC 与内部 Module Protocol 是不同边界，不能直接转发帧或混用 requestId/runId。ACP 当前未实现、未验收。

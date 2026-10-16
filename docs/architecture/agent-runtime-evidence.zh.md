@@ -1,6 +1,6 @@
 # Agent Runtime 实施证据
 
-验收日期：2026-10-15。工作区：`/Users/a1/.codex/worktrees/standalone-alpha1-claen-1009/PilotDeck`，分支 `standalone_alpha1_clean_1009`，HEAD `c48d087bbac2d1b2c5156ef0f2416c5175554738` 加未提交修改。沿用原 dirty worktree，既有 lifecycle/host units 与文档删除均保留。本轮不提交、推送、部署或修改 UI。
+验收快照日期：2026-10-15。工作区：`/Users/a1/.codex/worktrees/standalone-alpha1-claen-1009/PilotDeck`，分支 `standalone_alpha1_clean_1009`，快照 HEAD `c48d087bbac2d1b2c5156ef0f2416c5175554738` 加当时未提交修改。本文记录该快照的验收证据，不代表当前 HEAD 或当前 dirty worktree 已重新验收。沿用原 dirty worktree，既有 lifecycle/host units 与文档删除均保留。本轮不提交、推送、部署或修改 UI。
 
 四阶段迁移在下述范围通过：Context 唯一 owner、owner 提交收据、请求与 provider attempt 关联、有界跨进程观测、JSONL 与 CLI。M01–M21 的 63 个内部单元见[维护卡](agent-runtime-internals.zh.md)，跨模块 X01–X15 见本页。验收结果不延伸到 SOP/KM/skills 等外部业务模块内部。
 

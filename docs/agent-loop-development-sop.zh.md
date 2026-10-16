@@ -5,13 +5,13 @@
 维护者：Agent Runtime 团队
 
 AgentLoop 生产执行统一使用 sidecar（默认 stdio，可选 TCP），不提供 native 回退。
-动态宿主参数通过 [AgentLoop sidecar 扩展输入](agent-loop-sidecar-input.zh.md) 注册和传递。
+动态宿主参数通过 [扩展、输入与会话恢复契约](architecture/extension-session-contract.zh.md) 注册和传递。
 
 本 SOP 规定一次模块接入从需求到发布的执行顺序。它不替代通信协议和架构文档：
 
 - [Module Communication SOP](pilotdeck-module-communication-sop.zh.md) 定义 wire protocol、身份、状态、终态和恢复语义；
 - [Module Protocol v2 Schema](pilotdeck-module-protocol-v2.schema.json) 是机器可校验的字段契约；
-- [AgentLoop Modular Framework TRD](trd/03-agent-loop-modular.zh.md) 定义 ports、adapter 和宿主 ownership；
+- [模块、实体与 SDK 接入契约](architecture/module-entity-contract.zh.md) 定义 ports、adapter 和宿主 ownership；
 - [生命周期 unit 统一协议](architecture/lifecycle-units.zh.md) 定义公共身份、阶段排序、观测及各自的执行与状态契约；当前覆盖 Loop 插件、Steer、固定提交及宿主启动、输入与最终提交链，其他行为仍需逐步接入；
 - [Agent Runtime 架构契约](architecture/agent-runtime-contract.zh.md)与[迁移方案](architecture/agent-runtime-migration.zh.md)定义状态所有权、消息修改、日志关联及阶段验收；实际迁移状态和验证边界见[实施证据](architecture/agent-runtime-evidence.zh.md)；
 - 本文定义开发活动、产物、测试门槛和发布检查。
@@ -540,6 +540,10 @@ mock 对拍通过后，启动真实 Gateway、HTTP/WebSocket、Session、Context
 
 ```text
 [ ] 宿主和 AgentLoop ownership 已确认
+[ ] 已填写统一机制复用表，UNI-01–UNI-08 逐项有证据
+[ ] production 装配无隐式第二套 store/registry/scheduler，领域状态与投影/缓存已区分
+[ ] SDK/CLI/兼容查询同源，转发身份及不完整原因不丢失
+[ ] 相关跨模块冲突已消解，重复执行/提交/重试路径已关闭
 [ ] protocol/profile/version 已冻结
 [ ] mapping 表和 TRD 已完成
 [ ] Schema、接口示例和错误码已更新
@@ -554,3 +558,23 @@ mock 对拍通过后，启动真实 Gateway、HTTP/WebSocket、Session、Context
 ```
 
 完成上述清单后，才可以将接入标记为“可验收”。只完成编译或单个成功案例，不能视为模块化接入完成。
+
+## 12. 统一机制复用与逐模块审核
+
+执行 [实体与模块协议的 UNI-01–UNI-08 门禁](architecture/module-entity-contract.zh.md#统一机制复用审核门禁uni-01uni-08)，在 [全局模块台账](architecture/module-responsibilities-review.zh.md) 维护两端职责、复用关系及冲突证据。领域模块拥有自己的业务状态，但不得自行复制统一追踪、其他 owner 的提交/调度/权限机制。合理缓存、投影与跨进程缓冲按协议登记，不强行合并不同领域状态机。
+
+新规则不改变原逐行审查覆盖数据；原问题继续使用 AR ID，新增冲突先登记再按两端审核结果消解。已通过的旧测试不能替代新增门禁证据。本节是文档审核要求，不宣称自动检查器已实现。
+
+## 13. 插件合同与默认行为
+
+每个新模块或插件必须提交模块合同：`moduleId`、contract/version、implementationId、scope、instance policy、provides/requires、required/optional/observation/safety capabilities、owner/state、lifecycle 和 RuntimeRecord 接入点。依赖必须无环；缺必需依赖、能力冲突、重复 owner 或版本不兼容时激活失败并回滚已注册资源。
+
+所有 Port 和事件必须标记 `command`、`query`、`observation`、`event`、`waterfall`、`serial`、`parallel` 或 `bail` 语义，并说明输入是否只读、修改范围、是否短路、顺序、异常、取消、幂等和重试责任。未声明时按只读、不可短路、失败传播、不可自动重试处理。
+
+插件缺失、运行中断连、主动卸载和替换分别填写行为。观察失败只能降级完整性；增强策略回到声明的基础行为；必需执行能力失败或拒绝调用；安全隔离能力 fail closed；已有绑定排空后释放，替换只影响新 scope。不得用静默宿主 fallback 掩盖能力缺失。
+
+生命周期必须经过 `registered → dependencies_ready → activating → ready → stop_accepting → draining → disposed`；初始化失败回滚，重复 dispose 幂等，排空期间拒绝新命令，无法确认副作用标记 `result_unknown`。provider、adapter、SDK、observer 不重复提交终态。
+
+领域类型由领域模块拥有，跨模块 payload 由 Module Protocol schema 校验；SDK/Gateway/内部类型只能映射同一事实。新增必需字段或改变枚举语义必须提升 contract version；兼容层不得写第二份历史。实体未接入统一 RuntimeObservation/RuntimeEntityStore 时标记 tracking incomplete。
+
+对照 DSH 的 typed service dependency、可撤销 effect 和持久/实时事件分离，借鉴 AgentScope 的 middleware hook 和标准消息类型；不将它们的动态插件树或可变 middleware 状态直接当作 PilotDeck 合同。

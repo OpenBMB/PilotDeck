@@ -31,7 +31,7 @@
 3. SDK 单元测试、fake Gateway 契约测试，及受影响能力的真实 Gateway 黑盒测试；
 4. 涉及协议或 runtime 构造边界时，附原生 AgentLoop parity 结果；
 5. 最小可运行示例或更新现有 `packages/sdk/examples/`；
-6. 更新 [PilotDeck SDK 实现 Roadmap](pilotdeck-sdk-implementation-roadmap.zh.md) 中对应能力条目的状态和交付范围；如公共语义或证据发生变化，同时更新逐函数映射、能力差距矩阵或 changelog，并记录 `unsupported_capability` 行为。
+6. 更新 `packages/sdk/README.md`、示例和 changelog 中对应能力的状态与交付范围，并记录 `unsupported_capability` 行为。
 
 在上述交付物和第 16 节发布门槛全部满足前，新能力只能标记为 alpha/experimental；不得因某个方法名存在就宣称该能力已达到 Claude 语义等价或稳定发布。
 
@@ -929,13 +929,9 @@ SDK PR 必须逐项检查：
 
 ## 19. 规划文档引用
 
-本 SOP 只规定 SDK 的开发边界、交付流程和验收标准，不列当前已实现能力或 P0/P1/P2 待实现项。能力现状、待实现范围、优先级与版本承诺由 Roadmap 独立维护；其他文档只用于补充语义和证据。开发和验收时按以下文档确定范围：
+本 SOP 只规定 SDK 的开发边界、交付流程和验收标准，不列当前已实现能力或 P0/P1/P2 待实现项。能力现状应以当前 `packages/sdk/README.md`、源码和测试为准；本 SOP 不再引用已经移除的历史 Roadmap 或 mapping 文件。
 
-- [PilotDeck SDK 实现 Roadmap](pilotdeck-sdk-implementation-roadmap.zh.md)：能力现状、优先级、里程碑和版本承诺；
-- [SDK 能力差距矩阵](sdk-capability-gap-matrix.zh.md)：等价性、差异影响和源码证据，不定义优先级；
-- [Claude Agent SDK 与 PilotDeck 逐函数对应](claude-agent-sdk-pilotdeck-function-map.zh.md)：公共函数、类型和语义入口的逐项对应。
-
-新能力立项时必须引用 Roadmap 条目；能力完成后必须更新 Roadmap 和相应矩阵，不得只修改 SOP。
+新能力立项时必须在设计任务中记录能力范围、当前状态、优先级和版本承诺；能力完成后必须同步更新 `packages/sdk/README.md`、示例和 changelog，不得只修改 SOP。
 
 ## 20. 完成定义
 
@@ -953,8 +949,5 @@ SDK PR 必须逐项检查：
 ## 相关文档
 
 - [审计说明与结论](README.zh.md)
-- [PilotDeck SDK 实现 Roadmap](pilotdeck-sdk-implementation-roadmap.zh.md)
-- [Claude Agent SDK 与 PilotDeck 语义映射](claude-agent-sdk-pilotdeck-mapping.zh.md)
-- [PilotDeck 当前可复用表面](pilotdeck-sdk-current-surface.zh.md)
-- [SDK 能力差距矩阵](sdk-capability-gap-matrix.zh.md)
-- AgentLoop 模块协议不属于本 SDK 文档范围；需要了解原生边界时请参阅[当前可复用表面](pilotdeck-sdk-current-surface.zh.md)。
+- [SDK 包说明与当前能力](../../packages/sdk/README.md)
+- AgentLoop 模块协议不属于本 SDK 文档范围；需要了解原生边界时请参阅 AgentLoop 文档总览。

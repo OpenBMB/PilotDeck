@@ -1,6 +1,5 @@
 # Operations
 
-- [Compatibility Matrix](../reference/compatibility.zh.md)
 - [Migration 与 Changelog](../migration/README.zh.md)
 - [Troubleshooting](../troubleshooting.zh.md)
 

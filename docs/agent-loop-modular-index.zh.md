@@ -15,6 +15,20 @@ PilotDeck；宿主产品的 session、turn、permission、tool、checkpoint、SO
 - `runtime/createSidecarAgentTurnCapabilities.ts` 拥有默认策略、模型计费包装、工具上下文及 context/lifecycle 适配装配；`loop/AgentTurnCapabilities.ts` 只提供消费契约和共享身份标记。
 - `runtime/AgentLoopRuntimeFactory.ts` 定义宿主创建 runner 的边界。仓库内直接引用定义文件，统一出口保留有效符号，不保留旧路径转发壳。
 
+## 契约补充入口：模块内与跨模块
+
+[模块、实体与 SDK 契约的缺口补充](architecture/module-entity-contract.zh.md#contract-gaps) 是 A2A、挂起/答复/恢复、可组合 Agent、消息与事件投影、Memory 生命周期及契约一致性验收的唯一新增规范正文。每项同时约束模块内部 owner、状态、提交与资源释放，以及跨模块身份、能力、交接、取消和失败语义。
+
+[六类缺口审核索引](architecture/module-responsibilities-review.zh.md#contract-gap-ledger) 维护已有入口、待实现/待验收、关联 MC/TRACK/SEP 问题和关闭条件。先读 Runtime 契约与现有 Port，再按该正文补维护卡和两端验收证据；不要另建平行事实或问题台账。
+
+本次补充仅为 Markdown 规范，不改变 Module Protocol v2、SDK API、JSON Schema 或实现版本。文中的语义草案不是已发布接口；文档完整不表示代码已支持，也不表示行为验收通过。AgentScope 只作为设计参考，PilotDeck 的 ContextStore、Transcript、逐操作收据、result_unknown 和完成屏障继续有效。
+
+## 契约补充入口（2026-10-16）
+
+- [模块、实体与 SDK 合同](architecture/module-entity-contract.zh.md)：现有试点与目标要求分开；通用模块内/跨模块规则、插件兼容、生效回执、渠道与 Memory 生命周期。
+- [ACP 接入合同](architecture/acp-integration-contract.zh.md)：官方协议 v1 到 Gateway 的目标映射、能力门禁及验收场景；当前未实现。
+- [模块审核台账](architecture/module-responsibilities-review.zh.md)：继续保留待审核/待实现状态，契约完成不等于运行验收。
+
 ## 阅读顺序
 
 非 UI 代码维护与简化另见 [代码瘦身范围、起点与验收](architecture/core-slimming-plan.zh.md)。
@@ -25,9 +39,9 @@ PilotDeck；宿主产品的 session、turn、permission、tool、checkpoint、SO
 `AgentTurnCapabilities`。模型、工具、权限与持久化继续由宿主负责。
 `HostToolCheckpoint` 是文件读写状态和授权的唯一 owner，子代理及跨轮快照复制，不共享可变容器。
 该计划以 `standalone_alpha1` 为分析基线，从 core（AgentLoop）边界、构造输入和内部重复逻辑开始，不扩充模块化交付范围。
-模块边界参照见 [Pi harness 与 PilotDeck 对比](architecture/pi-pilotdeck-module-boundaries.zh.md)。
+模块内与跨模块接入的目标补充见[扩展、输入与会话恢复契约](architecture/extension-session-contract.zh.md)；现有实现与待实现项在该文分别标记。
 
-1. [人类开发流程文档目录](agent-loop-human-development-directory.zh.md)
+1. [AgentLoop 文档总览（当前入口）](agent-loop-modular-index.zh.md)
 
    按需求、协议、实现、回归、真实部署、对拍和发布阶段组织现有文档，适合人类开发者快速定位入口。
 
@@ -48,32 +62,30 @@ PilotDeck；宿主产品的 session、turn、permission、tool、checkpoint、SO
 
    机器可读的 request、response、event、error、module_call 和 host module 字段定义。
 
-6. [AgentLoop Modular Framework TRD](trd/03-agent-loop-modular.zh.md)
+6. [模块、实体与 SDK 接入契约](architecture/module-entity-contract.zh.md)
 
-   说明五类 model consumer ports、`ToolPort`、`AgentContextRuntime`、session projection、scope lifecycle、
-   sidecar factory、context module 和 capability module 的实现边界。
+   说明当前模块、实体、ports、session projection、scope lifecycle、sidecar factory、context module
+   和 capability module 的实现边界。
 
-7. [PilotDeck DSH 风格模块化 Roadmap](trd/04-dsh-modularization-roadmap.zh.md)
+7. [模块职责与审核台账](architecture/module-responsibilities-review.zh.md)
 
-   对照 DSH 的 capability seam、scope、session event/projection、owned lifecycle 和
-   profile/bundle 组合模型，列出 PilotDeck 当前成熟度、未模块化主体及分阶段迁移门槛。
+   维护当前模块职责、已实现入口和待审核项；不把历史路线图数字当作当前验收结果。
 
-8. [DSH 与 PilotDeck 当前执行 Roadmap](trd/05-dsh-pilotdeck-current-roadmap.zh.md)
+8. [Agent Runtime 迁移方案](architecture/agent-runtime-migration.zh.md)
 
-   基于 DSH `0.1.2-alpha.2` 发布实现与当前 PilotDeck 组合链的复核结论，明确当前模块成熟度、
-   不可迁移的 state owner，以及从 stdio sidecar provider 开始的实际交付顺序。
+   记录 Agent Runtime 当前迁移范围、状态所有权和分阶段验收边界。
 
 9. [StaffDeck AgentLoop Integration](https://github.com/Kaguya-19/StaffDeck/tree/codex/pilotdeck-agent-loop/docs/pilotdeck-agent-loop-integration.md)
 
    StaffDeck 的具体 glue、TaskFrame/Harness mapping、checkpoint 投影、权限聚合和
    result_unknown 处理只在 StaffDeck 仓库维护，不成为 PilotDeck core contract。
 
-10. PilotDeck Native / Sidecar 对拍 SOP（双路径时期的历史文档；当前验证见 [分层验证](agent-loop-development-sop.zh.md#8-分层验证)）
+10. PilotDeck Native / Sidecar 对拍 SOP（双路径时期的历史说明；当前验证见 [分层验证](agent-loop-development-sop.zh.md#8-分层验证)）
 
    PilotDeck 原生与 sidecar 的比较范围、adapter 契约、scenario 矩阵、canonical trace、
    normalization、退出码和 gateway 验收门槛。
 
-   实际运行记录见 [PilotDeck AgentLoop 对拍结果](pilotdeck-agent-loop-parity-results.zh.md)。
+   当前运行证据见 [Agent Runtime 实施证据](architecture/agent-runtime-evidence.zh.md)；测试数字只适用于该文件标注的验收快照。
 
 11. [AgentLoop parity README](https://github.com/Kaguya-19/StaffDeck/tree/codex/pilotdeck-agent-loop/tools/agent-loop-parity/README.md)
 
@@ -311,8 +323,8 @@ registry 与 manifest 冻结后交给 protocol；protocol 仅处理 transport、
 `AgentRuntimeDependencies`/session/Gateway composition 仍保留 Router 依赖。显式 execution provider 可以绕过 Router，空
 Router 不能提供模型执行。`ModelInvokerPort` 与 `PreparedModelInvocation.opaque` 属于宿主模型装配，
 不会通过 native capabilities facade 再拆回 sidecar modules。详见
-[AgentLoop Modular Framework TRD](trd/03-agent-loop-modular.zh.md)、[接入开发 SOP](agent-loop-development-sop.zh.md)
-和[当前执行 Roadmap](trd/05-dsh-pilotdeck-current-roadmap.zh.md)。
+[AgentLoop Modular Framework TRD](architecture/module-entity-contract.zh.md)、[接入开发 SOP](agent-loop-development-sop.zh.md)
+和[当前执行 Roadmap](architecture/agent-runtime-migration.zh.md)。
 
 Workflow、Agent Terminal、Goal round driver、SQLite query 与跨平台 sandbox 是独立功能扩展，不属于本轮
 边界收窄；本轮不迁移任何 Plan/Todo、Cron、Always-On、Goal、Session 或 Gateway 状态 owner。
@@ -324,7 +336,7 @@ Workflow、Agent Terminal、Goal round driver、SQLite query 与跨平台 sandbo
 - AgentLoop 核心只依赖 ports；sidecar server、host stdio provider 和 loopback TCP reconnect provider 已作为
   capability-only external loop factory 纳入应用组合，不是协议唯一 transport。stdio 仍是一 turn 一 child process，
   TCP 才广告 `resume`/`ack` 并在同一 sidecar instance 上恢复 stream。`status` 是同连接 live snapshot；
-  `result_unknown` 的 durable reconciliation 仍由 session-owned ledger 决定，见[当前执行 Roadmap](trd/05-dsh-pilotdeck-current-roadmap.zh.md) 的 R1/R2。
+  `result_unknown` 的 durable reconciliation 仍由 session-owned ledger 决定，见[当前执行 Roadmap](architecture/agent-runtime-migration.zh.md) 的 R1/R2。
 - 其他语言或通道可以实现自己的 adapter，但必须保持 `hello`、`capabilities`、`execute`
   以及适用的 `cancel`、`status`、`resume`、`ack` profile 语义。
 - 宿主必须拥有 session/turn/run/operation 最终状态；模块不得创建第二套公共状态。
@@ -419,7 +431,7 @@ SQLite、日志或 token 提交到 PilotDeck。
 parity `53` 场景均无 FAIL/BLOCKED/oracle failure。53 个 sidecar 场景均有正式 stdio
 handshake 与 host `module_call_received` raw proof。模块族到 port/provider/owner/test 的
 逐项 inventory、SDK public matrix 和九类 blocker ledger 见
-[`sdk-core-integration-final-20260920.zh.md`](testing/sdk-core-integration-final-20260920.zh.md)。
+[`sdk-core-integration-final-20260920.zh.md`](architecture/agent-runtime-evidence.zh.md)。
 
 该报告的结论不是“所有仓库模块已完成同一 sidecar 解耦”：Session/Gateway/Workflow/Plugin/
 Cron/Always-On/Goal/Web 仍是 host-owned，逐项归属和测试映射已列出；Workflow domain integration

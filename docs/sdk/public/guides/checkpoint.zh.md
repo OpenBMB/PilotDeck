@@ -21,4 +21,4 @@ console.log(restored);
 - 外部文件 mtime/content 与 checkpoint 不一致时拒绝覆盖，调用方应重新读取并创建新 turn。
 - `close()` 不会回滚文件；取消 run 也不等于恢复 checkpoint。
 
-详见 [Sessions、Runs 和恢复](../concepts/sessions-and-runs.zh.md)、[TypeScript Reference](../reference/typescript.zh.md) 和 [Errors](../reference/errors.zh.md)。
+详见 [Sessions、Runs 和恢复](../concepts/sessions-and-runs.zh.md)、[SDK 包说明](../../../../packages/sdk/README.md) 和 [Troubleshooting](../troubleshooting.zh.md)。

@@ -38,4 +38,4 @@ try {
 
 调用链为：SDK handler -> MCP/Embedded adapter -> Gateway -> ToolRegistry -> PermissionRuntime -> ToolRuntime -> AgentLoop。SDK 工具默认是当前 session-scoped，不会自动成为 CLI/Web/Desktop 的全局工具。
 
-相关：[TypeScript Reference](../reference/typescript.zh.md) · [Errors](../reference/errors.zh.md) · [Examples](../examples/README.zh.md)
+相关：[SDK 包说明](../../../../packages/sdk/README.md) · [Troubleshooting](../troubleshooting.zh.md) · [Examples](../examples/README.zh.md)

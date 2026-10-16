@@ -73,7 +73,7 @@ stdio，显式 TCP 继续支持；`native` 配置直接报迁移错误。启动�
 ## 4. 先明确 core 模块的职责
 
 源码依据：`src/composition/contracts.ts` 的 `agentLoop: pilotdeck.agent-loop/v1`，以及
-[模块化 TRD](../trd/03-agent-loop-modular.zh.md)。本文中的 core 是这一执行内核的工作称呼，
+[模块化 TRD](module-entity-contract.zh.md)。本文中的 core 是这一执行内核的工作称呼，
 不是一个已经存在的独立 package，也不是新增 wire contract。
 
 ```text
@@ -138,7 +138,7 @@ sidecar 内核没有第二份权威文件状态。
 | 入口统一 | 删除 Gateway 和 createAgentSession 的宿主直跑分支；默认 stdio，拒绝 native | transport/AgentLoopDeploymentProfile、createAgentSession |
 | 显式装配 | 删除 capabilities → sidecarModules/ledger 的兼容推导，以及 createSidecarHostModulePorts | AgentSessionRuntimeBundle、hostModelServices、SidecarTransportContext |
 | 子代理与 SOP | 删除 SubAgentSession/SopAgentLoop 直接构造内核及 SOP native capabilities 包装 | 继承父工厂；SubagentSessionHost；SOP 装饰宿主模块 |
-| 文件状态 | 删除内核三个文件容器、snapshotFileState 和 seedReadState | HostToolCheckpoint、文件工具、宿主 runner |
+| 文件状态 | 删除 AgentLoop 内部文件容器和 `snapshotFileState`；保留文件工具使用的 `seedReadState` helper | HostToolCheckpoint、文件工具、宿主 runner |
 | 兼容删除 | 删除双形态构造器、fromDependencies、nativeAgentTurnCapabilitiesAdapter.ts | 内核只接收 AgentTurnCapabilities；测试显式 fixture |
 
 `NativeSubagentContinuationHost` 改为 `SubagentSessionHost`，one-shot/provider 工厂使用职责名称。
@@ -197,13 +197,12 @@ core 边界稳定后，再评估 Gateway/Registry、SDK 与渠道 adapter。
 
 ## 7. 与已有 docs 的关系
 
-- [Pi harness 与 PilotDeck 模块边界对比](pi-pilotdeck-module-boundaries.zh.md)：固定版本源码对比，
-  补充 core 的机制/策略/产品知识分类，以及 attempt/step/turn/session 生命周期审计。
+- Pi harness 与 PilotDeck 模块边界对比：原固定版本对比文档已移除；当前模块边界以[模块、实体与 SDK 接入契约](module-entity-contract.zh.md)和[扩展、输入与会话恢复契约](extension-session-contract.zh.md)为准。
 
 - [AgentLoop 模块化总览](../agent-loop-modular-index.zh.md)：架构与相关文档入口。
-- [模块化 TRD](../trd/03-agent-loop-modular.zh.md)：能力边界与宿主所有权约束。
-- [04 模块化路线历史](../trd/04-dsh-modularization-roadmap.zh.md)：既有模块化决策与切片历史。
-- [05 执行 Roadmap](../trd/05-dsh-pilotdeck-current-roadmap.zh.md)：已有组合与部署路线；包含旧日期/分支基线，
+- [模块化 TRD](module-entity-contract.zh.md)：能力边界与宿主所有权约束。
+- [04 模块化路线历史](module-responsibilities-review.zh.md)：既有模块化决策与切片历史。
+- [05 执行 Roadmap](agent-runtime-migration.zh.md)：已有组合与部署路线；包含旧日期/分支基线，
   实施时以目标源码复核，不将其所有未完成项自动加入瘦身范围。
 
 本文补充的是非 UI 代码维护成本的减法计划，不替代已有协议或扩充模块化交付目标。

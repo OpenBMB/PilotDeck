@@ -2,7 +2,7 @@
 
 状态：当前实现约定，覆盖 Loop 插件、Steer、固定提交及宿主 Turn 启动、输入与最终提交链。
 
-[Agent Runtime 架构契约](agent-runtime-contract.zh.md)规定目标状态所有权、消息修改与日志追踪；[迁移方案](agent-runtime-migration.zh.md)列出分阶段实施和验收。两者目前仅为文档设计，本文的进程内 unit 订阅不代表已实现 ContextStore、提交收据或跨进程追踪。
+[Agent Runtime 架构契约](agent-runtime-contract.zh.md)规定目标状态所有权、消息修改与日志追踪；[迁移方案](agent-runtime-migration.zh.md)列出分阶段实施和验收。runtime 契约已记录 ContextStore、逐操作收据及可协商观测的接入，实际范围见[实施证据](agent-runtime-evidence.zh.md)。本文的进程内 unit 订阅本身不证明跨进程覆盖或全模块迁移完成。
 
 本文统一规定已注册行为的身份、调度、观察和接入要求。覆盖 Loop 内 API v2 插件阶段处理器、内部 Steer units、固定提交操作，以及宿主 Turn 启动、输入与最终提交链。描述清单和执行器使用同一份初始化后的注册结果；Loop 与宿主各自拥有类型化阶段和执行器。
 
@@ -232,3 +232,5 @@ env -u NODE_OPTIONS node --import tsx scripts/examples/host-turn-lifecycle-units
 ```
 
 [宿主示例源码](../../scripts/examples/host-turn-lifecycle-units.ts) 输出正常输入、输入 hook 失败与结果保存失败的实际清单、完整事件及公开终态。正常路径九个 units 均为 started/completed；保存失败后仍完成 metadata-tail 和 settle-session，无确认完成终态。[Loop 提交示例](../../scripts/examples/loop-commit-lifecycle-units.ts) 展示普通提交、提交失败和提前关闭后的工具配对补偿。示例不代表真实模型或生产存储验收。
+
+模块内部与跨模块的注册、排空、输入交付和恢复补充见[扩展、输入与会话恢复契约](extension-session-contract.zh.md)；其中目标能力仍需独立实现和验收，不扩大本文 unit API。

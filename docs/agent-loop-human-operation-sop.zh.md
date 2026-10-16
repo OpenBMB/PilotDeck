@@ -8,8 +8,8 @@
 - [AgentLoop 接入开发 SOP](agent-loop-development-sop.zh.md)
 - [Module Communication SOP](pilotdeck-module-communication-sop.zh.md)
 - [Module Protocol v2 Schema](pilotdeck-module-protocol-v2.schema.json)
-- [AgentLoop Modular Framework TRD](trd/03-agent-loop-modular.zh.md)
-- [DSH 与 PilotDeck 当前执行 Roadmap](trd/05-dsh-pilotdeck-current-roadmap.zh.md)
+- [AgentLoop Modular Framework TRD](architecture/module-entity-contract.zh.md)
+- [DSH 与 PilotDeck 当前执行 Roadmap](architecture/agent-runtime-migration.zh.md)
 
 为准。
 
@@ -29,8 +29,8 @@
 2. docs/agent-loop-development-sop.zh.md
 3. docs/pilotdeck-module-communication-sop.zh.md
 4. docs/pilotdeck-module-protocol-v2.schema.json
-5. docs/trd/03-agent-loop-modular.zh.md
-6. docs/trd/05-dsh-pilotdeck-current-roadmap.zh.md
+5. docs/architecture/module-entity-contract.zh.md
+6. docs/architecture/agent-runtime-migration.zh.md
 
 先不要改代码。请先返回：问题理解、DSH 能力族归属、ownership、mapping、允许/禁止修改文件、测试计划和风险。
 ```
