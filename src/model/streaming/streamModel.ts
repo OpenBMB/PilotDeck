@@ -25,6 +25,7 @@ import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
 import { createNativeRetryPolicy, type RetryPolicy } from "../policy/index.js";
 import type { InvocationLogContext, ModelInvocationLogSink } from "../../storage/invocationStorage.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -946,6 +947,10 @@ function beginInvocation(
     startedAt,
     completedAt: startedAt,
   });
+  RuntimeObservation.current()?.record("request", "provider.attempt.started", {
+    requestLogId: state.requestLogId, provider: provider.id, model, logicalCallId: invocation.context.logicalCallId,
+  }, { ...(invocation.context.runtimeCorrelation ?? RuntimeObservation.current()!.correlation),
+    requestId: state.requestId, requestDomain: "provider", attempt, logicalCallId: invocation.context.logicalCallId });
   return state;
 }
 

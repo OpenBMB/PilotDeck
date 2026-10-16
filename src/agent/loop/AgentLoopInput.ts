@@ -17,6 +17,7 @@ export type AgentLoopTurnInput = {
   sessionId: string;
   turnId: string;
   messages: CanonicalMessage[];
+  messageEntries?: readonly ({ entryId: string; position: number } | null)[];
 };
 
 export type AgentLoopPolicy = {
@@ -40,7 +41,11 @@ export type AgentLoopExecution = {
 };
 
 export type AgentLoopHost = {
+  /** Host-only observer; never exposed to plugin services or serialized as a capability. */
+  observation?: import("../runtime/observation/RuntimeObservation.js").RuntimeObservation;
   persistence?: {
+    commitMessage?: (message: CanonicalMessage, operationId: string) => Promise<import("../runtime/context/CommitReceipt.js").CommitReceipt>;
+    commitCompaction?: (input: { boundary: AgentControlBoundaryTranscriptEntry["boundary"]; messages: CanonicalMessage[] }, operationId: string) => Promise<import("../runtime/context/CommitReceipt.js").CommitReceipt>;
     onDurableMessage?: (message: CanonicalMessage) => void | Promise<void>;
     onCompactPersisted?: (input: {
       boundary: AgentControlBoundaryTranscriptEntry["boundary"];
@@ -51,6 +56,9 @@ export type AgentLoopHost = {
     onAgentStatusMessage?: (status: AgentStatusMessage) => void | Promise<void>;
   };
   steer?: {
+    commitSteerMessage?: (itemId: string, message: CanonicalMessage) => Promise<{
+      message: CanonicalMessage; receipt: import("../runtime/context/CommitReceipt.js").CommitReceipt;
+    }>;
     drainSteerMessages?: () => AgentSteerMessage[] | Promise<AgentSteerMessage[]>;
     drainOrCloseSteerMailbox?: () =>
       | { messages: AgentSteerMessage[]; closed: boolean }

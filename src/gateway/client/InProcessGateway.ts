@@ -4,6 +4,7 @@ import { Readable } from "node:stream";
 import { isAbsolute, resolve } from "node:path";
 import { parseAgentRunMode } from "../../agent/protocol/input.js";
 import type { AgentEvent, AgentInput } from "../../agent/index.js";
+import { isAgentLoopResultUnknownError } from "../../agent/modules/transport/operationLedger.js";
 import {
   buildGuardTripMessage,
   FailureGuard,
@@ -208,6 +209,7 @@ import type {
   WorkspaceSnapshotRecorder,
 } from "../../storage/workspaceSnapshot.js";
 import type { ModelInvocationLogSink } from "../../storage/invocationStorage.js";
+import { createTurnObservation } from "../../agent/runtime/observation/TraceStore.js";
 
 export { mapAgentEvent } from "./GatewayAgentEventProjector.js";
 
@@ -1138,13 +1140,13 @@ export class InProcessGateway implements Gateway {
     }
 
     const activeTurnCompletion = turnCompletion!;
+    const observation = createTurnObservation({ workspaceId, execution: { runId, operationId: runId } }, input.sessionKey, runId);
+    const releaseObservation = observation.retainProducer();
 
     const queue = new AsyncQueue<GatewayEvent>();
     const pendingRunRegistryWrites = new Set<Promise<void>>();
-    // AgentSession dispatches SessionEnd after TurnRunner yields its native
-    // turn_completed event. Keep the Gateway terminal frame behind that
-    // lifecycle boundary so SDK hook projections can still be persisted and
-    // observed before RunRegistry fences the run as terminal.
+    // Host completion is already finalized. Buffer its public terminal until
+    // the compatible event stream drains so RunRegistry closes delivery last.
     const deferredTerminalEvents: GatewayEvent[] = [];
     let registryPersistenceFailure: unknown;
     let registryFailurePublished = false;
@@ -1262,6 +1264,7 @@ export class InProcessGateway implements Gateway {
     let completedEventAt: number | undefined;
 
     // Background pump: agent events → queue.
+    let pumpFinished = false;
     const pump = (async () => {
       try {
         // Refresh only after beginTurn has reserved the session. Replacement
@@ -1479,6 +1482,7 @@ export class InProcessGateway implements Gateway {
             workspaceId,
             storageConfigVersion: this.options.storageConfigVersion,
             invocationLogSink: this.options.invocationLogSink,
+            observation,
             modelSelection: input.modelSelection,
             execution: {
               runId,
@@ -1628,7 +1632,8 @@ export class InProcessGateway implements Gateway {
           }
         }
       } catch (error) {
-        turnSucceeded = false;
+        const hostConfirmed = deferredTerminalEvents.length > 0;
+        if (!hostConfirmed) turnSucceeded = false;
         if (!timedOut) {
           postFailureKind ??= "gateway_error";
           postFailureReason ??= error instanceof Error ? error.message : String(error);
@@ -1656,10 +1661,14 @@ export class InProcessGateway implements Gateway {
           // remote SDK can distinguish a denied configuration from a retry.
           const organizationPolicyDenied = (error instanceof DialogGatewayError || error instanceof RouterRuntimeError)
             && error.code.startsWith("GATEWAY_ORGANIZATION_");
-          const code = managedModelDenied || organizationPolicyDenied
+          const code = hostConfirmed ? "gateway_delivery_failed" : isAgentLoopResultUnknownError(error) ? "result_unknown" : managedModelDenied || organizationPolicyDenied
             ? error.code
             : "gateway_submit_failed";
-          const userHint = managedModelDenied
+          const userHint = hostConfirmed
+            ? "The host turn result was committed, but delivery failed. Inspect the run state before retrying."
+            : code === "result_unknown"
+              ? "The execution result is uncertain. Inspect the run state before retrying."
+            : managedModelDenied
             ? "Adjust the SDK session configuration or model selection, then retry."
             : organizationPolicyDenied
               ? "The Gateway host policy denied this configuration. Select an allowed model or contact the Gateway administrator."
@@ -1670,16 +1679,20 @@ export class InProcessGateway implements Gateway {
             message,
             userHint,
           }));
-          const gatewayEvent: GatewayEvent = {
-            type: "error",
-            runId,
-            code,
-            message,
-            recoverable: false,
-            userHint,
-          };
-          this.turnEventCoordinator.record(input.sessionKey, gatewayEvent);
-          enqueueGatewayEvent(gatewayEvent);
+          // A delivery diagnostic must not terminalize RunRegistry before the
+          // buffered, already committed host result reaches it.
+          if (!hostConfirmed) {
+            const gatewayEvent: GatewayEvent = {
+              type: "error",
+              runId,
+              code,
+              message,
+              recoverable: false,
+              userHint,
+            };
+            this.turnEventCoordinator.record(input.sessionKey, gatewayEvent);
+            enqueueGatewayEvent(gatewayEvent);
+          }
         }
       } finally {
         if (timeoutHandle) {
@@ -1698,17 +1711,18 @@ export class InProcessGateway implements Gateway {
         if (this.activeFailureGuards.get(input.sessionKey)?.runId === runId) {
           this.activeFailureGuards.delete(input.sessionKey);
         }
-        // SessionEnd and other lifecycle hooks are dispatched by AgentSession
-        // after the TurnRunner terminal event. Publish the terminal frame
-        // only after the session generator has completed so it remains the
-        // final durable event and closes the live stream exactly once.
-        for (const event of deferredTerminalEvents) {
-          this.turnEventCoordinator.record(input.sessionKey, event);
-          enqueueGatewayEvent(event);
+        // Drain compatible trailing events before publishing the final durable
+        // delivery frame. Business finalization belongs to the host runner.
+        if (!timedOut && this.turnCompletionFence.isCurrent(input.sessionKey, activeTurnCompletion)) {
+          for (const event of deferredTerminalEvents) {
+            this.turnEventCoordinator.record(input.sessionKey, event);
+            enqueueGatewayEvent(event);
+          }
         }
         // Do not close the live queue until every durable append has either
         // published its event or surfaced result_unknown to the observer.
         await Promise.all(pendingRunRegistryWrites);
+        pumpFinished = true;
         queue.close();
       }
     })();
@@ -1775,6 +1789,9 @@ export class InProcessGateway implements Gateway {
         runId,
       });
       releaseWorkspace();
+      observation.record("lifecycle", pumpFinished ? "delivery.drained" : "delivery.detached", {
+        timedOut, registryPersistenceFailed: !!registryPersistenceFailure });
+      releaseObservation();
     }
   }
 

@@ -4,7 +4,9 @@ import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentSubmitOptions } from "../protocol/input.js";
 import type { AgentSessionState as AgentSessionStateShape } from "../protocol/state.js";
 import type { AgentTranscriptReplayResult } from "../../session/transcript/TranscriptReplay.js";
-import type { TurnRunner } from "../turn/TurnRunner.js";
+import type { TurnRunner, TurnRunnerResult } from "../turn/TurnRunner.js";
+import type { HostTurnStage } from "../turn/HostTurnUnitRuntime.js";
+import type { LifecycleUnitDescriptor, LifecycleUnitEventHandler } from "../lifecycle/lifecycleUnits.js";
 import {
   appendPermissionDenials,
   cloneSessionStateForRuntimeReload,
@@ -96,6 +98,14 @@ export class AgentSession {
     return this.options.sessionId;
   }
 
+  describeUnits(): LifecycleUnitDescriptor<HostTurnStage>[] {
+    return this.options.turnRunner.describeUnits();
+  }
+
+  subscribeUnitEvents(handler: LifecycleUnitEventHandler<HostTurnStage>): () => void {
+    return this.options.turnRunner.subscribeUnitEvents(handler);
+  }
+
   /** Write a status through the exact live session runtime. */
   recordAgentStatusMessage(turnId: string, status: AgentStatusMessageInput): Promise<boolean> {
     return this.options.turnRunner.recordAgentStatusMessage(this.options.sessionId, turnId, status);
@@ -176,42 +186,77 @@ export class AgentSession {
     this.state.status = "running";
     this.state.currentTurnId = turnId;
     this.state.abortController = new AbortController();
-    yield { type: "session_started", sessionId: this.state.sessionId };
-    await this.options.lifecycle?.dispatch({
-      event: "SessionStart",
-      baseInput: {
-        sessionId: this.state.sessionId,
-        transcriptPath: this.options.transcriptPath ?? "",
-        cwd: this.options.cwd ?? process.cwd(),
-      },
-      payload: { source: "startup" },
-      matchQuery: "SessionStart",
-      signal: this.state.abortController.signal,
-    });
-    await this.options.lifecycle?.dispatch({
-      event: "Setup",
-      baseInput: {
-        sessionId: this.state.sessionId,
-        transcriptPath: this.options.transcriptPath ?? "",
-        cwd: this.options.cwd ?? process.cwd(),
-      },
-      payload: {},
-      matchQuery: "Setup",
-      signal: this.state.abortController.signal,
-    });
-    yield { type: "setup_completed", sessionId: this.state.sessionId };
-
-    let runResult;
+    const controller = this.state.abortController;
+    let settled = false;
+    let sessionEndReason = "other";
+    const settle = (result: TurnRunnerResult | undefined): void => {
+      if (settled || this.state.currentTurnId !== turnId || this.state.abortController !== controller) return;
+      settled = true;
+      if (result && !this.options.projections) {
+        this.state.messages = result.messages;
+        this.state.usage = mergeSessionUsage(this.state.usage, result.result.usage);
+        this.state.permissionDenials = appendPermissionDenials(this.state.permissionDenials, result.result.permissionDenials);
+      }
+      this.state.status = result
+        ? result.result.type === "aborted" ? "aborted" : result.result.type === "error" ? "failed" : "idle"
+        : controller.signal.aborted ? "aborted" : "failed";
+      this.state.currentTurnId = undefined;
+      this.steerMailbox.finish(turnId);
+    };
     try {
-      runResult = yield* this.options.turnRunner.run({
+      yield { type: "session_started", sessionId: this.state.sessionId };
+      yield* this.options.turnRunner.run({
+        hostLifecycle: {
+          start: async () => {
+            await this.options.lifecycle?.dispatch({
+              event: "SessionStart",
+              baseInput: {
+                sessionId: this.state.sessionId,
+                transcriptPath: this.options.transcriptPath ?? "",
+                cwd: this.options.cwd ?? process.cwd(),
+              },
+              payload: { source: "startup" },
+              matchQuery: "SessionStart",
+              signal: controller.signal,
+            });
+            await this.options.lifecycle?.dispatch({
+              event: "Setup",
+              baseInput: {
+                sessionId: this.state.sessionId,
+                transcriptPath: this.options.transcriptPath ?? "",
+                cwd: this.options.cwd ?? process.cwd(),
+              },
+              payload: {},
+              matchQuery: "Setup",
+              signal: controller.signal,
+            });
+          },
+          end: async result => {
+            sessionEndReason = result?.type === "aborted" || controller.signal.aborted ? "other" : "prompt_input_exit";
+            await this.options.lifecycle?.dispatch({
+              event: "SessionEnd",
+              baseInput: {
+                sessionId: this.state.sessionId,
+                transcriptPath: this.options.transcriptPath ?? "",
+                cwd: this.options.cwd ?? process.cwd(),
+              },
+              payload: { reason: sessionEndReason },
+              matchQuery: "SessionEnd",
+              signal: controller.signal,
+            });
+          },
+          settle,
+        },
         sessionId: this.state.sessionId,
         turnId,
         messages: this.projectedMessages(),
+        messageEntries: this.projectedDurableState()?.conversation.messageEntries,
         input,
         execution: submitOptions.execution,
         workspaceId: submitOptions.workspaceId,
         storageConfigVersion: submitOptions.storageConfigVersion,
         invocationLogSink: submitOptions.invocationLogSink,
+        observation: submitOptions.observation,
         maxTurns: submitOptions.maxTurns,
         runMode: submitOptions.runMode,
         permissionMode: submitOptions.permissionMode,
@@ -224,7 +269,7 @@ export class AgentSession {
         syntheticMessages: submitOptions.syntheticMessages,
         modelOverride: submitOptions.modelOverride,
         modelSelection: submitOptions.modelSelection,
-        abortSignal: this.state.abortController.signal,
+        abortSignal: controller.signal,
         steer: {
           open: () => this.steerMailbox.start(turnId),
           drain: () => this.steerMailbox.drain(turnId),
@@ -235,36 +280,10 @@ export class AgentSession {
         },
         turnAlreadyStarted,
       });
-    } catch (error) {
-      this.state.status = this.state.abortController.signal.aborted ? "aborted" : "failed";
-      this.state.currentTurnId = undefined;
-      this.steerMailbox.finish(turnId);
-      throw error;
+      yield { type: "session_ended", sessionId: this.state.sessionId, reason: sessionEndReason };
+    } finally {
+      settle(undefined);
     }
-    if (!this.options.projections) {
-      this.state.messages = runResult.messages;
-      this.state.usage = mergeSessionUsage(this.state.usage, runResult.result.usage);
-      this.state.permissionDenials = appendPermissionDenials(
-        this.state.permissionDenials,
-        runResult.result.permissionDenials,
-      );
-    }
-    this.state.status = runResult.result.type === "aborted" ? "aborted" : runResult.result.type === "error" ? "failed" : "idle";
-    this.state.currentTurnId = undefined;
-    this.steerMailbox.finish(turnId);
-    const sessionEndReason = this.state.status === "aborted" ? "other" : "prompt_input_exit";
-    await this.options.lifecycle?.dispatch({
-      event: "SessionEnd",
-      baseInput: {
-        sessionId: this.state.sessionId,
-        transcriptPath: this.options.transcriptPath ?? "",
-        cwd: this.options.cwd ?? process.cwd(),
-      },
-      payload: { reason: sessionEndReason },
-      matchQuery: "SessionEnd",
-      signal: this.state.abortController.signal,
-    });
-    yield { type: "session_ended", sessionId: this.state.sessionId, reason: sessionEndReason };
   }
 
   async dispose(): Promise<void> {

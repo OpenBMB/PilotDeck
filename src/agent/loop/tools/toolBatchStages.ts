@@ -16,6 +16,7 @@ import { collectPermissionDenials, projectToolResults } from "./projectToolResul
 import type { RecoveryOutcome } from "../recovery/types.js";
 import type { ModelResponseOutcome } from "../model/streamModelResponse.js";
 import { type ToolExecution, type ToolBatchExecution } from "./toolExecution.js";
+import { appendLoopContext, persistLoopMessage } from "../../runtime/context/loopContext.js";
 
 type ToolResponse = Pick<ModelResponseOutcome["assembled"], "finishReason" | "hasRepairedToolCalls">;
 type ToolStageState = {
@@ -117,8 +118,8 @@ export async function* commitInterruptedToolResults(input: AgentLoopInput, messa
   context: { cwd: string; permissionMode: AgentRuntimeConfig["permissionMode"] }): AsyncGenerator<AgentEvent, void, unknown> {
   const projected = projectToolResults(calls.map(call => createMissingToolResult(call, now, "Model error interrupted tool execution.", context)));
   for (const message of projected) {
-    await input.host?.persistence?.onDurableMessage?.(message);
-    messages.push(message);
+    await persistLoopMessage(input, message);
+    messages = appendLoopContext(input, messages, [message], "M16.interrupted-pairs");
     yield { type: "tool_results_projected", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message };
   }
 }

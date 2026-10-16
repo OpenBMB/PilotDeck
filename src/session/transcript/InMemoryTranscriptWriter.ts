@@ -1,4 +1,5 @@
 import type { CanonicalMessage } from "../../model/index.js";
+import { attributeCommitDraft, acknowledgeCommitEntry } from "../../agent/runtime/context/CommitReceipt.js";
 import type { AgentTurnResult } from "../../agent/protocol/result.js";
 import { InMemorySessionEventStore } from "../events/InMemorySessionEventStore.js";
 import type {
@@ -217,7 +218,11 @@ export class InMemoryTranscriptWriter implements AgentTranscriptWriter {
     return this.eventStore.snapshotState();
   }
 
+  async queryCommitEntries(operationId: string): Promise<readonly AgentTranscriptEntry[]> {
+    return structuredClone(this.entries.filter(entry => entry.runtimeCommit?.operationId === operationId));
+  }
+
   private append(sessionId: string, turnId: string, event: SessionEventDraft): Promise<void> {
-    return this.eventStore.append(sessionId, turnId, event).then(() => undefined);
+    return this.eventStore.append(sessionId, turnId, attributeCommitDraft(event)).then(entry => { acknowledgeCommitEntry(entry); });
   }
 }

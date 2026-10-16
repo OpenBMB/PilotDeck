@@ -1,4 +1,5 @@
 import { basename, dirname, join, relative } from "node:path";
+import { attributeCommitDraft, acknowledgeCommitEntry, rejectSkippedCommit } from "../../agent/runtime/context/CommitReceipt.js";
 import type { CanonicalMessage } from "../../model/index.js";
 import type { AgentTurnResult } from "../../agent/protocol/result.js";
 import { JsonlSessionEventStore } from "../events/JsonlSessionEventStore.js";
@@ -87,6 +88,12 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
 
   snapshotState(): AgentTranscriptWriterState {
     return this.eventStore.snapshotState();
+  }
+
+  async queryCommitEntries(operationId: string): Promise<readonly AgentTranscriptEntry[]> {
+    await this.writeTail;
+    const history = await this.eventStore.read();
+    return history.entries.filter(entry => entry.runtimeCommit?.operationId === operationId);
   }
 
   recordSessionEvent(sessionId: string, turnId: string, event: SessionEventDraft): Promise<void> {
@@ -297,13 +304,19 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
   private append(sessionId: string, turnId: string, event: SessionEventDraft): Promise<void> {
     // Capture before queuing IO. Compaction callers can release or reuse the
     // source message array as soon as this method returns.
-    const stableEvent = structuredClone(event);
-    return this.enqueueWrite(() => this.eventStore.append(sessionId, turnId, stableEvent).then(() => undefined));
+    const stableEvent = structuredClone(attributeCommitDraft(event));
+    return this.enqueueWrite(() => this.eventStore.append(sessionId, turnId, stableEvent).then(entry => { acknowledgeCommitEntry(entry); }));
   }
 
   private enqueueWrite(operation: () => Promise<void>): Promise<void> {
-    if (this.closed) return Promise.resolve();
-    const write = this.writeTail.then(() => this.closed ? undefined : operation());
+    if (this.closed) {
+      try { rejectSkippedCommit(); return Promise.resolve(); }
+      catch (error) { return Promise.reject(error); }
+    }
+    const write = this.writeTail.then(() => {
+      if (this.closed) { rejectSkippedCommit(); return; }
+      return operation();
+    });
     this.writeTail = write.then(() => undefined, () => undefined);
     return write;
   }

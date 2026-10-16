@@ -2,6 +2,8 @@ import type { CanonicalMessage } from "../../model/index.js";
 import type { AgentLoopHost } from "../loop/AgentLoopInput.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentSteerMessage } from "../protocol/steer.js";
+import type { CommitReceipt } from "../runtime/context/CommitReceipt.js";
+import { isDeepStrictEqual } from "node:util";
 
 /** 绑定当前 turn 的宿主 mailbox；消息状态仅由 mailbox 持有。 */
 export type TurnSteerPort = {
@@ -21,15 +23,31 @@ export class TurnSteerDelivery {
     private readonly sessionId: string,
     private readonly turnId: string,
     private readonly mailbox: TurnSteerPort,
-    persist: (message: CanonicalMessage) => void | Promise<void>,
+    persist: (message: CanonicalMessage, itemId: string) => void | CommitReceipt | Promise<void | CommitReceipt>,
     project: (message: CanonicalMessage) => void,
   ) {
+    const commits = new Map<string, Promise<{ message: CanonicalMessage; receipt: CommitReceipt }>>();
+    const inputs = new Map<string, CanonicalMessage>();
+    const commit = (itemId: string, message: CanonicalMessage) => {
+      const previous = commits.get(itemId);
+      if (previous) return isDeepStrictEqual(inputs.get(itemId), message) ? previous : Promise.reject(new Error("Steer item payload conflict"));
+      const stable = structuredClone(message);
+      inputs.set(itemId, stable);
+      const pending = Promise.resolve().then(async () => {
+        await mailbox.claim(itemId);
+        const receipt = await persist(stable, itemId) ?? { receiptId: `${turnId}:steer:${itemId}`, operationId: `${turnId}:steer:${itemId}`,
+          owner: "host.steer", confirmation: "confirmation-only" as const, entries: [] };
+        return { message: stable, receipt };
+      });
+      commits.set(itemId, pending);
+      return pending;
+    };
     this.host = {
+      commitSteerMessage: commit,
       drainSteerMessages: () => mailbox.drain(),
       drainOrCloseSteerMailbox: () => mailbox.drainOrClose(),
       persistSteerMessage: async (itemId, message) => {
-        await mailbox.claim(itemId);
-        await persist(message);
+        return (await commit(itemId, message)).message;
       },
       onSteerApplied: (itemId, message) => {
         // ack 与内存投影在同一同步步骤完成；重复确认不重复追加消息。

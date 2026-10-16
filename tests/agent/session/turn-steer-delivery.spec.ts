@@ -39,6 +39,8 @@ test("delivery explicitly claims before saving and projects each acknowledgement
   const message = await enqueue("one");
   await delivery.host.drainSteerMessages!();
   await delivery.host.persistSteerMessage!("one", message);
+  await delivery.host.persistSteerMessage!("one", structuredClone(message));
+  await assert.rejects(async () => delivery.host.persistSteerMessage!("one", { role: "user", content: [{ type: "text", text: "changed" }] }), /conflict/);
   assert.deepEqual(records, ["insert:one", "claim:one", "persist:one"]);
   assert.deepEqual(projected, []);
   delivery.host.onSteerApplied!("one", message);

@@ -7,6 +7,8 @@ import type { AgentEvent } from "../../protocol/events.js";
 import type { AgentLoopInput } from "../AgentLoopInput.js";
 import { AgentLoopRequestBuilder } from "./AgentLoopRequestBuilder.js";
 import { LifecycleDispatcher } from "../lifecycleDispatch.js";
+import { readLoopContext } from "../../runtime/context/loopContext.js";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
 
 export type ModelRequestPreparationResult = Exclude<RecoveryOutcome, { type: "proceed" | "retry" }> | { type: "retry"; messages: CanonicalMessage[] }
   | { type: "prepared"; messages: CanonicalMessage[]; prepared: PreparedModelInvocation; routedMaxOutputTokens?: number }
@@ -46,6 +48,9 @@ export class AgentLoopRequestPreparation {
       provider: request.provider,
     };
 
+    const snapshot = readLoopContext(input)?.snapshot();
+    if (snapshot && modelContext.runtimeCorrelation) modelContext.runtimeCorrelation = { ...modelContext.runtimeCorrelation,
+      contextId: snapshot.contextId, contextRevision: snapshot.revision, modelInvocationId: modelContext.invocationId };
     let prepared = await this.modelPort.prepare({ request, context: modelContext });
     const routedProvider = prepared.provider;
     const routedModel = prepared.model;
@@ -62,6 +67,14 @@ export class AgentLoopRequestPreparation {
     }
 
     if (input.execution?.abortSignal?.aborted) return { type: "aborted", messages };
+    const current = readLoopContext(input)?.snapshot();
+    if (current && modelContext.runtimeCorrelation) modelContext.runtimeCorrelation = { ...modelContext.runtimeCorrelation,
+      contextId: current.contextId, contextRevision: current.revision };
+    RuntimeObservation.current()?.record("request", "request.canonical", { request: prepared.request,
+      contextId: current?.contextId, revision: current?.revision, logicalCallId: modelContext.invocationId,
+      sources: current?.messages.map(({ messageId, version }) => ({ messageId, version })),
+      provenance: "request.transformed records; opaque preparation and plugin mappings remain unavailable" },
+      modelContext.runtimeCorrelation);
     return { type: "prepared", messages, prepared, routedMaxOutputTokens };
   }
 }

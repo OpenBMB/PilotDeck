@@ -1,3 +1,4 @@
+import { isRuntimeRecord } from "../runtime/observation/RuntimeObservation.js";
 export type { ModelInvocationAccounting, ModelAttemptAccounting } from "../../model/protocol/accounting.js";
 export const MODULE_PROTOCOL_VERSION = "2.0" as const;
 
@@ -34,6 +35,8 @@ export const HOST_BUDGET_MODULE_METHODS = [
 
 /** Host-advertised active-turn operations supported by Module Protocol v2. */
 export const HOST_TURN_MODULE_METHODS = [
+  "persist_message",
+  "commit_compaction",
   "drain_steer",
   "drain_or_close_steer",
   "persist_steer",
@@ -118,6 +121,8 @@ export type ModuleBinding = {
 };
 
 export type ModuleCapabilities = {
+  runtimeObservation?: 1;
+  runtimeCommitReceipts?: 1;
   /** AgentLoop policy loading and minimal-default contract. */
   agentLoopPlugins?: 2;
   capabilitiesVersion: string;
@@ -134,7 +139,7 @@ export type ModuleCapabilities = {
 };
 
 export type ModuleMessageBase = {
-  kind: "request" | "response" | "event" | "error";
+  kind: "request" | "response" | "event" | "error" | "observation";
   messageId?: string;
 };
 
@@ -151,6 +156,18 @@ export type ModuleExecuteRequest = ModuleMessageBase & {
   operationDeadline?: string;
   attemptDeadline?: string;
   payload: Record<string, unknown>;
+  runtimeCorrelation?: import("../runtime/observation/RuntimeObservation.js").RuntimeCorrelation;
+};
+
+export type ModuleObservation = ModuleMessageBase & {
+  kind: "observation";
+  schemaVersion: 1;
+  runId: string;
+  operationId: string;
+  records: import("../runtime/observation/RuntimeObservation.js").RuntimeRecord[];
+  gaps: import("../runtime/observation/ObservationBuffer.js").ObservationGap[];
+  ended?: boolean;
+  historyLost?: boolean;
 };
 
 export type ModuleControlRequest =
@@ -246,6 +263,7 @@ export type ModuleError = ModuleMessageBase & {
 };
 
 export type ModuleMessage =
+  | ModuleObservation
   | ModuleExecuteRequest
   | ModuleControlRequest
   | ModuleCallRequest
@@ -269,6 +287,29 @@ export type ModuleProtocolValidation = { ok: true } | { ok: false; code: string;
 export function validateModuleMessage(value: unknown): ModuleProtocolValidation {
   if (!isRecord(value)) return invalid("INVALID_MESSAGE", "Module message must be an object.");
   const message = value as Record<string, unknown>;
+  if (message.kind === "observation") {
+    if (message.schemaVersion !== 1 || !isId(message.runId) || !isId(message.operationId)
+      || !Array.isArray(message.records) || message.records.length > 512 || !Array.isArray(message.gaps)
+      || message.gaps.length > 512 || (message.ended !== undefined && typeof message.ended !== "boolean")
+      || (message.historyLost !== undefined && typeof message.historyLost !== "boolean")) {
+      return invalid("INVALID_OBSERVATION", "Invalid observation batch.");
+    }
+    for (const record of message.records) {
+      if (!isRuntimeRecord(record)) {
+        return invalid("INVALID_OBSERVATION", "Invalid observation record.");
+      }
+    }
+    for (const gap of message.gaps) {
+      if (!isRecord(gap) || !isId(gap.producerId) || !Number.isSafeInteger(gap.from) || Number(gap.from) < 1
+        || !Number.isSafeInteger(gap.through) || Number(gap.through) < Number(gap.from)
+        || !["overflow", "transport"].includes(String(gap.reason))) return invalid("INVALID_OBSERVATION", "Invalid observation gap.");
+    }
+    return { ok: true };
+  }
+  if (message.runtimeCorrelation !== undefined && (!isRecord(message.runtimeCorrelation)
+    || !isId(message.runtimeCorrelation.traceId) || !isId(message.runtimeCorrelation.spanId))) {
+    return invalid("INVALID_CORRELATION", "Runtime correlation requires traceId and spanId.");
+  }
   if (message.kind !== "request" && message.kind !== "response" && message.kind !== "event" && message.kind !== "error") {
     return invalid("INVALID_KIND", "Module message kind is invalid.");
   }
@@ -416,6 +457,7 @@ function invalid(code: string, message: string): ModuleProtocolValidation {
 
 /** Narrow model adapter contract used by AgentLoop. */
 export type ModelExecutionContext = {
+  runtimeCorrelation?: import("../runtime/observation/RuntimeObservation.js").RuntimeCorrelation;
   /** Stable logical model call identity, including across transport replay. */
   invocationId?: string;
   sessionId: string;

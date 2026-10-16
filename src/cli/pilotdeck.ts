@@ -29,6 +29,10 @@ await installGlobalProxy();
 
 async function main(argv = process.argv.slice(2)): Promise<void> {
   const command = argv[0];
+  if (command === "trace") {
+    await (await import("./traceCli.js")).runTraceCli(argv.slice(1));
+    return;
+  }
   if (command === "run" || command === "resume" || command === "sessions" || command === "settings" || command === "help" || command === "--help" || command === "-h") {
     await runSdkCli(argv);
     return;

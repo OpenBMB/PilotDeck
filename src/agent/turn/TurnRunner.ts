@@ -1,4 +1,5 @@
-import { agentError, normalizeAgentError } from "../protocol/errors.js";
+import { randomUUID } from "node:crypto";
+import { AgentRuntimeError, agentError, normalizeAgentError } from "../protocol/errors.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentModelOverride } from "../protocol/input.js";
 import type { AgentRunMode } from "../protocol/input.js";
@@ -6,7 +7,7 @@ import type { AgentTurnResult } from "../protocol/result.js";
 import type { AgentLoopInput } from "../loop/AgentLoopInput.js";
 import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
-import { TurnInputProcessor } from "./TurnInputProcessor.js";
+import { TurnInputProcessor, type TurnInputProcessorResult } from "./TurnInputProcessor.js";
 import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
 import type { LifecycleRuntime } from "../../lifecycle/index.js";
 import type { PermissionMode, PermissionRuleSet } from "../../permission/index.js";
@@ -21,17 +22,26 @@ import { FileArtifactCollector, type FileArtifact } from "../../session/artifact
 import { TurnSteerDelivery, type TurnSteerPort } from "./TurnSteerDelivery.js";
 import { AgentSessionEventRecorder } from "../session/AgentSessionEventRecorder.js";
 import { isAgentLoopResultUnknownError } from "../modules/transport/operationLedger.js";
+import { LifecycleUnitEvents, type LifecycleUnitDescriptor, type LifecycleUnitEventHandler } from "../lifecycle/lifecycleUnits.js";
+import { HostTurnUnitRuntime, type HostTurnStage, type HostTurnUnit } from "./HostTurnUnitRuntime.js";
+import { RuntimeObservation, observeGenerator } from "../runtime/observation/RuntimeObservation.js";
+import { commitTranscript } from "../runtime/context/CommitReceipt.js";
+import { createTurnObservation } from "../runtime/observation/TraceStore.js";
+
+export type { HostTurnStage } from "./HostTurnUnitRuntime.js";
 
 export type TurnRunnerOptions = {
   sessionId: string;
   turnId: string;
   messages: CanonicalMessage[];
+  messageEntries?: readonly ({ entryId: string; position: number } | null)[];
   input: AgentInput;
   /** Host-owned execution identity forwarded unchanged to the loop provider. */
   execution?: Pick<import("../modules/protocol.js").AgentExecutionContext, "runId" | "operationId" | "idempotencyKey" | "operationDeadline">;
   workspaceId?: string;
   storageConfigVersion?: string;
   invocationLogSink?: import("../../storage/invocationStorage.js").ModelInvocationLogSink;
+  observation?: RuntimeObservation;
   /** Host-only parameters for the installed sidecar extensions. */
   extensions?: Readonly<Record<string, unknown>>;
   maxTurns?: number;
@@ -53,7 +63,15 @@ export type TurnRunnerOptions = {
   steer?: TurnSteerPort;
   /** @internal The queued-turn path committed turn_started before session hooks. */
   turnAlreadyStarted?: boolean;
+  /** Host-only lifecycle binding; never forwarded to the Loop or sidecar. */
+  hostLifecycle?: HostTurnLifecycle;
 };
+
+export interface HostTurnLifecycle {
+  start(): Promise<void>;
+  end(result: AgentTurnResult | undefined): Promise<void>;
+  settle(result: TurnRunnerResult | undefined): void;
+}
 
 export type TurnRunnerResult = {
   result: AgentTurnResult;
@@ -102,11 +120,23 @@ type PendingSessionTitle = {
   promise: Promise<void>;
 };
 
+interface TurnInputState {
+  accepted?: TurnInputProcessorResult;
+  allAcceptedMessages: CanonicalMessage[];
+  messages: CanonicalMessage[];
+  acceptedInputSequence?: number;
+  acceptedEntryId?: string;
+  hooks?: Awaited<ReturnType<LifecycleRuntime["dispatch"]>>;
+  prompt: string;
+}
+
 const SESSION_LISTING_PROMPT_MAX_CHARS = 1_200;
 
 export class TurnRunner {
   private disposed = false;
   private pendingSessionTitle: PendingSessionTitle | undefined;
+  private readonly unitEvents = new LifecycleUnitEvents<HostTurnStage>();
+  private lastUnits: LifecycleUnitDescriptor<HostTurnStage>[] = [];
   readonly sessionEventRecorder: AgentSessionEventRecorder;
 
   constructor(
@@ -139,66 +169,224 @@ export class TurnRunner {
     return true;
   }
 
+  describeUnits(): LifecycleUnitDescriptor<HostTurnStage>[] {
+    return structuredClone(this.lastUnits);
+  }
+
+  subscribeUnitEvents(handler: LifecycleUnitEventHandler<HostTurnStage>): () => void {
+    return this.unitEvents.subscribe(handler);
+  }
+
   async *run(options: TurnRunnerOptions): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
-    if (options.turnAlreadyStarted !== true) {
-      await this.sessionEventRecorder.startTurn(options.sessionId, options.turnId);
+    const observation = createTurnObservation(options, options.sessionId, options.turnId);
+    const releaseObservation = observation.retainProducer();
+    try { return yield* observeGenerator(observation, this.runObserved({ ...options, observation })); }
+    finally { releaseObservation(); }
+  }
+
+  private async *runObserved(options: TurnRunnerOptions): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
+    let executionResult: TurnRunnerResult | undefined;
+    let finalization: Promise<TurnRunnerResult | undefined> | undefined;
+    let entered = false;
+    let started = options.turnAlreadyStarted === true;
+    let primaryError: unknown;
+    let hostResult: TurnRunnerResult | undefined;
+    let committed = false;
+    const input: TurnInputState = { allAcceptedMessages: [], messages: options.messages, prompt: "" };
+    const units = new HostTurnUnitRuntime({
+      sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId ?? randomUUID(),
+    }, this.unitEvents);
+    const lifecycle = options.hostLifecycle;
+    const definitions: HostTurnUnit[] = [];
+    definitions.push({
+      id: "host.turn.accept-input", owner: "TurnRunner", stage: "hostInput",
+      before: ["host.turn.commit-input"],
+      execute: () => {
+        input.accepted = this.inputProcessor.accept(options.input);
+        input.allAcceptedMessages = [...input.accepted.messages, ...(options.syntheticMessages ?? [])];
+      },
+    }, {
+      id: "host.turn.commit-input", owner: "TurnRunner", stage: "hostInput",
+      after: ["host.turn.accept-input"], before: ["host.turn.input-metadata"],
+      execute: async () => {
+        try {
+          const receipt = await commitTranscript(this.transcript, `${options.turnId}:accepted-input`, input.allAcceptedMessages,
+            () => this.transcript.recordAcceptedInput(options.sessionId, options.turnId,
+              input.allAcceptedMessages, acceptedInputMetadata(options)));
+          input.acceptedEntryId = receipt.entries.find(entry => entry.recordKind === "accepted_input")?.entryId;
+        } catch (error) {
+          throw new AgentRuntimeError("agent_transcript_error", "Failed to record accepted input.", error);
+        }
+        input.messages = [...options.messages, ...input.allAcceptedMessages];
+        input.acceptedInputSequence = this.transcript.snapshotState?.().sequence;
+      },
+    }, {
+      id: "host.turn.input-metadata", owner: "TurnRunner", stage: "hostInput",
+      after: ["host.turn.commit-input"],
+      execute: () => this.persistListingPromptMetadata(options, input.accepted!.messages),
+    }, {
+      id: "host.turn.input-hooks", owner: "TurnRunner", stage: "hostInputHooks",
+      execute: async () => {
+        input.prompt = inputToPromptText(options.input);
+        input.hooks = await this.lifecycle?.dispatch({
+          event: "UserPromptSubmit",
+          baseInput: { sessionId: options.sessionId, transcriptPath: this.runtimeContext.transcriptPath, cwd: this.runtimeContext.cwd },
+          payload: { prompt: input.prompt }, matchQuery: "UserPromptSubmit", signal: options.abortSignal,
+        });
+      },
+    });
+    if (lifecycle) definitions.push({
+      id: "host.turn.start-hooks", owner: "AgentSession", stage: "hostStart",
+      execute: () => lifecycle.start(),
+    }, {
+      id: "host.turn.end-hooks", owner: "AgentSession", stage: "hostFinalize",
+      before: ["host.turn.commit-result"], enabled: () => entered,
+      execute: () => lifecycle.end(hostResult?.result),
+      onFailure: error => {
+        const normalized = normalizeAgentError(error);
+        if (hostResult) {
+          const preserveExecution = primaryError !== undefined || hostResult.result.type === "error" || hostResult.result.type === "aborted";
+          const diagnostic = agentError(normalized.code, normalized.message, {
+            phase: "SessionEnd", executionResult: hostResult.result, endError: normalized.details,
+          });
+          hostResult = {
+            ...hostResult,
+            result: {
+              ...hostResult.result,
+              ...(preserveExecution ? {} : { type: "error" as const, stopReason: "model_error" as const }),
+              completedAt: this.now().toISOString(),
+              errors: [...(hostResult.result.errors ?? []), diagnostic],
+            },
+          };
+        } else {
+          console.warn("[host-turn:end]", error);
+        }
+      },
+    });
+    definitions.push({
+      id: "host.turn.commit-result", owner: "TurnRunner", stage: "hostFinalize",
+      after: ["host.turn.end-hooks"], enabled: () => !!hostResult && started,
+      execute: async () => {
+        await this.sessionEventRecorder.completeTurn(hostResult!.result);
+        committed = true;
+      },
+    }, {
+      id: "host.turn.metadata-tail", owner: "TurnRunner", stage: "hostSettle",
+      before: ["host.turn.settle-session"], execute: () => this.finalizeSessionMetadata(options),
+    });
+    if (lifecycle) definitions.push({
+      id: "host.turn.settle-session", owner: "AgentSession", stage: "hostSettle",
+      after: ["host.turn.metadata-tail"], execute: () => lifecycle.settle(committed ? hostResult : undefined),
+    });
+    units.initialize(definitions);
+    this.lastUnits = units.describeUnits();
+    const finalize = (): Promise<TurnRunnerResult | undefined> => finalization ??= (async () => {
+      hostResult = executionResult;
+      try {
+        await units.dispatch("hostFinalize");
+      } finally {
+        await units.dispatch("hostSettle");
+      }
+      return hostResult;
+    })();
+    try {
+      try {
+        if (!started) {
+          await this.sessionEventRecorder.startTurn(options.sessionId, options.turnId);
+          started = true;
+        }
+        entered = true;
+        await units.dispatch("hostStart");
+        if (options.hostLifecycle) yield { type: "setup_completed", sessionId: options.sessionId };
+        const execution = this.runExecution(options, units, input, result => { executionResult = result; });
+        try {
+          while (true) {
+            const next = await execution.next();
+            if (next.done) {
+              executionResult = next.value;
+              break;
+            }
+            if (next.value.type === "turn_completed") {
+              executionResult = { result: next.value.result, messages: executionResult?.messages ?? input.messages };
+              continue;
+            }
+            yield next.value;
+          }
+        } finally {
+          await execution.return(undefined as never);
+        }
+      } catch (error) {
+        primaryError = error;
+        if (!started || isAgentLoopResultUnknownError(error)) {
+          executionResult = undefined;
+          throw error;
+        }
+        const normalized = normalizeAgentError(error);
+        executionResult = { result: this.createErrorResult(options, normalized), messages: input.messages };
+        yield this.toAgentStatusEvent(options, await this.recordTurnFailureStatus(options, normalized));
+        yield { type: "turn_failed", sessionId: options.sessionId, turnId: options.turnId, error: normalized };
+      }
+      const finalized = (await finalize())!;
+      if (finalized.result.type === "error" && executionResult?.result.type !== "error" && finalized.result.errors?.[0]) {
+        const error = finalized.result.errors[0];
+        yield this.toAgentStatusEvent(options, await this.recordTurnFailureStatus(options, error));
+        yield { type: "turn_failed", sessionId: options.sessionId, turnId: options.turnId, error };
+      }
+      yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result: finalized.result };
+      return finalized;
+    } finally {
+      // Never retry a rejected result write or yield during generator shutdown.
+      if (!finalization) await finalize();
     }
+  }
+
+  private async *runExecution(options: TurnRunnerOptions, units: HostTurnUnitRuntime, input: TurnInputState,
+    onResult: (result: TurnRunnerResult) => void): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
     yield { type: "turn_started", sessionId: options.sessionId, turnId: options.turnId };
     const loopAbortController = new AbortController();
     const unlinkLoopAbort = linkAbortSignal(options.abortSignal, loopAbortController);
     let artifactCollector: FileArtifactCollector | undefined;
     let steerDelivery: TurnSteerDelivery | undefined;
+    let knownResult: AgentTurnResult | undefined;
+    let executionFailure: unknown;
+    let sessionTitle: PendingSessionTitle | undefined;
+    const remember = (result: TurnRunnerResult): void => {
+      knownResult = result.result;
+      onResult(result);
+    };
+    let steerClosure: Promise<AgentEvent[]> | undefined;
+    const closeSteer = (): Promise<AgentEvent[]> => steerClosure ??= steerDelivery?.close() ?? Promise.resolve([]);
+    let artifactsFinished = false;
+    const finishArtifacts = async (result: AgentTurnResult): Promise<FileArtifact[]> => {
+      if (!artifactCollector || artifactsFinished) return [];
+      artifactsFinished = true;
+      const artifacts = await artifactCollector.finish(
+        result.type === "success" ? "complete" : "incomplete",
+      ).catch(() => []);
+      if (artifacts.length > 0) {
+        await Promise.resolve(
+          this.transcript.recordFileArtifacts?.(
+            options.sessionId,
+            options.turnId,
+            artifacts,
+          ),
+        ).catch(() => {});
+      }
+      return artifacts;
+    };
     try {
-      let artifactsFinished = false;
-      const finishArtifacts = async (result: AgentTurnResult): Promise<FileArtifact[]> => {
-        if (!artifactCollector || artifactsFinished) return [];
-        artifactsFinished = true;
-        const artifacts = await artifactCollector.finish(
-          result.type === "success" ? "complete" : "incomplete",
-        ).catch(() => []);
-        if (artifacts.length > 0) {
-          await Promise.resolve(
-            this.transcript.recordFileArtifacts?.(
-              options.sessionId,
-              options.turnId,
-              artifacts,
-            ),
-          ).catch(() => {});
-        }
-        return artifacts;
-      };
-      const accepted = this.inputProcessor.accept(options.input);
-      const allAcceptedMessages = [...accepted.messages, ...(options.syntheticMessages ?? [])];
-      const messages = [...options.messages, ...allAcceptedMessages];
+      await units.dispatch("hostInput");
+      const { acceptedInputSequence, messages } = input;
+      const accepted = input.accepted!;
       if (options.steer) {
         steerDelivery = new TurnSteerDelivery(
           options.sessionId, options.turnId, options.steer,
-          (message) => this.transcript.recordDurableMessage(options.sessionId, options.turnId, message),
+          (message, itemId) => commitTranscript(this.transcript, `${options.turnId}:steer:${itemId}`, message,
+            () => this.transcript.recordDurableMessage(options.sessionId, options.turnId, message)),
           (message) => { messages.push(message); },
         );
       }
 
-      try {
-        await this.transcript.recordAcceptedInput(
-          options.sessionId,
-          options.turnId,
-          allAcceptedMessages,
-          acceptedInputMetadata(options),
-        );
-      } catch (error) {
-        const agentTranscriptError = agentError("agent_transcript_error", "Failed to record accepted input.", error);
-        const result = this.createErrorResult(options, agentTranscriptError);
-        await this.recordErrorResult(options, result);
-        const status = await this.recordTurnFailureStatus(options, agentTranscriptError);
-        yield this.toAgentStatusEvent(options, status);
-        yield { type: "turn_failed", sessionId: options.sessionId, turnId: options.turnId, error: agentTranscriptError };
-        yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result };
-        return { result, messages: options.messages };
-      }
-
-      const acceptedInputSequence = this.transcript.snapshotState?.().sequence;
-
-      await this.persistListingPromptMetadata(options, accepted.messages);
       yield { type: "input_accepted", sessionId: options.sessionId, turnId: options.turnId, messages: accepted.messages };
 
       // Acknowledge durable input before scanning the workspace. The baseline
@@ -211,18 +399,8 @@ export class TurnRunner {
             now: this.now,
           }).catch(() => undefined);
 
-      const prompt = inputToPromptText(options.input);
-      const userPromptHooks = await this.lifecycle?.dispatch({
-        event: "UserPromptSubmit",
-        baseInput: {
-          sessionId: options.sessionId,
-          transcriptPath: this.runtimeContext.transcriptPath,
-          cwd: this.runtimeContext.cwd,
-        },
-        payload: { prompt },
-        matchQuery: "UserPromptSubmit",
-        signal: options.abortSignal,
-      });
+      await units.dispatch("hostInputHooks");
+      const { prompt, hooks: userPromptHooks } = input;
       yield { type: "user_prompt_submitted", sessionId: options.sessionId, turnId: options.turnId, prompt };
       if (userPromptHooks?.effects.some((effect) => effect.type === "block")) {
         const error = agentError("agent_unsupported_feature", "UserPromptSubmit hook blocked model execution.");
@@ -230,21 +408,20 @@ export class TurnRunner {
           options,
           error,
         );
-        await this.recordErrorResult(options, result);
+        remember({ result, messages });
         const artifacts = await finishArtifacts(result);
         if (artifacts.length > 0) {
           yield { type: "file_artifacts", sessionId: options.sessionId, turnId: options.turnId, artifacts };
         }
         const status = await this.recordTurnFailureStatus(options, error);
         yield this.toAgentStatusEvent(options, status);
-        await this.finalizeSessionMetadata(options);
         yield { type: "turn_failed", sessionId: options.sessionId, turnId: options.turnId, error };
         yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result };
         return { result, messages };
       }
       messages.push(...(userPromptHooks?.messages ?? []));
 
-      const sessionTitle = this.maybeGenerateSessionTitle(
+      sessionTitle = this.maybeGenerateSessionTitle(
         options,
         accepted.messages,
         acceptedInputSequence === undefined ? [] : [acceptedInputSequence],
@@ -256,14 +433,13 @@ export class TurnRunner {
           options,
           error,
         );
-        await this.recordErrorResult(options, result);
+        remember({ result, messages });
         const artifacts = await finishArtifacts(result);
         if (artifacts.length > 0) {
           yield { type: "file_artifacts", sessionId: options.sessionId, turnId: options.turnId, artifacts };
         }
         const status = await this.recordTurnFailureStatus(options, error);
         yield this.toAgentStatusEvent(options, status);
-        await this.finalizeSessionMetadata(options, sessionTitle);
         yield { type: "turn_failed", sessionId: options.sessionId, turnId: options.turnId, error };
         yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result };
         return { result, messages };
@@ -277,7 +453,10 @@ export class TurnRunner {
           turn: {
             sessionId: options.sessionId,
             turnId: options.turnId,
-            messages
+            messages,
+            messageEntries: [...(options.messageEntries ?? options.messages.map(() => null)),
+              ...input.allAcceptedMessages.map((_message, position) => input.acceptedEntryId ? { entryId: input.acceptedEntryId, position } : null),
+              ...messages.slice(options.messages.length + input.allAcceptedMessages.length).map(() => null)],
           },
           policy: {
             maxTurns: options.maxTurns,
@@ -299,36 +478,28 @@ export class TurnRunner {
           },
           host: {
             persistence: {
+              commitMessage: (msg, operationId) => commitTranscript(this.transcript, operationId, msg,
+                () => this.transcript.recordDurableMessage(options.sessionId, options.turnId, msg)),
+              commitCompaction: async (compact, operationId) => {
+                try {
+                  const receipt = await commitTranscript(this.transcript, operationId, compact, async () => {
+                    await this.persistCompaction(options, compact.boundary, compact.messages);
+                  });
+                  await this.sessionEventRecorder.commitDeferredCompaction(options.sessionId, options.turnId);
+                  return receipt;
+                } catch (error) {
+                  await this.sessionEventRecorder.failDeferredCompaction(options.sessionId, options.turnId, error).catch(() => {});
+                  loopAbortController.abort("compaction_persistence_failed");
+                  throw error;
+                }
+              },
               onDurableMessage: async (msg) => {
                 await this.transcript.recordDurableMessage(options.sessionId, options.turnId, msg);
               },
               onCompactPersisted: async ({ boundary, messages: compactMessages }) => {
                 try {
-                  if (
-                    boundary.kind === "compact" &&
-                    "subtype" in boundary &&
-                    boundary.subtype === "compact_boundary" &&
-                    this.transcript.recordCompactionReplacement
-                  ) {
-                    await this.transcript.recordCompactionReplacement(
-                      options.sessionId,
-                      options.turnId,
-                      boundary,
-                      compactMessages,
-                    );
-                  } else if (
-                    boundary.kind === "compact" &&
-                    "subtype" in boundary &&
-                    boundary.subtype === "compact_boundary" &&
-                    this.transcript.recordControlBoundary
-                  ) {
-                    await this.transcript.recordControlBoundary(options.sessionId, options.turnId, {
-                      ...boundary,
-                      snapshot: { version: 1, messages: compactMessages.map((message) => structuredClone(message)) },
-                    });
-                  } else {
-                    throw new Error("Transcript writer does not support atomic compaction replacement.");
-                  }
+                  await commitTranscript(this.transcript, randomUUID(), { boundary, messages: compactMessages },
+                    () => this.persistCompaction(options, boundary, compactMessages));
                   await this.sessionEventRecorder.commitDeferredCompaction(options.sessionId, options.turnId);
                 } catch (error) {
                   // Close the durable bracket and abort before an unpersisted
@@ -350,15 +521,18 @@ export class TurnRunner {
             },
             steer: steerDelivery?.host,
             invocationLogSink: options.invocationLogSink,
+            observation: options.observation,
           },
         });
         let runResult: TurnRunnerResult | undefined;
         let turnCompletedEvent: Extract<AgentEvent, { type: "turn_completed" }> | undefined;
+        let loopFailure: unknown;
         try {
           while (true) {
             const next = await generator.next();
             if (next.done) {
               runResult = next.value;
+              remember(runResult);
               break;
             }
             const event = next.value;
@@ -370,6 +544,7 @@ export class TurnRunner {
             }
             if (event.type === "turn_completed") {
               turnCompletedEvent = event;
+              remember({ result: event.result, messages });
               continue;
             }
             if (event.type === "turn_failed" && !hasRecordedVisibleFailureStatus) {
@@ -379,49 +554,83 @@ export class TurnRunner {
             }
             yield event;
           }
+        } catch (error) {
+          loopFailure = error;
+          throw error;
         } finally {
-          await generator.return(undefined as never);
+          try {
+            await generator.return(undefined as never);
+          } catch (error) {
+            if (loopFailure === undefined) throw error;
+            console.warn("[host-turn:loop-close]", error);
+          }
         }
 
-        const unappliedSteers = await steerDelivery?.close() ?? [];
+        const unappliedSteers = await closeSteer();
         const artifacts = await finishArtifacts(runResult.result);
         if (artifacts.length > 0) {
           yield { type: "file_artifacts", sessionId: options.sessionId, turnId: options.turnId, artifacts };
         }
         for (const event of unappliedSteers) yield event;
-        await this.sessionEventRecorder.completeTurn(runResult.result);
         const suggestion = await this.generatePromptSuggestion(options, prompt, runResult.result);
         if (suggestion) {
           yield { type: "prompt_suggestion", sessionId: options.sessionId, turnId: options.turnId, suggestion };
         }
-        await this.finalizeSessionMetadata(options, sessionTitle);
         if (turnCompletedEvent) yield turnCompletedEvent;
         return runResult;
       } catch (error) {
-        const unappliedSteers = await steerDelivery?.close() ?? [];
-        if (isTimedOutUnknownOperation(error, options)) {
+        let cleanupDiagnostic: ReturnType<typeof agentError> | undefined;
+        const unappliedSteers = await closeSteer().catch(cleanupError => {
+          cleanupDiagnostic = normalizeAgentError(cleanupError);
+          console.warn("[host-turn:steer-close]", cleanupError);
+          return [];
+        });
+        if (isAgentLoopResultUnknownError(error)) {
           throw error;
         }
         const normalized = normalizeAgentError(error);
         const result = this.createErrorResult(options, normalized);
+        if (cleanupDiagnostic) result.errors = [...(result.errors ?? []), cleanupDiagnostic];
+        remember({ result, messages });
         const artifacts = await finishArtifacts(result);
         if (artifacts.length > 0) {
           yield { type: "file_artifacts", sessionId: options.sessionId, turnId: options.turnId, artifacts };
         }
-        await this.sessionEventRecorder.completeTurn(result);
         const status = await this.recordTurnFailureStatus(options, normalized);
         yield this.toAgentStatusEvent(options, status);
-        await this.finalizeSessionMetadata(options, sessionTitle);
         yield { type: "turn_failed", sessionId: options.sessionId, turnId: options.turnId, error: normalized };
         for (const event of unappliedSteers) yield event;
         yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result };
         return { result, messages };
       }
+    } catch (error) {
+      executionFailure = error;
+      throw error;
     } finally {
       unlinkLoopAbort();
-      await steerDelivery?.close();
-      artifactCollector?.dispose();
+      try {
+        await closeSteer().catch(error => {
+          if (executionFailure !== undefined || knownResult?.type === "error" || knownResult?.type === "aborted") {
+            console.warn("[host-turn:steer-close]", error);
+            return [];
+          }
+          throw error;
+        });
+        if (knownResult) await finishArtifacts(knownResult);
+        sessionTitle?.cleanup();
+      } finally {
+        artifactCollector?.dispose();
+      }
     }
+  }
+
+  private async persistCompaction(options: TurnRunnerOptions,
+    boundary: import("../../session/transcript/TranscriptEntry.js").AgentControlBoundaryTranscriptEntry["boundary"], messages: CanonicalMessage[]): Promise<void> {
+    if (boundary.kind !== "compact" || !("subtype" in boundary) || boundary.subtype !== "compact_boundary") throw new Error("Invalid compact boundary");
+    if (this.transcript.recordCompactionReplacement) await this.transcript.recordCompactionReplacement(options.sessionId, options.turnId, boundary, messages);
+    else if (this.transcript.recordControlBoundary) await this.transcript.recordControlBoundary(options.sessionId, options.turnId,
+      { ...boundary, snapshot: { version: 1, messages: structuredClone(messages) } });
+    else throw new Error("Transcript writer does not support atomic compaction replacement.");
   }
 
   snapshotForRuntimeReload(): TurnRunnerRuntimeReloadSnapshot {
@@ -461,16 +670,12 @@ export class TurnRunner {
     };
   }
 
-  private async recordErrorResult(_options: TurnRunnerOptions, result: AgentTurnResult): Promise<void> {
-    await this.sessionEventRecorder.completeTurn(result);
-  }
-
   private async recordTurnFailureStatus(
     options: TurnRunnerOptions,
     error: ReturnType<typeof agentError>,
   ): Promise<AgentStatusMessageInput> {
     const status = this.createTurnFailureStatus(error);
-    await Promise.resolve(this.transcript.recordAgentStatusMessage?.(options.sessionId, options.turnId, status)).catch(() => {});
+    await Promise.resolve().then(() => this.transcript.recordAgentStatusMessage?.(options.sessionId, options.turnId, status)).catch(() => {});
     return status;
   }
 
@@ -674,12 +879,6 @@ export class TurnRunner {
       updatedAt: this.now().toISOString(),
     }).catch(() => {});
   }
-}
-
-function isTimedOutUnknownOperation(error: unknown, options: TurnRunnerOptions): boolean {
-  if (!isAgentLoopResultUnknownError(error) || options.abortSignal?.aborted !== true) return false;
-  const runId = options.execution?.runId;
-  return typeof runId === "string" && options.abortSignal.reason === `timeout:${runId}`;
 }
 
 function isVisibleFailureStatus(status: AgentStatusMessageInput): boolean {

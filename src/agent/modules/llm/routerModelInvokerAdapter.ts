@@ -1,4 +1,5 @@
 import { invocationAccounting, type ModelAttemptAccounting } from "../../../model/protocol/accounting.js";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
 import { withInvocationAccounting } from "./accountingModelInvokerPort.js";
 import { snapshotCanonicalModelRequest, type CanonicalModelRequest } from "../../../model/index.js";
 import type { RouterDecision } from "../../../router/index.js";
@@ -61,6 +62,10 @@ export function createRouterModelInvokerPort(
       };
     },
     stream: ({ prepared, context }) => {
+      const correlation = { ...context.runtimeCorrelation,
+        modelInvocationId: context.invocationId, logicalCallId: context.invocationId };
+      RuntimeObservation.current()?.record("request", "model.identity", { mapping: "router-adapter" },
+        { ...RuntimeObservation.current()!.correlation, ...correlation });
       const decision = prepared.opaque as RouterDecision | undefined;
       if (!decision) throw new Error("Router model adapter received an unprepared invocation.");
       const records: ModelAttemptAccounting[] = [];
@@ -69,6 +74,8 @@ export function createRouterModelInvokerPort(
       entries.set(context.invocationId!, records);
       return router.execute(decision, prepared.request, {
         logicalCallId: context.invocationId,
+        runtimeCorrelation: context.runtimeCorrelation ? { ...context.runtimeCorrelation,
+          modelInvocationId: context.invocationId, logicalCallId: context.invocationId } : undefined,
         onAttemptAccounting: attempt => records.push(attempt),
         sessionId: context.sessionId,
         turnId: context.turnId,

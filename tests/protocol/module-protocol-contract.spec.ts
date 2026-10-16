@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
+import { Ajv2020 } from "ajv/dist/2020.js";
 import {
   HOST_CAPABILITY_MODULE_METHODS,
   HOST_BUDGET_MODULE_METHODS,
@@ -11,9 +12,29 @@ import {
   HOST_MODEL_MODULE_METHODS,
   HOST_PERMISSION_MODULE_METHODS,
   HOST_TURN_MODULE_METHODS,
+  validateModuleMessage,
 } from "../../src/agent/modules/protocol.js";
 
 const root = process.cwd();
+
+test("shipped schema accepts the same v2 control, terminal and extension samples as wire validation", () => {
+  const ajv = new Ajv2020({ strict: false, formats: { "date-time": value => Number.isFinite(Date.parse(value)) } });
+  const validate = ajv.compile(JSON.parse(fs.readFileSync(path.join(root, "docs/pilotdeck-module-protocol-v2.schema.json"), "utf8")));
+  const samples: unknown[] = [
+    { kind: "request", messageId: "hello", method: "hello", payload: {} },
+    { kind: "request", messageId: "cancel", method: "cancel", runId: "r", operationId: "o", reason: "abort" },
+    { kind: "request", messageId: "status", method: "status", requestId: "q" },
+    { kind: "request", messageId: "resume", method: "resume", streamId: "s", previousBinding: { moduleInstanceId: "m", connectionGeneration: "g" }, lastAppliedSequence: -1 },
+    { kind: "request", messageId: "ack", method: "ack", streamId: "s", lastAppliedSequence: 0 },
+    ...["checkpoint", "skills", "knowledge"].map(module => ({ kind: "request", messageId: "call", method: "module_call", runId: "r", operationId: "o", requestId: "q", module, payload: {} })),
+    { kind: "event", eventType: "done", streamId: "s", sequence: 0, runId: "r", operationId: "o", requestId: "q", final: true, outcome: "result_unknown", payload: {} },
+    { kind: "error", messageId: "e", code: "UNKNOWN", message: "unknown", retryability: "retry_after_status" },
+    { kind: "request", messageId: "bad", method: "ack", streamId: "s", lastAppliedSequence: -1 },
+    { kind: "event", eventType: "done", streamId: "s", sequence: 0, runId: "r", operationId: "o", requestId: "q", final: true, payload: {} },
+    { kind: "error", messageId: "e", code: "UNKNOWN", message: "unknown" },
+  ];
+  for (const sample of samples) assert.equal(validate(sample), validateModuleMessage(sample).ok, JSON.stringify({ sample, errors: validate.errors }));
+});
 
 test("Module Protocol v2 schema and SOP are shipped together", () => {
   const schemaPath = path.join(root, "docs", "pilotdeck-module-protocol-v2.schema.json");

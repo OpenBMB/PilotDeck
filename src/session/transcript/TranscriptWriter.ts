@@ -63,6 +63,8 @@ export type AgentTranscriptWriter = {
   ): void | Promise<void>;
   recordEntry?(entry: AgentTranscriptEntry): void | Promise<void>;
   snapshotState?(): AgentTranscriptWriterState;
+  /** Owner status lookup for an operation whose append was already confirmed. */
+  queryCommitEntries?(operationId: string): Promise<readonly AgentTranscriptEntry[]>;
   /** Stop accepting writes and wait for any in-flight append to finish. */
   close?(): Promise<void>;
 };

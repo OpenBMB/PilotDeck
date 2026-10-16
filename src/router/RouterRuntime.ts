@@ -1160,6 +1160,7 @@ async function* streamAttempt(
             turnId: ctx.turnId,
             runId: ctx.runId ?? ctx.turnId,
             logicalCallId: ctx.logicalCallId ?? randomUUID(),
+            runtimeCorrelation: ctx.runtimeCorrelation,
             caller: ctx.caller ?? "agent",
             ...(ctx.subSessionId ? { subSessionId: ctx.subSessionId } : {}),
             ...(ctx.parentToolCallId ? { parentToolCallId: ctx.parentToolCallId } : {}),

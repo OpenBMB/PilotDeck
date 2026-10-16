@@ -126,7 +126,7 @@ for (const throws of [false, true]) for (const hasTool of [false, true]) {
   });
 }
 
-for (const projection of ["remote", "failed"] as const) {
+for (const projection of ["remote", "supplemental", "failed"] as const) {
   test(`tool result projection (${projection}) is durable before the next request and retains timeline identity`, async () => {
     const durable: CanonicalMessage[] = [];
     let requests = 0;
@@ -141,16 +141,21 @@ for (const projection of ["remote", "failed"] as const) {
         const inRequest = prepared.request.messages.flatMap(message => message.content).find(block => block.type === "tool_result");
         assert.ok(saved?.timeline, "result must be saved with timeline before the next request");
         assert.deepEqual(inRequest?.timeline, saved.timeline);
+        if (projection === "supplemental") {
+          assert.equal(prepared.request.messages.filter(message => message.content.some(block => block.type === "text" && block.text === "supplement")).length, 1);
+          assert.equal(durable.filter(message => message.content.some(block => block.type === "text" && block.text === "supplement")).length, 1);
+        }
         yield { type: "text_delta", text: "done" };
         yield { type: "message_end", finishReason: "stop" };
       }
     }, {
       applyToolResults: async request => {
         if (projection === "failed") throw new Error("result budget unavailable");
+        const supplemental: CanonicalMessage[] = projection === "supplemental" ? [{ role: "user", content: [{ type: "text", text: "supplement" }] }] : [];
         // A transport separately decodes the full window and its appended messages.
         return {
-          messages: structuredClone([...request.messages, request.toolResultMessage]),
-          appendedMessages: [structuredClone(request.toolResultMessage)], diagnostics: [],
+          messages: structuredClone([...request.messages, request.toolResultMessage, ...supplemental]),
+          appendedMessages: structuredClone([request.toolResultMessage, ...supplemental]), diagnostics: [],
         };
       },
     });
@@ -274,7 +279,8 @@ test("run initialization applies overrides before clock and execution identity",
   const run = await collect(loop.run({ ...original, policy: { permissionMode: "plan" }, execution: { abortSignal: controller.signal } }));
   assert.deepEqual(order.slice(0, 2), ["now", "uuid"]);
   assert.notEqual(run.messages, original.turn.messages);
-  assert.equal(run.messages[0], original.turn.messages[0], "only the working array is copied");
+  assert.deepEqual(run.messages[0], original.turn.messages[0]);
+  assert.notEqual(run.messages[0], original.turn.messages[0], "Context isolates nested message values");
   assert.equal(run.result.turns, 1);
 });
 

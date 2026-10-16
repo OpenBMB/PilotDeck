@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pilotdeck.dev/schema/module-protocol-2.0.json",
+  "title": "PilotDeck Module Protocol v2.0",
+  "oneOf": [
+    { "$ref": "#/$defs/executeRequest" },
+    { "$ref": "#/$defs/moduleCallRequest" },
+    { "$ref": "#/$defs/controlRequest" },
+    { "$ref": "#/$defs/response" },
+    { "$ref": "#/$defs/event" },
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/observation" }
+  ],
+  "$defs": {
+    "id": { "type": "string", "minLength": 1 },
+    "executeRequest": {
+      "type": "object",
+      "required": ["kind", "messageId", "method", "runId", "operationId", "requestId", "payload"],
+      "properties": {
+        "kind": { "const": "request" }, "method": { "const": "execute" },
+        "messageId": { "$ref": "#/$defs/id" }, "runId": { "$ref": "#/$defs/id" },
+        "operationId": { "$ref": "#/$defs/id" }, "requestId": { "$ref": "#/$defs/id" },
+        "payload": { "type": "object" }, "runtimeCorrelation": { "$ref": "#/$defs/correlation" },
+        "idempotencyKey": { "$ref": "#/$defs/id" }
+      }
+    },
+    "moduleCallRequest": {
+      "type": "object",
+      "required": ["kind", "messageId", "method", "runId", "operationId", "requestId", "module", "payload"],
+      "properties": {
+        "kind": { "const": "request" }, "method": { "const": "module_call" },
+        "messageId": { "$ref": "#/$defs/id" }, "runId": { "$ref": "#/$defs/id" },
+        "operationId": { "$ref": "#/$defs/id" }, "requestId": { "$ref": "#/$defs/id" },
+        "module": { "enum": ["model", "budget", "turn", "context", "capability", "permission", "checkpoint", "skills", "knowledge", "lifecycle", "event"] },
+        "payload": { "type": "object" }, "idempotencyKey": { "$ref": "#/$defs/id" }
+      }
+    },
+    "controlRequest": {
+      "type": "object", "required": ["kind", "messageId", "method"],
+      "properties": { "kind": { "const": "request" }, "messageId": { "$ref": "#/$defs/id" },
+        "method": { "enum": ["hello", "capabilities", "cancel", "status", "resume", "ack"] }, "payload": { "type": "object" },
+        "runId": { "$ref": "#/$defs/id" }, "operationId": { "$ref": "#/$defs/id" }, "requestId": { "$ref": "#/$defs/id" },
+        "reason": { "$ref": "#/$defs/id" }, "streamId": { "$ref": "#/$defs/id" },
+        "lastAppliedSequence": { "type": "integer", "minimum": -1 },
+        "previousBinding": { "type": "object", "required": ["moduleInstanceId", "connectionGeneration"],
+          "properties": { "moduleInstanceId": { "$ref": "#/$defs/id" }, "connectionGeneration": { "$ref": "#/$defs/id" } } }
+      },
+      "allOf": [
+        { "if": { "properties": { "method": { "enum": ["hello", "capabilities"] } } }, "then": { "required": ["payload"] } },
+        { "if": { "properties": { "method": { "const": "cancel" } } }, "then": { "required": ["runId", "operationId", "reason"] } },
+        { "if": { "properties": { "method": { "const": "status" } } }, "then": { "required": ["requestId"] } },
+        { "if": { "properties": { "method": { "const": "resume" } } }, "then": { "required": ["streamId", "previousBinding", "lastAppliedSequence"] } },
+        { "if": { "properties": { "method": { "const": "ack" } } }, "then": { "required": ["streamId", "lastAppliedSequence"], "properties": { "lastAppliedSequence": { "minimum": 0 } } } }
+      ]
+    },
+    "response": {
+      "type": "object", "required": ["kind", "messageId", "inReplyTo", "ok"],
+      "properties": { "kind": { "const": "response" }, "messageId": { "$ref": "#/$defs/id" },
+        "inReplyTo": { "$ref": "#/$defs/id" }, "ok": { "type": "boolean" }, "payload": { "type": "object" },
+        "final": { "type": "boolean" }, "outcome": { "$ref": "#/$defs/outcome" } },
+      "allOf": [{ "$ref": "#/$defs/finalOutcome" }]
+    },
+    "event": {
+      "type": "object", "required": ["kind", "eventType", "streamId", "sequence", "runId", "operationId", "requestId", "final", "payload"],
+      "properties": { "kind": { "const": "event" }, "messageId": { "$ref": "#/$defs/id" }, "eventType": { "$ref": "#/$defs/id" },
+        "streamId": { "$ref": "#/$defs/id" }, "sequence": { "type": "integer", "minimum": 0 },
+        "runId": { "$ref": "#/$defs/id" }, "operationId": { "$ref": "#/$defs/id" }, "requestId": { "$ref": "#/$defs/id" },
+        "final": { "type": "boolean" }, "outcome": { "$ref": "#/$defs/outcome" }, "code": { "$ref": "#/$defs/id" }, "payload": { "type": "object" } },
+      "allOf": [{ "$ref": "#/$defs/finalOutcome" }],
+      "not": { "anyOf": [{ "required": ["moduleInstanceId"] }, { "required": ["connectionGeneration"] }] }
+    },
+    "outcome": { "enum": ["completed", "failed", "cancelled", "result_unknown"] },
+    "finalOutcome": { "if": { "required": ["final"], "properties": { "final": { "const": true } } }, "then": { "required": ["outcome"] } },
+    "error": {
+      "type": "object", "required": ["kind", "messageId", "code", "message", "retryability"],
+      "properties": { "kind": { "const": "error" }, "messageId": { "$ref": "#/$defs/id" }, "code": { "$ref": "#/$defs/id" }, "message": { "$ref": "#/$defs/id" },
+        "retryability": { "enum": ["safe", "unsafe", "retry_after_status"] } }
+    },
+    "correlation": {
+      "type": "object", "required": ["traceId", "spanId"],
+      "properties": { "traceId": { "$ref": "#/$defs/id" }, "spanId": { "$ref": "#/$defs/id" },
+        "parentSpanId": { "$ref": "#/$defs/id" }, "requestDomain": { "enum": ["module", "provider"] },
+        "attempt": { "type": "integer", "minimum": 1 }, "contextRevision": { "type": "integer", "minimum": 0 } }
+    },
+    "runtimeRecord": {
+      "type": "object", "required": ["schemaVersion", "eventId", "producerId", "producerSequence", "timestamp", "kind", "name", "correlation", "data"],
+      "properties": { "schemaVersion": { "const": 1 }, "eventId": { "$ref": "#/$defs/id" }, "producerId": { "$ref": "#/$defs/id" },
+        "producerSequence": { "type": "integer", "minimum": 1 }, "timestamp": { "type": "string", "format": "date-time" },
+        "kind": { "enum": ["lifecycle", "mutation", "commit", "diagnostic", "request"] }, "name": { "$ref": "#/$defs/id" },
+        "correlation": { "$ref": "#/$defs/correlation" }, "data": { "type": "object" } }
+    },
+    "observation": {
+      "type": "object", "required": ["kind", "schemaVersion", "runId", "operationId", "records", "gaps"],
+      "properties": { "kind": { "const": "observation" }, "schemaVersion": { "const": 1 },
+        "runId": { "$ref": "#/$defs/id" }, "operationId": { "$ref": "#/$defs/id" },
+        "ended": { "type": "boolean" }, "historyLost": { "type": "boolean" },
+        "records": { "type": "array", "maxItems": 512, "items": { "$ref": "#/$defs/runtimeRecord" } },
+        "gaps": { "type": "array", "maxItems": 512, "items": { "type": "object", "required": ["producerId", "from", "through", "reason"],
+          "properties": { "producerId": { "$ref": "#/$defs/id" }, "from": { "type": "integer", "minimum": 1 },
+            "through": { "type": "integer", "minimum": 1 }, "reason": { "enum": ["overflow", "transport"] } } } }
+      }
+    },
+    "interactionCapabilities": { "type": "object" },
+    "hostModules": {
+      "type": "object", "properties": {
+        "model": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["prepare", "materialize_prepared_request", "stream", "stream_next", "close_stream", "settle_invocation", "get_metadata"] } } } },
+        "budget": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["estimate_request_input", "evaluate_request_budget", "estimate_usage_cost"] } } } },
+        "turn": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["persist_message", "commit_compaction", "drain_steer", "drain_or_close_steer", "persist_steer", "persist_compaction"] } } } },
+        "context": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["prepare_for_model", "apply_tool_results", "recover_from_model_error", "capture_turn", "try_auto_compact"] } } } },
+        "capability": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["execute", "execute_batch", "list_tools", "plan_todo"] } } } },
+        "permission": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["decide"] } } } },
+        "lifecycle": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["dispatch"] } } } },
+        "event": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["emit"] } } } }
+      }
+    }
+  }
+}

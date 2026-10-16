@@ -13,6 +13,9 @@ import {
   stringifyAbortReason
 } from "../status/agentLoopStatus.js";
 import { AgentEventPump } from "../stream/eventPump.js";
+import { RuntimeObservation, observeGenerator } from "../runtime/observation/RuntimeObservation.js";
+import { ContextStore } from "../runtime/context/ContextStore.js";
+import { appendLoopContext, bindLoopContext, persistLoopMessage } from "../runtime/context/loopContext.js";
 import { createLoopComposition } from "./plugins/createLoopComposition.js";
 import { CommitLedger } from "./CommitLedger.js";
 import { executeToolBatch, commitToolBatch, commitInterruptedToolResults } from "./tools/toolBatchStages.js";
@@ -45,6 +48,10 @@ import { type AgentTurnCapabilities } from "./AgentTurnCapabilities.js";
 import { collectToolCalls } from "./tools/collectToolCalls.js";
 import { completeAbortedResponse } from "./completeAbortedResponse.js";
 import { streamModelResponse } from "./model/streamModelResponse.js";
+import { LifecycleUnitEvents, type LifecycleUnitDescriptor, type LifecycleUnitEventHandler } from "../lifecycle/lifecycleUnits.js";
+import { LoopCommitUnitRuntime, type AgentLoopUnitStage } from "./LoopCommitUnitRuntime.js";
+
+export type { AgentLoopUnitStage, LoopCommitStage } from "./LoopCommitUnitRuntime.js";
 
 
 export { formatModelRequestFailureMessage, modelFailureAction } from "../status/agentLoopStatus.js";
@@ -70,6 +77,8 @@ export class AgentLoop {
   private readonly eventPump: AgentEventPump;
   private readonly capabilities: AgentTurnCapabilities;
   private readonly modelPort: ModelInvokerPort;
+  private readonly unitEvents = new LifecycleUnitEvents<AgentLoopUnitStage>("[agent-loop:unit-observer]");
+  private lastUnits: LifecycleUnitDescriptor<AgentLoopUnitStage>[] = [];
 
   /** 绑定 sidecar 执行端口，并恢复可跨子执行延续的模型状态。 */
   constructor(
@@ -90,15 +99,48 @@ export class AgentLoop {
    * 消费方提前结束遍历时，把 return 传给内层生成器，使其有机会收尾。
    */
   async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+    const parent = input.host?.observation ?? RuntimeObservation.current();
+    const observation = parent?.child({ sessionId: input.turn.sessionId, turnId: input.turn.turnId,
+      runId: input.execution?.identity?.runId, operationId: input.execution?.identity?.operationId })
+      ?? new RuntimeObservation({ sessionId: input.turn.sessionId, turnId: input.turn.turnId,
+        runId: input.execution?.identity?.runId, operationId: input.execution?.identity?.operationId });
+    try { return yield* observeGenerator(observation, this.runObserved(input)); }
+    finally { void observation.flush(); }
+  }
+
+  private async *runObserved(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
     const timeline = new TurnTimeline(input.turn.turnId);
     const commits = new CommitLedger();
-    const orderedInput = commits.wrap({ ...input, host: withTurnTimeline(input.host, timeline) });
-    const run = this.createRunContext(orderedInput);
+    const composition = createLoopComposition(this.config, this.capabilities, this.pluginState);
+    composition.begin(input);
+    const startedAt = this.now().toISOString();
+    const executionRunId = input.execution?.identity?.runId
+      ?? this.capabilities.clock.uuid?.()
+      ?? `${input.turn.sessionId}:${input.turn.turnId}`;
+    const timelineHost = withTurnTimeline(input.host, timeline);
+    // Register against original capabilities: timeline/ledger adapters also install no-op callbacks.
+    let orderedInput: AgentLoopInput;
+    const commitUnits = new LoopCommitUnitRuntime({ sessionId: input.turn.sessionId, turnId: input.turn.turnId, runId: executionRunId }, this.unitEvents, {
+      ...(input.host?.persistence?.onDurableMessage ? { onDurableMessage: timelineHost.persistence.onDurableMessage } : {}),
+      ...(input.host?.persistence?.commitMessage ? { commitMessage: timelineHost.persistence.commitMessage } : {}),
+      ...(input.host?.persistence?.commitCompaction ? { commitCompaction: timelineHost.persistence.commitCompaction } : {}),
+      ...(input.host?.persistence?.onCompactPersisted ? { onCompactPersisted: timelineHost.persistence.onCompactPersisted } : {}),
+    }, {
+      enabled: () => commits.canClose(),
+      execute: () => commits.close(orderedInput, run.state.messages, this.now),
+    });
+    orderedInput = commits.wrap({ ...input, host: { ...timelineHost, persistence: commitUnits.wrap(timelineHost.persistence) } });
+    const run = this.createRunContext(orderedInput, executionRunId, composition, startedAt);
+    this.lastUnits = [];
+    const unsubscribeUnits = run.plugins.subscribeUnitEvents(event => this.unitEvents.emit(event));
     const generator = this.runOrdered(orderedInput, run);
+    let initialized = false;
     let completed = false;
     let terminal: AgentTurnResult | undefined;
     try {
-      await run.plugins.initialize(orderedInput);
+      await run.plugins.initialize(orderedInput, run.executionRunId);
+      this.lastUnits = [...run.plugins.describeUnits(), ...commitUnits.describeUnits()];
+      initialized = true;
       while (true) {
         const next = await generator.next();
         if (next.done) { completed = true; terminal = next.value.result; return next.value; }
@@ -121,18 +163,28 @@ export class AgentLoop {
     } finally {
       try {
         if (!completed) await generator.return(undefined as never);
-        await commits.close(orderedInput, run.state.messages, this.now);
+        if (initialized) await commitUnits.execute("loop.commit.close-pairs", undefined);
       }
       finally {
         await run.plugins.finish(terminal);
         try { this.pluginState = run.plugins.snapshot(); }
         catch (error) { console.warn("[agent-loop:state]", error); }
-        finally { await run.plugins.dispose(); }
+        finally {
+          try { await run.plugins.dispose(); }
+          finally {
+            unsubscribeUnits();
+          }
+        }
       }
     }
   }
 
   snapshotPluginState(): LoopPluginState { return structuredClone(this.pluginState); }
+
+  /** Describes the current or most recently initialized run, limited to Loop units. */
+  describeUnits(): LifecycleUnitDescriptor<AgentLoopUnitStage>[] { return structuredClone(this.lastUnits); }
+
+  subscribeUnitEvents(handler: LifecycleUnitEventHandler<AgentLoopUnitStage>): () => void { return this.unitEvents.subscribe(handler); }
 
   /**
    * 主循环：请求前生命周期 → 压缩/准备请求 → 路由并复核预算 → 流式调用模型
@@ -142,10 +194,10 @@ export class AgentLoop {
   private async *runOrdered(input: AgentLoopInput, run: RunContext): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
     let modelInvocationSequence = 0;
     const emitStatus = (status: AgentStatusMessage) => run.finalizer.status(status);
-    // 普通助手消息统一按上下文追加、实时事件、持久化的顺序提交。
+    // 普通助手消息先取得宿主保存确认，再应用 Context 并公开事件。
     const commitAssistantMessage = async function* (message: CanonicalMessage): AsyncGenerator<AgentEvent, void, unknown> {
-      await input.host?.persistence?.onDurableMessage?.(message);
-      run.state.messages.push(message);
+      await persistLoopMessage(input, message);
+      appendLoopContext(input, run.state.messages, [message], "M06.assistant");
       yield { type: "assistant_message", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message };
     };
     const createAbortStatus = (): AgentStatusMessage | undefined => {
@@ -160,13 +212,13 @@ export class AgentLoop {
 
       // 阶段 1：准备生命周期接收追加上下文；主循环只处理取消和阻断。
       const beforeRequest = yield* run.plugins.dispatch("beforeRequest", { input, messages: run.state.messages, finalMessage: run.state.finalMessage });
-      run.state.messages = beforeRequest.messages;
       run.state.finalMessage = beforeRequest.finalMessage;
       if (beforeRequest.type === "stop") return yield* completeRunStop(run, beforeRequest);
       if (beforeRequest.type === "retry" || input.execution?.abortSignal?.aborted) continue;
 
       // 阶段 2–3：准备模块处理压缩与路由；主循环接收工作窗口并决定是否终止。
       const modelContext = {
+        runtimeCorrelation: RuntimeObservation.current()?.correlation,
         invocationId: `${run.executionRunId}:model:${++modelInvocationSequence}`,
         sessionId: input.turn.sessionId,
         turnId: input.turn.turnId,
@@ -181,7 +233,6 @@ export class AgentLoop {
 
       };
       const preparation = yield* run.preparation.prepare(input, run.state.messages, modelContext, run.plugins);
-      run.state.messages = preparation.messages;
       if (preparation.type === "stop") return yield* completeRunStop(run, preparation);
       if (preparation.type === "retry") continue;
       if (preparation.type === "aborted") {
@@ -223,7 +274,6 @@ export class AgentLoop {
       if (invocationHooks.type === "retry") continue;
       run.state.finalMessage = assistantMessage;
       const consumed = yield* run.plugins.dispatch("requestConsumed", { input, messages: run.state.messages, finalMessage: run.state.finalMessage });
-      run.state.messages = consumed.messages;
       if (response.type === "thrown") {
         const error = response.error;
         if (input.execution?.abortSignal?.aborted) {
@@ -244,7 +294,6 @@ export class AgentLoop {
       // 阶段 6：恢复模块处理响应完整性；主循环决定继续请求或终止。
       {
         const recovered = yield* run.plugins.dispatch("beforeMessageCommit", createRecoveryFrame());
-        run.state.messages = recovered.messages;
         run.state.finalMessage = recovered.finalMessage;
         if (recovered.type === "stop") {
           return yield* completeRunStop(run, recovered);
@@ -261,7 +310,7 @@ export class AgentLoop {
       }
       if (toolCalls.length > 0 && !assembled.error) {
         const beforeTools = yield* run.plugins.dispatch("beforeTools", createRecoveryFrame());
-        run.state.messages = beforeTools.messages; run.state.finalMessage = beforeTools.finalMessage;
+        run.state.finalMessage = beforeTools.finalMessage;
         if (beforeTools.type === "stop") return yield* completeRunStop(run, beforeTools);
         if (beforeTools.type === "retry") continue;
         if (input.execution?.abortSignal?.aborted) return yield* completeAborted(run, createAbortStatus);
@@ -275,7 +324,6 @@ export class AgentLoop {
 
       {
         const recovered = yield* run.plugins.dispatch(assembled.error ? "modelError" : "afterMessageCommit", createRecoveryFrame());
-        run.state.messages = recovered.messages;
         run.state.finalMessage = recovered.finalMessage;
         if (recovered.type === "stop") {
           return yield* completeRunStop(run, recovered);
@@ -293,7 +341,6 @@ export class AgentLoop {
         const assistantText = textFromMessage(assistantMessage);
 
         const recovered = yield* run.plugins.dispatch("beforeStop", createRecoveryFrame());
-        run.state.messages = recovered.messages;
         run.state.finalMessage = recovered.finalMessage;
         if (recovered.type === "stop") {
           return yield* completeRunStop(run, recovered);
@@ -334,7 +381,6 @@ export class AgentLoop {
         config: this.config, now: this.now, eventPump: this.eventPump,
         contextToolResults: this.capabilities.contextToolResults,
       }, input, { messages: run.state.messages, finalMessage: run.state.finalMessage, permissionDenials: run.state.permissionDenials, structuredOutput: run.state.structuredOutput }, toolCalls, results, assembled, run.plugins);
-      run.state.messages = committed.messages;
       run.state.finalMessage = committed.finalMessage;
       run.state.permissionDenials = committed.permissionDenials;
       run.state.structuredOutput = committed.structuredOutput;
@@ -370,20 +416,17 @@ export class AgentLoop {
   }
 
   /** 每次 run 唯一的初始化入口；顺序与原内联初始化保持一致。 */
-  private createRunContext(input: AgentLoopInput): RunContext {
-    const composition = createLoopComposition(this.config, this.capabilities, this.pluginState);
-    composition.begin(input);
-    const startedAt = this.now().toISOString();
+  private createRunContext(input: AgentLoopInput, executionRunId: string,
+    composition: ReturnType<typeof createLoopComposition>, startedAt: string): RunContext {
+    const context = new ContextStore(input.turn.messages, undefined, { entries: input.turn.messageEntries });
+    bindLoopContext(input, context);
     const state: RunContext["state"] = {
-      messages: [...input.turn.messages], turnCount: 1, usage: {},
+      get messages() { return context.messages(); }, turnCount: 1, usage: {},
       permissionDenials: [], structuredOutput: undefined, finalMessage: undefined,
     };
     const finalizer = new TurnFinalizer(input, this.capabilities.contextCapture, this.now);
     const policyRuntime = composition.runtime(this.plugins, this.pluginState, state, finalizer, this.eventPump, this.now);
-    const executionRunId = input.execution?.identity?.runId
-      ?? this.capabilities.clock.uuid?.()
-      ?? `${input.turn.sessionId}:${input.turn.turnId}`;
-    return { state, startedAt, executionRunId, plugins: policyRuntime, finalizer, preparation: composition.preparation };
+    return { context, state, startedAt, executionRunId, plugins: policyRuntime, finalizer, preparation: composition.preparation };
   }
 
   private readonly now = (): Date => this.capabilities.clock.now?.() ?? new Date();

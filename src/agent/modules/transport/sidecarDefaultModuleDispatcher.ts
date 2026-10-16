@@ -291,12 +291,23 @@ async function dispatchTurn(
   pendingSteerAuthorizations?: Map<string, string[]>,
 ): Promise<Record<string, unknown>> {
   const operation = stringField(call.payload, "operation");
+  if (operation === "commit_compaction" && input.host?.persistence?.commitCompaction) {
+    const boundary = asRecord(call.payload.boundary);
+    if (!boundary || !Array.isArray(call.payload.messages)) throw new Error("Compaction requires boundary and messages");
+    return { receipt: await input.host.persistence.commitCompaction({ boundary: boundary as never, messages: call.payload.messages as CanonicalMessage[] }, stringField(call.payload, "commitOperationId")) };
+  }
+  if (operation === "persist_message" && input.host?.persistence?.commitMessage) {
+    const message = asRecord(call.payload.message);
+    if (!message || !Array.isArray(message.content)) throw new Error("Message commit requires canonical message");
+    return { receipt: await input.host.persistence.commitMessage(message as unknown as CanonicalMessage, stringField(call.payload, "commitOperationId")) };
+  }
   if (operation === "persist_steer") {
     const message = asRecord(call.payload.message);
     if (!message || !Array.isArray(message.content) || (message.role !== "user" && message.role !== "assistant")) {
       throw new Error("Steer persistence requires a canonical message.");
     }
-    return { message: await steerCommit.persist(stringField(call.payload, "itemId"), message as unknown as CanonicalMessage) };
+    const itemId = stringField(call.payload, "itemId");
+    return { message: await steerCommit.persist(itemId, message as unknown as CanonicalMessage), receipt: steerCommit.receipt(itemId) };
   }
   if (operation === "drain_steer" && input.host?.steer?.drainSteerMessages) {
     const messages = await input.host?.steer?.drainSteerMessages();
@@ -441,10 +452,12 @@ function hostModuleCapabilities(modules: SidecarModuleComposition, input: AgentL
       ],
     },
     ...(
-      input.host?.steer?.drainSteerMessages || input.host?.steer?.drainOrCloseSteerMailbox || input.host?.persistence?.onCompactPersisted
+      input.host?.steer?.drainSteerMessages || input.host?.steer?.drainOrCloseSteerMailbox || input.host?.persistence?.onCompactPersisted || input.host?.persistence?.commitMessage
         ? {
             turn: {
               methods: [
+                ...(input.host?.persistence?.commitMessage ? ["persist_message"] : []),
+                ...(input.host?.persistence?.commitCompaction ? ["commit_compaction"] : []),
                 ...(input.host?.steer?.persistSteerMessage ? ["persist_steer"] : []),
                 ...(input.host?.steer?.drainSteerMessages ? ["drain_steer"] : []),
                 ...(input.host?.steer?.drainOrCloseSteerMailbox ? ["drain_or_close_steer"] : []),
@@ -471,6 +484,7 @@ function modelExecutionContext(call: ModuleCallRequest, input: AgentLoopInput, a
   const override = modelOverride(input.policy?.modelOverride ?? remote?.modelOverride);
   return {
     ...(typeof remote?.invocationId === "string" ? { invocationId: remote.invocationId } : {}),
+    ...(asRecord(remote?.runtimeCorrelation) ? { runtimeCorrelation: remote!.runtimeCorrelation as ModelExecutionContext["runtimeCorrelation"] } : {}),
     sessionId: input.turn.sessionId, turnId: input.turn.turnId,
     runId: call.runId, operationId: call.operationId,
     ...(call.idempotencyKey ? { idempotencyKey: call.idempotencyKey } : {}),

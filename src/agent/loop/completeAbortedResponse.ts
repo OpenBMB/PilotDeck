@@ -7,6 +7,7 @@ import { completeAborted } from "./RunFinalization.js";
 import { mergeUsage } from "./model/mergeUsage.js";
 import { safeFinalTextMessage } from "./recovery/modelRecoveryMessages.js";
 import type { ModelResponseOutcome } from "./model/streamModelResponse.js";
+import { appendLoopContext, persistLoopMessage } from "../runtime/context/loopContext.js";
 
 type AbortedResponseContext = {
   state: Pick<RunContext["state"], "messages" | "finalMessage" | "usage" | "permissionDenials" | "turnCount">;
@@ -24,10 +25,9 @@ export async function* completeAbortedResponse(
   // 携带工具调用的半成品不能保存为可执行消息；仅安全文本提交时累计本次 usage。
   const safeMessage = safeFinalTextMessage(assembled.message, assembled.toolCalls);
   if (safeMessage) {
-    await input.host?.persistence?.onDurableMessage?.(safeMessage);
+    await persistLoopMessage(input, safeMessage);
     run.state.finalMessage = safeMessage;
-    run.state.messages.push(safeMessage);
-    run.state.messages = run.plugins.consumePrompts(run.state.messages);
+    appendLoopContext(input, run.state.messages, [safeMessage], "M16.aborted-response");
     run.state.usage = mergeUsage(run.state.usage, assembled.usage);
     yield { type: "assistant_message", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: safeMessage };
   }

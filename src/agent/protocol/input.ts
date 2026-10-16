@@ -27,6 +27,7 @@ export type AgentInput =
   | { type: "blocks"; content: CanonicalContentBlock[]; isMeta?: boolean };
 
 export type AgentSubmitOptions = {
+  observation?: import("../runtime/observation/RuntimeObservation.js").RuntimeObservation;
   turnId?: string;
   workspaceId?: string;
   storageConfigVersion?: string;

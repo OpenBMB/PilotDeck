@@ -9,6 +9,7 @@ import type {
   GatewayTurnCompletionHandle,
 } from "../../src/gateway/client/GatewayTurnCompletionFencePort.js";
 import type { SessionRouter } from "../../src/gateway/SessionRouter.js";
+import type { GatewayEvent } from "../../src/gateway/protocol/types.js";
 
 test("GatewayTurnCompletionFence waits for the exact in-flight turn and preserves a newer handle", async () => {
   const fence = new GatewayTurnCompletionFence();
@@ -79,6 +80,8 @@ test("InProcessGateway delegates submit drain and abort waiting to an injected c
   const activeTurns = new Map<string, string>();
   const session = {
     async *submit(_input: unknown, options: AgentSubmitOptions = {}) {
+      const record = options.observation!.record.bind(options.observation);
+      options.observation!.record = (...args) => { calls.push(args[1]); record(...args); };
       const turnId = options.turnId ?? "turn-fence";
       yield { type: "input_accepted", sessionId: "web:fence", turnId, messages: [] } as const;
       yield {
@@ -125,5 +128,30 @@ test("InProcessGateway delegates submit drain and abort waiting to an injected c
   assert.ok(calls.includes("begin"));
   assert.ok(calls.includes("current"));
   assert.ok(calls.includes("complete"));
+  assert.ok(calls.indexOf("delivery.drained") > calls.indexOf("complete"));
+  assert.ok(calls.indexOf("producer.ended") > calls.indexOf("delivery.drained"));
   assert.deepEqual(calls.slice(-3), ["cancel", "router-abort", "wait"]);
+});
+
+test("a buffered late terminal cannot enter a newer Gateway run", async () => {
+  const fence = new GatewayTurnCompletionFence();
+  let newer: GatewayTurnCompletionHandle | undefined;
+  const session = {
+    async *submit(_input: unknown, options: AgentSubmitOptions = {}) {
+      const turnId = options.turnId!;
+      yield { type: "turn_completed", sessionId: "web:late", turnId, result: {
+        type: "success", sessionId: "web:late", turnId, stopReason: "completed", usage: {},
+        permissionDenials: [], turns: 1, startedAt: "now", completedAt: "now",
+      } } as const;
+      newer = fence.begin("web:late", "newer");
+      yield { type: "session_ended", sessionId: "web:late", reason: "prompt_input_exit" } as const;
+    },
+  } as unknown as AgentSession;
+  const router = { beginTurn: () => true, endTurn() {}, getOrCreate: async () => session } as unknown as SessionRouter;
+  const gateway = new InProcessGateway(router, { turnCompletionFence: fence });
+  const events: GatewayEvent[] = [];
+  for await (const event of gateway.submitTurn({ sessionKey: "web:late", channelKey: "test", message: "hello", runId: "old" })) events.push(event);
+  assert.equal(events.some(event => event.type === "turn_completed"), false);
+  assert.equal(fence.isCurrent("web:late", newer!), true);
+  fence.complete("web:late", newer!);
 });

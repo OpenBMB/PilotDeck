@@ -4,6 +4,7 @@ import { type CanonicalMessage } from "../../../model/index.js";
 import type { AgentControlBoundaryTranscriptEntry } from "../../../session/transcript/TranscriptEntry.js";
 import type { AgentLoopInput } from "../AgentLoopInput.js";
 import { type AgentTurnContextPort } from "../AgentTurnCapabilities.js";
+import type { CommitReceipt } from "../../runtime/context/CommitReceipt.js";
 
 /**
  * 将压缩边界与替换消息交给宿主一起保存，并标记快照身份。
@@ -12,8 +13,9 @@ import { type AgentTurnContextPort } from "../AgentTurnCapabilities.js";
 export async function persistCompactSnapshot(
   input: AgentLoopInput,
   compact: Extract<Awaited<ReturnType<NonNullable<AgentTurnContextPort["tryAutoCompact"]>>>, { type: "compacted" }>,
-): Promise<void> {
-  if (!input.host?.persistence?.onCompactPersisted || !compact.result) {
+  operationId?: string,
+): Promise<CommitReceipt | void> {
+  if ((!input.host?.persistence?.onCompactPersisted && !input.host?.persistence?.commitCompaction) || !compact.result) {
     return;
   }
   const boundary: AgentControlBoundaryTranscriptEntry["boundary"] = {
@@ -45,10 +47,12 @@ export async function persistCompactSnapshot(
     },
   };
   try {
-    await input.host?.persistence?.onCompactPersisted({
+    const candidate = {
       boundary,
       messages: markCompactReplacementMessages(compact.messages, compact.result.compactionId),
-    });
+    };
+    if (operationId && input.host?.persistence?.commitCompaction) return await input.host.persistence.commitCompaction(candidate, operationId);
+    await input.host?.persistence?.onCompactPersisted?.(candidate);
   } catch (error) {
     throw new CompactionPersistenceError(error);
   }

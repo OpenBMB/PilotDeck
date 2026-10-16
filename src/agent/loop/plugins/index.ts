@@ -2,3 +2,5 @@ export type { LoopPlugin, LoopPluginInstance, LoopPluginConfig, LoopPluginState,
 export { LOOP_PLUGIN_API_VERSION } from "./protocol.js";
 export { parseLoopPluginConfig } from "./config.js";
 export type { LoopServices, ModelPolicyServices } from "./services.js";
+export type { LifecycleUnitDescriptor, LifecycleUnitEvent, LifecycleUnitEventHandler } from "./lifecycleUnits.js";
+export type { AgentLoopUnitStage, LoopCommitStage } from "../LoopCommitUnitRuntime.js";

@@ -6,6 +6,7 @@ import type { AgentSession, AgentSessionRuntimeReloadSnapshot } from "../session
 import type { AgentCancelSteerResult, AgentSteerResult } from "../protocol/steer.js";
 import type { AgentQueuedTurn } from "../session/AgentTurnInbox.js";
 import type { ManualCompactionResult } from "../session/ManualCompactionController.js";
+import { createTurnObservation } from "../runtime/observation/TraceStore.js";
 
 export type AgentHandleState = "active" | "draining" | "disposed";
 
@@ -78,11 +79,16 @@ export class AgentHandle {
       throw new Error("Agent handle already has an active turn.");
     }
 
+    const turnId = submitOptions.turnId ?? this.nextId();
+    const observation = createTurnObservation(submitOptions, this.sessionId, turnId);
+    const releaseObservation = observation.retainProducer();
     this.activeRuns += 1;
     try {
-      yield* this.session.submit(input, submitOptions);
+      yield* this.session.submit(input, { ...submitOptions, turnId, observation });
     } finally {
       this.releaseRun();
+      observation.record("lifecycle", "turn.settled", { inFlight: this.activeRuns });
+      releaseObservation();
     }
   }
 
@@ -312,17 +318,20 @@ export class AgentHandle {
       }
       let turn: AgentQueuedTurn | undefined;
       let iterator: AsyncGenerator<AgentEvent, void, unknown> | undefined;
+      let releaseObservation: (() => void) | undefined;
       try {
         const started = await this.enqueueAdmission(async () => {
           if (this.handleState !== "active") return undefined;
           const next = this.session.pendingTurns()[0];
           if (!next) return undefined;
-          turn = next;
+          const observation = createTurnObservation(next.submitOptions, this.sessionId, next.turnId);
+          turn = { ...next, submitOptions: { ...next.submitOptions, observation } };
+          releaseObservation = observation.retainProducer();
           this.activeRuns += 1;
-          const stream = this.session.submitQueuedTurn(next);
+          const stream = this.session.submitQueuedTurn(turn);
           try {
             const first = await stream.next();
-            return { turn: next, stream, first };
+            return { turn, stream, first };
           } catch (error) {
             this.releaseRun();
             throw error;
@@ -343,7 +352,11 @@ export class AgentHandle {
         this.queuedPumpBlocked = true;
         return;
       } finally {
-        if (iterator) this.releaseRun();
+        if (iterator) {
+          this.releaseRun();
+          turn?.submitOptions.observation?.record("lifecycle", "turn.settled", { inFlight: this.activeRuns });
+        }
+        releaseObservation?.();
       }
     }
   }

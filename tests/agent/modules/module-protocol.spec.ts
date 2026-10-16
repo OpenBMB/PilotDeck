@@ -59,6 +59,8 @@ test("Module Protocol defines and normalizes advertised host module operations",
     "estimate_usage_cost",
     ]);
   assert.deepEqual(HOST_TURN_MODULE_METHODS, [
+    "persist_message",
+    "commit_compaction",
     "drain_steer",
     "drain_or_close_steer",
     "persist_steer",

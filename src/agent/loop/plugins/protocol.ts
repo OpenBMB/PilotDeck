@@ -19,6 +19,7 @@ export type DeepReadonly<T> = T extends (...args: never[]) => unknown ? T : T ex
 
 /** 每次阶段的独立快照，不包含宿主回调或可变执行对象。 */
 export type LoopSnapshot = {
+  context?: import("../../runtime/context/ContextStore.js").ContextSnapshot;
   sessionId: string;
   turnId: string;
   messages: CanonicalMessage[];
@@ -42,7 +43,7 @@ export type LoopEffect =
   | { type: "structuredOutput"; value: unknown }
   | { type: "compactResult"; compact: Parameters<typeof import("../compaction/compactionSupport.js").persistCompactSnapshot>[1] }
   | { type: "appendContext"; messages: CanonicalMessage[] }
-  | { type: "replaceContext"; messages: CanonicalMessage[] }
+  | { type: "replaceContext"; messages: CanonicalMessage[]; sources?: readonly import("../../runtime/context/ContextStore.js").SourceMapping[] }
   | { type: "commitMessage"; message: CanonicalMessage }
   | { type: "compact"; boundary: AgentControlBoundaryTranscriptEntry["boundary"]; messages: CanonicalMessage[] }
   | { type: "request"; request: CanonicalModelRequest }

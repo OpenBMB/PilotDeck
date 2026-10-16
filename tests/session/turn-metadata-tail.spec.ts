@@ -19,11 +19,11 @@ import type { SessionTitlePort } from "../../src/session/title/SessionTitlePort.
 
 const NOW = "2026-08-16T09:00:00.000Z";
 
-function result(sessionId: string): AgentTurnResult {
+function result(sessionId: string, turnId = "turn-1"): AgentTurnResult {
   return {
     type: "success",
     sessionId,
-    turnId: "turn-1",
+    turnId,
     stopReason: "completed",
     usage: {},
     permissionDenials: [],
@@ -228,7 +228,7 @@ test("TurnRunner records title provider provenance and accepted-input sequence",
   const sessionId = "title-provenance-session";
   const transcript = new InMemoryTranscriptWriter();
   const metadataStore = new SessionMetadataStore({ transcript, sessionId, now: () => new Date(NOW) });
-  const successfulResult = result(sessionId);
+  const successfulResult = result(sessionId, "turn-title");
   const provider: SessionTitlePort = {
     providerId: "test-title-provider",
     modelProvenance: { provider: "test-model-provider", model: "title-model" },
@@ -288,7 +288,7 @@ test("TurnRunner retries a title with prior human context and preserves provider
   };
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      const successfulResult = result(input.turn.sessionId);
+      const successfulResult = result(input.turn.sessionId, input.turn.turnId);
       yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: successfulResult };
       return { result: successfulResult, messages: input.turn.messages };
     },
@@ -336,7 +336,7 @@ test("TurnRunner updates lastPrompt on subsequent accepted turns", async () => {
   });
   const loop = {
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-      const successfulResult = result(input.turn.sessionId);
+      const successfulResult = result(input.turn.sessionId, input.turn.turnId);
       yield { type: "turn_completed", sessionId: input.turn.sessionId, turnId: input.turn.turnId, result: successfulResult };
       return { result: successfulResult, messages: input.turn.messages };
     },
@@ -529,7 +529,7 @@ for (const selection of ["override", "saved"] as const) {
     let titleModel: { provider: string; model: string } | undefined;
     const loop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-        const completed = result(sessionId);
+        const completed = result(sessionId, input.turn.turnId);
         yield { type: "turn_completed", sessionId, turnId: input.turn.turnId, result: completed };
         return { result: completed, messages: input.turn.messages };
       },
@@ -592,7 +592,7 @@ for (const replace of [false, true]) {
     const title = new Promise<string>(resolve => { resolveTitle = resolve; });
     const loop = {
       async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-        const completed = result(sessionId);
+        const completed = result(sessionId, input.turn.turnId);
         yield { type: "turn_completed", sessionId, turnId: input.turn.turnId, result: completed };
         return { result: completed, messages: input.turn.messages };
       },

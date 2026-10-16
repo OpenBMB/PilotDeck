@@ -1,6 +1,6 @@
 export type { RequestPolicyPort } from "./loop/RequestPolicyPort.js";
 export type { ToolContextPort } from "./loop/ToolContextPort.js";
-export type { AgentLoopRunResult } from "./loop/AgentLoop.js";
+export type { AgentLoopRunResult, AgentLoopUnitStage, LoopCommitStage } from "./loop/AgentLoop.js";
 export type { AgentLoopSeedState } from "./modules/checkpoint/ToolCheckpointState.js";
 export {
   defineAgentLoopExtension,
@@ -371,8 +371,10 @@ export { TurnInputProcessor, type TurnInputProcessorResult } from "./turn/TurnIn
 export type { AgentInputAdmission, AgentInputAdmissionResult } from "./turn/InputAdmission.js";
 export {
   TurnRunner,
+  type HostTurnStage,
   type AgentLoopRunner,
   type TurnRunnerOptions,
   type TurnRunnerResult,
   type TurnRunnerRuntimeContext,
 } from "./turn/TurnRunner.js";
+export type { LifecycleUnitDescriptor, LifecycleUnitEvent, LifecycleUnitEventHandler } from "./lifecycle/lifecycleUnits.js";

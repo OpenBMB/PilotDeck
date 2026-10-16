@@ -50,6 +50,13 @@ export function createHostTurnCallbacks(
   return Object.freeze({
     steer: {
       ...(supported.has("persist_steer") ? {
+        commitSteerMessage: async (itemId: string, message: CanonicalMessage) => {
+          const payload = await invoke("persist_steer", { itemId, message });
+          if (!isCanonicalMessage(payload.message)) throw invalidResponse("Turn persist response must contain message.");
+          const receipt = payload.receipt as import("../../runtime/context/CommitReceipt.js").CommitReceipt | undefined;
+          return { message: payload.message, receipt: receipt ?? { receiptId: `legacy-steer:${itemId}`,
+            operationId: `legacy-steer:${itemId}`, owner: "host.steer", confirmation: "confirmation-only" as const, entries: [] } };
+        },
         persistSteerMessage: async (itemId: string, message: CanonicalMessage) => {
           const payload = await invoke("persist_steer", { itemId, message });
           if (!isCanonicalMessage(payload.message)) throw invalidResponse("Turn persist response must contain message.");
@@ -68,6 +75,22 @@ export function createHostTurnCallbacks(
       } : {}),
     },
     persistence: {
+      ...(supported.has("commit_compaction") ? {
+        commitCompaction: async (input: { boundary: import("../../../session/transcript/TranscriptEntry.js").AgentControlBoundaryTranscriptEntry["boundary"]; messages: CanonicalMessage[] }, operationId: string) => {
+          const payload = await invoke("commit_compaction", { ...input, commitOperationId: operationId });
+          const receipt = payload.receipt as import("../../runtime/context/CommitReceipt.js").CommitReceipt | undefined;
+          if (!receipt || receipt.operationId !== operationId || typeof receipt.receiptId !== "string") throw invalidResponse("Invalid compaction receipt");
+          return receipt;
+        },
+      } : {}),
+      ...(supported.has("persist_message") ? {
+        commitMessage: async (message: CanonicalMessage, operationId: string) => {
+          const payload = await invoke("persist_message", { message, commitOperationId: operationId });
+          const receipt = payload.receipt as import("../../runtime/context/CommitReceipt.js").CommitReceipt | undefined;
+          if (!receipt || receipt.operationId !== operationId || typeof receipt.receiptId !== "string") throw invalidResponse("Invalid commit receipt");
+          return receipt;
+        },
+      } : {}),
       ...(supported.has("persist_compaction") ? {
         onCompactPersisted: async (input: Parameters<NonNullable<NonNullable<AgentLoopHost["persistence"]>["onCompactPersisted"]>>[0]) => {
           await invoke("persist_compaction", { boundary: input.boundary, messages: input.messages });

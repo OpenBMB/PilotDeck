@@ -10,7 +10,9 @@ import type { PreparedModelInvocation } from "../../modules/protocol.js";
 import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
 import type { AgentLoopInput } from "../AgentLoopInput.js";
 import { type AgentTurnCapabilities } from "../AgentTurnCapabilities.js";
-import { finalizePreparedModelRequest, normalizeMessagesForModelRequest } from "./modelRequestAssembly.js";
+import { finalizePreparedModelRequest, normalizeMessagesWithSources } from "./modelRequestAssembly.js";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
+import { readLoopContext } from "../../runtime/context/loopContext.js";
 
 import { AgentLoopModelState } from "./AgentLoopModelState.js";
 import { LifecycleDispatcher } from "../lifecycleDispatch.js";
@@ -36,6 +38,9 @@ export class AgentLoopRequestBuilder {
     const contextRuntime = this.dependencies.contextPreparation;
     const prepareInput = await this.createContextPrepareInput(messages, input, options.previewOnly);
     const prepared = await contextRuntime.prepareForModel(prepareInput);
+    if (!options.previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
+      transformation: "context-preparation", mapping: "unavailable", request: { input: prepareInput.messages, output: prepared.messages },
+    });
 
     if (options.emitInstructionEvents !== false) {
       this.dependencies.events.emit?.({
@@ -73,6 +78,9 @@ export class AgentLoopRequestBuilder {
       );
     }
 
+    if (!options.previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
+      transformation: "request-policy-and-media", mapping: "unavailable", request: assembled.request,
+    });
     return assembled.request;
   }
 
@@ -82,7 +90,16 @@ export class AgentLoopRequestBuilder {
     input: AgentLoopInput,
     previewOnly?: boolean,
   ): Promise<AgentContextPrepareInput> {
-    const requestMessages = normalizeMessagesForModelRequest(messages);
+    const normalized = normalizeMessagesWithSources(messages);
+    const requestMessages = normalized.messages;
+    if (!previewOnly) {
+      const snapshot = readLoopContext(input)?.snapshot();
+      RuntimeObservation.current()?.record("request", "request.transformed", { transformation: "normalize-assistant",
+        contextId: snapshot?.contextId, revision: snapshot?.revision,
+        sources: normalized.sources.map((indices, outputIndex) => ({ outputIndex,
+          sources: indices.flatMap(index => snapshot?.messages[index] ? [{ messageId: snapshot.messages[index].messageId, version: snapshot.messages[index].version }] : []) })),
+        request: { messages: requestMessages } });
+    }
     const requestProvider = input.policy?.modelOverride?.provider ?? this.config.provider;
     const requestModel = input.policy?.modelOverride?.model ?? this.config.model;
     return this.dependencies.requestPolicy.prepare({

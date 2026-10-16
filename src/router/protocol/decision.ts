@@ -84,6 +84,7 @@ export type RouterDecisionInput = {
 };
 
 export type RouterExecuteContext = {
+  runtimeCorrelation?: import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation;
   onAttemptAccounting?: (attempt: import("../../model/protocol/accounting.js").ModelAttemptAccounting) => void;
   sessionId: string;
   turnId: string;

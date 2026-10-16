@@ -10,6 +10,19 @@ import { proceed, type PolicyFrame } from "./internal.js";
 import type { LoopAction, LoopPlugin, LoopPluginInstance, LoopSnapshot, LoopEffect, LoopPluginState, LoopStage } from "./protocol.js";
 import type { LoopServices } from "./services.js";
 import { orderPlugins } from "./ordering.js";
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { validateToolProjection, validateCompletedToolProjection } from "../../runtime/context/ContextStore.js";
+import { commitLoopSteer } from "../../runtime/context/loopContext.js";
+import { appendLoopContext, replaceLoopContext, persistLoopMessage, readLoopContext, commitContextCompaction } from "../../runtime/context/loopContext.js";
+import { RuntimeObservation, observeGenerator } from "../../runtime/observation/RuntimeObservation.js";
+import { LifecycleUnitEvents, type InternalLifecycleUnit, type LifecycleUnitDescriptor, type LifecycleUnitEvent, type LifecycleUnitEventHandler } from "./lifecycleUnits.js";
+
+interface ResolvedUnit {
+  descriptor: LifecycleUnitDescriptor;
+  entry?: { id: string; plugin?: LoopPluginInstance };
+  internal?: InternalLifecycleUnit;
+}
 
 export class LoopPluginRuntime {
   private readonly entries: Array<{ id: string; plugin?: LoopPluginInstance }> = [];
@@ -18,18 +31,25 @@ export class LoopPluginRuntime {
   private finished = false;
   private retries = 0;
   private teardownDeadline?: number;
+  private readonly units = new Map<LoopStage, ResolvedUnit[]>();
+  private readonly unitEvents = new LifecycleUnitEvents();
+  private runId = "";
   constructor(private readonly dependencies: {
     now(): Date;
     emitStatus(status: AgentStatusMessage): Promise<AgentEvent>;
     services: LoopServices;
     options: ReadonlyArray<{ id: string; options?: import("./protocol.js").JsonValue }>;
     sync?(frame: PolicyFrame): void;
-    beforeStage?: Partial<Record<LoopStage, (frame: PolicyFrame) => AsyncGenerator<AgentEvent, RecoveryOutcome, unknown>>>;
+    internalUnits?: readonly InternalLifecycleUnit[];
   }, private readonly definitions: readonly LoopPlugin[], private readonly restored: LoopPluginState = {},
     private readonly iteration?: { read(): number; advance(): void }) {}
 
-  async initialize(input: AgentLoopInput): Promise<void> {
+  async initialize(input: AgentLoopInput, runId?: string): Promise<void> {
+    this.units.clear();
+    this.runId = input.execution?.identity?.runId ?? runId ?? randomUUID();
     this.signal = input.execution?.abortSignal;
+    const ids = [...this.definitions.map(definition => definition.id), ...(this.dependencies.internalUnits ?? []).map(unit => unit.id)];
+    if (new Set(ids).size !== ids.length) throw new LoopPluginError("Duplicate lifecycle unit or plugin identity");
     for (const definition of this.definitions) {
       if (this.signal?.aborted) return;
       if (definition.apiVersion !== 2) throw new LoopPluginError(`AgentLoop plugin ${definition.id} requires apiVersion 2`);
@@ -47,94 +67,188 @@ export class LoopPluginRuntime {
         if (!entry.plugin || typeof entry.plugin !== "object") throw new Error("create must return a plugin instance");
       } catch (cause) { throw new LoopPluginError(`AgentLoop plugin ${entry.id} failed during create`, { cause }); }
     }
-    for (const stage of new Set(this.entries.flatMap(e => [...Object.keys(e.plugin?.hooks ?? {}), ...Object.keys(e.plugin?.order ?? {})]))) {
-      try { orderPlugins(this.entries, stage as LoopStage); } catch (cause) { throw new LoopPluginError(String(cause), { cause }); }
+    const resolved = new Map<LoopStage, ResolvedUnit[]>();
+    const stages = new Set<LoopStage>([
+      ...this.entries.flatMap(e => [...Object.keys(e.plugin?.hooks ?? {}), ...Object.keys(e.plugin?.order ?? {})]) as LoopStage[],
+      ...(this.dependencies.internalUnits ?? []).map(unit => unit.stage),
+    ]);
+    for (const stage of stages) {
+      const internal = (this.dependencies.internalUnits ?? []).filter(unit => unit.stage === stage);
+      const candidates: Array<{ id: string; plugin?: LoopPluginInstance }> = [...this.entries,
+        ...internal.map(unit => ({ id: unit.id, plugin: { order: { [stage]: { before: [...unit.before], after: [...unit.after ?? []] } } } }))];
+      let ordered: typeof candidates;
+      try { ordered = orderPlugins(candidates, stage); } catch (cause) { throw new LoopPluginError(String(cause), { cause }); }
+      const units: ResolvedUnit[] = [];
+      for (const entry of ordered) {
+        const unit = internal.find(candidate => candidate.id === entry.id);
+        if (!unit && !entry.plugin?.hooks?.[stage]) continue;
+        const order = entry.plugin?.order?.[stage];
+        units.push({
+          descriptor: { id: unit?.id ?? `${entry.id}.${stage}`, scope: "iteration", stage, execution: "awaited",
+            owner: unit?.owner ?? entry.id, before: [...order?.before ?? []], after: [...order?.after ?? []], order: units.length + 1 },
+          ...(unit ? { internal: unit } : { entry }),
+        });
+      }
+      resolved.set(stage, units);
     }
+    const unitIds = [...resolved.values()].flatMap(units => units.map(unit => unit.descriptor.id));
+    if (new Set(unitIds).size !== unitIds.length) throw new LoopPluginError("Duplicate resolved lifecycle unit identity");
+    for (const [stage, units] of resolved) this.units.set(stage, units);
   }
+
+  describeUnits(): LifecycleUnitDescriptor[] {
+    return structuredClone([...this.units.values()].flatMap(units => units.map(unit => unit.descriptor)));
+  }
+
+  subscribeUnitEvents(handler: LifecycleUnitEventHandler): () => void { return this.unitEvents.subscribe(handler); }
+
   async *dispatch(stage: LoopStage, frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
-    // Internal host boundaries retain their own failure semantics and retry accounting.
-    const beforeStage = this.dependencies.beforeStage?.[stage];
-    if (beforeStage && !this.signal?.aborted) {
-      let outcome: RecoveryOutcome;
-      try { outcome = yield* beforeStage(frame); }
-      finally { this.dependencies.sync?.(frame); }
-      frame.messages = outcome.messages;
-      frame.finalMessage = outcome.finalMessage;
-      this.dependencies.sync?.(frame);
-      if (outcome.type !== "proceed") return outcome;
-    }
+    const units = this.units.get(stage) ?? [];
+    let skipReason: "retry" | "stop" | "failed" | "cancelled" | undefined;
     try {
-      for (const entry of orderPlugins(this.entries, stage)) {
-        if (this.signal?.aborted) return proceed(frame);
-        const hook = entry.plugin?.hooks?.[stage];
-        if (!hook) continue;
-        let action: LoopAction;
-        let stream: AsyncGenerator<LoopEffect, LoopAction, unknown> | undefined;
+      for (const unit of units) {
+        const invocation = { ...identity(frame), runId: this.runId, unitId: unit.descriptor.id, stage, invocationId: randomUUID() };
+        if (skipReason || this.signal?.aborted) {
+          this.unitEvents.emit({ ...invocation, type: "skipped", durationMs: 0, reason: skipReason ?? "cancelled" });
+          continue;
+        }
+        const startedAt = performance.now();
+        let ended = false;
+        const end = (event: LifecycleUnitEvent) => { ended = true; this.unitEvents.emit(event); };
+        this.unitEvents.emit({ ...invocation, type: "started" });
         try {
-          const returned = await abortable(Promise.resolve(hook(freeze(snapshot(frame)))), this.signal);
-          if (returned && Symbol.asyncIterator in returned) {
-            stream = returned as AsyncGenerator<LoopEffect, LoopAction, unknown>;
-            while (true) {
-              const next = await abortable(stream.next(), this.signal);
-              if (this.signal?.aborted) return proceed(frame);
-              if (next.done) { action = next.value; stream = undefined; break; }
-              yield* this.applyEffect(stage, frame, structuredClone(next.value));
-              this.dependencies.sync?.(frame);
-              if (this.signal?.aborted) return proceed(frame);
+          const generator = unit.internal ? this.executeInternal(unit.internal, frame) : this.executePlugin(unit.entry!, stage, frame);
+          const observation = RuntimeObservation.current()?.child({ unitId: invocation.unitId, unitInvocationId: invocation.invocationId });
+          const outcome = yield* (observation ? observeGenerator(observation, generator) : generator);
+          if (this.signal?.aborted) {
+            end({ ...invocation, type: "cancelled", durationMs: performance.now() - startedAt });
+            skipReason = "cancelled";
+          } else {
+            end({ ...invocation, type: "completed", durationMs: performance.now() - startedAt, decision: outcome.type });
+            if (outcome.type !== "proceed") skipReason = outcome.type;
+          }
+          if (outcome.type !== "proceed") {
+            for (const remaining of units.slice(units.indexOf(unit) + 1)) {
+              this.unitEvents.emit({ ...invocation, unitId: remaining.descriptor.id, invocationId: randomUUID(), type: "skipped", durationMs: 0, reason: skipReason! });
             }
-          } else action = returned as LoopAction;
-        } catch (cause) {
-          if (isFatalCompactionError(cause) || cause instanceof LoopPersistenceError) throw cause;
-          throw new LoopPluginError(`AgentLoop plugin ${entry.id} failed at ${stage}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+            return outcome;
+          }
+        } catch (error) {
+          end(this.signal?.aborted && !unit.internal
+            ? { ...invocation, type: "cancelled", durationMs: performance.now() - startedAt }
+            : { ...invocation, type: "failed", durationMs: performance.now() - startedAt, error: error instanceof Error ? error.message : String(error) });
+          for (const remaining of units.slice(units.indexOf(unit) + 1)) {
+            this.unitEvents.emit({ ...invocation, unitId: remaining.descriptor.id, invocationId: randomUUID(), type: "skipped", durationMs: 0, reason: this.signal?.aborted ? "cancelled" : "failed" });
+          }
+          if (unit.internal?.policy.failure !== "propagate" && error instanceof LoopPluginError) {
+            return this.signal?.aborted ? proceed(frame) : this.stageStop(stage, frame, error.message);
+          }
+          throw error;
         } finally {
-          if (stream) void bounded(stream.return({}), undefined, 1000).catch(error => this.warn(entry.id, "generator cleanup", error));
-        }
-        if (this.signal?.aborted) return proceed(frame);
-        if (!action || typeof action !== "object" || (action.effects !== undefined && !Array.isArray(action.effects))) throw new LoopPluginError(`Invalid action from ${entry.id} at ${stage}`);
-        const decision = action.decision;
-        if (decision && !["proceed", "retry", "stop"].includes(decision.type)) throw new LoopPluginError(`Invalid decision from ${entry.id}`);
-        if (["afterMessageCommit", "beforeModel", "afterModel", "requestConsumed"].includes(stage) && decision && decision.type !== "proceed") throw new LoopPluginError(`Control decisions are not allowed at ${stage}`);
-        for (const effect of action.effects ?? []) {
-          yield* this.applyEffect(stage, frame, structuredClone(effect));
-          this.dependencies.sync?.(frame);
-          if (this.signal?.aborted) return proceed(frame);
-        }
-        if (decision?.type === "stop") {
-          const stopped = this.stageStop(stage, frame, decision.reason, decision.error !== false);
-          if (decision.termination) stopped.termination = { ...decision.termination, finalMessage: stopped.finalMessage };
-          if (decision.captureErrored !== undefined) stopped.captureErrored = decision.captureErrored;
-          if (!decision.termination) yield await this.dependencies.emitStatus({ event: "plugin_stop", kind: decision.error === false ? "status" : "error", text: decision.reason, detail: { plugin: entry.id, stage } });
-          return stopped;
-        }
-        if (decision?.type === "retry") {
-          const limit = frame.input.policy?.maxTurns;
-          if (limit && Math.max(this.iteration?.read() ?? 1, this.retries + 1) >= limit) return this.stageStop(stage, frame, `AgentLoop plugin retry limit reached (${limit}).`);
-          this.retries++;
-          if (decision.advance !== false) this.iteration?.advance();
-          if (decision.notify !== false) yield { type: "turn_continued", ...identity(frame), reason: "model_error" };
-          return { type: "retry", messages: frame.messages, finalMessage: frame.finalMessage };
+          if (!ended) end({ ...invocation, type: "cancelled", durationMs: performance.now() - startedAt });
         }
       }
       return proceed(frame);
-    } catch (error) {
-      if (!(error instanceof LoopPluginError)) throw error;
-      if (this.signal?.aborted) return proceed(frame);
-      return this.stageStop(stage, frame, error.message);
     } finally { this.dependencies.sync?.(frame); }
+  }
+
+  private async *executeInternal(unit: InternalLifecycleUnit, frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
+    const steer = frame.input.host?.steer;
+    const stream = unit.execute(freeze(snapshot(frame)), Object.freeze({ steer: steer?.commitSteerMessage
+      ? { ...steer, commitSteerMessage: (itemId: string, message: CanonicalMessage) => commitLoopSteer(frame.input, itemId, message) }
+      : steer }));
+    try {
+      while (true) {
+        // A durable commit must settle and be projected even if cancellation arrives during I/O.
+        const next = await stream.next();
+        if (next.done) {
+          if (next.value.decision?.type === "retry" && unit.policy.retry === "internal") {
+            this.iteration?.advance();
+            yield { type: "turn_continued", ...identity(frame), reason: next.value.decision.reason };
+            return { type: "retry", messages: frame.messages, finalMessage: frame.finalMessage };
+          }
+          return proceed(frame);
+        }
+        if (next.value.type === "committedSteer") {
+          frame.messages = appendLoopContext(frame.input, frame.messages, [next.value.message], unit.id);
+          this.dependencies.sync?.(frame);
+          yield { type: "steer_applied", ...identity(frame), itemId: next.value.itemId, message: next.value.message };
+        } else {
+          yield* this.applyEffect(unit.stage, frame, structuredClone(next.value));
+          this.dependencies.sync?.(frame);
+        }
+      }
+    } finally { await stream.return({}); }
+  }
+
+  private async *executePlugin(entry: { id: string; plugin?: LoopPluginInstance }, stage: LoopStage, frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
+    const hook = entry.plugin!.hooks![stage]!;
+    let action: LoopAction;
+    let stream: AsyncGenerator<LoopEffect, LoopAction, unknown> | undefined;
+    try {
+      const returned = await abortable(Promise.resolve(hook(freeze(snapshot(frame)))), this.signal);
+      if (returned && Symbol.asyncIterator in returned) {
+        stream = returned as AsyncGenerator<LoopEffect, LoopAction, unknown>;
+        while (true) {
+          const next = await abortable(stream.next(), this.signal);
+          if (this.signal?.aborted) return proceed(frame);
+          if (next.done) { action = next.value; stream = undefined; break; }
+          yield* this.applyEffect(stage, frame, structuredClone(next.value));
+          this.dependencies.sync?.(frame);
+          if (this.signal?.aborted) return proceed(frame);
+        }
+      } else action = returned as LoopAction;
+    } catch (cause) {
+      if (isFatalCompactionError(cause) || cause instanceof LoopPersistenceError) throw cause;
+      throw new LoopPluginError(`AgentLoop plugin ${entry.id} failed at ${stage}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    } finally {
+      if (stream) void bounded(stream.return({}), undefined, 1000).catch(error => this.warn(entry.id, "generator cleanup", error));
+    }
+    if (this.signal?.aborted) return proceed(frame);
+    if (!action || typeof action !== "object" || (action.effects !== undefined && !Array.isArray(action.effects))) throw new LoopPluginError(`Invalid action from ${entry.id} at ${stage}`);
+    const decision = action.decision;
+    if (decision && !["proceed", "retry", "stop"].includes(decision.type)) throw new LoopPluginError(`Invalid decision from ${entry.id}`);
+    if (["afterMessageCommit", "beforeModel", "afterModel", "requestConsumed"].includes(stage) && decision && decision.type !== "proceed") throw new LoopPluginError(`Control decisions are not allowed at ${stage}`);
+    for (const effect of action.effects ?? []) {
+      yield* this.applyEffect(stage, frame, structuredClone(effect));
+      this.dependencies.sync?.(frame);
+      if (this.signal?.aborted) return proceed(frame);
+    }
+    if (decision?.type === "stop") {
+      const stopped = this.stageStop(stage, frame, decision.reason, decision.error !== false);
+      if (decision.termination) stopped.termination = { ...decision.termination, finalMessage: stopped.finalMessage };
+      if (decision.captureErrored !== undefined) stopped.captureErrored = decision.captureErrored;
+      if (!decision.termination) yield await this.dependencies.emitStatus({ event: "plugin_stop", kind: decision.error === false ? "status" : "error", text: decision.reason, detail: { plugin: entry.id, stage } });
+      return stopped;
+    }
+    if (decision?.type === "retry") {
+      const limit = frame.input.policy?.maxTurns;
+      if (limit && Math.max(this.iteration?.read() ?? 1, this.retries + 1) >= limit) return this.stageStop(stage, frame, `AgentLoop plugin retry limit reached (${limit}).`);
+      this.retries++;
+      if (decision.advance !== false) this.iteration?.advance();
+      if (decision.notify !== false) yield { type: "turn_continued", ...identity(frame), reason: "model_error" };
+      return { type: "retry", messages: frame.messages, finalMessage: frame.finalMessage };
+    }
+    return proceed(frame);
   }
   private async *applyEffect(stage: LoopStage, frame: PolicyFrame, effect: LoopEffect): AsyncGenerator<AgentEvent, void, unknown> {
     if (stage === "afterMessageCommit" && !["status", "event"].includes(effect.type)) throw new LoopPluginError(`State effects are not allowed at ${stage}`);
     if (stage === "beforeToolCommit" && !["status", "event", "toolResults"].includes(effect.type)) throw new LoopPluginError(`Context effects are not allowed at ${stage}`);
     switch (effect.type) {
-      case "appendContext": assertPaired([...frame.messages, ...effect.messages]); frame.messages.push(...effect.messages); break;
-      case "replaceContext": assertPaired(effect.messages); frame.messages = effect.messages; break;
+      case "appendContext":
+        validateToolProjection([...frame.messages, ...effect.messages]);
+        frame.messages = appendLoopContext(frame.input, frame.messages, effect.messages, this.activeActor()); break;
+      case "replaceContext":
+        validateToolProjection(effect.messages);
+        if (!isDeepStrictEqual(frame.messages, effect.messages)) frame.messages = replaceLoopContext(frame.input, effect.messages, this.activeActor(), effect.sources);
+        break;
       case "finalMessage": frame.finalMessage = effect.message; break;
       case "structuredOutput": frame.structuredOutput = effect.value; break;
       case "commitMessage":
-        assertPaired([effect.message]);
-        try { await frame.input.host?.persistence?.onDurableMessage?.(effect.message); }
+        validateToolProjection([...frame.messages, effect.message]);
+        try { await persistLoopMessage(frame.input, effect.message); }
         catch (cause) { throw new LoopPersistenceError(cause instanceof Error ? cause.message : String(cause), { cause }); }
-        frame.messages.push(effect.message);
+        frame.messages = appendLoopContext(frame.input, frame.messages, [effect.message], this.activeActor());
         if (effect.message.role === "assistant") frame.finalMessage = effect.message;
         this.dependencies.sync?.(frame);
         if (effect.message.role === "assistant") yield { type: "assistant_message", ...identity(frame), message: effect.message };
@@ -142,14 +256,18 @@ export class LoopPluginRuntime {
       case "compactResult":
         if (!["beforeRequest", "requestRouted", "modelError"].includes(stage)) throw new LoopPluginError(`compactResult is not allowed at ${stage}`);
         assertPaired(effect.compact.messages);
-        await persistCompactSnapshot(frame.input, effect.compact);
-        frame.messages = effect.compact.messages; this.dependencies.sync?.(frame); break;
+        frame.messages = await commitContextCompaction(frame.input, effect.compact.messages,
+          operationId => persistCompactSnapshot(frame.input, effect.compact, operationId), this.activeActor());
+        this.dependencies.sync?.(frame); break;
       case "compact":
         if (!["beforeRequest", "requestRouted", "modelError"].includes(stage)) throw new LoopPluginError(`compact is not allowed at ${stage}`);
         assertPaired(effect.messages);
-        try { await frame.input.host?.persistence?.onCompactPersisted?.({ boundary: effect.boundary, messages: effect.messages }); }
+        try { frame.messages = await commitContextCompaction(frame.input, effect.messages, async operationId => {
+          const payload = { boundary: effect.boundary, messages: effect.messages };
+          if (frame.input.host?.persistence?.commitCompaction) return frame.input.host.persistence.commitCompaction(payload, operationId);
+          await frame.input.host?.persistence?.onCompactPersisted?.(payload);
+        }, this.activeActor()); }
         catch (cause) { throw new LoopPersistenceError(cause instanceof Error ? cause.message : String(cause), { cause }); }
-        frame.messages = effect.messages;
         if (frame.request) frame.request = { ...frame.request, messages: structuredClone(effect.messages) };
         this.dependencies.sync?.(frame); break;
       case "request":
@@ -174,6 +292,8 @@ export class LoopPluginRuntime {
     }
   }
   consumePrompts(messages: CanonicalMessage[]) { return messages; }
+
+  private activeActor(): string { return RuntimeObservation.current()?.correlation.unitId ?? "M07.effects"; }
   private stageStop(stage: LoopStage, frame: PolicyFrame, reason: string, failed = true): TurnStopOutcome {
     return this.stop((stage === "beforeMessageCommit" || stage === "beforeTools") && frame.toolCalls?.length ? { ...frame, finalMessage: undefined } : frame, reason, failed);
   }
@@ -215,7 +335,7 @@ export class LoopPluginRuntime {
 function identity(frame: PolicyFrame) { return { sessionId: frame.input.turn.sessionId, turnId: frame.input.turn.turnId }; }
 function snapshot(frame: PolicyFrame): LoopSnapshot {
   const { host: _host, execution: _execution, ...input } = frame.input;
-  return structuredClone({ ...identity(frame), input, messages: frame.messages, finalMessage: frame.finalMessage, request: frame.request,
+  return structuredClone({ ...identity(frame), input, context: readLoopContext(frame.input)?.snapshot(), messages: frame.messages, finalMessage: frame.finalMessage, request: frame.request,
     response: frame.assembled, calls: frame.toolCalls, results: frame.results, structuredOutput: frame.structuredOutput,
     prepared: frame.prepared, modelOutcome: frame.modelOutcome, error: frame.error, accounting: frame.accounting, runId: frame.input.execution?.identity?.runId, route: frame.decision, routedMaxOutputTokens: frame.routedMaxOutputTokens });
 }
@@ -226,12 +346,8 @@ function freeze<T>(value: T): T {
 export class LoopPluginError extends Error {}
 class LoopPersistenceError extends Error {}
 function assertPaired(messages: readonly CanonicalMessage[]) {
-  const pending = new Set<string>();
-  for (const message of messages) for (const block of message.content) {
-    if (block.type === "tool_call") pending.add(block.id);
-    if (block.type === "tool_result") pending.delete(block.toolCallId);
-  }
-  if (pending.size) throw new LoopPluginError("Plugin context contains unpaired tool calls");
+  try { validateCompletedToolProjection(messages); }
+  catch (cause) { throw new LoopPluginError(cause instanceof Error ? cause.message : String(cause)); }
 }
 async function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;

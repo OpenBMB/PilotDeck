@@ -1,4 +1,6 @@
 import { createInterface } from "node:readline";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
+import { ObservationBuffer } from "../../runtime/observation/ObservationBuffer.js";
 import type { Writable, Readable } from "node:stream";
 import { type AgentLoop } from "../../loop/AgentLoop.js";
 import type { AgentLoopInput } from "../../loop/AgentLoopInput.js";
@@ -49,6 +51,7 @@ type ActiveSidecarExecution = {
 };
 
 type SidecarConnection = {
+  observation?: boolean;
   binding: ModuleBinding;
   output: Writable;
   writeChain: Promise<void>;
@@ -84,6 +87,7 @@ export class AgentLoopSidecarServer {
   private readonly replayStore: SidecarStreamReplayStore;
   private readonly streamConnections = new Map<string, SidecarConnection>();
   private readonly streamDeliveryChains = new Map<string, Promise<void>>();
+  private readonly observationReplays = new Map<string, { request: ModuleExecuteRequest; buffer: ObservationBuffer; ended: boolean }>();
 
   constructor(
     private readonly factory: SidecarExecutionFactory,
@@ -140,6 +144,7 @@ export class AgentLoopSidecarServer {
         }
         if (message.kind !== "request") continue;
         if (message.method === "hello") {
+          connection.observation = message.payload.runtimeObservation === 1 && this.capabilities().runtimeObservation === 1;
           await this.send(connection, this.handshake(connection, message.messageId, "hello"));
         } else if (message.method === "capabilities") {
           await this.send(connection, {
@@ -263,6 +268,45 @@ export class AgentLoopSidecarServer {
     });
     let sequence = 0;
     let finalSent = false;
+    const buffer = connection.observation ? new ObservationBuffer() : undefined;
+    if (buffer) {
+      if (this.observationReplays.size >= 64) {
+        const oldest = [...this.observationReplays].find(([, value]) => value.ended)?.[0]
+          ?? this.observationReplays.keys().next().value;
+        if (oldest) this.observationReplays.delete(oldest);
+      }
+      this.observationReplays.set(streamId, { request, buffer, ended: false });
+    }
+    let scheduled: ReturnType<typeof setImmediate> | undefined;
+    let sentSequence = 0;
+    let observationEnded = false;
+    const observation = buffer ? new RuntimeObservation({ ...request.runtimeCorrelation,
+      sessionId: request.sessionId, turnId: request.turnId, runId: request.runId, operationId: request.operationId,
+    }, { emit: record => {
+      buffer.emit(record);
+      if (!scheduled) scheduled = setImmediate(() => { scheduled = undefined; publishObservations(); });
+    } }).child({ requestId: request.requestId, requestDomain: "module" }) : undefined;
+    const publishObservations = (ended = false): void => {
+      if (!buffer) return;
+      if (ended && !observationEnded) {
+        observationEnded = true;
+        observation?.record("lifecycle", "producer.ended", { droppedRecords: observation.droppedRecords });
+      }
+      const retained = this.observationReplays.get(streamId);
+      if (retained) retained.ended = observationEnded;
+      const target = this.streamConnections.get(streamId);
+      if (!target?.observation || target.output.destroyed || target.output.writableNeedDrain || target.output.writableLength > 0) return;
+      const snapshot = buffer.snapshot();
+      const records = snapshot.records.filter(record => record.producerSequence > sentSequence);
+      if (!records.length && !ended) return;
+      // Optional records never join the business write chain. Congestion leaves them in bounded replay.
+      try {
+        target.output.write(`${JSON.stringify({ kind: "observation", schemaVersion: 1, runId: request.runId,
+          operationId: request.operationId, ...snapshot, records, ended: observationEnded })}\n`, () => {});
+        sentSequence = records.at(-1)?.producerSequence ?? sentSequence;
+      } catch { /* The collector detects missing producer ranges and end markers. */ }
+    };
+    observation?.record("lifecycle", "producer.started");
     try {
       const execution = await this.factory({
         request,
@@ -270,6 +314,7 @@ export class AgentLoopSidecarServer {
           abortExecution: (reason?: unknown) => controller.abort(reason),
           callModule: (call) => this.callModule(streamId, call, controller.signal),
       });
+      if (observation) execution.input = { ...execution.input, host: { ...execution.input.host, observation } };
       const iterator = execution.loop.run(execution.input);
       let next = await iterator.next();
       while (!next.done) {
@@ -290,6 +335,7 @@ export class AgentLoopSidecarServer {
       }
       const result = next.value;
       await execution.flush?.();
+      publishObservations(true);
       if (activeExecution.deadlineExceeded) {
         await this.sendDeadlineUnknown(request, streamId, sequence++);
         finalSent = true;
@@ -341,6 +387,7 @@ export class AgentLoopSidecarServer {
       });
       finalSent = true;
     } catch (error) {
+      publishObservations(true);
       if (activeExecution.deadlineExceeded) {
         await this.sendDeadlineUnknown(request, streamId, sequence++);
         finalSent = true;
@@ -371,6 +418,7 @@ export class AgentLoopSidecarServer {
       });
       finalSent = true;
     } finally {
+      if (scheduled) clearImmediate(scheduled);
       if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
       if (!finalSent) {
         this.operations.recordFinal(request.operationId, request.requestId, "result_unknown");
@@ -391,6 +439,10 @@ export class AgentLoopSidecarServer {
       if (this.abortControllers.get(request.operationId)?.controller === controller) {
         this.abortControllers.delete(request.operationId);
         this.moduleFailures.delete(request.operationId);
+      }
+      if (this.observationReplays.size > 64) {
+        const oldest = [...this.observationReplays].find(([, value]) => value.ended);
+        if (oldest) this.observationReplays.delete(oldest[0]);
       }
     }
   }
@@ -542,9 +594,16 @@ export class AgentLoopSidecarServer {
         streamId: request.streamId,
         replayedThroughSequence: replay.replayedThroughSequence,
       },
+      ...(connection.observation && this.observationReplays.has(request.streamId) ? [this.observationReplay(request.streamId)] : []),
       ...replay.events,
       ...pendingRequests,
     ]);
+  }
+
+  private observationReplay(streamId: string): ModuleMessage {
+    const replay = this.observationReplays.get(streamId)!;
+    return { kind: "observation", schemaVersion: 1, runId: replay.request.runId, operationId: replay.request.operationId,
+      ...replay.buffer.snapshot(), ended: replay.ended };
   }
 
   private async acknowledge(
@@ -751,6 +810,8 @@ class SidecarAbortError extends Error {
 function defaultCapabilities(): ModuleCapabilities {
   return {
     capabilitiesVersion: "1",
+    runtimeObservation: 1,
+    runtimeCommitReceipts: 1,
     agentLoopPlugins: 2,
     methods: [
       { name: "execute", enabled: true, profiles: ["streaming"], cancel: true, resumeSupport: "none", retry: "retry_after_status" },

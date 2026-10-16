@@ -13,7 +13,7 @@ import type { RecoveryFrame } from "../../recovery/types.js";
 import { proceed, type PolicyHandler, type PolicyFrame } from "../internal.js";
 
 import type { LoopPlugin, LoopPluginInstance, LoopStage } from "../protocol.js";
-import { policyHook, calculationFrame } from "./policyPlugin.js";
+import { policyHook, calculationFrame, candidateSources } from "./policyPlugin.js";
 
 export function createRecoveryPolicies(ids: ReadonlySet<string>, dependencies: ModelRecoveryDependencies): LoopPlugin[] {
   const recoveryIds = ["pilotdeck.response-integrity", "pilotdeck.output-recovery", "pilotdeck.model-recovery", "pilotdeck.large-file-repair", "pilotdeck.tool-recovery"];
@@ -26,7 +26,10 @@ export function createRecoveryPolicies(ids: ReadonlySet<string>, dependencies: M
     const hooks: NonNullable<LoopPluginInstance["hooks"]> = {};
     for (const [stage, handler] of Object.entries(definition.hooks)) (hooks as Record<string, unknown>)[stage] = policyHook(stage as LoopStage, handler!);
     if (definition.prepareResults) hooks.beforeToolCommit = view => ({ effects: [{ type: "toolResults", results: definition.prepareResults!(structuredClone(view.results) as never, calculationFrame(view)) }] });
-    if (!policies.length) hooks.requestConsumed = view => ({ effects: [{ type: "replaceContext", messages: env.consumePrompts(structuredClone(view.messages) as never) }] });
+    if (!policies.length) hooks.requestConsumed = view => {
+      const messages = env.consumePrompts(calculationFrame(view).messages);
+      return { effects: [{ type: "replaceContext", messages, sources: candidateSources(messages) }] };
+    };
     policies.push({ id: definition.id, apiVersion: 2, create: () => ({ hooks, order: definition.id === "pilotdeck.large-file-repair" ? { beforeToolCommit: { after: ["pilotdeck.tool-recovery"] } } : undefined }) });
   };
   if (ids.has("pilotdeck.response-integrity")) add({ id: "pilotdeck.response-integrity", hooks: {

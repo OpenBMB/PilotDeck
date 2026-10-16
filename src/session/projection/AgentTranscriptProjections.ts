@@ -57,6 +57,7 @@ type ConversationState = {
 
 export type AgentConversationProjectionResult = {
   messages: CanonicalMessage[];
+  messageEntries: Array<{ entryId: string; position: number } | null>;
   events: AgentEvent[];
   diagnostics: AgentTranscriptDiagnostic[];
   lastCompactBoundaryIndex: number;
@@ -138,6 +139,7 @@ const conversationProjection: SessionProjectionDefinition<
   finalize(state) {
     const result: AgentConversationProjectionResult = {
       messages: [],
+      messageEntries: [],
       events: [],
       diagnostics: [],
       lastCompactBoundaryIndex: state.lastCompactBoundaryIndex,
@@ -148,6 +150,7 @@ const conversationProjection: SessionProjectionDefinition<
         case "accepted_input":
           if (!beforeBoundary) {
             result.messages.push(...cloneMessages(entry.messages));
+            result.messageEntries.push(...entry.messages.map((_message, position) => entry.entryId ? { entryId: entry.entryId, position } : null));
             result.events.push({
               type: "input_accepted",
               sessionId: entry.sessionId,
@@ -170,15 +173,19 @@ const conversationProjection: SessionProjectionDefinition<
             });
           } else if (!beforeBoundary) {
             result.messages.push(cloneMessage(entry.message));
+            result.messageEntries.push(entry.entryId ? { entryId: entry.entryId, position: 0 } : null);
             result.events.push(projectMessageEvent(entry.sessionId, entry.turnId, entry.message));
           }
           break;
         case "context_snapshot":
           if (!beforeBoundary && state.completedTurnIds.has(entry.turnId) && entry.runtimeContextMessages) {
+            const previous = result.messages;
             result.messages = insertBeforeLatestUserRequest(
               result.messages,
               cloneMessages(entry.runtimeContextMessages),
             );
+            const insertion = result.messages.findIndex(message => !previous.includes(message));
+            result.messageEntries.splice(insertion, 0, ...entry.runtimeContextMessages.map((_message, position) => entry.entryId ? { entryId: entry.entryId, position } : null));
           }
           break;
         case "turn_result":
@@ -199,8 +206,9 @@ const conversationProjection: SessionProjectionDefinition<
             state.lastCompactReplacement?.index === index &&
             (state.lastCompactReplacement.replayBeforeTurnCompletion || state.completedTurnIds.has(entry.turnId))
           ) {
-            for (const message of state.lastCompactReplacement.messages) {
+            for (const [position, message] of state.lastCompactReplacement.messages.entries()) {
               result.messages.push(cloneMessage(message));
+              result.messageEntries.push(entry.entryId ? { entryId: entry.entryId, position } : null);
               result.events.push(projectMessageEvent(entry.sessionId, entry.turnId, message));
             }
           } else if (

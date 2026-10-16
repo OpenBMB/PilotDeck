@@ -18,7 +18,7 @@ import type { TurnFinalizer } from "../TurnFinalizer.js";
 import type { AgentStatusMessage } from "../AgentLoopInput.js";
 import { parseAgentLoopModelSessionStateProjection } from "../../modules/transport/agentLoopModelStateProjection.js";
 import type { ModelPolicyServices } from "./services.js";
-import { SteerLifecycle } from "../../modules/steer/SteerLifecycle.js";
+import { createSteerUnits } from "../../modules/steer/SteerLifecycle.js";
 
 /** Product assembly owns policy services; the loop only invokes the resulting stages. */
 export function createLoopComposition(config: AgentRuntimeConfig, capabilities: AgentTurnCapabilities, restored: LoopPluginState) {
@@ -65,16 +65,16 @@ export function createLoopComposition(config: AgentRuntimeConfig, capabilities: 
     preparation,
     runtime(external: readonly LoopPlugin[], state: LoopPluginState, run: RunContext["state"], finalizer: TurnFinalizer, eventPump: AgentEventPump, now: () => Date) {
       const iteration = { read: () => run.turnCount, advance: () => { run.turnCount++; } };
-      const steer = new SteerLifecycle(iteration);
       const env = { config, get modelState() { return activeModelState(); }, lifecycle, requests, contextCompaction: capabilities.contextCompaction,
         contextRecovery: capabilities.contextRecovery, eventPump, now, uuid: () => capabilities.clock.uuid?.(),
         emitStatus: async (status: AgentStatusMessage) => ({ type: "loop_status" as const, status }) };
+      const definitions = assembleLoopPlugins(env, capabilities.model.budget, external);
       return new LoopPluginRuntime({ now, emitStatus: status => finalizer.status(status), options: expandedLoopPlugins(config.agentLoop),
-        beforeStage: { beforeRequest: frame => steer.beforeRequest(frame), beforeComplete: frame => steer.beforeComplete(frame) },
+        internalUnits: createSteerUnits(iteration, definitions.map(plugin => plugin.id)),
         services: Object.freeze({ config: structuredClone(config), requests, contextCompaction: capabilities.contextCompaction,
           contextRecovery: capabilities.contextRecovery, now, uuid: env.uuid, budget: capabilities.model.budget, metadata: capabilities.model.metadata, modelPolicy }),
-        sync: frame => { run.messages = frame.messages; if ("finalMessage" in frame) run.finalMessage = frame.finalMessage; if (frame.structuredOutput !== undefined) run.structuredOutput = frame.structuredOutput; },
-      }, assembleLoopPlugins(env, capabilities.model.budget, external), state, iteration);
+        sync: frame => { if ("finalMessage" in frame) run.finalMessage = frame.finalMessage; if (frame.structuredOutput !== undefined) run.structuredOutput = frame.structuredOutput; },
+      }, definitions, state, iteration);
     },
     begin(input: AgentLoopInput) {
       signal = input.execution?.abortSignal;

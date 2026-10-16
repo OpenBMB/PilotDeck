@@ -1,26 +1,32 @@
-import type { AgentEvent } from "../../protocol/events.js";
-import { proceed, type PolicyFrame } from "../../loop/plugins/internal.js";
-import type { RecoveryOutcome } from "../../loop/recovery/types.js";
-import { applySteerMessages } from "./applySteerMessages.js";
+import type { InternalLifecycleUnit } from "../../loop/plugins/lifecycleUnits.js";
 
 /** Per-run consumption boundaries; the host retains mailbox and commit ownership. */
-export class SteerLifecycle {
-  constructor(private readonly iteration: { read(): number; advance(): void }) {}
-
-  async *beforeRequest(frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
-    const pending = await frame.input.host?.steer?.drainSteerMessages?.() ?? [];
-    yield* applySteerMessages({ ...frame.input.turn, pending, messages: frame.messages, steer: frame.input.host?.steer });
-    return proceed(frame);
-  }
-
-  async *beforeComplete(frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
-    const limit = frame.input.policy?.maxTurns;
-    if (limit && this.iteration.read() >= limit) return proceed(frame);
-    const terminal = await frame.input.host?.steer?.drainOrCloseSteerMailbox?.();
-    if (!terminal?.messages.length) return proceed(frame);
-    yield* applySteerMessages({ ...frame.input.turn, pending: terminal.messages, messages: frame.messages, steer: frame.input.host?.steer });
-    this.iteration.advance();
-    yield { type: "turn_continued", sessionId: frame.input.turn.sessionId, turnId: frame.input.turn.turnId, reason: "user_steer" };
-    return { type: "retry", messages: frame.messages, finalMessage: frame.finalMessage };
-  }
+export function createSteerUnits(iteration: { read(): number }, pluginIds: readonly string[]): InternalLifecycleUnit[] {
+  return (["beforeRequest", "beforeComplete"] as const).map(stage => ({
+    id: stage === "beforeRequest" ? "host.steer.before-request" : "host.steer.before-complete",
+    owner: "host.steer",
+    stage,
+    before: pluginIds,
+    policy: { cancellation: "commit-boundary", failure: "propagate", retry: "internal" },
+    async *execute(view, { steer }) {
+      const limit = view.input.policy?.maxTurns;
+      if (stage === "beforeComplete" && limit && iteration.read() >= limit) return {};
+      const pending = stage === "beforeRequest"
+        ? await steer?.drainSteerMessages?.() ?? []
+        : (await steer?.drainOrCloseSteerMailbox?.())?.messages ?? [];
+      for (const item of pending) {
+        if (steer?.commitSteerMessage) {
+          const committed = await steer.commitSteerMessage(item.itemId, item.message);
+          yield { type: "committedSteer", itemId: item.itemId, ...committed };
+          continue;
+        }
+        if (!steer?.persistSteerMessage) throw new Error("Steer requires persist_steer capability.");
+        const message = await steer.persistSteerMessage(item.itemId, item.message) ?? item.message;
+        yield { type: "committedSteer", itemId: item.itemId, message };
+      }
+      return stage === "beforeComplete" && pending.length
+        ? { decision: { type: "retry", reason: "user_steer" } }
+        : {};
+    },
+  }));
 }

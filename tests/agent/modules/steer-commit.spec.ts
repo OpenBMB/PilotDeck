@@ -18,6 +18,7 @@ test("persist response gates context mutation; replay and duplicate applied comm
   const source = message();
   const first = commit.persist("one", source);
   assert.equal(commit.persist("one", source), first);
+  await assert.rejects(commit.persist("one", { role: "user", content: [{ type: "text", text: "changed" }] }), /conflict/);
   const messages: CanonicalMessage[] = [];
   const iterator = applySteerMessages({ pending: [{ itemId: "one", message: source }], messages,
     sessionId: "session", turnId: "turn", steer: { persistSteerMessage: (id, value) => commit.persist(id, value) } });

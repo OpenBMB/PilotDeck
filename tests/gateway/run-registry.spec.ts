@@ -57,6 +57,10 @@ test("FileRunRegistry preserves mutations from concurrent Gateway processes", as
     [processWorkerPath.pathname, path, runId, barrier],
     { stdio: ["ignore", "pipe", "pipe"] },
   ));
+  const exitPromises = children.map(async child => {
+    const [code, signal] = await once(child, "exit") as [number | null, NodeJS.Signals | null];
+    return { code, signal };
+  });
   const output = children.map(() => "");
   const errors = children.map(() => "");
   children.forEach((child, index) => {
@@ -68,10 +72,7 @@ test("FileRunRegistry preserves mutations from concurrent Gateway processes", as
     for (const runId of ["run-process-a", "run-process-b"]) {
       await waitForPath(join(barrier, `${runId}.ready`));
     }
-    const exits = await Promise.all(children.map(async (child) => {
-      const [code, signal] = await once(child, "exit") as [number | null, NodeJS.Signals | null];
-      return { code, signal };
-    }));
+    const exits = await Promise.all(exitPromises);
     assert.deepEqual(exits, [{ code: 0, signal: null }, { code: 0, signal: null }], errors.join("\n"));
     assert.deepEqual(output.map((value) => value.trim()).sort(), ["run-process-a", "run-process-b"]);
   } finally {
@@ -239,6 +240,40 @@ test("Gateway replays an accepted run without executing it twice", async (t) => 
   assert.ok(publicRecord);
   assert.equal("requestMaterial" in publicRecord, false);
   assert.equal("ownerPid" in publicRecord, false);
+});
+
+test("Gateway keeps the committed host result when trailing delivery throws", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-run-registry-delivery-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const registry = new FileRunRegistry(join(root, "registry.json"));
+  const session = {
+    async *submit(_input: unknown, options: AgentSubmitOptions = {}) {
+      const turnId = options.turnId!;
+      yield { type: "steer_unapplied", sessionId: "sdk:delivery", turnId, itemId: "unapplied", reason: "turn_ended" } as const;
+      yield { type: "turn_completed", sessionId: "sdk:delivery", turnId, result: {
+        type: "success", sessionId: "sdk:delivery", turnId, stopReason: "completed", usage: {},
+        permissionDenials: [], turns: 1, startedAt: "now", completedAt: "now",
+      } } as const;
+      yield { type: "session_ended", sessionId: "sdk:delivery", reason: "prompt_input_exit" } as const;
+      throw new Error("trailing delivery failure");
+    },
+    abort() {},
+  } as unknown as AgentSession;
+  const router = new SessionRouter({ idleSweepIntervalMs: 0, createSession: () => session });
+  const gateway = new InProcessGateway(router, { runRegistry: registry });
+  t.after(async () => { gateway.dispose(); await router.shutdown(); });
+  const input = { sessionKey: "sdk:delivery", channelKey: "test" as const, projectKey: root,
+    message: "hello", runId: "delivery-run" };
+  const events: GatewayEvent[] = [];
+  for await (const event of gateway.submitTurn(input)) events.push(event);
+  assert.equal(events.at(-1)?.type, "turn_completed");
+  assert.equal(events.filter(event => event.type === "turn_completed").length, 1);
+  assert.equal(events.some(event => event.type === "error"), false);
+  assert.ok(events.some(event => event.type === "agent_status" && event.event === "gateway_delivery_failed"));
+  assert.equal((await registry.get(input))?.state, "completed");
+  const replay: GatewayEvent[] = [];
+  for await (const event of gateway.submitTurn(input)) replay.push(event);
+  assert.deepEqual(replay, events);
 });
 
 test("Gateway records a terminal registry event when admission rejects an accepted run", async (t) => {

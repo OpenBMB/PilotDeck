@@ -6,7 +6,7 @@ import type { TurnFinalizer } from "./TurnFinalizer.js";
 
 export type RunContext = {
   readonly state: {
-    messages: CanonicalMessage[];
+    readonly messages: CanonicalMessage[];
     usage: CanonicalUsage;
     turnCount: number;
     finalMessage: CanonicalMessage | undefined;
@@ -14,6 +14,7 @@ export type RunContext = {
     structuredOutput: unknown;
   };
   readonly startedAt: string;
+  readonly context: import("../runtime/context/ContextStore.js").ContextStore;
   readonly executionRunId: string;
   readonly plugins: LoopPluginRuntime;
   readonly finalizer: TurnFinalizer;

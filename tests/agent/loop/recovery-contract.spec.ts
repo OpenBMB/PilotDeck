@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { replaceLoopContext } from "../../../src/agent/runtime/context/loopContext.js";
 import { TokenBudgetManager } from "../../../src/context/budget/TokenBudgetManager.js";
 import { TurnFinalizer } from "../../../src/agent/loop/TurnFinalizer.js";
 import { LoopPluginRuntime } from "../../../src/agent/loop/plugins/LoopPluginRuntime.js";
@@ -429,13 +430,16 @@ test("recovery stages consume replacement windows and the latest final message",
   t.mock.method(LoopPluginRuntime.prototype, "dispatch", async function* (this: LoopPluginRuntime, stage: Parameters<typeof original>[0], frame: Parameters<typeof original>[1]) {
     if (stage === "beforeMessageCommit") {
     stages.push("before");
+    replaceLoopContext(frame.input, window, "test.beforeMessageCommit");
     return { type: "proceed", messages: window, finalMessage: first };
     }
     if (stage === "afterMessageCommit") {
     stages.push("after");
-    assert.equal(frame.messages, window);
-    assert.equal(frame.messages.at(-1), frame.assistantMessage, "commit uses the replacement window");
+    assert.notEqual(frame.messages, window, "Context snapshots do not expose candidate aliases");
+    assert.deepEqual(frame.messages.slice(0, 1), window);
+    assert.deepEqual(frame.messages.at(-1), frame.assistantMessage, "commit uses the replacement window");
     assert.equal(frame.finalMessage, first);
+    replaceLoopContext(frame.input, [second], "test.afterMessageCommit");
     return { type: "proceed", messages: [second], finalMessage: second };
     }
     if (stage === "beforeStop") {

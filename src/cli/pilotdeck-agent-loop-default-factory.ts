@@ -215,6 +215,8 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
           hasOverrideMessages ? contextOverride.messages : payload.messages,
           hasOverrideMessages,
         ),
+        ...(!hasOverrideMessages && payload.messageEntries !== undefined
+          ? { messageEntries: readMessageEntries(payload.messages, payload.messageEntries) } : {}),
       },
       policy: {
         maxTurns: asPositiveInteger(agent.maxTurns ?? payload.maxTurns),
@@ -453,6 +455,18 @@ function buildInitialMessages(
   if (messages.length > 0) return messages;
   if (taskPrompt) return [{ role: "user", content: [{ type: "text", text: taskPrompt }] }];
   return [{ role: "user", content: [{ type: "text", text: JSON.stringify(task) }] }];
+}
+
+export function readMessageEntries(rawMessages: unknown, rawEntries: unknown): Array<{ entryId: string; position: number } | null> {
+  if (!Array.isArray(rawMessages) || !Array.isArray(rawEntries) || rawMessages.length !== rawEntries.length) {
+    throw new Error("Initial entry mapping length mismatch");
+  }
+  return rawMessages.flatMap((message, index) => {
+    const entry = rawEntries[index];
+    if (entry !== null && (!asRecord(entry) || typeof entry.entryId !== "string" || !entry.entryId
+      || !Number.isSafeInteger(entry.position) || entry.position < 0)) throw new Error("Invalid initial entry mapping");
+    return toCanonicalMessages(message).length ? [entry === null ? null : { entryId: entry.entryId, position: entry.position }] : [];
+  });
 }
 
 function toCanonicalMessages(rawMessage: unknown): CanonicalMessage[] {

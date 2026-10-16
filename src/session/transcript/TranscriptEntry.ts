@@ -60,6 +60,7 @@ export type AgentTranscriptEntryType =
   | "goal_changed";
 
 export type AgentTranscriptEntryBase = {
+  runtimeCommit?: { receiptId: string; operationId: string; owner: "transcript"; input?: unknown };
   type: AgentTranscriptEntryType;
   sessionId: string;
   turnId: string;

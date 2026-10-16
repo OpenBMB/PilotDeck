@@ -3,6 +3,7 @@ import { describeLoopPlugins, type LoopPluginDescriptor } from "../../loop/plugi
 import type { LoopPluginState } from "../../loop/plugins/protocol.js";
 import { HostSteerCommit } from "../steer/HostSteerCommit.js";
 import { randomUUID } from "node:crypto";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
 import { applyRunModeOverride } from "../../../plan-todo/runtime/runModePolicy.js";
 import { AgentLoopExtensionRegistry, type AgentLoopExtension, type AgentLoopExtensionBinding, type AgentLoopExtensionInputs } from "./agentLoopExtensions.js";
 import type { AgentLoopRuntimeInput } from "../../loop/AgentLoopInput.js";
@@ -409,7 +410,8 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
           await input.host?.status?.onAgentStatusMessage?.(sidecarStatusMessage(event));
         }
         yield event;
-        if (event.type === "assistant_message" || event.type === "tool_results_projected") {
+        if (!(input.host?.persistence?.commitMessage && protocol?.supportsCommitReceipts)
+          && (event.type === "assistant_message" || event.type === "tool_results_projected")) {
           await input.host?.persistence?.onDurableMessage?.(event.message);
         }
         pendingNext = iterator.next();
@@ -490,6 +492,8 @@ class SidecarTurnProtocol {
   private cancelSent = false;
   private cancelRequested = false;
   private supportsCancel = false;
+  private supportsObservation = false;
+  supportsCommitReceipts = false;
   private supportsResume = false;
   private binding: SidecarBinding | undefined;
   private connectionBinding: SidecarBinding | undefined;
@@ -571,6 +575,16 @@ class SidecarTurnProtocol {
         const validation = validateModuleMessage(rawMessage);
         if (!validation.ok) throw new Error(`Invalid sidecar message: ${validation.code}: ${validation.message}`);
         const message = rawMessage as ModuleMessage;
+        if (message.kind === "observation") {
+          if (!this.supportsObservation || phase !== "execute" || message.runId !== this.runId || message.operationId !== this.operationId) {
+            throw new Error("Unnegotiated or mismatched runtime observation");
+          }
+          const observation = this.options.input.host?.observation ?? RuntimeObservation.current();
+          for (const record of message.records) observation?.accept(record);
+          observation?.record("diagnostic", "observation.batch", { gaps: message.gaps, ended: message.ended, historyLost: message.historyLost,
+            producers: [...new Set(message.records.map(record => record.producerId))] });
+          continue;
+        }
         if (isModuleCall(message)) {
           if (phase !== "execute") throw new Error("Sidecar issued module_call before handshake completed.");
           const replacement = await this.sendModuleResponse(message);
@@ -738,7 +752,7 @@ class SidecarTurnProtocol {
       kind: "request",
       messageId,
       method,
-      payload: {},
+      payload: { runtimeObservation: 1 },
     };
   }
 
@@ -754,6 +768,7 @@ class SidecarTurnProtocol {
       requestId: this.requestId,
       sessionId: input.turn.sessionId,
       turnId: input.turn.turnId,
+      ...(this.supportsObservation ? { runtimeCorrelation: (input.host?.observation ?? RuntimeObservation.current())?.correlation } : {}),
       ...(input.execution?.identity?.idempotencyKey ? { idempotencyKey: input.execution?.identity.idempotencyKey } : {}),
       ...(input.execution?.identity?.operationDeadline ? { operationDeadline: input.execution?.identity.operationDeadline } : {}),
       payload: {
@@ -761,6 +776,7 @@ class SidecarTurnProtocol {
         loopPlugins: this.options.loopPlugins ?? [],
         pluginState: this.options.pluginState ?? {},
         messages: input.turn.messages,
+        messageEntries: input.turn.messageEntries,
         ...(input.policy?.maxTurns !== undefined ? { maxTurns: input.policy?.maxTurns } : {}),
         ...(input.policy?.canElicit !== undefined ? { canElicit: input.policy?.canElicit } : {}),
         ...(input.policy?.modelOverride !== undefined ? { modelOverride: input.policy?.modelOverride } : {}),
@@ -827,6 +843,10 @@ class SidecarTurnProtocol {
       throw new Error("Sidecar changed its binding during handshake.");
     }
     const capabilities = parseCapabilities(message, binding.capabilitiesVersion);
+    this.supportsObservation = capabilities.runtimeObservation === 1;
+    this.supportsCommitReceipts = capabilities.runtimeCommitReceipts === 1;
+    if (!this.supportsObservation) (this.options.input.host?.observation ?? RuntimeObservation.current())
+      ?.record("diagnostic", "observation.unsupported", { completeness: "incomplete" });
     const execute = capabilities.methods.find((method) => method.name === "execute");
     if (!execute || execute.enabled === false || !execute.profiles?.includes("streaming")) {
       throw new Error("Sidecar does not advertise a streaming execute capability.");
@@ -1156,7 +1176,12 @@ class SidecarTurnProtocol {
   private async dispatchModule(call: ModuleCallRequest): Promise<Record<string, unknown>> {
     const handler = this.handlers[call.module as keyof SidecarModuleHandlers];
     if (!handler) throw new Error(`Unsupported sidecar host module: ${call.module}`);
-    return handler(call);
+    const parent = this.options.input.host?.observation ?? RuntimeObservation.current();
+    const remote = call.payload.context as { runtimeCorrelation?: import("../../runtime/observation/RuntimeObservation.js").RuntimeCorrelation } | undefined;
+    const correlation = remote?.runtimeCorrelation;
+    const child = correlation ? parent?.remote(correlation, { requestId: call.requestId, requestDomain: "module" })
+      : parent?.child({ requestId: call.requestId, requestDomain: "module" });
+    return child ? child.run(() => handler(call)) : handler(call);
   }
 
 }

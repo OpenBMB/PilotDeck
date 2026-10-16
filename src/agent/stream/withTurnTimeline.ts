@@ -19,13 +19,21 @@ function withTimelineSteer(
   steer: AgentLoopHost["steer"],
   timeline: TurnTimeline,
 ): AgentLoopHost["steer"] {
-  if (!steer?.persistSteerMessage) return steer;
+  if (!steer) return steer;
   return {
     ...steer,
-    persistSteerMessage: async (itemId, message) => {
+    ...(steer.commitSteerMessage ? { commitSteerMessage: async (itemId, message) => {
       timeline.message(message);
-      return await steer.persistSteerMessage!(itemId, message);
-    },
+      const committed = await steer.commitSteerMessage!(itemId, message);
+      timeline.message(committed.message);
+      return committed;
+    } } : {}),
+    ...(steer.persistSteerMessage ? { persistSteerMessage: async (itemId, message) => {
+      timeline.message(message);
+      const canonical = await steer.persistSteerMessage!(itemId, message);
+      if (canonical) timeline.message(canonical);
+      return canonical;
+    } } : {}),
   };
 }
 
@@ -35,6 +43,10 @@ function withTimelinePersistence(
 ): NonNullable<AgentLoopHost["persistence"]> {
   return {
     ...persistence,
+    ...(persistence?.commitMessage ? { commitMessage: async (message, operationId) => {
+      timeline.message(message);
+      return persistence.commitMessage!(message, operationId);
+    } } : {}),
     onCompactPersisted: async (compact) => {
       if (compact.boundary.kind === "compact" && "compactMetadata" in compact.boundary) {
         const metadata = compact.boundary.compactMetadata;

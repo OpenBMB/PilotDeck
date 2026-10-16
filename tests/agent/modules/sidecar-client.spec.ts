@@ -1606,7 +1606,7 @@ test("sidecar host canonicalizes forged context policy to its live config", asyn
   assert.equal(inputs[1]?.runMode, "ask");
 });
 
-test("sidecar factory maps an unknown terminal to a failure without publishing a success", async () => {
+test("sidecar factory preserves unknown without publishing a definite terminal", async () => {
   const transcript = new InMemoryTranscriptWriter();
   const observations: string[] = [];
   const factory = createAgentLoopSidecarRuntimeFactory({
@@ -1626,13 +1626,12 @@ test("sidecar factory maps an unknown terminal to a failure without publishing a
     agentLoopFactory: factory,
   });
 
-  const events = [];
-  for await (const event of session.submit({ type: "text", text: "unknown" }, { turnId: "unknown-turn" })) {
-    events.push(event);
-  }
-  const complete = events.find((event) => event.type === "turn_completed") as { result: { type: string; errors?: Array<{ code: string }> } };
-  assert.equal(complete.result.type, "error");
-  assert.equal(complete.result.errors?.[0]?.code, "agent_invalid_state");
+  const events: import("../../../src/agent/protocol/events.js").AgentEvent[] = [];
+  await assert.rejects(async () => {
+    for await (const event of session.submit({ type: "text", text: "unknown" }, { turnId: "unknown-turn" })) events.push(event);
+  }, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
+  assert.equal(events.filter(event => event.type === "turn_completed").length, 0);
+  assert.equal(transcript.entries.filter(entry => entry.type === "turn_result").length, 0);
   const operationEntries = transcript.entries.filter((entry) => entry.type.startsWith("agent_loop_operation_"));
   assert.deepEqual(operationEntries.map((entry) => entry.type), [
     "agent_loop_operation_started",
@@ -1664,11 +1663,11 @@ test("sidecar advertises the explicit default host context so SOP can decorate i
     agentLoopFactory: factory,
   });
 
-  for await (const _event of session.submit({ type: "text", text: "no host context" }, {
-    turnId: "no-context-host-turn",
-  })) {
-    // The unknown terminal fixture stops before model dispatch.
-  }
+  await assert.rejects(async () => {
+    for await (const _event of session.submit({ type: "text", text: "no host context" }, {
+      turnId: "no-context-host-turn",
+    })) { /* The unknown fixture stops before model dispatch. */ }
+  }, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
 
   assert.equal(executePayloads.length, 1);
   const hostModules = executePayloads[0]?.hostModules as Record<string, unknown>;
@@ -2329,7 +2328,7 @@ test("stdio sidecar connection runs the built binary and keeps model and tool ex
   assert.equal(terminal?.result?.type, "success");
 });
 
-test("stdio sidecar keeps one unknown terminal when a host tool returns after its deadline", async () => {
+test("stdio sidecar retains unknown without a definite terminal after a late host tool", async () => {
   let releaseTool!: () => void;
   const toolGate = new Promise<void>((resolve) => { releaseTool = resolve; });
   let signalToolStarted!: () => void;
@@ -2399,8 +2398,8 @@ test("stdio sidecar keeps one unknown terminal when a host tool returns after it
     }),
   });
 
+  const emitted: import("../../../src/agent/protocol/events.js").AgentEvent[] = [];
   const submitted = (async () => {
-    const emitted = [];
     for await (const event of session.submit({ type: "text", text: "run a slow stdio host tool" }, {
       turnId: "stdio-late-tool-turn",
       execution: {
@@ -2411,19 +2410,20 @@ test("stdio sidecar keeps one unknown terminal when a host tool returns after it
     })) emitted.push(event);
     return emitted;
   })();
+  const rejected = assert.rejects(submitted, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
   await waitForSignal(toolStarted, 7_000, "stdio sidecar did not begin the host tool before its deadline");
   await new Promise((resolve) => setTimeout(resolve, Math.max(0, deadlineAt - Date.now() + 50)));
   releaseTool();
-  const events = await submitted;
+  await rejected;
+  const events = emitted;
 
   assert.equal(toolReturned, true, "the host tool completion is intentionally late");
   assert.equal(events.filter((event) => event.type === "tool_result").length, 0);
   const terminals = events.filter((event) => event.type === "turn_completed") as Array<{
     result?: { type?: string; errors?: Array<{ code?: string }> };
   }>;
-  assert.equal(terminals.length, 1);
-  assert.equal(terminals[0]?.result?.type, "error");
-  assert.equal(terminals[0]?.result?.errors?.[0]?.code, "agent_invalid_state");
+  assert.equal(terminals.length, 0);
+  assert.equal(transcript.entries.filter(entry => entry.type === "turn_result").length, 0);
   const operationEntries = transcript.entries.filter((entry) => entry.type.startsWith("agent_loop_operation_"));
   assert.deepEqual(operationEntries.map((entry) => entry.type), [
     "agent_loop_operation_started",
@@ -3891,10 +3891,10 @@ test("production sidecar carries persistent model output caps into the next chil
 
   for await (const _ of session.submit({ type: "text", text: "discover the provider cap" }, {
     turnId: "sidecar-model-state-first",
-  })) {}
+  })) { if (_.type === "turn_completed") assert.equal(_.result.type, "success", JSON.stringify(_.result)); }
   for await (const _ of session.submit({ type: "text", text: "reuse the provider cap" }, {
     turnId: "sidecar-model-state-second",
-  })) {}
+  })) { if (_.type === "turn_completed") assert.equal(_.result.type, "success", JSON.stringify(_.result)); }
 
   assert.deepEqual(executedOutputCaps, [200, 48, 48]);
   await session.dispose();

@@ -5,6 +5,8 @@ import type { AgentEvent } from "../../protocol/events.js";
 import type { AgentLoopInput } from "../AgentLoopInput.js";
 import type { AgentTurnCapabilities } from "../AgentTurnCapabilities.js";
 import { bindSupplementalMessagesToToolCalls, projectToolResults } from "./projectToolResults.js";
+import { appendLoopContext, persistProjectedLoopMessage, readLoopContext, persistLoopMessage } from "../../runtime/context/loopContext.js";
+import { isDeepStrictEqual } from "node:util";
 
 export async function* applyToolResultMessages(
   input: AgentLoopInput,
@@ -12,7 +14,7 @@ export async function* applyToolResultMessages(
   pairedResults: PilotDeckToolResult[],
   context: AgentTurnCapabilities["contextToolResults"],
 ): AsyncGenerator<AgentEvent, CanonicalMessage[], unknown> {
-  const authoritative = messages;
+  let projectionChanged = false;
   // 先投影成模型消息，再由上下文层控制大结果体积，最后持久化实际追加内容。
   const projected = projectToolResults(pairedResults);
   // 上下文能力可通过 ToolResultBudget 将大结果落盘；未提供该能力时直接追加原始投影。
@@ -29,21 +31,26 @@ export async function* applyToolResultMessages(
         supplementalMessages: supplementalInputs,
         messages: structuredClone(messages),
       });
-      appendedMessages = applied.appendedMessages ?? projected;
-      // 远程能力返回的数组经过序列化，尾部消息不再共享对象身份。
-      // 重新挂接追加消息实例，使事件上的时间线标注也进入下一次模型请求。
-      messages = applied.messages.filter(m => !m.content.some(b => b.type === "tool_result" && pairedResults.some(r => r.toolCallId === b.toolCallId)));
+      const appended = applied.appendedMessages ?? projected;
+      const boundary = applied.messages.length - appended.length;
+      if (boundary < 0 || !isDeepStrictEqual(applied.messages.slice(boundary), appended)) {
+        throw new Error("Tool projection must identify its complete appended suffix");
+      }
+      appendedMessages = appended;
+      messages = applied.messages.slice(0, boundary);
+      projectionChanged = true;
     } catch {
       // 结果体积处理失败时仍保留调用与结果配对；工具已执行，不能因此丢弃其结果。
     }
   }
   for (const appended of appendedMessages) {
-    await input.host?.persistence?.onDurableMessage?.(appended);
-    if (messages !== authoritative) {
-      authoritative.splice(0, authoritative.length, ...messages);
-      messages = authoritative;
+    if (projectionChanged && !isDeepStrictEqual(messages, readLoopContext(input)?.messages() ?? messages)) {
+      messages = await persistProjectedLoopMessage(input, messages, appended, "M16.tool-projection");
+    } else {
+      await persistLoopMessage(input, appended);
+      messages = appendLoopContext(input, messages, [appended], "M16.tool-result");
     }
-    authoritative.push(appended);
+    projectionChanged = false;
     yield { type: "tool_results_projected", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: appended };
   }
   return messages;

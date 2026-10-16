@@ -9,8 +9,13 @@ import type { ModelContext } from "../../../context/protocol/types.js";
 
 /** Normalize durable history before every context preparation, including previews. */
 export function normalizeMessagesForModelRequest(messages: CanonicalMessage[]): CanonicalMessage[] {
+  return normalizeMessagesWithSources(messages).messages;
+}
+
+export function normalizeMessagesWithSources(messages: CanonicalMessage[]): { messages: CanonicalMessage[]; sources: number[][] } {
   const out: CanonicalMessage[] = [];
-  for (const rawMessage of messages) {
+  const sources: number[][] = [];
+  for (const [index, rawMessage] of messages.entries()) {
     const message: CanonicalMessage = {
       ...rawMessage,
       content: messageContent(rawMessage),
@@ -22,12 +27,14 @@ export function normalizeMessagesForModelRequest(messages: CanonicalMessage[]): 
         content: [...messageContent(last), ...messageContent(message)],
         metadata: mergeMessageMetadata(last.metadata, message.metadata),
       };
+      sources[sources.length - 1].push(index);
       continue;
     }
     if (message.role === "assistant" && message.content.length === 0) continue;
     out.push(message);
+    sources.push([index]);
   }
-  return out;
+  return { messages: out, sources };
 }
 
 /**

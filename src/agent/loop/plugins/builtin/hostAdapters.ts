@@ -34,13 +34,15 @@ export function hostAdapters(env: ModelRecoveryDependencies, ids: string[]): Loo
         requestBuilt: lifecycle("PreModelRequest", v => ({ provider: v.request?.provider, model: v.request?.model })),
         afterInvocation: lifecycle("PostModelInvocation", v => ({ turnId: v.turnId, runId: v.runId, ...(v.accounting ? { accounting: v.accounting } : {}) })),
         modelError: async function* (v) {
-          if (!v.error) return {};
-          const message = v.error.message;
-          await env.lifecycle.dispatchLifecycle(v.input as never, "StopFailure", { error: message });
+          const failure = v.error ?? (v.response?.error ? { message: v.response.error.message, details: v.response.error } : undefined);
+          if (!failure) return {};
+          const message = failure.message;
+          const hookError = failure.details ?? message;
+          await env.lifecycle.dispatchLifecycle(v.input as never, "StopFailure", { error: hookError });
           yield { type: "event", event: { type: "stop_failure", sessionId: v.sessionId, turnId: v.turnId, error: message } };
-          const error = agentError("agent_model_error", message, v.error.details, v.error.details?.userHint);
+          const error = agentError("agent_model_error", message, failure.details, failure.details?.userHint);
           const termination = { type: "error" as const, stopReason: "model_error" as const, completedAt: env.now().toISOString(), errors: [error], includeStructuredOutput: false };
-          yield { type: "status", status: createModelRequestFailedStatus({ error, modelError: structuredClone(v.error.details) as import("../../../../model/index.js").CanonicalModelError | undefined }) };
+          yield { type: "status", status: createModelRequestFailedStatus({ error, modelError: structuredClone(failure.details) as import("../../../../model/index.js").CanonicalModelError | undefined }) };
           return { decision: { type: "stop", reason: message, termination } };
         },
         beforeComplete: lifecycle("Stop", v => ({ stopHookActive: false, lastAssistantMessage: v.finalMessage?.content.filter(b => b.type === "text").map(b => b.text).join("") ?? "" })),

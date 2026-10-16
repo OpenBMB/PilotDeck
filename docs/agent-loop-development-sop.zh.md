@@ -12,11 +12,13 @@ AgentLoop 生产执行统一使用 sidecar（默认 stdio，可选 TCP），不�
 - [Module Communication SOP](pilotdeck-module-communication-sop.zh.md) 定义 wire protocol、身份、状态、终态和恢复语义；
 - [Module Protocol v2 Schema](pilotdeck-module-protocol-v2.schema.json) 是机器可校验的字段契约；
 - [AgentLoop Modular Framework TRD](trd/03-agent-loop-modular.zh.md) 定义 ports、adapter 和宿主 ownership；
+- [生命周期 unit 统一协议](architecture/lifecycle-units.zh.md) 定义公共身份、阶段排序、观测及各自的执行与状态契约；当前覆盖 Loop 插件、Steer、固定提交及宿主启动、输入与最终提交链，其他行为仍需逐步接入；
+- [Agent Runtime 架构契约](architecture/agent-runtime-contract.zh.md)与[迁移方案](architecture/agent-runtime-migration.zh.md)定义状态所有权、消息修改、日志关联及阶段验收；实际迁移状态和验证边界见[实施证据](architecture/agent-runtime-evidence.zh.md)；
 - 本文定义开发活动、产物、测试门槛和发布检查。
 
 ## 1. 先确定问题和边界
 
-开始改代码前，必须写出一页接入说明，回答以下问题：
+开始改代码前，必须写出一页接入说明，回答以下问题，并使用[统一模块接入模板](architecture/agent-runtime-contract.zh.md#7-模块接入模板与验收)明确 owner、状态修改、提交边界、取消/重试和观测字段。尚未迁移的能力应标注缺口，不绕过现有执行器和持久化 owner：
 
 1. 接入的是哪个宿主、哪个运行模式和哪个模块 profile：`unary`、`streaming`、`side_effect` 或 `tool`？
 2. 哪些状态由宿主持有：session、turn、run、operation、transcript、checkpoint、lease 和最终结果？
@@ -43,6 +45,16 @@ AgentLoop 生产执行统一使用 sidecar（默认 stdio，可选 TCP），不�
 宿主 runner 工厂类型位于 `runtime/AgentLoopRuntimeFactory.ts`。目录调整不改变 sidecar wire、请求和恢复顺序或状态生命周期，也不将策略收拢到 AgentSession。
 
 ### AgentLoop 恢复与收尾的内部边界
+
+宿主完成必须区分三个边界：AgentLoop 返回执行结果；TurnRunner 完成唯一结果提交及 Session 结算后发布宿主 turn_completed；Gateway 排空事件流并完成 RunRegistry 交付。AgentSession 提供当前 turn 的 start/end/settle 窄接口并用最外层 finally 幂等清理，AgentHandle 在生成器退出后释放互斥。Gateway 不调用 SessionEnd，不把已确认后的交付错误改写为执行失败。详情见 [宿主 Turn 完成契约](architecture/lifecycle-units.zh.md#宿主-turn-的三个完成边界)。
+
+修改宿主流程时先写启动 hook、结束 hook、提交失败、result_unknown、取消和消费者提前关闭的失败测试；验证 queued 不重复 turn_started，收尾不重复 hooks/保存/结算，公开顺序仍是 turn_completed → session_ended，迟到结果不污染后续 run。
+
+宿主 start-hooks、end-hooks、commit-result、metadata-tail、settle-session 已注册为 turn scope units。新增宿主行为需在 TurnRunner 装配链绑定窄能力并声明 HostTurnStage 和阶段内排序，使执行与 describeUnits 使用同一份解析结果；不要只包一层观测而保留原重复执行入口。用 host-turn-units.spec.ts 验证真实顺序、前置条件跳过、独立 invocation、唯一结束事件及订阅隔离。提交失败后 hostSettle 仍必须执行，取消不能提前结束持久化或清理。
+
+宿主输入以 hostInput（accept-input → commit-input → input-metadata）和 hostInputHooks（input-hooks）接入，两个阶段之间保留 input_accepted 与产物基线采集。失败结果只能保留已成功落盘的当前输入；诊断写入失败不能阻断已提交结果。Loop 的 message、compaction、close-pairs 使用固定操作执行器，在原持久化入口包装，不扩展插件权限；提交期间取消等待保存，失败不重试。新增提交入口须验证时间线、ledger 记账和上下文投影顺序。
+
+TurnRunner/AgentSession 的 describeUnits 与 subscribeUnitEvents 仅覆盖宿主；Loop 查询使用 AgentLoopUnitStage 联合类型，两个进程不汇总。Loop 调用、Steer delivery、产物、建议、模型调用、工具内部和 Gateway 交付尚未注册。运行 scripts/examples/host-turn-lifecycle-units.ts 与 scripts/examples/loop-commit-lifecycle-units.ts 可得到正常输入、输入 hook 失败、提交失败与配对收尾的实际事件。阶段内 order 不代表整轮动态顺序。
 
 | 组件 | 职责与状态所有权 |
 | --- | --- |

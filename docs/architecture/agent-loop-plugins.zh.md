@@ -2,6 +2,10 @@
 
 AgentLoop 保留模型/工具迭代、消息提交、工具结果配对、取消、用量与终态。恢复和自动压缩由可选内置策略接入；用户可从插件目录安装 ESM 阶段插件。模型、工具、权限、Session 和持久化仍通过现有宿主能力端口工作。
 
+阶段处理器的统一身份、排序、执行策略、运行时查询与观测遵循 [生命周期 unit 统一协议](lifecycle-units.zh.md)。Loop 清单覆盖已注册的插件处理器、Steer 内部 units 和固定提交操作；宿主启动、输入与最终提交链通过独立的 TurnRunner/AgentSession 入口查询，不合并到 Loop 清单。工具内部等行为仍需逐步接入。本文继续规定外部插件 API v2 的安装与使用。
+
+目标状态所有权与消息修改规范见 [Agent Runtime 架构契约](agent-runtime-contract.zh.md)，接入次序见[迁移方案](agent-runtime-migration.zh.md)。目前插件继续使用 API v2 effects；统一 ContextStore、收据及 logger 属于待实施设计，不要求插件直接写入状态或承担宿主持久化。
+
 ## 默认行为与迁移
 
 未配置 `agentLoop` 时采用 `minimal`：没有自动压缩、空输出重试、流中断恢复、自动续写、大文件修复、工具失败熔断或 token 校准。模型失败、不完整流及修复过的截断工具调用直接停止，不执行不完整调用。普通工具错误仍作为工具结果交回模型。

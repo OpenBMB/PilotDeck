@@ -1,5 +1,7 @@
 import type { AgentTurnResult } from "../protocol/result.js";
 import { randomUUID } from "node:crypto";
+import { commitTranscript } from "../runtime/context/CommitReceipt.js";
+import { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 import type { CanonicalModelEvent } from "../../model/index.js";
 import type { PilotDeckToolCall, PilotDeckToolResult } from "../../tool/index.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
@@ -482,7 +484,9 @@ export class AgentSessionEventRecorder {
         ? "failed"
         : "completed";
     await this.completeStep(result.sessionId, result.turnId, outcome);
-    await this.transcript.recordTurnResult(result.sessionId, result.turnId, result);
+    const receipt = await commitTranscript(this.transcript, `${result.turnId}:result`, result,
+      () => this.transcript.recordTurnResult(result.sessionId, result.turnId, result));
+    RuntimeObservation.current()?.record("commit", "turn.committed", { receipt, resultType: result.type });
     this.turns.delete(result.turnId);
     this.completedTurnId = result.turnId;
   }

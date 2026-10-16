@@ -7,6 +7,8 @@ import type { AgentTurnCapabilities } from "./AgentTurnCapabilities.js";
 import type { TurnStopOutcome, TurnTermination } from "./TurnStopOutcome.js";
 import { collectToolCalls } from "./tools/collectToolCalls.js";
 import { commitInterruptedToolResults } from "./tools/toolBatchStages.js";
+import { readLoopContext } from "../runtime/context/loopContext.js";
+import { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 
 export type TurnResultOptions = Omit<AgentTurnResult, "sessionId" | "turnId" | "completedAt">;
 export type TurnResultSnapshot = Pick<AgentTurnResult, "usage" | "permissionDenials" | "turns" | "startedAt" | "structuredOutput">;
@@ -66,13 +68,17 @@ export class TurnFinalizer {
       for (const call of collectToolCalls(message)) pending.set(call.id, call);
       for (const block of message.content) if (block.type === "tool_result") pending.delete(block.toolCallId);
     }
-    if (pending.size) yield* commitInterruptedToolResults(this.input, messages, [...pending.values()], this.now, { cwd: "", permissionMode: "default" });
+    if (pending.size) {
+      yield* commitInterruptedToolResults(this.input, messages, [...pending.values()], this.now, { cwd: "", permissionMode: "default" });
+      messages = readLoopContext(this.input)?.messages() ?? messages;
+    }
     if (failure) yield { type: "turn_failed", sessionId, turnId, error: failure };
     try {
       await this.capture?.captureTurn({ sessionId, turnId, messages, errored: captureErrored });
     } catch {
       // 附加捕获失败不改变已确定结果；持久化与其他必需回调不在此处吞错。
     }
+    RuntimeObservation.current()?.record("lifecycle", "loop.finished", { resultType: result.type });
     yield { type: "turn_completed", sessionId, turnId, result };
     return { result, messages };
   }

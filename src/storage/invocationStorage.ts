@@ -42,6 +42,7 @@ export function resolveInvocationStorageConfig(
 }
 
 export type InvocationLogContext = {
+  runtimeCorrelation?: import("../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation;
   workspaceId: string;
   sessionId: string;
   turnId: string;
@@ -137,10 +138,12 @@ export class JsonlInvocationLogSink implements ModelInvocationLogSink {
   }
 
   private pathFor(record: InvocationLogRecord): string {
-    const workspace = safePart(record.workspaceId);
-    const session = safePart(record.sessionId);
-    return join(this.config.root, "workspaces", workspace, "sessions", session, "llm", "invocations.jsonl");
+    return invocationLogPath(this.config, record.workspaceId, record.sessionId);
   }
+}
+
+export function invocationLogPath(config: InvocationStorageConfig, workspaceId: string, sessionId: string): string {
+  return join(config.root, "workspaces", safePart(workspaceId), "sessions", safePart(sessionId), "llm", "invocations.jsonl");
 }
 
 export type WorkspaceSnapshotInput = {

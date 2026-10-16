@@ -716,23 +716,26 @@ test("TCP sidecar active deadline records result_unknown and fails closed withou
     }),
   });
 
-  const events = await collect(session.submit({ type: "text", text: "expire the active sidecar execution" }, {
-    turnId: "tcp-deadline-turn",
-    execution: {
-      runId: "tcp-deadline-run",
-      operationId: "tcp-deadline-operation",
-      operationDeadline: new Date(Date.now() + 50).toISOString(),
-    },
-  }));
+  const events: Array<{ type: string }> = [];
+  await assert.rejects(async () => {
+    for await (const event of session.submit({ type: "text", text: "expire the active sidecar execution" }, {
+      turnId: "tcp-deadline-turn",
+      execution: {
+        runId: "tcp-deadline-run",
+        operationId: "tcp-deadline-operation",
+        operationDeadline: new Date(Date.now() + 50).toISOString(),
+      },
+    })) events.push(event);
+  }, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
   const operationEntries = transcript.entries.filter((entry) => entry.type.startsWith("agent_loop_operation_"));
   const terminals = events.filter((event) => event.type === "turn_completed") as Array<{
     result?: { type?: string; errors?: Array<{ code?: string }> };
   }>;
 
   assert.equal(observedAbort, true, "the active sidecar execution must receive its deadline abort");
-  assert.equal(terminals.length, 1);
-  assert.equal(terminals[0]?.result?.type, "error");
-  assert.equal(terminals[0]?.result?.errors?.[0]?.code, "agent_invalid_state");
+  assert.equal(terminals.length, 0);
+  assert.equal(transcript.entries.some(entry => entry.type === "turn_result"), false);
+  assert.equal(session.snapshot().currentTurnId, undefined);
   assert.deepEqual(operationEntries.map((entry) => entry.type), [
     "agent_loop_operation_started",
     "agent_loop_operation_accepted",
@@ -809,18 +812,20 @@ test("TCP sidecar ignores a late host tool success after an active deadline", as
     }),
   });
 
-  const submitted = collect(session.submit({ type: "text", text: "run a slow host tool" }, {
+  const events: Array<{ type: string }> = [];
+  const submitted = (async () => { for await (const event of session.submit({ type: "text", text: "run a slow host tool" }, {
     turnId: "tcp-late-tool-turn",
     execution: {
       runId: "tcp-late-tool-run",
       operationId: "tcp-late-tool-operation",
       operationDeadline: new Date(Date.now() + 1_000).toISOString(),
     },
-  }));
+  })) events.push(event); })();
+  const rejected = assert.rejects(submitted, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
   await waitFor(() => toolStarted);
   await waitFor(() => deadlineTriggered);
   releaseTool();
-  const events = await submitted;
+  await rejected;
   const operationEntries = transcript.entries.filter((entry) => entry.type.startsWith("agent_loop_operation_"));
   const terminals = events.filter((event) => event.type === "turn_completed") as Array<{
     result?: { type?: string; errors?: Array<{ code?: string }> };
@@ -828,9 +833,8 @@ test("TCP sidecar ignores a late host tool success after an active deadline", as
 
   assert.equal(toolReturned, true, "the host tool completion is intentionally late");
   assert.equal(events.filter((event) => event.type === "tool_result").length, 0, "a late host result must not re-enter the closed sidecar turn");
-  assert.equal(terminals.length, 1);
-  assert.equal(terminals[0]?.result?.type, "error");
-  assert.equal(terminals[0]?.result?.errors?.[0]?.code, "agent_invalid_state");
+  assert.equal(terminals.length, 0);
+  assert.equal(transcript.entries.some(entry => entry.type === "turn_result"), false);
   assert.deepEqual(operationEntries.map((entry) => entry.type), [
     "agent_loop_operation_started",
     "agent_loop_operation_accepted",
