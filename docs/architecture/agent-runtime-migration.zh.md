@@ -1,8 +1,12 @@
 # Agent Runtime 架构契约迁移方案
 
-状态：四阶段实现已接入，验收结果见[实施证据](agent-runtime-evidence.zh.md)（2026-10-15）。基线为 `standalone_alpha1_clean_1009` worktree 的 `c48d087bb` 加既有未提交修改。本文第 1 节保留迁移前差距；当前入口、63 个内部单元及验证边界分别见第 4 节、[维护卡](agent-runtime-internals.zh.md)和实施证据。
+历史状态（2026-10-15，非本轮重新验收）：四阶段实现已接入，历史验收结果见[实施证据](agent-runtime-evidence.zh.md)（2026-10-15）。基线为 `standalone_alpha1_clean_1009` worktree 的 `c48d087bb` 加既有未提交修改。本文第 1 节保留迁移前差距；当前入口、63 个内部单元及验证边界分别见第 4 节、[维护卡](agent-runtime-internals.zh.md)和实施证据。
 
-## 1. 基线与差距清单
+本轮细化只修改文档。第 4.3/4.4 的“已验证”统一标记为“历史已验证”，保留原结论但不升级到新增协议或当前代码。当前逐行覆盖与 AR 原始记录未定位，见[证据位置登记](module-responsibilities-review.zh.md#review-evidence-locations)。本轮新增细分项均待审。
+
+规范正文按[唯一权威索引](module-entity-contract.zh.md#条款主题与唯一权威入口)读取；全仓代码模块归[全局职责台账](module-responsibilities-review.zh.md)，本文负责 Runtime 迁移切片和交接，不另建一套全仓模块体系。
+
+## 1. 基线与差距清单（迁移前历史）
 
 | 子系统 / owner | 当前入口与事实 | 迁移缺口 |
 | --- | --- | --- |
@@ -66,9 +70,34 @@
 
 ## 4. 逐模块边界与验收台账
 
-本节是 Runtime 迁移范围的唯一模块责任台账，其他文档引用模块 ID，不另建不一致的 owner 表。表内均为**目标边界**，不证明现有代码已经满足。逻辑模块不等于一个目录或一个文件；同一文件目前可以承载多个模块职责，迁移时必须按内部单元分别核对。
+本节是 Runtime 迁移职责切片的责任台账；全仓模块、公开 Port 和分工以全局职责台账为入口，两者通过具体文件/符号映射，不能按名字推断 owner。表内均为**目标边界**，不证明现有代码已经满足。逻辑模块不等于一个目录或一个文件；同一文件目前可以承载多个模块职责，迁移时必须按内部单元分别核对。
 
 覆盖范围：输入到请求、模型/工具、消息保存与投影、生命周期、完成交付、追踪查询。SOP、knowledge、skills、checkpoint 等接入方通过 M06/M07/M09 的明确端口参与；在迁移触及其业务内部前，必须为其新增独立台账行，不以“全部模块已完成”代替尚未审计的外部子系统。
+
+### 4.0 代码模块、职责切片与外部 owner
+
+M 是职责切片，a/b/c 是内部单元，`.1/.2` 是[内部维护卡](agent-runtime-internals.zh.md)中的审查检查点，X 是跨切片交接。它们不代表新增插件、文件或执行器。文件修改负责人只能有一个；同文件涉及多个 M 时按函数/状态写入分段审查，跨边界问题由两端共同复验。
+
+| 现有代码范围 / 领域 | 对应切片 | 本范围唯一负责 | 必须交给其他 owner |
+| --- | --- | --- | --- |
+| agent/session、agent/turn | M01–03、M10，部分 M18 | 接纳、turn 编排、宿主结算、Steer 交付 | 持久写 M04；Context M05；实际占用 M21.a |
+| session/transcript、persistence、projections | M04 | entry、逐操作确认、持久历史投影 | 不决定 Loop 策略或再次执行业务 |
+| agent/runtime/context | M05；CommitReceipt 属 M04.a | Context 内容/身份/revision | 存放目录不改变 CommitReceipt 的提交职责归属 |
+| agent/loop、plugins、compaction、tools | M06–08、M11、M14.a/c、M16 | 编排、候选、effects 分派、配对 | writer M04；实际 provider/tool 效果 M12/M14.b |
+| agent/lifecycle、modules/lifecycle | M09 | 所属 scope hook 执行 | 触发时点归调用方；不可重复启动宿主生命周期 |
+| model/router、modules/llm、budget | M12–13 | provider 调用、attempt、预算/用量 | 请求来源 M11；助手历史 M04；Loop 额度 M06 |
+| tool/execution、scheduler | M14.b | 调度/执行及排空 | 权限 M15；结果消息 M16；隔离环境归 sandbox |
+| permission、interaction | M15 | 权限规则、人工等待和最终决定 | 工具执行 M14；审计保存交对应存储 owner |
+| modules/transport | M17 | wire、连接、重放、状态核对 | 业务提交/重试决策仍归原 owner |
+| runtime/observation、storage、cli | M19–20 | 观测、完整性、只读查询 | invocation 正文归既有调用存储；事实收据归业务 owner |
+| scope、gateway/run、Gateway 交付 | M21.a/b/c | 分别拥有运行占用、交付、外部运行投影 | 三种状态不能合并，不能重复保存宿主终态 |
+| sandbox / Session Execution Provider | M14 的依赖，独立领域模块 | provider/lease、执行世界及释放 | 不被 M14 调度器吞并；按全局试点卡独立验收 |
+| goal、plan-todo、task、workflow、cron、always-on | Runtime 调用的独立领域模块 | 各自业务状态及任务生命周期 | 不因经过 M07/M14 就视为内部实现已审 |
+| extension、MCP、LSP、Memory、SDK、渠道、ACP | 对应 Port 的提供者/消费者 | 领域能力、adapter/投影及资源 | 不接管 Context、Transcript、宿主终态；专项合同另审 |
+
+状态归属按 `(实体类型, scope, 实例/generation, 字段或 recordKind)` 判定；operation 去重必须注明所属命令。M04 提交去重、M16 配对 pending、M17 RPC pending、M19 事件去重可以共存，但不能互相充当另一类事实的权威账本。
+
+易混边界固定如下：M07 提建议而 M06 决定推进；M08 编排压缩而 M05 应用；M11 固定 canonical 而 M12 生成实际 provider 请求；M14 产生执行事实而 M16 生成模型消息；M19.c 判断观测完整性而 M20.c 消费该结果并另判可重建性。符号位于同一文件也必须按上述责任分别审查。
 
 ### 4.1 唯一职责与内部单元
 
@@ -124,50 +153,74 @@ M07 的插件调度与现有宿主/固定操作执行器继续分开；它们只
 
 规则权威必须唯一：权限由 M15，Loop 额度由 M06，provider attempt 规则由 M12，预算由 M13，Context 结构由 M05，持久事实由 M04/对应业务 owner。其他模块可做输入格式检查，但不得复制另一模块的业务规则。跨规则冲突返回带 owner 和 operation 身份的明确失败，不增加静默 fallback。
 
-### 4.3 逐模块验收表（持续更新）
+### 4.2.1 逐交接交付物与失败责任
 
-状态只能为“未迁移 / 已适配 / 已验证 / 阻塞”。“已验证”限于实施证据中的受影响模块、确定性 provider 与真实子进程范围，不代表真实模型、部署或任意外部插件内部已验收。所有行共用实施证据登记的版本、日期、命令和原始 TAP；维护卡的每个测试短名由证据索引解析到唯一完整路径。
+下表是 X01–X15 的展开，不新增另一套跨模块边。每条边还须绑定实际 Port/方法和双方代码范围；输入默认为只读、不可自动重试。表内“确认”指各自阶段的事实，不一概等同于持久收据。
+
+| 交接 ID | 必须交付的数据/事实 | 谁确认、确认到哪一步 | 部分成功/取消/未知的责任 | 必收证据（新增要求待验） |
+| --- | --- | --- | --- | --- |
+| X01 | admission、输入候选、保存 receipt、初始 Context 来源 | M02 编排 M04 确认后加载 M05 | 输入保存未知由 M04 核对；M01 不重接纳 | 输入 entry 数、Context 来源映射 |
+| X02 | 只读 snapshot、effects、retry/stop 建议 | M05 确认 mutation；M06 裁决控制流 | 非法 effect 由解释器拒绝；不由 handler 回滚已保存事实 | effect 派发次数、revision、阶段退出 |
+| X03 | 压缩输入 revision、替换快照、receipt | M08：预留→M04→M05→释放 | M04 已保存/M05 未应用：只恢复投影，保留原 operation | 保存 entry 与 mutation 一一关联 |
+| X04 | Context snapshot、canonical、provider attempt | M11 冻结来源；M12 固定实际请求 | 准备失败不发送；来源不明标 gap，不反写 Context | 请求内容、revision、各 attempt 快照 |
+| X05 | logical call/attempt usage、settlement | M13 一次记账，turn/session 只聚合 | 缺 usage 单独标记；重放不再次扣账 | 调用身份、settlement 和聚合差值 |
+| X06 | host 授权决定、调用描述、原始结果 | M15 决定→M14 启动/排空→M16 投影 | 等待取消归 M15；已启动执行取消归 M14 | 拒绝时执行计数为零、worker 退出 |
+| X07 | execution fact 与 model message 两种 recordKind | 各事实 owner 发 M04 提交 | 不能以工具执行日志替代模型消息保存确认 | 两类记录来源、同类去重 |
+| X08 | 已保存 call、真实结果或补偿候选 | M16 仲裁→M04→M05→pending 移除 | 保存失败不盲目补偿；迟到真实结果不得第二次关闭配对 | toolCallId、recordKind、pending 变化 |
+| X09 | itemId、receipt、mutation、applied ack | M10：保存→应用→确认 | 提交中取消等待确认；投影失败保留可诊断未应用项 | item 去重、保存一次、revision 一次 |
+| X10 | scope/stage、unit invocation、hook outcome | 调用方触发一次，M09 执行一次 | block/throw 交原调用方；观察失败隔离 | scope/调用身份及触发次数 |
+| X11 | Loop result、host result、提交 receipt | M03 保存后结算；M21 另等实际退出 | unknown 不伪造确定终态；清理失败不覆盖主结果 | 结果提交次数、清理和占用时序 |
+| X12 | operation、request/attempt、binding、status | M17 映射/重放；原 owner 核对事实 | 断连不证明失败或未执行；禁止传输自动重做未知效果 | 重复请求与实际副作用次数 |
+| X13 | RuntimeRecord、producer sequence、gap、日志引用 | M19 保留副本与完整性；M20 只读关联 | sink loss 降级，不补写业务事实或伪造缺口 | 重复/乱序/重启缺口、查询完整性 |
+| X14 | 必需/可选任务清单、产物/metadata 确认 | M03 编排；各 M18 owner 保存/释放 | 附属失败不重存宿主结果；迟到候选不得覆盖新版本 | 任务次数、释放、主结果保持 |
+| X15 | generator exit、交付队列状态、run 投影 | M21.a/b/c 分别确认各自屏障 | 交付超时 detached；旧 run 不解锁/覆盖新 run | 占用释放、drained/detached、Registry 版本 |
+
+每条边的状态独立于两端模块状态：双方内部通过，不等于交接通过。接口发生变化时，两端及该 X 项一起失效重审；不能由单方 mock 的通过关闭整条边。
+
+### 4.3 逐模块验收表（历史验收记录）
+
+以下表格保留原轮次状态；“历史已验证”仅表示旧证据曾记录通过。新一轮分别维护实现状态（未迁移/已适配/阻塞）、审查状态（未审/有问题/待复验/通过）和证据可用性，不能合成一个 PASS。“已验证”限于实施证据中的受影响模块、确定性 provider 与真实子进程范围，不代表真实模型、部署或任意外部插件内部已验收。所有行共用实施证据登记的版本、日期、命令和原始 TAP；维护卡的每个测试短名由证据索引解析到唯一完整路径。
 
 | 模块 | 内部验收：正常 / 失败 / 取消或重放 | 跨模块门槛 | 阶段 | 状态 | 证据 / 当前缺口 |
 | --- | --- | --- | --- | --- | --- |
-| M01 | 入队去重、顺序 / 启动失败可结算 / 旧 turn finally 不影响新 turn | X01 X11 | 1–3 | 已验证 | agent-turn-inbox、host-turn-finalization、host-turn-units |
-| M02 | 原始+synthetic 精确一次 / 保存失败不应用 / hook 失败保留已保存输入 | X01 X10 | 2–3 | 已验证 | host-turn-units、runtime-subprocess 的 accepted_input/entry 映射 |
-| M03 | 正常终态一次 / end hook+诊断双失败 / 取消、关闭生成器、unknown | X11 X14 | 1–3 | 已验证 | host-turn-finalization、host-turn-units；单次 finalization |
-| M04 | 各 recordKind 独立保存 / 部分失败 / 同操作重放及并发收据归属 | X01 X03 X07 X11 | 3 | 已验证 | commit-receipt；并发、重入、重开冲突、关闭拒绝 |
-| M05 | append/replace/compact、重复消息、顺序 / revision 冲突 / 嵌套别名修改、重复应用 | X01–X04 X08 X09 | 2–3 | 已验证 | context-store、context-owner-boundary；修订预留与来源 |
-| M06 | 阶段顺序和额度 / model/tool 错误 / retry、stop、取消唯一结果 | X02 X05 X11 | 1–3 | 已验证 | loop-plugins、phase-boundaries、recovery-contract |
-| M07 | 排序、效果归因 / 初始化失败、非法 effect / 短路及迟到效果 | X02 X03 X10 | 1–2 | 已验证 | loop-plugins；所有 Context effects 经 loopContext |
-| M08 | 摘要与来源 / 保存成功投影失败 / 并发压缩、取消、恢复不双保存 | X03 | 2–3 | 已验证 | commit-receipt、loop-commit-units、compaction replacement/crash |
-| M09 | 各 scope hook 一次 / block、throw / abort 后清理与诊断 | X10 X11 | 1–3 | 已验证 | before-request-preparation、post-model-invocation、host-turn-units |
-| M10 | 两个 Steer 阶段 / 保存失败 / 重放、取消、mailbox 关闭 | X09 | 2–3 | 已验证 | steer-commit、turn-steer-delivery、loop-plugins；相同 item 异载荷拒绝 |
-| M11 | 合并、媒体、系统提示、工具定义 / 构建失败 / 重试输入独立固定 | X04 | 2–3 | 已验证 | request-policy、provider-retry-prompt-snapshot、runtime-subprocess |
-| M12 | 流/非流及每 attempt / provider 错误 / 超时取消、传输重放 | X04 X05 X12 | 1、3 | 已验证 | invocationStageBarrier、streamModelRetry、runtime-subprocess；真实模型不在本次范围 |
-| M13 | usage 正确聚合 / 缺失或错误 usage / 重试、重复回执不重复入账 | X05 | 1、3 | 已验证 | invocation-accounting、post-model-invocation、TCP invocation bill |
-| M14 | 串行/并行批次 / 部分工具失败 / 中断排空、非幂等调用未知结果 | X06 X07 X12 | 1–3 | 已验证 | capability-tool-port、sidecar-client、tcp-sidecar-transport |
-| M15 | allow/deny/等待 / 审计或交互错误 / 迟到答案、重复答案不重复执行 | X06 | 1、3 | 已验证 | permission-decision-port、host-permission-mode-state、TCP interaction replay |
-| M16 | 原始结果+补充消息 / 体积处理失败/部分保存 / 真实结果与补偿竞争 | X07 X08 | 2–3 | 已验证 | phase-boundaries、loop-commit-units；补充消息后缀只应用一次 |
-| M17 | stdio/TCP 协商 / 断连、进程重启 / replay/ack/unknown 核对 | X12 X13 | 1、4 | 已验证 | observation-transport、module-protocol、stdio/TCP 实进程 |
-| M18 | 产物/标题/建议/metadata 各一次 / 附属失败 / 取消与重复 finalize | X14 | 1、3 | 已验证 | host-turn-finalization、host-turn-units、turn-metadata-tail |
-| M19 | 身份继承、事件去重 / sink 拒绝、溢出 / 重连 gap、producer 重启 | X13 | 1、4 | 已验证 | runtime-observation、observation-transport、trace-store |
-| M20 | turn/model/message 查询 / 存储关闭、快照缺失 / 乱序、重复、断链不伪造重建 | X13 | 4 | 已验证 | trace-store、runtime-subprocess；三种真实 CLI 查询 |
-| M21 | 三种屏障分别证明 / 保存或交付失败 / 超时替换、迟到事件不覆盖 | X11 X15 | 1、3–4 | 已验证 | runtime-subprocess、gateway-turn-completion-fence、run-registry；detached 不标 drained |
+| M01 | 入队去重、顺序 / 启动失败可结算 / 旧 turn finally 不影响新 turn | X01 X11 | 1–3 | 历史已验证 | agent-turn-inbox、host-turn-finalization、host-turn-units |
+| M02 | 原始+synthetic 精确一次 / 保存失败不应用 / hook 失败保留已保存输入 | X01 X10 | 2–3 | 历史已验证 | host-turn-units、runtime-subprocess 的 accepted_input/entry 映射 |
+| M03 | 正常终态一次 / end hook+诊断双失败 / 取消、关闭生成器、unknown | X11 X14 | 1–3 | 历史已验证 | host-turn-finalization、host-turn-units；单次 finalization |
+| M04 | 各 recordKind 独立保存 / 部分失败 / 同操作重放及并发收据归属 | X01 X03 X07 X11 | 3 | 历史已验证 | commit-receipt；并发、重入、重开冲突、关闭拒绝 |
+| M05 | append/replace/compact、重复消息、顺序 / revision 冲突 / 嵌套别名修改、重复应用 | X01–X04 X08 X09 | 2–3 | 历史已验证 | context-store、context-owner-boundary；修订预留与来源 |
+| M06 | 阶段顺序和额度 / model/tool 错误 / retry、stop、取消唯一结果 | X02 X05 X11 | 1–3 | 历史已验证 | loop-plugins、phase-boundaries、recovery-contract |
+| M07 | 排序、效果归因 / 初始化失败、非法 effect / 短路及迟到效果 | X02 X03 X10 | 1–2 | 历史已验证 | loop-plugins；所有 Context effects 经 loopContext |
+| M08 | 摘要与来源 / 保存成功投影失败 / 并发压缩、取消、恢复不双保存 | X03 | 2–3 | 历史已验证 | commit-receipt、loop-commit-units、compaction replacement/crash |
+| M09 | 各 scope hook 一次 / block、throw / abort 后清理与诊断 | X10 X11 | 1–3 | 历史已验证 | before-request-preparation、post-model-invocation、host-turn-units |
+| M10 | 两个 Steer 阶段 / 保存失败 / 重放、取消、mailbox 关闭 | X09 | 2–3 | 历史已验证 | steer-commit、turn-steer-delivery、loop-plugins；相同 item 异载荷拒绝 |
+| M11 | 合并、媒体、系统提示、工具定义 / 构建失败 / 重试输入独立固定 | X04 | 2–3 | 历史已验证 | request-policy、provider-retry-prompt-snapshot、runtime-subprocess |
+| M12 | 流/非流及每 attempt / provider 错误 / 超时取消、传输重放 | X04 X05 X12 | 1、3 | 历史已验证 | invocationStageBarrier、streamModelRetry、runtime-subprocess；真实模型不在本次范围 |
+| M13 | usage 正确聚合 / 缺失或错误 usage / 重试、重复回执不重复入账 | X05 | 1、3 | 历史已验证 | invocation-accounting、post-model-invocation、TCP invocation bill |
+| M14 | 串行/并行批次 / 部分工具失败 / 中断排空、非幂等调用未知结果 | X06 X07 X12 | 1–3 | 历史已验证 | capability-tool-port、sidecar-client、tcp-sidecar-transport |
+| M15 | allow/deny/等待 / 审计或交互错误 / 迟到答案、重复答案不重复执行 | X06 | 1、3 | 历史已验证 | permission-decision-port、host-permission-mode-state、TCP interaction replay |
+| M16 | 原始结果+补充消息 / 体积处理失败/部分保存 / 真实结果与补偿竞争 | X07 X08 | 2–3 | 历史已验证 | phase-boundaries、loop-commit-units；补充消息后缀只应用一次 |
+| M17 | stdio/TCP 协商 / 断连、进程重启 / replay/ack/unknown 核对 | X12 X13 | 1、4 | 历史已验证 | observation-transport、module-protocol、stdio/TCP 实进程 |
+| M18 | 产物/标题/建议/metadata 各一次 / 附属失败 / 取消与重复 finalize | X14 | 1、3 | 历史已验证 | host-turn-finalization、host-turn-units、turn-metadata-tail |
+| M19 | 身份继承、事件去重 / sink 拒绝、溢出 / 重连 gap、producer 重启 | X13 | 1、4 | 历史已验证 | runtime-observation、observation-transport、trace-store |
+| M20 | turn/model/message 查询 / 存储关闭、快照缺失 / 乱序、重复、断链不伪造重建 | X13 | 4 | 历史已验证 | trace-store、runtime-subprocess；三种真实 CLI 查询 |
+| M21 | 三种屏障分别证明 / 保存或交付失败 / 超时替换、迟到事件不覆盖 | X11 X15 | 1、3–4 | 历史已验证 | runtime-subprocess、gateway-turn-completion-fence、run-registry；detached 不标 drained |
 
 测试选择从现有 host-turn-units/finalization、loop-plugins/commit-units、steer-commit、invocation-accounting、permission-decision-port、stdio/TCP、Gateway completion-fence/RunRegistry 等入口扩展；它们只是候选入口，不是上述新协议的现成通过证据。需要 worker 的测试先编译。仅跑受影响模块和对应交接测试，不默认全量测试。
 
 ### 4.4 模块内部维护卡与证据门禁
 
-当前入口登记：
+历史入口登记（本轮须重新定位，非当前验收）：
 
 | 模块 / 单元 | 新增或变更入口 | 权限及边界 | 当前状态 |
 | --- | --- | --- | --- |
-| M19.a | `src/agent/runtime/observation/RuntimeObservation.ts`；公共 LifecycleUnitEvents 适配 | correlation/span/logger 和事实副本；不调度、不保存业务 | 已验证 |
-| M17.a/b | protocol、sidecar client/server 的可选 runtimeObservation/runtimeCommitReceipts v1 | 分别协商；独立观测信封；不改变 AgentEvent 与操作核对 | 已验证 |
-| M19.b/c | `runtime/observation/ObservationBuffer.ts`、`TraceStore.ts` | 有界留存、丢失范围及重放；不 await 业务保存 | 已验证 |
-| M05.a/b/c | `runtime/context/ContextStore.ts`、`loopContext.ts` | 每个运行唯一 Context owner；深隔离、版本及来源；不保存 | 已验证 |
-| M04.b / M19.b / M20.a–c | `CommitReceipt.ts`、JSONL collector、`cli/traceCli.ts` | owner 收据同 entry 保存；collector 存副本，CLI 只读 | 已验证 |
-| M21.a/b | AgentHandle、InProcessGateway；producer retain/release | 实际运行释放和交付排空分别记录；超时 detached 保持区分 | 已验证 |
+| M19.a | `src/agent/runtime/observation/RuntimeObservation.ts`；公共 LifecycleUnitEvents 适配 | correlation/span/logger 和事实副本；不调度、不保存业务 | 历史已验证 |
+| M17.a/b | protocol、sidecar client/server 的可选 runtimeObservation/runtimeCommitReceipts v1 | 分别协商；独立观测信封；不改变 AgentEvent 与操作核对 | 历史已验证 |
+| M19.b/c | `runtime/observation/ObservationBuffer.ts`、`TraceStore.ts` | 有界留存、丢失范围及重放；不 await 业务保存 | 历史已验证 |
+| M05.a/b/c | `runtime/context/ContextStore.ts`、`loopContext.ts` | 每个运行唯一 Context owner；深隔离、版本及来源；不保存 | 历史已验证 |
+| M04.b / M19.b / M20.a–c | `CommitReceipt.ts`、JSONL collector、`cli/traceCli.ts` | owner 收据同 entry 保存；collector 存副本，CLI 只读 | 历史已验证 |
+| M21.a/b | AgentHandle、InProcessGateway；producer retain/release | 实际运行释放和交付排空分别记录；超时 detached 保持区分 | 历史已验证 |
 
-M01.a–M21.c 的 63 个内部单元已逐项展开在[内部维护卡](agent-runtime-internals.zh.md)，每行包含实际符号、输入输出、私有状态、端口、异常/取消/重放和测试索引。生命周期与依赖在各模块段落登记；实际写入审计与 imports 方向见[实施证据](agent-runtime-evidence.zh.md)。后续新增单元继续使用以下模板：
+M01.a–M21.c 的 63 个内部单元及 126 个细分审查检查点已逐项展开在[内部维护卡](agent-runtime-internals.zh.md)，每行包含实际符号、输入输出、私有状态、端口、异常/取消/重放和测试索引。生命周期与依赖在各模块段落登记；历史写入审计与 imports 说明见[实施证据](agent-runtime-evidence.zh.md)，当前完整性须按证据位置登记重新核实。后续新增单元继续使用以下模板：
 
 | 内部单元 ID | 实际入口/文件/符号 | 唯一任务 | 读取的状态 | 可写私有状态 | 调用的外部端口 | 返回值/事实 | 错误、取消、重试归属 | 测试证据 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -186,9 +239,23 @@ M01.a–M21.c 的 63 个内部单元已逐项展开在[内部维护卡](agent-ru
 
 文档不能保证运行时绝不冲突；上述门禁将责任划分变成可检查的条件。本次已验证范围与未执行边界以实施证据为准。
 
-## 5. 本轮交付验收
+## 5. 本轮文档交付与后续代码验收
+
+本轮只细化划分与审查要求：检查 M01–M21、63 个内部单元/126 个子检查点、X01–X15 身份完整且不重复，检查链接与 `git diff --check`。不运行代码测试，不变更代码，不将文档存在认定为通过。下列为后续实施与审核的验收要求：
 
 - 对照源码确认 owner、权威写入入口、候选计算、请求投影、身份字段及逐操作收据；保留旧 void writer 兼容。
 - 验证新增文档及本次新增链接可解析，检查术语和接口草案一致；既有删除文档的遗留链接单独报告，不恢复用户删除内容。
 - 保留原 worktree 的既有代码、测试与文档删除，不恢复用户删除内容。
 - 编译后运行受影响的 M/X 测试及真实 stdio/TCP 子进程、CLI 查询；执行 `git diff --check` 和本次文档链接检查。不提交、推送或部署。
+
+
+## 6. 并行逐行审核的交接与关闭
+
+启动前先满足[证据与分工启动门禁](module-responsibilities-review.zh.md#review-evidence-locations)，确认实际记录路径。这里不恢复旧分片分工、不创建独立问题账本。
+
+1. 协调者冻结本轮 checkout、基线和未提交范围，按代码文件分配修改权；给每个分片列出负责的 M/a-b-c、126 子项中的适用项，以及共同审核的 X 边。
+2. 审查者逐文件建立符号和行范围清单。字段初始化、闭包、回调、错误分支、finally、注册/注销代码同样归属；每一处写入/副作用必须落实到一个内部单元。
+3. 按内部卡核对输入/状态/资源，再按 X 表核对调用方和提供方；记录实际方法、scope、revision/generation、receipt、取消/重试责任，不只检查接口名称。
+4. 跨模块冲突使用同一问题 ID，登记两端证据和保留 owner。公共协议问题进入文档裁决记录；未裁决前相关验收保持待决，不自行采用较晚章节。
+5. 修复由文件负责人实施；另一端重新核对交接。运行最小相关测试并记录真实副作用、持久收据和状态变化；代码变更使原覆盖失效，重新审核受影响行及边。
+6. 最终分别汇总代码覆盖、问题闭环、内部场景、X 边、AGENTS.md、UNI 和真实链路证据。任何不可用的原始记录、未覆盖领域、真实 provider/nsjail 或持久查询限制都明确列出，不以历史测试或目录归属补足。
