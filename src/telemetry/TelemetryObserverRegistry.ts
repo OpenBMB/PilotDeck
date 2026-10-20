@@ -6,6 +6,7 @@ import type {
   TelemetryFeatureUsedInput,
   TelemetryTrackContext,
 } from "./types.js";
+import { logCatch } from "./catchLog.js";
 
 /**
  * Live telemetry is intentionally distinct from durable Session events. An
@@ -188,7 +189,8 @@ export class TelemetryObserverRegistry {
   private reportFailure(failure: TelemetryObserverFailure): void {
     try {
       this.options.onObserverFailure?.(failure);
-    } catch {
+    } catch (error) {
+      logCatch("error", "telemetry.observer.failure_callback", error);
       // Failure diagnostics are observational too and cannot affect callers.
     }
   }
@@ -294,6 +296,7 @@ class RegistrationImpl implements TelemetryObserverRegistration {
         void Promise.resolve(result).then(
           () => release(),
           (error) => {
+            logCatch("warn", "telemetry.observer.rejection", error);
             onFailure(error);
             release();
           },
@@ -302,6 +305,7 @@ class RegistrationImpl implements TelemetryObserverRegistration {
         release();
       }
     } catch (error) {
+      logCatch("warn", "telemetry.observer.observe", error);
       onFailure(error);
       release();
     }
@@ -327,6 +331,9 @@ class RegistrationImpl implements TelemetryObserverRegistration {
       try {
         await this.whenDrained();
         await (this.options.dispose ?? ((observer) => observer.dispose?.()))(this.options.observer);
+      } catch (error) {
+        logCatch("warn", "telemetry.observer.dispose", error);
+        throw error;
       } finally {
         this.registrationState = "disposed";
       }

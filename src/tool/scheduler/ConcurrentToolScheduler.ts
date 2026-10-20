@@ -50,7 +50,8 @@ export class ConcurrentToolScheduler implements PilotDeckToolScheduler {
         const result = await this.runtime.execute(calls[idx], context);
         resultSlots[idx] = result;
       });
-      await Promise.all(promises);
+      try { await Promise.all(promises); }
+      finally { await Promise.allSettled(promises); }
     }
 
     // Phase 2: run the rest sequentially

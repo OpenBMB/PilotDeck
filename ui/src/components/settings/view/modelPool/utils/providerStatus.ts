@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import type { CatalogProvider } from "../../../../../shared/catalogProviders";
 import { hasUsableSecret, isMaskedSecret } from "./providerRefs";
 import type { V2Provider } from "../types";
@@ -21,7 +22,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 export function isProviderUrlValid(value: string): boolean {
   try { return ['http:', 'https:'].includes(new URL(value).protocol); }
-  catch { return false; }
+  catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/utils/providerStatus.ts:24", __pilotdeckCaught); return false; }
 }
 
 /** Completeness is independent of the optional connection probe. */

@@ -58,6 +58,51 @@ test("durable context records a completed compaction bracket", async () => {
   }
 });
 
+test("durable context binds the generated compaction operation to the delegate execution", async () => {
+  const { transcript, recorder } = turnRecorder();
+  await recorder.startTurn("session-execution", "turn-1");
+  const abortController = new AbortController();
+  let received: Record<string, unknown> | undefined;
+  const delegate: AgentContextRuntime = {
+    prepareForModel: async () => ({ messages: [], systemPromptParts: [], tools: [], diagnostics: [], boundaries: [] }),
+    tryAutoCompact: async (input) => {
+      received = input.execution as unknown as Record<string, unknown>;
+      return skipped;
+    },
+  };
+
+  const runtime = createDurableContextRuntime(delegate, recorder);
+  await runtime.tryAutoCompact!({
+    sessionId: "session-execution",
+    turnId: "turn-1",
+    messages: [],
+    abortSignal: abortController.signal,
+    execution: {
+      sessionId: "original-session",
+      turnId: "original-turn",
+      runId: "host-run",
+      operationId: "host-operation",
+      idempotencyKey: "host-key",
+      operationDeadline: "2026-09-09T00:01:00.000Z",
+      workspaceId: "workspace",
+      storageConfigVersion: "storage-v1",
+    },
+  });
+
+  assert.equal(received?.runId, "host-run");
+  assert.equal(received?.operationId, "compact-op-1");
+  assert.equal(received?.idempotencyKey, "host-key");
+  assert.equal(received?.operationDeadline, "2026-09-09T00:01:00.000Z");
+  assert.equal(received?.sessionId, "session-execution");
+  assert.equal(received?.turnId, "turn-1");
+  assert.equal(received?.workspaceId, "workspace");
+  assert.equal(received?.storageConfigVersion, "storage-v1");
+  assert.equal(received?.abortSignal, abortController.signal);
+  const started = transcript.entries[1];
+  assert.equal(started?.type, "compaction_started");
+  if (started?.type === "compaction_started") assert.equal(started.operationId, "compact-op-1");
+});
+
 test("durable context defers compacted completion until replacement commit", async () => {
   const { transcript, recorder } = turnRecorder();
   await recorder.startTurn("session-deferred", "turn-1");

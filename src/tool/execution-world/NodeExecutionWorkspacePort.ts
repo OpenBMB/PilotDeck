@@ -1,4 +1,5 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { logCatch } from "../catchLogging.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ExecutionWorkspace, ExecutionWorkspacePort } from "./ExecutionWorkspacePort.js";
@@ -12,13 +13,20 @@ export function createNodeExecutionWorkspacePort(): ExecutionWorkspacePort {
       const root = await mkdtemp(path.join(tmpdir(), prefix));
       let state: "active" | "cleaning" | "cleaned" = "active";
       let cleanupPromise: Promise<void> | undefined;
+      const writes = new Set<Promise<void>>();
 
       const cleanup = (): Promise<void> => {
         if (cleanupPromise) return cleanupPromise;
         state = "cleaning";
-        cleanupPromise = rm(root, { recursive: true, force: true }).then(
+        cleanupPromise = Promise.allSettled([...writes]).then(results => {
+          for (const result of results) {
+            if (result.status === "rejected") logCatch("warn", "tool.workspace.drainWrite", result.reason);
+          }
+          return rm(root, { recursive: true, force: true });
+        }).then(
           () => { state = "cleaned"; },
           (error) => {
+            logCatch("warn", "tool.workspace.cleanup", error);
             state = "active";
             cleanupPromise = undefined;
             throw error;
@@ -34,7 +42,10 @@ export function createNodeExecutionWorkspacePort(): ExecutionWorkspacePort {
             throw new Error(`Execution workspace is ${state}; refusing to write.`);
           }
           const target = resolveChild(root, relativePath);
-          await writeFile(target, content, "utf8");
+          const writing = writeFile(target, content, "utf8");
+          writes.add(writing);
+          try { await writing; }
+          finally { writes.delete(writing); }
           return target;
         },
         cleanup,

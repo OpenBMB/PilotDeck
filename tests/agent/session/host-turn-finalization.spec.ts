@@ -101,8 +101,8 @@ test("execution failure remains primary when SessionEnd also throws", async () =
   assert.equal(f.calls.filter(call => call === "SessionEnd").length, 1);
 });
 
-test("result_unknown cleans up without committing a definitive result", async () => {
-  const unknown = Object.assign(new Error("sidecar result uncertain"), { code: "AGENT_LOOP_RESULT_UNKNOWN" });
+for (const code of ["AGENT_LOOP_RESULT_UNKNOWN", "RESULT_UNKNOWN"]) test(`${code} cleans up without committing a definitive result`, async () => {
+  const unknown = Object.assign(new Error("sidecar result uncertain"), { code });
   const f = fixture(undefined, false, unknown);
   const events: AgentEvent[] = [];
   await assert.rejects(async () => {

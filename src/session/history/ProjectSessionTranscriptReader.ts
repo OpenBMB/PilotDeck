@@ -1,14 +1,6 @@
-import { join } from "node:path";
-import { getPilotProjectChatDir } from "../../pilot/paths.js";
-import {
-  nodeProjectSessionStorageProvider,
-  type ProjectSessionStorageProvider,
-} from "../storage/ProjectSessionStorageProvider.js";
-import {
-  readAgentProjectSessionPersistence,
-  sanitizeSessionIdForPath,
-} from "../storage/ProjectSessionStorage.js";
-import { readSessionLite } from "../storage/SessionLiteReader.js";
+import { logCaughtError } from "../diagnostics/catchLog.js";
+import type { ProjectSessionStorageProvider } from "../storage/ProjectSessionStorageProvider.js";
+import { readAgentProjectSessionPersistence } from "../storage/ProjectSessionStorage.js";
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
 import type {
   SessionTranscriptReaderPort,
@@ -26,14 +18,13 @@ export type CreateProjectSessionTranscriptReaderOptions = {
  * Native SessionTranscriptReaderPort provider.
  *
  * Full conversation reads always go through the selected persistence provider.
- * The native JSONL provider retains the existing head/tail optimization for
- * discovery prompts; that filesystem detail stays confined to this provider.
+ * Discovery prompts use the same validated history so a partial preview
+ * cannot hide a foreign identity or malformed middle record.
  */
 export function createProjectSessionTranscriptReader(
   options: CreateProjectSessionTranscriptReaderOptions = {},
 ): SessionTranscriptReaderPort {
   const storageProvider = options.storageProvider;
-  const usesNativeJsonl = storageProvider === undefined || storageProvider === nodeProjectSessionStorageProvider;
   const read = async (input: SessionTranscriptReadInput) => {
     const result = await readAgentProjectSessionPersistence({
       projectRoot: input.projectRoot,
@@ -49,11 +40,6 @@ export function createProjectSessionTranscriptReader(
   return {
     read,
     async readUserPromptDigest(input) {
-      if (usesNativeJsonl) {
-        const chatDir = getPilotProjectChatDir(input.projectRoot, input.pilotHome);
-        const lite = await readSessionLite(join(chatDir, `${sanitizeSessionIdForPath(input.sessionId)}.jsonl`));
-        return { prompts: lite ? extractUserPromptsFromJsonl(`${lite.head}\n${lite.tail}`, input) : [] };
-      }
       const result = await read(input);
       return { prompts: extractUserPromptsFromEntries(result.entries, input) };
     },
@@ -101,7 +87,8 @@ export function extractUserPromptsFromJsonl(
           if (prompts.length >= options.maxPrompts) return prompts;
         }
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/history/ProjectSessionTranscriptReader.ts:89 extractUserPromptsFromJsonl", caughtError, {  });
       // Keep the native lightweight reader's malformed-line behavior.
     }
   }

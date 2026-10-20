@@ -31,7 +31,7 @@ function fixture(stream: ModelRuntime["stream"], changes: Partial<RouterConfig> 
 }
 const failure: CanonicalModelEvent = { type: "error", error: { provider: "primary", protocol: "openai", code: "server_error", message: "retry", retryable: true } };
 
-test("fallback bills both models once, preserves final usage, and checks budget only after routing", async () => {
+test("unknown failure preserves original charges without sending a fallback", async () => {
   const calls: string[] = [];
   const { router, port, records } = fixture(async function* (req) {
     calls.push(req.provider);
@@ -46,20 +46,21 @@ test("fallback bills both models once, preserves final usage, and checks budget 
     const events = [];
     for await (const event of port.stream({ prepared, context })) events.push(event);
     const accounting = (await port.settleInvocation!({ prepared, context }))!;
-    assert.deepEqual(calls, ["primary", "backup"]);
-    assert.equal(accounting.coverage, "attempts");
-    assert.equal(accounting.knownCostUsd, 0.5);
-    assert.deepEqual(accounting.attempts.map(a => [a.provider, a.status, a.costUsd]), [["primary", "failed", 0.2], ["backup", "completed", 0.3]]);
-    assert.equal(new Set(accounting.attempts.map(a => a.attemptId)).size, 2);
-    assert.deepEqual(events.filter(e => e.type === "usage").map(e => e.usage.nativeCost), [0.3]);
-    assert.equal(records.length, 2);
+    assert.deepEqual(calls, ["primary"]);
+    assert.equal(accounting.coverage, "single_attempt_estimate");
+    assert.equal(accounting.knownCostUsd, 0.2);
+    assert.deepEqual(accounting.attempts.map(a => [a.provider, a.status, a.costUsd]), [["primary", "failed", 0.2]]);
+    assert.equal(new Set(accounting.attempts.map(a => a.attemptId)).size, 1);
+    assert.equal(events.find(e => e.type === "error")?.error.code, "RESULT_UNKNOWN");
+    assert.deepEqual(events.filter(e => e.type === "usage").map(e => e.usage.nativeCost), [0.2]);
+    assert.equal(records.length, 1);
     assert.equal(records.reduce((n, r) => n + r.usage.nativeCost!, 0), accounting.knownCostUsd);
     assert.deepEqual(await port.settleInvocation!({ prepared, context }), accounting);
   } finally { await router.shutdown(); }
 });
 
 for (const kind of ["transient", "zero"] as const) {
-  test(`${kind} retries have separate attempt identities and retain valid zero usage`, async () => {
+  test(`${kind} does not resend merely because usage is zero`, async () => {
     let calls = 0;
     const { router, port, records } = fixture(async function* () {
       calls++;
@@ -77,9 +78,9 @@ for (const kind of ["transient", "zero"] as const) {
       const prepared = await port.prepare({ request, context });
       for await (const _ of port.stream({ prepared, context })) { /* consume */ }
       const bill = (await port.settleInvocation!({ prepared, context }))!;
-      assert.equal(calls, 2);
-      assert.equal(records.length, 2);
-      assert.equal(bill.knownCostUsd, 0.02);
+      assert.equal(calls, 1);
+      assert.equal(records.length, 1);
+      assert.equal(bill.knownCostUsd, 0);
       assert.equal(bill.attempts[0]?.usageSource, "provider");
       assert.equal(bill.attempts[0]?.costUsd, 0);
       assert.equal(bill.attempts[0]?.usage?.inputTokens, 0);
@@ -107,7 +108,7 @@ test("cancelled router streams settle observed usage even when the consumer clos
   } finally { await router.shutdown(); }
 });
 
-test("failed attempts use each model's configured price and settle even when all routes fail", async () => {
+test("unknown failure retains configured price and does not execute another model", async () => {
   const { router, port, records } = fixture(async function* () {
     yield { type: "usage", usage: { inputTokens: 1_000_000, outputTokens: 0 } };
     yield failure;
@@ -117,9 +118,9 @@ test("failed attempts use each model's configured price and settle even when all
     const prepared = await port.prepare({ request, context });
     for await (const _ of port.stream({ prepared, context })) { /* consume */ }
     const bill = (await port.settleInvocation!({ prepared, context }))!;
-    assert.equal(bill.knownCostUsd, 5);
-    assert.deepEqual(bill.attempts.map(a => [a.status, a.costSource, a.costUsd]), [["failed", "configured_price", 2], ["failed", "configured_price", 3]]);
-    assert.equal(records.length, 2);
+    assert.equal(bill.knownCostUsd, 2);
+    assert.deepEqual(bill.attempts.map(a => [a.status, a.costSource, a.costUsd]), [["failed", "configured_price", 2]]);
+    assert.equal(records.length, 1);
   } finally { await router.shutdown(); }
 });
 
@@ -131,8 +132,8 @@ test("AgentLoop finishes fallback but blocks tools and further recovery after ag
   const { router } = fixture(async function* (req) {
     attempts++;
     if (req.provider === "primary") {
-      yield { type: "usage", usage: { inputTokens: 100, nativeCost: 0.2 } };
-      yield failure;
+      yield { type: "error", error: { provider: "primary", protocol: "openai", code: "model_not_found", status: 404,
+        message: "requested model does not exist", retryable: false } };
       return;
     }
     yield { type: "tool_call_start", id: "tool-1", name: "write_file" };

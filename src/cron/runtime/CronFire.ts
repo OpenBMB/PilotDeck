@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import type { CronResultDeliveryHandler, CronRunRecord, CronRunOutcome, CronTask } from "../protocol/types.js";
 import { resolveCronTimezone } from "../CronTimezone.js";
 import { computeNextRunAt } from "./CronSchedule.js";
@@ -118,7 +119,7 @@ export class CronFire {
             abortRequested = true;
             void this.deps.gateway
               .abortTurn({ sessionKey: task.sessionKey, runId, reason: "system:interaction_required" })
-              .catch(() => undefined);
+              .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronFire.ts:119 CronFire.runTask", caughtError, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger }); return undefined; });
           }
           continue;
         }
@@ -140,6 +141,7 @@ export class CronFire {
         }
       }
     } catch (caught) {
+      logCaughtError("src/cron/runtime/CronFire.ts:142 CronFire.runTask", caught, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
       if (!forcedFailure) {
         outcome = "failed";
         error = {
@@ -170,11 +172,8 @@ export class CronFire {
           error,
         })
         .catch((persistError: unknown) => {
-          this.deps.logger?.warn("cron run terminal record write failed", {
-            taskId: task.taskId,
-            runId,
-            error: persistError instanceof Error ? persistError.message : String(persistError),
-          });
+          logCaughtError("src/cron/runtime/CronFire.ts:160 CronFire.runTask", persistError, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
+
         });
       this.deps.onPhaseEvent?.({
         phase: outcome === "completed" ? "cron_completed" : "cron_failed",
@@ -186,18 +185,12 @@ export class CronFire {
         error,
       });
       await this.deliverResult(task, runId, outcome, assistantText, error).catch((deliveryError: unknown) => {
-        this.deps.logger?.warn("cron result delivery failed", {
-          taskId: task.taskId,
-          runId,
-          error: deliveryError instanceof Error ? deliveryError.message : String(deliveryError),
-        });
+        logCaughtError("src/cron/runtime/CronFire.ts:188 CronFire.runTask", deliveryError, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
+
       });
       await this.updateTaskAfterRun(task, runId, finishedAt, outcome).catch((updateError: unknown) => {
-        this.deps.logger?.warn("cron task post-run update failed", {
-          taskId: task.taskId,
-          runId,
-          error: updateError instanceof Error ? updateError.message : String(updateError),
-        });
+        logCaughtError("src/cron/runtime/CronFire.ts:195 CronFire.runTask", updateError, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
+
       });
     }
   }
@@ -206,11 +199,8 @@ export class CronFire {
     try {
       this.deps.onTurnEvent?.(task.sessionKey, task.channelKey, event);
     } catch (error) {
-      this.deps.logger?.warn("cron turn event delivery failed", {
-        taskId: task.taskId,
-        runId: task.lastRunId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logCaughtError("src/cron/runtime/CronFire.ts:208 CronFire.forwardTurnEvent", error, { sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
+
     }
   }
 

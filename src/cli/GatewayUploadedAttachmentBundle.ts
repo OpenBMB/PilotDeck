@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type {
   ChannelAttachment,
   UploadedAttachmentRef,
@@ -42,6 +43,7 @@ export class GatewayUploadedAttachmentBundle implements UploadedAttachmentResolv
         });
       }
     } catch (error) {
+      logCaughtError("cli/GatewayUploadedAttachmentBundle.GatewayUploadedAttachmentBundle.resolve:44", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       await releaseLeases(acquired);
       throw error;
     }
@@ -75,6 +77,7 @@ async function releaseLeases(leases: Array<{ lease: UploadArtifactLease }>): Pro
     try {
       await lease.release();
     } catch (error) {
+      logCaughtError("cli/GatewayUploadedAttachmentBundle.releaseLeases:77", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(error);
     }
   }

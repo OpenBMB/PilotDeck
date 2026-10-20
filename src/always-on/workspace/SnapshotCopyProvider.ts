@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { existsSync } from "node:fs";
 import { cp, mkdir, rm, stat } from "node:fs/promises";
 import { platform } from "node:os";
@@ -33,7 +34,8 @@ export class SnapshotCopyProvider implements WorkspaceProvider {
     try {
       const info = await stat(projectRoot);
       return info.isDirectory();
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:36 SnapshotCopyProvider.isApplicable", caughtError, {  });
       return false;
     }
   }
@@ -82,13 +84,13 @@ export class SnapshotCopyProvider implements WorkspaceProvider {
     if (platform() === "darwin") {
       const ok = await tryClonefile(source, target);
       if (ok) {
-        await pruneIgnored(target, ignores).catch(() => undefined);
+        await pruneIgnored(target, ignores).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:85 SnapshotCopyProvider.copy", caughtError, {  }); return undefined; });
         return "clonefile";
       }
     } else if (platform() === "linux") {
       const ok = await tryReflinkCopy(source, target);
       if (ok) {
-        await pruneIgnored(target, ignores).catch(() => undefined);
+        await pruneIgnored(target, ignores).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:91 SnapshotCopyProvider.copy", caughtError, {  }); return undefined; });
         return "reflink";
       }
     }
@@ -105,13 +107,13 @@ async function tryClonefile(source: string, target: string): Promise<boolean> {
   // `cp -c` triggers macOS clonefile when source/target live on the same APFS volume.
   return runCommand("cp", ["-c", "-R", source, target])
     .then((result) => result.exitCode === 0 && existsSync(target))
-    .catch(() => false);
+    .catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:106 tryClonefile", caughtError, {  }, { expected: true }); return false; });
 }
 
 async function tryReflinkCopy(source: string, target: string): Promise<boolean> {
   return runCommand("cp", ["--reflink=auto", "-R", source, target])
     .then((result) => result.exitCode === 0 && existsSync(target))
-    .catch(() => false);
+    .catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:112 tryReflinkCopy", caughtError, {  }, { expected: true }); return false; });
 }
 
 function isIgnored(filePath: string, root: string, ignores: Set<string>): boolean {
@@ -126,7 +128,7 @@ function isIgnored(filePath: string, root: string, ignores: Set<string>): boolea
 
 async function pruneIgnored(target: string, ignores: Set<string>): Promise<void> {
   for (const entry of ignores) {
-    await rm(resolve(target, entry), { recursive: true, force: true }).catch(() => undefined);
+    await rm(resolve(target, entry), { recursive: true, force: true }).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:129 pruneIgnored", caughtError, {  }); return undefined; });
   }
 }
 
@@ -143,7 +145,7 @@ async function estimateSize(root: string, ignores: Set<string>): Promise<number>
       const kb = Number.parseInt(tokens[0], 10);
       return Number.isFinite(kb) ? kb * 1024 : 0;
     })
-    .catch(() => 0);
+    .catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:139 estimateSize", caughtError, {  }); return 0; });
 }
 
 async function estimateSizeWindows(root: string, _ignores: Set<string>): Promise<number> {
@@ -154,7 +156,7 @@ async function estimateSizeWindows(root: string, _ignores: Set<string>): Promise
       const bytes = Number.parseInt(result.stdout.trim(), 10);
       return Number.isFinite(bytes) ? bytes : 0;
     })
-    .catch(() => 0);
+    .catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/SnapshotCopyProvider.ts:151 estimateSizeWindows", caughtError, {  }); return 0; });
 }
 
 type CommandResult = { exitCode: number; stdout: string; stderr: string };

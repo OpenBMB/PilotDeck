@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useAuth } from '../auth/context/AuthContext';
 import { SessionViewReadyContext, useSessionIndicators } from './useSessionIndicators';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -451,13 +452,14 @@ export default function AppShellV2() {
     try {
       const response = await api.deleteProject(target.name, true);
       if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        const body = (await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/app-shell/AppShellV2.tsx:454", __pilotdeckCaught); return  ({}); })) as { error?: string };
         throw new Error(body.error || t('uiText.httpFailed', { status: response.status }));
       }
       sidebarSharedProps.onProjectDelete?.(target.name);
       await refreshProjectsSilently();
       setDeleteTarget(null);
     } catch (err) {
+      logUiCatch("ui.ui/src/components/app-shell/AppShellV2.tsx:460", err);
       setDeleteError(err instanceof Error ? err.message : t('uiText.deleteProjectFailed'));
     } finally {
       setIsDeletingProject(false);
@@ -492,7 +494,7 @@ export default function AppShellV2() {
 	        : await api.deleteSession(project.name, session.id);
 
 	      if (!response.ok) {
-	        const body = (await response.json().catch(() => ({}))) as { error?: string };
+	        const body = (await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/app-shell/AppShellV2.tsx:495", __pilotdeckCaught); return  ({}); })) as { error?: string };
 	        throw new Error(body.error || t('uiText.httpFailed', { status: response.status }));
 	      }
 
@@ -502,6 +504,7 @@ export default function AppShellV2() {
 	      await refreshProjectsSilently();
 	      setDeleteSessionTarget(null);
 	    } catch (err) {
+      logUiCatch("ui.ui/src/components/app-shell/AppShellV2.tsx:504", err);
 	      setDeleteSessionError(err instanceof Error ? err.message : t('uiText.deleteSessionFailed'));
 	    } finally {
 	      setIsDeletingSession(false);

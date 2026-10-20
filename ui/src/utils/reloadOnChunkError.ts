@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 const RELOAD_MARKER = 'pilotdeck:chunk-load-reloaded';
 
 const CHUNK_ERROR_PATTERNS = [
@@ -23,7 +24,8 @@ export function reloadOnceForDynamicImportError(
   try {
     if (win.sessionStorage.getItem(RELOAD_MARKER) === '1') return false;
     win.sessionStorage.setItem(RELOAD_MARKER, '1');
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/reloadOnChunkError.ts:26", __pilotdeckCaught);
     // If sessionStorage is unavailable, still try one recovery reload.
   }
 
@@ -34,7 +36,8 @@ export function reloadOnceForDynamicImportError(
 export function clearDynamicImportReloadMarker(win: Pick<Window, 'sessionStorage'> = window): void {
   try {
     win.sessionStorage.removeItem(RELOAD_MARKER);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/reloadOnChunkError.ts:37", __pilotdeckCaught);
     // Ignore storage access failures.
   }
 }

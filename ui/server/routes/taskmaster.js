@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 /**
  * TASKMASTER API ROUTES
  * ====================
@@ -125,6 +126,7 @@ async function detectTaskMasterFolder(projectPath) {
                 };
             }
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:127", error);
             if (error.code === 'ENOENT') {
                 return {
                     hasTaskmaster: false,
@@ -149,6 +151,7 @@ async function detectTaskMasterFolder(projectPath) {
                 await fsPromises.access(filePath, fs.constants.R_OK);
                 fileStatus[file] = true;
             } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:151", error);
                 fileStatus[file] = false;
                 if (file === 'tasks/tasks.json') {
                     hasEssentialFiles = false;
@@ -302,6 +305,7 @@ router.get('/detect/:projectName', async (req, res) => {
         try {
             await fsPromises.access(projectPath, fs.constants.R_OK);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:304", error);
             return res.status(404).json({
                 error: 'Project path not accessible',
                 projectPath,
@@ -370,6 +374,7 @@ router.get('/detect-all', async (req, res) => {
                     try {
                         projectPath = await extractProjectDirectory(project.name);
                     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:372", error);
                         throw new Error(`Failed to extract project directory: ${error.message}`);
                     }
                 }
@@ -400,6 +405,7 @@ router.get('/detect-all', async (req, res) => {
                     mcp: mcpResult
                 };
             } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:402", error);
                 return {
                     projectName: project.name,
                     displayName: project.displayName,
@@ -472,6 +478,7 @@ router.get('/next/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:474", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -517,6 +524,7 @@ router.get('/next/:projectName', async (req, res) => {
                 try {
                     nextTaskData = JSON.parse(stdout);
                 } catch (parseError) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:519", parseError);
                     // If not JSON, treat as plain text
                     nextTaskData = { message: stdout.trim() };
                 }
@@ -581,6 +589,7 @@ router.get('/tasks/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:583", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -594,6 +603,7 @@ router.get('/tasks/:projectName', async (req, res) => {
         try {
             await fsPromises.access(tasksFilePath);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:596", error);
             return res.json({
                 projectName,
                 tasks: [],
@@ -696,6 +706,7 @@ router.get('/prd/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:698", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -708,6 +719,7 @@ router.get('/prd/:projectName', async (req, res) => {
         try {
             await fsPromises.access(docsPath, fs.constants.R_OK);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:710", error);
             return res.json({
                 projectName,
                 prdFiles: [],
@@ -788,6 +800,7 @@ router.post('/prd/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:790", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -857,6 +870,7 @@ router.get('/prd/:projectName/:fileName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:859", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -869,6 +883,7 @@ router.get('/prd/:projectName/:fileName', async (req, res) => {
         try {
             await fsPromises.access(filePath, fs.constants.R_OK);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:871", error);
             return res.status(404).json({
                 error: 'PRD file not found',
                 message: `File "${fileName}" does not exist`
@@ -922,6 +937,7 @@ router.delete('/prd/:projectName/:fileName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:924", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -934,6 +950,7 @@ router.delete('/prd/:projectName/:fileName', async (req, res) => {
         try {
             await fsPromises.access(filePath, fs.constants.F_OK);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:936", error);
             return res.status(404).json({
                 error: 'PRD file not found',
                 message: `File "${fileName}" does not exist`
@@ -982,6 +999,7 @@ router.post('/init/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:984", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -997,6 +1015,7 @@ router.post('/init/:projectName', async (req, res) => {
                 message: 'TaskMaster is already configured for this project'
             });
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:999", error);
             // Directory doesn't exist, we can proceed
         }
 
@@ -1080,6 +1099,7 @@ router.post('/add-task/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:1082", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -1178,6 +1198,7 @@ router.put('/update-task/:projectName/:taskId', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:1180", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -1307,6 +1328,7 @@ router.post('/parse-prd/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:1309", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`
@@ -1319,6 +1341,7 @@ router.post('/parse-prd/:projectName', async (req, res) => {
         try {
             await fsPromises.access(prdPath, fs.constants.F_OK);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:1321", error);
             return res.status(404).json({
                 error: 'PRD file not found',
                 message: `File "${fileName}" does not exist in .taskmaster/docs/`
@@ -1862,6 +1885,7 @@ router.post('/apply-template/:projectName', async (req, res) => {
         try {
             projectPath = await extractProjectDirectory(projectName);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/taskmaster.js:1864", error);
             return res.status(404).json({
                 error: 'Project not found',
                 message: `Project "${projectName}" does not exist`

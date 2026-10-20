@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { createPortal } from "react-dom";
 import { useFloatingPanel } from "../ui/useFloatingPanel";
 import { useModelMenuLayout } from "./useModelMenuLayout";
@@ -608,7 +609,7 @@ export default function ComposerV2({
         const data = await response.json();
         setSkills(Array.isArray(data?.items) ? data.items : []);
       })
-      .catch((error) => {
+      .catch((error) => { logUiCatch("ui/src/components/chat-v2/ComposerV2.tsx:595", error);
         if ((error as { name?: string })?.name !== "AbortError") setSkills([]);
       })
       .finally(() => {

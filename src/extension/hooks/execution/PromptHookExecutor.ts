@@ -1,4 +1,5 @@
 import type { PilotDeckHookInput } from "../protocol/input.js";
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { PilotDeckHookCommand } from "../protocol/settings.js";
 import { parseHookOutput } from "./parseHookOutput.js";
 import type { CommandHookExecutionResult } from "./CommandHookExecutor.js";
@@ -42,6 +43,7 @@ export class PromptHookExecutor {
         output: parseHookOutput(stdout),
       };
     } catch (error) {
+      logCaughtError("hook.prompt.execute", error, () => options.signal?.aborted ? "debug" : "warn", { sessionId: options.hookInput.sessionId });
       return {
         stdout: "",
         stderr: error instanceof Error ? error.message : String(error),

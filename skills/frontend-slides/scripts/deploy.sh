@@ -68,7 +68,7 @@ if [[ -f "$INPUT" && "$INPUT" == *.html ]]; then
 
     # Also copy any assets/ folder if it exists (common convention)
     if [[ -d "$PARENT_DIR/assets" ]]; then
-        cp -r "$PARENT_DIR/assets" "$DEPLOY_DIR/assets" 2>/dev/null || true
+        cp -r "$PARENT_DIR/assets" "$DEPLOY_DIR/assets" 2>/dev/null || { printf '%s\n' 'pilotdeck.catch level=warn operation=skills.frontend-slides.scripts.deploy.sh.fallback71' >&2 || :; true; }
     fi
 
     CLEANUP_TEMP=true
@@ -153,7 +153,10 @@ if ! $VERCEL_CMD whoami &>/dev/null 2>&1; then
     ok "Logged in to Vercel!"
 fi
 
-VERCEL_USER=$($VERCEL_CMD whoami 2>/dev/null || echo "unknown")
+VERCEL_USER=$($VERCEL_CMD whoami 2>/dev/null || {
+    printf '%s\n' 'pilotdeck.catch level=warn operation=slides.deploy.whoami' >&2 || :
+    echo "unknown"
+})
 ok "Logged in as: $VERCEL_USER"
 
 # ─── Step 3: Deploy ───────────────────────────────────────

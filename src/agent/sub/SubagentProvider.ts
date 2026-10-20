@@ -9,6 +9,7 @@ import type { SubagentDefinition } from "./builtinSubagentTypes.js";
 import type { CanonicalAssistantTextSummary } from "./types.js";
 import type { SubagentDescriptorData } from "./SubagentDescriptor.js";
 import type { AgentTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
+import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import type { AgentTurnResult } from "../protocol/result.js";
 import type { SessionEventDraft } from "../../session/events/SessionEventStore.js";
 
@@ -33,6 +34,10 @@ export type SidechainTranscriptWriter = {
   recordDurableMessage(sessionId: string, turnId: string, message: CanonicalMessage): void | Promise<void>;
   /** Writes the one-shot child terminal fact when the host persists it. */
   recordTurnResult?(sessionId: string, turnId: string, result: AgentTurnResult): void | Promise<void>;
+  /** Returns the writer-confirmed entries for one commit operation. */
+  queryCommitEntries?(operationId: string): Promise<readonly AgentTranscriptEntry[]>;
+  /** Exact writer owner used for commit attribution and receipt confirmation. */
+  commitWriter?: AgentTranscriptWriter;
   /** Native artifact path for legacy transcript links; opaque to providers. */
   transcriptRelativePath?: string;
   /**

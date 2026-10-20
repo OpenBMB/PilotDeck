@@ -11,6 +11,7 @@
  * are passed through to the gateway as normal messages.
  */
 
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway } from "../../../gateway/index.js";
 import { parseChatSearchArgs } from "../../../session/search/ChatSearchArgs.js";
 import { formatChatHistorySearchResults } from "../../../session/search/formatChatHistorySearch.js";
@@ -153,6 +154,7 @@ const commands: ChannelCommand[] = [
           await ctx.reply(`${result.code === 0 ? "✅" : "❌"} ${message}`);
         }
       } catch (error) {
+        logCaughtError("adapters/channel/protocol/ChannelCommandRegistry.commands:155", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         await ctx.reply(`❌ 更新失败：${error instanceof Error ? error.message : String(error)}`);
       }
     },
@@ -192,6 +194,7 @@ const commands: ChannelCommand[] = [
         ];
         await ctx.reply(lines.join("\n"));
       } catch (e) {
+        logCaughtError("adapters/channel/protocol/ChannelCommandRegistry.commands:194", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
         await ctx.reply(`获取状态失败: ${e instanceof Error ? e.message : String(e)}`);
       }
     },
@@ -291,7 +294,8 @@ export async function executeChannelCommand(
   try {
     await resolved.command.handler(ctx, resolved.arg);
   } catch (e) {
-    ctx.logger?.error?.(`command /${resolved.command.name} failed: ${e}`);
+    logCaughtError("adapters/channel/protocol/ChannelCommandRegistry.executeChannelCommand:293", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, ctx.logger);
+
     await ctx.reply(`命令执行失败: ${e instanceof Error ? e.message : String(e)}`);
   }
   return true;

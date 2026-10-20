@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import {
   createAlwaysOnManager,
   createStandaloneAlwaysOnControl,
@@ -175,6 +176,7 @@ export class ProjectAutomationBundle {
     try {
       await this.startGeneration(this.generation, { alwaysOnChanged: true, cronChanged: true });
     } catch (error) {
+      logCaughtError("cli/ProjectAutomationBundle.ProjectAutomationBundle.start:177", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       const cleanupError = await this.stopGeneration(this.generation, { alwaysOnChanged: true, cronChanged: true });
       throw combineFailure("Project automation startup failed.", error, cleanupError);
     }
@@ -231,6 +233,7 @@ export class ProjectAutomationBundle {
       this.publishGeneration(candidate);
       return this.status(candidate);
     } catch (error) {
+      logCaughtError("cli/ProjectAutomationBundle.ProjectAutomationBundle.reload:233", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       const candidateStopError = await this.stopGeneration(candidate, changes);
       try {
         const restored = this.stage(previous.config, previous, changes);
@@ -239,6 +242,7 @@ export class ProjectAutomationBundle {
         this.generation = restored;
         this.publishGeneration(restored);
       } catch (restoreError) {
+        logCaughtError("cli/ProjectAutomationBundle.ProjectAutomationBundle.reload:241", restoreError, () => restoreError instanceof Error && (restoreError.name === "AbortError" || restoreError.name === "SidecarAbortError") ? "debug" : "warn", {});
         this.generation = {
           config: input.config,
           alwaysOn: changes.alwaysOnChanged ? undefined : previous.alwaysOn,
@@ -340,6 +344,7 @@ export class ProjectAutomationBundle {
       try {
         await generation.cron.stop();
       } catch (error) {
+        logCaughtError("cli/ProjectAutomationBundle.ProjectAutomationBundle.stopGeneration:342", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         failures.push(error);
       }
     }
@@ -347,6 +352,7 @@ export class ProjectAutomationBundle {
       try {
         await generation.alwaysOn.stop();
       } catch (error) {
+        logCaughtError("cli/ProjectAutomationBundle.ProjectAutomationBundle.stopGeneration:349", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         failures.push(error);
       }
     }

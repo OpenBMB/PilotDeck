@@ -1,3 +1,5 @@
+import { logCaughtError } from "./catch-logging.js";
+
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import {
@@ -8,6 +10,7 @@ import {
 } from "./transport.js";
 import { HostedHookServer, type HostedHookConfig } from "./hook-server.js";
 import { PilotDeckMcpServerImpl } from "./mcp-server.js";
+import { sdkClientAssemblyRecords } from "./module-assembly.js";
 import { AbortError, PilotDeckError } from "./types.js";
 import type {
   CanUseTool,
@@ -187,6 +190,7 @@ function parseUserDialogFormSchema(value: unknown): PilotDeckUserDialogFormSchem
   try {
     return structuredClone(value) as PilotDeckUserDialogFormSchema;
   } catch (cause) {
+    logCaughtError("client.parseUserDialogFormSchema:190", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
     throw new PilotDeckError({
       code: "validation_error",
       message: "Gateway form dialog schema must be cloneable.",
@@ -747,9 +751,11 @@ function mapPublicMessage(raw: PilotDeckMessage, sessionId?: string): PilotDeckM
   };
   mapped.type = names[type] ?? (type.includes(".") ? type : "pilotdeck." + type);
   if (type === "turn_completed") {
-    mapped.status = "completed";
+    mapped.status = completionResult(mapped, {}).status;
     mapped.output = event.result;
     mapped.finishReason = event.finishReason;
+    if (event.resultType !== undefined) mapped.resultType = event.resultType;
+    if (event.errors !== undefined) mapped.errors = event.errors;
   }
   if (type === "error") mapped.status = "failed";
   if (type === "permission_denied") mapped.type = "permission.denied";
@@ -766,6 +772,80 @@ function mapPublicMessage(raw: PilotDeckMessage, sessionId?: string): PilotDeckM
     mapped.usage = Object.fromEntries(contextKeys.filter((key) => event[key] !== undefined).map((key) => [key, event[key]]));
   }
   return mapped;
+}
+
+const RESULT_TYPES = new Set(["success", "error", "aborted", "max_turns"]);
+
+function resultTypeOf(value: unknown): import("./types.js").PilotDeckResultType | undefined {
+  return typeof value === "string" && RESULT_TYPES.has(value)
+    ? value as import("./types.js").PilotDeckResultType
+    : undefined;
+}
+
+function resultErrorsOf(value: unknown): import("./types.js").PilotDeckResultError[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return undefined;
+  const errors: import("./types.js").PilotDeckResultError[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") return undefined;
+    const record = item as Record<string, unknown>;
+    if (typeof record.code !== "string" || typeof record.message !== "string"
+      || (record.userHint !== undefined && typeof record.userHint !== "string")) return undefined;
+    errors.push({
+      code: record.code,
+      message: record.message,
+      ...(record.details !== undefined ? { details: record.details } : {}),
+      ...(typeof record.userHint === "string" ? { userHint: record.userHint } : {}),
+    });
+  }
+  return errors;
+}
+
+function terminalResultMetadata(message: PilotDeckMessage): {
+  resultType?: import("./types.js").PilotDeckResultType;
+  errors?: import("./types.js").PilotDeckResultError[];
+  invalid: boolean;
+} {
+  const hasType = Object.prototype.hasOwnProperty.call(message, "resultType");
+  const hasErrors = Object.prototype.hasOwnProperty.call(message, "errors");
+  const resultType = hasType ? resultTypeOf(message.resultType) : undefined;
+  const errors = hasErrors ? resultErrorsOf(message.errors) : undefined;
+  return { resultType, errors, invalid: (hasType && resultType === undefined) || (hasErrors && errors === undefined) };
+}
+
+function completionResult(
+  message: PilotDeckMessage,
+  recovery: { sessionId?: string; runId?: string },
+  output?: unknown,
+): PilotDeckResult {
+  const metadata = terminalResultMetadata(message);
+  if (metadata.invalid) return { status: "result_unknown", recovery };
+  const fields = {
+    ...(metadata.resultType !== undefined ? { resultType: metadata.resultType } : {}),
+    ...(metadata.errors !== undefined ? { errors: metadata.errors } : {}),
+    ...(typeof message.finishReason === "string" ? { finishReason: message.finishReason } : {}),
+    usage: message.usage as Record<string, unknown> | undefined,
+  };
+  if (metadata.resultType === "aborted") {
+    return { status: "aborted", reason: String(message.finishReason ?? "gateway_abort"), ...fields };
+  }
+  if (metadata.resultType === "error" || metadata.resultType === "max_turns") {
+    const first = metadata.errors?.[0];
+    return {
+      status: "failed",
+      error: new PilotDeckError({
+        code: first?.code ?? (metadata.resultType === "max_turns" ? "agent_max_turns_reached" : "server_error"),
+        message: first?.message ?? (metadata.resultType === "max_turns" ? "Maximum number of turns reached." : "Gateway turn failed."),
+        details: first?.details,
+      }),
+      ...fields,
+    };
+  }
+  return { status: "completed", ...(output !== undefined ? { output } : {}), ...fields };
+}
+
+function completionIdentity(message: PilotDeckMessage): Record<string, unknown> {
+  return { resultType: message.resultType, errors: message.errors, finishReason: message.finishReason, usage: message.usage };
 }
 
 function durableRunOutput(events: Array<{ event?: Record<string, unknown> }>): unknown {
@@ -795,8 +875,9 @@ async function readDurableRunEvents(
   request: (method: string, params: Record<string, unknown>) => Promise<unknown>,
   reference: { sessionId: string; runId: string; projectKey?: string },
   lastSeq: number,
-): Promise<Array<{ event?: Record<string, unknown> }>> {
+): Promise<Array<{ event?: Record<string, unknown> }> | undefined> {
   const events: Array<{ event?: Record<string, unknown> }> = [];
+  const seen = new Map<number, Record<string, unknown>>();
   let afterSeq = 0;
   while (afterSeq < lastSeq) {
     const result = await request("run_events", {
@@ -805,15 +886,44 @@ async function readDurableRunEvents(
       ...(reference.projectKey !== undefined ? { projectKey: reference.projectKey } : {}),
       afterSeq,
       limit: 500,
-    }) as { events?: Array<{ event?: Record<string, unknown>; seq?: number }>; nextSeq?: number };
-    const page = result.events ?? [];
-    if (page.length === 0) break;
-    events.push(...page);
-    const nextSeq = result.nextSeq ?? page.at(-1)?.seq;
-    if (typeof nextSeq !== "number" || nextSeq <= afterSeq) break;
-    afterSeq = nextSeq;
+    }) as { events?: Array<{ event?: Record<string, unknown>; seq?: number }>; nextSeq?: number; gap?: boolean };
+    if (!result || result.gap || !Array.isArray(result.events) || result.events.length === 0) return undefined;
+    let sequence = afterSeq;
+    let previousPageSeq = 0;
+    for (const item of result.events) {
+      if (!item || typeof item !== "object") return undefined;
+      const seq = item.seq;
+      if (!Number.isSafeInteger(seq) || seq! < 1 || seq! > lastSeq || seq! <= previousPageSeq
+        || !item.event || typeof item.event !== "object" || Array.isArray(item.event)) return undefined;
+      previousPageSeq = seq!;
+      if (seq! <= afterSeq) {
+        if (!seen.has(seq!) || !sameRunEvent(seen.get(seq!), item.event)) return undefined;
+        continue;
+      }
+      if (seq !== sequence + 1) return undefined;
+      sequence = seq;
+      seen.set(seq, item.event);
+      events.push(item);
+    }
+    const nextSeq = result.nextSeq ?? result.events.at(-1)?.seq;
+    if (nextSeq !== sequence || sequence <= afterSeq) return undefined;
+    afterSeq = sequence;
   }
   return events;
+}
+
+function sameRunEvent(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
+      && left.every((value, index) => sameRunEvent(value, right[index]));
+  }
+  const leftRecord = left as Record<string, unknown>;
+  const rightRecord = right as Record<string, unknown>;
+  const keys = Object.keys(leftRecord);
+  return keys.length === Object.keys(rightRecord).length && keys.every(key =>
+    Object.prototype.hasOwnProperty.call(rightRecord, key) && sameRunEvent(leftRecord[key], rightRecord[key]));
 }
 
 function parsePendingUserDialog(message: PilotDeckMessage, sessionId: string): PilotDeckUserDialogRequest {
@@ -914,7 +1024,8 @@ function parseUserDialogChange(value: unknown, sessionId: string, projectKey?: s
       const request = parseUserDialogRecord(change.request as PilotDeckMessage, sessionId);
       if ("type" in request) return undefined;
       return { type: "requested", sessionId, ...project, request };
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("client.parseUserDialogChange:948", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionId });
       return undefined;
     }
   }
@@ -974,6 +1085,10 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   private done = false;
   private finalResult?: PilotDeckResult;
   private terminalSeen = false;
+  // A legacy error remains stable for abort/tail handling, but a host completion may refine it.
+  private legacyTerminalError?: PilotDeckError;
+  private legacyTerminalErrorRunId?: string;
+  private explicitCompletion?: Record<string, unknown>;
   private readonly outputChunks: string[] = [];
   private structuredOutput?: unknown;
   private readonly abortController: AbortController;
@@ -1009,6 +1124,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       ...connectionOptions(options),
       requestTimeoutMs: options.timeoutMs ?? 30_000,
     });
+    sdkClientAssemblyRecords("query", this.transport, this.transport instanceof GatewayTransport);
     this.prompt = prompt;
     this.thinkingDisplay = options.thinking?.type === "disabled" ? undefined : options.thinking?.display;
     this.abortListener = () => {
@@ -1019,7 +1135,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         this.transport.close();
         return;
       }
-      void this.interrupt().catch(() => this.close());
+      void this.interrupt().catch((caughtError: unknown) => { logCaughtError("client.PilotDeckQueryImpl:1054", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: options?.sessionId, runId: this?.runId })); return this.close(); });
     };
     if (this.options.abortController?.signal.aborted) this.abortListener();
     else this.options.abortController?.signal.addEventListener("abort", this.abortListener, { once: true });
@@ -1045,7 +1161,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         // is allowed to settle in the background.
         void this.closeHostedHooks();
         const ownedMcpServers = Object.values(this.options.mcpServers ?? {}).filter(isHostedMcpServer);
-        void Promise.allSettled(ownedMcpServers.map((server) => server.close()));
+        void Promise.allSettled(ownedMcpServers.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:1084", result.reason); return results; });
         return this.initializationTimeoutError;
       });
       return;
@@ -1054,13 +1170,16 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   private async initializeInternalWithoutTimeout(): Promise<void> {
+    this.assertInitializationActive();
     this.serverInfoSnapshot = await this.transport.connect();
+    this.assertInitializationActive();
     this.sessionKey = this.options.sessionId ?? this.options.resume;
     if (!this.sessionKey && this.options.continue) {
       const listed = await this.transport.request("list_sessions", {
         projectKey: this.options.projectKey,
         limit: 1,
       }) as GatewayListResult;
+      this.assertInitializationActive();
       this.sessionKey = listed.sessions?.[0]?.sessionKey ?? listed.sessions?.[0]?.sessionId;
     }
     if (this.options.resumeSessionAt !== undefined) {
@@ -1074,6 +1193,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         resumeAt: true,
         ...(this.options.resumeDropsTurn !== undefined ? { resumeDropsTurn: this.options.resumeDropsTurn } : {}),
       }) as { newSessionKey?: string };
+      this.assertInitializationActive();
       if (!forked.newSessionKey) throw new PilotDeckError({ code: "server_error", message: "Gateway did not return a resumed session id." });
       this.sessionKey = forked.newSessionKey;
     } else if (this.options.forkSession) {
@@ -1084,6 +1204,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         sessionKey: this.sessionKey,
         projectKey: this.options.projectKey,
       }) as GatewayMessagesResult;
+      this.assertInitializationActive();
       const forkPoint = [...(messages.messages ?? [])].reverse()
         .map((message) => String((message as any).entryId ?? (message as any).id ?? ""))
         .find(Boolean);
@@ -1093,6 +1214,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         projectKey: this.options.projectKey,
         fromEntryId: forkPoint,
       }) as { newSessionKey?: string };
+      this.assertInitializationActive();
       if (!forked.newSessionKey) throw new PilotDeckError({ code: "server_error", message: "Gateway did not return a forked session id." });
       this.sessionKey = forked.newSessionKey;
     }
@@ -1101,9 +1223,11 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         projectKey: this.options.projectKey,
         channelKey: this.options.channelKey ?? "api_server",
       }) as GatewaySessionResult;
+      this.assertInitializationActive();
       this.sessionKey = created.sessionKey;
     } else {
       await this.transport.request("resume_session", { sessionKey: this.sessionKey });
+      this.assertInitializationActive();
     }
     // An ephemeral session never has a listable or resumable transcript, so a
     // title has no durable surface. More importantly, rename_session writes
@@ -1114,9 +1238,11 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         projectKey: this.options.projectKey,
         value: this.options.title,
       });
+      this.assertInitializationActive();
     }
     if (this.options.mcpServers) {
       await this.setMcpServers(this.options.mcpServers);
+      this.assertInitializationActive();
     }
     const thinkingOverride = normalizeThinkingOption(this.options);
     if (thinkingOverride !== undefined) {
@@ -1124,11 +1250,15 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         sessionKey: this.sessionKey,
         thinking: thinkingOverride,
       });
+      this.assertInitializationActive();
     }
     const prompt = typeof this.prompt === "string" ? this.prompt : await collectPrompt(this.prompt);
+    this.assertInitializationActive();
     const modelOverride = this.options.model ? await this.resolveModelOverride(this.options.model) : undefined;
+    this.assertInitializationActive();
     const explicitTools = Array.isArray(this.options.tools) ? this.options.tools : undefined;
     const hostedHooks = await this.startHostedHooks();
+    this.assertInitializationActive();
     const explicitSessionConfig = sdkSessionConfig(this.options, hostedHooks);
     // A current Gateway may apply host-owned defaults only to sessions that
     // entered through the SDK protocol. Preserve compatibility with older
@@ -1166,6 +1296,13 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     });
     this.runId = this.requestedRunId;
     this.stream = events[Symbol.asyncIterator]();
+  }
+
+  private assertInitializationActive(): void {
+    if (this.initializationTimeoutError) throw this.initializationTimeoutError;
+    if (this.done || this.abortController.signal.aborted) {
+      throw new PilotDeckError({ code: "transport_error", message: "SDK query initialization was stopped." });
+    }
   }
 
   async next(): Promise<IteratorResult<PilotDeckMessage>> {
@@ -1206,25 +1343,57 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         await this.handleUserDialog(mapped);
       }
       if (mapped.type === "result") {
-        if (this.terminalSeen) return this.next();
+        const metadata = terminalResultMetadata(mapped);
+        const wrongRun = mapped.runId !== undefined && ((this.runId !== undefined && mapped.runId !== this.runId)
+          || (this.legacyTerminalErrorRunId !== undefined && mapped.runId !== this.legacyTerminalErrorRunId));
+        if (metadata.invalid || wrongRun || (metadata.resultType !== undefined && this.explicitCompletion
+          && !sameRunEvent(this.explicitCompletion, completionIdentity(mapped)))) {
+          this.terminalSeen = true;
+          this.legacyTerminalError = undefined;
+          this.finalResult = { status: "result_unknown", recovery: { sessionId: this.sessionKey, runId: this.runId } };
+          mapped.status = "result_unknown";
+          return { done: false, value: mapped };
+        }
+        if (this.terminalSeen && (!this.legacyTerminalError || metadata.resultType === undefined)) return this.next();
         this.terminalSeen = true;
         this.latestUsage = asRecord(mapped.usage) as import("./types.js").PilotDeckUsage;
-        this.finalResult = { status: "completed", output: this.structuredOutput ?? (this.outputChunks.length ? this.outputChunks.join("") : undefined), usage: this.latestUsage, finishReason: mapped.finishReason as string | undefined };
+        const output = this.structuredOutput ?? (this.outputChunks.length ? this.outputChunks.join("") : undefined);
+        this.finalResult = completionResult(mapped, { sessionId: this.sessionKey, runId: this.runId }, output);
+        if (metadata.resultType !== undefined) this.explicitCompletion = structuredClone(completionIdentity(mapped));
+        this.legacyTerminalError = undefined;
+        this.legacyTerminalErrorRunId = undefined;
         await this.flushMirror();
       }
       if (mapped.type === "error") {
-        if (this.terminalSeen) return this.next();
-        this.terminalSeen = true;
         const code = String(mapped.code ?? "server_error");
+        if (this.terminalSeen && (!this.legacyTerminalError || code !== "result_unknown")) return this.next();
+        if (mapped.runId !== undefined && this.runId !== undefined && mapped.runId !== this.runId) {
+          this.terminalSeen = true;
+          this.legacyTerminalError = undefined;
+          this.finalResult = { status: "result_unknown", recovery: { sessionId: this.sessionKey, runId: this.runId } };
+          return { done: false, value: mapped };
+        }
         const error = new PilotDeckError({ code, message: String(mapped.message ?? "Gateway error"), details: asRecord(mapped.detail) });
-        this.finalResult = { status: code === "result_unknown" ? "result_unknown" : "failed", ...(code === "result_unknown" ? { recovery: { sessionId: this.sessionKey, runId: this.runId } } : { error }) } as PilotDeckResult;
+        this.terminalSeen = true;
+        if (code === "result_unknown") {
+          this.legacyTerminalError = undefined;
+          this.finalResult = { status: "result_unknown", recovery: { sessionId: this.sessionKey, runId: this.runId } };
+        } else {
+          this.legacyTerminalError = error;
+          this.legacyTerminalErrorRunId = mapped.runId;
+          this.finalResult = { status: "failed", error };
+        }
         await this.flushMirror();
       }
       return { done: false, value: mapped };
     } catch (error) {
+      logCaughtError("client.PilotDeckQueryImpl.next:1277", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this?.sessionKey, runId: this?.runId }));
+      const aborted = this.done && this.finalResult?.status === "aborted";
       this.done = true;
       await this.closeHostedHooks();
       const mapped = mapError(error);
+      if (aborted) return { done: true, value: undefined as never };
+      if (this.terminalSeen && this.finalResult) throw mapped;
       if (!this.terminalSeen && (mapped.code === "transport_error" || mapped.code === "timeout")) {
         this.finalResult = { status: "result_unknown", recovery: { sessionId: this.sessionKey, runId: this.runId } };
       } else {
@@ -1238,7 +1407,8 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     while (!this.done) {
       try {
         await this.next();
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("client.PilotDeckQueryImpl.result:1297", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this?.sessionKey, runId: this?.runId }));
         // The async iterator remains capable of surfacing the original error
         // to callers; result() is the stable Claude-like terminal facade and
         // returns recovery/failed state instead of throwing transport errors.
@@ -1329,9 +1499,20 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   async abort(reason = "abort"): Promise<void> {
+    if (this.done || this.terminalSeen) return;
+    if (!this.stream) {
+      this.done = true;
+      this.terminalSeen = true;
+      this.finalResult = { status: "aborted", reason };
+      this.abortController.abort();
+      this.transport.close();
+      await this.closeHostedHooks();
+      return;
+    }
     await this.initialize();
-    if (!this.sessionKey || this.done) return;
+    if (!this.sessionKey || this.done || this.terminalSeen) return;
     await this.transport.request("abort_turn", { sessionKey: this.sessionKey, runId: this.runId, reason });
+    if (this.terminalSeen) return;
     this.terminalSeen = true;
     this.done = true;
     this.finalResult = { status: "aborted", reason };
@@ -1550,11 +1731,18 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       const snapshot = await this.transport.request("usage_snapshot", {
         projectKey: this.options.projectKey,
         ...(this.sessionKey ? { sessionKey: this.sessionKey } : {}),
-      }) as { aggregate?: Record<string, unknown>; scope?: "session" | "project" };
-      const aggregate = snapshot.aggregate ?? {};
+      }) as {
+        aggregate?: Record<string, unknown>;
+        scope?: "session" | "project";
+        sessionId?: string;
+        availability?: "available" | "unavailable";
+      };
+      const aggregate = snapshot.availability === "unavailable" ? {} : snapshot.aggregate ?? {};
       return {
         ...aggregate,
         scope: snapshot.scope,
+        ...(snapshot.sessionId !== undefined ? { sessionId: snapshot.sessionId } : {}),
+        ...(snapshot.availability !== undefined ? { availability: snapshot.availability } : {}),
         inputTokens: aggregate.totalInputTokens,
         outputTokens: aggregate.totalOutputTokens,
         totalCostUsd: aggregate.totalCost,
@@ -1673,14 +1861,17 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     if (!this.sessionKey) throw new PilotDeckError({ code: "validation_error", message: "Query session is not initialized." });
     let newlyStarted: PilotDeckMcpServer[] = [];
     try {
-      const prepared = await prepareGatewayMcpServers(servers, this.options.gatewayUrl);
+      const prepared = await prepareGatewayMcpServers(servers, this.options.gatewayUrl, () => {
+        if (!this.stream) this.assertInitializationActive();
+      });
       newlyStarted = prepared.newlyStarted;
-      if (this.initializationTimeoutError) throw this.initializationTimeoutError;
+      if (!this.stream) this.assertInitializationActive();
       const result = await this.transport.request("set_mcp_servers", {
         sessionKey: this.sessionKey,
         projectKey: this.options.projectKey,
         servers: prepared.servers,
       }) as PilotDeckMcpSetResult & { errors?: Array<{ name: string; error: string }> };
+      if (!this.stream) this.assertInitializationActive();
       if (Array.isArray(result.errors) && result.errors.length > 0 && this.options.strictMcpConfig === true) {
         throw new PilotDeckError({
           code: "validation_error",
@@ -1691,11 +1882,12 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       this.options.mcpServers = { ...servers };
       return result;
     } catch (error) {
+      logCaughtError("client.PilotDeckQueryImpl.setMcpServers:1763", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this?.sessionKey, runId: this?.runId }));
       // A strict configuration is all-or-nothing. Close only endpoints this
       // call brought up; callers that supplied an already-running endpoint
       // retain ownership of it.
-      if (this.options.strictMcpConfig === true || this.initializationTimeoutError) {
-        await Promise.allSettled(newlyStarted.map((server) => server.close()));
+      if (this.options.strictMcpConfig === true || this.initializationTimeoutError || this.done) {
+        await Promise.allSettled(newlyStarted.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:1775", result.reason); return results; });
       }
       throw error;
     }
@@ -1739,6 +1931,14 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     if (!this.options.hooks || Object.keys(this.options.hooks).length === 0) return undefined;
     const server = this.hostedHookServer ??= new HostedHookServer(this.options.hooks);
     const endpoint = await server.start(this.options.hookServer);
+    try {
+      this.assertInitializationActive();
+    } catch (error) {
+      logCaughtError("client.PilotDeckQueryImpl.startHostedHooks:1814", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this?.sessionKey, runId: this?.runId }));
+      await server.close();
+      if (this.hostedHookServer === server) this.hostedHookServer = undefined;
+      throw error;
+    }
     if (isLoopbackHttpUrl(endpoint.url) && !isLoopbackGatewayUrl(this.options.gatewayUrl)) {
       await server.close();
       this.hostedHookServer = undefined;
@@ -1766,6 +1966,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         projectKey: this.options.projectKey,
       });
     } catch (cause) {
+      logCaughtError("client.PilotDeckQueryImpl.deleteEphemeralSession:1845", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this?.sessionKey, runId: this?.runId }));
       this.ephemeralSessionDeleted = false;
       throw mapError(cause);
     }
@@ -1793,6 +1994,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     try {
       decision = await this.permissionHandler(String(message.toolName), payload, context);
     } catch (cause) {
+      logCaughtError("client.PilotDeckQueryImpl.handlePermission:1872", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: requestId, sessionId: context?.sessionId, runId: context?.runId }));
       await this.transport.request("permission_decide", { sessionKey: this.sessionKey, requestId, decision: "deny", remember: false, reason: "SDK permission callback failed." });
       throw new PilotDeckError({ code: "permission_callback_error", message: "The SDK permission callback failed; the tool request was denied.", cause });
     }
@@ -1849,6 +2051,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
           : { type: "cancelled", reason: result.action };
       }
     } catch (cause) {
+      logCaughtError("client.PilotDeckQueryImpl.handleElicitation:1928", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: requestId, sessionId: this?.sessionKey, runId: this?.runId }));
       await this.transport.request("elicitation_respond", { sessionKey: this.sessionKey, requestId, answer: { type: "cancelled", reason: "SDK elicitation callback failed." } });
       throw new PilotDeckError({ code: "elicitation_callback_error", message: "The SDK elicitation callback failed; the request was cancelled.", cause });
     }
@@ -1951,13 +2154,14 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         throw new PilotDeckError({ code: "conflict", message: `User dialog ${requestId} is no longer pending.` });
       }
     } catch (cause) {
+      logCaughtError("client.PilotDeckQueryImpl.handleUserDialog:2030", cause, "warn", () => ({ requestId: requestId, sessionId: this?.sessionKey, runId: this?.runId }));
       if (cause instanceof PilotDeckError && cause.code === "conflict") throw cause;
       await this.transport.request("user_dialog_respond", {
         sessionKey: this.sessionKey,
         ...(this.options.projectKey ? { projectKey: this.options.projectKey } : {}),
         requestId,
         result: { behavior: "cancelled", reason: "SDK user dialog callback failed." },
-      }).catch(() => undefined);
+      }).catch((caughtError: unknown) => { logCaughtError("client.PilotDeckQueryImpl.handleUserDialog:2032", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: requestId, sessionId: this?.sessionKey, runId: this?.runId })); return undefined; });
       throw new PilotDeckError({
         code: "user_dialog_callback_error",
         message: "The SDK user dialog callback failed; the dialog was cancelled.",
@@ -1969,6 +2173,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   private async requestOptional(method: string, params: unknown, tolerateUnavailable = false): Promise<unknown> {
     try { await this.initialize(); return await this.transport.request(method, params); }
     catch (error) {
+      logCaughtError("client.PilotDeckQueryImpl.requestOptional:2048", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this?.sessionKey, runId: this?.runId }));
       const mapped = mapError(error);
       if (tolerateUnavailable && mapped.code === "unsupported_capability") return undefined;
       throw mapped;
@@ -2017,7 +2222,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     const batch = this.mirrorQueue.splice(0);
     this.mirrorFlush = this.mirrorFlush.then(async () => {
       try { await store.append({ projectKey, sessionId }, batch); }
-      catch { /* best-effort mirror; Gateway transcript remains authoritative */ }
+      catch (caughtError) { logCaughtError("client.PilotDeckQueryImpl.flushMirror:2097", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: sessionId, runId: this?.runId })); /* best-effort mirror; Gateway transcript remains authoritative */ }
     });
     await this.mirrorFlush;
   }
@@ -2602,16 +2807,19 @@ type PreparedGatewayMcpServers = {
 async function prepareGatewayMcpServers(
   servers: Record<string, PilotDeckMcpServerConfig>,
   gatewayUrl: string | undefined,
+  assertActive?: () => void,
 ): Promise<PreparedGatewayMcpServers> {
   validateOptions({ mcpServers: servers });
   const nativeServers: Record<string, GatewayMcpTransportConfig> = {};
   const newlyStarted: PilotDeckMcpServer[] = [];
   try {
     for (const [name, server] of Object.entries(servers)) {
+      assertActive?.();
       if (isHostedMcpServer(server)) {
         const wasStarted = server.config !== undefined;
         const endpoint = await server.start();
         if (!wasStarted) newlyStarted.push(server);
+        assertActive?.();
         if (isLoopbackHttpUrl(endpoint.url) && !isLoopbackGatewayUrl(gatewayUrl)) {
           throw new PilotDeckError({
             code: "unsupported_capability",
@@ -2630,7 +2838,8 @@ async function prepareGatewayMcpServers(
     }
     return { servers: nativeServers, newlyStarted };
   } catch (error) {
-    await Promise.allSettled(newlyStarted.map((server) => server.close()));
+    logCaughtError("client.prepareGatewayMcpServers:2712", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+    await Promise.allSettled(newlyStarted.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:2727", result.reason); return results; });
     throw error;
   }
 }
@@ -2681,7 +2890,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, onTimeout: () =>
     const timer = setTimeout(() => reject(onTimeout()), timeoutMs);
     promise.then(
       (value) => { clearTimeout(timer); resolve(value); },
-      (error) => { clearTimeout(timer); reject(error); },
+      (error) => { logCaughtError("client.withTimeout:2775", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}); clearTimeout(timer); reject(error); },
     );
   });
 }
@@ -2756,9 +2965,11 @@ export function createQueryWithTransport(
 
 export async function createWarmQuery(options: PilotDeckOptions): Promise<PilotDeckWarmQuery> {
   const transport = new GatewayTransport({ ...connectionOptions(options), requestTimeoutMs: options.timeoutMs ?? 30_000 });
+  sdkClientAssemblyRecords("warm-query", transport, true);
   try {
     await connectWarmTransport(transport, options.loadTimeoutMs);
   } catch (error) {
+    logCaughtError("client.createWarmQuery:2842", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: options?.sessionId }));
     transport.close();
     throw error;
   }
@@ -2778,9 +2989,11 @@ export async function createWarmQueryWithTransport(
   transport: GatewayTransportClient,
   initializeTimeoutMs?: number,
 ): Promise<PilotDeckWarmQuery> {
+  sdkClientAssemblyRecords("warm-query", transport, transport instanceof GatewayTransport);
   try {
     await connectWarmTransport(transport, initializeTimeoutMs ?? options.loadTimeoutMs);
   } catch (error) {
+    logCaughtError("client.createWarmQueryWithTransport:2865", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: options?.sessionId }));
     transport.close();
     throw error;
   }
@@ -3070,6 +3283,7 @@ class PilotDeckLastTurnReplacementImpl implements PilotDeckLastTurnReplacement {
         this.phase = "rolled_back";
       },
       (error) => {
+        logCaughtError("client.PilotDeckLastTurnReplacementImpl.rollback:3165", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this?.sessionId, runId: this?.runId }));
         this.phase = "prepared";
         this.rollbackInFlight = undefined;
         throw error;
@@ -3224,6 +3438,7 @@ export function createPilotDeckClientWithTransportFactory(
 ): PilotDeckClient {
   const merged = (options?: PilotDeckOptions) => ({ ...defaults, ...(options ?? {}) });
   const transport = createTransport();
+  sdkClientAssemblyRecords("control", transport, transport instanceof GatewayTransport);
   let closed = false;
   const assertOpen = () => {
     if (closed) throw new PilotDeckError({ code: "transport_error", message: "PilotDeck client is closed." });
@@ -3259,7 +3474,8 @@ export function createPilotDeckClientWithTransportFactory(
           await store.delete({ projectKey: effectiveProjectKey, sessionId, subpath });
         }
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("client.createPilotDeckClientWithTransportFactory.deleteMirror:3345", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionId });
       // The Gateway delete committed. A mirror cleanup failure must not make it look unsuccessful.
     }
   };
@@ -3449,29 +3665,44 @@ export function createPilotDeckClientWithTransportFactory(
         };
       },
       result: async (input) => {
-        const reference = validateRunReference(input.sessionId, input.runId);
+        const reference = { ...validateRunReference(input.sessionId, input.runId), projectKey: input.projectKey ?? defaults.projectKey };
         const record = await request("run_get", {
           sessionKey: reference.sessionId,
           runId: reference.runId,
           projectKey: input.projectKey ?? defaults.projectKey,
         }) as Record<string, unknown> | undefined;
         if (!record) return { status: "result_unknown", recovery: { sessionId: reference.sessionId, runId: reference.runId } };
+        const unknown: PilotDeckResult = { status: "result_unknown", recovery: { sessionId: reference.sessionId, runId: reference.runId } };
         const terminal = record.result as Record<string, unknown> | undefined;
-        if (record.state === "aborted") return { status: "aborted", reason: "gateway_abort" };
+        if (record.state === "interrupted") return unknown;
+        if (record.state === "aborted" && terminal?.type !== "turn_completed") return { status: "aborted", reason: "gateway_abort" };
         if (terminal?.type === "turn_completed") {
-          let output: unknown;
-          if (Number.isSafeInteger(record.lastSeq) && Number(record.lastSeq) > 0) {
-            const events = await readDurableRunEvents(request, reference, Number(record.lastSeq));
-            output = durableRunOutput(events);
+          const metadata = terminalResultMetadata(terminal as PilotDeckMessage);
+          if (metadata.invalid) return { status: "result_unknown", recovery: { sessionId: reference.sessionId, runId: reference.runId } };
+          if (record.state === "aborted" && metadata.resultType === undefined) return { status: "aborted", reason: "gateway_abort" };
+          if (!Number.isSafeInteger(record.lastSeq) || Number(record.lastSeq) < 1) {
+            return { status: "result_unknown", recovery: { sessionId: reference.sessionId, runId: reference.runId } };
           }
-          return {
-            status: "completed",
-            ...(output !== undefined ? { output } : {}),
-            usage: terminal.usage as Record<string, unknown> | undefined,
-            finishReason: terminal.finishReason as string | undefined,
-          };
+          const events = await readDurableRunEvents(request, reference, Number(record.lastSeq));
+          if (!events) return { status: "result_unknown", recovery: { sessionId: reference.sessionId, runId: reference.runId } };
+          const output = durableRunOutput(events);
+          if (metadata.resultType !== undefined) {
+            const expected = metadata.resultType === "success" ? "completed" : metadata.resultType === "aborted" ? "aborted" : "failed";
+            const tail = events.at(-1)?.event;
+            if (record.state !== expected || !tail || tail.type !== "turn_completed"
+              || (terminal.runId !== undefined && terminal.runId !== reference.runId)
+              || (tail.runId !== undefined && tail.runId !== reference.runId)
+              || !sameRunEvent(completionIdentity(tail as PilotDeckMessage), completionIdentity(terminal as PilotDeckMessage))) return unknown;
+            for (const { event } of events) {
+              if (event?.type === "error" && event.code === "result_unknown") return unknown;
+              if (event?.type === "turn_completed" && Object.prototype.hasOwnProperty.call(event, "resultType")
+                && !sameRunEvent(completionIdentity(event as PilotDeckMessage), completionIdentity(terminal as PilotDeckMessage))) return unknown;
+            }
+          } else if (record.state === "aborted") return { status: "aborted", reason: "gateway_abort" };
+          return completionResult(terminal as PilotDeckMessage, { sessionId: reference.sessionId, runId: reference.runId }, output);
         }
         if (terminal?.type === "error") {
+          if (terminal.code === "result_unknown") return unknown;
           return { status: "failed", error: new PilotDeckError({ code: String(terminal.code ?? "server_error"), message: String(terminal.message ?? "Gateway run failed") }) };
         }
         return { status: "result_unknown", recovery: { sessionId: reference.sessionId, runId: reference.runId } };
@@ -3596,8 +3827,9 @@ export function createPilotDeckClientWithTransportFactory(
           }
           return result;
         } catch (error) {
+          logCaughtError("client.createPilotDeckClientWithTransportFactory:3682", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionId }));
           if (input.strict === true) {
-            await Promise.allSettled(newlyStarted.map((server) => server.close()));
+            await Promise.allSettled(newlyStarted.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:3703", result.reason); return results; });
           }
           throw error;
         }
@@ -3664,7 +3896,8 @@ export function createPilotDeckClientWithTransportFactory(
           if (!change) return;
           try {
             listener(change);
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("client.createPilotDeckClientWithTransportFactory:3751", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionId });
             // Application listeners cannot affect Gateway-owned dialog state.
           }
         });
@@ -3778,7 +4011,8 @@ export function createPilotDeckClientWithTransportFactory(
               requestId: payload.requestId,
               ...(payload.request !== undefined ? { request: parsePermissionRequest(payload.request, 0) } : {}),
             });
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("client.createPilotDeckClientWithTransportFactory:3865", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionId });
             // Application listeners cannot affect Gateway-owned permission state.
           }
         });
@@ -3899,7 +4133,7 @@ function awaitWithSignal<T>(value: Promise<T>, signal: AbortSignal | undefined, 
     signal.addEventListener("abort", onAbort, { once: true });
     void value.then(
       (result) => { signal.removeEventListener("abort", onAbort); resolve(result); },
-      (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+      (error) => { logCaughtError("client.awaitWithSignal:4003", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}); signal.removeEventListener("abort", onAbort); reject(error); },
     );
   });
 }
@@ -3969,12 +4203,12 @@ function isHostedMcpServer(server: PilotDeckMcpServerConfig): server is PilotDec
 function isLoopbackGatewayUrl(value: string | undefined): boolean {
   if (!value) return false;
   try { return isLoopbackHost(new URL(value).hostname); }
-  catch { return false; }
+  catch (caughtError) { logCaughtError("client.isLoopbackGatewayUrl:4056", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return false; }
 }
 
 function isLoopbackHttpUrl(value: string): boolean {
   try { return isLoopbackHost(new URL(value).hostname); }
-  catch { return false; }
+  catch (caughtError) { logCaughtError("client.isLoopbackHttpUrl:4061", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return false; }
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -4013,7 +4247,8 @@ async function deleteSessionMirror(sessionId: string, options: Pick<PilotDeckOpt
         await store.delete({ projectKey: options.projectKey, sessionId, subpath });
       }
     }
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("client.deleteSessionMirror:4100", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionId });
     // A failed local cleanup cannot turn a committed Gateway deletion into a failure.
   }
 }

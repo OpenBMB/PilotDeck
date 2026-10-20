@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { bindModuleRequestAbort, moduleUpstreamSignal } from '../module-request-abort.js';
 import express from 'express';
 
@@ -54,7 +55,8 @@ function bindingFor(config, user, operation) {
     const url = new URL(endpoint);
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid endpoint');
     origin = url.origin;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/staffdeck-copy.js:57", __pilotdeckCaught);
     throw new CopyError(501, 'COPY_ENDPOINT_INVALID', 'StaffDeck copy endpoint is invalid.');
   }
   return { origin, tenantId, actorUserId, targetAgentId, token, timeoutMs: Number(binding.timeoutMs) || 10_000 };
@@ -68,7 +70,7 @@ async function officialRequest(binding, method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: moduleUpstreamSignal(binding.signal, binding.timeoutMs),
   });
-  const payload = await response.json().catch(() => undefined);
+  const payload = await response.json().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/routes/staffdeck-copy.js:71", __pilotdeckCaught); return  undefined; });
   if (!response.ok) {
     throw new CopyError(response.status, 'COPY_UPSTREAM_REJECTED',
       typeof payload?.detail === 'string' ? payload.detail : `StaffDeck copy request failed (${response.status}).`);
@@ -91,6 +93,7 @@ async function verifyFormalUser(binding) {
   try {
     user = await officialRequest(binding, 'GET', '/api/auth/me');
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/staffdeck-copy.js:93", error);
     if (error?.status === 401 || error?.status === 403) {
       throw new CopyError(error.status, 'COPY_IDENTITY_REJECTED', 'StaffDeck rejected the configured user credential.');
     }
@@ -175,6 +178,7 @@ export function createStaffDeckCopyRouter({ loadConfig }) {
         });
       return res.json({ result });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/staffdeck-copy.js:177", error);
       const status = Number.isInteger(error?.status) ? error.status : 502;
       return res.status(status).json({ error: { code: error?.code || 'COPY_UPSTREAM_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) } });
     }

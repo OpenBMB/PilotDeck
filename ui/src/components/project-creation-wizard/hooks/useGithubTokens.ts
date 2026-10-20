@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchGithubTokenCredentials } from '../data/workspaceApi';
 import type { GithubTokenCredential } from '../types';
@@ -42,6 +43,7 @@ export const useGithubTokens = ({
           onAutoSelectToken(String(activeTokens[0].id));
         }
       } catch (error) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/hooks/useGithubTokens.ts:44", error);
         if (!isDisposed) {
           setLoadError(error instanceof Error ? error.message : 'Failed to load GitHub tokens');
         }

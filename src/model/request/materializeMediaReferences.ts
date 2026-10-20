@@ -5,6 +5,7 @@ import type {
   CanonicalMessage,
 } from "../protocol/canonical.js";
 import { cloneMessages, messageContent } from "../protocol/clone.js";
+import { logCatch } from "../../telemetry/catchLog.js";
 
 export type MediaReferenceMaterializationDiagnostic = {
   code:
@@ -61,6 +62,7 @@ async function materializeBlock(
     }
     return materialized;
   } catch (error) {
+    logCatch("warn", "model.media_reference.materialize", error);
     diagnostics.push({
       code: "media_reference_materialization_failed",
       path: block.path,

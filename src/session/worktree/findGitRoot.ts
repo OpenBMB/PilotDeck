@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { stat } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import { LRUMap } from "./LRUMap.js";
@@ -62,7 +63,9 @@ async function hasGit(dir: string): Promise<boolean> {
   try {
     const stats = await stat(join(dir, ".git"));
     return stats.isDirectory() || stats.isFile();
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/worktree/findGitRoot.ts:65 hasGit", caughtError, {},
+      { expected: ["ENOENT", "ENOTDIR"].includes((caughtError as NodeJS.ErrnoException | null)?.code ?? "") });
     return false;
   }
 }

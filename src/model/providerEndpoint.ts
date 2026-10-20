@@ -1,4 +1,5 @@
 export type ProviderEndpointProtocol = "openai" | "openai-responses" | "anthropic" | "google";
+import { logCatch } from "../telemetry/catchLog.js";
 
 const VERSION_SEGMENT_PATTERN = /^v\d+(?:beta\d*)?$/i;
 
@@ -17,7 +18,8 @@ function uniqueUrls(urls: string[]): string[] {
 function getPathSegments(baseUrl: string): string[] {
   try {
     return new URL(baseUrl).pathname.split("/").filter(Boolean);
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.provider_endpoint.parse_url", error);
     return [];
   }
 }

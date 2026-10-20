@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import type { AgentInput } from "../../agent/index.js";
 import type { CanonicalContentBlock } from "../../model/index.js";
@@ -184,7 +185,8 @@ async function collectRegisteredAttachmentReadFiles(
       if (info.kind !== "file") continue;
       allowed.add(resolve(attachment.path));
       allowed.add(resolve(await port.realpath(attachment.path)));
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("gateway/dialog/GatewayAttachmentTurnComposer.collectRegisteredAttachmentReadFiles:187", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       // Missing or inaccessible attachments are handled by attachment resolution diagnostics.
     }
   }

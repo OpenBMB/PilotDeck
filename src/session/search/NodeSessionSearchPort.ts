@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { createReadStream } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -67,7 +68,7 @@ export async function searchNodeSessionHistory(options: SessionSearchInput): Pro
   return { query, matches, truncated, sessionsScanned: sessionFiles.length };
 }
 
-type SessionFileTarget = { path: string; projectKey?: string };
+type SessionFileTarget = { path: string; projectKey?: string; expectedSessionId?: string };
 
 type SearchableLine = {
   role: SessionSearchRole;
@@ -115,6 +116,7 @@ async function collectSessionFiles(options: {
         `${sanitizeSessionIdForPath(options.sessionId)}.jsonl`,
       ),
       projectKey: projectRoot,
+      expectedSessionId: options.sessionId,
     }];
   }
 
@@ -129,7 +131,8 @@ async function collectSessionFiles(options: {
   let projectIds: string[];
   try {
     projectIds = await readdir(resolve(options.pilotHome, "projects"));
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/search/NodeSessionSearchPort.ts:133 collectSessionFiles", caughtError, { sessionId: options.sessionId });
     return [];
   }
 
@@ -152,7 +155,8 @@ async function listJsonlFiles(
   let names: string[];
   try {
     names = await readdir(chatDir);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/search/NodeSessionSearchPort.ts:156 listJsonlFiles", caughtError, { projectKey: projectKey });
     return [];
   }
 
@@ -189,6 +193,7 @@ async function searchSessionFile(
   const stream = createReadStream(file.path, { encoding: "utf8" });
   const reader = createInterface({ input: stream, crlfDelay: Infinity });
   let lineNumber = 0;
+  let durableSessionId = file.expectedSessionId;
 
   for await (const line of reader) {
     lineNumber += 1;
@@ -196,11 +201,16 @@ async function searchSessionFile(
     let entry: Record<string, unknown>;
     try {
       entry = JSON.parse(line) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/search/NodeSessionSearchPort.ts:201 searchSessionFile", caughtError, {  });
       continue;
     }
 
     const sessionId = typeof entry.sessionId === "string" ? entry.sessionId : file.path;
+    durableSessionId ??= sessionId;
+    if (sessionId !== durableSessionId || `${sanitizeSessionIdForPath(sessionId)}.jsonl` !== file.path.split(/[\\/]/).pop()) {
+      throw new Error("Session search transcript identity conflict");
+    }
     const createdAt = typeof entry.createdAt === "string" ? entry.createdAt : "";
     for (const item of extractSearchableLines(entry)) {
       if (roleFilter !== "all" && item.role !== roleFilter) continue;
@@ -225,9 +235,9 @@ function extractSearchableLines(entry: Record<string, unknown>): SearchableLine[
     const text = extractCanonicalText(entry.messages);
     return text ? [{ role: "user", text, createdAt }] : [];
   }
-  if ((entry.type === "assistant_message" || entry.type === "durable_message") && isRecord(entry.message)) {
+  if ((entry.type === "assistant_message" || entry.type === "durable_message" || entry.type === "tool_result_message") && isRecord(entry.message)) {
     const text = extractCanonicalText([entry.message]);
-    return text ? [{ role: "assistant", text, createdAt }] : [];
+    return text ? [{ role: entry.message.role === "user" ? "user" : "assistant", text, createdAt }] : [];
   }
   return [];
 }

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { loadPilotConfig } from "../../src/pilot/config/loadPilotConfig.js";
 import {
   listModelCatalog,
   validateExplicitModelSelection,
@@ -115,4 +116,23 @@ model:
   const result = listModelCatalog({ projectKey: "/project" }, env);
   const mini = result.items.find((item) => item.id === "openai/gpt-4o-mini");
   assert.deepEqual(mini?.capabilities.speed, { type: "enum", values: [0, 1] });
+});
+
+test("captured catalog config stays on its generation while omitted config loads current env", async t => {
+  const pilotHome = await mkdtemp(join(tmpdir(), "pilotdeck-captured-catalog-"));
+  t.after(() => rm(pilotHome, { recursive: true, force: true }));
+  const path = join(pilotHome, "pilotdeck.yaml");
+  const yaml = (model: string) => `schemaVersion: 1\nagent:\n  model: custom/${model}\nmodel:\n  providers:\n    custom:\n      protocol: openai\n      url: https://example.test/v1\n      apiKey: fixture\n      models:\n        ${model}: {}\n`;
+  const env = { ...process.env, PILOT_HOME: pilotHome };
+  await writeFile(path, yaml("captured"));
+  const captured = loadPilotConfig({ env }).config;
+  await writeFile(path, yaml("current"));
+  const supplied = listModelCatalog({ projectKey: "/project" }, env, captured);
+  assert.ok(supplied.items.some(item => item.id === "custom/captured"));
+  assert.equal(supplied.items.some(item => item.id === "custom/current"), false);
+  assert.deepEqual(supplied.defaultSelection, { mode: "model", provider: "custom", model: "captured" });
+  const legacy = listModelCatalog({ projectKey: "/project" }, env);
+  assert.ok(legacy.items.some(item => item.id === "custom/current"));
+  assert.equal(legacy.items.some(item => item.id === "custom/captured"), false);
+  assert.deepEqual(legacy.defaultSelection, { mode: "model", provider: "custom", model: "current" });
 });

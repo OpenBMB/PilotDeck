@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import type { AgentError, AgentEvent, AgentTurnResult } from "../../agent/index.js";
 import {
   flattenToolResultBlockText,
@@ -563,7 +564,18 @@ function mapSubagentModelEvent(
 function mapTurnCompleted(result: AgentTurnResult): GatewayEvent[] {
   const events: GatewayEvent[] = [];
   if (result.structuredOutput !== undefined) events.push({ type: "structured_output", payload: result.structuredOutput });
-  events.push({ type: "turn_completed", usage: result.usage, finishReason: result.stopReason });
+  events.push({
+    type: "turn_completed",
+    usage: result.usage,
+    finishReason: result.stopReason,
+    resultType: result.type,
+    ...(result.errors !== undefined ? { errors: result.errors.map(error => ({
+      code: error.code,
+      message: error.message,
+      ...(error.details !== undefined ? { details: error.details } : {}),
+      ...(error.userHint !== undefined ? { userHint: error.userHint } : {}),
+    })) } : {}),
+  });
   return events;
 }
 
@@ -571,7 +583,8 @@ function previewUnknown(value: unknown): string | undefined {
   if (value === undefined) return undefined;
   try {
     return JSON.stringify(value);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("gateway/client/GatewayAgentEventProjector.previewUnknown:574", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return String(value);
   }
 }
@@ -628,7 +641,8 @@ function numberOrUndefined(value: unknown): number | undefined {
 function safeJsonStringify(value: unknown): string | undefined {
   try {
     return JSON.stringify(value);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("gateway/client/GatewayAgentEventProjector.safeJsonStringify:631", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return String(value);
   }
 }

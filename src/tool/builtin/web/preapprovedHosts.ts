@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 /**
  * Pre-approved hosts list for `web_fetch`.
  * Hosts on this list bypass the per-domain user-approval prompt because
@@ -201,7 +202,7 @@ export function isPreapprovedUrl(url: string): boolean {
   try {
     const parsed = new URL(url);
     return isPreapprovedHost(parsed.hostname, parsed.pathname);
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.builtin.web.preapprovedHosts.isPreapprovedUrl.catch204", caughtError);
     return false;
   }
 }

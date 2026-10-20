@@ -1,3 +1,4 @@
+import { logDesktopCatch } from "./catchLogging";
 import type { BrowserWindow, OpenDialogOptions, OpenDialogReturnValue } from 'electron';
 import path from 'node:path';
 
@@ -50,7 +51,7 @@ export async function assignSelectedFiles(owner: BrowserWindow, inputId: string,
     const { nodeIds } = await debuggerApi.sendCommand('DOM.getSearchResults', { searchId, fromIndex: 0, toIndex: 1 });
     await debuggerApi.sendCommand('DOM.setFileInputFiles', { nodeId: nodeIds[0], files });
   } finally {
-    if (searchId) await debuggerApi.sendCommand('DOM.discardSearchResults', { searchId }).catch(() => {});
+    if (searchId) await debuggerApi.sendCommand('DOM.discardSearchResults', { searchId }).catch((caughtError) => { logDesktopCatch("warn", "filePicker.assignSelectedFiles.catch53", caughtError); });
     if (!alreadyAttached && debuggerApi.isAttached()) debuggerApi.detach();
   }
 }

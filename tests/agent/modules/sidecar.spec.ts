@@ -734,14 +734,14 @@ test("sidecar terminal preserves the AgentLoop error instead of replacing it wit
   });
 });
 
-test("sidecar emits result_unknown when a capability acknowledgement is fenced", async () => {
+for (const code of ["RESULT_UNKNOWN", "AGENT_LOOP_RESULT_UNKNOWN"]) test(`sidecar preserves ${code} when an acknowledgement is fenced`, async () => {
   const input = new PassThrough();
   const output = new PassThrough();
   const lines = collectLines(output);
   const factory: SidecarExecutionFactory = () => ({
     loop: {
       async *run() {
-        throw Object.assign(new Error("host lost the capability acknowledgement"), { code: "RESULT_UNKNOWN" });
+        throw Object.assign(new Error("host lost the capability acknowledgement"), { code });
       },
     } as unknown as AgentLoop,
     input: {} as never,
@@ -762,9 +762,9 @@ test("sidecar emits result_unknown when a capability acknowledgement is fenced",
 
   const terminal = lines.find((message) => message.kind === "event" && message.final === true);
   assert.equal(terminal?.outcome, "result_unknown");
-  assert.equal(terminal?.code, "RESULT_UNKNOWN");
+  assert.equal(terminal?.code, code);
   assert.deepEqual(terminal?.error, {
-    code: "RESULT_UNKNOWN",
+    code,
     message: "host lost the capability acknowledgement",
   });
 });

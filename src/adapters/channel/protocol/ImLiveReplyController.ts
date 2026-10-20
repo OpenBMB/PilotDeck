@@ -1,4 +1,5 @@
 import type { GatewayEvent } from "../../../gateway/index.js";
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { isVisibleFailureStatusDetail } from "../../../status/agentStatus.js";
 
 export type ImLiveReplyHandle = unknown;
@@ -953,6 +954,7 @@ export class ImLiveReplyController<Handle = ImLiveReplyHandle> {
   }
 
   private reportTransportError(error: unknown, phase: ImLiveReplyTransportErrorPhase): void {
+    logCaughtError(`channel.liveReply.${phase}`, error);
     this.onTransportError?.(error, phase);
   }
 }

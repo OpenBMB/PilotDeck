@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 import { PUBLIC_HOST_WIRE_OPERATIONS } from '../../src/composition/publicHostWire.js';
 
 /** Uses the existing Gateway origin/token; no new runtime or browser secret. */
@@ -22,7 +23,8 @@ export async function createRemoteHostCapabilities({ url, token, principal, sign
     const contentType = response.headers.get('content-type');
     if (contentType?.startsWith('text/event-stream') || contentType?.startsWith('application/x-ndjson')) return { status: response.status, headers, body: response.body };
     const rawBody = await response.text();
-    let body = rawBody; try { body = JSON.parse(rawBody); } catch { /* Preserve original non-JSON body. */ }
+    let body = rawBody; try { body = JSON.parse(rawBody); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-host-remote-transport.mjs:25", __pilotdeckCaught); /* Preserve original non-JSON body. */ }
     return { status: response.status, headers, body, rawBody };
   } });
 }

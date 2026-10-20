@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 /**
  * Ordered application shutdown for the `pilotdeck server` composition root.
  * It deliberately does not own server/channel/session state; those providers
@@ -48,6 +49,7 @@ export class PilotDeckServerShutdownBundle {
     try {
       await stop();
     } catch (error) {
+      logCaughtError("cli/PilotDeckServerShutdownBundle.PilotDeckServerShutdownBundle.stopStep:50", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(error);
     }
   }

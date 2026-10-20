@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useEffect, useRef } from 'react';
 import type { DesktopCommand, DesktopMenuState } from '../../../shared/desktopCommands';
 import { hasFindShortcutTarget } from '../../contexts/FindShortcutContext';
@@ -106,7 +107,7 @@ export function useDesktopCommands(options: {
       root.removeAttribute('data-desktop-integrated');
       root.removeAttribute('data-desktop-toolbar');
       root.style.removeProperty('--desktop-sidebar-width');
-      void bridge.setMenuState!({ ready: false, blocked: false, canNewConversation: false, hasProject: false, canFind: false, sidebarVisible: false }).catch(() => {});
+      void bridge.setMenuState!({ ready: false, blocked: false, canNewConversation: false, hasProject: false, canFind: false, sidebarVisible: false }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/desktop/useDesktopCommands.ts:109", __pilotdeckCaught); });
     };
   }, []);
   useEffect(() => { window.dispatchEvent(new Event('pilotdeck:refresh-menu')); }, [

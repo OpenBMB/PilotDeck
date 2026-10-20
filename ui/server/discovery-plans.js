@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 /**
  * Thin adapter — delegates all discovery-plan business logic to
  * `src/always-on/web/DiscoveryPlanService.ts`.
@@ -125,6 +126,7 @@ export async function applyWorkCycle(projectName, cycleId) {
       projectName,
     });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/discovery-plans.js:127", err);
     await getService().updateCycleExecution(projectName, cycleId, {
       status: 'failed',
     });

@@ -401,7 +401,9 @@ export type GatewayUsageSnapshotInput = { sessionKey?: string; projectKey?: stri
 export type GatewayUsageSnapshotResult = {
   scope: "session" | "project";
   sessionId?: string;
-  aggregate: {
+  /** Missing means the server has not declared snapshot availability. */
+  availability?: "available" | "unavailable";
+  aggregate?: {
     totalRequests: number;
     totalInputTokens: number;
     totalOutputTokens: number;
@@ -414,7 +416,9 @@ export type GatewayUsageSnapshotResult = {
     perTier: Record<string, number>;
     perRole: Record<string, number>;
     /** Number of requests grouped by the provenance of their cost amount. */
-    costSources: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown", number>>;
+    costSources: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown" | "unknown", number>>;
+    /** Missing means completeness is unknown; numeric amounts are known subtotals. */
+    completeness?: { unknownUsageCount: number; unknownCostCount: number; legacyUnknownCount: number };
   };
   requests?: Array<{
     turnId?: string;
@@ -422,8 +426,9 @@ export type GatewayUsageSnapshotResult = {
     model: string;
     role?: "main" | "subagent";
     usage: Record<string, unknown>;
+    usageSource?: "provider" | "estimated" | "unknown";
     cost?: { input: number; output: number; cacheRead: number; total: number };
-    costSource?: "provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown";
+    costSource?: "provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown" | "unknown";
     startedAt: string;
     endedAt: string;
   }>;
@@ -438,7 +443,9 @@ export type GatewayModelUsageRole = {
   totalTokens: number;
   totalCost: number;
   /** Number of requests grouped by the provenance of their cost amount. */
-  costSources: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown", number>>;
+  costSources: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown" | "unknown", number>>;
+  /** Missing means completeness is unknown; totalCost is a known subtotal. */
+  completeness?: { unknownUsageCount: number; unknownCostCount: number; legacyUnknownCount: number };
 };
 
 /** Gateway-owned per-model accounting. Costs use the same native/provider pricing path as Router stats. */
@@ -452,6 +459,8 @@ export type GatewayModelUsageSnapshotInput = GatewayUsageSnapshotInput;
 export type GatewayModelUsageSnapshotResult = {
   scope: "session" | "project";
   sessionId?: string;
+  /** Empty models with unavailable does not mean known zero usage. */
+  availability?: "available" | "unavailable";
   models: GatewayModelUsage[];
 };
 
@@ -760,7 +769,14 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
         memory: number;
       };
     }
-  | { type: "turn_completed"; usage: TurnUsage; finishReason: AgentTurnResult["stopReason"] | string }
+  | {
+      type: "turn_completed";
+      usage: TurnUsage;
+      finishReason: AgentTurnResult["stopReason"] | string;
+      /** Host-owned terminal classification; optional for old Gateways. */
+      resultType?: AgentTurnResult["type"];
+      errors?: AgentTurnResult["errors"];
+    }
   | { type: "agent_status"; event: string; detail?: Record<string, unknown> }
   | {
       type: "error";
@@ -1220,6 +1236,8 @@ export type GatewayCapability =
   | "user_dialog_list"
   | "permission_list"
   | "memory_list"
+  | "entities_query"
+  | "execution_entities_query"
   | "snapshot_list"
   | "snapshot_get"
   | "snapshot_restore"
@@ -1546,6 +1564,8 @@ export interface Gateway {
   listPermissions?(input: GatewayListPermissionsInput): Promise<GatewayListPermissionsResult>;
   memoryList?(input: GatewayMemoryListInput): Promise<GatewayMemoryListResult>;
   memoryWipe?(input: GatewayMemoryWipeInput): Promise<GatewayMemoryWipeResult>;
+  entitiesQuery?(input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery): Promise<import("../../agent/runtime/observation/EntityTracking.js").EntityHistory>;
+  executionEntitiesQuery?(input: { sessionKey: string }): Promise<import("../../sandbox/SessionExecutionTracking.js").ExecutionEntityHistory>;
   snapshotList?(input: GatewaySnapshotListInput): Promise<GatewaySnapshotListResult>;
   snapshotGet?(input: GatewaySnapshotGetInput): Promise<GatewaySnapshotGetResult>;
   snapshotRestore?(input: GatewaySnapshotRestoreInput): Promise<GatewaySnapshotRestoreResult>;

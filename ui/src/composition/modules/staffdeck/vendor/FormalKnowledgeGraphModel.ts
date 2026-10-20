@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import type { KnowledgeConceptRead } from './types';
 
 export const KNOWLEDGE_GRAPH_NODE_LIMIT = 500;
@@ -158,7 +159,7 @@ export function resolveKnowledgeLink(
   let pathname = target.split('#', 1)[0]?.split('?', 1)[0] || '';
   try {
     pathname = decodeURIComponent(pathname);
-  } catch {
+  } catch (__pilotdeckCaught) { logUiCatch("ui/src/composition/modules/staffdeck/vendor/FormalKnowledgeGraphModel.ts:161", __pilotdeckCaught);
     // Keep malformed URI text so it is reported as unresolved instead of crashing the graph.
   }
   if (!pathname) return { kind: 'internal', conceptId: sourceConceptId };

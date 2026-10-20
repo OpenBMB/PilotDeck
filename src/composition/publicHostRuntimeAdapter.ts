@@ -5,6 +5,7 @@
  * task state machine, or permission context.
  */
 import { ModelRequestError, ModelProviderError } from "../model/protocol/errors.js";
+import { logCaughtError } from "./catchLogging.js";
 import type { PublicCapabilityResponse, PublicHostCapabilityProvider, PublicHostPrincipal } from "./nativeHostCapabilityProvider.js";
 
 type AbortOptions = { signal?: AbortSignal; principal: PublicHostPrincipal };
@@ -155,6 +156,7 @@ export function createRuntimeHostCapabilityProvider(selection: PublicRuntimePort
           return unavailable(operation, port);
       }
     } catch (error) {
+      logCaughtError(`host.runtime.${operation}`, error, () => options.signal?.aborted ? "debug" : "warn");
       if (options.signal?.aborted) return { status: 499, body: { code: "PUBLIC_HOST_CANCELLED" } };
       if (error instanceof ModelRequestError) return { status: 400, body: { code: error.code, message: error.message, details: error.details } };
       if (error instanceof ModelProviderError) return { status: error.error.status ?? 502, body: error.error };

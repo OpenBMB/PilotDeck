@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { readFile, stat } from "node:fs/promises";
 import type { AgentTranscriptDiagnostic, AgentTranscriptEntry } from "./TranscriptEntry.js";
 
@@ -31,6 +32,7 @@ export async function readTranscript(path: string, options: ReadTranscriptOption
     }
     content = await readFile(path, "utf8");
   } catch (error) {
+    logCaughtError("src/session/transcript/TranscriptReader.ts:33 readTranscript", error, {  }, { expected: isNotFoundError(error) });
     if (isNotFoundError(error)) {
       return {
         entries: [],
@@ -68,6 +70,7 @@ export async function readTranscript(path: string, options: ReadTranscriptOption
         });
       }
     } catch (error) {
+      logCaughtError("src/session/transcript/TranscriptReader.ts:70 readTranscript", error, {  });
       diagnostics.push({
         code: "transcript_line_invalid",
         severity: "error",

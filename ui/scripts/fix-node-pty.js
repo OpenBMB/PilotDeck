@@ -18,6 +18,29 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const require = createRequire(import.meta.url);
 
+const SAFE_ERROR_FIELD_MAX_LENGTH = 64;
+
+function normalizeErrorField(value) {
+  if (typeof value !== 'string' || value.length === 0) return 'unavailable';
+  const normalized = value.replace(/[^A-Za-z0-9_.:-]/g, '_').slice(0, SAFE_ERROR_FIELD_MAX_LENGTH);
+  return normalized.length > 0 ? normalized : 'unavailable';
+}
+
+function readSafeErrorField(error, key) {
+  try {
+    return normalizeErrorField(error?.[key]);
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function safeErrorDetails(error) {
+  const details = { name: readSafeErrorField(error, 'name') };
+  const code = readSafeErrorField(error, 'code');
+  if (code !== 'unavailable') details.code = code;
+  return details;
+}
+
 /**
  * Locate `node-pty`'s installation directory.
  *
@@ -30,7 +53,10 @@ function resolveNodePtyDir() {
   try {
     const pkgJsonPath = require.resolve('node-pty/package.json');
     return path.dirname(pkgJsonPath);
-  } catch {
+  } catch (error) {
+    console.debug('[postinstall] node-pty package resolution fell back to the legacy path', {
+      ...safeErrorDetails(error),
+    });
     return path.join(__dirname, '..', 'node_modules', 'node-pty');
   }
 }
@@ -76,11 +102,15 @@ async function fixSpawnHelper() {
       console.log(`[postinstall] Fixed permissions for ${spawnHelperPath}`);
     } catch (err) {
       // File doesn't exist or other error - ignore
-      if (err.code !== 'ENOENT') {
-        console.warn(`[postinstall] Warning: Could not fix ${spawnHelperPath}: ${err.message}`);
+      if (readSafeErrorField(err, 'code') === 'ENOENT') {
+        console.debug(`[postinstall] node-pty spawn-helper is absent at ${spawnHelperPath}`);
+      } else {
+        console.warn(`[postinstall] Warning: Could not fix ${spawnHelperPath}`, safeErrorDetails(err));
       }
     }
   }
 }
 
-fixSpawnHelper().catch(console.error);
+fixSpawnHelper().catch((error) => {
+  console.error('[postinstall] Failed to fix node-pty spawn-helper', safeErrorDetails(error));
+});

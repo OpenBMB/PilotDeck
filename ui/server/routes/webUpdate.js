@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +25,7 @@ export function createWebUpdateRouter(service = createWebUpdateService()) {
       send({ stage: 'complete', status: 'success', message: 'Update prepared. Restart to apply.' });
       res.end();
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/webUpdate.js:26", error);
       if (res.destroyed) return;
       if (!res.headersSent) {
         res.status(error.statusCode || 500).json({ reason: error.reason || 'applyFailed', message: error.message });

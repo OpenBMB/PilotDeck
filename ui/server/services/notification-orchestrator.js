@@ -1,4 +1,5 @@
 import webPush from 'web-push';
+import { logUiServerCatch } from '../utils/catchLog.js';
 import { notificationPreferencesDb, pushSubscriptionsDb, sessionNamesDb } from '../database/db.js';
 
 const KIND_TO_PREF_KEY = {
@@ -162,6 +163,7 @@ async function sendWebPush(userId, event) {
   // Clean up gone subscriptions (410 Gone or 404)
   results.forEach((result, index) => {
     if (result.status === 'rejected') {
+      logUiServerCatch('ui.server.notifications.web_push', result.reason);
       const statusCode = result.reason?.statusCode;
       if (statusCode === 410 || statusCode === 404) {
         pushSubscriptionsDb.removeSubscription(subscriptions[index].endpoint);

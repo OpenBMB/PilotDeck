@@ -1,5 +1,38 @@
 import type { PilotDeckHookEvent } from "./events.js";
 
+/** Host-owned parent and dispatch identity; not a handler idempotency receipt. */
+export type HookExecutionIdentity = Readonly<{
+  sessionId: string;
+  turnId?: string;
+  runId: string;
+  operationId: string;
+  requestId?: string;
+  messageId?: string;
+  idempotencyKey?: string;
+}>;
+
+export function copyHookExecutionIdentity(
+  execution: HookExecutionIdentity | undefined,
+  scope: { sessionId: string; turnId?: unknown },
+): HookExecutionIdentity | undefined {
+  if (execution === undefined) return undefined;
+  if (!execution || typeof execution !== "object" || Array.isArray(execution)) {
+    throw new TypeError("Hook execution identity must be an object.");
+  }
+  const copy: Record<string, string> = {};
+  for (const field of ["sessionId", "runId", "operationId", "turnId", "requestId", "messageId", "idempotencyKey"] as const) {
+    const value = execution[field];
+    if (value === undefined && field !== "sessionId" && field !== "runId" && field !== "operationId") continue;
+    if (typeof value !== "string" || !value.trim()) throw new TypeError(`Hook execution identity requires a non-empty ${field}.`);
+    copy[field] = value;
+  }
+  if (copy.sessionId !== scope.sessionId) throw new TypeError("Hook execution session does not match its host scope.");
+  if (copy.turnId !== undefined && scope.turnId !== undefined && copy.turnId !== scope.turnId) {
+    throw new TypeError("Hook execution turn does not match its host scope.");
+  }
+  return Object.freeze(copy) as HookExecutionIdentity;
+}
+
 export type PilotDeckHookBaseInput = {
   sessionId: string;
   transcriptPath: string;

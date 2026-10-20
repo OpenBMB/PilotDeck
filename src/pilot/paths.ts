@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { findCanonicalProjectRoot } from "../session/worktree/findCanonicalProjectRoot.js";
+import { logLoopCatch } from "../agent/loop/catchLogging.js";
 
 export type PilotPathEnv = Record<string, string | undefined>;
 
@@ -130,7 +131,8 @@ function findStoredProjectId(projectRoot: string, pilotHome: string): string | n
       let marker: string;
       try {
         marker = readFileSync(markerPath, "utf8").trim();
-      } catch {
+      } catch (error) {
+        logLoopCatch("pilot:project-marker-read", error, "debug");
         continue;
       }
       if (!marker || normalizeProjectPathForMarkerComparison(marker) !== target) {
@@ -140,11 +142,13 @@ function findStoredProjectId(projectRoot: string, pilotHome: string): string | n
         if (statSync(marker).isDirectory()) {
           return entry.name;
         }
-      } catch {
+      } catch (error) {
+        logLoopCatch("pilot:project-marker-stat", error, "debug");
         continue;
       }
     }
-  } catch {
+  } catch (error) {
+    logLoopCatch("pilot:project-storage-scan", error, "debug");
     return null;
   }
   return null;

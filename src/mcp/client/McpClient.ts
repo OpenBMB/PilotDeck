@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 /**
  * `McpClient` — single-server façade around `@modelcontextprotocol/sdk`'s
  * `Client`. Implements behaviours M1, M2, M3, M5, M6, M14, M15, M16 from
@@ -108,7 +109,7 @@ export class McpClient {
     this.connectPromise = this.runConnect();
     try {
       await this.connectPromise;
-    } catch (err) {
+    } catch (err) { logCatch("warn", "mcp.client.McpClient.start.catch111", err, { serverId: this.spec.id });
       this.connectPromise = null;
       throw err;
     }
@@ -133,7 +134,7 @@ export class McpClient {
             this.spec.id,
           ),
       );
-    } catch (err) {
+    } catch (err) { logCatch("warn", "mcp.client.McpClient.runConnect.catch136", err, { serverId: this.spec.id });
       this.status = "error";
       throw err instanceof McpClientError
         ? err
@@ -271,7 +272,7 @@ export class McpClient {
   private async callWithReconnect<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
-    } catch (err) {
+    } catch (err) { logCatch("warn", "mcp.client.McpClient.callWithReconnect.catch274", err, { serverId: this.spec.id });
       if (this.isSessionExpired(err) && !this.reconnectInFlight) {
         this.reconnectInFlight = true;
         try {
@@ -330,13 +331,13 @@ export class McpClient {
     void (async () => {
       try {
         await oldClient?.close();
-      } catch {
+      } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.recycleTransportAfterTimeout.catch333", caughtError, { serverId: this.spec.id });
         // best effort — the subprocess may already be wedged
       }
       if (oldDir) {
         try {
           rmSync(oldDir, { recursive: true, force: true });
-        } catch {
+        } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.recycleTransportAfterTimeout.catch339", caughtError, { serverId: this.spec.id });
           // best effort cleanup
         }
       }
@@ -349,7 +350,7 @@ export class McpClient {
     this.listToolsCache = null;
     try {
       await this.client?.close();
-    } catch {
+    } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.reconnect.catch352", caughtError, { serverId: this.spec.id });
       // ignore close errors during reconnect
     }
     this.client = null;
@@ -361,7 +362,7 @@ export class McpClient {
   async close(): Promise<void> {
     try {
       await this.client?.close();
-    } catch {
+    } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.close.catch364", caughtError, { serverId: this.spec.id });
       // best effort
     }
     this.client = null;
@@ -372,7 +373,7 @@ export class McpClient {
     if (this.perSessionDir) {
       try {
         rmSync(this.perSessionDir, { recursive: true, force: true });
-      } catch { /* best effort cleanup */ }
+      } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.close.catch375", caughtError, { serverId: this.spec.id });  /* best effort cleanup */ }
       this.perSessionDir = null;
     }
   }
@@ -411,6 +412,7 @@ function withTimeout<T>(
         resolve(v);
       },
       (e) => {
+        logCatch("warn", "mcp.client.withTimeout.rejection", e);
         clearTimeout(timer);
         reject(e);
       },

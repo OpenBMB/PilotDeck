@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import type { CodeRuntimePort, CodeRuntimeRequest, CodeRuntimeResult } from "./CodeRuntimePort.js";
@@ -60,7 +61,7 @@ async function resolveNodeExecutable(
       let child: ReturnType<typeof spawn>;
       try {
         child = spawn(candidate, ["--version"], { env, stdio: "ignore" });
-      } catch {
+      } catch (caughtError) { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.available.catch63", caughtError);
         resolve(false);
         return;
       }
@@ -68,10 +69,10 @@ async function resolveNodeExecutable(
         child.removeAllListeners();
         resolve(value);
       };
-      child.once("error", () => finish(false));
+      child.once("error", (caughtError) => { logCatch("debug", "tool.execution-world.NodeCodeRuntimePort.error72", caughtError); return finish(false); });
       child.once("exit", (code) => finish(code === 0));
       signal?.addEventListener("abort", () => {
-        try { child.kill("SIGTERM"); } catch { /* already exited */ }
+        try { child.kill("SIGTERM"); } catch (caughtError) { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.available.catch74", caughtError, {}, ["ESRCH"]);  /* already exited */ }
         finish(false);
       }, { once: true });
     });
@@ -90,7 +91,7 @@ function runNodeCodeRuntime(request: CodeRuntimeRequest): Promise<CodeRuntimeRes
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });
-    } catch (error) {
+    } catch (error) { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.runNodeCodeRuntime.catch93", error);
       reject(error);
       return;
     }
@@ -116,7 +117,7 @@ function runNodeCodeRuntime(request: CodeRuntimeRequest): Promise<CodeRuntimeRes
       clearTimeout(timeout);
       request.signal?.removeEventListener("abort", onAbort);
     };
-    child.once("error", (error) => {
+    child.once("error", (error) => { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.error120", error);
       if (settled) return;
       settled = true;
       stopObserving();
@@ -135,7 +136,10 @@ function runNodeCodeRuntime(request: CodeRuntimeRequest): Promise<CodeRuntimeRes
           timedOut,
           cancelled,
         }),
-        reject,
+        (error) => {
+          logCatch("warn", "tool.codeRuntime.collectOutput", error);
+          reject(error);
+        },
       );
     });
   });
@@ -151,7 +155,7 @@ function collectHead(stream: NodeJS.ReadableStream, maxBytes: number): Promise<s
       total += buffer.byteLength;
     });
     stream.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    stream.on("error", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    stream.on("error", (caughtError) => { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.error158", caughtError); return resolve(Buffer.concat(chunks).toString("utf8")); });
   });
 }
 
@@ -200,7 +204,7 @@ function collectHeadTail(stream: NodeJS.ReadableStream, maxBytes: number): Promi
       }
     };
     stream.on("end", finish);
-    stream.on("error", finish);
+    stream.on("error", error => { logCatch("warn", "tool.codeRuntime.collectOutputFallback", error); finish(); });
   });
 }
 
@@ -210,13 +214,13 @@ function killProcess(child: ChildProcessByStdio<null, Readable, Readable>, escal
     if (process.platform !== "win32" && child.pid) {
       process.kill(-child.pid, "SIGTERM");
       if (escalate) setTimeout(() => {
-        try { process.kill(-child.pid!, "SIGKILL"); } catch { /* process already exited */ }
+        try { process.kill(-child.pid!, "SIGKILL"); } catch (caughtError) { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.unref.catch213", caughtError, {}, ["ESRCH"]);  /* process already exited */ }
       }, 500).unref();
     } else {
       child.kill("SIGTERM");
       if (escalate) setTimeout(() => child.kill("SIGKILL"), 500).unref();
     }
-  } catch {
-    try { child.kill("SIGKILL"); } catch { /* process already exited */ }
+  } catch (caughtError) { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.killProcess.catch219", caughtError, {}, ["ESRCH"]);
+    try { child.kill("SIGKILL"); } catch (caughtError) { logCatch("warn", "tool.execution-world.NodeCodeRuntimePort.killProcess.catch220", caughtError, {}, ["ESRCH"]);  /* process already exited */ }
   }
 }

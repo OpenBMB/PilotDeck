@@ -69,17 +69,18 @@ export class AsyncHookRegistry {
     }
     const generation = ++this.generation;
     hook.generation = generation;
-    this.hooks.set(hook.id, hook);
+    const registeredHook = { ...hook, generation };
+    this.hooks.set(hook.id, registeredHook);
     const registry = this;
     let active = true;
     return {
       id: hook.id,
       generation,
-      get active() { return active && registry.hooks.get(hook.id) === hook; },
+      get active() { return active && registry.hooks.get(hook.id) === registeredHook; },
       dispose: () => {
         if (!active) return;
         active = false;
-        this.hooks.delete(hook.id);
+        if (this.hooks.get(hook.id) === registeredHook) this.hooks.delete(hook.id);
       },
     };
   }

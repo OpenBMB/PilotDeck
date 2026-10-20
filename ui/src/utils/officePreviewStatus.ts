@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { api } from './api';
 
 export type OfficePreviewService = 'builtin' | 'libreoffice';
@@ -49,7 +50,8 @@ async function readJsonBody(response: Response): Promise<any> {
   if (!text.trim()) return null;
   try {
     return JSON.parse(text);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/officePreviewStatus.ts:52", __pilotdeckCaught);
     throw new Error(
       response.ok
         ? 'Expected JSON response for Office preview status.'
@@ -82,7 +84,8 @@ export async function readOfficePreviewStatus(options: { refresh?: boolean } = {
       configuredBinaryPath: String(body?.configuredBinaryPath || '').trim(),
       libreOffice: body?.libreOffice,
     };
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/officePreviewStatus.ts:85", __pilotdeckCaught);
     const fallback = await readServiceFromConfig();
     return {
       ...fallback,

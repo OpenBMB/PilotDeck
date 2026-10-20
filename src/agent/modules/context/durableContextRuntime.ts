@@ -1,5 +1,7 @@
+import { logCaughtError } from "../../../session/diagnostics/catchLog.js";
 import type { AgentContextRuntime } from "../../../context/index.js";
 import type { AgentSessionEventRecorder } from "../../session/AgentSessionEventRecorder.js";
+import { isAgentLoopResultUnknownError } from "../transport/operationLedger.js";
 
 const DURABLE_CONTEXT_DELEGATE = Symbol("pilotdeck.durable-context-delegate");
 
@@ -77,7 +79,21 @@ export function createDurableContextRuntime(
         ...(input.maxContextTokens !== undefined ? { maxContextTokens: input.maxContextTokens } : {}),
       });
       try {
-        const result = await durableDelegate.tryAutoCompact!({ ...input, trigger });
+        const execution = input.execution
+          ? {
+              ...input.execution,
+              sessionId,
+              turnId,
+              operationId,
+              ...(input.abortSignal ? { abortSignal: input.abortSignal } : {}),
+            }
+          : undefined;
+        const result = await durableDelegate.tryAutoCompact!({
+          ...input,
+          trigger,
+          ...(execution ? { execution } : {}),
+        });
+        input.abortSignal?.throwIfAborted();
         const completion = {
           operationId,
           status: result.type,
@@ -108,6 +124,9 @@ export function createDurableContextRuntime(
         }
         return result;
       } catch (error) {
+        logCaughtError("src/agent/modules/context/durableContextRuntime.ts:112 createDurableContextRuntime", error, { sessionId: sessionId, turnId: turnId, operationId: operationId });
+        if (isAgentLoopResultUnknownError(error)
+          || (error instanceof Error && (error as Error & { code?: string }).code === "RESULT_UNKNOWN")) throw error;
         await recorder.recordCompactionFailed(sessionId, turnId, {
           operationId,
           error: error instanceof Error ? error.message : String(error),

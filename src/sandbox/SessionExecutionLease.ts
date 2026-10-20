@@ -1,3 +1,4 @@
+import { logCatch } from "../tool/catchLogging.js";
 import {
   SessionExecutionProviderError,
   type SessionExecutionHandle,
@@ -10,6 +11,8 @@ export class SessionExecutionLease {
   private handle?: SessionExecutionHandle;
   private acquirePromise?: Promise<SessionExecutionHandle>;
   private released = false;
+  private releasePromise?: Promise<void>;
+  private closingDisposal?: Promise<void>;
 
   constructor(
     private readonly provider: SessionExecutionProvider,
@@ -22,7 +25,8 @@ export class SessionExecutionLease {
     if (!this.acquirePromise) {
       this.acquirePromise = this.provider.createSession(this.binding).then((handle) => {
         if (this.released) {
-          return handle.dispose().then(() => Promise.reject(this.closedError()));
+          this.closingDisposal = Promise.resolve().then(() => handle.dispose());
+          return this.closingDisposal.then(() => Promise.reject(this.closedError()));
         }
         this.handle = handle;
         return handle;
@@ -36,12 +40,21 @@ export class SessionExecutionLease {
     if (handle) await handle.stop(reason);
   }
 
-  async release(): Promise<void> {
-    if (this.released) return;
+  release(): Promise<void> {
+    if (this.releasePromise) return this.releasePromise;
     this.released = true;
+    const pending = this.acquirePromise;
     const handle = this.handle;
     this.handle = undefined;
-    if (handle) await handle.dispose();
+    this.releasePromise = (async () => {
+      if (handle) await handle.dispose();
+      if (pending) {
+        // Creation failure belongs to acquire; cleanup failure belongs to both callers.
+        await pending.catch((caughtError) => { logCatch("warn", "sandbox.SessionExecutionLease.release.catch52", caughtError, { sessionKey: this.binding.sessionKey, generation: this.binding.generation, providerId: this.provider.id }); return undefined; });
+        await this.closingDisposal;
+      }
+    })();
+    return this.releasePromise;
   }
 
   private closedError(): SessionExecutionProviderError {

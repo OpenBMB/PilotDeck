@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useMemo, useState } from 'react';
 import { FolderPlus, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -131,6 +132,7 @@ export default function ProjectCreationWizard({
       onProjectCreated?.(project);
       onClose();
     } catch (createError) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/ProjectCreationWizard.tsx:133", createError);
       const errorMessage =
         createError instanceof Error
           ? createError.message

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type {
@@ -29,6 +30,7 @@ export class DiscoveryStateStore {
     try {
       raw = await readFile(this.paths.stateFile, "utf-8");
     } catch (error) {
+      logCaughtError("src/always-on/storage/DiscoveryStateStore.ts:31 DiscoveryStateStore.read", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return defaultDiscoveryState(now);
       }
@@ -37,7 +39,8 @@ export class DiscoveryStateStore {
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/storage/DiscoveryStateStore.ts:40 DiscoveryStateStore.read", caughtError, {  });
       return defaultDiscoveryState(now);
     }
     return resetDailyBudgetIfNeeded(normalizeState(parsed, now), now);

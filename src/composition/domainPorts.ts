@@ -20,6 +20,7 @@ import type {
 } from "../extension/skills/types.js";
 import type { PilotDeckToolDefinition } from "../tool/index.js";
 import { HttpModuleClient } from "./HttpModuleClient.js";
+import { validateExternalContract } from "./registry.js";
 import type { ExternalModuleBinding } from "./types.js";
 import { currentKnowledgeAuthority } from "./sopCapabilityAuthority.js";
 
@@ -35,6 +36,7 @@ export type KnowledgeModulePort = Readonly<{
 }>;
 
 export function createSkillModulePort(binding: ExternalModuleBinding): SkillModulePort {
+  assertBinding("skills", binding);
   const client = new HttpModuleClient(binding);
   let sequence = 0;
   const call = async (operation: string, input: Record<string, unknown>): Promise<unknown> => {
@@ -73,6 +75,7 @@ export function createSkillModulePort(binding: ExternalModuleBinding): SkillModu
  * for Gateway callers.
  */
 export function createSkillManagementPort(binding: ExternalModuleBinding): SkillManagementPort {
+  assertBinding("skills", binding);
   const client = new HttpModuleClient(binding);
   let sequence = 0;
   const call = async (operation: string, input: Record<string, unknown>): Promise<unknown> => {
@@ -105,6 +108,7 @@ export function createSkillManagementPort(binding: ExternalModuleBinding): Skill
 }
 
 export function createKnowledgeModulePort(binding: ExternalModuleBinding): KnowledgeModulePort {
+  assertBinding("knowledge", binding);
   const client = new HttpModuleClient(binding);
   let sequence = 0;
   return Object.freeze({
@@ -121,6 +125,14 @@ export function createKnowledgeModulePort(binding: ExternalModuleBinding): Knowl
       return response.payload?.result;
     },
   });
+}
+
+function assertBinding(slot: "skills" | "knowledge", binding: ExternalModuleBinding): void {
+  if (!binding.implementationId.trim()) throw new Error(`modules.${slot}.implementationId must not be empty.`);
+  const error = validateExternalContract({
+    slot, contract: binding.contract, transport: binding.transport, methods: binding.methods,
+  });
+  if (error) throw new Error(error);
 }
 
 function assertDeclaredMethod(binding: ExternalModuleBinding, operation: string, owner: string): void {

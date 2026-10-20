@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
@@ -100,7 +101,7 @@ export function useFileMentions({
           defaultValue: `The project files service returned an invalid response (${contentType}). Restart the backend service.`,
         }));
       }
-      const page = await response.json().catch(() => ({}));
+      const page = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/chat/hooks/useFileMentions.tsx:103", __pilotdeckCaught); return  ({}); });
       if (!response.ok) {
         const code = page?.error?.code;
         const message = page?.error?.message || t('input.projectFilesLoadFailedStatus', {
@@ -128,7 +129,7 @@ export function useFileMentions({
       setFilteredFiles((previous) => append ? [...previous, ...items] : items);
       setNextCursor(typeof page?.nextCursor === 'string' ? page.nextCursor : undefined);
       setSelectedFileIndex(-1);
-    } catch (error) {
+    } catch (error) { logUiCatch("ui/src/components/chat/hooks/useFileMentions.tsx:132", error);
       // Ignore aborts from rapid project switches / refreshes.
       if ((error as { name?: string })?.name === 'AbortError') {
         return;

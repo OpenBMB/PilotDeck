@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { expandMcpConfig } from "./expandPlaceholders.js";
+import { logCatch } from "../../tool/catchLogging.js";
 
 export const MCP_CONFIG_FILE_NAME = "mcp.json";
 
@@ -44,6 +45,7 @@ function readMcpConfig(
   try {
     parsed = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
+    logCatch("warn", "mcp.config.parse_failed", error, { path });
     diagnostics.push({
       path,
       message: error instanceof Error ? error.message : "Invalid JSON",

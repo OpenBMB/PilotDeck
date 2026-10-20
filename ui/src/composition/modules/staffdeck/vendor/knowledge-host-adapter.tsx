@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { usePilotDeckHostCapabilities } from '../pilotdeck-host-capabilities';
 import { planPublicHost, callPublicHost, selectedPublicScope, type HostPlan } from '../public-host-mapping';
 import { uploadPublicKnowledgeDocument, uploadPublicKnowledgeDocumentAuto } from '../public-module-client';
@@ -19,7 +20,8 @@ import { renderMarkdownBlocks } from './FormalMarkdown';
 function query(path: string): URL { return new URL(path, 'http://staffdeck.local'); }
 function record(value: unknown): Record<string, any> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {}; }
 function decodePathSegment(segment: string): string {
-  try { return decodeURIComponent(segment); } catch { return segment; }
+  try { return decodeURIComponent(segment); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/knowledge-host-adapter.tsx:22", __pilotdeckCaught); return segment; }
 }
 function optionalQueryInput(url: URL): Record<string, string | boolean> {
   const input: Record<string, string | boolean> = {};
@@ -299,7 +301,7 @@ export function PilotDeckKnowledgePageProvider({ children }: { children: ReactNo
   useEffect(() => {
     let mounted = true;
     const controller = new AbortController();
-    void context.loadDirectory({ signal: controller.signal }).then(() => { if (mounted) setReady(true); }).catch((cause) => { if (mounted) setError(cause instanceof Error ? cause.message : String(cause)); });
+    void context.loadDirectory({ signal: controller.signal }).then(() => { if (mounted) setReady(true); }).catch((cause) => { logUiCatch("ui/src/composition/modules/staffdeck/vendor/knowledge-host-adapter.tsx:304", cause);  if (mounted) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { mounted = false; controller.abort(); };
   }, [context]);
   if (error) return <div role="alert">{error}</div>;

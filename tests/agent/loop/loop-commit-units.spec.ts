@@ -9,11 +9,17 @@ import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntime
 import type { CanonicalMessage } from "../../../src/model/index.js";
 import type { AgentLoopHost } from "../../../src/agent/loop/AgentLoopInput.js";
 import type { LoopPlugin } from "../../../src/agent/loop/plugins/protocol.js";
+import { isAgentLoopResultUnknownError } from "../../../src/agent/modules/transport/operationLedger.js";
+import { toCanonicalToolResultBlock, type PilotDeckToolResult } from "../../../src/tool/index.js";
+import type { AgentEvent } from "../../../src/agent/protocol/events.js";
 
 type UnitEvent = LifecycleUnitEvent<AgentLoopUnitStage>;
 const text: CanonicalMessage = { role: "assistant", content: [{ type: "text", text: "saved" }] };
 
-function fixture(tools = false, plugins: LoopPlugin[] = []) {
+function fixture(tools = false, plugins: LoopPlugin[] = [], execution?: {
+  executeAll(): Promise<PilotDeckToolResult[]>;
+  drainEvents(): AgentEvent[];
+}) {
   const requests: CanonicalMessage[][] = [];
   const config: AgentRuntimeConfig = {
     provider: "test", model: "test", cwd: "/tmp", permissionMode: "default",
@@ -34,11 +40,11 @@ function fixture(tools = false, plugins: LoopPlugin[] = []) {
         }
       },
     },
-    toolExecution: { list: () => [], executeAll: async calls => calls.map(call => ({
+    toolExecution: { list: () => [], executeAll: execution?.executeAll ?? (async calls => calls.map(call => ({
       type: "success" as const, toolCallId: call.id, toolName: call.name,
       content: [{ type: "text" as const, text: "ok" }], startedAt: "now", completedAt: "now",
-    })) },
-  } }), plugins);
+    }))) },
+  }, drainEvents: execution?.drainEvents }), plugins);
   const events: UnitEvent[] = [];
   loop.subscribeUnitEvents(event => { events.push(event); });
   const run = (persistence?: AgentLoopHost["persistence"], signal?: AbortSignal) => loop.run({
@@ -86,6 +92,65 @@ test("early close pairs a durable tool call through an observed message commit",
   assert.ok(saved[1].content.some(block => block.type === "tool_result" && block.toolCallId === "call"));
   assert.deepEqual(f.events.filter(event => event.unitId === "loop.commit.close-pairs").map(event => event.type), ["started", "completed"]);
   paired(f.events);
+});
+
+test("closing tool progress preserves the real late result instead of a failure compensation", async () => {
+  let release!: () => void;
+  const result: PilotDeckToolResult = { type: "success", toolCallId: "call", toolName: "tool",
+    content: [{ type: "text", text: "side effect completed" }], startedAt: "now", completedAt: "now" };
+  let started = false;
+  let emitted = false;
+  let executions = 0;
+  const pending = new Promise<PilotDeckToolResult[]>(resolve => { release = () => resolve([result]); });
+  const f = fixture(true, [], { executeAll: () => { started = true; executions++; return pending; }, drainEvents: () => {
+    if (!started || emitted) return [];
+    emitted = true;
+    return [{ type: "tool_progress", sessionId: "session", turnId: "turn", toolCallId: "call", toolName: "tool", message: "running", createdAt: "now" }];
+  } });
+  const saved: CanonicalMessage[] = [];
+  const stream = f.run({ onDurableMessage: message => { saved.push(structuredClone(message)); } });
+  for (;;) {
+    const next = await stream.next();
+    assert.equal(next.done, false);
+    if (!next.done && next.value.type === "tool_progress") break;
+  }
+  let closed = false;
+  const closing = stream.return(undefined as never).then(() => { closed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
+  release();
+  await closing;
+  assert.equal(executions, 1);
+  assert.equal(f.requests.length, 1);
+  assert.equal(saved.length, 2);
+  const block = saved[1].content[0];
+  assert.equal(block.type, "tool_result");
+  assert.deepEqual(block, { ...toCanonicalToolResultBlock(result), timeline: block.timeline });
+});
+
+for (const closing of [false, true]) test(`unknown tool execution stays unknown through cleanup (closing=${closing})`, async () => {
+  const failure = Object.assign(new Error("tool result unknown"), { code: "RESULT_UNKNOWN" });
+  let reject!: () => void;
+  let started = false;
+  let emitted = false;
+  const pending = new Promise<PilotDeckToolResult[]>((_resolve, rejectExecution) => { reject = () => rejectExecution(failure); });
+  const f = fixture(true, [], { executeAll: () => { started = true; return pending; }, drainEvents: () => {
+    if (!started || emitted) return [];
+    emitted = true;
+    return [{ type: "tool_progress", sessionId: "session", turnId: "turn", toolCallId: "call", toolName: "tool", message: "running", createdAt: "now" }];
+  } });
+  const saved: CanonicalMessage[] = [];
+  const stream = f.run({ onDurableMessage: message => { saved.push(structuredClone(message)); } });
+  for (;;) {
+    const next = await stream.next();
+    assert.equal(next.done, false);
+    if (!next.done && next.value.type === "tool_progress") break;
+  }
+  const ending = closing ? stream.return(undefined as never) : stream.next();
+  reject();
+  await assert.rejects(ending, error => error === failure);
+  assert.equal(saved.length, 1);
+  assert.equal(f.requests.length, 1);
 });
 
 test("partial persistence failure is observed once and suppresses pairing compensation", async () => {
@@ -140,6 +205,34 @@ test("cancellation during persistence waits for its receipt and reports complete
   assert.equal(f.events.find(event => event.unitId === "loop.commit.message" && event.type !== "started")?.type, "completed");
   paired(f.events);
 });
+
+for (const source of ["assistant", "plugin", "compaction"] as const) {
+  test(`unknown ${source} commitment stays unknown when cancellation races its save`, async () => {
+    const abort = new AbortController();
+    const plugin: LoopPlugin = { id: "unknown-save", apiVersion: 2, create: () => ({ hooks: {
+      beforeRequest: () => ({ effects: source === "compaction" ? [{
+        type: "compact" as const,
+        boundary: { kind: "compact" as const, subtype: "compact_boundary" as const, compactMetadata: { trigger: "manual" as const, preTokens: 1 } },
+        messages: [text],
+      }] : [{ type: "commitMessage" as const, message: text }] }),
+    } }) };
+    const f = fixture(false, source === "assistant" ? [] : [plugin]);
+    let writes = 0;
+    const save = async (_candidate: unknown, operationId: string) => {
+      writes++;
+      abort.abort("cancel during save");
+      return { receiptId: "unknown", operationId, owner: "test", confirmation: "unknown" as const, entries: [] };
+    };
+    const emitted: string[] = [];
+    await assert.rejects(async () => {
+      for await (const event of f.run({ commitMessage: save, commitCompaction: save }, abort.signal)) emitted.push(event.type);
+    }, isAgentLoopResultUnknownError);
+    assert.equal(writes, 1);
+    assert.equal(emitted.includes("turn_completed"), false);
+    assert.equal(emitted.includes("assistant_message"), false);
+    assert.equal(emitted.includes("tool_results_projected"), false);
+  });
+}
 
 test("compaction callbacks are observed through plugin effects with original payloads", async () => {
   const boundary = { kind: "compact" as const, subtype: "compact_boundary" as const,

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../../../../../shared/view/ui";
@@ -138,7 +139,8 @@ export default function WeixinChannelSection({
         clearLoginTimers();
         setPhase("error");
         setError(pollData.error || "Login failed");
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/WeixinChannelSection.tsx:141", __pilotdeckCaught);
         // Ignore transient network errors while polling.
       }
     }, 2000);
@@ -250,6 +252,7 @@ export default function WeixinChannelSection({
         setPhase("error");
       }, WEIXIN_QR_PREPARE_TIMEOUT_MS);
     } catch (err: any) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/WeixinChannelSection.tsx:252", err);
       clearLoginTimers();
       setPhase("error");
       setError(err.message);
@@ -263,7 +266,8 @@ export default function WeixinChannelSection({
       if (!response.ok) return;
       showSettingsSuccess();
       onSaved();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/WeixinChannelSection.tsx:266", __pilotdeckCaught);
       // ignore
     }
   };

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { readFile } from "node:fs/promises";
 import type { GatewayOutboundAttachment } from "../../../gateway/index.js";
 
@@ -30,7 +31,8 @@ export class ImAttachmentDelivery {
       await this.options.sendPrepared(prepared);
       return true;
     } catch (error) {
-      this.options.logger?.error?.(`IM attachment send failed: ${formatError(error)}`);
+      logCaughtError("adapters/channel/protocol/ImAttachmentDelivery.ImAttachmentDelivery.send:32", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", {}, this.options.logger);
+
       await this.options.sendTextFallback(formatImAttachmentFallback(attachment));
       return false;
     }

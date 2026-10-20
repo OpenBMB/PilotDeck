@@ -1,9 +1,11 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { HostSteerCommit } from "../steer/HostSteerCommit.js";
 import { withInvocationAccounting } from "../llm/accountingModelInvokerPort.js";
-import type { ModelInvocationAccounting } from "../protocol.js";
+import type { ModelInvocationAccounting, ModelInvocationIdentity } from "../protocol.js";
 import type { CanonicalMessage, CanonicalModelEvent, CanonicalModelRequest } from "../../../model/index.js";
 import type { LifecycleDispatchResult } from "../../../lifecycle/index.js";
 import { isPilotDeckHookEvent } from "../../../extension/hooks/protocol/events.js";
+import { copyHookExecutionIdentity } from "../../../extension/hooks/protocol/input.js";
 import type { PilotDeckToolCall, PilotDeckToolDefinition } from "../../../tool/index.js";
 import { HostToolCheckpoint } from "../checkpoint/hostToolCheckpoint.js";
 import type { AgentLoopInput } from "../../loop/AgentLoop.js";
@@ -26,6 +28,7 @@ import {
   normalizeMessagesForModelRequest,
 } from "../../loop/model/modelRequestAssembly.js";
 import { COMPACTION_BUDGET_CONTRACT_ERROR_CODE } from "../../../context/index.js";
+import type { CanonicalUsageMode } from "../../../model/protocol/canonical.js";
 
 export type SidecarModuleManifest = Readonly<{
   tools: readonly Record<string, unknown>[];
@@ -45,6 +48,7 @@ export function createSidecarDefaultModuleDispatcher(options: {
 }): Readonly<{
   handlers: SidecarModuleHandlerRegistry;
   manifest: SidecarModuleManifest;
+  bindModelUsageModes(connectionGeneration: string, modes: readonly CanonicalUsageMode[]): void;
   /** Apply steer attachment authority only after the canonical steer message is durable. */
   applySteerAuthorization(itemId: string): void;
   dispose(): Promise<void>;
@@ -67,11 +71,55 @@ export function createSidecarDefaultModuleDispatcher(options: {
   const modelExecution = withInvocationAccounting(options.modules.model.execution, options.modules.budget?.estimateUsageCost?.bind(options.modules.budget));
   const settled = new Map<string, ModelInvocationAccounting>();
   const preparations = new Map<string, PreparedModelInvocation>();
+  let negotiatedModes: readonly CanonicalUsageMode[] = [];
+  let connectionGeneration: string | undefined;
+  const preparationScopes = new Map<string, { context: ModelExecutionContext; generation?: string; mode?: CanonicalUsageMode }>();
   const modelStreams = new Map<string, AsyncIterator<CanonicalModelEvent>>();
+  const completedStreams = new Set<string>();
+  const streamFailures = new Map<string, unknown>();
+  const streamClosures = new Map<string, Promise<void>>();
+  const streamPulls = new Map<string, Promise<Record<string, unknown>>>();
+  const modelCalls = new Set<Promise<Record<string, unknown>>>();
+  let disposal: Promise<void> | undefined;
+  const closeStream = (preparationId: string): Promise<void> => {
+    const existing = streamClosures.get(preparationId);
+    if (existing) return existing;
+    const iterator = modelStreams.get(preparationId);
+    const closing = (async () => {
+      try {
+        if (iterator && !completedStreams.has(preparationId)) await closeModelStream(iterator);
+        completedStreams.add(preparationId);
+      } catch (error) {
+        logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.createSidecarDefaultModuleDispatcher.closeStream.closing:86", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: options?.input?.turn?.sessionId, turnId: options?.input?.turn?.turnId }));
+        streamFailures.set(preparationId, error);
+        throw error;
+      }
+    })();
+    streamClosures.set(preparationId, closing);
+    void closing.catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.createSidecarDefaultModuleDispatcher.closeStream:92", caughtError, "debug", () => ({ sessionId: options?.input?.turn?.sessionId, turnId: options?.input?.turn?.turnId })); return undefined; });
+    return closing;
+  };
   const pendingSteerAuthorizations = new Map<string, string[]>();
-  const handlers: SidecarModuleHandlerRegistry = Object.freeze({
-    model: async (call) => {
+  const dispatchModel = async (call: ModuleCallRequest): Promise<Record<string, unknown>> => {
+      if (disposal) throw new Error("Sidecar model dispatcher is disposed.");
       const operation = stringField(call.payload, "operation");
+      if (operation === "query_invocation_accounting") {
+        const raw = asRecord(call.payload.identity);
+        const identity: ModelInvocationIdentity = {
+          sessionId: stringField(raw, "sessionId"),
+          turnId: stringField(raw, "turnId"),
+          runId: stringField(raw, "runId"),
+          operationId: stringField(raw, "operationId"),
+          invocationId: stringField(raw, "invocationId"),
+        };
+        if (Object.values(identity).some(value => !value.trim())) {
+          throw new Error("Model accounting query requires the original five-field identity.");
+        }
+        const execution = options.modules.model.execution;
+        return execution.queryInvocationAccounting
+          ? execution.queryInvocationAccounting(identity)
+          : { state: "unknown" };
+      }
       if (operation === "get_metadata") {
         const metadata = options.modules.model.metadata;
         if (!metadata) throw new Error("Host model metadata capability is unavailable.");
@@ -86,6 +134,13 @@ export function createSidecarDefaultModuleDispatcher(options: {
       const preparationId = stringField(call.payload, "preparationId");
       const context = modelExecutionContext(call, options.input, options.input.execution?.abortSignal);
       context.invocationId ??= preparationId;
+      const scope = preparationScopes.get(preparationId);
+      if (operation !== "prepare" && scope) {
+        for (const key of ["sessionId", "turnId", "runId", "operationId", "invocationId"] as const) {
+          if (scope.context[key] !== context[key]) throw new Error("Model preparation parent identity mismatch.");
+        }
+        if (call.payload.usageMode !== undefined && call.payload.usageMode !== scope.mode) throw new Error("Model preparation usage mode mismatch.");
+      }
       if (operation === "settle_invocation") {
         const prior = settled.get(preparationId);
         if (prior) return { accounting: prior };
@@ -98,7 +153,18 @@ export function createSidecarDefaultModuleDispatcher(options: {
         return { accounting };
       }
       if (operation === "prepare") {
-        const prepared = await modelExecution.prepare({ request: canonicalModelRequest(call.payload.request), context });
+        if (preparationScopes.has(preparationId)) throw new Error("Model preparation identity is already bound.");
+        const requested = readPreparedUsageModes(call.payload.usageModes);
+        const usageModes = requested.filter(mode => negotiatedModes.includes(mode));
+        const generation = connectionGeneration;
+        preparationScopes.set(preparationId, { context: { ...context }, generation });
+        const prepared = await modelExecution.prepare({ request: canonicalModelRequest(call.payload.request), context,
+          ...(usageModes.length ? { usageModes } : {}) });
+        if (disposal) throw new Error("Sidecar model dispatcher is disposed.");
+        if (generation !== connectionGeneration) throw new Error("Model preparation connection generation changed.");
+        if (prepared.usageMode && ((!usageModes.includes(prepared.usageMode) && prepared.usageMode !== modelExecution.usageMode)
+          || (modelExecution.usageMode && modelExecution.usageMode !== prepared.usageMode))) throw new Error("Producer selected an unnegotiated prepared usage mode.");
+        preparationScopes.set(preparationId, { context: { ...context }, generation, mode: prepared.usageMode });
         preparations.set(preparationId, prepared);
         return {
           prepared: serializablePreparedInvocation(prepared),
@@ -111,59 +177,83 @@ export function createSidecarDefaultModuleDispatcher(options: {
         const prepared = preparations.get(preparationId);
         if (!prepared) throw new Error(`Unknown sidecar model preparation: ${preparationId}`);
         const candidate = canonicalModelRequest(call.payload.request);
+        if (candidate.provider !== prepared.provider || candidate.model !== prepared.model) throw new Error("Model materialization changed the prepared route.");
         const request = options.modules.model.materializeRequest
-          ? await options.modules.model.materializeRequest(prepared, candidate)
+          ? await options.modules.model.materializeRequest(prepared, candidate, context)
           : {
               ...prepared.request,
               messages: candidate.messages,
               provider: prepared.provider,
               model: prepared.model,
             };
+        if (disposal) throw new Error("Sidecar model dispatcher is disposed.");
         return { request: canonicalModelRequest(request) };
       }
       if (operation === "stream") {
-        const prepared = preparations.get(preparationId);
-        if (!prepared) throw new Error(`Unknown sidecar model preparation: ${preparationId}`);
         const events: CanonicalModelEvent[] = [];
-        const currentPrepared = {
-          ...prepared,
-          request: call.payload.request === undefined
-            ? prepared.request
-            : canonicalModelRequest(call.payload.request),
-        };
-        preparations.set(preparationId, currentPrepared);
-        for await (const event of modelExecution.stream({ prepared: currentPrepared, context })) events.push(event);
-        return { events };
+        while (true) {
+          const batch = await handlers.model!({ ...call, payload: { ...call.payload, operation: "stream_next" } });
+          events.push(...batch.events as CanonicalModelEvent[]);
+          if (batch.done) return { events };
+        }
       }
       if (operation === "stream_next") {
+        if (streamFailures.has(preparationId)) throw streamFailures.get(preparationId);
+        const closing = streamClosures.get(preparationId);
+        if (closing) { await closing; return { events: [], done: true }; }
+        if (completedStreams.has(preparationId)) return { events: [], done: true };
+        const pulling = streamPulls.get(preparationId);
+        if (pulling) return pulling;
         let iterator = modelStreams.get(preparationId);
         if (!iterator) {
           const prepared = preparations.get(preparationId);
           if (!prepared) throw new Error(`Unknown sidecar model preparation: ${preparationId}`);
-          const currentPrepared = { ...prepared, request: canonicalModelRequest(call.payload.request) };
+          const currentPrepared = {
+            ...prepared,
+            request: call.payload.request === undefined ? prepared.request : canonicalModelRequest(call.payload.request),
+          };
+          if (currentPrepared.request.provider !== prepared.provider || currentPrepared.request.model !== prepared.model) throw new Error("Model stream changed the prepared route.");
           preparations.set(preparationId, currentPrepared);
           iterator = modelExecution.stream({ prepared: currentPrepared, context })[Symbol.asyncIterator]();
           modelStreams.set(preparationId, iterator);
         }
-        try {
-          const next = await iterator.next();
-          if (next.done) {
-            modelStreams.delete(preparationId);
-            return { events: [], done: true };
+        const pull = (async (): Promise<Record<string, unknown>> => {
+          try {
+            const next = await iterator.next();
+            if (next.done) {
+              completedStreams.add(preparationId);
+              return { events: [], done: true };
+            }
+            return { events: [next.value], done: false };
+          } catch (error) {
+            logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.createSidecarDefaultModuleDispatcher.dispatchModel.pull:185", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionId, turnId: context?.turnId, runId: context?.runId, operationId: context?.operationId, requestId: call?.requestId, messageId: call?.messageId }));
+            streamFailures.set(preparationId, error);
+            try { await closeStream(preparationId); } catch (cleanupError) {
+              logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.createSidecarDefaultModuleDispatcher.dispatchModel.pull:187", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionId, turnId: context?.turnId, runId: context?.runId, operationId: context?.operationId, requestId: call?.requestId, messageId: call?.messageId }));
+              const combined = new AggregateError([error, cleanupError], "Model stream and cleanup failed.", { cause: error });
+              streamFailures.set(preparationId, combined);
+              throw combined;
+            }
+            throw error;
+          } finally {
+            streamPulls.delete(preparationId);
           }
-          return { events: [next.value], done: false };
-        } catch (error) {
-          modelStreams.delete(preparationId);
-          throw error;
-        }
+        })();
+        streamPulls.set(preparationId, pull);
+        return pull;
       }
       if (operation === "close_stream") {
-        const iterator = modelStreams.get(preparationId);
-        modelStreams.delete(preparationId);
-        await iterator?.return?.();
+        await closeStream(preparationId);
         return { closed: true };
       }
       throw new Error(`Unsupported sidecar model operation: ${operation}`);
+  };
+  const handlers: SidecarModuleHandlerRegistry = Object.freeze({
+    model: (call) => {
+      const pending = dispatchModel(call);
+      modelCalls.add(pending);
+      void pending.finally(() => modelCalls.delete(pending)).catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.createSidecarDefaultModuleDispatcher.handlers:210", caughtError, "debug", () => ({ runId: call?.runId, operationId: call?.operationId, requestId: call?.requestId, messageId: call?.messageId, sessionId: options?.input?.turn?.sessionId, turnId: options?.input?.turn?.turnId })); return undefined; });
+      return pending;
     },
     budget: async (call: ModuleCallRequest) => dispatchBudget(options, call),
     turn: async (call: ModuleCallRequest) => dispatchTurn(options.input, call, options.steerCommit, pendingSteerAuthorizations),
@@ -175,8 +265,8 @@ export function createSidecarDefaultModuleDispatcher(options: {
         return { tools: options.modules.capability.execution.list().map(serializeToolDescriptor) };
       }
       const planTodo = options.modules.planTodo?.forSession(options.input.turn.sessionId);
-      const context = capabilityContext.toolRuntimeContext(call.payload.context, planTodo, true);
       const execution = capabilityContext.executionContext(call);
+      const context = capabilityContext.toolRuntimeContext(call.payload.context, planTodo, true, execution);
       if (operation === "execute_batch") {
         const calls = Array.isArray(call.payload.calls)
           ? call.payload.calls.map(parseToolCall)
@@ -218,18 +308,38 @@ export function createSidecarDefaultModuleDispatcher(options: {
     } } : {}),
   });
   return Object.freeze({
+    bindModelUsageModes(generation: string, modes: readonly CanonicalUsageMode[]) {
+      const supported = readPreparedUsageModes(options.modules.model.execution.preparedUsageModes);
+      const next = modes.filter(mode => supported.includes(mode));
+      for (const scope of preparationScopes.values()) {
+        if (scope.mode && !next.includes(scope.mode)) throw new Error("Resumed peer no longer supports the prepared usage mode.");
+      }
+      connectionGeneration = generation;
+      negotiatedModes = Object.freeze([...next]);
+    },
     handlers,
     applySteerAuthorization(itemId) {
       const allowedReadFiles = pendingSteerAuthorizations.get(itemId);
       pendingSteerAuthorizations.delete(itemId);
       options.checkpoint.allowReadFiles(allowedReadFiles);
     },
-    async dispose() {
-      const iterators = [...modelStreams.values()];
-      modelStreams.clear();
-      preparations.clear();
-      settled.clear();
-      await Promise.allSettled(iterators.map((iterator) => iterator.return?.()));
+    dispose() {
+      if (disposal) return disposal;
+      disposal = Promise.resolve().then(async () => {
+        const results = await Promise.allSettled([...modelStreams.keys()].map(closeStream)).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.ts.settle:279", result.reason); return results; });
+        await Promise.allSettled([...modelCalls]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.ts.settle:280", result.reason); return results; });
+        modelStreams.clear();
+        preparations.clear();
+        preparationScopes.clear();
+        settled.clear();
+        completedStreams.clear();
+        streamClosures.clear();
+        streamPulls.clear();
+        const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason);
+        streamFailures.clear();
+        if (failures.length) throw new AggregateError(failures, "Failed to drain sidecar model streams.");
+      });
+      return disposal;
     },
     manifest: Object.freeze({
       tools: options.modules.capability.execution.list().map(serializeToolDescriptor),
@@ -240,6 +350,11 @@ export function createSidecarDefaultModuleDispatcher(options: {
       }),
     }),
   });
+}
+
+async function closeModelStream(iterator: AsyncIterator<CanonicalModelEvent>): Promise<void> {
+  let closing = await iterator.return?.();
+  while (closing && !closing.done) closing = await iterator.next();
 }
 
 async function dispatchBudget(
@@ -421,6 +536,15 @@ async function dispatchLifecycle(options: Parameters<typeof createSidecarDefault
   const result = await options.modules.lifecycle!.dispatch({
     event,
     baseInput: { sessionId: options.input.turn.sessionId, transcriptPath: "", cwd: options.config.cwd, permissionMode: options.config.permissionMode },
+    execution: copyHookExecutionIdentity({
+      sessionId: options.input.turn.sessionId,
+      turnId: options.input.turn.turnId,
+      runId: call.runId,
+      operationId: call.operationId,
+      requestId: call.requestId,
+      messageId: call.messageId,
+      ...(call.idempotencyKey === undefined ? {} : { idempotencyKey: call.idempotencyKey }),
+    }, options.input.turn),
     ...(payload ? { payload } : {}),
     matchQuery: event,
     ...(options.input.execution?.abortSignal ? { signal: options.input.execution?.abortSignal } : {}),
@@ -434,6 +558,8 @@ function hostModuleCapabilities(modules: SidecarModuleComposition, input: AgentL
   const contextMethods = context ? ["prepare_for_model", ...(context.applyToolResults ? ["apply_tool_results"] : []), ...(context.recoverFromModelError ? ["recover_from_model_error"] : []), ...(context.captureTurn ? ["capture_turn"] : []), ...(context.tryAutoCompact ? ["try_auto_compact"] : [])] : [];
   return {
     model: {
+      ...(modules.model.execution.usageMode ? { usageMode: modules.model.execution.usageMode } : {}),
+      ...(modules.model.execution.preparedUsageModes ? { preparedUsageModes: readPreparedUsageModes(modules.model.execution.preparedUsageModes) } : {}),
       methods: [
         "prepare",
         ...(modules.model.materializeRequest ? ["materialize_prepared_request"] : []),
@@ -441,6 +567,7 @@ function hostModuleCapabilities(modules: SidecarModuleComposition, input: AgentL
         "stream_next",
         "close_stream",
         "settle_invocation",
+        ...(modules.model.execution.queryInvocationAccounting ? ["query_invocation_accounting"] : []),
         ...(modules.model.metadata ? ["get_metadata"] : []),
       ],
     },
@@ -499,7 +626,13 @@ function modelExecutionContext(call: ModuleCallRequest, input: AgentLoopInput, a
 }
 function parseToolCall(value: unknown): PilotDeckToolCall { const record = asRecord(value); return { id: stringField(record, "toolCallId"), name: stringField(record, "name"), input: record?.arguments ?? {} }; }
 function canonicalModelRequest(value: unknown): CanonicalModelRequest { const request = asRecord(value); if (!request || typeof request.provider !== "string" || typeof request.model !== "string" || !Array.isArray(request.messages)) throw new Error("Sidecar model call contains an invalid canonical request."); return request as unknown as CanonicalModelRequest; }
-function serializablePreparedInvocation(prepared: PreparedModelInvocation): Record<string, unknown> { return { request: prepared.request, provider: prepared.provider, model: prepared.model, ...(prepared.maxContextTokens ? { maxContextTokens: prepared.maxContextTokens } : {}), ...(prepared.maxOutputTokens ? { maxOutputTokens: prepared.maxOutputTokens } : {}) }; }
+function serializablePreparedInvocation(prepared: PreparedModelInvocation): Record<string, unknown> { return { request: prepared.request, provider: prepared.provider, model: prepared.model, ...(prepared.usageMode ? { usageMode: prepared.usageMode } : {}), ...(prepared.maxContextTokens ? { maxContextTokens: prepared.maxContextTokens } : {}), ...(prepared.maxOutputTokens ? { maxOutputTokens: prepared.maxOutputTokens } : {}) }; }
+
+export function readPreparedUsageModes(value: unknown): CanonicalUsageMode[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some(mode => mode !== "snapshot" && mode !== "delta")) throw new Error("Invalid prepared usage mode capability.");
+  return [...new Set(value)] as CanonicalUsageMode[];
+}
 function serializeModelMetadata(metadata: NonNullable<SidecarModuleComposition["model"]["metadata"]>, provider: string, model: string): Record<string, unknown> {
   const maxContextTokens = metadata.getModelMaxContextTokens?.(provider, model);
   const maxOutputTokens = metadata.getModelMaxOutputTokens?.(provider, model);
@@ -563,6 +696,7 @@ function asCompactionContract<T>(read: () => T): T {
   try {
     return read();
   } catch (error) {
+    logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.asCompactionContract:634", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
     if (typeof error === "object" && error !== null
       && (error as { code?: unknown }).code === COMPACTION_BUDGET_CONTRACT_ERROR_CODE) {
       throw error;
@@ -640,4 +774,4 @@ async function createCompactionBudgetRequest(input: {
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined; }
-function safely(value: () => boolean, fallback: boolean): boolean { try { return value(); } catch { return fallback; } }
+function safely(value: () => boolean, fallback: boolean): boolean { try { return value(); } catch (caughtError) { logCaughtError("agent/modules/transport/sidecarDefaultModuleDispatcher.safely:712", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return fallback; } }

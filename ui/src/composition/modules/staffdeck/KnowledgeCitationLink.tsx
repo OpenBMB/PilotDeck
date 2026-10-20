@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { callPublicHost } from './public-host-mapping';
@@ -50,7 +51,7 @@ export function KnowledgeCitationLink({ href, children }: { href: string; childr
     setOpen(true); setSource(undefined); setError('');
     void resolveKnowledgeCitation(href, controller.signal).then(value => {
       if (!controller.signal.aborted) setSource(value);
-    }).catch(reason => {
+    }).catch(reason => { logUiCatch("ui/src/composition/modules/staffdeck/KnowledgeCitationLink.tsx:51", reason);
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'KNOWLEDGE_CITATION_UNAVAILABLE');
     });
   };

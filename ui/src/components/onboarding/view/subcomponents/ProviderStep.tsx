@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -64,7 +65,7 @@ export default function ProviderStep({ llm, onBack, onContinue }: ProviderStepPr
     authenticatedFetch('/api/v1/providers', { signal: abortController.signal })
       .then(async (response) => {
         if (!response.ok) return;
-        const data = await response.json().catch(() => ({}));
+        const data = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/onboarding/view/subcomponents/ProviderStep.tsx:67", __pilotdeckCaught); return  ({}); });
         const items = Array.isArray(data?.providers) ? data.providers : [];
         const next = items.flatMap((item: unknown): ProviderListItem[] => {
           if (!item || typeof item !== 'object') return [];
@@ -79,7 +80,7 @@ export default function ProviderStep({ llm, onBack, onContinue }: ProviderStepPr
         });
         if (next.length > 0) setProviders(next);
       })
-      .catch(() => {
+      .catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/onboarding/view/subcomponents/ProviderStep.tsx:65", __pilotdeckCaught);
         /* Keep the local catalog fallback if the onboarding provider list is unavailable. */
       });
     return () => abortController.abort();

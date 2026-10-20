@@ -13,6 +13,7 @@
  */
 
 import sharp from "sharp";
+import logCatch from './catch-logging.cjs';
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,6 +175,6 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error(err);
+  logCatch('error', 'desktop.rebuildIcon', err);
   process.exit(1);
 });

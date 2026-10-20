@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { globalModelSelectionStore } from '../components/chat/utils/globalModelSelection';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../components/auth/context/AuthContext';
@@ -138,7 +139,8 @@ const useWebSocketProviderState = (): WebSocketContextType => {
             const subs = subscribersRef.current;
             if (subs.size > 0) {
               subs.forEach((sub) => {
-                try { sub(reconnectMsg); } catch { /* Isolate subscriber failures. */ }
+                try { sub(reconnectMsg); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/contexts/WebSocketContext.tsx:141", __pilotdeckCaught); /* Isolate subscriber failures. */ }
               });
             }
             setLatestMessage(reconnectMsg);

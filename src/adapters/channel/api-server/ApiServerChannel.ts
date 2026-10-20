@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Gateway, GatewayChannelKey, GatewayEvent } from "../../../gateway/index.js";
@@ -71,7 +72,8 @@ export class ApiServerChannel implements ChannelAdapter {
       });
       this.logger?.info?.(`api-server: listening on http://${this.host}:${this.port}`);
     } catch (e) {
-      this.logger?.error?.(`api-server: failed to start: ${e}`);
+      logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.start:73", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       this.server = null;
       return { stop: async () => undefined };
     }
@@ -116,7 +118,8 @@ export class ApiServerChannel implements ChannelAdapter {
         const a = Buffer.from(token);
         const b = Buffer.from(this.apiKey);
         if (a.length === b.length && timingSafeEqual(a, b)) return { ok: true };
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.checkAuth:119", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         // fallthrough
       }
     }
@@ -186,6 +189,7 @@ export class ApiServerChannel implements ChannelAdapter {
     try {
       bodyText = await readRequestBody(req, MAX_REQUEST_BYTES);
     } catch (e) {
+      logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.handleChatCompletions:188", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
       sendJson(res, 413, createApiServerErrorBody({
         event: "api_request_too_large",
         message: `Request too large or unreadable: ${e}`,
@@ -199,7 +203,8 @@ export class ApiServerChannel implements ChannelAdapter {
     let body: Record<string, unknown>;
     try {
       body = JSON.parse(bodyText) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.handleChatCompletions:202", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       sendJson(res, 400, createApiServerErrorBody({
         event: "api_invalid_json",
         message: "Invalid JSON",
@@ -309,7 +314,7 @@ export class ApiServerChannel implements ChannelAdapter {
 
     const timeout = setTimeout(() => {
       this.logger?.warn?.(`api-server: stream timeout for ${chatId}`);
-      try { res.end(); } catch { /* best effort */ }
+      try { res.end(); } catch (caughtError) { logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.streamTurn.timeout:312", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey }); /* best effort */ }
     }, REQUEST_TIMEOUT_MS);
 
     try {
@@ -332,7 +337,8 @@ export class ApiServerChannel implements ChannelAdapter {
       }
       writeStreamDone(res, this.modelName);
     } catch (e) {
-      this.logger?.error?.(`api-server: stream submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.streamTurn:334", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       try {
         res.write(`data: ${JSON.stringify(createApiServerErrorBody({
           event: "channel_submit_failed",
@@ -343,10 +349,10 @@ export class ApiServerChannel implements ChannelAdapter {
           scope: "channel",
           userHint: "PilotDeck failed before this API request could finish. Retry the request; if it repeats, check the API server and gateway logs.",
         }))}\n\n`);
-      } catch { /* best effort */ }
+      } catch (caughtError) { logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.streamTurn:346", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey }); /* best effort */ }
     } finally {
       clearTimeout(timeout);
-      try { res.end(); } catch { /* best effort */ }
+      try { res.end(); } catch (caughtError) { logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.streamTurn:349", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey }); /* best effort */ }
     }
   }
 
@@ -386,8 +392,9 @@ export class ApiServerChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
+      logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.bufferedTurn:388", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
       clearTimeout(timeout);
-      this.logger?.error?.(`api-server: submitTurn error: ${e}`);
+
       sendJson(res, 500, createApiServerErrorBody({
         event: "channel_submit_failed",
         message: String(e),

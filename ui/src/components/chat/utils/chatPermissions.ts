@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { safeJsonParse } from '../../../lib/utils.js';
 import type { ChatMessage, PilotDeckPermissionSuggestion, PermissionGrantResult } from '../types/types.js';
 import {
@@ -68,7 +69,8 @@ export function formatToolInputForDisplay(input: unknown) {
   if (typeof input === 'string') return input;
   try {
     return JSON.stringify(input, null, 2);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/chatPermissions.ts:71", __pilotdeckCaught);
     return String(input);
   }
 }

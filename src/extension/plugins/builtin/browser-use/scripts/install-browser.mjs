@@ -57,7 +57,13 @@ function hasInstalledBrowserMarker(browsersPath) {
   let entries;
   try {
     entries = readdirSync(browsersPath, { withFileTypes: true });
-  } catch {
+  } catch (error) {
+    try { console.warn("[browser-use:debug] installation marker probe failed", { error: { name: error instanceof Error ? error.name : typeof error } }); }
+    catch {
+      // Installation probing cannot fail because diagnostics are unavailable.
+      try { process.stderr.write("[browser-use] catch diagnostic unavailable\n"); }
+      catch { /* No reliable diagnostic output remains; do not recurse. */ }
+    }
     return false;
   }
   return entries.some((entry) =>

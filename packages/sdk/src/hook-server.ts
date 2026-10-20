@@ -1,6 +1,9 @@
+import { logCaughtError } from "./catch-logging.js";
+
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { PilotDeckError } from "./types.js";
+import { sdkServerAssemblyRecords } from "./module-assembly.js";
 import type {
   PilotDeckHookCallbackMatcher,
   PilotDeckHookCallback,
@@ -43,6 +46,7 @@ export class HostedHookServer {
   private endpoint?: HostedHookConfig;
   private startPromise?: Promise<HostedHookConfig>;
   private readonly activeCalls = new Set<AbortController>();
+  private closePromise?: Promise<void>;
   private path = "/pilotdeck-sdk-hooks";
   private token = "";
 
@@ -68,26 +72,41 @@ export class HostedHookServer {
   }
 
   async start(options: PilotDeckHookServerStartOptions = {}): Promise<HostedHookConfig> {
+    if (this.closePromise) await this.closePromise;
     if (!this.startPromise) this.startPromise = this.startInternal(options);
     try {
       return await this.startPromise;
     } catch (error) {
+      logCaughtError("hook-server.HostedHookServer.start:77", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       this.startPromise = undefined;
       throw error;
     }
   }
 
-  async close(): Promise<void> {
-    const server = this.httpServer;
-    this.httpServer = undefined;
-    this.endpoint = undefined;
-    this.startPromise = undefined;
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     for (const controller of this.activeCalls) controller.abort();
-    this.activeCalls.clear();
-    await closeHttpServer(server);
+    const starting = this.startPromise;
+    const closing = (async () => {
+      await starting?.catch((caughtError: unknown) => { logCaughtError("hook-server.HostedHookServer.close.closing:88", caughtError, "debug", {}); return undefined; });
+      const server = this.httpServer;
+      this.httpServer = undefined;
+      this.endpoint = undefined;
+      this.startPromise = undefined;
+      for (const controller of this.activeCalls) controller.abort();
+      this.activeCalls.clear();
+      await closeHttpServer(server);
+    })();
+    this.closePromise = closing;
+    void closing.then(
+      () => { if (this.closePromise === closing) this.closePromise = undefined; },
+      (caughtError: unknown) => { logCaughtError("hook-server.HostedHookServer.close:100", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); if (this.closePromise === closing) this.closePromise = undefined; },
+    );
+    return closing;
   }
 
   private async startInternal(options: PilotDeckHookServerStartOptions): Promise<HostedHookConfig> {
+    sdkServerAssemblyRecords("hooks");
     this.path = normalizePath(options.path);
     this.token = randomUUID();
     const host = options.host ?? "127.0.0.1";
@@ -112,6 +131,7 @@ export class HostedHookServer {
       } as HostedHookConfig;
       return cloneConfig(this.endpoint);
     } catch (cause) {
+      logCaughtError("hook-server.HostedHookServer.startInternal:130", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
       await closeHttpServer(server);
       throw cause instanceof PilotDeckError
         ? cause
@@ -155,6 +175,7 @@ export class HostedHookServer {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(output));
     } catch (cause) {
+      logCaughtError("hook-server.HostedHookServer.handleRequest:173", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
       response.writeHead(500, { "content-type": "application/json" });
       response.end(JSON.stringify({
         error: cause instanceof Error ? cause.message : "SDK hook callback failed.",
@@ -324,7 +345,10 @@ async function invokeCallback(
       parentSignal.removeEventListener("abort", onAbort);
     };
     const finishResolve = (value: PilotDeckHookJSONOutput | void) => { cleanup(); resolve(value); };
-    const finishReject = (error: unknown) => { cleanup(); reject(error); };
+    const finishReject = (error: unknown) => {
+      logCaughtError("hook.callback.reject", error, parentSignal.aborted ? "debug" : "warn");
+      cleanup(); reject(error);
+    };
     const timer = setTimeout(() => {
       controller.abort();
       finishReject(new PilotDeckError({ code: "timeout", message: `SDK hook callback timed out after ${seconds}s.` }));
@@ -351,7 +375,7 @@ function readJsonBody(request: IncomingMessage): Promise<unknown> {
     request.once("error", reject);
     request.once("end", () => {
       try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); }
-      catch { reject(new PilotDeckError({ code: "validation_error", message: "SDK hook payload is not valid JSON." })); }
+      catch (caughtError) { logCaughtError("hook-server.readJsonBody:370", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); reject(new PilotDeckError({ code: "validation_error", message: "SDK hook payload is not valid JSON." })); }
     });
   });
 }
@@ -365,7 +389,7 @@ function normalizePath(value: string | undefined): string {
 function normalizePublicEndpoint(value: string): string {
   let url: URL;
   try { url = new URL(value); }
-  catch { throw new PilotDeckError({ code: "validation_error", message: "Hook publicUrl must be an absolute HTTP(S) endpoint URL." }); }
+  catch (caughtError) { logCaughtError("hook-server.normalizePublicEndpoint:384", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); throw new PilotDeckError({ code: "validation_error", message: "Hook publicUrl must be an absolute HTTP(S) endpoint URL." }); }
   if (url.protocol !== "http:" && url.protocol !== "https:") throw new PilotDeckError({ code: "validation_error", message: "Hook publicUrl must use http: or https:." });
   return url.toString();
 }
@@ -397,7 +421,8 @@ export function isLoopbackHttpUrl(value: string): boolean {
   try {
     const host = new URL(value).hostname;
     return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("hook-server.isLoopbackHttpUrl:416", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return false;
   }
 }

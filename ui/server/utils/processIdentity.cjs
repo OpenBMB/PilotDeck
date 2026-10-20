@@ -1,5 +1,6 @@
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const { logUiServerCatch } = require('./catchLog.cjs');
 // Includes PowerShell cold startup. Query failures remain explicit; no PID-only fallback.
 const WINDOWS_QUERY_TIMEOUT_MS = 30_000;
 // The guardian and Job holder each need a query on a cold CI host.
@@ -8,10 +9,10 @@ function windowsProcesses(pids, run = execFileSync) {
   if (pids && !pids.every(pid => Number.isSafeInteger(pid) && pid > 0)) throw new Error('Invalid process identity PID');
   if (pids?.length === 0) return [];
   const source = pids
-    ? `@(${[...new Set(pids)].join(',')}) | ForEach-Object { try { [System.Diagnostics.Process]::GetProcessById($_) } catch [System.ArgumentException] {} }`
+    ? `@(${[...new Set(pids)].join(',')}) | ForEach-Object { try { [System.Diagnostics.Process]::GetProcessById($_) } catch [System.ArgumentException] { [Console]::Error.WriteLine('pilotdeck.ui.catch process identity probe miss') } }`
     : '[System.Diagnostics.Process]::GetProcesses()';
   const onError = pids ? 'if (!$item.HasExited) { throw }' : '';
-  const command = `$ErrorActionPreference='Stop'; $items=@(${source}); $result=@(foreach($item in $items) { try { [pscustomobject]@{ ProcessId=$item.Id; Birth=$item.StartTime.ToUniversalTime().ToString('o') } } catch { ${onError} } finally { $item.Dispose() } }); ConvertTo-Json -InputObject $result -Compress`;
+  const command = `$ErrorActionPreference='Stop'; $items=@(${source}); $result=@(foreach($item in $items) { try { [pscustomobject]@{ ProcessId=$item.Id; Birth=$item.StartTime.ToUniversalTime().ToString('o') } } catch { [Console]::Error.WriteLine('pilotdeck.ui.catch process identity read failed'); ${onError} } finally { $item.Dispose() } }); ConvertTo-Json -InputObject $result -Compress`;
   try {
     const stdout = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
       { timeout: WINDOWS_QUERY_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, windowsHide: true, encoding: 'utf8' });
@@ -21,6 +22,7 @@ function windowsProcesses(pids, run = execFileSync) {
       return { pid: row.ProcessId, birth: row.Birth };
     });
   } catch (error) {
+    logUiServerCatch('ui.server.process_identity.query', error);
     const detail = error.code === 'ETIMEDOUT' ? `timed out after ${WINDOWS_QUERY_TIMEOUT_MS} ms` : error.message;
     throw Object.assign(new Error(`Windows process identity query ${detail}`), { code: error.code, cause: error });
   }
@@ -40,7 +42,7 @@ function listProcesses(platform = process.platform) {
       try {
         const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
         birth = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-      } catch { return []; } // Exited during enumeration; never invent an identity.
+      } catch (error) { logUiServerCatch('ui.server.process_identity.enumerate', error); return []; } // Exited during enumeration; never invent an identity.
     }
     return [{ pid: Number(pid), parent: Number(parent), group: Number(group), birth, zombie: state.startsWith('Z') }];
   });

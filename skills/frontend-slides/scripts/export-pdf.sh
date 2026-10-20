@@ -175,7 +175,12 @@ const server = createServer((req, res) => {
     const ext = extname(filePath).toLowerCase();
     res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
     res.end(content);
-  } catch {
+  } catch (error) {
+    try {
+      console.warn('pilotdeck.catch level=warn operation=slides.export.readAsset');
+    } catch {
+      // The stderr diagnostic is best effort and must preserve the 404 fallback.
+    }
     res.writeHead(404);
     res.end('Not found');
   }

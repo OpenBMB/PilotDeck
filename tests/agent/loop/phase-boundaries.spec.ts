@@ -87,6 +87,100 @@ test("failed compact persistence escapes request preparation without starting a 
   assert.equal(streamed, false);
 });
 
+for (const stage of ["pre_route", "routed"] as const) {
+  test(`B: ${stage} compaction uses the saved replacement in Context and the model request`, async () => {
+    let saved: CanonicalMessage[] | undefined;
+    let requested: CanonicalMessage[] | undefined;
+    let streamed = 0;
+    const loop = createLoop(async function* ({ prepared }) {
+      streamed++;
+      requested = structuredClone(prepared.request.messages);
+      yield { type: "text_delta", text: "done" };
+      yield { type: "message_end", finishReason: "stop" };
+    }, {
+      tryAutoCompact: async request => request.budgetStage === stage ? {
+        type: "compacted", tier: "full", messages: [structuredClone(summary)], snapshot,
+        result: { compactionId: "saved-compact", trigger: "auto", preTokens: 100, messagesSummarized: 1,
+          boundaryMarker: summary, messagesToKeep: [summary], attachments: [], hookResults: [], diagnostics: [] },
+      } : { type: "skipped", snapshot },
+    });
+    const run = await collect(loop.run({ ...input(), host: { persistence: {
+      onCompactPersisted: compact => {
+        compact.messages[0].metadata = { ...compact.messages[0].metadata, queueItemId: "owner-enrichment" };
+        saved = structuredClone(compact.messages);
+      },
+    } } }));
+    assert.ok(saved);
+    assert.equal(streamed, 1);
+    assert.equal(run.result.type, "success");
+    assert.equal(saved[0].metadata?.compactSnapshotId, "saved-compact");
+    assert.deepEqual(requested, saved);
+    assert.deepEqual(run.messages.slice(0, saved.length), saved);
+  });
+}
+
+for (const withResult of [false, true]) {
+  test(`B: compaction without persistence retains replacement (result=${withResult})`, async () => {
+    let requested: CanonicalMessage[] | undefined;
+    const loop = createLoop(async function* ({ prepared }) {
+      requested = structuredClone(prepared.request.messages);
+      yield { type: "text_delta", text: "done" };
+      yield { type: "message_end", finishReason: "stop" };
+    }, { tryAutoCompact: async request => request.budgetStage === "pre_route" ? {
+      type: "compacted", tier: "full", messages: [structuredClone(summary)], snapshot,
+      ...(withResult ? { result: { compactionId: "local", trigger: "auto" as const, preTokens: 100, messagesSummarized: 1,
+        boundaryMarker: summary, messagesToKeep: [summary], attachments: [], hookResults: [], diagnostics: [] } } : {}),
+    } : { type: "skipped", snapshot } });
+    const run = await collect(loop.run(input()));
+    assert.equal(run.result.type, "success");
+    assert.deepEqual(requested, run.messages.slice(0, 1));
+    assert.equal(requested?.[0].content[0].type, "text");
+    assert.equal(requested?.[0].content[0].text, "summary");
+  });
+}
+
+test("B: closing after compaction commit retains one saved replacement and starts no model", async () => {
+  let saves = 0;
+  let streams = 0;
+  let saved: CanonicalMessage[] | undefined;
+  const loop = createLoop(async function* () { streams++; }, { tryAutoCompact: async () => ({
+    type: "compacted", tier: "full", messages: [structuredClone(summary)], snapshot,
+    result: { compactionId: "close", trigger: "auto", preTokens: 100, messagesSummarized: 1,
+      boundaryMarker: summary, messagesToKeep: [summary], attachments: [], hookResults: [], diagnostics: [] },
+  }) });
+  const iterator = loop.run({ ...input(), host: { persistence: { onCompactPersisted: compact => {
+    saves++;
+    saved = structuredClone(compact.messages);
+  } } } });
+  while (true) {
+    const next = await iterator.next();
+    assert.equal(next.done, false);
+    if (!next.done && next.value.type === "turn_continued" && next.value.reason === "auto_compact") break;
+  }
+  await iterator.return(undefined as never);
+  assert.equal(saves, 1);
+  assert.equal(streams, 0);
+  assert.equal(saved?.[0].metadata?.compactSnapshotId, "close");
+});
+
+test("B: recovered partial text retains the owner-saved value in the next request", async () => {
+  const requests: CanonicalMessage[][] = [];
+  const saved: CanonicalMessage[] = [];
+  const loop = createLoop(async function* ({ prepared }) {
+    requests.push(structuredClone(prepared.request.messages));
+    yield { type: "text_delta", text: requests.length === 1 ? "partial" : "done" };
+    yield { type: "message_end", finishReason: requests.length === 1 ? "unknown" : "stop" };
+  });
+  const run = await collect(loop.run({ ...input(), host: { persistence: { onDurableMessage: message => {
+    message.metadata = { ...message.metadata, queueItemId: "owner-saved" };
+    saved.push(structuredClone(message));
+  } } } }));
+  assert.equal(run.result.type, "success");
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests[1].find(message => message.role === "assistant"), saved[0]);
+  assert.deepEqual(run.messages.find(message => message.role === "assistant"), saved[0]);
+});
+
 for (const throws of [false, true]) for (const hasTool of [false, true]) {
   test(`abort preserves only safe partial text and closes the model stream (throws=${throws}, tool=${hasTool})`, async () => {
     const controller = new AbortController();
@@ -121,12 +215,17 @@ for (const throws of [false, true]) for (const hasTool of [false, true]) {
       const delta = run.events.find(event => event.type === "model_event" && event.event.type === "text_delta");
       assert.ok(delta?.timeline);
       assert.equal(durable[0].content[0].timeline?.id, delta.timeline.id);
+      const event = run.events.find(event => event.type === "assistant_message");
+      assert.ok(event?.type === "assistant_message");
+      assert.deepEqual(event.message, durable[0]);
+      assert.deepEqual(run.messages.at(-1), durable[0]);
+      assert.deepEqual(run.result.finalMessage, durable[0]);
     }
     assert.equal(run.events.filter(event => event.type === "turn_completed").length, 1);
   });
 }
 
-for (const projection of ["remote", "supplemental", "failed"] as const) {
+for (const projection of ["remote", "supplemental", "reference", "failed"] as const) {
   test(`tool result projection (${projection}) is durable before the next request and retains timeline identity`, async () => {
     const durable: CanonicalMessage[] = [];
     let requests = 0;
@@ -137,8 +236,8 @@ for (const projection of ["remote", "supplemental", "failed"] as const) {
         yield { type: "message_end", finishReason: "tool_call" };
       } else {
         assert.equal(requests, 2);
-        const saved = durable.flatMap(message => message.content).find(block => block.type === "tool_result");
-        const inRequest = prepared.request.messages.flatMap(message => message.content).find(block => block.type === "tool_result");
+        const saved = durable.flatMap(message => message.content).find(block => block.type === "tool_result" || block.type === "tool_result_reference");
+        const inRequest = prepared.request.messages.flatMap(message => message.content).find(block => block.type === "tool_result" || block.type === "tool_result_reference");
         assert.ok(saved?.timeline, "result must be saved with timeline before the next request");
         assert.deepEqual(inRequest?.timeline, saved.timeline);
         if (projection === "supplemental") {
@@ -152,10 +251,13 @@ for (const projection of ["remote", "supplemental", "failed"] as const) {
       applyToolResults: async request => {
         if (projection === "failed") throw new Error("result budget unavailable");
         const supplemental: CanonicalMessage[] = projection === "supplemental" ? [{ role: "user", content: [{ type: "text", text: "supplement" }] }] : [];
+        const result: CanonicalMessage = projection === "reference" ? { role: "user", content: [{
+          type: "tool_result_reference", toolCallId: "call", path: "/tmp/result.txt", originalBytes: 100, preview: "preview", hasMore: true,
+        }] } : request.toolResultMessage;
         // A transport separately decodes the full window and its appended messages.
         return {
-          messages: structuredClone([...request.messages, request.toolResultMessage, ...supplemental]),
-          appendedMessages: structuredClone([request.toolResultMessage, ...supplemental]), diagnostics: [],
+          messages: structuredClone([...request.messages, result, ...supplemental]),
+          appendedMessages: structuredClone([result, ...supplemental]), diagnostics: [],
         };
       },
     });
@@ -165,6 +267,10 @@ for (const projection of ["remote", "supplemental", "failed"] as const) {
     assert.equal(requests, 2);
     assert.equal(run.result.type, "success");
     assert.equal(run.events.filter(event => event.type === "tool_result").length, 1);
+    if (projection === "reference") {
+      assert.equal(durable.flatMap(message => message.content).filter(block => block.type === "tool_result_reference").length, 1);
+      assert.equal(durable.flatMap(message => message.content).filter(block => block.type === "tool_result").length, 0);
+    }
   });
 }
 

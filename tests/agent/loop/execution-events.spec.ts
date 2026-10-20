@@ -8,6 +8,7 @@ import { AgentEventPump } from "../../../src/agent/stream/eventPump.js";
 import { createDefaultPermissionContext } from "../../../src/permission/index.js";
 import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
+import { RuntimeObservation, type RuntimeRecord } from "../../../src/agent/runtime/observation/RuntimeObservation.js";
 
 const config: AgentRuntimeConfig = {
   provider: "p", model: "m", cwd: "/workspace", permissionMode: "default",
@@ -74,7 +75,7 @@ test("consumer return closes the active model iterator", async () => {
   assert.equal(closed, true);
 });
 
-for (const source of ["execution", "observer"] as const) test(`tool ${source} failure propagates after tail events`, async () => {
+for (const source of ["execution", "observer"] as const) test(`tool ${source} failure retains its boundary after tail events`, async () => {
   const failure = new Error(source);
   const buffer: AgentEvent[] = [];
   const order: string[] = [];
@@ -88,7 +89,15 @@ for (const source of ["execution", "observer"] as const) test(`tool ${source} fa
   const ctx = new ToolContextBuilder(config, {}, () => new Date(0)).build({ turn: { sessionId: "s", turnId: "t", messages: [] } });
   const iterator = execution.executeToolsWithEventPump([], ctx, { sessionId: "s", turnId: "t", runId: "r" });
   assert.equal((await iterator.next()).value, progress);
-  await assert.rejects(iterator.next(), error => error === failure);
+  if (source === "execution") {
+    await assert.rejects(iterator.next(), error => error === failure);
+  } else {
+    const records: RuntimeRecord[] = [];
+    const observation = new RuntimeObservation({}, { emit: record => { records.push(record); } });
+    assert.deepEqual(await observation.run(() => iterator.next()), { done: true, value: [] });
+    assert.equal(records.filter(record => record.name === "tool.result-observer.failed").length, 1);
+    assert.equal(records.find(record => record.name === "tool.result-observer.failed")?.data.error, "observer");
+  }
   assert.deepEqual(order, source === "execution" ? [] : ["observer"]);
 });
 

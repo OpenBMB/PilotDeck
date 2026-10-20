@@ -22,6 +22,7 @@ import {
   createNodeInstructionStoragePort,
   type InstructionStoragePort,
 } from "./InstructionStoragePort.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type InstructionScope =
   | "managed"
@@ -109,7 +110,8 @@ export class InstructionDiscovery {
       if (trimmed.length > 0) {
         layers.push({ scope, path: resolved, content: trimmed });
       }
-    } catch {
+    } catch (error) {
+      logCaughtError("context.instructions.read", error, { path: resolved }, { expected: true });
       // ENOENT / EISDIR / EACCES — all expected when files don't exist
     }
   }
@@ -129,7 +131,8 @@ export class InstructionDiscovery {
       for (const file of mdFiles) {
         await this.tryAdd(layers, seen, scope, join(dirPath, file));
       }
-    } catch {
+    } catch (error) {
+      logCaughtError("context.instructions.rules_directory", error, { path: dirPath }, { expected: true });
       // Directory doesn't exist — normal
     }
   }

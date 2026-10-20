@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { usePilotDeckHostCapabilities } from '../pilotdeck-host-capabilities';
 import { planPublicHost, callPublicHost, selectedPublicScope, publicModuleClient, previewEvents } from '../public-host-mapping';
 import type { SkillsPageHost } from './SkillsPageHost';
@@ -375,7 +376,7 @@ export function PilotDeckSkillsPageProvider({ children }: { children: ReactNode 
     void context.loadDirectory({ signal: controller.signal })
       .then(() => listDefinitions({ signal: controller.signal }))
       .then(() => { if (mounted) setReady(true); })
-      .catch((cause) => { if (mounted) setError(cause instanceof Error ? cause.message : String(cause)); });
+      .catch((cause) => { logUiCatch("ui/src/composition/modules/staffdeck/vendor/skills-host-adapter.tsx:375", cause);  if (mounted) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { mounted = false; controller.abort(); };
   }, [context]);
   if (error) return <div role="alert">{error}</div>;
@@ -447,7 +448,7 @@ export function PilotDeckDistillPageProvider({ children }: { children: ReactNode
     void context.loadDirectory({ signal: controller.signal })
       .then(() => listDefinitions({ signal: controller.signal }))
       .then(() => { if (mounted) setReady(true); })
-      .catch(cause => { if (mounted) setError(cause instanceof Error ? cause.message : String(cause)); });
+      .catch(cause => { logUiCatch("ui/src/composition/modules/staffdeck/vendor/skills-host-adapter.tsx:447", cause);  if (mounted) setError(cause instanceof Error ? cause.message : String(cause)); });
     return () => { mounted = false; controller.abort(); };
   }, [context]);
   if (error) return <div role="alert">{error}</div>;

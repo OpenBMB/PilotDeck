@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import useOnboardingWorkspace from '../hooks/useOnboardingWorkspace';
@@ -32,7 +33,8 @@ export default function CreateWorkspaceModal({
     try {
       const project = await createWorkspace();
       onProjectCreated?.(project);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/onboarding/view/subcomponents/CreateWorkspaceModal.tsx:35", __pilotdeckCaught);
       /* error is surfaced by the workspace form */
     }
   }, [createWorkspace, onProjectCreated]);

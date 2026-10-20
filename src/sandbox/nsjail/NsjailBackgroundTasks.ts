@@ -1,9 +1,11 @@
-import type { BackgroundTaskRuntime, StartTaskSpec } from "../../task/runtime/BackgroundTaskRuntime.js";
+import { logCatch } from "../../tool/catchLogging.js";
+import type { StartTaskSpec } from "../../task/runtime/BackgroundTaskPort.js";
+import type { ExecutionWorldBackgroundTasks } from "../../tool/execution-world/ExecutionWorldBundle.js";
 import type { BackgroundTaskCompletionHandler } from "../../task/runtime/BackgroundTaskCompletionEvents.js";
 import type { TrustedSessionBinding } from "../SessionExecutionProvider.js";
 
 /** The port instance is the trusted owner; tool identities never select it. */
-export function bindNsjailBackgroundTasks(runtime: BackgroundTaskRuntime, binding: TrustedSessionBinding, assertActive: () => void): BackgroundTaskRuntime {
+export function bindNsjailBackgroundTasks(runtime: ExecutionWorldBackgroundTasks, binding: TrustedSessionBinding, assertActive: () => void): ExecutionWorldBackgroundTasks {
   const owner = Object.freeze({ sessionKey: binding.sessionKey, sandboxKey: binding.sandboxKey, generation: binding.generation });
   const owners = new Map<string, typeof owner>();
   const access = { sessionId: binding.sessionKey };
@@ -23,7 +25,7 @@ export function bindNsjailBackgroundTasks(runtime: BackgroundTaskRuntime, bindin
         if (--pendingStarts === 0) for (const deliver of deferredCompletions.splice(0)) deliver();
       }
     },
-    list(filter?: Parameters<BackgroundTaskRuntime["list"]>[0]) {
+    list(filter?: Parameters<ExecutionWorldBackgroundTasks["list"]>[0]) {
       assertActive();
       return runtime.list(filter, access).filter((task) => owns(task.taskId));
     },
@@ -33,14 +35,14 @@ export function bindNsjailBackgroundTasks(runtime: BackgroundTaskRuntime, bindin
       if (!owns(id)) throw new Error(`Unknown taskId: ${id}`);
       return runtime.getOutput(id, offset, maxBytes, access);
     },
-    async wait(id: string, options?: Parameters<BackgroundTaskRuntime["wait"]>[1]) {
+    async wait(id: string, options?: Parameters<ExecutionWorldBackgroundTasks["wait"]>[1]) {
       assertActive();
       if (!owns(id)) return undefined;
       const result = await runtime.wait(id, options, access);
       assertActive();
       return result;
     },
-    async stop(id: string, options?: Parameters<BackgroundTaskRuntime["stop"]>[1]) {
+    async stop(id: string, options?: Parameters<ExecutionWorldBackgroundTasks["stop"]>[1]) {
       assertActive();
       if (!owns(id)) throw new Error(`Unknown taskId: ${id}`);
       await runtime.stop(id, options, access);
@@ -49,7 +51,7 @@ export function bindNsjailBackgroundTasks(runtime: BackgroundTaskRuntime, bindin
       assertActive();
       return runtime.subscribeCompletionEvents((event) => {
         const deliver = () => {
-          try { assertActive(); } catch { return; }
+          try { assertActive(); } catch (caughtError) { logCatch("warn", "sandbox.nsjail.NsjailBackgroundTasks.deliver.catch52", caughtError);  return; }
           if (owns(event.taskId)) handler(event);
         };
         if (!owns(event.taskId) && pendingStarts > 0) deferredCompletions.push(deliver);

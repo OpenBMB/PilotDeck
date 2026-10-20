@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
@@ -93,6 +94,7 @@ export function createNodeStdioLspProvider(options: NodeStdioLspProviderOptions)
       disposed = true;
       const results = await Promise.allSettled([...active].map((process) => process.dispose()));
       const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason);
+      for (const error of errors) logCatch("warn", "lsp.nodeProvider.dispose", error);
       if (errors.length === 1) throw errors[0];
       if (errors.length > 1) throw new AggregateError(errors, "Failed to dispose LSP processes.");
     },
@@ -186,13 +188,13 @@ class LspProcess {
     this.child.stdout.on("data", (chunk: Buffer | string) => {
       try {
         for (const message of this.decoder.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))) this.handleMessage(message);
-      } catch (error) {
+      } catch (error) { logCatch("warn", "lsp.provider.NodeStdioLspProvider.LspProcess.catch189", error);
         this.failAll(new LspError(`Malformed LSP response: ${error instanceof Error ? error.message : String(error)}`, "LSP_MALFORMED_RESPONSE", { cause: error }));
         this.kill();
       }
     });
     this.child.stderr.resume();
-    this.child.once("error", (error) => this.failAll(error));
+    this.child.once("error", (error) => { logCatch("warn", "lsp.provider.NodeStdioLspProvider.error197", error); return this.failAll(error); });
   }
 
   async query(request: LspProviderQuery, fileUri: string, text: string, signal?: AbortSignal): Promise<LspQueryResult> {
@@ -216,7 +218,7 @@ class LspProcess {
       }, signal);
       return normalizeResult(request.operation, payload, this.options.workspaceUri);
     } finally {
-      await this.notify("textDocument/didClose", { textDocument: { uri: fileUri } }).catch(() => undefined);
+      await this.notify("textDocument/didClose", { textDocument: { uri: fileUri } }).catch((caughtError) => { logCatch("warn", "lsp.provider.NodeStdioLspProvider.query.catch219", caughtError); return undefined; });
     }
   }
 
@@ -230,8 +232,8 @@ class LspProcess {
     if (this.disposed) return;
     try {
       if (!this.settledClosed) {
-        await this.request("shutdown", null).catch(() => undefined);
-        await this.notify("exit", {}).catch(() => undefined);
+        await this.request("shutdown", null).catch((caughtError) => { logCatch("warn", "lsp.provider.NodeStdioLspProvider.disposeImpl.catch233", caughtError); return undefined; });
+        await this.notify("exit", {}).catch((caughtError) => { logCatch("warn", "lsp.provider.NodeStdioLspProvider.disposeImpl.catch234", caughtError); return undefined; });
         await Promise.race([this.closed, delay(this.options.shutdownTimeoutMs)]);
       }
     } finally {
@@ -250,7 +252,7 @@ class LspProcess {
         if (!pending) return;
         this.pending.delete(id);
         pending.reject(new LspError(`LSP request timed out: ${method}`, "LSP_TIMEOUT"));
-        void this.notify("$/cancelRequest", { id }).catch(() => undefined);
+        void this.notify("$/cancelRequest", { id }).catch((caughtError) => { logCatch("warn", "lsp.provider.NodeStdioLspProvider.timeout.catch253", caughtError, { requestId: id, method }); return undefined; });
       }, this.options.requestTimeoutMs);
       this.pending.set(id, {
         resolve: (value) => { clearTimeout(timeout); resolve(value); },
@@ -259,13 +261,13 @@ class LspProcess {
     });
     try {
       this.write({ jsonrpc: "2.0", id, method, params });
-    } catch (error) {
+    } catch (error) { logCatch("warn", "lsp.provider.NodeStdioLspProvider.request.catch262", error, { requestId: id, method });
       this.pending.delete(id);
       return Promise.reject(error);
     }
     return abortable(promise, signal, () => {
       this.pending.delete(id);
-      void this.notify("$/cancelRequest", { id }).catch(() => undefined);
+      void this.notify("$/cancelRequest", { id }).catch((caughtError) => { logCatch("warn", "lsp.provider.NodeStdioLspProvider.request.catch268", caughtError, { requestId: id, method }); return undefined; });
     });
   }
 
@@ -292,7 +294,11 @@ class LspProcess {
     const pending = this.pending.get(message.id);
     if (!pending) return;
     this.pending.delete(message.id);
-    if (message.error && typeof message.error === "object") pending.reject(new LspError(`LSP request failed: ${JSON.stringify(message.error)}`, "LSP_MALFORMED_RESPONSE"));
+    if (message.error && typeof message.error === "object") {
+      const error = new LspError(`LSP request failed: ${JSON.stringify(message.error)}`, "LSP_MALFORMED_RESPONSE");
+      logCatch("warn", "lsp.nodeProvider.responseError", error, { requestId: message.id });
+      pending.reject(error);
+    }
     else pending.resolve(message.result);
   }
 
@@ -321,7 +327,7 @@ class LspProcess {
     }
     try {
       this.write({ jsonrpc: "2.0", id, result });
-    } catch (error) {
+    } catch (error) { logCatch("warn", "lsp.provider.NodeStdioLspProvider.handleServerRequest.catch324", error);
       this.failAll(error);
     }
   }
@@ -337,9 +343,9 @@ class LspProcess {
   }
 
   private kill(): void {
-    try { this.child.kill("SIGTERM"); } catch { /* already closed */ }
+    try { this.child.kill("SIGTERM"); } catch (caughtError) { logCatch("warn", "lsp.provider.NodeStdioLspProvider.kill.catch340", caughtError, {}, ["ESRCH"]);  /* already closed */ }
     const timer = setTimeout(() => {
-      try { this.child.kill("SIGKILL"); } catch { /* already closed */ }
+      try { this.child.kill("SIGKILL"); } catch (caughtError) { logCatch("warn", "lsp.provider.NodeStdioLspProvider.timer.catch342", caughtError, {}, ["ESRCH"]);  /* already closed */ }
     }, 500);
     timer.unref();
   }
@@ -444,7 +450,10 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined, onAb
       reject(signal.reason instanceof Error ? signal.reason : new Error("LSP query aborted"));
     };
     signal.addEventListener("abort", abort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort)).catch(() => undefined);
+    promise.then(resolve, error => {
+      logCatch("warn", "lsp.abortable.rejection", error);
+      reject(error);
+    }).finally(() => signal.removeEventListener("abort", abort)).catch((caughtError) => { logCatch("warn", "lsp.provider.NodeStdioLspProvider.abortable.catch447", caughtError); return undefined; });
   });
 }
 

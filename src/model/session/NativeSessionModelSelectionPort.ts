@@ -13,6 +13,7 @@ import type {
   SessionModelSelectionPort,
   SessionModelSelectionScope,
 } from "./SessionModelSelectionPort.js";
+import { logCatch } from "../../telemetry/catchLog.js";
 
 export type SessionModelSelectionStorage = Pick<
   AgentProjectSessionStorage,
@@ -99,11 +100,13 @@ export class NativeSessionModelSelectionPort implements SessionModelSelectionPor
       await storage.restore();
       await storage.transcript.recordSessionMetadata(input.sessionKey, turnId, metadata);
     } catch (error) {
+      logCatch("error", "model.session_selection.record", error, { sessionId: input.sessionKey, turnId });
       recordError = error;
     }
     try {
       await storage.dispose();
     } catch (disposeError) {
+      logCatch("error", "model.session_selection.dispose", disposeError, { sessionId: input.sessionKey, turnId });
       if (recordError) {
         throw new AggregateError(
           [recordError, disposeError],

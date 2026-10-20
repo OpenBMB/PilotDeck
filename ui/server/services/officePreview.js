@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import crypto from 'crypto';
 import { execFile } from 'child_process';
 import fs from 'fs';
@@ -60,7 +61,8 @@ function readDirectoryNames(directoryPath) {
     return fs.readdirSync(directoryPath, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/officePreview.js:63", __pilotdeckCaught);
     return [];
   }
 }
@@ -164,7 +166,7 @@ function sleep(ms) {
 }
 
 async function findCachedPdf(cacheDir) {
-  return (await fsPromises.readdir(cacheDir).catch(() => []))
+  return (await fsPromises.readdir(cacheDir).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/officePreview.js:167", __pilotdeckCaught); return  []; }))
     .find((name) => name.toLowerCase().endsWith('.pdf')) || null;
 }
 
@@ -178,7 +180,8 @@ export async function createLibreOfficeConversionWorkspace(cacheDir) {
     const profileDir = await fsPromises.mkdtemp(path.join(os.tmpdir(), 'pilotdeck-lo-profile-'));
     return { tempDir, profileDir };
   } catch (error) {
-    await fsPromises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      logUiServerCatch("ui.ui/server/services/officePreview.js:180", error);
+    await fsPromises.rm(tempDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:184", __pilotdeckCaught); });
     throw error;
   }
 }
@@ -188,16 +191,17 @@ async function acquireDirectoryLock(lockDir) {
     try {
       await fsPromises.mkdir(lockDir);
       return async () => {
-        await fsPromises.rm(lockDir, { recursive: true, force: true }).catch(() => {});
+        await fsPromises.rm(lockDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:194", __pilotdeckCaught); });
       };
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/officePreview.js:193", error);
       if (error?.code !== 'EEXIST') {
         throw error;
       }
 
-      const stats = await fsPromises.stat(lockDir).catch(() => null);
+      const stats = await fsPromises.stat(lockDir).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/officePreview.js:198", __pilotdeckCaught); return  null; });
       if (stats && Date.now() - stats.mtimeMs > OFFICE_PREVIEW_LOCK_STALE_MS) {
-        await fsPromises.rm(lockDir, { recursive: true, force: true }).catch(() => {});
+        await fsPromises.rm(lockDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:204", __pilotdeckCaught); });
         continue;
       }
 
@@ -244,6 +248,7 @@ async function probeLibreOfficeCandidate(candidate) {
       version: String(result.stdout || result.stderr || '').trim(),
     };
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/officePreview.js:246", error);
     return {
       binaryPath: candidate,
       available: false,
@@ -337,7 +342,7 @@ export async function convertOfficeDocumentToPdf(sourcePath, options = {}) {
       if (!options.force) {
         return existingLock;
       }
-      await existingLock.catch(() => {});
+      await existingLock.catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:345", __pilotdeckCaught); });
     }
 
     return convertOfficeDocumentToPdfWithCache({
@@ -380,8 +385,8 @@ async function convertOfficeDocumentToPdfWithCache({
 
   try {
     if (force) {
-      const entries = await fsPromises.readdir(cacheDir).catch(() => []);
-      await Promise.all(entries.map((entry) => fsPromises.rm(path.join(cacheDir, entry), { recursive: true, force: true }).catch(() => {})));
+      const entries = await fsPromises.readdir(cacheDir).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/officePreview.js:383", __pilotdeckCaught); return  []; });
+      await Promise.all(entries.map((entry) => fsPromises.rm(path.join(cacheDir, entry), { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:389", __pilotdeckCaught); })));
     }
 
     const lockedCachedPdf = await findCachedPdf(cacheDir);
@@ -414,6 +419,7 @@ async function convertOfficeDocumentToPdfWithCache({
           windowsHide: true,
         });
       } catch (error) {
+      logUiServerCatch("ui.ui/server/services/officePreview.js:416", error);
         error.statusCode = 500;
         error.code = error.code || 'LIBREOFFICE_CONVERT_FAILED';
         throw error;
@@ -422,14 +428,15 @@ async function convertOfficeDocumentToPdfWithCache({
       try {
         return await publishConvertedPdf(tempDir, cacheDir);
       } catch (error) {
+      logUiServerCatch("ui.ui/server/services/officePreview.js:424", error);
         error.stdout = String(conversionOutput.stdout || '').trim();
         error.stderr = String(conversionOutput.stderr || '').trim();
         throw error;
       }
     } finally {
       await Promise.all([
-        fsPromises.rm(tempDir, { recursive: true, force: true }).catch(() => {}),
-        fsPromises.rm(profileDir, { recursive: true, force: true }).catch(() => {}),
+        fsPromises.rm(tempDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:438", __pilotdeckCaught); }),
+        fsPromises.rm(profileDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:439", __pilotdeckCaught); }),
       ]);
     }
   } finally {
@@ -437,9 +444,9 @@ async function convertOfficeDocumentToPdfWithCache({
       await releaseLock();
     }
 
-    const entries = await fsPromises.readdir(cacheDir).catch(() => []);
+    const entries = await fsPromises.readdir(cacheDir).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/officePreview.js:440", __pilotdeckCaught); return  []; });
     await Promise.all(entries
       .filter((entry) => entry.startsWith('convert-') || entry.endsWith('.tmp'))
-      .map((entry) => fsPromises.rm(path.join(cacheDir, entry), { recursive: true, force: true }).catch(() => {})));
+      .map((entry) => fsPromises.rm(path.join(cacheDir, entry), { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:450", __pilotdeckCaught); })));
   }
 }

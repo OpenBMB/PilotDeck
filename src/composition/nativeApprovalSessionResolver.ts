@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { logCaughtError } from './catchLogging.js';
 import { resolve } from 'node:path';
 import type { PublicApprovalBinding, PublicApprovalSessionResolver } from './publicApprovalBridge.js';
 import type { AgentTranscriptEntry, SessionMetadataValue } from '../session/transcript/TranscriptEntry.js';
@@ -28,7 +29,8 @@ export function readNativeInstallationOwner(databasePath: string): string | unde
     const rows = db.prepare('SELECT id FROM users WHERE is_active = 1').all();
     // Multiple active owners are outside the supported single-user authority.
     return rows.length === 1 ? String(rows[0]!.id) : undefined;
-  } catch {
+  } catch (error) {
+    logCaughtError('approval.installationOwner.read', error);
     return undefined;
   } finally { db?.close(); }
 }
@@ -108,7 +110,8 @@ export async function authenticateNativeStaffDeckAdmission(input: {
     if (target.id !== agentId || target.status !== 'active' || target.is_overall !== false) return undefined;
     return { tenantId, agentId, pilotDeckUserId: input.pilotDeckUserId, projectKey: input.projectKey,
       actorUserId, credentialId, staffDeckOrigin: origin.origin };
-  } catch {
+  } catch (error) {
+    logCaughtError('approval.admission.authenticate', error, () => input.signal?.aborted ? 'debug' : 'warn');
     // Do not expose response bodies, bearer strings or transport diagnostics.
     return undefined;
   }

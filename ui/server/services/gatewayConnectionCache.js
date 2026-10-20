@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 /**
  * Keep one shared Gateway connection while allowing a closed instance to be
  * replaced. The expected-instance guard prevents a late close event from an
@@ -43,7 +44,7 @@ export function createGatewayConnectionCache({
     reconnectAttempt += 1;
     reconnectTimer = setTimeoutFn(() => {
       reconnectTimer = null;
-      void get().catch(() => {
+      void get().catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/gatewayConnectionCache.js:46", __pilotdeckCaught);
         // `get` schedules the next bounded retry while subscribers still exist.
       });
     }, delay);
@@ -68,7 +69,7 @@ export function createGatewayConnectionCache({
         });
         return gateway;
       })
-      .catch((error) => {
+      .catch((error) => { logUiServerCatch("ui/server/services/gatewayConnectionCache.js:57", error);
         if (pending === attempt) {
           invalidate();
           scheduleReconnect();

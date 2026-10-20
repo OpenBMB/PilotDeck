@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { createElement, useCallback, useEffect, useId, useMemo, useRef, useState, type ComponentType, type CSSProperties, type ReactNode, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -154,9 +155,10 @@ function ignorePdfCleanupError(callback: () => unknown): void {
   try {
     const result = callback();
     if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-      void Promise.resolve(result).catch(() => {});
+      void Promise.resolve(result).catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:158", __pilotdeckCaught); });
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:159", __pilotdeckCaught);
     // PDF.js cleanup can throw when a render/load task has already finished or was already cancelled.
   }
 }
@@ -219,7 +221,8 @@ function getSelectedPageNumbers(root: HTMLElement, range: Range): number[] {
     .filter((page) => {
       try {
         return range.intersectsNode(page);
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:222", __pilotdeckCaught);
         return false;
       }
     })
@@ -378,6 +381,7 @@ function PdfThumbnail({
         await renderTask.promise;
         if (!cancelled) setRenderError(false);
       } catch (error) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:380", error);
         const message = error instanceof Error ? error.message.toLowerCase() : '';
         if (!cancelled && !message.includes('cancelled')) {
           setRenderError(true);
@@ -648,6 +652,7 @@ function PdfPage({
           setIsRendering(false);
         }
       } catch (error) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:650", error);
         if (!cancelled) {
           const message = error instanceof Error ? error.message : String(error);
           const name = error instanceof Error ? error.name : '';
@@ -901,13 +906,15 @@ export default function PdfDocumentPreview({
             if (nextOutlineItems.length > 0) {
               setNavigationView('outline');
             }
-          } catch {
+          } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:904", __pilotdeckCaught);
             if (!cancelled) {
               setOutlineItems([]);
             }
           }
         }
       } catch (error) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:910", error);
         if (!cancelled) {
           setErrorMessage(error instanceof Error ? error.message : String(error));
         }
@@ -1138,7 +1145,8 @@ export default function PdfDocumentPreview({
         }
         nextResults.push(...findPdfSearchMatches(textItems, query, pageNumber));
       }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/PdfDocumentPreview.tsx:1141", __pilotdeckCaught);
       nextResults.length = 0;
     } finally {
       if (searchRequestIdRef.current === requestId) {

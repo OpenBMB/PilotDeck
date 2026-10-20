@@ -2,6 +2,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { renderLimitedProfile } from '../products/pilotdeck-staffdeck-sop/profiles/render-limited-20260928.mjs';
+function logScriptCatch(operation, error, level = 'warn') {
+  try {
+    let name; let code;
+    try { name = error && typeof error === 'object' ? error.name : undefined; } catch { name = undefined; }
+    try { code = error && typeof error === 'object' ? error.code : undefined; } catch { code = undefined; }
+    const safeName = typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(name) ? name : typeof error;
+    const safeCode = typeof code === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/.test(code) ? code : undefined;
+    process.stderr.write(`[pilotdeck-script:${level}] ${operation} ${JSON.stringify({ error: { name: safeName, ...(safeCode ? { code: safeCode } : {}) } })}\n`);
+  } catch { try { process.stderr.write('[pilotdeck-script] catch diagnostic unavailable\n'); } catch { /* Preserve profile semantics. */ } }
+}
 
 const requireMatch = (actual, expected, code) => {
   if (!actual || actual !== expected) throw Object.assign(new Error(code), { code });
@@ -60,14 +70,15 @@ export async function verifyPortableSopRuntime(profile, fetchImpl = fetch) {
     response = await fetchImpl(`${profile.modules.sop.endpoint}/healthz`, {
       method: 'GET', headers: { accept: 'application/json' }, signal: AbortSignal.timeout(5000),
     });
-  } catch {
+  } catch (error) {
+    logScriptCatch('limited-profile.manifest-fetch', error, 'error');
     throw Object.assign(new Error('SOP_RUNTIME_MANIFEST_UNAVAILABLE'), { code: 'SOP_RUNTIME_MANIFEST_UNAVAILABLE' });
   }
   if (!response.ok) {
     throw Object.assign(new Error('SOP_RUNTIME_MANIFEST_UNAVAILABLE'), { code: 'SOP_RUNTIME_MANIFEST_UNAVAILABLE' });
   }
   let manifest;
-  try { manifest = await response.json(); } catch { /* handled below */ }
+  try { manifest = await response.json(); } catch (error) { logScriptCatch('limited-profile.manifest-json', error, 'error'); }
   if (manifest?.status !== 'ok' || manifest?.moduleId !== 'sop.runtime'
       || manifest?.contract !== 'sop.lifecycle/v2' || manifest?.protocolVersion !== '2.0'
       || !Array.isArray(manifest?.operations)
@@ -91,6 +102,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     await writeFile(process.argv[3], `${JSON.stringify(profile, null, 2)}\n`, { flag: 'wx', mode: 0o600 });
     process.stdout.write('Private limited profile written; runtime and business evidence remain required.\n');
   } catch (error) {
+    logScriptCatch('limited-profile.main', error, 'error');
     process.stderr.write(`${error.code ?? 'LIMITED_PROFILE_INPUT_INVALID'}\n`);
     process.exitCode = 1;
   }

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import type { ConfigResponse } from "../../../../../hooks/usePilotDeckConfig";
 import { authenticatedFetch } from "../../../../../utils/api";
 
@@ -50,7 +51,7 @@ async function postRemoval<T>(body: Record<string, unknown>): Promise<{ ok: true
       body: JSON.stringify(body),
       suppressServerErrorToast: true,
     });
-    const data = await response.json().catch(() => ({}));
+    const data = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/settings/view/modelPool/utils/modelRemoval.ts:53", __pilotdeckCaught); return  ({}); });
     if (!response.ok) {
       return {
         ok: false,
@@ -61,6 +62,7 @@ async function postRemoval<T>(body: Record<string, unknown>): Promise<{ ok: true
     }
     return { ok: true, data: data as T };
   } catch (error) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/utils/modelRemoval.ts:63", error);
     return { ok: false, code: "REQUEST_FAILED", message: error instanceof Error ? error.message : String(error) };
   }
 }

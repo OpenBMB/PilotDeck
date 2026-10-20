@@ -24,6 +24,18 @@ export {
   type SessionDomainValidationState,
 } from "./SessionDomainValidation.js";
 export {
+  findModelInvocationSettlements,
+  sameModelInvocationAccounting,
+  sameModelInvocationSettlement,
+  settlementIdentity,
+  settlementIdentityKey,
+  validateModelInvocationAccounting,
+  validateModelInvocationIdentity,
+  validateModelInvocationSettlementEntry,
+  type ModelInvocationIdentity,
+  type ModelInvocationSettlementQuery,
+} from "./ModelInvocationSettlement.js";
+export {
   type SequencedSessionEventStoreOptions,
   type SessionCommittedEventSubscriber,
   type SessionCommittedEventSubscription,

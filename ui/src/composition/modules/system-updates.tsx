@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useState } from 'react';
 import type { FrontendModule, SurfaceProps } from '../contracts';
 import { desktopUpdates } from '../../utils/desktopUpdates';
@@ -33,7 +34,8 @@ function SystemUpdatesSettings({ onClose }: SurfaceProps) {
           return response.json();
         })();
       setVersionInfo(isDesktopApp ? normalizeDesktopVersionResult(data) : normalizeWebVersionResult(data));
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/system-updates.tsx:36", __pilotdeckCaught);
       setVersionInfo((previous) => ({
         ...previous,
         hasUpdate: false,

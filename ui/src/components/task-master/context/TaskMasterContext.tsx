@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../../utils/api';
 import { useAuth } from '../../auth/context/AuthContext';
@@ -132,6 +133,7 @@ export function TaskMasterProvider({ children }: { children: React.ReactNode }) 
       setCurrentProjectState(matchingProject);
       setProjectTaskMaster(matchingProject?.taskmaster ?? null);
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/task-master/context/TaskMasterContext.tsx:134", caughtError);
       handleError('load projects', caughtError);
     } finally {
       setIsLoading(false);
@@ -163,6 +165,7 @@ export function TaskMasterProvider({ children }: { children: React.ReactNode }) 
       setTasks(loadedTasks);
       setNextTask(getNextTask(loadedTasks));
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/task-master/context/TaskMasterContext.tsx:165", caughtError);
       handleError('load tasks', caughtError);
       setTasks([]);
       setNextTask(null);
@@ -189,6 +192,7 @@ export function TaskMasterProvider({ children }: { children: React.ReactNode }) 
       const status = (await response.json()) as TaskMasterMcpStatus;
       setMcpServerStatus(status);
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/task-master/context/TaskMasterContext.tsx:191", caughtError);
       handleError('check MCP server status', caughtError);
       setMcpServerStatus(null);
     } finally {

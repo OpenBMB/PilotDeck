@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { CronResultDelivery } from "../../../cron/index.js";
@@ -94,7 +95,8 @@ export class WebhookChannel implements ChannelAdapter {
       const routeNames = Object.keys(this.routes).join(", ") || "(none configured)";
       this.logger?.info?.(`webhook: listening on http://${this.host}:${this.port} — routes: ${routeNames}`);
     } catch (e) {
-      this.logger?.error?.(`webhook: failed to start: ${e}`);
+      logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.start:96", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       this.server = null;
       return { stop: async () => undefined };
     }
@@ -164,6 +166,7 @@ export class WebhookChannel implements ChannelAdapter {
     try {
       bodyText = await readRequestBody(req, this.maxBodyBytes);
     } catch (e) {
+      logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.handleWebhook:166", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
       sendJson(res, 413, createWebhookErrorBody({
         event: "webhook_request_too_large",
         message: `Request too large or unreadable: ${e}`,
@@ -194,7 +197,8 @@ export class WebhookChannel implements ChannelAdapter {
     let body: Record<string, unknown>;
     try {
       body = JSON.parse(bodyText) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.handleWebhook:197", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       body = { raw: bodyText };
     }
 
@@ -228,7 +232,7 @@ export class WebhookChannel implements ChannelAdapter {
     sendJson(res, 200, { status: "accepted", delivery_id: deliveryId });
 
     void this.handleIncoming(chatId, text).catch((e) =>
-      this.logger?.error?.(`webhook: handleIncoming error: ${e}`),
+      { logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.handleWebhook:230", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger); return undefined; },
     );
   }
 
@@ -283,7 +287,8 @@ export class WebhookChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`webhook: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.processMessage:285", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       const statusEvent = createWebhookStatusEvent({
         event: "channel_submit_failed",
         message: "Failed to process this message. Please retry.",
@@ -334,7 +339,8 @@ export class WebhookChannel implements ChannelAdapter {
     const expected = createHmac("sha256", secret).update(body).digest("hex");
     try {
       return timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(expected, "hex"));
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.verifyHmac:337", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return false;
     }
   }

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import crypto from 'crypto';
 import { promises as fs } from 'fs';
 import net from 'net';
@@ -38,7 +39,8 @@ async function readCronDaemonOwner() {
     }
 
     return parsed;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-owner.js:41", __pilotdeckCaught);
     return null;
   }
 }
@@ -82,6 +84,7 @@ function sendCronDaemonRequest(request) {
       try {
         finalize(resolve, JSON.parse(line));
       } catch (error) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-owner.js:84", error);
         finalize(reject, error);
       }
     });
@@ -101,7 +104,8 @@ export async function shutdownOwnedCronDaemon() {
   try {
     const response = await sendCronDaemonRequest({ type: 'shutdown' });
     return Boolean(response?.ok);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-owner.js:104", __pilotdeckCaught);
     return false;
   }
 }

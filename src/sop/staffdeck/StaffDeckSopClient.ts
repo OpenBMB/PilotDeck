@@ -11,6 +11,7 @@ import type {
   StaffDeckSopSubmitResponse,
   SopRuntimeManifestExpectation,
 } from "./types.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 import {
   STAFFDECK_SOP_CONTRACT,
   STAFFDECK_SOP_MODULE_ID,
@@ -109,6 +110,7 @@ export class StaffDeckSopClient implements StaffDeckSopRuntimeClient {
   private manifest(signal?: AbortSignal): Promise<StaffDeckSopModuleManifest> {
     if (!this.manifestPromise) {
       this.manifestPromise = this.fetchManifest(signal).catch((error: unknown) => {
+        logLoopCatch("staffdeck-sop:manifest", error, "warn");
         this.manifestPromise = undefined;
         throw error;
       });
@@ -150,6 +152,7 @@ export class StaffDeckSopClient implements StaffDeckSopRuntimeClient {
         signal: combined,
       });
     } catch (error) {
+      logLoopCatch("staffdeck-sop:request", error, "warn");
       const reason = error instanceof Error ? error.message : String(error);
       if (signal?.aborted && !timeoutController?.signal.aborted) {
         throw new StaffDeckSopClientError("SOP_RUNTIME_CANCELLED", `StaffDeck SOP runtime request was cancelled: ${reason}`, undefined, "unsafe");
@@ -309,7 +312,8 @@ function isRuntimeError(value: unknown): value is NonNullable<StaffDeckSopRespon
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
-  } catch {
+  } catch (error) {
+    logLoopCatch("staffdeck-sop:client-response-json", error, "debug");
     return undefined;
   }
 }

@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
 import path from "node:path";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../protocol/types.js";
@@ -496,7 +497,7 @@ async function runExecuteCode(
       ? `${execution.stdout}\n--- stderr ---\n${execution.stderr}`.trim()
       : execution.stdout;
     return buildOutput(status, stripAnsi(output), statusError ? stripAnsi(statusError) : undefined, startedAt, toolCallsMade, toolCallLog);
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.executeCode.runExecuteCode.catch499", error, { sessionId: context.sessionId, turnId: context.turnId });
     return buildOutput("error", "", error instanceof Error ? error.message : String(error), startedAt, toolCallsMade, toolCallLog);
   } finally {
     await cleanup();
@@ -585,7 +586,7 @@ async function handleRpcLine(
   let request: RpcRequest;
   try {
     request = JSON.parse(line) as RpcRequest;
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.executeCode.handleRpcLine.catch588", error);
     return { error: `Invalid RPC request: ${error instanceof Error ? error.message : String(error)}`, code: "invalid_rpc" };
   }
 
@@ -824,9 +825,13 @@ function buildChildEnv(
 
 function listen(server: Server, transport: RpcTransport): Promise<RpcTransport> {
   return new Promise((resolve, reject) => {
-    server.once("error", reject);
+    const onError = (error: Error) => {
+      logCatch("warn", "tool.executeCode.listen", error);
+      reject(error);
+    };
+    server.once("error", onError);
     const onListening = () => {
-      server.off("error", reject);
+      server.off("error", onError);
       if (transport.kind === "tcp") {
         const address = server.address();
         if (!address || typeof address === "string") {

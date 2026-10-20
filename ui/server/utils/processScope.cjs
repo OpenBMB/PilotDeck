@@ -5,6 +5,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const cp = require('node:child_process');
+const { logUiServerCatch } = require('./catchLog.cjs');
 const { WINDOWS_STARTUP_TIMEOUT_MS } = require('./processIdentity.cjs');
 const KEY = Symbol.for('pilotdeck.processScope');
 function writeRecord(file, value) {
@@ -39,7 +40,7 @@ function attach(child, scope) {
     const newline = buffered.indexOf('\n');
     if (newline < 0) return;
     try { report(JSON.parse(buffered.slice(0, newline))); }
-    catch { report({ code: 1, signal: null }); }
+    catch (error) { logUiServerCatch('ui.server.process_scope.completion', error); report({ code: 1, signal: null }); }
   });
   child.once('exit', (code, signal) => { if (!completed) report({ code: code || 1, signal }); });
 }

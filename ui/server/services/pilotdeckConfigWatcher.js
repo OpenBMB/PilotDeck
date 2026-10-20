@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -24,7 +25,8 @@ function signatureForFile(filePath) {
   try {
     const stat = fs.statSync(filePath);
     return `${stat.size}:${stat.mtimeMs}`;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:27", __pilotdeckCaught);
     return 'missing';
   }
 }
@@ -46,6 +48,7 @@ async function handleChange(configPath) {
   try {
     record = readPilotDeckConfigFile();
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:48", error);
     onEventHandler?.({
       source: 'watcher',
       path: configPath,
@@ -84,6 +87,7 @@ async function handleChange(configPath) {
   try {
     reloadResult = await reloadPilotDeckConfig(record.config);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:86", error);
     onEventHandler?.({
       source: 'watcher',
       ...response,
@@ -104,7 +108,8 @@ function closeWatchers() {
   for (const activeWatcher of watchers) {
     try {
       activeWatcher.close();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:107", __pilotdeckCaught);
       // noop
     }
   }
@@ -115,6 +120,7 @@ async function resolveWatchedConfigPath(configPath) {
   try {
     return await fsPromises.realpath(configPath);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:117", error);
     if (error?.code !== 'ENOENT') throw error;
     try {
       const stat = await fsPromises.lstat(configPath);
@@ -123,6 +129,7 @@ async function resolveWatchedConfigPath(configPath) {
         return path.resolve(path.dirname(configPath), target);
       }
     } catch (linkError) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:125", linkError);
       if (linkError?.code !== 'ENOENT') throw linkError;
     }
     return path.resolve(configPath);
@@ -156,6 +163,7 @@ async function installWatchers(configPath) {
       nextWatchers.push(activeWatcher);
     }
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:158", error);
     for (const activeWatcher of nextWatchers) activeWatcher.close();
     throw error;
   }

@@ -1,0 +1,944 @@
+{
+  "startedAt": "2026-10-20T07:07:38.828Z",
+  "source": "/Users/a1/.pilotdeck/pilotdeck.yaml",
+  "provider": "provider2",
+  "model": "claude-sonnet-5",
+  "protocol": "anthropic",
+  "entry": "native Registry -> C direct adapter/helper -> A original public operation/storage",
+  "root": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/C-public-real-lrJuTg",
+  "limits": {
+    "maxSends": 2,
+    "maxSendsPerRun": 1,
+    "requestMaxRetries": 0,
+    "streamMaxRetries": 0,
+    "timeoutMs": 45000
+  },
+  "defaultConfigurationChanged": false,
+  "remoteComputationStopped": "unverified",
+  "totalSends": 2,
+  "runs": [
+    {
+      "kind": "complete",
+      "startedAt": "2026-10-20T07:07:38.831Z",
+      "generation": 1,
+      "coldQuery": {
+        "state": "settled",
+        "accounting": {
+          "invocationId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685",
+          "coverage": "attempts",
+          "attempts": [
+            {
+              "attemptId": "4684e83e-63cf-4687-b9d8-314feb50d62d",
+              "provider": "provider2",
+              "model": "claude-sonnet-5",
+              "status": "completed",
+              "usage": {
+                "inputTokens": 20,
+                "outputTokens": 2,
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "totalTokens": 22
+              },
+              "usageSource": "provider",
+              "costUsd": 0.00009,
+              "costSource": "built_in_estimate"
+            }
+          ],
+          "knownCostUsd": 0.00009,
+          "completeness": {
+            "unknownUsageCount": 0,
+            "unknownCostCount": 0,
+            "legacyUnknownCount": 0
+          }
+        }
+      },
+      "entries": [
+        {
+          "type": "session_metadata",
+          "metadata": {
+            "publicModelAdmission": {
+              "version": 1,
+              "projectKey": "C-public-real",
+              "profileId": "C-acceptance",
+              "requestId": "C-public-real-complete",
+              "operation": "model_stream",
+              "principal": {
+                "pilotDeckUserId": "C-acceptance",
+                "tenantId": "local",
+                "actorUserId": "C"
+              }
+            }
+          },
+          "runtimeCommit": {
+            "receiptId": "f7ca2b4f-db37-48f8-b403-81c00f631a13",
+            "operationId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60:public-metadata",
+            "owner": "transcript",
+            "input": {
+              "publicModelAdmission": {
+                "version": 1,
+                "projectKey": "C-public-real",
+                "profileId": "C-acceptance",
+                "requestId": "C-public-real-complete",
+                "operation": "model_stream",
+                "principal": {
+                  "pilotDeckUserId": "C-acceptance",
+                  "tenantId": "local",
+                  "actorUserId": "C"
+                }
+              }
+            }
+          },
+          "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+          "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "sequence": 1,
+          "createdAt": "2026-10-20T07:07:38.839Z",
+          "entryId": "92f9e21c-bbcc-4889-9908-dbabc88a7ae4",
+          "parentEntryId": null
+        },
+        {
+          "type": "turn_started",
+          "runtimeCommit": {
+            "receiptId": "262c1f2f-4e9f-43cc-8a42-2187480cc8d7",
+            "operationId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60:public-start",
+            "owner": "transcript",
+            "input": {
+              "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+              "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+              "runId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+              "operationId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+              "invocationId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685"
+            }
+          },
+          "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+          "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "sequence": 2,
+          "createdAt": "2026-10-20T07:07:38.842Z",
+          "entryId": "b1379930-a596-44d5-ad52-103d8ed00c11",
+          "parentEntryId": "92f9e21c-bbcc-4889-9908-dbabc88a7ae4"
+        },
+        {
+          "type": "model_invocation_settled",
+          "schemaVersion": 1,
+          "runId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "operationId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "invocationId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685",
+          "accounting": {
+            "invocationId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685",
+            "coverage": "attempts",
+            "attempts": [
+              {
+                "attemptId": "4684e83e-63cf-4687-b9d8-314feb50d62d",
+                "provider": "provider2",
+                "model": "claude-sonnet-5",
+                "status": "completed",
+                "usage": {
+                  "inputTokens": 20,
+                  "outputTokens": 2,
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "totalTokens": 22
+                },
+                "usageSource": "provider",
+                "costUsd": 0.00009,
+                "costSource": "built_in_estimate"
+              }
+            ],
+            "knownCostUsd": 0.00009,
+            "completeness": {
+              "unknownUsageCount": 0,
+              "unknownCostCount": 0,
+              "legacyUnknownCount": 0
+            }
+          },
+          "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+          "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "sequence": 3,
+          "createdAt": "2026-10-20T07:07:42.352Z",
+          "entryId": "c1ade06e-364d-4140-9d6d-d3f573cba2cf",
+          "parentEntryId": "b1379930-a596-44d5-ad52-103d8ed00c11"
+        },
+        {
+          "type": "turn_result",
+          "result": {
+            "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+            "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+            "type": "success",
+            "stopReason": "completed",
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 0,
+            "startedAt": "2026-10-20T07:07:38.832Z",
+            "completedAt": "2026-10-20T07:07:42.358Z"
+          },
+          "runtimeCommit": {
+            "receiptId": "3eaf1583-d034-466d-8bcd-f1038d7f9b3a",
+            "operationId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60:result",
+            "owner": "transcript",
+            "input": {
+              "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+              "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+              "type": "success",
+              "stopReason": "completed",
+              "usage": {},
+              "permissionDenials": [],
+              "turns": 0,
+              "startedAt": "2026-10-20T07:07:38.832Z",
+              "completedAt": "2026-10-20T07:07:42.358Z"
+            }
+          },
+          "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+          "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "sequence": 4,
+          "createdAt": "2026-10-20T07:07:42.359Z",
+          "entryId": "19b8e41a-74ce-435e-837c-27b33142fd53",
+          "parentEntryId": "c1ade06e-364d-4140-9d6d-d3f573cba2cf"
+        }
+      ],
+      "m13": {
+        "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+        "aggregate": {
+          "totalRequests": 1,
+          "totalInputTokens": 20,
+          "totalOutputTokens": 2,
+          "totalCost": 0.00009,
+          "totalBaselineCost": 0.00009,
+          "totalSavedCost": 0,
+          "perScenario": {
+            "explicit": 1
+          },
+          "perModel": {
+            "provider2/claude-sonnet-5": 1
+          },
+          "perProvider": {
+            "provider2": 1
+          },
+          "perTier": {},
+          "perRole": {
+            "main": 1
+          },
+          "costSources": {
+            "built_in_estimate": 1
+          },
+          "completeness": {
+            "unknownUsageCount": 0,
+            "unknownCostCount": 0,
+            "legacyUnknownCount": 0
+          },
+          "perModelUsage": {
+            "provider2/claude-sonnet-5": {
+              "provider": "provider2",
+              "model": "claude-sonnet-5",
+              "totalRequests": 1,
+              "inputTokens": 20,
+              "outputTokens": 2,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "totalTokens": 22,
+              "totalCost": 0.00009,
+              "costSources": {
+                "built_in_estimate": 1
+              },
+              "completeness": {
+                "unknownUsageCount": 0,
+                "unknownCostCount": 0,
+                "legacyUnknownCount": 0
+              },
+              "roles": {
+                "main": {
+                  "totalRequests": 1,
+                  "inputTokens": 20,
+                  "outputTokens": 2,
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "totalTokens": 22,
+                  "totalCost": 0.00009,
+                  "costSources": {
+                    "built_in_estimate": 1
+                  },
+                  "completeness": {
+                    "unknownUsageCount": 0,
+                    "unknownCostCount": 0,
+                    "legacyUnknownCount": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestLog": [
+          {
+            "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+            "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+            "projectPath": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/C-public-real-lrJuTg/complete",
+            "invocationId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685",
+            "attemptId": "4684e83e-63cf-4687-b9d8-314feb50d62d",
+            "status": "completed",
+            "usageSource": "provider",
+            "usage": {
+              "inputTokens": 20,
+              "outputTokens": 2,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "totalTokens": 22
+            },
+            "costSource": "built_in_estimate",
+            "cost": {
+              "input": 0.00006000000000000001,
+              "output": 0.000029999999999999997,
+              "cacheRead": 0,
+              "total": 0.00009
+            },
+            "provider": "provider2",
+            "model": "claude-sonnet-5",
+            "caller": "public_model",
+            "purpose": "model_stream",
+            "role": "main",
+            "scenarioType": "explicit",
+            "resolvedFrom": "explicit",
+            "startedAt": "2026-10-20T07:07:42.349Z",
+            "endedAt": "2026-10-20T07:07:42.349Z",
+            "baselineCost": 0.00009
+          }
+        ]
+      },
+      "passed": true,
+      "sends": 1,
+      "identity": {
+        "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+        "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+        "runId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+        "operationId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+        "invocationId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685"
+      },
+      "records": 1,
+      "queries": 3,
+      "consumers": 1,
+      "storageClosed": 1,
+      "cancelledOnContent": false,
+      "iterationSettled": true,
+      "events": [
+        {
+          "type": "request_started",
+          "attemptId": "4684e83e-63cf-4687-b9d8-314feb50d62d",
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "providerBaseUrl": "[REDACTED]",
+          "requestFingerprint": "f0e317d0bc96e493305d9f76229d22c9aaba91ebb1eae48d917ce9a8820435e9"
+        },
+        {
+          "type": "message_start",
+          "role": "assistant",
+          "raw": {
+            "message": {
+              "content": [],
+              "id": "msg_01aL2yYEyw4DckMJi85I5c",
+              "model": "claude-sonnet-5",
+              "role": "assistant",
+              "stop_reason": null,
+              "stop_sequence": null,
+              "type": "message",
+              "usage": {
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "input_tokens": 20,
+                "output_tokens": 0
+              }
+            },
+            "type": "message_start"
+          }
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "inputTokens": 20,
+            "outputTokens": 0,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 20
+          },
+          "raw": {
+            "message": {
+              "content": [],
+              "id": "msg_01aL2yYEyw4DckMJi85I5c",
+              "model": "claude-sonnet-5",
+              "role": "assistant",
+              "stop_reason": null,
+              "stop_sequence": null,
+              "type": "message",
+              "usage": {
+                "cache_creation": {
+                  "ephemeral_1h_input_tokens": 0,
+                  "ephemeral_5m_input_tokens": 0
+                },
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "input_tokens": 20,
+                "output_tokens": 0
+              }
+            },
+            "type": "message_start"
+          },
+          "usageMode": "snapshot",
+          "attemptId": "4684e83e-63cf-4687-b9d8-314feb50d62d"
+        },
+        {
+          "type": "text_delta",
+          "text": "OK.",
+          "raw": {
+            "delta": {
+              "text": "OK.",
+              "type": "text_delta"
+            },
+            "index": 0,
+            "type": "content_block_delta"
+          }
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "inputTokens": 20,
+            "outputTokens": 2,
+            "totalTokens": 22
+          },
+          "raw": {
+            "delta": {
+              "stop_reason": "end_turn"
+            },
+            "type": "message_delta",
+            "usage": {
+              "output_tokens": 2,
+              "input_tokens": 20
+            }
+          },
+          "usageMode": "snapshot",
+          "attemptId": "4684e83e-63cf-4687-b9d8-314feb50d62d"
+        },
+        {
+          "type": "message_end",
+          "finishReason": "stop",
+          "raw": {
+            "delta": {
+              "stop_reason": "end_turn"
+            },
+            "type": "message_delta",
+            "usage": {
+              "output_tokens": 2,
+              "input_tokens": 20
+            }
+          }
+        }
+      ],
+      "audits": [
+        {
+          "workspaceId": "C-public-real",
+          "sessionId": "c2708422-e204-4dec-8267-d582bc4fda24",
+          "turnId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "runId": "7e82baa6-27fe-4e09-8d21-79b25af6ec60",
+          "logicalCallId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685",
+          "caller": "public_model",
+          "purpose": "model_stream",
+          "requestLogId": "a1dea169-9311-439a-879f-8d4a680a6fbe",
+          "requestId": "4684e83e-63cf-4687-b9d8-314feb50d62d",
+          "attempt": 1,
+          "provider": "provider2",
+          "protocol": "anthropic",
+          "model": "claude-sonnet-5",
+          "stream": true,
+          "requestBody": "{\"model\":\"claude-sonnet-5\",\"max_tokens\":128,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with exactly OK.\"}]}],\"stream\":true}",
+          "responseBody": "event: message_start\ndata: {\"message\":{\"content\":[],\"id\":\"msg_01aL2yYEyw4DckMJi85I5c\",\"model\":\"claude-sonnet-5\",\"role\":\"assistant\",\"stop_reason\":null,\"stop_sequence\":null,\"type\":\"message\",\"usage\":{\"cache_creation\":{\"ephemeral_1h_input_tokens\":0,\"ephemeral_5m_input_tokens\":0},\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"input_tokens\":20,\"output_tokens\":0}},\"type\":\"message_start\"}\n\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n\nevent: content_block_start\ndata: {\"content_block\":{\"text\":\"\",\"type\":\"text\"},\"index\":0,\"type\":\"content_block_start\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"OK.\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_stop\ndata: {\"index\":0,\"type\":\"content_block_stop\"}\n\n\nevent: message_delta\ndata: {\"delta\":{\"stop_reason\":\"end_turn\"},\"type\":\"message_delta\",\"usage\":{\"output_tokens\":2,\"input_tokens\":20}}\n\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n\n: llm-center-stream-end\n\n",
+          "requestBytes": 147,
+          "responseBytes": 959,
+          "httpStatus": 200,
+          "outcome": "success",
+          "responseComplete": true,
+          "startedAt": "2026-10-20T07:07:38.845Z",
+          "completedAt": "2026-10-20T07:07:42.346Z"
+        }
+      ],
+      "delivered": {
+        "invocationId": "3e82b77d-cd1f-4682-889b-73dbfcfcd685",
+        "coverage": "attempts",
+        "attempts": [
+          {
+            "attemptId": "4684e83e-63cf-4687-b9d8-314feb50d62d",
+            "provider": "provider2",
+            "model": "claude-sonnet-5",
+            "status": "completed",
+            "usage": {
+              "inputTokens": 20,
+              "outputTokens": 2,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "totalTokens": 22
+            },
+            "usageSource": "provider",
+            "costUsd": 0.00009,
+            "costSource": "built_in_estimate"
+          }
+        ],
+        "knownCostUsd": 0.00009,
+        "completeness": {
+          "unknownUsageCount": 0,
+          "unknownCostCount": 0,
+          "legacyUnknownCount": 0
+        }
+      },
+      "registryDisposed": true,
+      "endedAt": "2026-10-20T07:07:42.368Z"
+    },
+    {
+      "kind": "cancel",
+      "startedAt": "2026-10-20T07:07:42.369Z",
+      "generation": 1,
+      "coldQuery": {
+        "state": "settled",
+        "accounting": {
+          "invocationId": "e4879704-d77e-4972-adbc-28a8f5e932f3",
+          "coverage": "attempts",
+          "attempts": [
+            {
+              "attemptId": "8e7d8970-8a42-4a94-b274-aeb37ef53326",
+              "provider": "provider2",
+              "model": "claude-sonnet-5",
+              "status": "cancelled",
+              "usage": {
+                "inputTokens": 29,
+                "outputTokens": 1,
+                "cacheReadTokens": 0,
+                "cacheWriteTokens": 0,
+                "totalTokens": 30
+              },
+              "usageSource": "provider",
+              "costUsd": 0.000102,
+              "costSource": "built_in_estimate"
+            }
+          ],
+          "knownCostUsd": 0.000102,
+          "completeness": {
+            "unknownUsageCount": 0,
+            "unknownCostCount": 0,
+            "legacyUnknownCount": 0
+          }
+        }
+      },
+      "entries": [
+        {
+          "type": "session_metadata",
+          "metadata": {
+            "publicModelAdmission": {
+              "version": 1,
+              "projectKey": "C-public-real",
+              "profileId": "C-acceptance",
+              "requestId": "C-public-real-cancel",
+              "operation": "model_stream",
+              "principal": {
+                "pilotDeckUserId": "C-acceptance",
+                "tenantId": "local",
+                "actorUserId": "C"
+              }
+            }
+          },
+          "runtimeCommit": {
+            "receiptId": "326fe0d0-db35-4740-bd1e-c146dce113c8",
+            "operationId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4:public-metadata",
+            "owner": "transcript",
+            "input": {
+              "publicModelAdmission": {
+                "version": 1,
+                "projectKey": "C-public-real",
+                "profileId": "C-acceptance",
+                "requestId": "C-public-real-cancel",
+                "operation": "model_stream",
+                "principal": {
+                  "pilotDeckUserId": "C-acceptance",
+                  "tenantId": "local",
+                  "actorUserId": "C"
+                }
+              }
+            }
+          },
+          "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+          "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "sequence": 1,
+          "createdAt": "2026-10-20T07:07:42.372Z",
+          "entryId": "ac101ecc-739c-450e-81d6-41f212c4297a",
+          "parentEntryId": null
+        },
+        {
+          "type": "turn_started",
+          "runtimeCommit": {
+            "receiptId": "b5f3f041-561c-4c00-9004-90a8488df62c",
+            "operationId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4:public-start",
+            "owner": "transcript",
+            "input": {
+              "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+              "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+              "runId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+              "operationId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+              "invocationId": "e4879704-d77e-4972-adbc-28a8f5e932f3"
+            }
+          },
+          "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+          "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "sequence": 2,
+          "createdAt": "2026-10-20T07:07:42.373Z",
+          "entryId": "25442146-02f2-4bae-8f77-eb1f4cc87567",
+          "parentEntryId": "ac101ecc-739c-450e-81d6-41f212c4297a"
+        },
+        {
+          "type": "model_invocation_settled",
+          "schemaVersion": 1,
+          "runId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "operationId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "invocationId": "e4879704-d77e-4972-adbc-28a8f5e932f3",
+          "accounting": {
+            "invocationId": "e4879704-d77e-4972-adbc-28a8f5e932f3",
+            "coverage": "attempts",
+            "attempts": [
+              {
+                "attemptId": "8e7d8970-8a42-4a94-b274-aeb37ef53326",
+                "provider": "provider2",
+                "model": "claude-sonnet-5",
+                "status": "cancelled",
+                "usage": {
+                  "inputTokens": 29,
+                  "outputTokens": 1,
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "totalTokens": 30
+                },
+                "usageSource": "provider",
+                "costUsd": 0.000102,
+                "costSource": "built_in_estimate"
+              }
+            ],
+            "knownCostUsd": 0.000102,
+            "completeness": {
+              "unknownUsageCount": 0,
+              "unknownCostCount": 0,
+              "legacyUnknownCount": 0
+            }
+          },
+          "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+          "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "sequence": 3,
+          "createdAt": "2026-10-20T07:07:46.567Z",
+          "entryId": "554aff61-65eb-489e-8a93-6ca8c13248ca",
+          "parentEntryId": "25442146-02f2-4bae-8f77-eb1f4cc87567"
+        },
+        {
+          "type": "turn_result",
+          "result": {
+            "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+            "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+            "type": "aborted",
+            "stopReason": "aborted_streaming",
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 0,
+            "startedAt": "2026-10-20T07:07:42.370Z",
+            "completedAt": "2026-10-20T07:07:46.570Z"
+          },
+          "runtimeCommit": {
+            "receiptId": "02a3606d-e20e-4fe0-b740-9114296ab0db",
+            "operationId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4:result",
+            "owner": "transcript",
+            "input": {
+              "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+              "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+              "type": "aborted",
+              "stopReason": "aborted_streaming",
+              "usage": {},
+              "permissionDenials": [],
+              "turns": 0,
+              "startedAt": "2026-10-20T07:07:42.370Z",
+              "completedAt": "2026-10-20T07:07:46.570Z"
+            }
+          },
+          "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+          "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "sequence": 4,
+          "createdAt": "2026-10-20T07:07:46.571Z",
+          "entryId": "fcf01af4-94b3-43d4-9984-c6a20669bcbd",
+          "parentEntryId": "554aff61-65eb-489e-8a93-6ca8c13248ca"
+        }
+      ],
+      "m13": {
+        "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+        "aggregate": {
+          "totalRequests": 1,
+          "totalInputTokens": 29,
+          "totalOutputTokens": 1,
+          "totalCost": 0.000102,
+          "totalBaselineCost": 0.000102,
+          "totalSavedCost": 0,
+          "perScenario": {
+            "explicit": 1
+          },
+          "perModel": {
+            "provider2/claude-sonnet-5": 1
+          },
+          "perProvider": {
+            "provider2": 1
+          },
+          "perTier": {},
+          "perRole": {
+            "main": 1
+          },
+          "costSources": {
+            "built_in_estimate": 1
+          },
+          "completeness": {
+            "unknownUsageCount": 0,
+            "unknownCostCount": 0,
+            "legacyUnknownCount": 0
+          },
+          "perModelUsage": {
+            "provider2/claude-sonnet-5": {
+              "provider": "provider2",
+              "model": "claude-sonnet-5",
+              "totalRequests": 1,
+              "inputTokens": 29,
+              "outputTokens": 1,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "totalTokens": 30,
+              "totalCost": 0.000102,
+              "costSources": {
+                "built_in_estimate": 1
+              },
+              "completeness": {
+                "unknownUsageCount": 0,
+                "unknownCostCount": 0,
+                "legacyUnknownCount": 0
+              },
+              "roles": {
+                "main": {
+                  "totalRequests": 1,
+                  "inputTokens": 29,
+                  "outputTokens": 1,
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "totalTokens": 30,
+                  "totalCost": 0.000102,
+                  "costSources": {
+                    "built_in_estimate": 1
+                  },
+                  "completeness": {
+                    "unknownUsageCount": 0,
+                    "unknownCostCount": 0,
+                    "legacyUnknownCount": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestLog": [
+          {
+            "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+            "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+            "projectPath": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/C-public-real-lrJuTg/cancel",
+            "invocationId": "e4879704-d77e-4972-adbc-28a8f5e932f3",
+            "attemptId": "8e7d8970-8a42-4a94-b274-aeb37ef53326",
+            "status": "cancelled",
+            "usageSource": "provider",
+            "usage": {
+              "inputTokens": 29,
+              "outputTokens": 1,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "totalTokens": 30
+            },
+            "costSource": "built_in_estimate",
+            "cost": {
+              "input": 0.000087,
+              "output": 0.000014999999999999999,
+              "cacheRead": 0,
+              "total": 0.000102
+            },
+            "provider": "provider2",
+            "model": "claude-sonnet-5",
+            "caller": "public_model",
+            "purpose": "model_stream",
+            "role": "main",
+            "scenarioType": "explicit",
+            "resolvedFrom": "explicit",
+            "startedAt": "2026-10-20T07:07:46.562Z",
+            "endedAt": "2026-10-20T07:07:46.562Z",
+            "baselineCost": 0.000102
+          }
+        ]
+      },
+      "passed": true,
+      "sends": 1,
+      "identity": {
+        "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+        "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+        "runId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+        "operationId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+        "invocationId": "e4879704-d77e-4972-adbc-28a8f5e932f3"
+      },
+      "records": 1,
+      "queries": 3,
+      "consumers": 1,
+      "storageClosed": 1,
+      "cancelledOnContent": true,
+      "iterationSettled": true,
+      "events": [
+        {
+          "type": "request_started",
+          "attemptId": "8e7d8970-8a42-4a94-b274-aeb37ef53326",
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "providerBaseUrl": "[REDACTED]",
+          "requestFingerprint": "541b82d834e3b9b44bc7371fed9a8f4e1e6ebb35d4caca448be182aa825091a8"
+        },
+        {
+          "type": "message_start",
+          "role": "assistant",
+          "raw": {
+            "type": "message_start",
+            "message": {
+              "model": "claude-sonnet-5",
+              "id": "msg_011Cg1CaH1MuHrl50yZwocId",
+              "type": "message",
+              "role": "assistant",
+              "content": [],
+              "stop_reason": null,
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 29,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 0
+                },
+                "output_tokens": 1,
+                "service_tier": "standard",
+                "inference_geo": "not_available"
+              }
+            }
+          }
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "inputTokens": 29,
+            "outputTokens": 1,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 30
+          },
+          "raw": {
+            "type": "message_start",
+            "message": {
+              "model": "claude-sonnet-5",
+              "id": "msg_011Cg1CaH1MuHrl50yZwocId",
+              "type": "message",
+              "role": "assistant",
+              "content": [],
+              "stop_reason": null,
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 29,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 0
+                },
+                "output_tokens": 1,
+                "service_tier": "standard",
+                "inference_geo": "not_available"
+              }
+            }
+          },
+          "usageMode": "snapshot",
+          "attemptId": "8e7d8970-8a42-4a94-b274-aeb37ef53326"
+        },
+        {
+          "type": "text_delta",
+          "text": "One\nTw",
+          "raw": {
+            "delta": {
+              "text": "One\nTw",
+              "type": "text_delta"
+            },
+            "index": 0,
+            "type": "content_block_delta"
+          }
+        }
+      ],
+      "audits": [
+        {
+          "workspaceId": "C-public-real",
+          "sessionId": "5ebfbc32-3e42-4bee-ba62-cf9a780e8cad",
+          "turnId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "runId": "986ed2be-6416-40a4-a159-2b16e2ca2fa4",
+          "logicalCallId": "e4879704-d77e-4972-adbc-28a8f5e932f3",
+          "caller": "public_model",
+          "purpose": "model_stream",
+          "requestLogId": "7cf72dc2-82e2-4eaa-b86c-b8809702e826",
+          "requestId": "8e7d8970-8a42-4a94-b274-aeb37ef53326",
+          "attempt": 1,
+          "provider": "provider2",
+          "protocol": "anthropic",
+          "model": "claude-sonnet-5",
+          "stream": true,
+          "requestBody": "{\"model\":\"claude-sonnet-5\",\"max_tokens\":256,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Count from 1 to 100, spelling each number in English on a separate line.\"}]}],\"stream\":true}",
+          "responseBody": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-5\",\"id\":\"msg_011Cg1CaH1MuHrl50yZwocId\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"stop_details\":null,\"usage\":{\"input_tokens\":29,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":0},\"output_tokens\":1,\"service_tier\":\"standard\",\"inference_geo\":\"not_available\"}}   }\n\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}         }\n\n\nevent: ping\ndata: {\"type\": \"ping\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"One\\nTw\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"o\\nThree\\nFour\\nFive\\nSix\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"\\nSeven\\nEight\\nNine\\nT\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"en\\nEleven\\nTwelv\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"e\\nThirteen\\nFourteen\\nFifte\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"en\\nSixteen\\nSeventeen\\nEighte\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"en\\nNineteen\\nTwenty\\nTwen\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\nevent: content_block_delta\ndata: {\"delta\":{\"text\":\"ty-one\\nTwenty-two\\nTwen\",\"type\":\"text_delta\"},\"index\":0,\"type\":\"content_block_delta\"}\n\n\n",
+          "requestBytes": 197,
+          "responseBytes": 1755,
+          "httpStatus": 200,
+          "outcome": "aborted",
+          "responseComplete": false,
+          "startedAt": "2026-10-20T07:07:42.375Z",
+          "completedAt": "2026-10-20T07:07:46.560Z"
+        }
+      ],
+      "delivered": {
+        "invocationId": "e4879704-d77e-4972-adbc-28a8f5e932f3",
+        "coverage": "attempts",
+        "attempts": [
+          {
+            "attemptId": "8e7d8970-8a42-4a94-b274-aeb37ef53326",
+            "provider": "provider2",
+            "model": "claude-sonnet-5",
+            "status": "cancelled",
+            "usage": {
+              "inputTokens": 29,
+              "outputTokens": 1,
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "totalTokens": 30
+            },
+            "usageSource": "provider",
+            "costUsd": 0.000102,
+            "costSource": "built_in_estimate"
+          }
+        ],
+        "knownCostUsd": 0.000102,
+        "completeness": {
+          "unknownUsageCount": 0,
+          "unknownCostCount": 0,
+          "legacyUnknownCount": 0
+        }
+      },
+      "operationError": {
+        "name": "Error",
+        "message": "Acceptance original cancellation after first content"
+      },
+      "registryDisposed": true,
+      "endedAt": "2026-10-20T07:07:46.578Z"
+    }
+  ],
+  "endedAt": "2026-10-20T07:07:46.579Z"
+}

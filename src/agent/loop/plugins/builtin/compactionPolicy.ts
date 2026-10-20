@@ -7,6 +7,10 @@ import { stopAfterCompactionOverflow } from "../../compaction/stopAfterCompactio
 import type { LoopPluginInstance } from "../protocol.js";
 import type { PolicyHandler } from "../internal.js";
 import { policyHook } from "./policyPlugin.js";
+import { isAgentLoopResultUnknownError } from "../../../modules/transport/operationLedger.js";
+import type { ModelExecutionContext } from "../../../modules/protocol.js";
+import type { AgentLoopInput } from "../../AgentLoopInput.js";
+
 export function createCompactionPolicy(env: ModelRecoveryDependencies): LoopPluginInstance {
   let pendingContextBudget: TokenBudgetSnapshot | undefined;
   let preRoutingMaxContextTokens: number;
@@ -29,6 +33,7 @@ export function createCompactionPolicy(env: ModelRecoveryDependencies): LoopPlug
         const compact = yield* env.eventPump.awaitCompactionWithEvents(ctx.tryAutoCompact({
           sessionId: input.turn.sessionId,
           turnId: input.turn.turnId,
+          ...compactionExecutionContext(input),
           messages,
           abortSignal: input.execution?.abortSignal,
           budgetStage: "pre_route",
@@ -61,8 +66,8 @@ export function createCompactionPolicy(env: ModelRecoveryDependencies): LoopPlug
         }
         pendingContextBudget = compact.snapshot;
       } catch (error: unknown) {
-        if (isFatalCompactionError(error)) throw error;
         logAutoCompactFailure("pre-routing", input.turn, error);
+        if (isFatalCompactionError(error) || isModelDeadlineError(error) || isAgentLoopResultUnknownError(error)) throw error;
         // Auto-compaction must never block the model call — proceed with
         // the original messages if evaluation or summarization fails.
       }
@@ -89,6 +94,7 @@ export function createCompactionPolicy(env: ModelRecoveryDependencies): LoopPlug
           const recompact = yield* env.eventPump.awaitCompactionWithEvents(ctx.tryAutoCompact({
             sessionId: input.turn.sessionId,
             turnId: input.turn.turnId,
+            ...compactionExecutionContext(input),
             messages,
             abortSignal: input.execution?.abortSignal,
             budgetStage: "routed",
@@ -114,12 +120,12 @@ export function createCompactionPolicy(env: ModelRecoveryDependencies): LoopPlug
           if (recompact.type === "compacted") {
             messages = recompact.messages;
             env.modelState.clearCalibration();
+            yield { type: "loop_compact", compact: recompact };
             request = await env.requests.createModelRequest(messages, input);
             request = env.modelState.applyTokenCapsToRequest(request, routedProvider, routedModel);
             prepared.request = snapshotCanonicalModelRequest(
               await env.requests.materializePreparedRequest(prepared, request),
             );
-            yield { type: "loop_compact", compact: recompact };
             yield {
               type: "turn_continued",
               sessionId: input.turn.sessionId,
@@ -144,8 +150,8 @@ export function createCompactionPolicy(env: ModelRecoveryDependencies): LoopPlug
           };
           emittedContextBudget = true;
         } catch (error: unknown) {
-          if (isFatalCompactionError(error)) throw error;
           logAutoCompactFailure("post-routing", input.turn, error);
+          if (isFatalCompactionError(error) || isModelDeadlineError(error) || isAgentLoopResultUnknownError(error)) throw error;
           // Post-routing compaction must never block the model call.
         }
       }
@@ -164,4 +170,27 @@ export function createCompactionPolicy(env: ModelRecoveryDependencies): LoopPlug
     },
   };
   return { hooks: { beforeRequest: policyHook("beforeRequest", calculations.beforeRequest), requestRouted: policyHook("requestRouted", calculations.requestRouted) } };
+}
+
+function compactionExecutionContext(input: AgentLoopInput): { execution?: ModelExecutionContext } {
+  const identity = input.execution?.identity;
+  if (!identity?.runId?.trim() || !identity.operationId?.trim()) return {};
+  return {
+    execution: {
+      sessionId: input.turn.sessionId,
+      turnId: input.turn.turnId,
+      runId: identity.runId,
+      operationId: identity.operationId,
+      ...(identity.idempotencyKey !== undefined ? { idempotencyKey: identity.idempotencyKey } : {}),
+      ...(identity.operationDeadline !== undefined ? { operationDeadline: identity.operationDeadline } : {}),
+      ...(input.execution?.workspaceId !== undefined ? { workspaceId: input.execution.workspaceId } : {}),
+      ...(input.execution?.storageConfigVersion !== undefined ? { storageConfigVersion: input.execution.storageConfigVersion } : {}),
+      ...(input.execution?.abortSignal !== undefined ? { abortSignal: input.execution.abortSignal } : {}),
+    },
+  };
+}
+
+function isModelDeadlineError(error: unknown): boolean {
+  return typeof error === "object" && error !== null
+    && "code" in error && error.code === "DEADLINE_EXCEEDED";
 }

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { logCatch } from './catchLogging.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -30,7 +31,10 @@ export function renderingAvailability() {
 }
 
 async function clearPriorSlides(outputDir) {
-  const entries = await fs.readdir(outputDir, { withFileTypes: true }).catch(() => []);
+  const entries = await fs.readdir(outputDir, { withFileTypes: true }).catch((error) => {
+    logCatch('warn', 'pptx.render.priorSlides', error, ['ENOENT', 'ENOTDIR']);
+    return [];
+  });
   await Promise.all(entries
     .filter((entry) => entry.isFile() && /^slide-\d+\.png$/i.test(entry.name))
     .map((entry) => fs.unlink(path.join(outputDir, entry.name))));
@@ -49,7 +53,10 @@ async function renderPdf(pdfPath, outputDir, dpi, renderer) {
   if (base.includes('magick')) {
     run(renderer, ['-density', String(dpi), pdfPath, path.join(outputDir, 'slide-%d.png')]);
     const zero = path.join(outputDir, 'slide-0.png');
-    if (await fs.stat(zero).then(() => true).catch(() => false)) {
+    if (await fs.stat(zero).then(() => true).catch((error) => {
+      logCatch('warn', 'pptx.render.zeroSlide', error, ['ENOENT', 'ENOTDIR']);
+      return false;
+    })) {
       const files = (await fs.readdir(outputDir)).filter((name) => /^slide-\d+\.png$/.test(name)).sort(numericSort).reverse();
       for (const name of files) {
         const number = Number(name.match(/(\d+)/)[1]);
@@ -85,7 +92,10 @@ export async function renderPptx(inputPath, outputDir, options = {}) {
       input,
     ]);
     const pdf = path.join(temp, `${path.parse(input).name}.pdf`);
-    const exists = await fs.stat(pdf).then(() => true).catch(() => false);
+    const exists = await fs.stat(pdf).then(() => true).catch((error) => {
+      logCatch('warn', 'pptx.render.producedPdf', error);
+      return false;
+    });
     if (!exists) throw new Error(`LibreOffice did not produce ${pdf}`);
     await renderPdf(pdf, output, dpi, availability.renderer);
     const slides = (await fs.readdir(output))

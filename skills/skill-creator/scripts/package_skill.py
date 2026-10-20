@@ -17,6 +17,28 @@ from pathlib import Path
 from scripts.quick_validate import validate_skill
 
 # Patterns to exclude when packaging skills.
+
+
+def _log_catch(level: str, operation: str, expected_missing: bool = False) -> None:
+    """Best-effort stderr diagnostic without exception messages or payloads."""
+    try:
+        diagnostic_sys = __import__("sys")
+        error_type, error, _ = diagnostic_sys.exc_info()
+        name = error_type.__name__ if error_type else "unknown"
+        if not name.isascii() or not name.replace("_", "").isalnum() or len(name) > 64:
+            name = "unknown"
+        if expected_missing and isinstance(error, OSError) and error.errno in (2, 20):
+            level = "debug"
+        if name in ("KeyboardInterrupt", "CancelledError"):
+            level = "debug"
+        diagnostic_sys.stderr.write(f"pilotdeck.catch level={level} operation={operation} error={name}\n")
+    except BaseException:
+        try:
+            __import__("sys").stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n")
+        except BaseException:
+            # No reliable stderr remains; this terminal guard must not recurse.
+            pass
+
 EXCLUDE_DIRS = {"__pycache__", "node_modules"}
 EXCLUDE_GLOBS = {"*.pyc"}
 EXCLUDE_FILES = {".DS_Store"}
@@ -104,6 +126,7 @@ def package_skill(skill_path, output_dir=None):
         return skill_filename
 
     except Exception as e:
+        _log_catch("warn", "skill-creator.scripts.package_skill.py.catch106")
         print(f"❌ Error creating .skill file: {e}")
         return None
 

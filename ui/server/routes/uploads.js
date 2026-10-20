@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import multer from 'multer';
 import path from 'node:path';
@@ -93,7 +94,10 @@ export function createUploadRoutes(lifecycle = store) {
       }
       lifecycle.writePart(req.params.uploadId, match[1], file.stream)
         .then((attachment) => callback(null, attachment))
-        .catch(callback);
+        .catch(error => {
+          logUiServerCatch('ui.server.uploads.write_part', error);
+          callback(error);
+        });
     },
     _removeFile(_req, _file, callback) { callback(null); },
   };
@@ -114,6 +118,7 @@ export function createUploadRoutes(lifecycle = store) {
         eventsUrl: `/api/uploads/${record.uploadId}/events`,
       });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/uploads.js:116", error);
       return sendError(res, error, req.id);
     }
   });
@@ -123,12 +128,14 @@ export function createUploadRoutes(lifecycle = store) {
       if (error) {
         try {
           await lifecycle.fail(req.params.uploadId, error.code || 'UPLOAD_STREAM_INTERRUPTED', error.message);
-        } catch {}
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/uploads.js:126", __pilotdeckCaught);}
         return sendError(res, error, req.id);
       }
       try {
         return res.json(publicRecord(await lifecycle.complete(req.params.uploadId)));
       } catch (completeError) {
+      logUiServerCatch("ui.ui/server/routes/uploads.js:131", completeError);
         return sendError(res, completeError, req.id);
       }
     });
@@ -159,6 +166,7 @@ export function createUploadRoutes(lifecycle = store) {
       if (isTerminal(current.status)) { unsubscribe(); return res.end(); }
       req.on('close', unsubscribe);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/uploads.js:161", error);
       unsubscribe();
       return sendError(res, error, req.id);
     }
@@ -181,6 +189,7 @@ export function createUploadRoutes(lifecycle = store) {
       res.type('json');
       await pipeline(createReadStream(attachment.path), createPreviewEncoder(attachment.mimeType), res);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/uploads.js:183", error);
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
       return sendError(res, error, req.id);
     }
@@ -188,12 +197,14 @@ export function createUploadRoutes(lifecycle = store) {
 
   router.get('/:uploadId', async (req, res) => {
     try { return res.json(publicRecord(await lifecycle.get(req.params.uploadId))); }
-    catch (error) { return sendError(res, error, req.id); }
+    catch (error) {
+      logUiServerCatch("ui.ui/server/routes/uploads.js:191", error); return sendError(res, error, req.id); }
   });
 
   router.delete('/:uploadId', async (req, res) => {
     try { await lifecycle.cancel(req.params.uploadId); return res.status(204).end(); }
-    catch (error) { return sendError(res, error, req.id); }
+    catch (error) {
+      logUiServerCatch("ui.ui/server/routes/uploads.js:196", error); return sendError(res, error, req.id); }
   });
 
   return router;

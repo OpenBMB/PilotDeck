@@ -29,6 +29,28 @@ from .common import (
 )
 
 
+
+
+def _log_catch(level: str, operation: str, expected_missing: bool = False) -> None:
+    """Best-effort stderr diagnostic without exception messages or payloads."""
+    try:
+        diagnostic_sys = __import__("sys")
+        error_type, error, _ = diagnostic_sys.exc_info()
+        name = error_type.__name__ if error_type else "unknown"
+        if not name.isascii() or not name.replace("_", "").isalnum() or len(name) > 64:
+            name = "unknown"
+        if expected_missing and isinstance(error, OSError) and error.errno in (2, 20):
+            level = "debug"
+        if name in ("KeyboardInterrupt", "CancelledError"):
+            level = "debug"
+        diagnostic_sys.stderr.write(f"pilotdeck.catch level={level} operation={operation} error={name}\n")
+    except BaseException:
+        try:
+            __import__("sys").stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n")
+        except BaseException:
+            # No reliable stderr remains; this terminal guard must not recurse.
+            pass
+
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NS = {"w": W_NS, "r": R_NS}
@@ -56,6 +78,7 @@ def _note_entry_count(
             if note_id and int(note_id) < 0:
                 continue
         except ValueError:
+            _log_catch("debug", "docx.scripts.docxlib.core.py.catch58")
             pass
         count += 1
     return count
@@ -143,6 +166,7 @@ def _paragraph_record(index: int, location: str, paragraph: Paragraph) -> dict[s
             else None
         )
     except ValueError:
+        _log_catch("debug", "docx.scripts.docxlib.core.py.catch145")
         alignment = paragraph._p.pPr.jc.val if paragraph._p.pPr is not None and paragraph._p.pPr.jc is not None else None
     return {
         "index": index,

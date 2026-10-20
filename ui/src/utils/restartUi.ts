@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 type RestartSplashCopy = {
   title?: string;
   description?: string;
@@ -137,7 +138,8 @@ async function readHealthSnapshot(fetchImpl: typeof fetch, signal?: AbortSignal)
   let payload: HealthPayload = {};
   try {
     payload = await res.json();
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/restartUi.ts:140", __pilotdeckCaught);
     payload = {};
   }
 
@@ -211,7 +213,8 @@ async function readRestartBaseline(value: unknown, deadline?: RestartDeadline): 
       ? deadline.run(() => value.clone().json() as Promise<RestartAcceptedPayload>)
       : value.clone().json() as Promise<RestartAcceptedPayload>);
     return markerFromRestartPayload(payload);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/restartUi.ts:214", __pilotdeckCaught);
     return null;
   }
 }
@@ -274,7 +277,8 @@ export function pollHealthAndReload({
           onStatusChange?.("confirmed");
           reload();
         }
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/restartUi.ts:277", __pilotdeckCaught);
         if (deadline?.hasExpired()) {
           clearIntervalImpl(poll);
           onStatusChange?.("not-confirmed");
@@ -309,6 +313,7 @@ export function restartAndReload(
     try {
       baseline = await deadline.run((signal) => readHealthSnapshot(fetchImpl, signal));
     } catch (error) {
+      logUiCatch("ui.ui/src/utils/restartUi.ts:311", error);
       if (isRestartTimeout(error)) return;
       baseline = null;
     }
@@ -324,6 +329,7 @@ export function restartAndReload(
       }
       baseline = await readRestartBaseline(restartResponse, deadline) ?? baseline;
     } catch (error) {
+      logUiCatch("ui.ui/src/utils/restartUi.ts:326", error);
       if (isRestartTimeout(error)) return;
       // The restart request can be interrupted when the server exits.
     }

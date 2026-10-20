@@ -105,7 +105,9 @@ export default defineConfig(({ mode }) => {
             var presets = ${JSON.stringify(LIGHT_PRESETS)};
             var background = preference?.preset === 'custom' ? preference.custom?.background : presets[preference?.preset]?.background;
             document.documentElement.style.backgroundColor = dark ? '#0a0a0a' : /^#[0-9a-f]{6}$/i.test(background) ? background : '#ffffff';
-          } catch (_) {}
+          } catch (_) {
+            try { console.debug('[PilotDeck UI] catch', { operation: 'appearance.first_paint' }); } catch (_) { /* Terminal console fallback. */ }
+          }
         ` }];
       },
     }],

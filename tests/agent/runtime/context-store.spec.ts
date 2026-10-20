@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ContextStore } from "../../../src/agent/runtime/context/ContextStore.js";
+import { ContextStore, validateCompletedToolProjection } from "../../../src/agent/runtime/context/ContextStore.js";
 import type { CanonicalMessage } from "../../../src/model/index.js";
 import { readMessageEntries } from "../../../src/cli/pilotdeck-agent-loop-default-factory.js";
 
@@ -25,6 +25,18 @@ test("Context owns deep isolated values and distinguishes duplicate initial mess
   assert.throws(() => { (store.snapshot().messages[0].value.metadata!.forkCarryover as { sourceSessionId: string }).sourceSessionId = "changed"; });
   const copy = store.messages(); copy[0].content.length = 0;
   assert.equal(store.messages()[0].content.length, 1);
+});
+
+test("initial entry mappings distinguish positions and reject duplicate identities", () => {
+  const values = [message("first"), message("second")];
+  const entries = [{ entryId: "entry", position: 0 }, { entryId: "entry", position: 1 }];
+  const store = new ContextStore(values, undefined, { entries });
+  assert.notEqual(store.snapshot().messages[0].messageId, store.snapshot().messages[1].messageId);
+  assert.throws(() => new ContextStore(values, undefined, { entries: [entries[0], entries[0]] }), /mapping/);
+  for (const entry of [{ entryId: "", position: 0 }, { entryId: "entry", position: -1 },
+    { entryId: "entry", position: 0.5 }, { entryId: "entry", position: Number.MAX_SAFE_INTEGER + 1 }]) {
+    assert.throws(() => new ContextStore([values[0]], undefined, { entries: [entry] }), /mapping/);
+  }
 });
 
 test("explicit sources preserve logical identity and versions; split, merge and unmapped replacement allocate new IDs", () => {
@@ -69,4 +81,25 @@ test("pending tool calls remain legal and a reserved revision cannot be overtake
   store.apply({ type: "append", messages: [{ role: "user", content: [{ type: "tool_result", toolCallId: "call", content: [] }] }] }, actor("save"), 0);
   release();
   assert.equal(store.snapshot().revision, 1);
+});
+
+test("a stale release cannot clear a later reservation for the same operation", () => {
+  const store = new ContextStore([]);
+  const releaseFirst = store.reserve("save", 0);
+  releaseFirst();
+  const releaseSecond = store.reserve("save", 0);
+  releaseFirst();
+  assert.throws(() => store.apply({ type: "append", messages: [message("late")] }, actor("late"), 0), /reserved/);
+  releaseSecond();
+  store.apply({ type: "append", messages: [message("after")] }, actor("after"), 0);
+  assert.equal(store.snapshot().revision, 1);
+});
+
+test("persisted tool-result references close pairs and reject orphans and duplicates", () => {
+  const call: CanonicalMessage = { role: "assistant", content: [{ type: "tool_call", id: "call", name: "tool", input: {} }] };
+  const result: CanonicalMessage = { role: "user", content: [{ type: "tool_result_reference", toolCallId: "call",
+    path: "/tmp/result.txt", originalBytes: 100, preview: "preview", hasMore: true }] };
+  assert.doesNotThrow(() => validateCompletedToolProjection([call, result]));
+  assert.throws(() => new ContextStore([result]), /Unpaired/);
+  assert.throws(() => new ContextStore([call, result, result]), /Unpaired/);
 });

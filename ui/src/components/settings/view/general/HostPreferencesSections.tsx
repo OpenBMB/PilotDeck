@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useEffect, useState } from "react";
 import GeneralSettingsSection from "./GeneralSettingsSection";
 import type { ProjectSortOrder } from "../../shared/types";
@@ -7,7 +8,8 @@ const SETTINGS_KEY = "pilotdeck-settings";
 function readProjectSortOrder(): ProjectSortOrder {
   try {
     return JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}").projectSortOrder === "name" ? "name" : "date";
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/general/HostPreferencesSections.tsx:10", __pilotdeckCaught);
     return "date";
   }
 }

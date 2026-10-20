@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useConfirm } from '../ui/ConfirmDialog';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -102,7 +103,8 @@ export function MessageFileCard({
         ) {
           return;
         }
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/MessageFileCards.tsx:105", __pilotdeckCaught);
         // The preview itself provides the actionable error if the file is no longer available.
       }
     }

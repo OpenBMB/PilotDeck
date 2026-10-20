@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import {
   buildProviderChatEndpointCandidates,
   isExpectedProviderResponseShape,
@@ -147,7 +148,8 @@ function responseDetail(responseText, response) {
   try {
     const body = JSON.parse(responseText);
     return body?.error?.message || body?.error?.type || body?.message || `${response.status} ${response.statusText}`;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/modelConnectionProbe.js:150", __pilotdeckCaught);
     return responseText || `${response.status} ${response.statusText}`;
   }
 }
@@ -227,7 +229,8 @@ export async function probeModelConnection({ protocol, baseUrl, endpointUrl, api
       const responseText = await response.text();
       if (response.ok) {
         let body;
-        try { body = JSON.parse(responseText); } catch { body = null; }
+        try { body = JSON.parse(responseText); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/modelConnectionProbe.js:230", __pilotdeckCaught); body = null; }
         if (isExpectedProviderResponseShape(protocol, body) && isIncomplete(body, protocol)) {
           return { ok: false, imageUnsupported: false, code: image ? 'IMAGE_CAPABILITY_UNKNOWN' : 'PROBE_INCOMPLETE', error: 'The test response was truncated before completion.' };
         }
@@ -262,6 +265,7 @@ export async function probeModelConnection({ protocol, baseUrl, endpointUrl, api
     const detail = last?.detail || 'Connection failed.';
     return { ok: false, imageUnsupported: image && looksLikeImageUnsupported(detail), code: classifyProbeError(detail), error: detail };
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/modelConnectionProbe.js:264", error);
     if (signal?.aborted) throw signal.reason instanceof Error ? signal.reason : error;
     const timedOut = controller.signal.aborted
       || error?.name === 'AbortError'

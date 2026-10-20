@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { postFormDataWithProgress } from './uploadFormData';
 import { IS_PLATFORM } from "../constants/config";
 
@@ -116,7 +117,8 @@ export const readAgentStatusErrorFromResponse = async (response, options = {}) =
   let body = null;
   try {
     body = await response.clone().json();
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/api.js:119", __pilotdeckCaught);
     body = null;
   }
   const status = extractAgentStatusFromBody(body) || createWebHttpAgentStatus({

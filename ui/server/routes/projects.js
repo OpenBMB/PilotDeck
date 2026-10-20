@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -108,6 +109,7 @@ export async function validateWorkspacePath(requestedPath) {
       await fs.access(absolutePath);
       realPath = await fs.realpath(absolutePath);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:110", error);
       if (error.code === 'ENOENT') {
         // Path doesn't exist yet - check parent directory
         let parentPath = path.dirname(absolutePath);
@@ -117,6 +119,7 @@ export async function validateWorkspacePath(requestedPath) {
           // Reconstruct the full path with real parent
           realPath = path.join(parentRealPath, path.basename(absolutePath));
         } catch (parentError) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:119", parentError);
           if (parentError.code === 'ENOENT') {
             // Parent doesn't exist either - use the absolute path as-is
             // We'll validate it's within allowed root
@@ -157,6 +160,7 @@ export async function validateWorkspacePath(requestedPath) {
         }
       }
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:159", error);
       if (error.code !== 'ENOENT') {
         throw error;
       }
@@ -169,6 +173,7 @@ export async function validateWorkspacePath(requestedPath) {
     };
 
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:171", error);
     return {
       valid: false,
       error: `Path validation failed: ${error.message}`
@@ -216,6 +221,7 @@ async function requireRealProjectWorkspace(req, res, next) {
     }
     return next();
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:218", error);
     return res.status(404).json({
       error: {
         code: 'PROJECT_NOT_FOUND',
@@ -235,6 +241,7 @@ export async function handleGetProjectDiscoveryPlans(req, res) {
     const overview = await getProjectDiscoveryPlansOverview(projectName);
     return res.json(overview);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:237", error);
     return res.status(500).json({ error: error.message });
   }
 }
@@ -249,6 +256,7 @@ export async function handleGetProjectDiscoveryContext(req, res) {
     const context = await getProjectDiscoveryContext(projectName);
     return res.json(context);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:251", error);
     return res.status(500).json({ error: error.message });
   }
 }
@@ -267,6 +275,7 @@ export async function handleExecuteProjectDiscoveryPlan(req, res) {
     const result = await rerunDiscoveryPlan(projectName, planId);
     return res.json(result);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:269", error);
     return res.status(getDiscoveryPlanErrorStatus(error)).json({
       error: getDiscoveryPlanErrorMessage(error, 'Failed to rerun discovery plan')
     });
@@ -287,6 +296,7 @@ router.get('/:projectName/discovery-plans/:planId/report', requireRealProjectWor
     const result = await getProjectDiscoveryPlanReport(projectName, planId);
     return res.json(result);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:289", error);
     return res.status(getDiscoveryPlanErrorStatus(error)).json({
       error: getDiscoveryPlanErrorMessage(error, 'Failed to read discovery plan report')
     });
@@ -301,6 +311,7 @@ router.get('/:projectName/work-cycles', requireRealProjectWorkspace, async (req,
     const result = await getProjectWorkCycles(projectName);
     return res.json(result);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:303", error);
     return res.status(getDiscoveryPlanErrorStatus(error)).json({
       error: getDiscoveryPlanErrorMessage(error, 'Failed to get work cycles')
     });
@@ -317,6 +328,7 @@ router.post('/:projectName/work-cycles/:cycleId/apply', requireRealProjectWorksp
     const result = await applyWorkCycle(projectName, cycleId);
     return res.json(result);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:319", error);
     return res.status(getDiscoveryPlanErrorStatus(error)).json({
       error: getDiscoveryPlanErrorMessage(error, 'Failed to apply work cycle')
     });
@@ -333,6 +345,7 @@ router.post('/:projectName/work-cycles/:cycleId/archive', requireRealProjectWork
     const result = await archiveWorkCycle(projectName, cycleId);
     return res.json(result);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:335", error);
     return res.status(getDiscoveryPlanErrorStatus(error)).json({
       error: getDiscoveryPlanErrorMessage(error, 'Failed to archive work cycle')
     });
@@ -385,6 +398,7 @@ router.post('/create-workspace', async (req, res) => {
           return res.status(400).json({ error: 'Path exists but is not a directory' });
         }
       } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:387", error);
         if (error.code === 'ENOENT') {
           return res.status(404).json({ error: 'Workspace path does not exist' });
         }
@@ -437,6 +451,7 @@ router.post('/create-workspace', async (req, res) => {
             details: `The destination path "${clonePath}" already exists. Please choose a different location or remove the existing directory.`
           });
         } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:439", err);
           // Directory doesn't exist, which is what we want
         }
 
@@ -444,6 +459,7 @@ router.post('/create-workspace', async (req, res) => {
         try {
           await cloneGitHubRepository(githubUrl, clonePath, githubToken);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:446", error);
           // Only clean up if clone created partial data (check if dir exists and is empty or partial)
           try {
             const stats = await fs.stat(clonePath);
@@ -451,6 +467,7 @@ router.post('/create-workspace', async (req, res) => {
               await fs.rm(clonePath, { recursive: true, force: true });
             }
           } catch (cleanupError) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:453", cleanupError);
             // Directory doesn't exist or cleanup failed - ignore
           }
           throw new Error(`Failed to clone repository: ${error.message}`);
@@ -565,6 +582,7 @@ router.get('/clone-progress', async (req, res) => {
       res.end();
       return;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:567", err);
       // Directory doesn't exist, which is what we want
     }
 
@@ -576,6 +594,7 @@ router.get('/clone-progress', async (req, res) => {
         url.password = '';
         cloneUrl = url.toString();
       } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:578", error);
         // SSH URL or invalid - use as-is
       }
     }
@@ -614,6 +633,7 @@ router.get('/clone-progress', async (req, res) => {
           const project = await addProjectManually(clonePath);
           sendEvent('complete', { project, message: 'Repository cloned successfully' });
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:616", error);
           sendEvent('error', { message: `Clone succeeded but failed to add project: ${error.message}` });
         }
       } else {
@@ -652,6 +672,7 @@ router.get('/clone-progress', async (req, res) => {
     });
 
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:654", error);
     sendEvent('error', { message: error.message });
     res.end();
   }
@@ -671,6 +692,7 @@ export function cloneGitHubRepository(githubUrl, destinationPath, githubToken = 
         url.password = '';
         cloneUrl = url.toString();
       } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:673", error);
         // SSH URL - use as-is
       }
     }
@@ -681,7 +703,8 @@ export function cloneGitHubRepository(githubUrl, destinationPath, githubToken = 
       if (!['http:', 'https:', 'ssh:'].includes(protocol)) {
         return reject(new Error('Git URL must use HTTP(S) or SSH'));
       }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/projects.js:684", __pilotdeckCaught);
       if (!isScpLikeSsh) return reject(new Error('Git URL must use HTTP(S) or SSH'));
     }
 

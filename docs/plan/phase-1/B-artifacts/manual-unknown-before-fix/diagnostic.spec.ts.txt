@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { CommitResultUnknownError } from "../../../src/agent/runtime/context/CommitReceipt.js";
+import { AgentSessionEventRecorder } from "../../../src/agent/session/AgentSessionEventRecorder.js";
+import { ManualCompactionController } from "../../../src/agent/session/ManualCompactionController.js";
+import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemoryTranscriptWriter.js";
+import { TokenBudgetManager } from "../../../src/context/budget/TokenBudgetManager.js";
+import type { AgentContextRuntime, AutoCompactResult } from "../../../src/context/index.js";
+import type { CanonicalMessage } from "../../../src/model/index.js";
+
+for (const point of ["summary", "replacement"] as const) {
+  test(`manual unknown diagnostic records the current ${point} owner defect`, async () => {
+    const failure = new CommitResultUnknownError({ receiptId: "original-receipt", operationId: "original-operation",
+      owner: "transcript", confirmation: "unknown", entries: [] });
+    const writer = new InMemoryTranscriptWriter();
+    let replacements = 0;
+    const recordReplacement = writer.recordCompactionReplacement.bind(writer);
+    writer.recordCompactionReplacement = async (...args) => {
+      replacements++;
+      await recordReplacement(...args);
+      throw failure;
+    };
+    const summary: CanonicalMessage = { role: "user", content: [{ type: "text", text: "summary" }] };
+    const compacted: AutoCompactResult = { type: "compacted", tier: "full", messages: [summary],
+      snapshot: new TokenBudgetManager().snapshotFromTokens(10, 2000),
+      result: { compactionId: "compact", trigger: "manual", preTokens: 100, messagesSummarized: 1,
+        summaryMessage: summary, boundaryMarker: summary, messagesToKeep: [], attachments: [], hookResults: [], diagnostics: [] } };
+    const context: AgentContextRuntime = {
+      prepareForModel: async input => ({ messages: input.messages, tools: input.tools, systemPromptParts: [], diagnostics: [], boundaries: [] }),
+      tryAutoCompact: async () => { if (point === "summary") throw failure; return compacted; },
+    };
+    const controller = new ManualCompactionController({ sessionId: "manual-unknown", context,
+      recorder: new AgentSessionEventRecorder(writer), transcript: writer,
+      messages: () => [{ role: "user", content: [{ type: "text", text: "original" }] }],
+    });
+    // Diagnostic facts for A's owner handoff, not acceptance of the unknown contract.
+    const pending = controller.compact({ turnId: point, abortSignal: new AbortController().signal });
+    if (point === "summary") {
+      await assert.rejects(pending, error => error instanceof CommitResultUnknownError
+        && error !== failure && error.receipt.operationId === "summary:result"
+        && error.cause instanceof Error && "code" in error.cause && error.cause.code === "turn_has_pending_compaction");
+    } else {
+      const outcome = await pending;
+      assert.equal(outcome.type, "failed");
+    }
+    assert.equal(writer.entries.filter(entry => entry.type === "turn_result" && entry.result.type === "error").length, point === "replacement" ? 1 : 0);
+    assert.equal(writer.entries.filter(entry => entry.type === "compaction_started").length, 1);
+    assert.equal(writer.entries.filter(entry => entry.type === "compaction_failed").length, point === "replacement" ? 1 : 0);
+    assert.equal(writer.entries.filter(entry => entry.type === "control_boundary").length, point === "replacement" ? 1 : 0);
+    assert.equal(replacements, point === "replacement" ? 1 : 0);
+  });
+}

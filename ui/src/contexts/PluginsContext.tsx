@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { authenticatedFetch } from '../utils/api';
@@ -58,7 +59,8 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
         try {
           const data = await res.json();
           errorMessage = data.details || data.error || errorMessage;
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/contexts/PluginsContext.tsx:61", __pilotdeckCaught);
           errorMessage = res.statusText || errorMessage;
         }
         setPluginsError(errorMessage);
@@ -89,6 +91,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
       }
       return { success: false, error: data.details || data.error || 'Install failed' };
     } catch (err) {
+      logUiCatch("ui.ui/src/contexts/PluginsContext.tsx:91", err);
       return { success: false, error: err instanceof Error ? err.message : 'Install failed' };
     }
   }, [refreshPlugins]);
@@ -105,6 +108,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
       }
       return { success: false, error: data.details || data.error || 'Uninstall failed' };
     } catch (err) {
+      logUiCatch("ui.ui/src/contexts/PluginsContext.tsx:107", err);
       return { success: false, error: err instanceof Error ? err.message : 'Uninstall failed' };
     }
   }, [refreshPlugins]);
@@ -121,6 +125,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
       }
       return { success: false, error: data.details || data.error || 'Update failed' };
     } catch (err) {
+      logUiCatch("ui.ui/src/contexts/PluginsContext.tsx:123", err);
       return { success: false, error: err instanceof Error ? err.message : 'Update failed' };
     }
   }, [refreshPlugins]);
@@ -136,7 +141,8 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
         try {
           const data = await res.json();
           errorMessage = data.details || data.error || errorMessage;
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/contexts/PluginsContext.tsx:139", __pilotdeckCaught);
           // response body wasn't JSON, use status text
           errorMessage = res.statusText || errorMessage;
         }
@@ -145,6 +151,7 @@ export function PluginsProvider({ children }: { children: ReactNode }) {
       await refreshPlugins();
       return { success: true, error: null };
     } catch (err) {
+      logUiCatch("ui.ui/src/contexts/PluginsContext.tsx:147", err);
       return { success: false, error: err instanceof Error ? err.message : 'Toggle failed' };
     }
   }, [refreshPlugins]);

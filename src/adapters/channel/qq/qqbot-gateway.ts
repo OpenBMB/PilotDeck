@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import WebSocket from "ws";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -77,7 +78,7 @@ export class QQBotGateway extends EventEmitter {
       try {
         const msg = JSON.parse(data.toString()) as QQBotGatewayEvent;
         this.handleGatewayMessage(msg);
-      } catch { /* ignore malformed */ }
+      } catch (caughtError) { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.connect:80", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId })); /* ignore malformed */ }
     });
 
     this.ws.on("close", (code) => {
@@ -271,7 +272,7 @@ export class QQBotGateway extends EventEmitter {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.emit("reconnecting");
-      void this.connect().catch((e) => this.emit("error", e));
+      void this.connect().catch((e) => { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.scheduleReconnect:274", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId })); return this.emit("error", e); });
     }, 5000);
   }
 
@@ -299,7 +300,7 @@ export class QQBotGateway extends EventEmitter {
     if (this.tokenRefreshTimer) clearTimeout(this.tokenRefreshTimer);
     const refreshIn = (Number(data.expires_in) - 300) * 1000;
     this.tokenRefreshTimer = setTimeout(() => {
-      void this.ensureAccessToken().catch(() => {});
+      void this.ensureAccessToken().catch((caughtError: unknown) => { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.ensureAccessToken:302", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId }));});
     }, refreshIn);
   }
 

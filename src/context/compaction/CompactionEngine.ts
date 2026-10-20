@@ -15,6 +15,7 @@ import type { TokenAccountingRuntime } from "../budget/TokenAccountingRuntime.js
 import { TokenBudgetManager } from "../budget/TokenBudgetManager.js";
 import type { ContextDiagnostic } from "../protocol/types.js";
 import { stripMultimediaFromMessages } from "./stripMultimedia.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import {
   collectToolCallIds,
   collectToolResultIds,
@@ -24,6 +25,7 @@ import {
   stripUnpairedToolResults,
 } from "./toolPairIntegrity.js";
 import type { AgentEventEmitter } from "../../agent/protocol/events.js";
+import type { ModelExecutionContext } from "../../agent/modules/protocol.js";
 import {
   collectToolNamesByCallId,
   isProtectedContextMessage,
@@ -38,7 +40,13 @@ export type CompactionEngineOptions = {
    * AgentLoop-supplied model runtime. CompactionEngine **does not** sit inside
    * `ContextRuntime`; the loop owns this dependency (decision §3.2).
    */
-  model: { stream(request: CanonicalModelRequest, signal?: AbortSignal): AsyncIterable<CanonicalModelEvent> };
+  model: {
+    stream(
+      request: CanonicalModelRequest,
+      signal?: AbortSignal,
+      context?: ModelExecutionContext,
+    ): AsyncIterable<CanonicalModelEvent>;
+  };
   tokenBudget?: TokenBudgetManager;
   tokenAccounting?: TokenAccountingRuntime;
   /** Optional lifecycle dispatcher (PreCompact / PostCompact). */
@@ -188,7 +196,7 @@ export class CompactionEngine {
     this.protectedToolNames = protectedToolNameSet(options.protectedToolNames);
   }
 
-  async run(input: CompactionInput): Promise<CompactionResult> {
+  async run(input: CompactionInput, execution?: ModelExecutionContext): Promise<CompactionResult> {
     const compactionId = this.options.uuid?.() ?? randomUUID();
     const checkpoint = splitCheckpointPrefix(input.messages);
     const preTokens = this.estimateMessages(input.messages);
@@ -198,8 +206,9 @@ export class CompactionEngine {
         messages: structuredClone(input.messages),
         preTokens,
       });
-    } catch {
+    } catch (error) {
       // Test observation must not alter compaction.
+      logCaughtError("context.compaction.pre_observation", error, {}, { expected: true });
     }
     const checkpointMerged = checkpoint.previousSummaries.length > 0;
     const cacheReset = input.cacheReset ?? checkpointMerged;
@@ -283,12 +292,14 @@ export class CompactionEngine {
             summaryAnchors,
             input.maxOutputTokens,
             checkpoint.previousSummaries,
+            execution,
           );
           summaryMessage = wrapSummaryMessage(appendStableSourceAnchors(result.message, stableSourceAnchors));
           summaryUsage = result.usage;
           this.summaryFailureCooldownUntil = 0;
           this.summaryFailureError = undefined;
         } catch (error) {
+          logCaughtError("context.compaction.summary", error, {}, { expected: false });
           summaryError = error instanceof Error ? error.message : String(error);
           this.summaryFailureCooldownUntil = Date.now() + COMPACT_SUMMARY_FAILURE_COOLDOWN_MS;
           this.summaryFailureError = summaryError;
@@ -388,6 +399,7 @@ export class CompactionEngine {
     summaryAnchors: string | undefined,
     maxOutputTokens: number | undefined,
     previousSummaries: CanonicalMessage[],
+    execution: ModelExecutionContext | undefined,
   ): Promise<{ message: CanonicalMessage; usage?: CanonicalUsage }> {
     const trailingPrompt: CanonicalMessage = {
       role: "user",
@@ -418,7 +430,10 @@ export class CompactionEngine {
     let text = "";
     let usage: CanonicalUsage | undefined;
     let finishReason: CanonicalFinishReason | undefined;
-    for await (const event of this.options.model.stream(request, signal)) {
+    const stream = execution === undefined
+      ? this.options.model.stream(request, signal)
+      : this.options.model.stream(request, signal, execution);
+    for await (const event of stream) {
       switch (event.type) {
         case "text_delta":
           text += event.text;
@@ -1332,7 +1347,8 @@ function renderCompactSummaryAnchors(anchors: CompactSummaryAnchor[]): string {
 function stringifyForAnchor(value: unknown, maxChars: number): string {
   try {
     return truncateForAnchor(JSON.stringify(value, circularJsonReplacer()), maxChars);
-  } catch {
+  } catch (error) {
+    logCaughtError("context.compaction.anchor_stringify", error, {}, { expected: true });
     return truncateForAnchor(String(value), maxChars);
   }
 }

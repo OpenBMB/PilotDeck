@@ -67,9 +67,13 @@ export type RouterDecisionInputUsageHint = {
 };
 
 export type RouterDecisionInput = {
+  /** Parent-bound host capability; never copied into metadata or wire. */
+  resolveJudgeAccounting?: import("../provider/JudgeAccountingScope.js").JudgeAccountingResolver;
   request: import("../../model/protocol/canonical.js").CanonicalModelRequest;
   sessionId: string;
   isMainAgent: boolean;
+  /** Parent model execution identity used by the direct token-saver judge path. */
+  execution?: import("../../agent/modules/protocol.js").ModelExecutionContext;
   /** Cancels a pending router judge request when the enclosing turn stops. */
   abortSignal?: AbortSignal;
   metadata?: {
@@ -84,8 +88,11 @@ export type RouterDecisionInput = {
 };
 
 export type RouterExecuteContext = {
+  usageMode?: import("../../model/protocol/canonical.js").CanonicalUsageMode;
   runtimeCorrelation?: import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation;
   onAttemptAccounting?: (attempt: import("../../model/protocol/accounting.js").ModelAttemptAccounting) => void;
+  /** Local coverage of the facts delivered to the original accounting owner. */
+  onAccountingCoverage?: (coverage: import("../../model/protocol/accounting.js").ModelInvocationAccounting["coverage"]) => void;
   sessionId: string;
   turnId: string;
   runId?: string;

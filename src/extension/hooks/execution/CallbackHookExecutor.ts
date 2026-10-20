@@ -1,4 +1,5 @@
 import type { PilotDeckHookInput } from "../protocol/input.js";
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { PilotDeckHookCommand } from "../protocol/settings.js";
 import type { PilotDeckHookOutput } from "../protocol/output.js";
 import { parseHookOutput } from "./parseHookOutput.js";
@@ -109,6 +110,7 @@ export class CallbackHookExecutor {
         output: result ?? { type: "sync" },
       };
     } catch (error) {
+      logCaughtError("hook.callback.execute", error, () => options.signal?.aborted ? "debug" : "warn", { sessionId: options.hookInput.sessionId });
       return {
         stdout: "",
         stderr: error instanceof Error ? error.message : String(error),

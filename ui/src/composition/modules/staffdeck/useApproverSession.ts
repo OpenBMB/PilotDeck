@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import { moduleApiError } from './clients';
@@ -56,6 +57,7 @@ export function useApproverSession(ownerId: string | null) {
       setUser(result.user);
       setRevision(value => value + 1);
     } catch (cause) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/useApproverSession.ts:58", cause);
       if (current !== generation.current || controller.signal.aborted) return;
       session.current = null;
       setUser(null);

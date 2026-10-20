@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useTranslation } from 'react-i18next';
 import { useState } from 'react';
 import type { PilotDeckConfig } from '../../view/modelPool/types';
@@ -66,7 +67,8 @@ export default function ModelReferenceDetail({ config, reference, onChange }: {
           if (reference === 'router.scenarios.default') updated = patch(updated, ['agent', 'model'], next);
           await onChange(updated);
         }
-        catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); }
+        catch (caught) {
+      logUiCatch("ui.ui/src/components/settings/shared/view/ModelReferenceDetail.tsx:69", caught); setError(caught instanceof Error ? caught.message : String(caught)); }
         finally { setSaving(false); }
       }} /> : pricing && objectRef ? <dl className="model-reference-pricing">
         {(['input', 'output', 'cacheRead'] as const).map(field => <div key={field}>

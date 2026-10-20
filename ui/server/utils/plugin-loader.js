@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -16,7 +17,8 @@ function sanitizeRepoUrl(raw) {
     u.username = '';
     u.password = '';
     return u.toString().replace(/\/$/, '');
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:19", __pilotdeckCaught);
     // Not a parseable URL (e.g. SSH shorthand) — strip user:pass@ segment
     return raw.replace(/\/\/[^@/]+@/, '//');
   }
@@ -36,7 +38,8 @@ export function getPluginsConfig() {
     if (fs.existsSync(PLUGINS_CONFIG_PATH)) {
       return JSON.parse(fs.readFileSync(PLUGINS_CONFIG_PATH, 'utf-8'));
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:39", __pilotdeckCaught);
     // Corrupted config, start fresh
   }
   return {};
@@ -103,7 +106,8 @@ function runBuildIfNeeded(dir, packageJsonPath, onSuccess, onError) {
     if (!pkg.scripts?.build) {
       return onSuccess();
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:106", __pilotdeckCaught);
     return onSuccess(); // Unreadable package.json — skip build
   }
 
@@ -153,7 +157,8 @@ export function scanPlugins() {
   let entries;
   try {
     entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:156", __pilotdeckCaught);
     return plugins;
   }
 
@@ -199,7 +204,8 @@ export function scanPlugins() {
             repoUrl = sanitizeRepoUrl(repoUrl);
           }
         }
-      } catch { /* ignore */ }
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:202", __pilotdeckCaught); /* ignore */ }
 
       plugins.push({
         name: manifest.name,
@@ -283,13 +289,15 @@ export function installPluginFromGit(url) {
     const tempDir = fs.mkdtempSync(path.join(pluginsDir, `.tmp-${repoName}-`));
 
     const cleanupTemp = () => {
-      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:286", __pilotdeckCaught);}
     };
 
     const finalize = (manifest) => {
       try {
         fs.renameSync(tempDir, targetDir);
       } catch (err) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:292", err);
         cleanupTemp();
         return reject(new Error(`Failed to move plugin into place: ${err.message}`));
       }
@@ -320,7 +328,8 @@ export function installPluginFromGit(url) {
       let manifest;
       try {
         manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:323", __pilotdeckCaught);
         cleanupTemp();
         return reject(new Error('manifest.json is not valid JSON'));
       }
@@ -400,7 +409,8 @@ export function updatePluginFromGit(name) {
       let manifest;
       try {
         manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:403", __pilotdeckCaught);
         return reject(new Error('manifest.json is not valid JSON after update'));
       }
 
@@ -451,6 +461,7 @@ export async function uninstallPlugin(name) {
       fs.rmSync(pluginDir, { recursive: true, force: true });
       break;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/utils/plugin-loader.js:453", err);
       if (err.code === 'EBUSY' && attempt < MAX_RETRIES) {
         await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
       } else {

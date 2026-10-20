@@ -81,6 +81,21 @@ test("disabled trace storage reports unavailable without fabricating history", a
   assert.deepEqual(query.reasons, ["storage_disabled"]);
 });
 
+test("malformed Context snapshots report incomplete evidence without aborting trace queries", async t => {
+  const root = await mkdtemp(join(tmpdir(), "runtime-malformed-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const scope = { workspaceId: "w", sessionId: "s", turnId: "t" };
+  const sink = new JsonlRuntimeTraceSink({ root }, scope, "snapshot");
+  const observation = new RuntimeObservation(scope, sink);
+  observation.record("mutation", "context.initialized", { snapshot: { contextId: "context", revision: 0, messages: {} } });
+  observation.record("lifecycle", "producer.ended");
+  await sink.flush();
+  const query = await queryRuntimeTrace({ root }, scope);
+  assert.equal(query.completeness, "incomplete");
+  assert.equal(query.reconstructable, false);
+  assert.ok(query.reasons.includes("context_snapshot_missing:context"));
+});
+
 test("replayed and reordered observations deduplicate while real loss stays explicit", async t => {
   const root = await mkdtemp(join(tmpdir(), "runtime-replay-"));
   t.after(() => rm(root, { recursive: true, force: true }));

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
@@ -75,7 +76,8 @@ export function useShellRuntime({
     if (popup) {
       try {
         popup.opener = null;
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/shell/hooks/useShellRuntime.ts:78", __pilotdeckCaught);
         // Ignore cross-origin restrictions when trying to null opener.
       }
       return true;

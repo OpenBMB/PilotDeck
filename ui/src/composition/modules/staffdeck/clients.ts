@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { authenticatedFetch } from '../../../utils/api';
 import i18n from 'i18next';
 
@@ -41,7 +42,8 @@ export function moduleApiError(status: number, body: string, statusText: string)
       code = stableCode(detail.code) ?? topLevelCode;
       if (value || code) message = value || String(code);
     }
-  } catch {}
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/clients.ts:44", __pilotdeckCaught);}
   const html = /<(?:!doctype|html|head|body)[\s>]/i.test(message);
   // The common bridge is being restored to the source constructor signature.
   // Reflect also accepts that signature while the fixed 0.1.12 stub is present.
@@ -121,7 +123,8 @@ export const staffDeckSopManagementClient: StaffDeckSopManagementClient = {
     const result = moduleResult(body);
     // Runtime rendering is a separate observation. It cannot turn a successful
     // owner publication into a failed call or cause a second publish.
-    try { options.onManagementEnvelope?.(body); } catch {}
+    try { options.onManagementEnvelope?.(body); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/clients.ts:124", __pilotdeckCaught);}
     return result;
   },
 };

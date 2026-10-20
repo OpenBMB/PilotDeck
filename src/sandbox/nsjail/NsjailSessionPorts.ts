@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { randomBytes } from "node:crypto";
 import { openSync, closeSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -17,7 +18,7 @@ export function fenceNsjailSessionPort<T extends object>(port: T, assertActive: 
       if (typeof member !== "function") return member;
       if (property === "dispose") return member.bind(target);
       return (...args: unknown[]) => {
-        try { assertActive(); } catch (error) { return Promise.reject(error); }
+        try { assertActive(); } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailSessionPorts.get.catch20", error);  return Promise.reject(error); }
         const result = member.apply(target, args);
         if (result && typeof result.then === "function") return result.then((value: unknown) => { assertActive(); return value; });
         assertActive();

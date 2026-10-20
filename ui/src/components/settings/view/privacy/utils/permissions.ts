@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import {
   PILOTDECK_SETTINGS_KEY,
   getPilotDeckSettings,
@@ -74,7 +75,8 @@ export function parsePermissionsImport(raw: string): ParsedPermissionsImport | n
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/privacy/utils/permissions.ts:77", __pilotdeckCaught);
     return null;
   }
   if (!parsed || typeof parsed !== "object") return null;

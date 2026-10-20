@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { opendir, realpath, stat } from "node:fs/promises";
@@ -145,7 +146,7 @@ export class FileArtifactCollector {
 
   static async start(options: FileArtifactCollectorOptions): Promise<FileArtifactCollector> {
     const collector = new FileArtifactCollector(options);
-    collector.workspaceKey = await realpath(collector.cwd).catch(() => collector.cwd);
+    collector.workspaceKey = await realpath(collector.cwd).catch((caughtError: unknown) => { logCaughtError("src/session/artifacts/FileArtifactCollector.ts:148 FileArtifactCollector.start", caughtError, {  }); return collector.cwd; });
     collector.baseline.clear();
     const cachedFingerprints = readCachedWorkspaceFingerprints(collector.cwd);
     for (const file of await collector.scanWorkspace(cachedFingerprints)) {
@@ -279,7 +280,7 @@ export class FileArtifactCollector {
             absolutePath,
             reusableFingerprints?.get(absolutePath),
             this.hashFile,
-          ).catch(() => undefined);
+          ).catch((caughtError: unknown) => { logCaughtError("src/session/artifacts/FileArtifactCollector.ts:278 FileArtifactCollector.scanWorkspace.batch.fingerprint", caughtError, {  }); return undefined; });
           return fingerprint ? { absolutePath, fingerprint } : undefined;
         }),
       );
@@ -299,7 +300,7 @@ export class FileArtifactCollector {
         absolutePath,
         reusableFingerprints?.get(absolutePath),
         this.hashFile,
-      ).catch(() => undefined);
+      ).catch((caughtError: unknown) => { logCaughtError("src/session/artifacts/FileArtifactCollector.ts:298 FileArtifactCollector.captureAllowedInputFingerprints.fingerprint", caughtError, {  }); return undefined; });
       if (!fingerprint) continue;
       target.set(absolutePath, fingerprint);
     }
@@ -317,7 +318,7 @@ export class FileArtifactCollector {
         candidate.absolutePath,
         undefined,
         this.hashFile,
-      ).catch(() => undefined);
+      ).catch((caughtError: unknown) => { logCaughtError("src/session/artifacts/FileArtifactCollector.ts:316 FileArtifactCollector.materialize.fingerprint", caughtError, {  }); return undefined; });
     if (!fingerprint) return undefined;
 
     const relativePath = normalizeRelativePath(path.relative(this.cwd, candidate.absolutePath));
@@ -458,7 +459,7 @@ async function sha256File(filePath: string): Promise<string> {
 }
 
 async function walk(root: string, visit: (absolutePath: string) => Promise<void>): Promise<void> {
-  const directory = await opendir(root).catch(() => undefined);
+  const directory = await opendir(root).catch((caughtError: unknown) => { logCaughtError("src/session/artifacts/FileArtifactCollector.ts:461 walk.directory", caughtError, {  }); return undefined; });
   if (!directory) return;
   for await (const entry of directory) {
     if (entry.isSymbolicLink()) continue;

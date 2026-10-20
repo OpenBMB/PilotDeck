@@ -230,10 +230,17 @@ try {
         [Console]::Out.Write($picked)
     }
 } catch {
-    [Console]::Error.WriteLine('FOLDER_PICKER_ERROR')
-    [Console]::Error.WriteLine([string]$_.FullyQualifiedErrorId)
-    [Console]::Error.WriteLine([string]$_.CategoryInfo)
-    [Console]::Error.WriteLine([string]$_.Exception.GetType().FullName)
-    [Console]::Error.WriteLine([string]$_.Exception.Message)
+    $pickerError = $_
+    try {
+        [Console]::Error.WriteLine('FOLDER_PICKER_ERROR')
+        [Console]::Error.WriteLine([string]$pickerError.FullyQualifiedErrorId)
+        [Console]::Error.WriteLine([string]$pickerError.CategoryInfo)
+        [Console]::Error.WriteLine([string]$pickerError.Exception.GetType().FullName)
+        [Console]::Error.WriteLine([string]$pickerError.Exception.Message)
+    } catch {
+        try { [Console]::Error.WriteLine('FOLDER_PICKER_DIAGNOSTIC_FAILED') }
+        catch { # Terminal diagnostic guard: stderr may itself be unavailable.
+        }
+    }
     exit 2
 }

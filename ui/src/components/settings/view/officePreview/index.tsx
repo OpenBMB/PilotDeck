@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -64,7 +65,7 @@ function OfficePreviewSection({
         setStatus(body);
         setStatusError(body.statusError || null);
       })
-      .catch((error: Error) => {
+      .catch((error: Error) => { logUiCatch("ui/src/components/settings/view/officePreview/index.tsx:61", error);
         if (cancelled) return;
         setStatusError(
           error.message ||

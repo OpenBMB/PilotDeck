@@ -20,7 +20,9 @@ export function normalizeProviderBaseUrl(raw: string): string | undefined {
       normalized = normalized.slice(0, -1);
     }
     return normalized;
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.provider_base_url.normalize", error);
     return undefined;
   }
 }
+import { logCatch } from "../telemetry/catchLog.js";

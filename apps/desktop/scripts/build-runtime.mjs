@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import logCatch from "./catch-logging.cjs";
 import {
   cpSync,
   existsSync,
@@ -130,7 +131,7 @@ function assertBundledNodeRuntime() {
     bundledNodeBinary,
     [
       "-e",
-      "const major=Number(process.versions.node.split('.')[0]); if (major !== 22) process.exit(2); import('node:sqlite').then(() => {}, () => process.exit(3));",
+      "const major=Number(process.versions.node.split('.')[0]); if (major !== 22) process.exit(2); import('node:sqlite').then(() => {}, () => { console.warn('pilotdeck.catch level=debug operation=desktop.sqliteProbe'); process.exit(3); });",
     ],
     { encoding: "utf8" },
   );
@@ -399,7 +400,8 @@ function pruneRuntimeTree() {
 function cpSafeReadDir(path) {
   try {
     return statSync(path).isDirectory() ? readdirSync(path) : [];
-  } catch {
+  } catch (error) {
+    logCatch(error?.code === "ENOENT" || error?.code === "ENOTDIR" ? "debug" : "warn", "desktop.buildRuntime.readDirectory", error);
     return [];
   }
 }

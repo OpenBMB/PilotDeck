@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { PilotDeckToolRuntimeError } from "../../protocol/errors.js";
@@ -44,7 +45,7 @@ export async function runRipgrep(input: RipgrepRunInput): Promise<string> {
       timeoutMs: DEFAULT_TIMEOUT_MS,
       signal: input.signal,
     });
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.filesystem.ripgrep.runRipgrep.catch47", error);
     if (input.signal?.aborted) {
       throw new PilotDeckToolRuntimeError("tool_aborted", `${input.toolName} search aborted.`);
     }
@@ -98,7 +99,7 @@ function resolveBundledRipgrepPath(toolName: RipgrepRunInput["toolName"]): strin
     }
     cachedRipgrepPath = resolved.rgPath;
     return cachedRipgrepPath;
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.filesystem.ripgrep.resolveBundledRipgrepPath.catch101", error);
     throw createBundledRipgrepUnavailableError(toolName, error);
   }
 }

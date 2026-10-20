@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { DesktopAboutInfo } from "../../../../utils/desktopAbout";
@@ -11,7 +12,7 @@ export default function DesktopBuildInfo({ currentVersion }: { currentVersion: s
     let active = true;
     void window.pilotdeckDesktop?.getAboutInfo?.().then(value => {
       if (active) setInfo(value);
-    }).catch(() => { /* Older shells still show the current version and project links. */ });
+    }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/settings/view/about/DesktopBuildInfo.tsx:13", __pilotdeckCaught);  /* Older shells still show the current version and project links. */ });
     return () => { active = false; };
   }, []);
   const validBuildTime = info?.buildTime && Number.isFinite(Date.parse(info.buildTime));
@@ -29,7 +30,8 @@ export default function DesktopBuildInfo({ currentVersion }: { currentVersion: s
     try {
       await navigator.clipboard.writeText(info!.versionInformation);
       setCopyStatus("copied");
-    } catch { setCopyStatus("copyFailed"); }
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/about/DesktopBuildInfo.tsx:32", __pilotdeckCaught); setCopyStatus("copyFailed"); }
   };
   return <SettingsCard className="overflow-hidden">
     <div className="flex items-center gap-4 px-5 py-5">

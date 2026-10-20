@@ -1,0 +1,407 @@
+{
+  "startedAt": "2026-10-20T04:06:21.161Z",
+  "source": "/Users/a1/.pilotdeck/pilotdeck.yaml",
+  "provider": "provider2",
+  "model": "claude-sonnet-5",
+  "protocol": "anthropic",
+  "defaultNegotiationEnabled": false,
+  "selectedMode": "snapshot",
+  "limits": {
+    "sends": 2,
+    "requestMaxRetries": 0,
+    "streamMaxRetries": 0,
+    "callTimeoutMs": 45000
+  },
+  "runs": [
+    {
+      "kind": "complete",
+      "sessionId": "C-real-complete-f7be76d5-8763-48fd-864d-91f6d11d9eff",
+      "logicalCallId": "9c32ab37-5bee-409e-9b71-d5d509625620",
+      "generation": 1,
+      "supportedModes": [
+        "snapshot",
+        "delta"
+      ],
+      "startedAt": "2026-10-20T04:06:21.163Z",
+      "cancelledOnContent": false,
+      "iterationSettled": true,
+      "remoteComputationStopped": "unverified",
+      "events": [
+        {
+          "type": "request_started",
+          "attemptId": "0dc01473-5027-4446-9d8a-5741c0d81b9d",
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "providerBaseUrl": "[REDACTED]",
+          "requestFingerprint": "f0e317d0bc96e493305d9f76229d22c9aaba91ebb1eae48d917ce9a8820435e9"
+        },
+        {
+          "type": "message_start",
+          "role": "assistant",
+          "raw": {
+            "type": "message_start",
+            "message": {
+              "id": "msg_01RVpy9oBRL85LzFX585frNo",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-sonnet-5",
+              "content": [],
+              "stop_reason": null,
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 426,
+                "output_tokens": 1,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              }
+            }
+          }
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "inputTokens": 426,
+            "outputTokens": 1,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 427
+          },
+          "raw": {
+            "type": "message_start",
+            "message": {
+              "id": "msg_01RVpy9oBRL85LzFX585frNo",
+              "type": "message",
+              "role": "assistant",
+              "model": "claude-sonnet-5",
+              "content": [],
+              "stop_reason": null,
+              "stop_sequence": null,
+              "usage": {
+                "input_tokens": 426,
+                "output_tokens": 1,
+                "cache_read_input_tokens": 0,
+                "cache_creation_input_tokens": 0
+              }
+            }
+          },
+          "usageMode": "snapshot",
+          "attemptId": "0dc01473-5027-4446-9d8a-5741c0d81b9d"
+        },
+        {
+          "type": "text_delta",
+          "text": "OK",
+          "raw": {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+              "type": "text_delta",
+              "text": "OK"
+            }
+          }
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "inputTokens": 76,
+            "outputTokens": 1,
+            "cacheReadTokens": 6434,
+            "cacheWriteTokens": 2352,
+            "totalTokens": 8863
+          },
+          "raw": {
+            "type": "message_delta",
+            "delta": {
+              "stop_reason": "end_turn",
+              "stop_sequence": null
+            },
+            "usage": {
+              "input_tokens": 76,
+              "output_tokens": 1,
+              "cache_read_input_tokens": 6434,
+              "cache_creation_input_tokens": 2352,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 2352
+              }
+            }
+          },
+          "usageMode": "snapshot",
+          "attemptId": "0dc01473-5027-4446-9d8a-5741c0d81b9d"
+        },
+        {
+          "type": "message_end",
+          "finishReason": "stop",
+          "raw": {
+            "type": "message_delta",
+            "delta": {
+              "stop_reason": "end_turn",
+              "stop_sequence": null
+            },
+            "usage": {
+              "input_tokens": 76,
+              "output_tokens": 1,
+              "cache_read_input_tokens": 6434,
+              "cache_creation_input_tokens": 2352,
+              "cache_creation": {
+                "ephemeral_5m_input_tokens": 2352
+              }
+            }
+          }
+        }
+      ],
+      "attempts": [
+        {
+          "attemptId": "0dc01473-5027-4446-9d8a-5741c0d81b9d",
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "status": "completed",
+          "usage": {
+            "inputTokens": 76,
+            "outputTokens": 1,
+            "cacheReadTokens": 6434,
+            "cacheWriteTokens": 2352,
+            "totalTokens": 8863
+          },
+          "usageSource": "provider",
+          "costUsd": 0.0092292,
+          "costSource": "built_in_estimate"
+        }
+      ],
+      "assemblerUsageByAttempt": [
+        [
+          "0dc01473-5027-4446-9d8a-5741c0d81b9d",
+          {
+            "inputTokens": 76,
+            "outputTokens": 1,
+            "cacheReadTokens": 6434,
+            "cacheWriteTokens": 2352,
+            "totalTokens": 8863
+          }
+        ]
+      ],
+      "observations": [
+        {
+          "sessionId": "C-real-complete-f7be76d5-8763-48fd-864d-91f6d11d9eff",
+          "turnId": "real-acceptance",
+          "invocationId": "9c32ab37-5bee-409e-9b71-d5d509625620",
+          "attemptId": "0dc01473-5027-4446-9d8a-5741c0d81b9d",
+          "status": "completed",
+          "usageSource": "provider",
+          "usage": {
+            "inputTokens": 76,
+            "outputTokens": 1,
+            "cacheReadTokens": 6434,
+            "cacheWriteTokens": 2352,
+            "totalTokens": 8863
+          },
+          "costSource": "built_in_estimate",
+          "cost": {
+            "input": 0.000228,
+            "output": 0.000014999999999999999,
+            "cacheRead": 0.0019301999999999998,
+            "total": 0.0092292
+          },
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "role": "main",
+          "scenarioType": "explicit",
+          "resolvedFrom": "explicit",
+          "startedAt": "2026-10-20T04:06:26.438Z",
+          "endedAt": "2026-10-20T04:06:26.438Z"
+        }
+      ],
+      "raw": [
+        {
+          "requestId": "0dc01473-5027-4446-9d8a-5741c0d81b9d",
+          "attempt": 1,
+          "outcome": "success",
+          "httpStatus": 200,
+          "responseComplete": true,
+          "responseBody": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_01RVpy9oBRL85LzFX585frNo\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-sonnet-5\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":426,\"output_tokens\":1,\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}}\n\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"input_tokens\":76,\"output_tokens\":1,\"cache_read_input_tokens\":6434,\"cache_creation_input_tokens\":2352,\"cache_creation\":{\"ephemeral_5m_input_tokens\":2352}}}\n\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n\n: llm-center-stream-end\n\n"
+        }
+      ],
+      "endedAt": "2026-10-20T04:06:26.438Z",
+      "registryDisposed": true
+    },
+    {
+      "kind": "cancel",
+      "sessionId": "C-real-cancel-93dfc0af-9883-46a4-8380-54032cb751d6",
+      "logicalCallId": "22becb7d-3cfa-4922-9eb6-86f920e9f880",
+      "generation": 1,
+      "supportedModes": [
+        "snapshot",
+        "delta"
+      ],
+      "startedAt": "2026-10-20T04:06:26.439Z",
+      "error": {
+        "name": "Error"
+      },
+      "cancelledOnContent": true,
+      "iterationSettled": true,
+      "remoteComputationStopped": "unverified",
+      "events": [
+        {
+          "type": "request_started",
+          "attemptId": "3d09dd9b-9df3-4f43-81b7-450897330c76",
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "providerBaseUrl": "[REDACTED]",
+          "requestFingerprint": "541b82d834e3b9b44bc7371fed9a8f4e1e6ebb35d4caca448be182aa825091a8"
+        },
+        {
+          "type": "message_start",
+          "role": "assistant",
+          "raw": {
+            "type": "message_start",
+            "message": {
+              "model": "claude-sonnet-5",
+              "id": "msg_011CgCq5Lx3kwWeKW65bpqF2",
+              "type": "message",
+              "role": "assistant",
+              "content": [],
+              "stop_reason": null,
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 29,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 0
+                },
+                "output_tokens": 1,
+                "service_tier": "standard",
+                "inference_geo": "global",
+                "speed": "standard"
+              }
+            }
+          }
+        },
+        {
+          "type": "usage",
+          "usage": {
+            "inputTokens": 29,
+            "outputTokens": 1,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 30
+          },
+          "raw": {
+            "type": "message_start",
+            "message": {
+              "model": "claude-sonnet-5",
+              "id": "msg_011CgCq5Lx3kwWeKW65bpqF2",
+              "type": "message",
+              "role": "assistant",
+              "content": [],
+              "stop_reason": null,
+              "stop_sequence": null,
+              "stop_details": null,
+              "usage": {
+                "input_tokens": 29,
+                "cache_creation_input_tokens": 0,
+                "cache_read_input_tokens": 0,
+                "cache_creation": {
+                  "ephemeral_5m_input_tokens": 0,
+                  "ephemeral_1h_input_tokens": 0
+                },
+                "output_tokens": 1,
+                "service_tier": "standard",
+                "inference_geo": "global",
+                "speed": "standard"
+              }
+            }
+          },
+          "usageMode": "snapshot",
+          "attemptId": "3d09dd9b-9df3-4f43-81b7-450897330c76"
+        },
+        {
+          "type": "text_delta",
+          "text": "one\ntwo\nthree\nfour",
+          "raw": {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {
+              "type": "text_delta",
+              "text": "one\ntwo\nthree\nfour"
+            }
+          }
+        }
+      ],
+      "attempts": [
+        {
+          "attemptId": "3d09dd9b-9df3-4f43-81b7-450897330c76",
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "status": "cancelled",
+          "usage": {
+            "inputTokens": 29,
+            "outputTokens": 1,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 30
+          },
+          "usageSource": "provider",
+          "costUsd": 0.000102,
+          "costSource": "built_in_estimate"
+        }
+      ],
+      "assemblerUsageByAttempt": [
+        [
+          "3d09dd9b-9df3-4f43-81b7-450897330c76",
+          {
+            "inputTokens": 29,
+            "outputTokens": 1,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 30
+          }
+        ]
+      ],
+      "observations": [
+        {
+          "sessionId": "C-real-cancel-93dfc0af-9883-46a4-8380-54032cb751d6",
+          "turnId": "real-acceptance",
+          "invocationId": "22becb7d-3cfa-4922-9eb6-86f920e9f880",
+          "attemptId": "3d09dd9b-9df3-4f43-81b7-450897330c76",
+          "status": "cancelled",
+          "usageSource": "provider",
+          "usage": {
+            "inputTokens": 29,
+            "outputTokens": 1,
+            "cacheReadTokens": 0,
+            "cacheWriteTokens": 0,
+            "totalTokens": 30
+          },
+          "costSource": "built_in_estimate",
+          "cost": {
+            "input": 0.000087,
+            "output": 0.000014999999999999999,
+            "cacheRead": 0,
+            "total": 0.000102
+          },
+          "provider": "provider2",
+          "model": "claude-sonnet-5",
+          "role": "main",
+          "scenarioType": "explicit",
+          "resolvedFrom": "explicit",
+          "startedAt": "2026-10-20T04:06:30.782Z",
+          "endedAt": "2026-10-20T04:06:30.782Z"
+        }
+      ],
+      "raw": [
+        {
+          "requestId": "3d09dd9b-9df3-4f43-81b7-450897330c76",
+          "attempt": 1,
+          "outcome": "aborted",
+          "httpStatus": 200,
+          "responseComplete": false,
+          "responseBody": "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-sonnet-5\",\"id\":\"msg_011CgCq5Lx3kwWeKW65bpqF2\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"stop_details\":null,\"usage\":{\"input_tokens\":29,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"cache_creation\":{\"ephemeral_5m_input_tokens\":0,\"ephemeral_1h_input_tokens\":0},\"output_tokens\":1,\"service_tier\":\"standard\",\"inference_geo\":\"global\",\"speed\":\"standard\"}}        }\n\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}  }\n\n\nevent: ping\ndata: {\"type\": \"ping\"}\n\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"one\\ntwo\\nthree\\nfour\"}           }\n\n\n"
+        }
+      ],
+      "endedAt": "2026-10-20T04:06:30.782Z",
+      "registryDisposed": true
+    }
+  ],
+  "endedAt": "2026-10-20T04:06:30.783Z"
+}

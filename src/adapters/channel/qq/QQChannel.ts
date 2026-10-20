@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
 import { QQBotGateway, type QQBotCredentials, type QQGroupMessageEvent, type QQC2CMessageEvent } from "./qqbot-gateway.js";
@@ -101,7 +102,8 @@ export class QQChannel implements ChannelAdapter {
       await this.botGateway.connect();
       this.logger?.info?.(`qq: connecting to QQ Official Bot Gateway (appId=${this.credentials.appId})...`);
     } catch (e) {
-      this.logger?.error?.(`qq: failed to connect: ${e}`);
+      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.start:103", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
     }
 
     return {
@@ -133,7 +135,8 @@ export class QQChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatKey, text, this.gateway);
         if (confirmation) await this.sendReply(groupOpenId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`qq: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleGroupMessage:135", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -158,8 +161,9 @@ export class QQChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleGroupMessage:160", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatKey, answerToken);
-        this.logger?.error?.(`qq: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -203,7 +207,8 @@ export class QQChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatKey, rawText, this.gateway);
         if (confirmation) await this.sendC2CReply(userOpenId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`qq: elicitation answer error (c2c): ${e}`);
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleC2CMessage:205", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -228,8 +233,9 @@ export class QQChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleC2CMessage:230", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatKey, answerToken);
-        this.logger?.error?.(`qq: permission answer error (c2c): ${e}`);
+
       }
       return;
     }
@@ -278,7 +284,8 @@ export class QQChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`qq: submitTurn error (c2c): ${e}`);
+      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.processC2CMessage:280", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -296,7 +303,8 @@ export class QQChannel implements ChannelAdapter {
       await this.botGateway.sendC2CMessage(userOpenId, text, msgId, msgSeq);
       return true;
     } catch (e) {
-      this.logger?.error?.(`qq: sendC2CMessage failed: ${e}`);
+      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.sendC2CReply:298", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }
@@ -353,7 +361,8 @@ export class QQChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`qq: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.processMessage:355", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -371,7 +380,8 @@ export class QQChannel implements ChannelAdapter {
       await this.botGateway.sendGroupMessage(groupOpenId, text, msgId, msgSeq);
       return true;
     } catch (e) {
-      this.logger?.error?.(`qq: sendGroupMessage failed: ${e}`);
+      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.sendReply:373", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }

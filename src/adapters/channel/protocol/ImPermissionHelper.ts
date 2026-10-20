@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayEvent } from "../../../gateway/index.js";
 
 type PendingPermission = {
@@ -255,6 +256,7 @@ export class ImPermissionHelper {
       if (trimmed === "2") return { text: "已允许本会话，继续执行。", canAdvance: true, answerToken };
       return { text: "已允许一次，继续执行。", canAdvance: true, answerToken };
     } catch (error) {
+      logCaughtError("adapters/channel/protocol/ImPermissionHelper.ImPermissionHelper.answerWithState:257", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if ((this.generations.get(chatId) ?? 0) === generation) {
         const currentEntries = this.pending.get(chatId) ?? entries;
         this.pending.set(chatId, [entry, ...currentEntries]);
@@ -299,7 +301,8 @@ function formatPayload(payload: unknown): string {
   let text: string;
   try {
     text = JSON.stringify(payload, null, 2) ?? String(payload);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/protocol/ImPermissionHelper.formatPayload:302", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     text = String(payload);
   }
 

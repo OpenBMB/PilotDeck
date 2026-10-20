@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -398,6 +399,7 @@ function MessageRowV2({
         await onRegenerate(message, editedText);
         setIsEditing(false);
       } catch (error) {
+      logUiCatch("ui.ui/src/components/chat-v2/MessageRowV2.tsx:400", error);
         setEditError(error instanceof Error ? error.message : String(error));
       } finally {
         setIsEditSubmitting(false);

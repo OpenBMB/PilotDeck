@@ -1,14 +1,17 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import type { ToolResult } from '../types/types';
 
 export function displayText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (value == null) return '';
-  try { return JSON.stringify(value, null, 2); } catch { return String(value); }
+  try { return JSON.stringify(value, null, 2); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/toolPresentation.ts:6", __pilotdeckCaught); return String(value); }
 }
 
 export function objectValue(value: unknown): Record<string, unknown> {
   if (typeof value === 'string') {
-    try { return objectValue(JSON.parse(value)); } catch { return {}; }
+    try { return objectValue(JSON.parse(value)); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/toolPresentation.ts:11", __pilotdeckCaught); return {}; }
   }
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }

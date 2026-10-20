@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { createLocalGateway } from "../../src/cli/createLocalGateway.js";
+import { sessionExecutionAssemblyRecords } from "../../src/cli/ProjectRuntimeResourcesBundle.js";
 import type { PilotDeckLoadedPlugin } from "../../src/extension/index.js";
 import type { McpRuntimePort } from "../../src/mcp/index.js";
 import type {
@@ -20,6 +21,7 @@ import {
 } from "../../src/router/index.js";
 import type { ExecutionWorldBundle } from "../../src/tool/execution-world/ExecutionWorldBundle.js";
 import type { PilotDeckToolDefinition } from "../../src/tool/protocol/types.js";
+import type { SessionExecutionProvider } from "../../src/sandbox/SessionExecutionProvider.js";
 
 const CONFIG = `
 schemaVersion: 1
@@ -793,6 +795,226 @@ router:
     await local.dispose();
   }
   assert.deepEqual(disposed.sort((a, b) => a - b), [1, 2]);
+});
+
+test("E-16 shutdown cancels and drains background and observer tasks before project providers", async (t) => {
+  const root = await fixture(t);
+  const events: string[] = [];
+  const local = createLocalGateway({
+    projectRoot: root, pilotHome: root,
+    modelInvocationProviderFactory: () => [provider(1, { onDispose() { events.push("provider"); } })],
+  });
+  const runtime = local.registry.resolve(root);
+  const releases: Array<() => void> = [];
+  const ready: Promise<void>[] = [];
+  for (const kind of ["background", "observer"] as const) {
+    let started!: () => void;
+    ready.push(new Promise<void>((resolve) => { started = resolve; }));
+    runtime.backgroundSubagents.start({
+      kind, sessionId: "shutdown", parentTurnId: "parent", subagentId: kind, subagentType: "fixture",
+      async run(signal) {
+        started();
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => { events.push(`${kind}:abort`); resolve(); }, { once: true }));
+        await new Promise<void>((resolve) => { releases.push(resolve); });
+        events.push(`${kind}:drained`);
+      },
+    });
+  }
+  await Promise.all(ready);
+  const disposal = local.dispose();
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(events.sort(), ["background:abort", "observer:abort"]);
+    assert.throws(() => runtime.backgroundSubagents.start({
+      sessionId: "late", parentTurnId: "parent", subagentId: "late", subagentType: "fixture", async run() {},
+    }), /shut down/);
+  } finally {
+    runtime.backgroundSubagents.shutdown();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    for (const release of releases) release();
+    await disposal;
+  }
+  assert.equal(events.at(-1), "provider");
+  assert.equal(events.filter((event) => event.endsWith(":drained")).length, 2);
+  await local.dispose();
+});
+
+test("E-16 shutdown drains provider leases in retired and multiple project background owners", async (t) => {
+  const root = await fixture(t);
+  const otherRoot = await fixture(t);
+  const disposed: number[] = [];
+  let generation = 0;
+  const local = createLocalGateway({
+    projectRoot: root, pilotHome: root,
+    modelInvocationProviderFactory: () => {
+      const current = ++generation;
+      return [provider(current, { onDispose() { disposed.push(current); } })];
+    },
+  });
+  const retired = local.registry.resolve(root);
+  const handle = await local.registry.createSession({ sessionKey: "retained-background", projectKey: root, channelKey: "test" });
+  local.registry.invalidate(root);
+  const runtimes = [retired, local.registry.resolve(root), local.registry.resolve(otherRoot)];
+  const releases: Array<() => void> = [];
+  let started = 0;
+  let aborted = 0;
+  for (const runtime of runtimes) {
+    runtime.backgroundSubagents.start({
+      sessionId: "background", parentTurnId: "parent", subagentId: runtime.projectRoot, subagentType: "fixture",
+      async run(signal) {
+        const lease = runtime.modelProviders.acquire("test");
+        started += 1;
+        try {
+          await new Promise<void>((resolve) => signal.addEventListener("abort", () => { aborted += 1; resolve(); }, { once: true }));
+          await new Promise<void>((resolve) => { releases.push(resolve); });
+        } finally { lease.release(); }
+      },
+    });
+  }
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(started, 3);
+  const stop = local.registry.stopBackgroundSubagents();
+  assert.equal(local.registry.stopBackgroundSubagents(), stop);
+  const disposal = local.dispose();
+  let finished = false;
+  void Promise.resolve(disposal).then(() => { finished = true; });
+  try {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(aborted, 3);
+    assert.equal(finished, false);
+    assert.deepEqual(disposed, []);
+    assert.equal(retired.runtimeState, "retired");
+    for (const runtime of runtimes) assert.throws(() => runtime.backgroundSubagents.start({
+      sessionId: "late", parentTurnId: "parent", subagentId: "late", subagentType: "fixture", async run() {},
+    }), /shut down/);
+  } finally {
+    for (const release of releases) release();
+    await stop;
+    await handle.dispose("test_finished");
+    await disposal;
+  }
+  assert.deepEqual(disposed.sort(), [1, 2, 3]);
+});
+
+test("E-16 shutdown cancels pending tasks before their callback and survives failed tasks", async (t) => {
+  const root = await fixture(t);
+  const local = createLocalGateway({ projectRoot: root, pilotHome: root, modelInvocationProviderFactory: () => [provider(1)] });
+  const runtime = local.registry.resolve(root).backgroundSubagents;
+  const failed = runtime.start({ sessionId: "s", parentTurnId: "t", subagentId: "failed", subagentType: "fixture", async run() { throw new Error("task failed"); } });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  let invoked = false;
+  const pending = runtime.start({ sessionId: "s", parentTurnId: "t", subagentId: "pending", subagentType: "fixture", async run() { invoked = true; } });
+  const stopping = runtime.shutdown();
+  assert.equal(runtime.shutdown(), stopping);
+  await stopping;
+  assert.equal(invoked, false);
+  assert.equal(runtime.get(pending.taskId)?.status, "cancelled");
+  assert.equal(runtime.get(failed.taskId)?.status, "failed");
+  await local.dispose();
+});
+
+test("execution assembly validates the selected provider before any project resource factory", async (t) => {
+  const root = await fixture(t);
+  let created = 0;
+  const invalid = { id: "bad", contractVersion: 2 } as unknown as SessionExecutionProvider;
+  assert.throws(() => createLocalGateway({
+    projectRoot: root, pilotHome: root, sessionExecutionProvider: invalid,
+    sessionExecutionStorageRoot: join(root, "execution"),
+    modelInvocationProviderFactory: () => { created += 1; return [provider(1)]; },
+  }), /identity or version/);
+  assert.equal(created, 0);
+});
+
+test("execution assembly records only reported isolation and explicit optional defaults", () => {
+  const selected: SessionExecutionProvider = {
+    id: "fixture", contractVersion: 1, async probe() { return { ready: true, providerId: "fixture" }; },
+    async createSession() { throw new Error("not called"); }, async dispose() {},
+  };
+  const records = sessionExecutionAssemblyRecords(selected, "session", 3, { filesystemIsolation: true, processIsolation: false });
+  assert.deepEqual(records[0]!.provides[0]!.capabilities, ["filesystemIsolation"]);
+  assert.equal(records[0]!.scope.id, JSON.stringify(["session", 3]));
+  assert.equal(records[1]!.requires[0]!.providerId, "provider");
+  assert.equal(records[0]!.optionalCapabilities.length, 2);
+  assert.ok(records[0]!.optionalCapabilities.every((capability) => capability.defaultBehavior.includes("provider_unavailable")));
+  assert.deepEqual(records[0]!.safetyCapabilities, []);
+});
+
+test("E-15 generation marker failure releases the acquired session lease before rejecting", async (t) => {
+  const root = await fixture(t);
+  const storageRoot = join(root, "execution-storage");
+  const sessionKey = "marker-failure";
+  const generationFile = join(storageRoot, Buffer.from(sessionKey).toString("base64url"), ".pilotdeck", "control", "generation");
+  await mkdir(generationFile, { recursive: true });
+  let disposed = 0;
+  let cleanupFailure: Error | undefined;
+  const executionProvider: SessionExecutionProvider = {
+    id: "marker-test", contractVersion: 1,
+    probe: async () => ({ ready: true, providerId: "marker-test" }),
+    createSession: async (binding) => ({
+      sandboxKey: binding.sandboxKey, generation: binding.generation, guestCwd: "/workspace",
+      world: {} as ExecutionWorldBundle, stop: async () => {},
+      dispose: async () => {
+        disposed += 1;
+        if (cleanupFailure) throw cleanupFailure;
+      },
+    }),
+    dispose: async () => {},
+  };
+  const local = createLocalGateway({
+    projectRoot: root, pilotHome: root,
+    sessionExecutionProvider: executionProvider,
+    sessionExecutionStorageRoot: storageRoot,
+  });
+  try {
+    const runtime = local.registry.resolve(root);
+    await assert.rejects(() => runtime.createSessionExecution!({ sessionKey, generation: 1 }),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === "EISDIR");
+    assert.equal(disposed, 1);
+    cleanupFailure = new Error("session cleanup failed");
+    await assert.rejects(() => runtime.createSessionExecution!({ sessionKey, generation: 1 }),
+      (error: unknown) => error instanceof AggregateError
+        && (error.errors[0] as NodeJS.ErrnoException).code === "EISDIR"
+        && error.errors[1] === cleanupFailure
+        && error.cause === error.errors[0]);
+    assert.equal(disposed, 2);
+    cleanupFailure = undefined;
+    await rm(generationFile, { recursive: true });
+    const retry = await runtime.createSessionExecution!({ sessionKey, generation: 1 });
+    await retry.release();
+    assert.equal(disposed, 3);
+  } finally {
+    await local.dispose();
+  }
+});
+
+test("E-14 synchronous custom router disposal failure still releases model and execution world", async (t) => {
+  const root = await fixture(t);
+  const calls: string[] = [];
+  const customRouters = createNativeRouterSessionCustomRouterPort();
+  const cleanupFailure = new Error("custom router synchronous cleanup failure");
+  const local = createLocalGateway({
+    projectRoot: root,
+    pilotHome: root,
+    modelInvocationProviderFactory: () => [provider(1, { onDispose: () => { calls.push("model"); } })],
+    routerSessionCustomRouterFactory: () => ({
+      ...customRouters,
+      dispose: () => {
+        calls.push("custom");
+        customRouters.dispose();
+        throw cleanupFailure;
+      },
+    }),
+    executionWorldBundleFactory: () => ({
+      dispose: async () => { calls.push("world"); },
+    }) as ExecutionWorldBundle,
+  });
+  try {
+    await assert.rejects(() => local.registry.disposeProjectRuntimes(), (error) => error === cleanupFailure);
+    assert.equal(calls.filter((name) => name === "world").length, 1);
+    assert.equal(calls.filter((name) => name === "model").length, 1);
+  } finally {
+    await local.dispose();
+  }
 });
 
 test("project runtime shutdown clears shared Router state even when resource cleanup fails", async (t) => {

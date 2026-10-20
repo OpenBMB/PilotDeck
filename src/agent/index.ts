@@ -242,6 +242,31 @@ export {
   type PermissionStartedDraft,
 } from "./session/AgentSessionEventRecorder.js";
 export {
+  createSessionCompactionModelBinding,
+  COMPACTION_ACCOUNTING_CONSUMER_REQUIRED,
+  COMPACTION_MODEL_DISPOSED,
+  COMPACTION_MODEL_NOT_BOUND,
+  type SessionCompactionAccountingConsumer,
+  type SessionCompactionModelBinding,
+} from "./session/SessionCompactionModelBinding.js";
+export {
+  createSessionMemoryModelBinding,
+  createSessionMemoryModelCall,
+  MEMORY_MODEL_NOT_BOUND,
+  MEMORY_MODEL_DISPOSED,
+  MEMORY_ACCOUNTING_CONSUMER_REQUIRED,
+  MEMORY_EXECUTION_CONTEXT_REQUIRED,
+  type SessionMemoryModelBinding,
+  type SessionMemoryAccountingConsumer,
+} from "./session/SessionMemoryModelBinding.js";
+export {
+  createIndependentMemoryOperation,
+  type IndependentMemoryOperationOptions,
+  type IndependentMemoryOperationContext,
+  type IndependentMemoryOperationStorage,
+  type IndependentMemoryObservationSink,
+} from "./session/IndependentMemoryOperation.js";
+export {
   ManualCompactionController,
   type ManualCompactionControllerOptions,
   type ManualCompactionRequest,

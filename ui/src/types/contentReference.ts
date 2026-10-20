@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import {
   createDocumentSelectionReference,
   isDocumentSelectionReference,
@@ -561,7 +562,8 @@ export function parseContentReferencePromptBlock(content: unknown): {
       const parsed = JSON.parse(match[1]);
       const normalized = normalizeContentReference(parsed);
       if (normalized) references.push(normalized);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/types/contentReference.ts:564", __pilotdeckCaught);
       // Ignore malformed compatibility payloads without hiding the user text.
     }
   }

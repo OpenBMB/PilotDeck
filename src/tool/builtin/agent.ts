@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type { CanonicalModelRequest, CanonicalUsage } from "../../model/index.js";
 import type { PermissionResult } from "../../permission/index.js";
@@ -403,7 +404,7 @@ async function runFullFork(args: {
       abortSignal: context.abortSignal,
       timeoutMs,
     });
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.agent.runFullFork.catch406", error);
     if (context.abortSignal?.aborted) {
       throw new PilotDeckToolRuntimeError(
         "tool_aborted",
@@ -484,7 +485,7 @@ async function runBackgroundFork(args: {
       toolCallId: context.currentToolCallId,
       timeoutMs,
     });
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.agent.runBackgroundFork.catch487", error);
     const message = error instanceof Error ? error.message : String(error);
     throw new PilotDeckToolRuntimeError(
       "tool_execution_failed",

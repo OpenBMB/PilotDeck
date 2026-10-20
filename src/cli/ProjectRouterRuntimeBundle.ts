@@ -12,6 +12,7 @@ import {
 import type { RouterEventBus } from "../router/protocol/events.js";
 import type { PilotConfigSnapshot } from "../pilot/index.js";
 import type { TelemetryClient } from "../telemetry/index.js";
+import type { RouterJudgeInvocationPort } from "../router/provider/RouterModelInvocationPort.js";
 
 export type ProjectRouterRuntimeResources = {
   tokenAccounting: TokenAccountingRuntime;
@@ -37,6 +38,8 @@ export type ProjectRouterRuntimeBundleOptions = {
   createProviderHealth?: (input: { now: () => number }) => RouterProviderHealthPort;
   isModelAllowed?: NonNullable<Parameters<typeof createRouterRuntime>[1]["isModelAllowed"]>;
   assertModelAllowed?: NonNullable<Parameters<typeof createRouterRuntime>[1]["assertModelAllowed"]>;
+  /** Prepared, non-router judge invocation over the original model owner. */
+  judgeInvoker?: RouterJudgeInvocationPort;
 };
 
 /**
@@ -80,6 +83,7 @@ export class ProjectRouterRuntimeBundle {
       providerHealth,
       ...(this.options.isModelAllowed ? { isModelAllowed: this.options.isModelAllowed } : {}),
       ...(this.options.assertModelAllowed ? { assertModelAllowed: this.options.assertModelAllowed } : {}),
+      ...(this.options.judgeInvoker ? { judgeInvoker: this.options.judgeInvoker } : {}),
     });
     this.router = router;
     return { tokenAccounting, router };

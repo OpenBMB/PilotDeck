@@ -48,6 +48,8 @@ export function isRuntimeRecord(value: unknown): value is RuntimeRecord {
 
 export interface RuntimeObservationSink {
   emit(record: RuntimeRecord): void;
+  /** Strict local acceptance used by auxiliary observation consumers. */
+  deliver?(record: RuntimeRecord): void | Promise<void>;
   flush?(): Promise<void>;
 }
 
@@ -68,7 +70,6 @@ export class RuntimeObservation {
   readonly correlation: RuntimeCorrelation;
   private readonly unitSpans = new Map<string, string>();
   private readonly seenUnitEvents = new Set<string>();
-  private lostRecords = 0;
   private producerOwners = 0;
 
   retainProducer(): () => void {
@@ -85,13 +86,16 @@ export class RuntimeObservation {
   }
 
   constructor(correlation: Partial<RuntimeCorrelation> = {}, private readonly sink?: RuntimeObservationSink,
-    private readonly producer = { id: `${processProducerId}-${randomUUID()}`, sequence: 0 }) {
+    private readonly producer = { id: `${processProducerId}-${randomUUID()}`, sequence: 0, lostRecords: 0 }) {
     this.correlation = Object.freeze({ ...correlation, traceId: correlation.traceId ?? randomUUID(), spanId: correlation.spanId ?? randomUUID() });
   }
 
   static current(): RuntimeObservation | undefined { return scopes.getStore(); }
 
-  get droppedRecords(): number { return this.lostRecords; }
+  get droppedRecords(): number { return this.producer.lostRecords; }
+
+  /** Capability only; this does not probe delivery or establish durability. */
+  hasDeliveryConsumer(): boolean { return typeof this.sink?.deliver === "function"; }
 
   run<T>(callback: () => T): T { return scopes.run(this, callback); }
 
@@ -105,16 +109,28 @@ export class RuntimeObservation {
 
   record(kind: RuntimeRecord["kind"], name: string, data: Readonly<Record<string, unknown>> = {}, correlation = this.correlation): void {
     try {
-      this.sink?.emit(Object.freeze({
-        schemaVersion: 1, eventId: randomUUID(), producerId: this.producer.id,
-        producerSequence: ++this.producer.sequence, timestamp: new Date().toISOString(), kind, name,
-        correlation: Object.freeze({ ...correlation }), data: structuredClone(data),
-      }));
-    } catch { this.lostRecords++; }
+      this.sink?.emit(this.createRecord(kind, name, data, correlation));
+    } catch (error) { this.producer.lostRecords++; reportObservationFailure("record", error); }
+  }
+
+  /**
+   * Deliver one observation through a sink's strict local acceptance path.
+   * This intentionally does not call `record`, which remains best effort.
+   */
+  async deliver(kind: RuntimeRecord["kind"], name: string,
+    data: Readonly<Record<string, unknown>>, correlation = this.correlation): Promise<void> {
+    const deliver = this.sink?.deliver;
+    if (typeof deliver !== "function") {
+      throw Object.assign(new Error("Runtime observation requires a local delivery consumer."), {
+        code: "AUXILIARY_ACCOUNTING_CONSUMER_UNAVAILABLE",
+      });
+    }
+    await deliver.call(this.sink, this.createRecord(kind, name, data, correlation));
   }
 
   accept(record: RuntimeRecord): void {
-    try { this.sink?.emit(structuredClone(record)); } catch { this.lostRecords++; }
+    try { this.sink?.emit(structuredClone(record)); }
+    catch (error) { this.producer.lostRecords++; reportObservationFailure("accept", error); }
   }
 
   logger(): RuntimeLogger {
@@ -150,8 +166,23 @@ export class RuntimeObservation {
   }
 
   async flush(): Promise<void> {
-    try { await this.sink?.flush?.(); } catch { this.lostRecords++; }
+    try { await this.sink?.flush?.(); }
+    catch (error) { this.producer.lostRecords++; reportObservationFailure("flush", error); }
   }
+
+  private createRecord(kind: RuntimeRecord["kind"], name: string,
+    data: Readonly<Record<string, unknown>>, correlation: RuntimeCorrelation): RuntimeRecord {
+    return Object.freeze({
+      schemaVersion: 1, eventId: randomUUID(), producerId: this.producer.id,
+      producerSequence: ++this.producer.sequence, timestamp: new Date().toISOString(), kind, name,
+      correlation: Object.freeze({ ...correlation }), data: structuredClone(data),
+    });
+  }
+}
+
+function reportObservationFailure(operation: string, error: unknown): void {
+  try { process.stderr.write(`[runtime-observation:${operation}] level=warn diagnostic failed thrownType=${typeof error}\n`); }
+  catch { /* stderr is unavailable; never recurse through the logger. */ }
 }
 
 /** Bind each generator step, including return/throw cleanup, to the owning scope. */
@@ -165,6 +196,10 @@ export async function* observeGenerator<T, R>(observation: RuntimeObservation,
       yield next.value;
     }
   } finally {
-    if (!done) await observation.run(() => generator.return(undefined as never));
+    if (!done) {
+      let next = await observation.run(() => generator.return(undefined as never));
+      // A finally block can yield before its remaining cleanup has drained.
+      while (!next.done) next = await observation.run(() => generator.next());
+    }
   }
 }

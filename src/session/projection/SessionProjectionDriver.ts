@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import type {
   SessionCommittedEventSubscription,
   SessionEventStore,
@@ -55,8 +56,9 @@ export class SessionProjectionDriver {
         try {
           this.cells.set(change.definition.name, this.buildCell(change.definition));
         } catch (error) {
+          logCaughtError("src/session/projection/SessionProjectionDriver.ts:57 SessionProjectionDriver", error, {  });
           this.cells.delete(change.definition.name);
-          this.onError?.(error, change.definition.name);
+          this.reportError(error, change.definition.name);
         }
       } else {
         this.cells.delete(change.name);
@@ -72,12 +74,15 @@ export class SessionProjectionDriver {
     checkpoint: SessionProjectionCheckpoint = {},
   ): void {
     this.assertActive();
-    this.entries = freezeEntries(entries);
-    this.asOfSequence = lastSequence(this.entries);
-    this.cells.clear();
+    const nextEntries = freezeEntries(entries);
+    const nextCells = new Map<string, ProjectionCell>();
     for (const definition of this.registry.definitionsSnapshot()) {
-      this.cells.set(definition.name, this.buildCell(definition, checkpoint[definition.name]));
+      nextCells.set(definition.name, this.buildCell(definition, checkpoint[definition.name], nextEntries));
     }
+    this.entries = nextEntries;
+    this.asOfSequence = lastSequence(nextEntries);
+    this.cells.clear();
+    for (const [name, cell] of nextCells) this.cells.set(name, cell);
   }
 
   stateOf<State>(name: string): State | undefined {
@@ -91,8 +96,14 @@ export class SessionProjectionDriver {
     const selected = names ? new Set(names) : undefined;
     const values: Record<string, unknown> = {};
     for (const [name, cell] of this.cells) {
-      if (selected && !selected.has(name)) continue;
-      values[name] = this.viewCell(cell);
+      if ((selected && !selected.has(name)) || cell.asOfSequence !== this.asOfSequence) continue;
+      try {
+        values[name] = this.viewCell(cell);
+      } catch (error) {
+        logCaughtError("src/session/projection/SessionProjectionDriver.ts:100 SessionProjectionDriver.snapshot", error, {  });
+        this.cells.delete(name);
+        this.reportError(error, name);
+      }
     }
     return { asOfSequence: this.asOfSequence, values };
   }
@@ -103,11 +114,16 @@ export class SessionProjectionDriver {
     for (const [name, cell] of this.cells) {
       const codec = cell.definition.checkpoint;
       if (!codec) continue;
-      checkpoint[name] = {
-        version: cell.definition.version,
-        asOfSequence: cell.asOfSequence,
-        state: cloneValue(codec.encode(cell.state)),
-      };
+      try {
+        checkpoint[name] = {
+          version: cell.definition.version,
+          asOfSequence: cell.asOfSequence,
+          state: cloneValue(codec.encode(cell.state)),
+        };
+      } catch (error) {
+        logCaughtError("src/session/projection/SessionProjectionDriver.ts:120 SessionProjectionDriver.checkpoint", error, {  });
+        this.reportError(error, name);
+      }
     }
     return checkpoint;
   }
@@ -162,12 +178,14 @@ export class SessionProjectionDriver {
           });
         }
       } catch (error) {
-        this.onError?.(error, name, entry);
+        logCaughtError("src/session/projection/SessionProjectionDriver.ts:176 SessionProjectionDriver.drive", error, { sessionId: entry.sessionId, turnId: entry.turnId, entryId: entry.entryId, sequence: entry.sequence });
+        this.reportError(error, name, entry);
         try {
           this.cells.set(name, this.buildCell(cell.definition));
         } catch (rebuildError) {
+          logCaughtError("src/session/projection/SessionProjectionDriver.ts:180 SessionProjectionDriver.drive", rebuildError, { sessionId: entry.sessionId, turnId: entry.turnId, entryId: entry.entryId, sequence: entry.sequence });
           this.cells.delete(name);
-          this.onError?.(rebuildError, name, entry);
+          this.reportError(rebuildError, name, entry);
         }
       }
     }
@@ -177,7 +195,8 @@ export class SessionProjectionDriver {
         try {
           listener(change);
         } catch (error) {
-          this.onError?.(error, change.name, entry);
+          logCaughtError("src/session/projection/SessionProjectionDriver.ts:191 SessionProjectionDriver.drive", error, { sessionId: entry.sessionId, turnId: entry.turnId, entryId: entry.entryId, sequence: entry.sequence });
+          this.reportError(error, change.name, entry);
         }
       }
     }
@@ -186,6 +205,7 @@ export class SessionProjectionDriver {
   private buildCell(
     definition: AnySessionProjectionDefinition,
     checkpoint?: SessionProjectionCheckpoint[string],
+    entries: readonly AgentTranscriptEntry[] = this.entries,
   ): ProjectionCell {
     let state: unknown;
     let startIndex = 0;
@@ -194,25 +214,27 @@ export class SessionProjectionDriver {
       checkpoint &&
       definition.checkpoint &&
       checkpoint.version === definition.version &&
-      checkpoint.asOfSequence <= this.asOfSequence
+      Number.isSafeInteger(checkpoint.asOfSequence) &&
+      (checkpoint.asOfSequence === -1 || entries.some(entry => entry.sequence === checkpoint.asOfSequence))
     ) {
       try {
         state = definition.checkpoint.decode(cloneValue(checkpoint.state));
-        startIndex = this.entries.findIndex((entry) => entry.sequence > checkpoint.asOfSequence);
-        if (startIndex === -1) startIndex = this.entries.length;
+        startIndex = entries.findIndex((entry) => entry.sequence > checkpoint.asOfSequence);
+        if (startIndex === -1) startIndex = entries.length;
         asOfSequence = checkpoint.asOfSequence;
       } catch (error) {
-        this.onError?.(error, definition.name);
-        state = definition.create({ entries: this.entries });
+        logCaughtError("src/session/projection/SessionProjectionDriver.ts:218 SessionProjectionDriver.buildCell", error, {  });
+        this.reportError(error, definition.name);
+        state = definition.create({ entries });
       }
     } else {
-      state = definition.create({ entries: this.entries });
+      state = definition.create({ entries });
     }
 
-    for (let index = startIndex; index < this.entries.length; index += 1) {
-      const nextState = definition.reduce(state, this.entries[index], { entries: this.entries, index });
+    for (let index = startIndex; index < entries.length; index += 1) {
+      const nextState = definition.reduce(state, entries[index], { entries, index });
       if (nextState !== undefined) state = nextState;
-      asOfSequence = this.entries[index].sequence;
+      asOfSequence = entries[index].sequence;
     }
     return { definition, state, asOfSequence };
   }
@@ -220,6 +242,12 @@ export class SessionProjectionDriver {
   private viewCell(cell: ProjectionCell): unknown {
     const context = { entries: this.entries };
     return cloneValue(cell.definition.finalize?.(cell.state, context) ?? cell.state);
+  }
+
+  private reportError(error: unknown, name: string, entry?: AgentTranscriptEntry): void {
+    try { this.onError?.(error, name, entry); }
+    catch (caughtError) {
+      logCaughtError("src/session/projection/SessionProjectionDriver.ts:241 SessionProjectionDriver.reportError", caughtError, { sessionId: entry?.sessionId, turnId: entry?.turnId, entryId: entry?.entryId, sequence: entry?.sequence }); /* Diagnostic observers must not stop projection progress. */ }
   }
 
   private assertActive(): void {

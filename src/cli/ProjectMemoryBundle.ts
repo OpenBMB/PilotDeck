@@ -1,4 +1,5 @@
 import type { EdgeClawMemoryService } from "edgeclaw-memory-core";
+import type { IndependentMemoryScope } from "../context/memory/MemoryResolver.js";
 
 import {
   createEdgeClawMemoryProviderFromConfig,
@@ -6,7 +7,9 @@ import {
 } from "../context/index.js";
 import type { MemoryResolver } from "../context/index.js";
 
-export type ProjectMemoryMaintenanceService = Pick<EdgeClawMemoryService, "runDueScheduledMaintenance">;
+export type ProjectMemoryMaintenanceService = {
+  runDueScheduledMaintenance(reason?: string, scope?: IndependentMemoryScope): ReturnType<EdgeClawMemoryService["runDueScheduledMaintenance"]>;
+};
 export type ProjectMemoryManagementService = Pick<EdgeClawMemoryService, "list" | "clear" | "clearSession">;
 
 /** Application-selected project memory provider and its exact lifecycle owner. */
@@ -25,6 +28,7 @@ export type ProjectMemoryResources = {
   memory?: MemoryResolver;
   memoryService?: ProjectMemoryMaintenanceService;
   memoryManagement?: ProjectMemoryManagementService;
+  memoryMaintenanceRequiresScope?: true;
 };
 
 export type ProjectMemoryBundleOptions = CreateEdgeClawMemoryProviderOptions & {
@@ -73,6 +77,7 @@ export class ProjectMemoryBundle {
         memory: created.memory,
         memoryService: created.maintenance,
         memoryManagement: created.management,
+        ...(!providerFactory && !createProvider ? { memoryMaintenanceRequiresScope: true as const } : {}),
       };
       this.providerDisposer = created.dispose;
     }

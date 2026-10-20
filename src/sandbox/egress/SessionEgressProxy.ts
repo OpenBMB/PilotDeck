@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { lookup } from "node:dns/promises";
 import { chmod, lstat, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http";
@@ -103,7 +104,7 @@ export async function createSessionEgressProxy(options: {
       signal.throwIfAborted();
       options.observe?.({ timestamp: new Date().toISOString(), target: url.origin, status: "ALLOW", address: resolved.address });
       return resolved;
-    } catch (error) {
+    } catch (error) { logCatch("warn", "sandbox.egress.SessionEgressProxy.resolveTarget.catch106", error);
       options.observe?.({ timestamp: new Date().toISOString(), target: url.origin, status: "DENY", reason: String(error) });
       throw error;
     }
@@ -140,7 +141,7 @@ export async function createSessionEgressProxy(options: {
               if ((controller.desiredSize ?? 0) <= 0) response.pause();
             });
             response.once("end", () => { if (!closed) { closed = true; controller.close(); } });
-            response.once("error", (error) => { if (!closed) { closed = true; controller.error(error); } });
+            response.once("error", (error) => { logCatch("warn", "sandbox.egress.SessionEgressProxy.error144", error);  if (!closed) { closed = true; controller.error(error); } });
             response.once("aborted", () => { if (!closed) { closed = true; controller.error(new Error("Egress response aborted")); } });
           },
           pull() { if (!closed) response.resume(); },
@@ -150,7 +151,7 @@ export async function createSessionEgressProxy(options: {
         if (!stream) response.resume();
       });
       request.once("socket", (socket) => track(socket));
-      request.once("error", reject);
+      request.once("error", error => { logCatch("warn", "sandbox.egress.request", error); reject(error); });
       request.setTimeout(60_000, () => request.destroy(new Error("Egress request timeout")));
       request.end(body ?? undefined);
     });
@@ -173,7 +174,7 @@ export async function createSessionEgressProxy(options: {
           chunks.push(Buffer.from(value));
         }
         request.body = Buffer.concat(chunks);
-      } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+      } finally { await reader.cancel().catch((caughtError) => { logCatch("warn", "sandbox.egress.SessionEgressProxy.fetchImpl.catch176", caughtError); return undefined; }); reader.releaseLock(); }
     }
     for (let redirects = 0; redirects <= 10; redirects++) {
       const response = await send(url, request);
@@ -181,7 +182,7 @@ export async function createSessionEgressProxy(options: {
       const next = new URL(response.headers.get("location")!, url);
       // Even manual redirects must not expose an unapproved destination as usable.
       try { await resolveTarget(next); }
-      catch (error) { await response.body?.cancel(); throw error; }
+      catch (error) { logCatch("warn", "sandbox.egress.SessionEgressProxy.fetchImpl.catch184", error);  await response.body?.cancel(); throw error; }
       if (request.redirect === "manual") return response;
       await response.body?.cancel();
       if (request.redirect === "error") throw new Error("Egress redirect denied by request policy");
@@ -205,9 +206,9 @@ export async function createSessionEgressProxy(options: {
         ...(!["GET", "HEAD"].includes(request.method!) ? { body: Buffer.concat(chunks) } : {}),
       });
       response.writeHead(result.status, Object.fromEntries(result.headers));
-      if (result.body) Readable.fromWeb(result.body as never).on("error", () => response.destroy()).pipe(response);
+      if (result.body) Readable.fromWeb(result.body as never).on("error", (caughtError) => { logCatch("warn", "sandbox.egress.SessionEgressProxy.error209", caughtError); return response.destroy(); }).pipe(response);
       else response.end();
-    } catch (error) {
+    } catch (error) { logCatch("warn", "sandbox.egress.SessionEgressProxy.server.catch210", error);
       response.writeHead(403, { "x-proxy-error": "blocked-by-allowlist" });
       response.end(String(error));
     }
@@ -223,14 +224,14 @@ export async function createSessionEgressProxy(options: {
       const upstream = connect({ host: address.address, port: Number(url.port || 443), family: address.family });
       track(upstream);
       upstream.setTimeout(60_000, () => upstream.destroy());
-      upstream.once("error", () => client.destroy());
+      upstream.once("error", (caughtError) => { logCatch("warn", "sandbox.egress.SessionEgressProxy.error227", caughtError); return client.destroy(); });
       client.once("close", () => upstream.destroy());
       upstream.once("connect", () => {
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (head.length) upstream.write(head);
         upstream.pipe(client); client.pipe(upstream);
       });
-    } catch {
+    } catch (caughtError) { logCatch("warn", "sandbox.egress.SessionEgressProxy.createSessionEgressProxy.catch233", caughtError);
       client.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
     }
   });
@@ -242,7 +243,11 @@ export async function createSessionEgressProxy(options: {
   const directoryFd = process.platform === "linux" ? await open(options.directory, "r") : undefined;
   try {
     const listenPath = directoryFd ? `/proc/self/fd/${directoryFd.fd}/proxy.sock` : socketPath;
-    await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(listenPath, () => { server.off("error", reject); resolve(); }); });
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => { logCatch("warn", "sandbox.egress.listen", error); reject(error); };
+      server.once("error", onError);
+      server.listen(listenPath, () => { server.off("error", onError); resolve(); });
+    });
   } finally { await directoryFd?.close(); }
   await chmod(socketPath, 0o600);
   const abort = () => { controller.abort(); for (const socket of sockets) socket.destroy(); server.close(); };
@@ -269,10 +274,11 @@ function cleanResponseHeaders(headers: IncomingHttpHeaders): Record<string, stri
 const GUEST_PROXY_LAUNCHER = `
 import { createServer, connect } from 'node:net';
 import { spawn } from 'node:child_process';
+const log = operation => { try { console.warn('pilotdeck.catch level=warn operation=' + operation); } catch { /* Console unavailable; do not recurse. */ } };
 const server = createServer(client => {
   const upstream = connect('/run/pilotdeck-egress/proxy.sock');
-  upstream.on('error', () => client.destroy());
-  client.on('error', () => upstream.destroy());
+  upstream.on('error', () => { log('sandbox.egress.guest.upstream'); client.destroy(); });
+  client.on('error', () => { log('sandbox.egress.guest.client'); upstream.destroy(); });
   client.on('close', () => upstream.destroy());
   upstream.pipe(client); client.pipe(upstream);
 });
@@ -291,7 +297,7 @@ server.listen(0, '127.0.0.1', () => {
   }
   const child = spawn(process.argv[2], args, { stdio: 'inherit', env });
   for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => child.kill(signal));
-  child.on('error', () => process.exit(127));
+  child.on('error', () => { log('sandbox.egress.guest.spawn'); process.exit(127); });
   child.on('exit', (code, signal) => process.exit(code ?? (signal ? 128 : 1)));
 });
 `;

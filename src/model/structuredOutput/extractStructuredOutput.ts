@@ -1,5 +1,6 @@
 import type { CanonicalModelResponse } from "../protocol/canonical.js";
 import { ANTHROPIC_STRUCTURED_OUTPUT_TOOL_NAME } from "../providers/anthropic/request.js";
+import { logCatch } from "../../telemetry/catchLog.js";
 
 export type StructuredOutputExtraction =
   | { ok: true; value: unknown }
@@ -75,7 +76,8 @@ export function extractStructuredOutput(
   let parsed: unknown;
   try {
     parsed = JSON.parse(joined);
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.structured_output.parse", error);
     return { ok: false, reason: "invalid_json" };
   }
 

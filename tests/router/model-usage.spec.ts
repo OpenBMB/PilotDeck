@@ -60,6 +60,7 @@ test("model usage aggregates provider/model tokens, cost, and roles across a sta
       totalTokens: 25,
       totalCost: 0.007,
       costSources: { provider_reported: 2 },
+      completeness: { unknownUsageCount: 0, unknownCostCount: 0, legacyUnknownCount: 0 },
       roles: {
         main: {
           totalRequests: 1,
@@ -70,6 +71,7 @@ test("model usage aggregates provider/model tokens, cost, and roles across a sta
           totalTokens: 18,
           totalCost: 0.003,
           costSources: { provider_reported: 1 },
+          completeness: { unknownUsageCount: 0, unknownCostCount: 0, legacyUnknownCount: 0 },
         },
         subagent: {
           totalRequests: 1,
@@ -80,6 +82,7 @@ test("model usage aggregates provider/model tokens, cost, and roles across a sta
           totalTokens: 7,
           totalCost: 0.004,
           costSources: { provider_reported: 1 },
+          completeness: { unknownUsageCount: 0, unknownCostCount: 0, legacyUnknownCount: 0 },
         },
       },
     }];
@@ -106,6 +109,7 @@ test("model usage aggregates provider/model tokens, cost, and roles across a sta
         totalTokens: 25,
         totalCost: 0.007,
         costSources: { provider_reported: 2 },
+        completeness: { unknownUsageCount: 0, unknownCostCount: 0, legacyUnknownCount: 0 },
         roles: {
           main: {
             totalRequests: 1,
@@ -116,6 +120,7 @@ test("model usage aggregates provider/model tokens, cost, and roles across a sta
             totalTokens: 18,
             totalCost: 0.003,
             costSources: { provider_reported: 1 },
+            completeness: { unknownUsageCount: 0, unknownCostCount: 0, legacyUnknownCount: 0 },
           },
           subagent: {
             totalRequests: 1,
@@ -126,6 +131,7 @@ test("model usage aggregates provider/model tokens, cost, and roles across a sta
             totalTokens: 7,
             totalCost: 0.004,
             costSources: { provider_reported: 1 },
+            completeness: { unknownUsageCount: 0, unknownCostCount: 0, legacyUnknownCount: 0 },
           },
         },
       }]);

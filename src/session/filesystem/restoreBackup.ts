@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { promises as globalFs } from "node:fs";
 import path from "node:path";
@@ -39,6 +40,7 @@ export async function restoreBackup(
     try {
       await fs.unlink(filePath);
     } catch (err) {
+      logCaughtError("src/session/filesystem/restoreBackup.ts:41 restoreBackup", err, {  }, { expected: isNotFoundError(err) });
       if (!isNotFoundError(err)) throw err;
     }
     return { outcome: "deleted" };
@@ -53,6 +55,7 @@ export async function restoreBackup(
     try {
       await fs.access(backupPath);
     } catch (err) {
+      logCaughtError("src/session/filesystem/restoreBackup.ts:55 restoreBackup", err, {  }, { expected: isNotFoundError(err) });
       if (isNotFoundError(err)) return { outcome: "missing" };
       throw err;
     }
@@ -75,6 +78,7 @@ export async function restoreBackup(
     // `rename` removes the temporary name on success. On any failed copy or
     // rename, cleanup must not leave a retry-visible partial artifact.
     await fs.unlink(temporaryPath).catch((error: unknown) => {
+      logCaughtError("src/session/filesystem/restoreBackup.ts:77 restoreBackup", error, {  }, { expected: isNotFoundError(error) });
       if (!isNotFoundError(error)) throw error;
     });
   }

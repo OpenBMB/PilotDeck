@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { GoalConflictError } from "../../goal/protocol/errors.js";
 import type { GoalSessionPort, GoalSnapshot } from "../../goal/protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
@@ -68,7 +69,7 @@ export function createCreateGoalTool(): PilotDeckToolDefinition<CreateGoalInput>
           ...(input.id !== undefined ? { id: input.id } : {}),
           turnId: context.turnId,
         }), "create");
-      } catch (error) { return mapGoalError(error); }
+      } catch (error) { logCatch("warn", "tool.builtin.goal.execute.catch71", error);  return mapGoalError(error); }
     },
   };
 }
@@ -101,7 +102,7 @@ export function createUpdateGoalTool(): PilotDeckToolDefinition<UpdateGoalInput>
           ...(input.blocked_reason !== undefined ? { blockedReason: input.blocked_reason } : {}),
           ...(input.max_goal_rounds !== undefined ? { maxGoalRounds: input.max_goal_rounds } : {}),
         }), "update");
-      } catch (error) { return mapGoalError(error); }
+      } catch (error) { logCatch("warn", "tool.builtin.goal.execute.catch104", error);  return mapGoalError(error); }
     },
   };
 }

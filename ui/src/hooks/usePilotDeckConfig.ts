@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import {
   createContext,
   createElement,
@@ -158,7 +159,8 @@ function usePilotDeckConfigState() {
           if (data && typeof data.valid === 'boolean') {
             setValidation(data as ConfigValidation);
           }
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/usePilotDeckConfig.ts:161", __pilotdeckCaught);
           // Validation is advisory for the editor — save still goes to PUT.
         }
       })();
@@ -192,6 +194,7 @@ function usePilotDeckConfigState() {
       applyResponse(data, 'refresh');
       initialLoadDoneRef.current = true;
     } catch (caught) {
+      logUiCatch("ui.ui/src/hooks/usePilotDeckConfig.ts:194", caught);
       setError(caught instanceof Error ? caught.message : 'Failed to load config');
     } finally {
       setLoading(false);
@@ -352,6 +355,7 @@ function usePilotDeckConfigState() {
         }
         return { ok: true };
       } catch (caught) {
+      logUiCatch("ui.ui/src/hooks/usePilotDeckConfig.ts:354", caught);
         const message = caught instanceof Error
           ? caught.message
           : 'Failed to save config';
@@ -390,10 +394,16 @@ function usePilotDeckConfigState() {
       }
     };
 
-    const result = saveQueueRef.current.then(run, run);
+    const result = saveQueueRef.current.then(run, error => {
+      logUiCatch('ui.config.previous-save', error);
+      return run();
+    });
     saveQueueRef.current = result.then(
       () => undefined,
-      () => undefined,
+      error => {
+        logUiCatch('ui.config.save-queue', error);
+        return undefined;
+      },
     );
     return result;
   }, [applyResponse, updateRaw]);
@@ -425,6 +435,7 @@ function usePilotDeckConfigState() {
       applyResponse(data, 'ui-reload');
       setMessage('Reloaded current config');
     } catch (caught) {
+      logUiCatch("ui.ui/src/hooks/usePilotDeckConfig.ts:427", caught);
       setError(caught instanceof Error ? caught.message : 'Failed to reload config');
     } finally {
       setSaving(false);
@@ -440,6 +451,7 @@ function usePilotDeckConfigState() {
       if (!data.success && data.error) throw new Error(data.error);
       setMessage(`Config file: ${data.path}`);
     } catch (caught) {
+      logUiCatch("ui.ui/src/hooks/usePilotDeckConfig.ts:442", caught);
       setError(caught instanceof Error ? caught.message : 'Failed to open config file');
     } finally {
       setOpening(false);

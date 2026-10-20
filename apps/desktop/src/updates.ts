@@ -1,3 +1,4 @@
+import { logDesktopCatch } from "./catchLogging";
 import { createHash } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { createReadStream } from "node:fs";
@@ -83,6 +84,7 @@ export function createUpdateController(options: {
   let speedSample: { transferred: number; time: number } | undefined;
   const status = () => ({ ...state });
   const failure = (error: unknown) => {
+    logDesktopCatch(cancelled ? "debug" : "warn", "updates.failure", error);
     const message = error instanceof Error ? error.message : String(error);
     state = { ...state, bytesPerSecond: 0, state: cancelled ? "cancelled" : "failed", reason: cancelled ? "cancelled" : ["checksumMismatch", "invalidUpdateMetadata", "noCompatibleInstaller", "upToDate"].includes(message) ? message : "updateFailed" };
   };
@@ -105,13 +107,16 @@ export function createUpdateController(options: {
     installFailed = true;
     state = { ...state, state: "recovering", reason: "installFailed" };
     try { await options.recoverRuntime(); }
-    catch { /* The user must restart the client if runtime recovery also fails. */ }
+    catch (caughtError) { logDesktopCatch("warn", "updates.recover.catch108", caughtError);  /* The user must restart the client if runtime recovery also fails. */ }
     finally { state = { ...state, state: "failed", reason: "installFailed" }; }
   };
-  updater.on("error", () => {
+  updater.on("error", error => {
     // Check/download errors also reject their promise. Native installation errors
     // happen later, after the Web server has stopped, so restore that runtime.
-    if (state.state === "installing") void recover().catch(() => {});
+    if (state.state === "installing") {
+      logDesktopCatch("warn", "updates.installationError", error);
+      void recover().catch((caughtError) => { logDesktopCatch("warn", "updates.createUpdateController.catch114", caughtError); });
+    }
   });
 
   async function performCheck() {
@@ -123,7 +128,7 @@ export function createUpdateController(options: {
       const canDownload = hasUpdate && Boolean(selectUpdateAssets(latest, options.platform, options.arch, options.linuxPackageType));
       return { current: { version: options.version }, latest, hasUpdate, canDownload,
         checkUnavailable: false, reason: hasUpdate && !canDownload ? "noCompatibleInstaller" : null };
-    } catch (error) {
+    } catch (error) { logDesktopCatch(options.packaged ? "warn" : "debug", "updates.performCheck.catch126", error);
       return { current: { version: options.version }, latest: null, hasUpdate: false, canDownload: false,
         checkUnavailable: true, reason: !options.packaged ? "development" : "checkFailed" };
     }
@@ -171,7 +176,7 @@ export function createUpdateController(options: {
     state = { ...state, state: "verifying", progress: 1, transferred: asset.size, bytesPerSecond: 0 };
     try {
       await (options.verifyFile || verifyDownloadedFile)(files[0], asset);
-    } catch (error) {
+    } catch (error) { logDesktopCatch("warn", "updates.run.catch174", error);
       await rm(files[0], { force: true });
       throw error;
     }
@@ -183,7 +188,7 @@ export function createUpdateController(options: {
       // On Windows, show the installer, upgrade confirmation, progress/details,
       // and finish-page Run choice. Keep macOS's existing silent relaunch flow.
       updater.quitAndInstall(options.platform !== "win32", options.platform !== "win32");
-    } catch {
+    } catch (caughtError) { logDesktopCatch("warn", "updates.run.catch186", caughtError);
       await recover();
     }
   }

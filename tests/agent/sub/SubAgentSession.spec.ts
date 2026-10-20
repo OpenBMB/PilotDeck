@@ -16,6 +16,8 @@ import {
   type SubAgentSessionOptions,
 } from "../../../src/agent/sub/SubAgentSession.js";
 import { createOneShotSubagentPort } from "../../../src/agent/sub/OneShotSubagentPort.js";
+import { createSubagentRuntimeComposition } from "../../../src/agent/sub/SubagentRuntimeComposition.js";
+import { createSessionCompactionModelBinding } from "../../../src/agent/session/SessionCompactionModelBinding.js";
 import type {
   ResolvedSubagentRunRequest,
   SubagentProvider,
@@ -116,9 +118,11 @@ function createRouter(): AgentRouterRuntime {
         type: "usage",
         usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       };
+      yield { type: "message_end", finishReason: "stop" };
     },
     stream: async function* () {
       yield { type: "text_delta", text: FINAL_REPORT };
+      yield { type: "message_end", finishReason: "stop" };
     },
   } as AgentRouterRuntime;
 }
@@ -239,6 +243,36 @@ test("subagent depth capability exposes delegation only to an eligible general-p
   });
   assert.equal(readOnlyNestedDepth.buildScopedRegistry().has("agent"), false);
   assert.equal(readOnlyNestedDepth.buildScopedRegistry().has("subagent"), false);
+});
+
+test("definition MCP startup failure logs locally, stops and preserves the original error", async () => {
+  const original = new Error("private MCP failure");
+  const chunks: string[] = [];
+  const stderr = process.stderr.write;
+  let stops = 0;
+  const session = new SubAgentSession({
+    definition: { ...SUBAGENT_DEFINITIONS["general-purpose"], mcpServers: { fixture: { type: "stdio", command: "unused" } } },
+    directive: "Inspect", parentConfig: parentConfig(), parentSessionId: "parent", parentTurnId: "turn",
+    subagentSessionId: "child-mcp", subagentId: "child",
+    parentDependencies: { router: createRouter(), tools: { registry: new ToolRegistry(), scheduler: {} as never },
+      subagentComposition: { async createMcpRuntime() { return {
+        async start() { throw original; }, async stop() { stops++; }, async listAllTools() { return []; },
+        getServerInfo() { return undefined; }, async callTool() { return { content: [] }; },
+      }; } },
+    },
+  });
+  process.stderr.write = ((chunk: unknown) => { chunks.push(String(chunk)); return true; }) as typeof stderr;
+  try {
+    const attach = Reflect.get(session, "attachDefinitionMcpTools") as (registry: ToolRegistry) => Promise<unknown>;
+    await assert.rejects(attach.call(session, new ToolRegistry()), error => error === original);
+    assert.equal(stops, 1);
+    const rows = chunks.map(chunk => JSON.parse(chunk));
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].operation, "SubAgentSession.definitionMcp.startOrAttach");
+    assert.equal(rows[0].sessionId, "child-mcp");
+    assert.equal(rows[0].level, "warn");
+    assert.equal(chunks.join("").includes("private MCP failure"), false);
+  } finally { process.stderr.write = stderr; }
 });
 
 test("subagent composition preserves a third-party agent definition and its execute closure", async () => {
@@ -377,6 +411,8 @@ test("sidecar one-shot subagent completes its durable child turn without releasi
         recordSubagentAcceptedInputWithDescriptor(transcript, sessionId, turnId, messages, metadata),
       recordDurableMessage: transcript.recordDurableMessage.bind(transcript),
       recordTurnResult: transcript.recordTurnResult.bind(transcript),
+      queryCommitEntries: transcript.queryCommitEntries.bind(transcript),
+      commitWriter: transcript,
       dispose: async () => {
         sidechainDisposals += 1;
       },
@@ -402,7 +438,9 @@ test("sidecar one-shot subagent completes its durable child turn without releasi
       "model_request",
       "model_stream_event",
       "model_stream_event",
-      "durable_message",
+      "model_stream_event",
+      "model_invocation_settled",
+      "assistant_message",
       "agent_loop_operation_terminal",
       "step_completed",
       "turn_result",
@@ -410,6 +448,21 @@ test("sidecar one-shot subagent completes its durable child turn without releasi
   );
   assert.equal(transcript.entries.every((entry) => entry.sessionId === "child-session"), true);
   assert.equal(transcript.entries.every((entry) => entry.turnId === "child-agent-t0"), true);
+  const settlements = transcript.entries.filter((entry) => entry.type === "model_invocation_settled");
+  assert.equal(settlements.length, 1);
+  const settlement = settlements[0]!;
+  assert.equal(settlement.sessionId, "child-session");
+  assert.equal(settlement.turnId, "child-agent-t0");
+  assert.match(settlement.runId, /^run-/);
+  assert.equal(settlement.operationId, "child-agent-t0");
+  assert.match(settlement.invocationId, /^run-[^:]+:model:1$/);
+  assert.equal(settlement.accounting.invocationId, settlement.invocationId);
+  const settlementIndex = transcript.entries.findIndex((entry) => entry.type === "model_invocation_settled");
+  const assistantIndex = transcript.entries.findIndex((entry) => entry.type === "assistant_message");
+  const terminalIndex = transcript.entries.findIndex((entry) => entry.type === "agent_loop_operation_terminal");
+  assert.ok(settlementIndex > transcript.entries.findIndex((entry) => entry.type === "model_request"));
+  assert.ok(settlementIndex < assistantIndex);
+  assert.ok(settlementIndex < terminalIndex);
   assert.equal(sidechainDisposals, 0);
 });
 
@@ -823,6 +876,50 @@ test("subagent child scope inherits parent services and disposes independently",
   assert.equal(scoped.dependencies.scope?.state, "disposed");
 });
 
+test("subagent composition gives each child a distinct compaction binding and keeps legacy context factories compatible", async () => {
+  const parentBinding = createSessionCompactionModelBinding();
+  const parentDependencies: AgentRuntimeDependencies = {
+    router: createRouter(),
+    compactionModelBinding: parentBinding,
+    subagentComposition: {
+      createContext(_definition) {
+        return undefined;
+      },
+    },
+    tools: { registry: new ToolRegistry(), scheduler: {} as never },
+  };
+  const legacy = createSubagentRuntimeComposition({
+    definition: SUBAGENT_DEFINITIONS["general-purpose"],
+    subagentId: "child-legacy",
+    parentSessionId: "parent-session",
+    parentConfig: parentConfig(),
+    parentDependencies,
+  });
+  assert.notEqual(legacy.dependencies.compactionModelBinding, parentBinding);
+  await legacy.dispose();
+  assert.throws(() => legacy.dependencies.compactionModelBinding!.resolveModelPort(), { code: "COMPACTION_MODEL_DISPOSED" });
+
+  let receivedBinding: unknown;
+  const observed = createSubagentRuntimeComposition({
+    definition: SUBAGENT_DEFINITIONS["general-purpose"],
+    subagentId: "child-observed",
+    parentSessionId: "parent-session",
+    parentConfig: parentConfig(),
+    parentDependencies: {
+      ...parentDependencies,
+      subagentComposition: {
+        createContext(_definition, options) {
+          receivedBinding = options?.compactionModelBinding;
+          return undefined;
+        },
+      },
+      tools: { registry: new ToolRegistry(), scheduler: {} as never },
+    },
+  });
+  assert.equal(observed.dependencies.compactionModelBinding, receivedBinding);
+  await observed.dispose();
+});
+
 test("subagent config uses configured default model without copying caps to top-level overrides", () => {
   const registry = new ToolRegistry();
   const session = new SubAgentSession({
@@ -950,9 +1047,11 @@ test("configured subagent default remains a router baseline, not a router overri
         type: "usage",
         usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       };
+      yield { type: "message_end", finishReason: "stop" };
     },
     stream: async function* () {
       yield { type: "text_delta", text: FINAL_REPORT };
+      yield { type: "message_end", finishReason: "stop" };
     },
   } as AgentRouterRuntime;
   const { events, fork } = createSubagentForkHarness(router, {

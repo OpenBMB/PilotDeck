@@ -58,7 +58,7 @@ test("jsonl session persistence reloads the same durable event log after restart
   }
 });
 
-test("required persistence failure prevents sequence advancement and later append can retry", async () => {
+test("required persistence failure prevents sequence advancement until validated restore", async () => {
   const entries: AgentTranscriptEntry[] = [];
   let shouldFail = true;
   const persistence: SessionPersistence = {
@@ -87,6 +87,10 @@ test("required persistence failure prevents sequence advancement and later appen
   assert.deepEqual(runtime.snapshotState(), { sequence: 0, lastEntryId: null });
 
   shouldFail = false;
+  await assert.rejects(runtime.append("session-persistence", "turn-1", {
+    type: "session_metadata", metadata: { title: "Blocked retry" },
+  }), /unconfirmed/);
+  runtime.restore((await persistence.load()).entries);
   const committed = await runtime.append("session-persistence", "turn-1", {
     type: "session_metadata",
     metadata: { title: "Retry" },

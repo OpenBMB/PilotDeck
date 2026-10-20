@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
 import type {
   SessionProjectionDefinition,
@@ -90,8 +91,16 @@ export class SessionProjectionRegistry {
 
 
   private emit(change: SessionProjectionRegistryChange): void {
-    for (const listener of this.listeners.values()) {
-      listener(change);
+    for (const [token, listener] of [...this.listeners]) {
+      if (this.listeners.get(token) !== listener) continue;
+      try {
+        listener(change);
+      } catch (caughtError) {
+        logCaughtError("src/session/projection/SessionProjectionRegistry.ts:97 SessionProjectionRegistry.emit", caughtError, {  });
+        // A failed observer cannot turn an installed definition into a failed
+        // registration with no disposal handle, or block the other observers.
+        this.listeners.delete(token);
+      }
     }
   }
 }

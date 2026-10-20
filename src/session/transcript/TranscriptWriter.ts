@@ -10,6 +10,7 @@ import type {
 } from "./TranscriptEntry.js";
 import type { SessionEventDraft } from "../events/SessionEventStore.js";
 import type { FileArtifact } from "../artifacts/FileArtifact.js";
+import type { ModelInvocationIdentity, ModelInvocationSettlementQuery } from "../events/ModelInvocationSettlement.js";
 
 export type AgentStatusMessageInput = Pick<
   AgentStatusMessageTranscriptEntry,
@@ -63,8 +64,15 @@ export type AgentTranscriptWriter = {
   ): void | Promise<void>;
   recordEntry?(entry: AgentTranscriptEntry): void | Promise<void>;
   snapshotState?(): AgentTranscriptWriterState;
-  /** Owner status lookup for an operation whose append was already confirmed. */
+  /**
+   * Return every entry attributed to this operation in durable order, across
+   * scopes. An incomplete or unreadable history must reject, rather than look
+   * like an empty operation. The caller verifies scope and the complete batch;
+   * finding one entry alone does not prove that the operation finished.
+   */
   queryCommitEntries?(operationId: string): Promise<readonly AgentTranscriptEntry[]>;
+  /** Read a persisted model settlement without recovering or changing the log. */
+  queryInvocationAccounting?(identity: ModelInvocationIdentity): Promise<ModelInvocationSettlementQuery>;
   /** Stop accepting writes and wait for any in-flight append to finish. */
   close?(): Promise<void>;
 };

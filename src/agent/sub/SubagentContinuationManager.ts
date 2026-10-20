@@ -12,6 +12,7 @@ import {
   snapshotSubagentDescriptor,
   type ContinuableSubagentDescriptorData,
 } from "./SubagentDescriptor.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type SubagentContinuationManagerState = "active" | "draining" | "disposed";
 
@@ -265,6 +266,7 @@ export class SubagentContinuationManager {
         this.watchSettlement(activation);
         return { childSessionId, ...accepted };
       } catch (error) {
+        logLoopCatch("continuable-subagent:admission", error, "warn", { sessionId: request.parent.sessionId });
         if (handle) {
           const activation = this.activations.get(childSessionId);
           if (activation?.handle === handle) {
@@ -387,6 +389,7 @@ export class SubagentContinuationManager {
     try {
       await activation.handle.dispose(reason);
     } catch (error) {
+      logLoopCatch("continuable-subagent:dispose", error, "warn", { sessionId: activation.childSessionId });
       disposalError = error;
       errors.push(error);
       terminal = terminalFor(activation.handle, disposalError);
@@ -482,7 +485,13 @@ export class SubagentContinuationManager {
             return false;
           }
           if (this.stateOf(activation) !== "settled") return false;
-          void this.disposeActivation(activation, "continuable_subagent_settled").catch(() => undefined);
+          void this.disposeActivation(activation, "continuable_subagent_settled").catch((error) => {
+            logLoopCatch("continuable-subagent:settled-dispose", error, "warn", {
+              sessionId: activation.parent.sessionId,
+              childSessionId: activation.childSessionId,
+            });
+            return undefined;
+          });
           return true;
         });
         if (settling) {
@@ -498,6 +507,7 @@ export class SubagentContinuationManager {
     try {
       await this.disposeActivation(activation, "continuable_subagent_admission_rollback");
     } catch (rollbackError) {
+      logLoopCatch("continuable-subagent:activation-rollback", rollbackError, "warn", { sessionId: activation.childSessionId });
       throw new AggregateError(
         [cause, rollbackError],
         "Failed to roll back a continuable subagent before admission.",
@@ -521,7 +531,13 @@ export class SubagentContinuationManager {
     // The durable parent admission must happen while this ownership edge still
     // exists. Releasing it first would let an idle continuable parent settle
     // and discard the notice in the enqueue microtask.
-    await parent.followup({ type: "text", text }).catch(() => undefined);
+    await parent.followup({ type: "text", text }).catch((error) => {
+      logLoopCatch("continuable-subagent:settlement-followup", error, "warn", {
+        sessionId: parent.sessionId,
+        childSessionId: activation.childSessionId,
+      });
+      return undefined;
+    });
   }
 
   private async coldResume(
@@ -536,6 +552,7 @@ export class SubagentContinuationManager {
         abortSignal: request.abortSignal,
       });
     } catch (error) {
+      logLoopCatch("continuable-subagent:inspect", error, "warn", { sessionId: childSessionId });
       throwIfAborted(request.abortSignal, "continuable subagent cold resume");
       throw new Error(`Continuable subagent is not resumable: ${childSessionId}`, { cause: error });
     }
@@ -551,6 +568,7 @@ export class SubagentContinuationManager {
         inspection.entries.filter((entry) => entry.sessionId === childSessionId),
       );
     } catch (error) {
+      logLoopCatch("continuable-subagent:descriptor", error, "warn", { sessionId: childSessionId });
       throw new Error(`Continuable subagent has invalid durable state: ${childSessionId}`, { cause: error });
     }
     if (!descriptor || descriptor.mode !== "continuable") {
@@ -591,6 +609,7 @@ export class SubagentContinuationManager {
       this.watchSettlement(activation);
       return { childSessionId, ...accepted };
     } catch (error) {
+      logLoopCatch("continuable-subagent:resume", error, "warn", { sessionId: childSessionId });
       if (handle) {
         const activation = this.activations.get(childSessionId);
         if (activation?.handle === handle) {
@@ -670,7 +689,10 @@ export class SubagentContinuationManager {
     this.transactions.add(transaction);
     void transaction.then(
       () => this.transactions.delete(transaction),
-      () => this.transactions.delete(transaction),
+      error => {
+        logLoopCatch("continuable-subagent:transaction", error, "warn");
+        return this.transactions.delete(transaction);
+      },
     );
     return transaction;
   }
@@ -692,7 +714,10 @@ class ChildOperationLock {
   run<Result>(childSessionId: string, operation: () => Promise<Result>): Promise<Result> {
     const previous = this.tails.get(childSessionId) ?? Promise.resolve();
     const result = previous.then(operation, operation);
-    const tail = result.then(() => undefined, () => undefined);
+    const tail = result.then(() => undefined, error => {
+      logLoopCatch("continuable-subagent:operation-tail", error, "warn", { sessionId: childSessionId });
+      return undefined;
+    });
     this.tails.set(childSessionId, tail);
     void tail.then(() => {
       if (this.tails.get(childSessionId) === tail) this.tails.delete(childSessionId);
@@ -705,6 +730,7 @@ async function rollbackHandle(handle: AgentHandle, cause: unknown): Promise<neve
   try {
     await handle.dispose("continuable_subagent_admission_rollback");
   } catch (rollbackError) {
+    logLoopCatch("continuable-subagent:rollback", rollbackError, "warn", { childSessionId: handle.sessionId });
     throw new AggregateError(
       [cause, rollbackError],
       "Failed to roll back a continuable subagent before admission.",
@@ -756,7 +782,8 @@ function terminalFor(
 function renderError(error: unknown): string {
   try {
     return error instanceof Error ? error.message : String(error);
-  } catch {
+  } catch (failure) {
+    logLoopCatch("continuable-subagent:render-error", failure, "debug");
     return "unrenderable disposal error";
   }
 }

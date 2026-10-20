@@ -49,6 +49,7 @@ import {
   type SubagentDescriptorData,
 } from "./SubagentDescriptor.js";
 import { SUBAGENT_DESCRIPTOR_METADATA_KEY } from "./SubagentDescriptorPersistence.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 
 const SUMMARY_FIELDS = ["Scope", "Result", "Key files", "Files changed", "Issues"] as const;
@@ -270,21 +271,25 @@ export class SubAgentSession {
       try {
         await loop?.dispose?.();
       } catch (error) {
+        logCaughtError("src/agent/sub/SubAgentSession.ts:272 loop.dispose", error, { sessionId: this.options.subagentSessionId, turnId: `${this.options.subagentId}-t0` });
         errors.push(error);
       }
       try {
         await sidechainRuntime?.dispose();
       } catch (error) {
+        logCaughtError("src/agent/sub/SubAgentSession.ts:277 sidechainRuntime.dispose", error, { sessionId: this.options.subagentSessionId, turnId: `${this.options.subagentId}-t0` });
         errors.push(error);
       }
       try {
         await definitionMcp?.stop();
       } catch (error) {
+        logCaughtError("src/agent/sub/SubAgentSession.ts:282 definitionMcp.stop", error, { sessionId: this.options.subagentSessionId });
         errors.push(error);
       }
       try {
         await scopedRuntime.dispose();
       } catch (error) {
+        logCaughtError("src/agent/sub/SubAgentSession.ts:287 scopedRuntime.dispose", error, { sessionId: this.options.subagentSessionId });
         errors.push(error);
       }
       if (errors.length > 0) {
@@ -319,7 +324,12 @@ export class SubAgentSession {
       }
       return runtime;
     } catch (error) {
-      await runtime.stop();
+      logCaughtError("SubAgentSession.definitionMcp.startOrAttach", error, { sessionId: this.options.subagentSessionId });
+      try {
+        await runtime.stop();
+      } catch (cleanupError) {
+        logCaughtError("src/agent/sub/SubAgentSession.ts:322 definitionMcp.stopAfterStartFailure", cleanupError, { sessionId: this.options.subagentSessionId });
+      }
       throw error;
     }
   }
@@ -385,11 +395,21 @@ function createSidechainTranscriptWriter(
   if (!recordSessionEvent) {
     throw new Error("One-shot durable subagent composition requires recordSessionEvent.");
   }
+  if (sidechain.commitWriter) return sidechain.commitWriter;
+  // A complete transcript writer owns commit attribution and confirmation.
+  // Preserve its identity so CommitReceipt's AsyncLocalStorage scope reaches
+  // the writer that adds runtimeCommit and acknowledges appended entries.
+  if (sidechain.recordTurnResult && sidechain.queryCommitEntries) {
+    return sidechain as AgentTranscriptWriter;
+  }
   return {
     recordSessionEvent: recordSessionEvent.bind(sidechain),
     recordAcceptedInput: sidechain.recordAcceptedInput.bind(sidechain),
     recordDurableMessage: sidechain.recordDurableMessage.bind(sidechain),
     recordTurnResult: sidechain.recordTurnResult?.bind(sidechain) ?? (() => undefined),
+    ...(sidechain.queryCommitEntries
+      ? { queryCommitEntries: sidechain.queryCommitEntries.bind(sidechain) }
+      : {}),
   };
 }
 

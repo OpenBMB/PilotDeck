@@ -16,6 +16,18 @@ const defaults = {
   output: resolve(process.cwd(), "pilotdeck-staffdeck-export"),
 };
 
+function logExportCatch(operation, error, level = "warn") {
+  try {
+    const candidate = error && typeof error === "object" ? error : undefined;
+    const rawName = candidate?.name;
+    const name = typeof rawName === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(rawName) ? rawName : typeof error;
+    const code = typeof candidate?.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(candidate.code) ? candidate.code : undefined;
+    process.stderr.write(`[pilotdeck-export:${level}] ${operation} ${JSON.stringify({ error: { name, ...(code ? { code } : {}) } })}\n`);
+  } catch {
+    try { process.stderr.write("[pilotdeck-export] catch diagnostic unavailable\n"); } catch { /* Preserve export failure semantics. */ }
+  }
+}
+
 const options = parseArgs(process.argv.slice(2));
 if (options.help) {
   console.log("Usage: node products/pilotdeck-staffdeck-sop/scripts/export-composition.mjs --profile /path/to/pilotdeck.yaml [--out /path/to/export] [--staffdeck-root /path/to/StaffDeck]");
@@ -98,7 +110,8 @@ function materializeRuntimeReferences(profile) {
     }
     try {
       new URL(baseUrl);
-    } catch {
+    } catch (error) {
+      logExportCatch("profile.provider-url", error, "error");
       throw new Error(`PILOTDECK_REAL_MODEL_BASE_URL must be an absolute URL.`);
     }
     provider.url = baseUrl;
@@ -252,7 +265,8 @@ async function assertEmptyDirectory(path) {
     const entries = await readdir(path);
     if (entries.length > 0) throw new Error(`Export destination '${path}' is not empty.`);
   } catch (error) {
-    if (error && typeof error === "object" && error.code === "ENOENT") return;
+    if (error && typeof error === "object" && error.code === "ENOENT") { logExportCatch("export.destination-missing", error, "debug"); return; }
+    logExportCatch("export.destination-check", error, "error");
     throw error;
   }
 }
@@ -319,7 +333,8 @@ CMD ["python", "-m", "uvicorn", "knowledge_runtime:app", "--host", "0.0.0.0", "-
 async function copyRequired(source, destination) {
   try {
     await stat(source);
-  } catch {
+  } catch (error) {
+    logExportCatch("export.required-source", error, "error");
     throw new Error(`Required export source is missing: ${source}`);
   }
   await cp(source, destination, {
@@ -497,7 +512,7 @@ function deploymentService(slot, deployment) {
     service.healthcheck = {
       test: deployment.builtin?.startsWith("staffdeck-")
         ? ["CMD", "python", "-c", `from urllib.request import urlopen; urlopen('http://localhost:${deployment.port}${deployment.healthPath}')`]
-        : ["CMD-SHELL", `node -e "fetch('http://localhost:${deployment.port}${deployment.healthPath}').then((response) => { if (!response.ok) process.exit(1); }).catch(() => process.exit(1))"`],
+        : ["CMD-SHELL", `node -e "fetch('http://localhost:${deployment.port}${deployment.healthPath}').then((response) => { if (!response.ok) { console.error('[pilotdeck:warn] healthcheck.http'); process.exit(1); } }).catch(() => { console.error('[pilotdeck:warn] healthcheck.fetch'); process.exit(1); })"`],
       interval: "5s",
       timeout: "3s",
       retries: 12,
@@ -509,7 +524,8 @@ function deploymentService(slot, deployment) {
 function urlHost(value) {
   try {
     return new URL(value).hostname;
-  } catch {
+  } catch (error) {
+    logExportCatch("deployment.url-host", error, "debug");
     return undefined;
   }
 }
@@ -523,9 +539,10 @@ function providerNoProxyHosts(profile) {
     try {
       const host = new URL(provider.url).hostname;
       if (host) hosts.add(host);
-    } catch {
+    } catch (error) {
       // Configuration validation owns provider URL diagnostics. An invalid URL
       // simply cannot contribute a deployment proxy exception.
+      logExportCatch("deployment.provider-no-proxy-host", error, "debug");
     }
   }
   return [...hosts].sort();

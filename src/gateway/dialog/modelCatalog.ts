@@ -1,4 +1,5 @@
 import { loadPilotConfig } from "../../pilot/config/loadPilotConfig.js";
+import type { PilotConfigSnapshot } from "../../pilot/config/types.js";
 import type { ThinkingMode } from "../../model/thinking/registry.js";
 import type {
   ExplicitModelSelection,
@@ -14,8 +15,8 @@ const REASONING_VALUES = new Map<number, ThinkingMode>([
   [0.8, "high"], [0.9, "xhigh"], [1, "max"],
 ]);
 
-export function listModelCatalog(input: ModelCatalogListInput, env: NodeJS.ProcessEnv = process.env): ModelCatalogListResult {
-  const config = loadPilotConfig({ env }).config;
+export function listModelCatalog(input: ModelCatalogListInput, env: NodeJS.ProcessEnv = process.env, config?: PilotConfigSnapshot["config"]): ModelCatalogListResult {
+  config ??= loadPilotConfig({ env }).config;
   const query = input.query?.trim().toLocaleLowerCase() ?? "";
   const items: ModelCatalogItem[] = [];
   for (const [providerId, provider] of Object.entries(config.model.providers)) {

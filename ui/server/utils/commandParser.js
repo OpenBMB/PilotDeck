@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { promises as fs } from 'fs';
 import path from 'path';
 import { execFile } from 'child_process';
@@ -39,6 +40,7 @@ export function parseCommand(content) {
       raw: content
     };
   } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/commandParser.js:41", error);
     throw new Error(`Failed to parse command: ${error.message}`);
   }
 }
@@ -132,6 +134,7 @@ export async function processFileIncludes(content, basePath, depth = 0) {
       // Replace the @filename with the file content
       result = result.replace(fullMatch, fullMatch.startsWith(' ') ? ' ' + processedContent : processedContent);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/commandParser.js:134", error);
       if (error.code === 'ENOENT') {
         throw new Error(`File not found: ${filename}`);
       }
@@ -292,6 +295,7 @@ export async function processBashCommands(content, options = {}) {
       // Replace the !command with the output
       result = result.replace(fullMatch, fullMatch.startsWith('\n') ? '\n' + output : output);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/commandParser.js:294", error);
       if (error.killed) {
         throw new Error(`Command timeout: ${commandString}`);
       }

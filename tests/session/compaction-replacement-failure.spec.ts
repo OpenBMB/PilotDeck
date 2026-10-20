@@ -7,8 +7,9 @@ import { AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLo
 import { KernelTestLoop as AgentLoop } from "../helpers/agentLoopFixture.js";
 import { TurnRunner } from "../../src/agent/turn/TurnRunner.js";
 import { InMemoryTranscriptWriter } from "../../src/session/transcript/InMemoryTranscriptWriter.js";
+import { CommitResultUnknownError } from "../../src/agent/runtime/context/CommitReceipt.js";
 
-test("TurnRunner aborts before the next dispatch when replacement persistence fails", async () => {
+test("TurnRunner preserves unknown replacement persistence without a definite terminal", async () => {
   const result: AgentTurnResult = {
     type: "aborted",
     sessionId: "session-replacement-failure",
@@ -69,26 +70,19 @@ test("TurnRunner aborts before the next dispatch when replacement persistence fa
     { cwd: process.cwd(), transcriptPath: "", collectFileArtifacts: false },
   );
 
-  for await (const _event of runner.run({
+  await assert.rejects(async () => { for await (const _event of runner.run({
     sessionId: "session-replacement-failure",
     turnId: "turn-1",
     messages: [],
     input: { type: "text", text: "Continue" },
   })) {
     // Drain the runner so its durable turn result is committed.
-  }
+  } }, CommitResultUnknownError);
 
   assert.equal(dispatches, 0);
   assert.deepEqual(transcript.entries.map((entry) => entry.type), [
     "turn_started",
     "accepted_input",
     "compaction_started",
-    "compaction_failed",
-    "turn_result",
   ]);
-  const failure = transcript.entries.find((entry) => entry.type === "compaction_failed");
-  assert.equal(failure?.type, "compaction_failed");
-  if (failure?.type === "compaction_failed") {
-    assert.equal(failure.error, "replacement append failed");
-  }
 });

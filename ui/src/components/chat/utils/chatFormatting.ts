@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 export function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -36,7 +37,8 @@ export function formatUsageLimitText(text: string) {
 
       return `Usage limit reached. Your limit will reset at **${timeStr} ${tzHuman}** - ${dateReadable}`;
     });
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/chatFormatting.ts:39", __pilotdeckCaught);
     return text;
   }
 }

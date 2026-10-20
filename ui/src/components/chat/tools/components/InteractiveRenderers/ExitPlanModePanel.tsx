@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronUp, ClipboardList, MessageSquareText } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -58,7 +59,8 @@ export function extractPlanMarkdown(input: unknown): string {
 
   try {
     return JSON.stringify(input, null, 2);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/InteractiveRenderers/ExitPlanModePanel.tsx:61", __pilotdeckCaught);
     return String(input);
   }
 }

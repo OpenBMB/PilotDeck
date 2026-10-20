@@ -19,8 +19,8 @@ export function createModelCalibrationPolicy(env: ModelRecoveryDependencies, bud
     afterModel(view) {
       const response = view.modelOutcome!;
       const actual = response.executedRequest;
-      if (response.type === "completed" && actual?.provider === request.provider && actual.model === request.model && actual.fingerprint === fingerprint) {
-        env.modelState.recordTokenCalibration(request, structuredClone(response.assembled.usage) as never, estimate);
+      if (response.type === "completed" && response.calibrationUsage && actual?.provider === request.provider && actual.model === request.model && actual.fingerprint === fingerprint) {
+        env.modelState.recordTokenCalibration(request, structuredClone(response.calibrationUsage) as never, estimate);
       }
       return {};
     },

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import FolderBrowserModal from '../../../project-creation-wizard/components/FolderBrowserModal';
@@ -82,6 +83,7 @@ export default function WorkspaceStep(props: WorkspaceStepProps) {
     try {
       setShowFolderBrowser(true);
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/onboarding/view/subcomponents/WorkspaceStep.tsx:84", caughtError);
       setBrowseError(
         caughtError instanceof Error ? caughtError.message : String(caughtError),
       );

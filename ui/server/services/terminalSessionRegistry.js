@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 export const DEFAULT_TERMINAL_SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 export const DEFAULT_TERMINAL_BUFFER_ENTRIES = 5000;
 
@@ -171,7 +172,8 @@ export class TerminalSessionRegistry {
 function killPty(pty) {
   try {
     pty?.kill?.();
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/terminalSessionRegistry.js:174", __pilotdeckCaught);
     // PTY exit is asynchronous and may race replacement or server shutdown.
   }
 }

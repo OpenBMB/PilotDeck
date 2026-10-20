@@ -1,4 +1,5 @@
 import type { StaffDeckSopDiscoveryPort as DiscoveryClient, StaffDeckSopRouteResult } from "./types.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 
 type FetchLike = typeof fetch;
 
@@ -76,6 +77,7 @@ export class StaffDeckSopDiscoveryClient implements DiscoveryClient {
         clarificationQuestion: stringOrNull(payload.clarification_question),
       };
     } catch (error) {
+      logLoopCatch("staffdeck-sop:route", error, "warn", { sessionId: input.sessionId });
       if (error instanceof StaffDeckSopDiscoveryClientError) throw error;
       const reason = error instanceof Error ? error.message : String(error);
       throw new StaffDeckSopDiscoveryClientError("SOP_DISCOVERY_UNAVAILABLE", `StaffDeck SOP discovery request failed: ${reason}`);
@@ -86,7 +88,10 @@ export class StaffDeckSopDiscoveryClient implements DiscoveryClient {
 }
 
 async function readJson(response: Response): Promise<unknown> {
-  try { return await response.json(); } catch { return undefined; }
+  try { return await response.json(); } catch (error) {
+    logLoopCatch("staffdeck-sop:response-json", error, "debug");
+    return undefined;
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

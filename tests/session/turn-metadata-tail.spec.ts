@@ -605,15 +605,19 @@ for (const replace of [false, true]) {
       const session = await router.getOrCreate({ sessionKey: sessionId, channelKey: "web" });
       for await (const _ of session.submit({ type: "text", text: "Old request" })) { /* drain */ }
       assert.match(await readFile(path, "utf8"), /Old request/);
-      await router.close(sessionId);
+      let closed = false;
+      const closing = router.close(sessionId).then(() => { closed = true; });
+      await new Promise(resolve => setImmediate(resolve));
       assert.equal(signal?.aborted, true);
-      await rm(path);
-      if (replace) await writeFile(path, "replacement transcript\n");
+      assert.equal(closed, false, "close must await the original title call");
       // Deliberately ignore the abort signal, as an incompatible provider can.
       resolveTitle("Obsolete title");
-      await new Promise(resolve => setImmediate(resolve));
+      await closing;
+      assert.equal(metadataStore.getSnapshot().aiTitle, undefined);
+      await rm(path);
+      if (replace) await writeFile(path, "replacement transcript\n");
       // Also exercise old queued callers after closure, not only the title guard.
-      await metadataStore.saveAiTitle("Late direct write");
+      await assert.rejects(metadataStore.saveAiTitle("Late direct write"), /closed/);
       if (replace) assert.equal(await readFile(path, "utf8"), "replacement transcript\n");
       else await assert.rejects(readFile(path), { code: "ENOENT" });
     } finally {

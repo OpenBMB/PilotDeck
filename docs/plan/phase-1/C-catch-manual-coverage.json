@@ -1,0 +1,170 @@
+{
+  "schemaVersion": 1,
+  "owner": "C",
+  "scope": "Two explicitly assigned PowerShell production files including embedded C#, plus four maintained UI entry/config sources; supplemental to C-catch-inventory.json",
+  "verification": {
+    "method": "Full source review of all six listed files; read-only inspection of nativeFolderPicker.js/processJobHost.cjs consumers for the two Windows scripts",
+    "runtime": "macOS; pwsh, powershell, dotnet, csc and mcs unavailable on PATH",
+    "executedWindowsOrProcessControl": false,
+    "dynamicCoverage": "none; source review and structural assertions only",
+    "typescriptInventoryRerun": false,
+    "providerCalls": 0
+  },
+  "files": [
+    {
+      "file": "ui/server/utils/nativeFolderPicker.win.ps1",
+      "languages": ["PowerShell", "embedded C#"],
+      "status": "source-reviewed; logging guard fixed; Windows runtime unverified",
+      "disposition": "Protect original error diagnostics and fixed exit 2 from diagnostic failures; preserve existing path and cancellation protocol",
+      "handlers": [
+        {
+          "line": 232,
+          "language": "PowerShell",
+          "kind": "catch",
+          "role": "Original PickFolder/stdout-write error handler",
+          "logging": "Capture original ErrorRecord in pickerError, then write original error id/category/type/message to Console.Error inside a protected block",
+          "originalError": "Existing contract normalizes the caught error to stderr plus exit 2, rather than rethrowing the original object. Capturing pickerError prevents nested catch from replacing the diagnostic source",
+          "fallback": "Diagnostic failure enters fixed stderr fallback and still reaches exit 2",
+          "stdout": "Only successful nonempty picked path is written to Console.Out; no diagnostic is written to stdout"
+        },
+        {
+          "line": 240,
+          "language": "PowerShell",
+          "kind": "catch",
+          "role": "Original diagnostic formatting/write failure",
+          "logging": "Protected Console.Error.WriteLine with fixed FOLDER_PICKER_DIAGNOSTIC_FAILED marker",
+          "originalError": "Does not throw the logging error or change exit 2"
+        },
+        {
+          "line": 242,
+          "language": "PowerShell",
+          "kind": "catch",
+          "role": "Terminal stderr guard",
+          "logging": "Deliberately no recursive logger when stderr itself fails",
+          "originalError": "Suppresses only fallback diagnostic failure; original normalized exit 2 remains"
+        }
+      ],
+      "embeddedCSharp": {
+        "catchCount": 0,
+        "exceptionPaths": [
+          "Reflection/type/COM setup and Show errors propagate to the PowerShell catch when called within PickFolder",
+          "Show nonzero HRESULT returns empty string using existing behavior; no success path is fabricated",
+          "finally Unadvise/Hide/AttachThreadInput cleanup remains unchanged; cleanup failure may replace an earlier exception under existing semantics",
+          "RaiseOwnVisibleWindow background thread has no catch; errors there are not covered by the calling PowerShell catch"
+        ]
+      },
+      "cancellation": "Dialog nonzero result returns empty output. nativeFolderPicker.js normalizes empty stdout to null, and separately treats exit 1/122 as cancel. Script error remains exit 2; no new cancellation classification",
+      "limits": [
+        "Add-Type/assembly loading occurs before the explicit PowerShell catch and retains native terminating-error behavior",
+        "No Windows dialog, COM cleanup, background thread failure or broken stderr execution was performed",
+        "The existing nonzero-HRESULT-as-empty behavior is recorded, not broadened into proof that every nonzero result is user cancellation"
+      ]
+    },
+    {
+      "file": "ui/server/utils/processJob.ps1",
+      "languages": ["PowerShell", "embedded C#"],
+      "status": "source-reviewed; logging guard fixed; Windows runtime unverified",
+      "disposition": "Make file trace best effort with protected stderr fallback; protect error.ToString/trace diagnostic so original bare throw remains authoritative",
+      "handlers": [
+        {
+          "line": 34,
+          "language": "C#",
+          "kind": "catch",
+          "role": "Terminal stderr guard in Diagnostic",
+          "logging": "No recursion after Console.Error fails",
+          "originalError": "Suppresses only diagnostic failure"
+        },
+        {
+          "line": 38,
+          "language": "C#",
+          "kind": "catch",
+          "role": "Trace formatting/file append failure",
+          "logging": "Fixed Windows Job trace write failed marker through protected Diagnostic",
+          "originalError": "Trace IO failure no longer aborts job control or masks the original Run exception",
+          "stdout": "File trace and Console.Error only; no Console.Out or PowerShell success output added"
+        },
+        {
+          "line": 79,
+          "language": "C#",
+          "kind": "catch",
+          "role": "Original Run failure",
+          "logging": "Original error.ToString and Trace call inside protected diagnostic block",
+          "originalError": "Bare throw preserves original exception and stack after the diagnostic attempt; no throw error replacement",
+          "fallback": "Formatting/diagnostic failure enters fixed stderr fallback"
+        },
+        {
+          "line": 81,
+          "language": "C#",
+          "kind": "catch",
+          "role": "Original error formatting/trace diagnostic failure",
+          "logging": "Fixed Windows Job error diagnostic failed marker through protected Diagnostic",
+          "originalError": "Returns to outer bare throw; logging failure does not replace original Run failure"
+        }
+      ],
+      "cancellation": "Guardian signaled or StopFile present triggers original TerminateJobObject and active-process drain. StoppedFile remains written only after Active == 0. Diagnostic failure does not manufacture ready/stopped markers or skip drain",
+      "protocol": "ReadyFile/StoppedFile/StopFile file protocol unchanged. Run returns void, no stdout data or logging added. processJobHost.cjs inherits stdio and preserves original nonzero exit forwarding",
+      "exceptionPaths": [
+        "Win32 Check, guardian birth validation, assignment, wait failure, active-process deadline and ready/stopped file IO errors inside Run try are logged and rethrown",
+        "CreateJobObject/initial zero-handle check precede Run try and remain unhandled here; Add-Type/invocation failures retain PowerShell native error behavior",
+        "finally CloseHandle calls remain unchanged; false return values are not checked and native cleanup exceptions are not newly aggregated"
+      ],
+      "limits": [
+        "No Windows Job creation/assignment/termination, marker IO, process control or PowerShell execution was performed",
+        "No C# compilation available; source syntax and diagnostic containment were reviewed only",
+        "Trace fallback records a fixed marker rather than guaranteeing original diagnostic text when formatting/file/stderr are unavailable",
+        "This supplemental coverage is not Windows lifecycle acceptance or proof of remote/process termination"
+      ]
+    },
+    {
+      "file": "ui/composition.html",
+      "languages": ["HTML"],
+      "status": "source-reviewed; no local handler",
+      "disposition": "Included maintained UI entry source; not excluded by extension or prototype title",
+      "handlers": [],
+      "allSettled": [],
+      "inlineScripts": 0,
+      "externalScripts": ["/src/composition/prototype/main.tsx"],
+      "notes": "Full file contains only document metadata, root element and an external module script; no inline JavaScript or HTML event attribute",
+      "limits": ["External module execution is not certified by this entry-file review; no browser/build run"]
+    },
+    {
+      "file": "ui/eslint.config.js",
+      "languages": ["JavaScript"],
+      "status": "source-reviewed; no local handler",
+      "disposition": "Included maintained lint configuration source; not excluded as non-production merely because it is configuration",
+      "handlers": [],
+      "allSettled": [],
+      "notes": "Full file imports plugins and exports tseslint.config with configuration objects; no catch, Promise.catch, then rejection callback or local error fallback",
+      "limits": ["Dependency import/configuration errors propagate to the invoking tool; dependencies not executed or certified; no lint run"]
+    },
+    {
+      "file": "ui/postcss.config.js",
+      "languages": ["JavaScript"],
+      "status": "source-reviewed; no local handler",
+      "disposition": "Included maintained CSS build configuration source",
+      "handlers": [],
+      "allSettled": [],
+      "notes": "Full file exports a plugins object for tailwindcss/autoprefixer; no local executable error handler",
+      "limits": ["Plugin resolution/execution belongs to the invoking tool; no CSS build run"]
+    },
+    {
+      "file": "ui/tailwind.config.js",
+      "languages": ["JavaScript"],
+      "status": "source-reviewed; no local handler",
+      "disposition": "Included maintained Tailwind build configuration source",
+      "handlers": [],
+      "allSettled": [],
+      "notes": "Full file exports theme/content configuration and requires the typography plugin; no catch, Promise.catch, then rejection callback or allSettled",
+      "limits": ["Plugin require/import errors retain invoking-tool behavior; plugin not executed or certified; no build run"]
+    }
+  ],
+  "summary": {
+    "files": 6,
+    "noHandlerFiles": 4,
+    "handlers": 7,
+    "powerShellHandlers": 3,
+    "embeddedCSharpHandlers": 4,
+    "terminalDiagnosticGuards": 2,
+    "runtimeValidated": false
+  }
+}

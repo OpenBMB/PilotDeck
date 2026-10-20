@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 import { spawn } from "node:child_process";
 import { TextDecoder } from "node:util";
 import { resolveDefaultCommandShell } from "../../../runtime/commandShell.js";
@@ -60,13 +61,13 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
               stdio: "ignore",
               windowsHide: true,
             });
-            killer.on("error", () => undefined);
+            killer.on("error", (caughtError) => { logCatch("warn", "tool.builtin.bash.commandRunner.error64", caughtError); return undefined; });
             killer.unref();
-          } catch { /* best-effort */ }
+          } catch (caughtError) { logCatch("warn", "tool.builtin.bash.commandRunner.killProcessGroup.catch65", caughtError);  /* best-effort */ }
         } else {
-          try { process.kill(-pid, "SIGTERM"); } catch { /* already dead */ }
+          try { process.kill(-pid, "SIGTERM"); } catch (caughtError) { logCatch("warn", "tool.builtin.bash.commandRunner.killProcessGroup.catch67", caughtError, {}, ["ESRCH"]);  /* already dead */ }
           setTimeout(() => {
-            try { process.kill(-pid, "SIGKILL"); } catch { /* already dead */ }
+            try { process.kill(-pid, "SIGKILL"); } catch (caughtError) { logCatch("warn", "tool.builtin.bash.commandRunner.unref.catch69", caughtError, {}, ["ESRCH"]);  /* already dead */ }
           }, 3000).unref();
         }
       }
@@ -133,7 +134,7 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
         if (options.onStdout) {
           try {
             options.onStdout(text);
-          } catch {
+          } catch (caughtError) { logCatch("warn", "tool.builtin.bash.commandRunner.run.catch136", caughtError);
             // Progress callbacks are fire-and-forget; never crash the runner.
           }
         }
@@ -144,12 +145,12 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
         if (options.onStderr) {
           try {
             options.onStderr(text);
-          } catch {
+          } catch (caughtError) { logCatch("warn", "tool.builtin.bash.commandRunner.run.catch147", caughtError);
             // Progress callbacks are fire-and-forget; never crash the runner.
           }
         }
       });
-      child.stdin?.on("error", (error) => {
+      child.stdin?.on("error", (error) => { logCatch(isBrokenPipeError(error) || settled ? "debug" : "warn", "tool.builtin.bash.commandRunner.error153", error);
         // A command can exit before this runner closes its input. EPIPE is the
         // normal result of that race; process exit still owns the outcome.
         if (isBrokenPipeError(error) || settled) return;
@@ -159,7 +160,7 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
         reject(error);
       });
       child.stdin?.end(options.stdin ?? "");
-      child.on("error", (error) => {
+      child.on("error", (error) => { logCatch("warn", "tool.builtin.bash.commandRunner.error163", error);
         stdout += stdoutDecoder.flush();
         stderr += stderrDecoder.flush();
         cleanup();

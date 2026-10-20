@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { existsSync } from "node:fs";
 import { watch, type FSWatcher } from "node:fs";
 import { relative } from "node:path";
@@ -51,6 +52,7 @@ export class SignalWatcher {
         this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
       });
     } catch (error) {
+      logCaughtError("src/always-on/runtime/SignalWatcher.ts:53 SignalWatcher.start", error, {  });
       this.options.onError?.(error instanceof Error ? error : new Error(String(error)));
       this.stopped = true;
     }
@@ -65,7 +67,8 @@ export class SignalWatcher {
     if (this.watcher) {
       try {
         this.watcher.close();
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/runtime/SignalWatcher.ts:68 SignalWatcher.stop", caughtError, {  });
         // ignore close errors; watcher may already be detached.
       }
       this.watcher = undefined;

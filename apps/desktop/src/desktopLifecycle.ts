@@ -1,3 +1,4 @@
+import { logDesktopCatch } from "./catchLogging";
 import type { BrowserWindow, MessageBoxOptions, MessageBoxReturnValue } from 'electron';
 
 type Options = {
@@ -47,7 +48,7 @@ export function createDesktopLifecycle(options: Options) {
       await options.stopRuntime();
       phase = 'ready';
       options.quit(); // Re-enter before-quit only after cleanup succeeds.
-    } catch (error) {
+    } catch (error) { logDesktopCatch("warn", "desktopLifecycle.stop.catch50", error);
       phase = 'idle';
       options.setQuitting(false);
       await open();

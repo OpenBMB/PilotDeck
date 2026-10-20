@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
@@ -102,9 +103,9 @@ type ResolvedAlwaysOnRuntimeOptions = CreateAlwaysOnRuntimeOptions & {
   sessionTranscriptReader: SessionTranscriptReaderPort;
 };
 
-const NOOP_LOGGER: AlwaysOnRuntimeLogger = {
-  info: () => undefined,
-  warn: () => undefined,
+const STDERR_LOGGER: AlwaysOnRuntimeLogger = {
+  info: (message, data) => { logCaughtError(message, data?.error, data, { expected: true }); },
+  warn: (message, data) => { logCaughtError(message, data?.error, data); },
 };
 
 type ActiveControlRun = {
@@ -171,7 +172,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
       projectKey: this.projectKey,
     });
     this.paths = storage.paths;
-    this.logger = options.logger ?? NOOP_LOGGER;
+    this.logger = options.logger ?? STDERR_LOGGER;
     this.now = options.now ?? (() => new Date());
     this.uuid = options.uuid ?? randomUUID;
     this.isSessionInFlight = options.isSessionInFlight ?? (() => false);
@@ -391,6 +392,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
       });
       return { aborted: true, sessionKey: input.sessionKey, ...(runId ? { runId } : {}) };
     } catch (error) {
+      logCaughtError("src/always-on/runtime/AlwaysOnRuntime.ts:393 AlwaysOnRuntime.abortRun", error, { runId: runId, sessionKey: input.sessionKey, projectKey: input.projectKey }, { logger: this.logger });
       return {
         aborted: false,
         sessionKey: input.sessionKey,
@@ -415,7 +417,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     this.activeControlRuns.set(active.runId, active);
     void run.then(
       () => this.activeControlRuns.delete(active.runId),
-      () => this.activeControlRuns.delete(active.runId),
+      (caughtError: unknown) => { logCaughtError("src/always-on/runtime/AlwaysOnRuntime.ts:418 AlwaysOnRuntime.trackControlRun rejection continuation", caughtError, { runId: input.runId }, { logger: this.logger }); return this.activeControlRuns.delete(active.runId); },
     );
     return run;
   }

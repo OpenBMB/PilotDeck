@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { open, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { getPilotProjectChatDir } from "../../pilot/index.js";
@@ -5,6 +6,10 @@ import type { SessionCatalogListInput, SessionInfo } from "../catalog/SessionCat
 import { mergeMetadata } from "../metadata/SessionMetadataStore.js";
 import { readSessionLite, SESSION_LITE_READ_BYTES, type SessionLiteFile } from "./SessionLiteReader.js";
 import type { SessionMetadataValue } from "../transcript/TranscriptEntry.js";
+import { readTranscript } from "../transcript/TranscriptReader.js";
+import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
+import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
+import { sanitizeSessionIdForPath } from "./ProjectSessionStorage.js";
 
 const ALWAYS_ON_AUXILIARY_PATTERN = /^always-on-(discovery|workspace|report)[:\-]/;
 const SESSION_METADATA_SCAN_CHUNK_BYTES = 64 * 1024;
@@ -24,7 +29,8 @@ export async function listProjectSessions(options: ListProjectSessionsOptions): 
   let names: string[];
   try {
     names = await readdir(chatDir);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/storage/SessionList.ts:31 listProjectSessions", caughtError, {  });
     return [];
   }
 
@@ -54,6 +60,18 @@ export async function readSessionInfo(
   sessionId: string,
   projectRoot?: string,
 ): Promise<SessionInfo | null> {
+  const history = await readTranscript(path);
+  if (history.diagnostics.some(item => item.severity === "error")) return null;
+  const durableId = history.entries[0]?.sessionId;
+  if (!durableId || history.entries.some(entry => entry.sessionId !== durableId)) return null;
+  const nativeId = path.split(/[\\/]/).pop()?.replace(/\.jsonl$/, "");
+  if (sanitizeSessionIdForPath(durableId) !== nativeId || (sessionId !== nativeId && sessionId !== durableId)) return null;
+  try {
+    validateSessionEventLog(history.entries);
+    validateSessionDomainLog(history.entries);
+  } catch (caughtError) {
+    logCaughtError("src/session/storage/SessionList.ts:70 readSessionInfo", caughtError, { sessionId: sessionId }); return null; }
+  sessionId = durableId;
   const lite = await readSessionLite(path);
   if (!lite) return null;
 
@@ -168,7 +186,8 @@ function firstAcceptedInputText(head: string): string | undefined {
       if (text?.trim()) {
         return text.trim();
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/storage/SessionList.ts:186 firstAcceptedInputText", caughtError, {  }, { expected: true });
       return undefined;
     }
   }
@@ -189,7 +208,8 @@ function lastAcceptedInputText(tail: string): string | undefined {
       if (text?.trim()) {
         last = text.trim();
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/storage/SessionList.ts:207 lastAcceptedInputText", caughtError, {  }, { expected: true });
       // partial line at tail boundary — skip
     }
   }
@@ -328,10 +348,13 @@ async function readLastSessionMetadata(path: string): Promise<SessionMetadataVal
     }
     if (lineBytes > 0 || lineChunks.length > 0) finishLine();
     return lastMetadata;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/storage/SessionList.ts:346 readLastSessionMetadata", caughtError, {},
+      { expected: (caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     return undefined;
   } finally {
-    await handle?.close().catch(() => {});
+    await handle?.close().catch((caughtError: unknown) => {
+      logCaughtError("src/session/storage/SessionList.ts:349 readLastSessionMetadata", caughtError, {});});
   }
 }
 
@@ -363,7 +386,8 @@ function parseSessionMetadataLine(line: string): SessionMetadataValue | undefine
       }
     }
     return parsed;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/storage/SessionList.ts:381 parseSessionMetadataLine", caughtError, {  }, { expected: true });
     return undefined;
   }
 }
@@ -395,7 +419,8 @@ export async function listAllSessions(options: ListAllSessionsOptions): Promise<
   let projectIds: string[];
   try {
     projectIds = await readdir(projectsDir);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/storage/SessionList.ts:413 listAllSessions", caughtError, {  });
     return [];
   }
 
@@ -405,7 +430,8 @@ export async function listAllSessions(options: ListAllSessionsOptions): Promise<
     let names: string[];
     try {
       names = await readdir(chatDir);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/storage/SessionList.ts:423 listAllSessions", caughtError, {  });
       continue;
     }
 
@@ -446,7 +472,8 @@ export async function searchSessionsByTitle(options: SearchSessionsByTitleOption
   let names: string[];
   try {
     names = await readdir(chatDir);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/storage/SessionList.ts:464 searchSessionsByTitle", caughtError, {  });
     return [];
   }
 

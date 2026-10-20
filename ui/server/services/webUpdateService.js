@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -20,7 +21,8 @@ export function readWebBuildVersion(root) {
     const ui = JSON.parse(readFileSync(path.join(root, 'ui/dist/web-build.json'), 'utf8'));
     if (!COMMIT_SHA.test(gateway.sourceSha || '') || gateway.sourceSha !== ui.sourceSha) return null;
     return { ...gateway, clean: gateway.clean === true && ui.clean === true };
-  } catch { return null; }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:23", __pilotdeckCaught); return null; }
 }
 
 function updateError(reason, message = reason) {
@@ -58,7 +60,8 @@ export function createWebUpdateService({
   };
   const ancestor = async (from, to) => {
     try { await git(['merge-base', '--is-ancestor', from, to]); return true; }
-    catch (error) { if (error.code === 1) return false; throw error; }
+    catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:61", error); if (error.code === 1) return false; throw error; }
   };
 
   async function inspectWorkspace() {
@@ -68,7 +71,8 @@ export function createWebUpdateService({
     try {
       if (!statSync(path.join(projectRoot, '.git')).isDirectory()) throw updateError('development');
       if (realpathSync(await git(['rev-parse', '--show-toplevel'])) !== realpathSync(projectRoot)) throw updateError('notGit');
-    } catch (error) { throw error.reason ? error : updateError('notGit'); }
+    } catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:71", error); throw error.reason ? error : updateError('notGit'); }
     if (!ownsUpdateLock && existsSync(path.join(projectRoot, '.git', 'pilotdeck-update.lock'))) throw updateError('lockBusy');
     const branch = await git(['branch', '--show-current']);
     if (branch !== 'main') throw updateError('development');
@@ -114,6 +118,7 @@ export function createWebUpdateService({
       if (await ancestor(releaseCommit, head)) return { ...result, reason: 'ahead' };
       return { ...result, reason: 'diverged' };
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:116", error);
       return { ...result, reason: error.reason || 'checkFailed', checkUnavailable: !error.reason || ['releaseUnavailable', 'releaseMismatch', 'unknownVersion'].includes(error.reason) };
     }
   }
@@ -135,7 +140,8 @@ export function createWebUpdateService({
       // Validate the deployment before creating anything in its Git directory.
       await inspectWorkspace();
       try { await mkdir(lock); locked = true; ownsUpdateLock = true; }
-      catch (error) { throw updateError(error.code === 'EEXIST' ? 'lockBusy' : 'applyFailed'); }
+      catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:138", error); throw updateError(error.code === 'EEXIST' ? 'lockBusy' : 'applyFailed'); }
       const status = await check();
       if (!status.canUpdate) throw updateError(status.reason || 'checkFailed');
       if (status.latest.tagName !== target.tagName || status.latest.sourceSha !== target.sourceSha) throw updateError('targetChanged');
@@ -179,12 +185,14 @@ export function createWebUpdateService({
             || await git(['status', '--porcelain', '--untracked-files=all'])) throw updateError('workspaceChanged');
         await git(['-c', `core.hooksPath=${path.join(staging, 'disabled-hooks')}`, 'merge', '--ff-only', '--no-edit', target.sourceSha]);
       } catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:181", error);
         try {
           for (const item of moved.reverse()) {
             if (item.installed) await rm(item.destination, { recursive: true, force: true });
             if (item.existed) await rename(item.backup, item.destination);
           }
         } catch (restoreError) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:187", restoreError);
           preserveBackup = true;
           throw updateError('manualRecovery', `Restore failed. Backups retained at ${staging}: ${restoreError.message}`);
         }
@@ -193,6 +201,7 @@ export function createWebUpdateService({
       lastUpdateResult = { success: true, needsRestart: true, target, updateId };
       return lastUpdateResult;
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateService.js:195", error);
       if (error.reason === 'processStopFailed') {
         preserveBackup = true;
         log(`Build termination unconfirmed. Retained staging: ${staging}; lock: ${lock}`);
@@ -201,8 +210,8 @@ export function createWebUpdateService({
       lastUpdateResult = { success: false, error: error.message, reason: error.reason || 'applyFailed', target, updateId };
       throw error;
     } finally {
-      if (staging && !preserveBackup) await rm(staging, { recursive: true, force: true }).catch(() => {});
-      if (locked && !preserveBackup) await rm(lock, { recursive: true, force: true }).catch(() => {});
+      if (staging && !preserveBackup) await rm(staging, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/webUpdateService.js:213", __pilotdeckCaught); });
+      if (locked && !preserveBackup) await rm(lock, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/webUpdateService.js:214", __pilotdeckCaught); });
       ownsUpdateLock = false;
       updateInProgress = false;
       currentUpdateId = null;

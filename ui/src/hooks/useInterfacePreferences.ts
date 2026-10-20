@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { INTERFACE_PREFERENCES_KEY, normalizeInterfacePreferences, type InterfacePreferences } from '../lib/interfacePreferences';
 
@@ -5,7 +6,8 @@ function read() {
   try {
     const desktop = window.pilotdeckDesktop?.getAppearance?.();
     return normalizeInterfacePreferences(desktop ? desktop.interfacePreferences : JSON.parse(localStorage.getItem(INTERFACE_PREFERENCES_KEY) || 'null'));
-  } catch { return normalizeInterfacePreferences(); }
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useInterfacePreferences.ts:8", __pilotdeckCaught); return normalizeInterfacePreferences(); }
 }
 export function useInterfacePreferences() {
   const [preferences, setPreferences] = useState(read);
@@ -24,7 +26,8 @@ export function useInterfacePreferences() {
         else localStorage.setItem(INTERFACE_PREFERENCES_KEY, JSON.stringify(next));
         saved.current = next;
         return true;
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useInterfacePreferences.ts:27", __pilotdeckCaught);
         if (request === revision.current) { current.current = saved.current; setPreferences(saved.current); setError(true); }
         return false;
       }

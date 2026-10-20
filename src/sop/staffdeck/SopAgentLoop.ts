@@ -33,6 +33,7 @@ import { SopStateStore } from "./SopStateStore.js";
 import { SopNodeSessions, sopNodeSessionId } from "./SopNodeSessions.js";
 import { OPTIONAL_KNOWLEDGE_SCHEMA, authorityError, validateOptionalKnowledgeInput,
   validateSopAuthorityProjection, withKnowledgeAuthority, type SopCapabilityAuthorityPort } from "../../composition/sopCapabilityAuthority.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 import type {
   StaffDeckSopBundle,
   StaffDeckSopPrepareResponse,
@@ -527,6 +528,7 @@ export class SopAgentLoop implements AgentLoopRunner {
       try {
         await modules.model.execution.validateSelection?.(nodeModelOverride);
       } catch (error) {
+        logLoopCatch("sop-agent:model-selection", error, "warn", { sessionId: input.sessionId, turnId: input.turnId });
         const code = (error as { code?: string }).code ?? "SOP_NODE_MODEL_UNAVAILABLE";
         throw new StaffDeckSopClientError(code,
           `${code}: SOP node '${prepared.step.nodeId}' model '${nodeModelOverride.provider}/${nodeModelOverride.model}': ${error instanceof Error ? error.message : String(error)}`);
@@ -544,6 +546,7 @@ export class SopAgentLoop implements AgentLoopRunner {
         await this.stateStore.authority(input.sessionId, saved.revision);
         if (projection.optionalCapabilities.length > 0) prepared = { ...prepared, step: { ...prepared.step, optionalKnowledge: projection } };
       } catch (error) {
+        logLoopCatch("sop-agent:authority-resolution", error, "warn", { sessionId: input.sessionId, turnId: input.turnId });
         if (input.abortSignal?.aborted || (error as { code?: string }).code === "SOP_REVISION_CONFLICT") throw error;
         prepared = { ...prepared, step: { ...prepared.step, optionalKnowledgeUnavailable:
           (error as { code?: string }).code ?? "SOP_AUTHORITY_UNAVAILABLE" } };
@@ -748,6 +751,7 @@ class SopControlToolPort implements ToolPort {
             registryGeneration: projection.registryGeneration }, () => this.options.delegate.executeAll([call], context, execution));
           ordinaryResults.push(...results);
         } catch (error) {
+          logLoopCatch("sop-agent:authority-tool", error, "warn", { sessionId: execution.sessionId, turnId: execution.turnId, toolName: call.name });
           const code = (error as { code?: string }).code ?? "SOP_AUTHORITY_UNAVAILABLE";
           ordinaryResults.push({ ...controlError(call, code), toolName: call.name });
         }
@@ -901,6 +905,7 @@ class SopControlToolPort implements ToolPort {
         finishTurn,
       });
     } catch (error) {
+      logLoopCatch("sop-agent:control", error, "warn", { sessionId: execution.sessionId, turnId: execution.turnId, toolName: call.name });
       const sopError = describeSopError(error);
       return controlError(call, `[${sopError.code}] ${sopError.message}`, sopError.toolCode, sopError.details);
     }

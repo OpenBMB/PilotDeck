@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
 import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../modules/transport/AgentLoopDeploymentProfile.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
@@ -9,6 +10,8 @@ import { SessionMetadataStore } from "../../session/metadata/SessionMetadataStor
 import type { SessionTitleGenerator } from "../../session/title/SessionTitleGenerator.js";
 import type { SessionTitlePort } from "../../session/title/SessionTitlePort.js";
 import type { PromptSuggestionGenerator } from "../../session/prompt/PromptSuggestionGenerator.js";
+import { bindNativeSessionTitleProvider } from "../../session/title/SessionTitleGenerator.js";
+import { bindPromptSuggestionGenerator } from "../../session/prompt/PromptSuggestionGenerator.js";
 import type { SessionMetadataValue } from "../../session/transcript/TranscriptEntry.js";
 import { TurnRunner, type AgentLoopRunner } from "../turn/TurnRunner.js";
 import { TurnInputProcessor } from "../turn/TurnInputProcessor.js";
@@ -93,10 +96,12 @@ export async function createAgentSessionWithStorageAsync(
       rollback = pendingRollback;
     });
   } catch (error) {
+    logCaughtError("src/agent/session/createAgentSession.ts:95 createAgentSessionWithStorageAsync", error, { sessionId: options.sessionId });
     if (rollback) {
       try {
         await rollback;
       } catch (rollbackError) {
+        logCaughtError("src/agent/session/createAgentSession.ts:99 createAgentSessionWithStorageAsync", rollbackError, { sessionId: options.sessionId });
         throw new AggregateError(
           [error, rollbackError],
           "Failed to create and roll back agent session resources.",
@@ -113,6 +118,7 @@ function buildAgentSession(
 ): CreatedAgentSession {
   let resources: AgentSessionRuntimeResources | undefined;
   let configuredDisposer: AgentSessionDisposer | undefined;
+  let disposeSession: AgentSessionDisposer | undefined;
   try {
     const agentLoopFactory = options.agentLoopFactory ?? options.dependencies.agentLoopFactory ?? createAgentLoopDeploymentFactory(
       resolveAgentLoopDeploymentProfile({ env: process.env, cwd: options.config.cwd }),
@@ -134,6 +140,7 @@ function buildAgentSession(
       seedState: options.seedState,
       sidecarTransportContext,
     });
+    disposeSession = () => loop.dispose?.();
     const metadataStore = new SessionMetadataStore({
       transcript,
       sessionId: options.sessionId,
@@ -153,6 +160,12 @@ function buildAgentSession(
       transcriptPath: storage?.transcriptPath ?? "",
       collectFileArtifacts: options.collectFileArtifacts ?? true,
     };
+    const sessionTitleProvider = options.sessionTitleProvider
+      ? bindNativeSessionTitleProvider(options.sessionTitleProvider, runtimeResources.internalSessionPorts.model)
+      : undefined;
+    const promptSuggestionGenerator = options.promptSuggestionGenerator
+      ? bindPromptSuggestionGenerator(options.promptSuggestionGenerator, runtimeResources.internalSessionPorts.model)
+      : undefined;
     const turnRunner = new TurnRunner(
       loop,
       transcript,
@@ -162,9 +175,9 @@ function buildAgentSession(
       runtimeContext,
       {
         metadataStore,
-        sessionTitleProvider: options.sessionTitleProvider,
+        sessionTitleProvider,
         sessionTitleGenerator: options.sessionTitleGenerator,
-        promptSuggestionGenerator: options.promptSuggestionGenerator,
+        promptSuggestionGenerator,
         autoGenerateSessionTitle: options.config.isSubagent !== true,
         eventRecorder,
       },
@@ -191,12 +204,15 @@ function buildAgentSession(
       eventRecorder,
       projections,
       restoredEntries: options.restoredEntries,
+      readRecoveryEntries: storage ? () => storage.events.read() : undefined,
       manualCompactionController,
     });
+    disposeSession = () => session.dispose();
     const handle = new AgentHandle(session, {
       uuid: dependencies.uuid,
       onDispose: async () => {
         await disposeAgentSessionLifecycle({
+          disposeSession,
           configuredDisposer,
           resources: runtimeResources,
         });
@@ -212,12 +228,13 @@ function buildAgentSession(
     }) ?? undefined;
     return { session, handle, storage };
   } catch (error) {
+    logCaughtError("src/agent/session/createAgentSession.ts:218 buildAgentSession", error, { sessionId: options.sessionId });
     if (resources) {
-      const rollback = resources.dispose();
+      const rollback = disposeAgentSessionLifecycle({ disposeSession, configuredDisposer, resources });
       if (onRollback) {
         onRollback(rollback);
       } else {
-        void rollback.catch(() => undefined);
+        void rollback.catch((caughtError: unknown) => { logCaughtError("src/agent/session/createAgentSession.ts:224 buildAgentSession", caughtError, { sessionId: options.sessionId }); return undefined; });
       }
     }
     throw error;
@@ -225,18 +242,34 @@ function buildAgentSession(
 }
 
 async function disposeAgentSessionLifecycle(input: {
+  disposeSession?: AgentSessionDisposer;
   configuredDisposer?: AgentSessionDisposer;
   resources: AgentSessionRuntimeResources;
 }): Promise<void> {
   const errors: unknown[] = [];
   try {
+    // Memory retrieval may still be draining after its Context timeout returned.
+    await input.resources.memoryModelBinding.dispose();
+  } catch (error) {
+    logCaughtError("createAgentSession.dispose memory calls", error, {});
+    errors.push(error);
+  }
+  try {
+    await input.disposeSession?.();
+  } catch (error) {
+    logCaughtError("src/agent/session/createAgentSession.ts:239 disposeAgentSessionLifecycle", error, {  });
+    errors.push(error);
+  }
+  try {
     await input.configuredDisposer?.();
   } catch (error) {
+    logCaughtError("src/agent/session/createAgentSession.ts:244 disposeAgentSessionLifecycle", error, {  });
     errors.push(error);
   }
   try {
     await input.resources.dispose();
   } catch (error) {
+    logCaughtError("src/agent/session/createAgentSession.ts:249 disposeAgentSessionLifecycle", error, {  });
     errors.push(error);
   }
   if (errors.length > 0) {

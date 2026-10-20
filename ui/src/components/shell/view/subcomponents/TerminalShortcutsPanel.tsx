@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { type MutableRefObject, useCallback, useState } from 'react';
 import {
   Clipboard,
@@ -82,7 +83,8 @@ export default function TerminalShortcutsPanel({
       if (text.length > 0) {
         sendInput(text);
       }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/shell/view/subcomponents/TerminalShortcutsPanel.tsx:85", __pilotdeckCaught);
       // Ignore clipboard permission errors.
     }
   }, [sendInput]);

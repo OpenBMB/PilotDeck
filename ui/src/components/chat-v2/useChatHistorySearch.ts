@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import { useRegisterFindShortcutTarget } from '../../contexts/FindShortcutContext';
@@ -101,7 +102,8 @@ export function useChatHistorySearch({
     onNavigate?.(match);
     try {
       await ensureAllMessagesLoaded();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/useChatHistorySearch.ts:104", __pilotdeckCaught);
       // Results already loaded remain searchable if fetching older history fails.
     }
     if (navigation !== navigationRef.current) return;

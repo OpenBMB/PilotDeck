@@ -74,7 +74,8 @@ export type GatewayAsyncTranscriptStore = {
   /**
    * Optional idempotent recovery for transactions left by a dead Gateway.
    * The host owns leases/owner checks and must leave a live transaction alone.
-   * This hook runs before Gateway transcript reads for the session.
+   * Legacy compatibility reads explicitly run this hook before reading the session.
+   * Native read-only paths without this capability do not request recovery.
    */
   recoverReplacements?(key: GatewayAsyncTranscriptKey): Promise<void>;
   /** Optional per-session checkpoint blob storage for native file history. */

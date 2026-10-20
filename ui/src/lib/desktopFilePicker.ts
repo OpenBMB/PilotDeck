@@ -1,3 +1,4 @@
+import { logUiCatch } from "./catchLog";
 import i18n from '../i18n/config.js';
 
 /** One delegated handler covers appearance, attachments, file/folder uploads,
@@ -22,7 +23,7 @@ export function installDesktopFilePicker(rootDocument: Document = document): () 
       input.setAttribute('data-pilotdeck-file-picker', inputId);
       void bridge({ inputId, accept: input.accept, multiple: input.multiple, directory: input.hasAttribute('webkitdirectory') || input.hasAttribute('directory') })
         .then(result => { if (result === 'canceled' && input.isConnected && doc.defaultView) input.dispatchEvent(new doc.defaultView.Event('cancel', { bubbles: true })); })
-        .catch(() => window.dispatchEvent(new CustomEvent('pilotdeck:toast', { detail: { kind: 'error', message: i18n.t('common:filePickerFailed') } })))
+        .catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/lib/desktopFilePicker.ts:23", __pilotdeckCaught); return  window.dispatchEvent(new CustomEvent('pilotdeck:toast', { detail: { kind: 'error', message: i18n.t('common:filePickerFailed') } })); })
         .finally(() => { input.removeAttribute('data-pilotdeck-file-picker'); pending = false; });
     };
     const releaseFrame = (frame: HTMLIFrameElement) => {
@@ -36,7 +37,8 @@ export function installDesktopFilePicker(rootDocument: Document = document): () 
         const next = frame.contentDocument;
         if (frameDocuments.get(frame) !== next) releaseFrame(frame);
         if (next) { frames.add(frame); frameDocuments.set(frame, next); install(next); }
-      } catch { releaseFrame(frame); /* External frames own their chooser. */ }
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/lib/desktopFilePicker.ts:39", __pilotdeckCaught); releaseFrame(frame); /* External frames own their chooser. */ }
     };
     const load = (event: Event) => { if (event.target instanceof doc.defaultView!.HTMLIFrameElement) attachFrame(event.target); };
     doc.addEventListener('click', click, true);

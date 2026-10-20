@@ -104,5 +104,5 @@ const timer = setInterval(() => {
     writeRecord(file, process.platform === 'win32' ? { ...record, state: 'exiting' } : { state: 'done', parent: record.parent });
     clearInterval(timer);
     process.exit(code);
-  } catch { record.uncertain = true; writeRecord(file, record); }
+  } catch (error) { require('./catchLog.cjs').logUiServerCatch('ui.server.process_guardian.poll', error); record.uncertain = true; writeRecord(file, record); }
 }, 200);

@@ -1,6 +1,6 @@
 import type { CanonicalMessage } from "../../model/index.js";
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
-import type { PilotDeckHookBaseInput } from "../../extension/hooks/protocol/input.js";
+import type { HookExecutionIdentity, PilotDeckHookBaseInput } from "../../extension/hooks/protocol/input.js";
 import type { PilotDeckHookEffect, PilotDeckLifecycleError } from "./effects.js";
 import type { PendingAsyncHookDescriptor } from "../../extension/hooks/execution/AsyncHookRegistry.js";
 
@@ -11,6 +11,7 @@ export type LifecycleDispatchInput = {
   matchQuery?: string;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
+  execution?: HookExecutionIdentity;
 };
 
 export type LifecycleDispatchResult = {

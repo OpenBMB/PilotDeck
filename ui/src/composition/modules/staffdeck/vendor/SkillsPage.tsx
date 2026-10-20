@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { logUiCatch } from "../../../../lib/catchLog";
 import { USER_CONTENT_ATTRIBUTES } from './FormalUserContent';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -131,6 +132,7 @@ export default function SkillsPage({
       setAgents(agentRows);
       setIsOverallAgent(Boolean(agentRows.find((item) => item.id === agentId)?.is_overall ?? true));
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:133", error);
       notify.error(error instanceof Error ? error.message : '加载失败');
     } finally {
       setLoading(false);
@@ -400,6 +402,7 @@ export default function SkillsPage({
         setImportSourceSkills([]);
       }
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:402", error);
       notify.error(error instanceof Error ? error.message : '加载员工失败');
     }
   }
@@ -414,6 +417,7 @@ export default function SkillsPage({
       setImportSourceSkills(publishedRows);
       return publishedRows;
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:416", error);
       notify.error(error instanceof Error ? error.message : '加载来源 SOP 失败');
       return [];
     }
@@ -449,6 +453,7 @@ export default function SkillsPage({
       setImportOpen(false);
       await load();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:451", error);
       notify.error(error instanceof Error ? error.message : '复制失败');
     } finally {
       setImportLoading(false);
@@ -477,6 +482,7 @@ export default function SkillsPage({
       notify.success('已启用');
       await load();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:479", error);
       notify.error(error instanceof Error ? error.message : '启用失败');
     }
   }
@@ -487,6 +493,7 @@ export default function SkillsPage({
       notify.success('已停用');
       await load();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:489", error);
       notify.error(error instanceof Error ? error.message : '停用失败');
     }
   }
@@ -497,6 +504,7 @@ export default function SkillsPage({
       notify.success('已转为草稿');
       await load();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:499", error);
       notify.error(error instanceof Error ? error.message : '转为草稿失败');
     }
   }
@@ -511,6 +519,7 @@ export default function SkillsPage({
       );
       setVersionRows(result);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:513", error);
       notify.error(error instanceof Error ? error.message : '加载版本失败');
     }
   }
@@ -522,6 +531,7 @@ export default function SkillsPage({
       );
       setDetailVersion(result);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:524", error);
       notify.error(error instanceof Error ? error.message : '加载版本详情失败');
     }
   }
@@ -535,6 +545,7 @@ export default function SkillsPage({
       notify.success('已从广场同步');
       await load();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:537", error);
       notify.error(error instanceof Error ? error.message : '同步失败');
     }
   }
@@ -550,6 +561,7 @@ export default function SkillsPage({
       setDeleteTarget(null);
       await load();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:552", error);
       notify.error(error instanceof Error ? error.message : branchMode ? '移除失败' : '删除失败');
     } finally {
       setConfirmLoading(false);
@@ -569,6 +581,7 @@ export default function SkillsPage({
       await load();
       await openVersions(result);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:571", error);
       notify.error(error instanceof Error ? error.message : '回滚失败');
     } finally {
       setConfirmLoading(false);
@@ -587,6 +600,7 @@ export default function SkillsPage({
       setPromoteTarget(null);
       await load();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/SkillsPage.tsx:589", error);
       notify.error(error instanceof Error ? error.message : '发布失败');
     } finally {
       setConfirmLoading(false);

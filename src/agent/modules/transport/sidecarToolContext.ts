@@ -7,6 +7,7 @@ import { buildTurnEnvironment } from "../../turn/TurnEnvironment.js";
 import type { AgentExecutionContext, ModuleCallRequest } from "../protocol.js";
 import type { HostToolCheckpoint } from "../checkpoint/hostToolCheckpoint.js";
 import type { GoalPort } from "../../../goal/protocol/types.js";
+import { copyHookExecutionIdentity } from "../../../extension/hooks/protocol/input.js";
 import type {
   PermissionRequestContextServicesPort,
   ContextRequestIdentityServicesPort,
@@ -60,28 +61,39 @@ export function createSidecarToolContextBuilder(options: {
   includeAuxiliaryModel?: boolean;
 }) {
   const permissionContext = (): PermissionContext => effectivePermissionContext(options.config, options.input);
-  const auxiliaryModel = options.includeAuxiliaryModel === false
-    ? undefined
-    : options.ports.model?.forTurn?.({
-        sessionId: options.input.turn.sessionId,
-        turnId: options.input.turn.turnId,
-        projectPath: options.config.cwd,
-      }) ?? options.ports.model;
-
   return {
     permissionContext,
     toolRuntimeContext(
       value: unknown,
       planTodo?: PilotDeckPlanTodoStateHandle,
       includeOneShotSubagent = false,
+      execution?: AgentExecutionContext,
     ): PilotDeckToolRuntimeContext {
       const remote = asRecord(value);
       const { config, input, ports, checkpoint } = options;
+      const model = options.includeAuxiliaryModel === false ? undefined : ports.model;
+      const identity = input.execution?.identity;
+      const trustedExecution = identity?.runId?.trim() && identity.operationId?.trim()
+        && execution?.sessionId === input.turn.sessionId && execution.turnId === input.turn.turnId
+        && execution.runId === identity.runId && execution.operationId === identity.operationId
+        ? execution : undefined;
+      const auxiliaryModel = model?.forExecution
+        ? trustedExecution ? model.forExecution(trustedExecution) : {
+            stream() { throw new Error("Host auxiliary model requires a trusted execution binding."); },
+          }
+        : model?.forTurn?.({ sessionId: input.turn.sessionId, turnId: input.turn.turnId, projectPath: config.cwd }) ?? model;
       const planDirectoryPath = ports.planMode?.planFileManager?.getPlanDirectoryPath();
       const fileState = checkpoint.toolContextState();
       return {
         sessionId: input.turn.sessionId,
         turnId: input.turn.turnId,
+        ...(trustedExecution && identity?.runId && identity.operationId ? { execution: copyHookExecutionIdentity({
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
+          runId: identity.runId,
+          operationId: identity.operationId,
+          ...(identity.idempotencyKey === undefined ? {} : { idempotencyKey: identity.idempotencyKey }),
+        }, input.turn) } : {}),
         messageId: input.turn.turnId,
         cwd: config.cwd,
         ...(input.execution?.abortSignal ? { abortSignal: input.execution?.abortSignal } : {}),
@@ -161,11 +173,15 @@ export function createSidecarToolContextBuilder(options: {
       return {
         sessionId: input.turn.sessionId,
         turnId: input.turn.turnId,
-        runId: call.runId,
-        operationId: call.operationId,
-        ...(call.idempotencyKey ? { idempotencyKey: call.idempotencyKey } : {}),
+        runId: input.execution?.identity?.runId ?? call.runId,
+        operationId: input.execution?.identity?.operationId ?? call.operationId,
+        ...(input.execution?.identity?.idempotencyKey ? { idempotencyKey: input.execution.identity.idempotencyKey } : {}),
         ...(input.execution?.identity?.operationDeadline ? { operationDeadline: input.execution?.identity.operationDeadline } : {}),
         ...(input.execution?.abortSignal ? { abortSignal: input.execution?.abortSignal } : {}),
+        ...(input.execution?.workspaceId ? { workspaceId: input.execution.workspaceId } : {}),
+        ...(input.execution?.storageConfigVersion ? { storageConfigVersion: input.execution.storageConfigVersion } : {}),
+        ...(input.host?.invocationLogSink ? { invocationLogSink: input.host.invocationLogSink } : {}),
+        ...(input.host?.observation ? { runtimeCorrelation: input.host.observation.correlation } : {}),
       };
     },
     contextIdentity(source: Record<string, unknown> | undefined): Record<string, unknown> {

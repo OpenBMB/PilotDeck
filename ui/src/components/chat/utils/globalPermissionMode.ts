@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { authenticatedFetch } from '../../../utils/api';
 import type { PermissionMode } from '../types/types';
 import { PILOTDECK_SETTINGS_KEY, getPilotDeckSettings, safeLocalStorage } from './chatStorage';
@@ -41,7 +42,7 @@ export function createGlobalPermissionModeStore(request = authenticatedFetch) {
         safeLocalStorage.setItem(PERMISSION_PREFERENCE_CHANGED, `${Date.now()}:${currentRevision}`);
       }
       if (currentRevision === revision) publish({ mode: confirmed, error: null });
-    }).catch((error: unknown) => {
+    }).catch((error: unknown) => { logUiCatch("ui/src/components/chat/utils/globalPermissionMode.ts:26", error);
       if (currentRevision === revision) {
         publish({ mode: confirmed, error: error instanceof Error ? error.message : String(error) });
       }
@@ -50,7 +51,7 @@ export function createGlobalPermissionModeStore(request = authenticatedFetch) {
       pending--;
       if (!pending) publish({ loading: false });
     });
-    tail = operation.catch(() => {});
+    tail = operation.catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/chat/utils/globalPermissionMode.ts:53", __pilotdeckCaught); });
     return operation;
   };
   return {
@@ -59,7 +60,7 @@ export function createGlobalPermissionModeStore(request = authenticatedFetch) {
     load: (refresh = false): Promise<void> => {
       if (pending) return tail;
       if (loaded && !refresh) return Promise.resolve();
-      return perform().catch(() => {});
+      return perform().catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/chat/utils/globalPermissionMode.ts:62", __pilotdeckCaught); });
     },
     select: (mode: PermissionMode): Promise<void> => {
       // Plan is a per-turn override, never a persistent preference.

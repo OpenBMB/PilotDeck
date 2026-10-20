@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type { Gateway, GatewayEvent, GatewaySubmitTurnInput } from "../protocol/types.js";
 import type { GatewayWsClientName, WsHelloFrame, WsRequestFrame } from "../protocol/frames.js";
@@ -55,7 +56,7 @@ export class GatewayWsConnection {
           })
         : undefined;
       if (this.inFlightSessions.has(sessionKey) && !disconnected?.preserveTurn) {
-        await this.options.gateway.abortTurn({ sessionKey }).catch(() => undefined);
+        await this.options.gateway.abortTurn({ sessionKey }).catch((caughtError: unknown) => { logCaughtError("gateway/server/GatewayWsConnection.GatewayWsConnection.handleClose:58", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey }); return undefined; });
       }
     }
     this.inFlightSessions.clear();
@@ -75,7 +76,8 @@ export class GatewayWsConnection {
     let frame: unknown;
     try {
       frame = JSON.parse(message);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("gateway/server/GatewayWsConnection.GatewayWsConnection.handleMessage:78", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       this.ws.close(4002, "invalid_json");
       return;
     }
@@ -186,6 +188,7 @@ export class GatewayWsConnection {
       }
       this.ws.sendText(JSON.stringify({ type: "response", id: frame.id, ok: true, result }));
     } catch (error) {
+      logCaughtError("gateway/server/GatewayWsConnection.GatewayWsConnection.handleRequest:188", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       // SkillManagerError carries a structured `code` we want to round-
       // trip to the client (so the UI can surface "conflict", "not_found",
       // "invalid_slug", etc. as actionable messages instead of a generic
@@ -297,6 +300,12 @@ export class GatewayWsConnection {
       case "memory_wipe":
         if (this.options.gateway.memoryWipe) return this.options.gateway.memoryWipe(frame.params as never);
         return Promise.reject(Object.assign(new Error("memory_wipe is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));
+      case "entities_query":
+        if (this.options.gateway.entitiesQuery) return this.options.gateway.entitiesQuery(frame.params as never);
+        return Promise.reject(Object.assign(new Error("entities_query is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));
+      case "execution_entities_query":
+        if (this.options.gateway.executionEntitiesQuery) return this.options.gateway.executionEntitiesQuery(frame.params as never);
+        return Promise.reject(Object.assign(new Error("execution_entities_query is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));
       case "snapshot_list":
         if (this.options.gateway.snapshotList) return this.options.gateway.snapshotList(frame.params as never);
         return Promise.reject(Object.assign(new Error("snapshot_list is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));

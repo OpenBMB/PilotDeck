@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { PilotDeckHookEffect, PilotDeckLifecycleError } from "../../../lifecycle/protocol/effects.js";
 import { matchHookMatcher } from "../config/matchHook.js";
 import { matchHookCondition } from "../config/matchHookCondition.js";
 import type { PilotDeckHookEvent } from "../protocol/events.js";
-import type { PilotDeckHookInput } from "../protocol/input.js";
+import { copyHookExecutionIdentity, type HookExecutionIdentity, type PilotDeckHookInput } from "../protocol/input.js";
 import type { PilotDeckHookOutput, PilotDeckHookSyncOutput } from "../protocol/output.js";
 import type { PilotDeckHookCommand, PilotDeckHooksSettings } from "../protocol/settings.js";
 import { CommandHookExecutor, PILOTDECK_SESSION_END_HOOK_TIMEOUT_MS } from "./CommandHookExecutor.js";
@@ -29,6 +30,7 @@ export type HookRuntimeRunInput = {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  execution?: HookExecutionIdentity;
 };
 
 export type HookRuntimeRunResult = {
@@ -50,23 +52,31 @@ export type AsyncHookRegistrationHandler = (input: {
 }) => void;
 
 export class HookRuntime {
+  private readonly eventBus: HookExecutionEventBus;
+  private readonly ownsEventBus: boolean;
+
   constructor(
     private readonly settings: PilotDeckHooksSettings = {},
     private readonly commandExecutor = new CommandHookExecutor(),
-    private readonly eventBus = new HookExecutionEventBus(),
+    eventBus?: HookExecutionEventBus,
     private readonly asyncRegistry = new AsyncHookRegistry(),
     private readonly promptExecutor = new PromptHookExecutor(),
     private readonly httpExecutor = new HttpHookExecutor(),
     private readonly agentExecutor = new AgentHookExecutor(),
     private readonly callbackExecutor = new CallbackHookExecutor(),
     private readonly onAsyncHookRegistered?: AsyncHookRegistrationHandler,
-  ) {}
+  ) {
+    this.eventBus = eventBus ?? new HookExecutionEventBus();
+    this.ownsEventBus = eventBus === undefined;
+  }
 
   private state: HookRuntimeState = "active";
   private inFlight = 0;
   private nextAsyncHookId = 0;
   private drainPromise?: Promise<void>;
   private resolveDrain?: () => void;
+  private readonly runContext = new AsyncLocalStorage<{ active: boolean }>();
+  private runTail: Promise<void> = Promise.resolve();
 
   get lifecycleState(): HookRuntimeState {
     return this.state;
@@ -92,19 +102,22 @@ export class HookRuntime {
 
   /** Stop new callback registrations and wait for callback executions to drain. */
   dispose(): Promise<void> {
+    if (this.runContext.getStore()?.active) {
+      return Promise.reject(new Error("Cannot dispose hook runtime from a reentrant handler."));
+    }
     if (this.drainPromise && this.state === "draining") return this.drainPromise;
     if (this.state === "disposed") return Promise.resolve();
     this.state = "draining";
-    this.eventBus.dispose();
     this.drainPromise = (async () => {
       try {
-        await this.asyncRegistry.dispose();
         await this.callbackExecutor.dispose();
         if (this.inFlight > 0) {
           await new Promise<void>((resolve) => {
             this.resolveDrain = resolve;
           });
         }
+        await this.asyncRegistry.dispose();
+        if (this.ownsEventBus) this.eventBus.dispose();
       } finally {
         this.state = "disposed";
         this.resolveDrain = undefined;
@@ -115,10 +128,28 @@ export class HookRuntime {
 
   async run(input: HookRuntimeRunInput): Promise<HookRuntimeRunResult> {
     this.assertActive("run hooks");
+    if (this.runContext.getStore()?.active) {
+      throw new Error("Cannot run hooks from a reentrant handler on the same runtime.");
+    }
+    const execution = copyHookExecutionIdentity(input.execution, input.hookInput);
+    const admittedInput = execution ? { ...input, execution } : input;
+    const previous = this.runTail;
+    let release!: () => void;
+    this.runTail = new Promise<void>(resolve => { release = resolve; });
     this.inFlight += 1;
     try {
-      return await this.runActive(input);
+      await previous;
+      this.assertActive("run hooks");
+      const context = { active: true };
+      return await this.runContext.run(context, async () => {
+        try {
+          return await this.runActive(admittedInput);
+        } finally {
+          context.active = false;
+        }
+      });
     } finally {
+      release();
       this.inFlight -= 1;
       if (this.state === "draining" && this.inFlight === 0) {
         this.resolveDrain?.();
@@ -135,6 +166,7 @@ export class HookRuntime {
     const pendingAsyncHooks: PendingAsyncHookDescriptor[] = [];
 
     for (const { matcher, hook } of this.matchHooks(input)) {
+      if (input.signal?.aborted || this.state !== "active") break;
       const hookName = matcher.pluginName ? `${matcher.pluginName}:${hook.type}` : hook.type;
       const started: PilotDeckHookExecutionEvent = {
         type: "started",
@@ -202,7 +234,9 @@ export class HookRuntime {
         });
       }
 
-      effects.push(...effectsFromHookOutput(result.output, hookName));
+      const outputEffects = effectsFromHookOutput(result.output, hookName);
+      effects.push(...outputEffects);
+      if (result.outcome === "blocking" || outputEffects.some(effect => effect.type === "block")) break;
     }
 
     return { effects, events, blockingErrors, nonBlockingErrors, pendingAsyncHooks };

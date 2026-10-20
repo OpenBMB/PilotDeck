@@ -1,0 +1,286 @@
+{
+  "boundary": "default native root; fixture fetch; actual public timeout budget where applicable",
+  "stored": {
+    "entries": [
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "publicModelAdmission": {
+            "version": 1,
+            "projectKey": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-rd1bXX",
+            "profileId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-rd1bXX",
+            "requestId": "same-client-request",
+            "operation": "model_stream",
+            "principal": {
+              "pilotDeckUserId": "pilot",
+              "tenantId": "tenant",
+              "actorUserId": "actor"
+            }
+          }
+        },
+        "runtimeCommit": {
+          "receiptId": "4c9dfd47-6a97-49e8-a453-086d2281094c",
+          "operationId": "e360eeda-36e3-48e3-8ae7-4298a55157ad:public-metadata",
+          "owner": "transcript",
+          "input": {
+            "publicModelAdmission": {
+              "version": 1,
+              "projectKey": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-rd1bXX",
+              "profileId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-rd1bXX",
+              "requestId": "same-client-request",
+              "operation": "model_stream",
+              "principal": {
+                "pilotDeckUserId": "pilot",
+                "tenantId": "tenant",
+                "actorUserId": "actor"
+              }
+            }
+          }
+        },
+        "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+        "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+        "sequence": 1,
+        "createdAt": "2026-10-20T06:55:18.892Z",
+        "entryId": "47248940-d744-4778-b977-3701a2a02bcc",
+        "parentEntryId": null
+      },
+      {
+        "type": "turn_started",
+        "runtimeCommit": {
+          "receiptId": "1b3ff2d4-256c-4538-a604-55e59fd62a63",
+          "operationId": "e360eeda-36e3-48e3-8ae7-4298a55157ad:public-start",
+          "owner": "transcript",
+          "input": {
+            "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+            "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+            "runId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+            "operationId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+            "invocationId": "510eda04-9eab-47e3-a335-32d46480cee5"
+          }
+        },
+        "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+        "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+        "sequence": 2,
+        "createdAt": "2026-10-20T06:55:18.894Z",
+        "entryId": "a309d553-856d-4c9c-badc-9fbc2c111375",
+        "parentEntryId": "47248940-d744-4778-b977-3701a2a02bcc"
+      },
+      {
+        "type": "model_invocation_settled",
+        "schemaVersion": 1,
+        "runId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+        "operationId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+        "invocationId": "510eda04-9eab-47e3-a335-32d46480cee5",
+        "accounting": {
+          "invocationId": "510eda04-9eab-47e3-a335-32d46480cee5",
+          "coverage": "attempts",
+          "attempts": [
+            {
+              "attemptId": "3fe7eddc-9a7c-418e-ae1e-164448388918",
+              "provider": "p",
+              "model": "selected",
+              "status": "failed",
+              "usageSource": "unknown",
+              "costSource": "unknown"
+            }
+          ],
+          "knownCostUsd": 0,
+          "completeness": {
+            "unknownUsageCount": 1,
+            "unknownCostCount": 1,
+            "legacyUnknownCount": 0
+          }
+        },
+        "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+        "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+        "sequence": 3,
+        "createdAt": "2026-10-20T06:55:18.998Z",
+        "entryId": "91cce0dd-616a-4ea4-98af-080244dbcb41",
+        "parentEntryId": "a309d553-856d-4c9c-badc-9fbc2c111375"
+      },
+      {
+        "type": "turn_result",
+        "result": {
+          "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+          "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+          "type": "error",
+          "stopReason": "model_error",
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 0,
+          "startedAt": "2026-10-20T06:55:18.888Z",
+          "completedAt": "2026-10-20T06:55:19.000Z"
+        },
+        "runtimeCommit": {
+          "receiptId": "12ebff7a-a3d3-469a-9b02-3f097efe06b9",
+          "operationId": "e360eeda-36e3-48e3-8ae7-4298a55157ad:result",
+          "owner": "transcript",
+          "input": {
+            "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+            "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+            "type": "error",
+            "stopReason": "model_error",
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 0,
+            "startedAt": "2026-10-20T06:55:18.888Z",
+            "completedAt": "2026-10-20T06:55:19.000Z"
+          }
+        },
+        "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+        "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+        "sequence": 4,
+        "createdAt": "2026-10-20T06:55:19.001Z",
+        "entryId": "3724c1c4-d331-439c-bf5c-f16ab54425ef",
+        "parentEntryId": "91cce0dd-616a-4ea4-98af-080244dbcb41"
+      }
+    ],
+    "diagnostics": []
+  },
+  "audit": [
+    {
+      "workspaceId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-rd1bXX",
+      "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+      "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+      "runId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+      "logicalCallId": "510eda04-9eab-47e3-a335-32d46480cee5",
+      "caller": "public_model",
+      "purpose": "model_stream",
+      "storageConfigVersion": "env",
+      "requestLogId": "98883c88-e85e-4647-ab05-600c9f912382",
+      "requestId": "3fe7eddc-9a7c-418e-ae1e-164448388918",
+      "attempt": 1,
+      "provider": "p",
+      "protocol": "openai",
+      "model": "selected",
+      "stream": true,
+      "requestBody": "{\"model\":\"selected\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"max_tokens\":32768,\"stream\":true}",
+      "responseBody": "",
+      "requestBytes": 100,
+      "responseBytes": 0,
+      "httpStatus": 200,
+      "outcome": "timeout",
+      "responseComplete": false,
+      "startedAt": "2026-10-20T06:55:18.896Z",
+      "completedAt": "2026-10-20T06:55:18.995Z"
+    }
+  ],
+  "completions": [
+    {
+      "type": "record",
+      "mode": "correlation",
+      "record": {
+        "schemaVersion": 1,
+        "eventId": "3a0895af-ce62-4fd5-85c5-623b1ba5cea6",
+        "producerId": "runtime-20995-c7bafd4d-ebd7-4ff2-8819-06a981a097f2-b235331d-4c0d-4b52-9fc7-ca0f3042388c",
+        "producerSequence": 5,
+        "timestamp": "2026-10-20T06:55:18.999Z",
+        "kind": "request",
+        "name": "model.public.completed",
+        "correlation": {
+          "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+          "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+          "runId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+          "operationId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+          "invocationId": "510eda04-9eab-47e3-a335-32d46480cee5",
+          "abortSignal": {},
+          "requestId": "same-client-request",
+          "traceId": "46c25cb8-9990-45ef-a91c-027eaa9f8ea8",
+          "spanId": "c6e2786a-c4fd-48b7-a571-e754f7eb5d31",
+          "modelInvocationId": "510eda04-9eab-47e3-a335-32d46480cee5",
+          "logicalCallId": "510eda04-9eab-47e3-a335-32d46480cee5"
+        },
+        "data": {
+          "delivery": "process_local",
+          "durability": "unconfirmed",
+          "accounting": {
+            "invocationId": "510eda04-9eab-47e3-a335-32d46480cee5",
+            "coverage": "attempts",
+            "attempts": [
+              {
+                "attemptId": "3fe7eddc-9a7c-418e-ae1e-164448388918",
+                "provider": "p",
+                "model": "selected",
+                "status": "failed",
+                "usageSource": "unknown",
+                "costSource": "unknown"
+              }
+            ],
+            "knownCostUsd": 0,
+            "completeness": {
+              "unknownUsageCount": 1,
+              "unknownCostCount": 1,
+              "legacyUnknownCount": 0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "rows": [
+    {
+      "sessionId": "d6daf8db-ce35-47be-b954-d8c7afb0d29f",
+      "turnId": "e360eeda-36e3-48e3-8ae7-4298a55157ad",
+      "projectPath": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-rd1bXX",
+      "invocationId": "510eda04-9eab-47e3-a335-32d46480cee5",
+      "attemptId": "3fe7eddc-9a7c-418e-ae1e-164448388918",
+      "status": "failed",
+      "usageSource": "unknown",
+      "usage": {},
+      "costSource": "unknown",
+      "provider": "p",
+      "model": "selected",
+      "caller": "public_model",
+      "purpose": "model_stream",
+      "role": "main",
+      "scenarioType": "explicit",
+      "resolvedFrom": "explicit",
+      "startedAt": "2026-10-20T06:55:18.997Z",
+      "endedAt": "2026-10-20T06:55:18.997Z"
+    }
+  ],
+  "events": [
+    {
+      "type": "request_started",
+      "attemptId": "3fe7eddc-9a7c-418e-ae1e-164448388918",
+      "provider": "p",
+      "model": "selected",
+      "providerBaseUrl": "https://example.test/v1",
+      "requestFingerprint": "367b6dd95fd881e198df86b39c2039743dd05ae770c5ba5d5a5ac642d3cd5aad"
+    },
+    {
+      "type": "error",
+      "error": {
+        "provider": "p",
+        "protocol": "openai",
+        "code": "RESULT_UNKNOWN",
+        "message": "Stream idle timeout: no data received for 80ms",
+        "retryable": false,
+        "raw": {
+          "provider": "p",
+          "protocol": "openai",
+          "code": "timeout",
+          "message": "Stream idle timeout: no data received for 80ms",
+          "retryable": true,
+          "raw": {
+            "name": "StreamIdleTimeoutError"
+          },
+          "userHint": "Stream stalled for provider \"p\". Increase retry.streamIdleTimeoutMs in Settings → Advanced, or check local network/proxy and provider status.",
+          "settingsFix": {
+            "description": "Increase stream idle timeout for this provider.",
+            "configPath": "model.providers.<id>.retry.streamIdleTimeoutMs"
+          }
+        },
+        "userHint": "Stream stalled for provider \"p\". Increase retry.streamIdleTimeoutMs in Settings → Advanced, or check local network/proxy and provider status.",
+        "settingsFix": {
+          "description": "Increase stream idle timeout for this provider.",
+          "configPath": "model.providers.<id>.retry.streamIdleTimeoutMs"
+        },
+        "streamInterruption": {
+          "phase": "empty"
+        }
+      }
+    }
+  ],
+  "sends": 1
+}

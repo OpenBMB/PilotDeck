@@ -137,9 +137,13 @@ test("local gateway records file history and restores it from a legacy-compatibl
   await writeFile(filePath, "before\n", "utf8");
   const sessionKey = "file-history-session";
   const storage = createAgentProjectSessionStorage({ projectRoot: pilotHome, pilotHome, sessionId: sessionKey });
-  await storage.transcript.recordSessionMetadata(sessionKey, "legacy-metadata", {
-    title: "Legacy transcript",
-  });
+  try {
+    await storage.transcript.recordSessionMetadata(sessionKey, "legacy-metadata", {
+      title: "Legacy transcript",
+    });
+  } finally {
+    await storage.dispose();
+  }
 
   let firstTurnId = "";
   const first = createLocalGateway({

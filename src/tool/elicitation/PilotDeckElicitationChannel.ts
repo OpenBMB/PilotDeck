@@ -1,4 +1,5 @@
 import type { InteractionPolicy, InteractionPolicyMode } from "../../interaction/index.js";
+import { logCatch } from "../catchLogging.js";
 
 /**
  * Elicitation channel — abstraction over how a synchronous user prompt is
@@ -85,7 +86,10 @@ export function createElicitationChannelFromAnswerer(
       const result = Promise.resolve().then(() => answerer.answer(request));
       pending.add(result);
       const cleanup = () => pending.delete(result);
-      void result.then(cleanup, cleanup);
+      void result.then(cleanup, (error) => {
+        logCatch("warn", "tool.elicitation.settleAnswer", error);
+        cleanup();
+      });
       return result;
     },
     dispose: async (reason = "elicitation_channel_disposed") => {

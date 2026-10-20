@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { InputQueueState, PreparedQueuedInput } from '../types/queuedInput';
 
@@ -103,6 +104,7 @@ export function useSessionInputQueue({
       try {
         sendMessage({ ...message, requestId, sessionId, provider: 'pilotdeck' });
       } catch (error) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useSessionInputQueue.ts:105", error);
         window.clearTimeout(timeoutId);
         pendingRef.current.delete(requestId);
         resolve({

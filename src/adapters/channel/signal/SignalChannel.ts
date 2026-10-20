@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { CronResultDelivery } from "../../../cron/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
@@ -109,7 +110,7 @@ export class SignalChannel implements ChannelAdapter {
         this.abort?.abort();
         this.abort = null;
         if (this.receivePromise) {
-          try { await this.receivePromise; } catch { /* best effort */ }
+          try { await this.receivePromise; } catch (caughtError) { logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.start:112", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
           this.receivePromise = null;
         }
       },
@@ -132,7 +133,7 @@ export class SignalChannel implements ChannelAdapter {
         });
         if (!res.ok) {
           this.logger?.error?.(
-            `signal: receive HTTP ${res.status}: ${await res.text().catch(() => "")}`,
+            `signal: receive HTTP ${res.status}: ${await res.text().catch((caughtError: unknown) => { logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.runReceiveLoop:135", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ""; })}`,
           );
           await this.sleepBackoff(signal);
           continue;
@@ -152,13 +153,15 @@ export class SignalChannel implements ChannelAdapter {
           carry = lines.pop() ?? "";
           for (const line of lines) {
             void this.parseLine(line).catch((e) => {
-              this.logger?.error?.(`signal: parseLine error: ${e}`);
+              logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.runReceiveLoop:154", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
             });
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.runReceiveLoop:159", e, () => signal.aborted ? "debug" : "error", {}, this.logger);
         if (signal.aborted) break;
-        this.logger?.error?.(`signal: receive stream error: ${e}`);
+
         await this.sleepBackoff(signal);
       }
     }
@@ -173,7 +176,8 @@ export class SignalChannel implements ChannelAdapter {
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(payload) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.parseLine:176", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return;
     }
 
@@ -189,7 +193,8 @@ export class SignalChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(sessionChatId, text, this.gateway);
         if (confirmation) await this.sendReply(sessionChatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`signal: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.parseLine:191", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -215,8 +220,9 @@ export class SignalChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.parseLine:217", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(sessionChatId, answerToken);
-        this.logger?.error?.(`signal: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -265,7 +271,8 @@ export class SignalChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`signal: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.processMessage:267", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -301,12 +308,13 @@ export class SignalChannel implements ChannelAdapter {
           body: JSON.stringify(body),
         });
         if (!res.ok) {
-          const raw = await res.text().catch(() => "");
+          const raw = await res.text().catch((caughtError: unknown) => { logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.sendReply.raw:304", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ""; });
           this.logger?.error?.(`signal: send HTTP ${res.status}: ${raw.slice(0, 500)}`);
           ok = false;
         }
       } catch (e) {
-        this.logger?.error?.(`signal: send failed: ${e}`);
+        logCaughtError("adapters/channel/signal/SignalChannel.SignalChannel.sendReply:308", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         ok = false;
       }
     }

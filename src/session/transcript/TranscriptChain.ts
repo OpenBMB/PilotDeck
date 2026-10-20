@@ -1,4 +1,6 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import type { AgentTranscriptDiagnostic, AgentTranscriptEntry } from "./TranscriptEntry.js";
+import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
 
 export type TranscriptChainNode = {
   entry: AgentTranscriptEntry;
@@ -27,6 +29,15 @@ export type TranscriptChainResult = {
  */
 export function buildConversationChain(entries: AgentTranscriptEntry[]): TranscriptChainResult {
   const diagnostics: AgentTranscriptDiagnostic[] = [];
+  try {
+    validateSessionEventLog(entries);
+  } catch (error) {
+    logCaughtError("src/session/transcript/TranscriptChain.ts:33 buildConversationChain", error, {  });
+    return { chain: [], leaves: [], roots: [], orphans: [], diagnostics: [{
+      code: "transcript_entry_invalid", severity: "error",
+      message: error instanceof Error ? error.message : String(error),
+    }] };
+  }
 
   const hasChainIds = entries.some((entry) => entry.entryId);
   if (!hasChainIds) {
@@ -77,7 +88,7 @@ export function buildConversationChain(entries: AgentTranscriptEntry[]): Transcr
   }
 
   const roots = entries.filter(
-    (entry) => entry.entryId && !childIds.has(entry.entryId) && !entry.parentEntryId,
+    (entry) => entry.entryId && !childIds.has(entry.entryId),
   );
   if (roots.length === 0) {
     // Circular or all-orphan: fall back to first entry with entryId.
@@ -121,16 +132,22 @@ export function buildConversationChain(entries: AgentTranscriptEntry[]): Transcr
   return { chain: longestPath, leaves, roots, orphans, diagnostics };
 }
 
-function findLongestPath(node: TranscriptChainNode): AgentTranscriptEntry[] {
-  if (node.children.length === 0) {
-    return [node.entry];
-  }
-  let best: AgentTranscriptEntry[] = [];
-  for (const child of node.children) {
-    const childPath = findLongestPath(child);
-    if (childPath.length > best.length) {
-      best = childPath;
+function findLongestPath(root: TranscriptChainNode): AgentTranscriptEntry[] {
+  const stack = [{ node: root, depth: 1 }];
+  const parents = new Map<TranscriptChainNode, TranscriptChainNode>();
+  let best = root;
+  let maximumDepth = 1;
+  while (stack.length) {
+    const { node, depth } = stack.pop()!;
+    if (depth > maximumDepth) { best = node; maximumDepth = depth; }
+    for (const child of [...node.children].reverse()) {
+      parents.set(child, node);
+      stack.push({ node: child, depth: depth + 1 });
     }
   }
-  return [node.entry, ...best];
+  const path: AgentTranscriptEntry[] = [];
+  for (let current: TranscriptChainNode | undefined = best; current; current = parents.get(current)) {
+    path.push(current.entry);
+  }
+  return path.reverse();
 }

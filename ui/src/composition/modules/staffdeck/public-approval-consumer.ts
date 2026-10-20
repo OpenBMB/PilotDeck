@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { approvalInboxItem, createPublicApprovalClient, type ApprovalScope, type ApprovalStatus, type PinnedApproval } from './public-approval-client';
 
@@ -45,6 +46,7 @@ export function usePublicApprovalInbox({ scope, readApproverBearer, refreshKey, 
       setStatus(next);
       setError('');
     } catch (cause) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/public-approval-consumer.ts:47", cause);
       if (current !== generation.current || controller.signal.aborted) return;
       setStatus(null);
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -94,6 +96,7 @@ export function usePublicApprovalInbox({ scope, readApproverBearer, refreshKey, 
       inputs.current.onPrepared?.(receipt.message);
       await refresh();
     } catch (cause) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/public-approval-consumer.ts:96", cause);
       if (controller.signal.aborted) return;
       const failure = cause instanceof Error ? cause.message : String(cause);
       setError(failure);

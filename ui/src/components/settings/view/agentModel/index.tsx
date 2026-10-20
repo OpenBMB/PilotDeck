@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { usePilotDeckConfig } from "../../../../hooks/usePilotDeckConfig";
@@ -21,6 +22,7 @@ export default function AgentModelSections({ title }: AgentModelSectionsProps) {
       setFormError(null);
       await commitRaw(configToYamlString(next));
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/settings/view/agentModel/index.tsx:23", caught);
       setFormError(caught instanceof Error ? caught.message : "Failed to save agent model config");
     }
   };

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import fs from 'fs';
 import path from 'path';
 import { resolvePilotHome } from '../utils/pilotPaths.js';
@@ -56,7 +57,8 @@ export function readPermissionSettings(env = process.env) {
   try {
     const raw = fs.readFileSync(getPermissionSettingsPath(env), 'utf8');
     return normalizePermissionSettings(JSON.parse(raw));
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/permissionSettings.js:59", __pilotdeckCaught);
     return { ...DEFAULT_SETTINGS };
   }
 }

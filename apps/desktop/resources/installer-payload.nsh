@@ -72,6 +72,7 @@
 !macro PilotDeckCheckUninstall
   ${If} ${Errors}
   ${OrIf} $R0 != 0
+    DetailPrint "pilotdeck.catch level=warn operation=desktop.installer.uninstallPrevious"
     !insertmacro PilotDeckDiscard
     MessageBox MB_OK|MB_ICONEXCLAMATION "Unable to remove the previous version. Installation stopped; see details below." /SD IDOK
     SetErrorLevel 2

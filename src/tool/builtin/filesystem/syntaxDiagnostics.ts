@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 import path from "node:path";
 import { parse as parseCsv } from "csv-parse/sync";
 import { parseFragment as parseHtmlFragment, type ParserError } from "parse5";
@@ -89,7 +90,7 @@ export async function formatSyntaxDiagnostics(
         `- L${diagnostic.line}:${diagnostic.column} error: ${diagnostic.message}`
       ),
     ].join("\n");
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.builtin.filesystem.syntaxDiagnostics.formatSyntaxDiagnostics.catch92", caughtError);
     return undefined;
   }
 }
@@ -132,7 +133,7 @@ function collectJsonDiagnostics(content: string): SyntaxDiagnostic[] {
   try {
     JSON.parse(content);
     return [];
-  } catch (error) {
+  } catch (error) { logCatch("debug", "tool.builtin.filesystem.syntaxDiagnostics.collectJsonDiagnostics.catch135", error);
     const rawMessage = error instanceof Error ? error.message : "Invalid JSON.";
     const position = parseJsonErrorPosition(rawMessage) ?? content.length;
     const explicitLocation = parseJsonLineColumn(rawMessage);
@@ -149,7 +150,7 @@ async function collectTypeScriptDiagnostics(
   content: string,
   extension: string,
 ): Promise<SyntaxDiagnostic[]> {
-  const ts = await import("typescript").catch(() => undefined);
+  const ts = await import("typescript").catch((caughtError) => { logCatch("debug", "tool.builtin.filesystem.syntaxDiagnostics.ts.catch152", caughtError); return undefined; });
   if (!ts) {
     return [];
   }
@@ -256,7 +257,7 @@ function collectCsvDiagnostics(content: string, extension: string): SyntaxDiagno
       skip_empty_lines: true,
     });
     return [];
-  } catch (error) {
+  } catch (error) { logCatch("debug", "tool.builtin.filesystem.syntaxDiagnostics.collectCsvDiagnostics.catch259", error);
     const record = isRecord(error) ? error : {};
     return [{
       line: positiveInteger(record.lines) ?? 1,
@@ -420,7 +421,7 @@ async function runChecker(
       stderr: result.stderr.slice(0, MAX_CHECKER_OUTPUT_BYTES),
       timedOut: result.timedOut,
     };
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.filesystem.syntaxDiagnostics.runChecker.catch423", caughtError, {}, ["ENOENT"]);
     return undefined;
   }
 }
@@ -460,7 +461,7 @@ function parseJsonObject(text: string): Record<string, unknown> | undefined {
   try {
     const parsed = JSON.parse(text);
     return isRecord(parsed) ? parsed : undefined;
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.builtin.filesystem.syntaxDiagnostics.parseJsonObject.catch463", caughtError);
     return undefined;
   }
 }

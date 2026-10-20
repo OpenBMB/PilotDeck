@@ -67,6 +67,7 @@ cmd_check() {
     fi
   fi
   if ! soffice_path="$(find_soffice)"; then
+    printf '%s\n' 'pilotdeck.catch level=debug operation=docx.check.soffice' >&2 || :
     soffice_path=""
   fi
   printf '{"status":"%s","code":"%s","python":%s,"python_path":"%s","dependencies":%s,"venv":"%s","libreoffice":%s,"libreoffice_path":"%s","render_available":%s}\n' \
@@ -112,6 +113,7 @@ case "${1:-}" in
   ""|-h|--help|help)
     py=""
     if ! py="$(find_python)"; then
+      printf '%s\n' 'pilotdeck.catch level=debug operation=docx.help.python' >&2 || :
       py=""
     fi
     if [[ -n "$py" ]]; then
@@ -122,6 +124,7 @@ case "${1:-}" in
   *)
     py=""
     if ! py="$(find_python)"; then
+      printf '%s\n' 'pilotdeck.catch level=debug operation=docx.command.python' >&2 || :
       py=""
     fi
     if [[ -z "$py" ]] || ! "$py" -c 'import docx, lxml, fitz' >/dev/null 2>&1; then
@@ -130,6 +133,7 @@ case "${1:-}" in
     fi
     soffice_path=""
     if ! soffice_path="$(find_soffice)"; then
+      printf '%s\n' 'pilotdeck.catch level=debug operation=docx.command.soffice' >&2 || :
       soffice_path=""
     fi
     export DOCX_SKILL_SOFFICE="$soffice_path"

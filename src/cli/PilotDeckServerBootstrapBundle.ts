@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 export type PilotDeckServerBootstrapBundleOptions = {
   automation: { start(): Promise<unknown>; stop(): Promise<void> };
   disposeGateway: () => void | Promise<void>;
@@ -22,6 +23,7 @@ export class PilotDeckServerBootstrapBundle {
     try {
       await this.options.automation.start();
     } catch (error) {
+      logCaughtError("cli/PilotDeckServerBootstrapBundle.PilotDeckServerBootstrapBundle.startAutomation:24", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       await this.rollback();
       throw error;
     }
@@ -32,6 +34,7 @@ export class PilotDeckServerBootstrapBundle {
     try {
       return await operation();
     } catch (error) {
+      logCaughtError("cli/PilotDeckServerBootstrapBundle.PilotDeckServerBootstrapBundle.run:34", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       await this.rollback();
       throw error;
     }
@@ -59,7 +62,7 @@ export class PilotDeckServerBootstrapBundle {
     try {
       await dispose();
     } catch (error) {
-      this.options.warn(message, error);
+      logCaughtError("cli/PilotDeckServerBootstrapBundle.ts:65", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.options.warn(message, error) });
     }
   }
 

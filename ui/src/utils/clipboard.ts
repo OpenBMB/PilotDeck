@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 function fallbackCopyToClipboard(text: string): boolean {
   if (!text || typeof document === 'undefined') {
     return false;
@@ -17,7 +18,8 @@ function fallbackCopyToClipboard(text: string): boolean {
   let copied = false;
   try {
     copied = document.execCommand('copy');
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/clipboard.ts:20", __pilotdeckCaught);
     copied = false;
   } finally {
     document.body.removeChild(textarea);
@@ -38,7 +40,8 @@ export async function copyHtmlToClipboard(html: string, text: string): Promise<b
       })]);
       return true;
     }
-  } catch { /* Fall back to text if rich clipboard access is unavailable. */ }
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/clipboard.ts:41", __pilotdeckCaught); /* Fall back to text if rich clipboard access is unavailable. */ }
   return copyTextToClipboard(text);
 }
 
@@ -59,7 +62,8 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
       await navigator.clipboard.writeText(text);
       copied = true;
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/clipboard.ts:62", __pilotdeckCaught);
     copied = false;
   }
 

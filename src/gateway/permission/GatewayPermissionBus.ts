@@ -47,6 +47,7 @@ export class GatewayPermissionBus {
   private readonly bySession = new Map<string, Map<string, GatewayPermissionPending>>();
   private readonly registrations = new WeakMap<object, () => void>();
   private readonly reconnectRegistrations = new WeakMap<object, InteractionReconnectRegistration>();
+  private disposed = false;
 
   constructor(private readonly reconnectPort: InteractionReconnectPort = createNativeInteractionReconnectPort()) {}
 
@@ -55,6 +56,7 @@ export class GatewayPermissionBus {
     entry: GatewayPermissionPending,
     options: { payload?: unknown } = {},
   ): GatewayPermissionRegistration {
+    if (this.disposed) throw new Error("Gateway permission bus is disposed.");
     let bucket = this.bySession.get(sessionKey);
     if (!bucket) {
       bucket = new Map();
@@ -152,6 +154,7 @@ export class GatewayPermissionBus {
 
   /** Resolve every pending approval as a deny before the Gateway owner exits. */
   dispose(reason = "gateway_disposed"): void {
+    this.disposed = true;
     for (const sessionKey of [...this.bySession.keys()]) {
       this.denySession(sessionKey, reason);
     }

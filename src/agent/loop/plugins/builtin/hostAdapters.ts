@@ -4,11 +4,11 @@ import { findLifecycleBlock, findToolLifecycleBlock } from "../../lifecycleDispa
 import { readRequestedMode } from "../../tools/toolExecution.js";
 import { createModelRequestFailedStatus, createLifecycleBlockedStatus } from "../../../status/agentLoopStatus.js";
 import { agentError } from "../../../protocol/errors.js";
+import { hostLifecycleHook } from "./hostLifecycleBinding.js";
 
 export function hostAdapters(env: ModelRecoveryDependencies, ids: string[]): LoopPlugin[] {
-  let signal: AbortSignal | undefined;
-  const lifecycle = (event: Parameters<typeof env.lifecycle.dispatchLifecycle>[1], payload: (view: Parameters<LoopHandler<LoopStage>>[0]) => Record<string, unknown>): LoopHandler<LoopStage> => async view => {
-    const result = await env.lifecycle.dispatchLifecycle({ ...structuredClone(view.input), execution: { abortSignal: signal } } as never, event, structuredClone(payload(view)));
+  const lifecycle = (stage: LoopStage, event: Parameters<typeof env.lifecycle.dispatchLifecycle>[1], payload: (view: Parameters<LoopHandler<LoopStage>>[0]) => Record<string, unknown>): LoopHandler<LoopStage> => hostLifecycleHook(stage, async (view, input) => {
+    const result = await env.lifecycle.dispatchLifecycle(input, event, structuredClone(payload(view)));
     const block = findLifecycleBlock(result);
     const action: LoopAction = { effects: result.messages.length ? [{ type: "appendContext", messages: result.messages }] : [] };
     if (event === "Stop") action.effects!.push({ type: "event", event: { type: "stop_requested", sessionId: view.sessionId, turnId: view.turnId } });
@@ -24,30 +24,30 @@ export function hostAdapters(env: ModelRecoveryDependencies, ids: string[]): Loo
       action.decision = { type: "stop", reason: block.reason, termination: { type: "error", stopReason: "tool_error", completedAt: env.now().toISOString(), errors: [error] } };
     }
     return action;
-  };
+  });
   return [
-    { id: "host.lifecycle", apiVersion: 2, create: context => { signal = context.signal; return ({
+    { id: "host.lifecycle", apiVersion: 2, create: () => ({
       order: { beforeRequest: { before: ids }, beforeComplete: { after: ids }, modelError: { after: ids } },
       hooks: {
-        beforeRequest: lifecycle("BeforeRequestPreparation", v => ({ turnId: v.turnId, messages: v.messages })),
-        instructionsLoaded: lifecycle("InstructionsLoaded", v => ({ hasSystemPrompt: !!v.request?.systemPrompt })),
-        requestBuilt: lifecycle("PreModelRequest", v => ({ provider: v.request?.provider, model: v.request?.model })),
-        afterInvocation: lifecycle("PostModelInvocation", v => ({ turnId: v.turnId, runId: v.runId, ...(v.accounting ? { accounting: v.accounting } : {}) })),
-        modelError: async function* (v) {
+        beforeRequest: lifecycle("beforeRequest", "BeforeRequestPreparation", v => ({ turnId: v.turnId, messages: v.messages })),
+        instructionsLoaded: lifecycle("instructionsLoaded", "InstructionsLoaded", v => ({ hasSystemPrompt: !!v.request?.systemPrompt })),
+        requestBuilt: lifecycle("requestBuilt", "PreModelRequest", v => ({ provider: v.request?.provider, model: v.request?.model })),
+        afterInvocation: lifecycle("afterInvocation", "PostModelInvocation", v => ({ turnId: v.turnId, runId: v.runId, ...(v.accounting ? { accounting: v.accounting } : {}) })),
+        modelError: hostLifecycleHook("modelError", async function* (v, input) {
           const failure = v.error ?? (v.response?.error ? { message: v.response.error.message, details: v.response.error } : undefined);
           if (!failure) return {};
           const message = failure.message;
           const hookError = failure.details ?? message;
-          await env.lifecycle.dispatchLifecycle(v.input as never, "StopFailure", { error: hookError });
+          await env.lifecycle.dispatchLifecycle(input, "StopFailure", { error: hookError });
           yield { type: "event", event: { type: "stop_failure", sessionId: v.sessionId, turnId: v.turnId, error: message } };
           const error = agentError("agent_model_error", message, failure.details, failure.details?.userHint);
           const termination = { type: "error" as const, stopReason: "model_error" as const, completedAt: env.now().toISOString(), errors: [error], includeStructuredOutput: false };
           yield { type: "status", status: createModelRequestFailedStatus({ error, modelError: structuredClone(failure.details) as import("../../../../model/index.js").CanonicalModelError | undefined }) };
           return { decision: { type: "stop", reason: message, termination } };
-        },
-        beforeComplete: lifecycle("Stop", v => ({ stopHookActive: false, lastAssistantMessage: v.finalMessage?.content.filter(b => b.type === "text").map(b => b.text).join("") ?? "" })),
+        }),
+        beforeComplete: lifecycle("beforeComplete", "Stop", v => ({ stopHookActive: false, lastAssistantMessage: v.finalMessage?.content.filter(b => b.type === "text").map(b => b.text).join("") ?? "" })),
       },
-    }); } },
+    }) },
     { id: "host.tool-results", apiVersion: 2, create: () => ({ order: { afterToolCommit: { before: ids } }, hooks: {
       afterToolCommit: async function* (view) {
         for (const result of view.results ?? []) {

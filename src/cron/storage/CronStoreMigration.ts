@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import {
   copyFile,
   mkdir,
@@ -110,6 +111,7 @@ async function readSnapshots(projectsDir: string): Promise<StoreSnapshot[]> {
   try {
     entries = await readdir(projectsDir, { withFileTypes: true });
   } catch (error) {
+    logCaughtError("src/cron/storage/CronStoreMigration.ts:112 readSnapshots", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
@@ -136,6 +138,7 @@ async function readTasks(
     }
     return { tasks: parsed.tasks, taskFileWritable: true };
   } catch (error) {
+    logCaughtError("src/cron/storage/CronStoreMigration.ts:138 readTasks", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { tasks: [], taskFileWritable: true };
     }
@@ -148,6 +151,7 @@ async function readRuns(path: string): Promise<Pick<StoreSnapshot, "runs" | "inv
   try {
     raw = await readFile(path, "utf-8");
   } catch (error) {
+    logCaughtError("src/cron/storage/CronStoreMigration.ts:150 readRuns", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       return { runs: [], invalidRunLines: [] };
     }
@@ -164,7 +168,8 @@ async function readRuns(path: string): Promise<Pick<StoreSnapshot, "runs" | "inv
       } else {
         invalidRunLines.push(line);
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/cron/storage/CronStoreMigration.ts:167 readRuns", caughtError, {  });
       invalidRunLines.push(line);
     }
   }
@@ -298,6 +303,7 @@ async function migrateRunEvents(
       try {
         sourceRaw = await readFile(sourcePath, "utf-8");
       } catch (error) {
+        logCaughtError("src/cron/storage/CronStoreMigration.ts:300 migrateRunEvents", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         throw error;
       }
@@ -305,16 +311,15 @@ async function migrateRunEvents(
       try {
         targetRaw = await readFile(targetPath, "utf-8");
       } catch (error) {
+        logCaughtError("src/cron/storage/CronStoreMigration.ts:307 migrateRunEvents", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
       const merged = mergeJsonLines(targetRaw, sourceRaw);
       await atomicWrite(targetPath, merged);
       await unlink(sourcePath).catch((error: NodeJS.ErrnoException) => {
+        logCaughtError("src/cron/storage/CronStoreMigration.ts:312 migrateRunEvents", error, {  }, { logger: logger });
         if (error.code !== "ENOENT") {
-          logger?.warn("cron migration could not remove source run event file", {
-            sourcePath,
-            error: error.message,
-          });
+
         }
       });
     }
@@ -404,10 +409,11 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   try {
     await rename(tempPath, path);
   } catch (error) {
+    logCaughtError("src/cron/storage/CronStoreMigration.ts:406 atomicWrite", error, {  });
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "EPERM" || code === "EACCES") {
       await copyFile(tempPath, path);
-      await unlink(tempPath).catch(() => undefined);
+      await unlink(tempPath).catch((caughtError: unknown) => { logCaughtError("src/cron/storage/CronStoreMigration.ts:410 atomicWrite", caughtError, {  }); return undefined; });
       return;
     }
     throw error;
@@ -429,16 +435,18 @@ async function acquireMigrationLock(
         await rm(lockPath, { force: true });
       };
     } catch (error) {
+      logCaughtError("src/cron/storage/CronStoreMigration.ts:431 acquireMigrationLock", error, {  }, { logger: logger });
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       let age: number;
       try {
         age = Date.now() - (await stat(lockPath)).mtimeMs;
       } catch (statError) {
+        logCaughtError("src/cron/storage/CronStoreMigration.ts:436 acquireMigrationLock", statError, {  }, { expected: (statError as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
         if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue;
         throw statError;
       }
       if (age > LOCK_STALE_MS) {
-        logger?.warn("cron store migration removed a stale lock", { lockPath, ageMs: age });
+
         await rm(lockPath, { force: true });
         continue;
       }

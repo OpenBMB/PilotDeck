@@ -7,6 +7,11 @@ export function createDurableModelInvokerPort(
   recordingSessionId?: string,
 ): ModelInvokerPort {
   return {
+    ...(delegate.usageMode ? { usageMode: delegate.usageMode } : {}),
+    ...(delegate.preparedUsageModes ? { preparedUsageModes: delegate.preparedUsageModes } : {}),
+    ...(typeof delegate.queryInvocationAccounting === "function"
+      ? { queryInvocationAccounting: delegate.queryInvocationAccounting.bind(delegate) }
+      : {}),
     validateSelection: delegate.validateSelection?.bind(delegate),
     settleInvocation: delegate.settleInvocation?.bind(delegate),
     prepare: (input) => delegate.prepare(input),

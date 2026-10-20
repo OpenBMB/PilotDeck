@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useState, type ReactNode, type JSX } from 'react';
 import CodeBlock from './FormalCodeBlock';
 const CHAT_MARKDOWN_IMAGE_LINK_CLASS =
@@ -49,7 +50,8 @@ function safeExternalHttpUrl(value: string): string | null {
     const parsed = new URL(value);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
     return parsed.href;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/FormalMarkdown.tsx:52", __pilotdeckCaught);
     return null;
   }
 }

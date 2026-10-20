@@ -240,6 +240,8 @@ export {
   type ContextMemoryMessage,
   type MemoryCaptureTurnInput,
   type MemoryDiagnostic,
+  type MemoryModelCall,
+  type MemoryModelExecution,
   type MemoryResolver,
   type MemoryRetrieveInput,
   type MemoryRetrieveResult,

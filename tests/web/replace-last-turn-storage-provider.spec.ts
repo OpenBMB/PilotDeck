@@ -155,6 +155,17 @@ function createInMemoryReplacementProvider(): {
   prepareCalls: Array<{ sessionId: string; replacementTurnId: string }>;
   entriesFor(sessionId: string): import("../../src/session/index.js").AgentTranscriptEntry[];
 } {
+  class ReplacementPersistence extends InMemorySessionPersistence {
+    private records: import("../../src/session/index.js").AgentTranscriptEntry[] = [];
+
+    override get entries() { return structuredClone(this.records); }
+    override async append(entry: import("../../src/session/index.js").AgentTranscriptEntry) {
+      this.records.push(structuredClone(entry));
+    }
+    replace(entries: readonly import("../../src/session/index.js").AgentTranscriptEntry[]) {
+      this.records = structuredClone([...entries]);
+    }
+  }
   const backends = new Map<string, ProjectSessionStorageBackends>();
   const transactions = new Map<string, {
     sessionId: string;
@@ -166,7 +177,7 @@ function createInMemoryReplacementProvider(): {
     let selected = backends.get(sessionId);
     if (!selected) {
       selected = {
-        persistence: new InMemorySessionPersistence(),
+        persistence: new ReplacementPersistence(),
         projectionCheckpointStore: new InMemorySessionProjectionCheckpointStore(),
       };
       backends.set(sessionId, selected);
@@ -174,8 +185,8 @@ function createInMemoryReplacementProvider(): {
     return selected;
   };
   const replaceEntries = (sessionId: string, entries: readonly import("../../src/session/index.js").AgentTranscriptEntry[]) => {
-    const persistence = backend(sessionId).persistence as InMemorySessionPersistence;
-    persistence.entries.splice(0, persistence.entries.length, ...entries.map((entry) => structuredClone(entry)));
+    const persistence = backend(sessionId).persistence as ReplacementPersistence;
+    persistence.replace(entries);
   };
   const replacementPort: ProjectSessionReplacementPort & { recoveryCalls: number } = {
     recoveryCalls: 0,

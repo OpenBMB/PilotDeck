@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useTranslation } from 'react-i18next';
 import React from 'react';
 import type { SubagentChildTool } from '../../types/types';
@@ -16,7 +17,8 @@ interface SubagentContainerProps {
 
 const getCompactToolDisplay = (toolName: string, toolInput: unknown): string => {
   const input = typeof toolInput === 'string' ? (() => {
-    try { return JSON.parse(toolInput); } catch { return {}; }
+    try { return JSON.parse(toolInput); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/SubagentContainer.tsx:19", __pilotdeckCaught); return {}; }
   })() : (toolInput || {});
 
   switch (toolName) {
@@ -48,7 +50,8 @@ export const SubagentContainer: React.FC<SubagentContainerProps> = ({
 }) => {
   const { t } = useTranslation('common');
   const parsedInput = typeof toolInput === 'string' ? (() => {
-    try { return JSON.parse(toolInput); } catch { return {}; }
+    try { return JSON.parse(toolInput); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/SubagentContainer.tsx:51", __pilotdeckCaught); return {}; }
   })() : (toolInput || {});
 
   const subagentType = parsedInput?.subagent_type || parsedInput?.subagentType || 'Agent';
@@ -170,7 +173,8 @@ export const SubagentContainer: React.FC<SubagentContainerProps> = ({
                       content = textParts.join('\n');
                     }
                   }
-                } catch {
+                } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/SubagentContainer.tsx:173", __pilotdeckCaught);
                   // Not JSON, use as-is
                 }
               } else if (Array.isArray(content)) {

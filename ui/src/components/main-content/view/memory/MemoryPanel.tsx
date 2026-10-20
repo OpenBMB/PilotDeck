@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useRef } from 'react';
 import type { Project } from '../../../../types/app';
@@ -58,7 +59,8 @@ export default function MemoryPanel({ selectedProject }: MemoryPanelProps) {
     try {
       const doc = frame.current?.contentDocument;
       if (doc) applyMemoryAppearance(doc, lightAppearance, isDarkMode, document.documentElement.hasAttribute('data-reduced-motion'));
-    } catch { /* Never access external documents if a dashboard navigates away. */ }
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/memory/MemoryPanel.tsx:61", __pilotdeckCaught); /* Never access external documents if a dashboard navigates away. */ }
   }, [isDarkMode, lightAppearance]);
   useEffect(() => {
     syncAppearance();

@@ -112,7 +112,7 @@ test("non-streaming complete keeps the default retry delay linear and unjittered
     const response = await complete(createRequest(), config, {
       fetch: async () => {
         requests += 1;
-        if (requests === 1) throw new Error("ECONNRESET while connecting");
+        if (requests === 1) throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
         return new Response(JSON.stringify({
           choices: [{ message: { role: "assistant", content: "recovered" }, finish_reason: "stop" }],
         }), { headers: { "content-type": "application/json" } });
@@ -149,7 +149,7 @@ test("stream request setup uses the stream timeout instead of provider timeout",
   assert.equal(events.some((event) => event.type === "error"), false);
 });
 
-test("retries an interrupted stream only before the first content event", async () => {
+test("an interrupted stream before content is unknown and is not resent", async () => {
   const config = createConfig();
   let requests = 0;
   const events = await collect(streamModel(createRequest(), config, {
@@ -159,11 +159,11 @@ test("retries an interrupted stream only before the first content event", async 
     },
   }));
 
-  assert.equal(requests, 2);
-  assert.equal(events.some((event) => event.type === "error"), false);
+  assert.equal(requests, 1);
+  assert.equal(events.find((event) => event.type === "error")?.error.code, "RESULT_UNKNOWN");
 });
 
-test("retries the original request when LLMCenter closes an empty stream", async () => {
+test("LLMCenter closing an empty stream does not authorize a resend", async () => {
   const config = createConfig();
   let requests = 0;
   const events = await collect(streamModel(createRequest(), config, {
@@ -173,11 +173,11 @@ test("retries the original request when LLMCenter closes an empty stream", async
     },
   }));
 
-  assert.equal(requests, 2);
-  assert.equal(events.some((event) => event.type === "error"), false);
+  assert.equal(requests, 1);
+  assert.equal(events.find((event) => event.type === "error")?.error.code, "RESULT_UNKNOWN");
 });
 
-test("continues a pure text stream after interruption", async () => {
+test("preserves interrupted text without constructing a continuation request", async () => {
   const config = createConfig();
   const requestBodies: Array<Record<string, unknown>> = [];
   const events = await collect(streamModel(createRequest(), config, {
@@ -189,14 +189,12 @@ test("continues a pure text stream after interruption", async () => {
     },
   }));
 
-  assert.equal(requestBodies.length, 2);
-  const messages = requestBodies[1]!.messages as Array<{ role: string; content: string }>;
-  assert.equal(messages.at(-2)?.role, "assistant");
-  assert.equal(messages.at(-2)?.content, "partial");
-  assert.equal(events.some((event) => event.type === "error"), false);
+  assert.equal(requestBodies.length, 1);
+  assert.equal(events.filter(event => event.type === "text_delta").map(event => event.text).join(""), "partial");
+  assert.equal(events.find(event => event.type === "error")?.error.code, "RESULT_UNKNOWN");
 });
 
-test("continues a pure text stream after an LLMCenter premature close", async () => {
+test("preserves text on an LLMCenter premature close without continuation", async () => {
   const config = createConfig();
   const requestBodies: Array<Record<string, unknown>> = [];
   const events = await collect(streamModel(createRequest(), config, {
@@ -208,13 +206,12 @@ test("continues a pure text stream after an LLMCenter premature close", async ()
     },
   }));
 
-  assert.equal(requestBodies.length, 2);
-  const messages = requestBodies[1]!.messages as Array<{ role: string; content: string }>;
-  assert.equal(messages.at(-2)?.content, "partial");
-  assert.equal(events.some((event) => event.type === "error"), false);
+  assert.equal(requestBodies.length, 1);
+  assert.equal(events.filter(event => event.type === "text_delta").map(event => event.text).join(""), "partial");
+  assert.equal(events.find(event => event.type === "error")?.error.code, "RESULT_UNKNOWN");
 });
 
-test("continues literal tool examples as text across an interruption", async () => {
+test("literal tool examples remain partial text on an unknown interruption", async () => {
   const config = createConfig();
   const requestBodies: Array<Record<string, unknown>> = [];
   const prefix = '<tool_call>{"name":"write_file","arguments":{"path":"example.mjs"';
@@ -229,15 +226,13 @@ test("continues literal tool examples as text across an interruption", async () 
     },
   }));
 
-  assert.equal(requestBodies.length, 2);
-  const messages = requestBodies[1]!.messages as Array<{ role: string; content: string }>;
-  assert.equal(messages.at(-2)?.role, "assistant");
-  assert.equal(messages.at(-2)?.content, prefix);
-  assert.equal(events.some((event) => event.type === "error" || event.type === "tool_call_end"), false);
-  assert.equal(events.filter((event) => event.type === "text_delta").map((event) => event.text).join(""), prefix + suffix);
+  assert.equal(requestBodies.length, 1);
+  assert.equal(events.some(event => event.type === "tool_call_end"), false);
+  assert.equal(events.find(event => event.type === "error")?.error.code, "RESULT_UNKNOWN");
+  assert.equal(events.filter((event) => event.type === "text_delta").map((event) => event.text).join(""), prefix);
 });
 
-test("retains partial text if its continuation disconnects before output", async () => {
+test("retains partial text without admitting an empty continuation", async () => {
   const config = createConfig({ streamMaxRetries: 1 });
   let requests = 0;
   const events = await collect(streamModel(createRequest(), config, {
@@ -250,11 +245,12 @@ test("retains partial text if its continuation disconnects before output", async
   }));
 
   const error = events.find((event): event is Extract<CanonicalModelEvent, { type: "error" }> => event.type === "error");
-  assert.equal(requests, 2);
+  assert.equal(requests, 1);
+  assert.equal(error?.error.code, "RESULT_UNKNOWN");
   assert.equal(error?.error.streamInterruption?.phase, "text");
 });
 
-test("retains partial text when its continuation receives a terminal HTTP error", async () => {
+test("partial unknown prevents a continuation even if a later endpoint would reject", async () => {
   const config = createConfig({ streamMaxRetries: 1 });
   let requests = 0;
   const events = await collect(streamModel(createRequest(), config, {
@@ -267,12 +263,12 @@ test("retains partial text when its continuation receives a terminal HTTP error"
   }));
 
   const error = events.find((event): event is Extract<CanonicalModelEvent, { type: "error" }> => event.type === "error");
-  assert.equal(requests, 2);
-  assert.equal(error?.error.code, "rate_limit_error");
+  assert.equal(requests, 1);
+  assert.equal(error?.error.code, "RESULT_UNKNOWN");
   assert.equal(error?.error.streamInterruption?.phase, "text");
 });
 
-test("retains partial text when continuation setup fails", async () => {
+test("partial unknown never admits another request setup", async () => {
   const config = createConfig({ streamMaxRetries: 1 });
   let requests = 0;
   const events = await collect(streamModel(createRequest(), config, {
@@ -286,7 +282,8 @@ test("retains partial text when continuation setup fails", async () => {
   }));
 
   const error = events.find((event): event is Extract<CanonicalModelEvent, { type: "error" }> => event.type === "error");
-  assert.equal(requests, 2);
+  assert.equal(requests, 1);
+  assert.equal(error?.error.code, "RESULT_UNKNOWN");
   assert.equal(error?.error.streamInterruption?.phase, "text");
 });
 
@@ -366,7 +363,7 @@ test("Google idle watchdog interrupts a stalled iterator", async () => {
   }));
 
   const error = events.find((event): event is Extract<CanonicalModelEvent, { type: "error" }> => event.type === "error");
-  assert.equal(error?.error.code, "timeout");
+  assert.equal(error?.error.code, "RESULT_UNKNOWN");
   assert.equal(error?.error.settingsFix?.configPath, "model.providers.<id>.retry.streamIdleTimeoutMs");
 });
 
@@ -388,7 +385,7 @@ test("Google recovers a stream ending without a finish event", async () => {
   assert.equal(events.some((event) => event.type === "message_end"), false);
 });
 
-test("Google continues literal tool examples as text across an interruption", async () => {
+test("Google retains literal tool examples as partial text without continuation", async () => {
   const config = createGoogleConfig({ streamMaxRetries: 1 });
   let requests = 0;
   const prefix = '<tool_call>{"name":"write_file","arguments":{"path":"example.mjs"';
@@ -412,9 +409,10 @@ test("Google continues literal tool examples as text across an interruption", as
 
   const events = await collect(streamModel(createRequest(), config, { googleClientFactory }));
 
-  assert.equal(requests, 2);
-  assert.equal(events.some((event) => event.type === "error" || event.type === "tool_call_end"), false);
-  assert.equal(events.filter((event) => event.type === "text_delta").map((event) => event.text).join(""), prefix + suffix);
+  assert.equal(requests, 1);
+  assert.equal(events.some(event => event.type === "tool_call_end"), false);
+  assert.equal(events.find(event => event.type === "error")?.error.code, "RESULT_UNKNOWN");
+  assert.equal(events.filter((event) => event.type === "text_delta").map((event) => event.text).join(""), prefix);
 });
 
 test("Google stops reading once it emits a terminal event", async () => {

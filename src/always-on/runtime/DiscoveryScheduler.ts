@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { existsSync } from "node:fs";
 import { DEFAULT_IGNORE_GLOBS, DEFAULT_MAX_PLANS_PER_CYCLE, type AlwaysOnConfig } from "../config/parseAlwaysOnConfig.js";
 import { AlwaysOnError } from "../protocol/errors.js";
@@ -62,7 +63,7 @@ export class DiscoveryScheduler {
     this.watcher?.stop();
     this.watcher = undefined;
     if (this.tickInProgress) {
-      await this.tickInProgress.catch(() => undefined);
+      await this.tickInProgress.catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryScheduler.ts:65 DiscoveryScheduler.stop", caughtError, { projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
   }
 
@@ -78,9 +79,8 @@ export class DiscoveryScheduler {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.tickInProgress = this.tick().catch((error: unknown) => {
-        this.deps.logger.warn("always-on tick failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logCaughtError("src/always-on/runtime/DiscoveryScheduler.ts:80 DiscoveryScheduler.scheduleNextTick", error, { projectKey: this.deps.projectKey }, { logger: this.deps.logger });
+
       }) as Promise<void>;
       void this.tickInProgress.then(() => {
         this.tickInProgress = undefined;
@@ -156,10 +156,8 @@ export class DiscoveryScheduler {
       }
       return { outcome: "fired" };
     } catch (error) {
-      this.deps.logger.warn("always-on fire crashed", {
-        runId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      logCaughtError("src/always-on/runtime/DiscoveryScheduler.ts:158 DiscoveryScheduler.tick", error, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger });
+
       const code = error instanceof AlwaysOnError ? error.code : "internal";
       throw new AlwaysOnError(
         code === "internal" ? "internal" : code,
@@ -182,7 +180,8 @@ export class DiscoveryScheduler {
         void this.handleSignal();
       },
       onError: (error) => {
-        this.deps.logger.warn("always-on signal watcher error", { error: error.message });
+        logCaughtError("DiscoveryScheduler signal watcher error", error,
+          { projectKey: this.deps.projectKey }, { logger: this.deps.logger });
         this.disposeWatcher();
       },
     });

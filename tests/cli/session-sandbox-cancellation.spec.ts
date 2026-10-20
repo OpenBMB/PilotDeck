@@ -9,6 +9,8 @@ import { DEFAULT_MODEL_CAPABILITIES } from "../../src/model/protocol/capabilitie
 import type { ModelRuntime } from "../../src/model/ModelRuntime.js";
 import type { CanonicalModelEvent, CanonicalModelRequest } from "../../src/model/protocol/canonical.js";
 import type { GatewayEvent } from "../../src/gateway/protocol/types.js";
+import { getPilotProjectChatDir } from "../../src/pilot/index.js";
+import { saveNativeTranscriptEvidence } from "../tool/D-native-transcript-evidence.js";
 
 class CancellationModel implements ModelRuntime {
   private readonly stages = new Map<string, number>();
@@ -51,6 +53,7 @@ test("Gateway cancellation preserves B and resumes A without replaying an uncert
     cgroupV2Root: process.env.PILOTDECK_NSJAIL_CGROUP_ROOT });
   const local = createLocalGateway({ projectRoot: project, pilotHome: project, fallbackProjectRoot: project,
     permissionMode: "bypassPermissions", sessionExecutionProvider: provider, sessionExecutionStorageRoot: sessions,
+    sessionTitleProviderFactory: () => ({ providerId: "fixture-null", generate: async () => null }),
     __testModelFactory: () => new CancellationModel() });
   const events: Record<string, GatewayEvent[]> = {};
   const submit = async (sessionKey: string, message: string) => {
@@ -63,6 +66,18 @@ test("Gateway cancellation preserves B and resumes A without replaying an uncert
   const startedAt = new Date().toISOString();
   const sandboxKey = Buffer.from("a").toString("base64url");
   const counter = join(sessions, sandboxKey, "workspace", "counter");
+  const artifacts = process.env.PILOTDECK_ACCEPTANCE_ARTIFACT_DIR;
+  const evidenceErrors: Array<{ stage: string; error: string }> = [];
+  const snapshot = async (stage: string) => {
+    if (!artifacts) return;
+    try {
+      await saveNativeTranscriptEvidence({ chatDir: getPilotProjectChatDir(project, project),
+        artifactDir: artifacts, stage, temporaryRoot: root });
+    } catch (error) {
+      evidenceErrors.push({ stage, error: String(error) });
+      console.error("Native transcript evidence failed; retaining temporary root", stage, root, error);
+    }
+  };
   try {
     const a = submit("a", "LONG");
     const b = submit("b", "SHORT");
@@ -71,29 +86,34 @@ test("Gateway cancellation preserves B and resumes A without replaying an uncert
       assert.ok(attempt < 600, "A side effect did not start");
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    await snapshot("before-abort");
     await local.gateway.abortTurn({ sessionKey: "a", reason: "fixture response lost after observed write" });
     const [aEvents, bEvents] = await Promise.all([a, b]);
+    await snapshot("after-cancel-before-close");
     assert.ok(bEvents.some((event) => event.type === "turn_completed" && event.finishReason === "completed"), JSON.stringify(bEvents));
     assert.ok(aEvents.some((event) => event.type === "turn_completed" && event.finishReason !== "completed"), JSON.stringify(aEvents));
     await local.gateway.closeSession({ sessionKey: "a", reason: "resume uncertain result" });
+    await snapshot("before-recovery");
     const resumed = await submit("a", "RECOVER");
+    await snapshot("after-recovery");
     assert.ok(resumed.some((event) => event.type === "turn_completed" && event.finishReason === "completed"), JSON.stringify(resumed));
     assert.match(JSON.stringify(resumed), /RECOVERED_ONCE/);
     assert.equal(await readFile(counter, "utf8"), "1");
     assert.equal(await readFile(join(sessions, Buffer.from("b").toString("base64url"), "workspace", "result"), "utf8"), "B_UNAFFECTED");
-  } catch (error) { failure = error; throw error; }
+  } catch (error) { failure = error; await snapshot("failure-before-dispose"); throw error; }
   finally {
+    await snapshot("finally-before-dispose");
     await local.dispose();
-    const artifacts = process.env.PILOTDECK_ACCEPTANCE_ARTIFACT_DIR;
+    await snapshot("finally-after-dispose");
     if (artifacts) {
       await mkdir(artifacts, { recursive: true });
       const observedCounter = await readFile(counter, "utf8").catch(() => null);
-      await writeFile(join(artifacts, "gateway-cancellation.json"), JSON.stringify({ status: failure ? "FAIL" : "PASS", events,
+      await writeFile(join(artifacts, "gateway-cancellation.json"), JSON.stringify({ status: failure ? "FAIL" : "PASS", events, temporaryRoot: root, evidenceErrors,
         cases: ["LIFE-GATEWAY-CANCEL", "LIFE-UNKNOWN-EFFECT"].map((caseId) => ({ caseId, status: failure ? "FAIL" : "PASS", sessionKey: "a", sandboxKey, generation: 2,
           request: { operation: "abort after observed write; close; resume without replay" }, response: events, exitCode: failure ? 1 : 0, startedAt, finishedAt: new Date().toISOString(),
           hostObservation: { counter: observedCounter }, failureReason: failure ? String(failure) : null })),
       }, null, 2));
     }
-    await rm(root, { recursive: true, force: true });
+    if (evidenceErrors.length === 0) await rm(root, { recursive: true, force: true });
   }
 });

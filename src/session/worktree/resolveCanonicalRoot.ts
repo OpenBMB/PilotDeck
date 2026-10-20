@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { readFile, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LRUMap } from "./LRUMap.js";
@@ -48,7 +49,9 @@ async function resolveImpl(gitRoot: string): Promise<string> {
     // In a worktree, `.git` is a file containing `gitdir: <path>`.
     // In a regular repo, `.git` is a directory: readFile throws EISDIR.
     gitContent = (await readFile(join(gitRoot, ".git"), "utf-8")).trim();
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/worktree/resolveCanonicalRoot.ts:51 resolveImpl", caughtError, {},
+      { expected: ["ENOENT", "ENOTDIR", "EISDIR"].includes((caughtError as NodeJS.ErrnoException | null)?.code ?? "") });
     // Regular repo: realpath the answer so worktree and main both produce
     // the same canonical form on hosts where /tmp -> /private/tmp.
     return canonicalize(gitRoot);
@@ -61,7 +64,9 @@ async function resolveImpl(gitRoot: string): Promise<string> {
   let commonDirRaw: string;
   try {
     commonDirRaw = (await readFile(join(worktreeGitDir, "commondir"), "utf-8")).trim();
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/worktree/resolveCanonicalRoot.ts:64 resolveImpl", caughtError, {},
+      { expected: (caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     // Submodules: `.git` file but no commondir → not a worktree.
     return canonicalize(gitRoot);
   }
@@ -83,7 +88,8 @@ async function resolveImpl(gitRoot: string): Promise<string> {
   let backlinkRaw: string;
   try {
     backlinkRaw = (await readFile(join(worktreeGitDir, "gitdir"), "utf-8")).trim();
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/worktree/resolveCanonicalRoot.ts:86 resolveImpl", caughtError, {});
     return canonicalize(gitRoot);
   }
   let backlinkResolved: string;
@@ -91,7 +97,8 @@ async function resolveImpl(gitRoot: string): Promise<string> {
   try {
     backlinkResolved = await realpath(backlinkRaw);
     gitRootResolved = await realpath(gitRoot);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/worktree/resolveCanonicalRoot.ts:94 resolveImpl", caughtError, {});
     return canonicalize(gitRoot);
   }
   if (backlinkResolved !== join(gitRootResolved, ".git")) {
@@ -123,7 +130,8 @@ async function canonicalize(p: string): Promise<string> {
   try {
     const real = await realpath(p);
     return real.normalize("NFC");
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/worktree/resolveCanonicalRoot.ts:126 canonicalize", caughtError, {});
     return p.normalize("NFC");
   }
 }

@@ -5,9 +5,17 @@ import type {
 import { ModelProviderError, ModelRequestError } from "../../model/index.js";
 import type { TelemetryClient } from "../../telemetry/index.js";
 import type { RouterModelRef, RouterTokenSaverConfig } from "../config/schema.js";
+import type { ModelExecutionContext, ModelInvokerPort } from "../../agent/modules/protocol.js";
+import type { RouterJudgeInvocationPort } from "../provider/RouterModelInvocationPort.js";
+import type { JudgeAccountingResolver, JudgeAccountingScope } from "../provider/JudgeAccountingScope.js";
+import { sameModelInvocationAccounting } from "../../session/events/ModelInvocationSettlement.js";
+import { modelInvocationIdentityFromContext } from "../../agent/modules/llm/accountingModelInvokerPort.js";
+import { randomUUID } from "node:crypto";
 import { extractLastUserMessage } from "./extractLastUserMessage.js";
 import { generateJudgePrompt } from "./generateJudgePrompt.js";
 import { parseTier } from "./parseTier.js";
+import { logCatch } from "../../telemetry/catchLog.js";
+import { setTimeout as delay } from "node:timers/promises";
 
 export type TokenSaverDecision = {
   tier: string;
@@ -30,17 +38,163 @@ export type TokenSaverFailure = {
 export type ClassifyAndRouteInput = {
   config: RouterTokenSaverConfig;
   messages: CanonicalMessage[];
-  judgeRuntime: Pick<import("../../model/index.js").ModelRuntime, "complete">;
+  judgeRuntime: RouterJudgeInvocationPort;
   abortSignal?: AbortSignal;
   /** Tier from the previous turn; passed to the judge for context-aware classification. */
   previousTier?: string;
   sessionId?: string;
   telemetry?: TelemetryClient;
+  execution?: ModelExecutionContext;
+  resolveJudgeAccounting?: JudgeAccountingResolver;
+  observeJudgeAttempt?: JudgeAccountingScope["observeAttempt"];
 };
+
+type DirectJudgeInvoker = Required<Pick<ModelInvokerPort, "prepare" | "stream" | "settleInvocation">>;
+
+function directJudgeInvoker(value: RouterJudgeInvocationPort): DirectJudgeInvoker | undefined {
+  if (typeof value.prepare !== "function" || typeof value.stream !== "function" || typeof value.settleInvocation !== "function") {
+    return undefined;
+  }
+  return value as DirectJudgeInvoker;
+}
+
+function judgeExecutionContext(input: ClassifyAndRouteInput): ModelExecutionContext {
+  const execution = input.execution;
+  if (!execution || [execution.sessionId, execution.turnId, execution.runId, execution.operationId, execution.invocationId]
+    .some(value => typeof value !== "string" || value.trim().length === 0)) {
+    throw Object.assign(new Error("The direct token-saver judge requires the parent model execution identity."), {
+      code: "JUDGE_EXECUTION_CONTEXT_REQUIRED",
+    });
+  }
+  if (execution.sessionId !== input.sessionId) {
+    throw Object.assign(new Error("The direct token-saver judge execution session does not match the router session."), {
+      code: "JUDGE_EXECUTION_CONTEXT_MISMATCH",
+    });
+  }
+  return execution;
+}
+
+async function completeDirectJudge(
+  initialInvoker: DirectJudgeInvoker | undefined,
+  request: CanonicalModelRequest,
+  input: ClassifyAndRouteInput,
+  judgeAbortSignal: AbortSignal,
+): Promise<import("../../model/index.js").CanonicalModelResponse> {
+  const parent = judgeExecutionContext(input);
+  const invocationId = `${parent.invocationId}:judge:${randomUUID()}`;
+  const signals = [parent.abortSignal, judgeAbortSignal].filter((signal): signal is AbortSignal => signal !== undefined);
+  const execution: ModelExecutionContext = {
+    ...parent,
+    invocationId,
+    idempotencyKey: parent.idempotencyKey ? `${parent.idempotencyKey}:${invocationId}` : undefined,
+    abortSignal: signals.length > 1 ? AbortSignal.any(signals) : signals[0],
+  };
+  let scope: JudgeAccountingScope | undefined;
+  let invoker = initialInvoker;
+  if (input.judgeRuntime.forExecution) {
+    if (!input.resolveJudgeAccounting || !input.observeJudgeAttempt) {
+      throw Object.assign(new Error("Native judge requires the original accounting owner and observer."), { code: "JUDGE_ACCOUNTING_OWNER_REQUIRED" });
+    }
+    const owner = input.resolveJudgeAccounting(execution);
+    if (typeof owner?.settlementPort?.record !== "function" || typeof owner.settlementPort.query !== "function"
+      || typeof owner.consumeAccounting !== "function") {
+      throw Object.assign(new Error("Native judge requires settlement, query and consumer capabilities."), { code: "JUDGE_ACCOUNTING_OWNER_REQUIRED" });
+    }
+    scope = { ...owner, observeAttempt(attempt, child) {
+      if (["sessionId", "turnId", "runId", "operationId", "invocationId"].some(key =>
+        child[key as keyof ModelExecutionContext] !== execution[key as keyof ModelExecutionContext])) {
+        throw Object.assign(new Error("Judge attempt observer received a foreign child."), { code: "JUDGE_EXECUTION_CONTEXT_MISMATCH" });
+      }
+      input.observeJudgeAttempt!(attempt, execution);
+    } };
+    invoker = input.judgeRuntime.forExecution(execution, scope);
+  }
+  if (!invoker) throw Object.assign(new Error("Prepared judge is unavailable."), { code: "JUDGE_ACCOUNTING_OWNER_REQUIRED" });
+  const prepared = await invoker.prepare({ request, context: execution });
+  const events: import("../../model/index.js").CanonicalModelEvent[] = [];
+  const errors: unknown[] = [];
+  let iterator: AsyncIterator<import("../../model/index.js").CanonicalModelEvent> | undefined;
+  let completed = false;
+  try {
+    iterator = invoker.stream({ prepared, context: execution })[Symbol.asyncIterator]();
+    while (true) {
+      execution.abortSignal?.throwIfAborted();
+      const next = await iterator.next();
+      if (next.done) {
+        completed = true;
+        break;
+      }
+      events.push(next.value);
+    }
+  } catch (error) {
+    logCatch(execution.abortSignal?.aborted ? "debug" : "warn", "router.judge.direct.stream", error, {
+      sessionId: execution.sessionId,
+      runId: execution.runId,
+      operationId: execution.operationId,
+      invocationId,
+    });
+    errors.push(error);
+  } finally {
+    if (!completed && iterator) {
+      try {
+        let next = iterator.return ? await iterator.return() : await iterator.next();
+        while (!next.done) next = await iterator.next();
+      } catch (error) {
+        logCatch("warn", "router.judge.direct.drain", error, {
+          sessionId: execution.sessionId,
+          runId: execution.runId,
+          operationId: execution.operationId,
+          invocationId,
+        });
+        errors.push(error);
+      }
+    }
+    try {
+      const accounting = await invoker.settleInvocation({ prepared, context: execution });
+      if (!accounting || accounting.invocationId !== invocationId) {
+        throw Object.assign(new Error("The direct token-saver judge did not return matching invocation accounting."), {
+          code: "JUDGE_ACCOUNTING_UNAVAILABLE",
+        });
+      }
+      if (scope) {
+        const confirmed = await scope.settlementPort.query(modelInvocationIdentityFromContext(execution));
+        if (confirmed.state !== "settled" || !sameModelInvocationAccounting(confirmed.accounting, accounting)) {
+          throw Object.assign(new Error("Judge accounting is not confirmed by its original owner."), { code: "JUDGE_ACCOUNTING_UNCONFIRMED" });
+        }
+        await scope.consumeAccounting(accounting, execution);
+      }
+    } catch (error) {
+      logCatch("error", "router.judge.direct.settlement", error, {
+        sessionId: execution.sessionId,
+        runId: execution.runId,
+        operationId: execution.operationId,
+        invocationId,
+      });
+      errors.push(error);
+    }
+  }
+  const failures = [...new Set(errors)];
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, "Judge invocation and settlement failed.", { cause: failures[0] });
+  }
+  const content = events.flatMap(event => event.type === "text_delta" ? [{ type: "text" as const, text: event.text }] : []);
+  let finishReason: import("../../model/index.js").CanonicalFinishReason = "stop";
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event?.type === "message_end") {
+      finishReason = event.finishReason;
+      break;
+    }
+  }
+  return { role: "assistant", content, finishReason };
+}
 
 export async function classifyAndRoute(
   input: ClassifyAndRouteInput,
 ): Promise<TokenSaverDecision | undefined> {
+  input = { ...input };
+  input.abortSignal?.throwIfAborted();
   const { config } = input;
   if (!config.enabled) {
     return undefined;
@@ -78,6 +232,15 @@ export async function classifyAndRoute(
 
   const timeoutMs = Math.max(500, config.judgeTimeoutMs ?? 5_000);
   const maxAttempts = 3;
+  const direct = directJudgeInvoker(input.judgeRuntime);
+  if (direct || input.judgeRuntime.forExecution) {
+    // Missing parent identity is a caller contract failure, not a model error:
+    // reject before the retry loop so no judge request can be admitted.
+    judgeExecutionContext(input);
+    if (input.judgeRuntime.forExecution && (!input.resolveJudgeAccounting || !input.observeJudgeAttempt)) {
+      throw Object.assign(new Error("Native judge requires the original accounting owner and observer."), { code: "JUDGE_ACCOUNTING_OWNER_REQUIRED" });
+    }
+  }
   input.telemetry?.trackFeatureLoopStage({
     module: "router",
     ownerModule: "router",
@@ -93,11 +256,14 @@ export async function classifyAndRoute(
     },
   });
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    input.abortSignal?.throwIfAborted();
     if (attempt > 1) {
-      await new Promise((r) => setTimeout(r, 1_000));
+      await delay(1_000, undefined, { signal: input.abortSignal });
     }
+    input.abortSignal?.throwIfAborted();
     let timeout: NodeJS.Timeout | undefined;
     let timedOut = false;
+    let judgeRequestPromise: Promise<import("../../model/index.js").CanonicalModelResponse> | undefined;
     const judgeAbortController = new AbortController();
     const forwardAbort = () => judgeAbortController.abort(input.abortSignal?.reason);
     input.abortSignal?.addEventListener("abort", forwardAbort, { once: true });
@@ -120,9 +286,18 @@ export async function classifyAndRoute(
           model: config.judge.model,
         },
       });
-      const judgeRequestPromise = input.judgeRuntime.complete(judgeRequest, {
-        signal: judgeAbortController.signal,
-      });
+      judgeAbortController.signal.throwIfAborted();
+      if (direct || input.judgeRuntime.forExecution) {
+        judgeRequestPromise = completeDirectJudge(direct, judgeRequest, input, judgeAbortController.signal);
+      } else if (input.judgeRuntime.complete) {
+        judgeRequestPromise = input.judgeRuntime.complete(judgeRequest, {
+          signal: judgeAbortController.signal,
+        });
+      } else {
+        throw Object.assign(new Error("Token-saver routing requires a complete or prepared judge invocation provider."), {
+          code: "JUDGE_INVOKER_UNAVAILABLE",
+        });
+      }
       const response = await Promise.race([
         judgeRequestPromise,
         new Promise<never>((_, reject) => {
@@ -134,6 +309,7 @@ export async function classifyAndRoute(
           }, timeoutMs);
         }),
       ]);
+      input.abortSignal?.throwIfAborted();
       console.log(
         `[token-saver] Judge raw content blocks (attempt ${attempt}):`,
         JSON.stringify(response.content).slice(0, 500),
@@ -252,6 +428,16 @@ export async function classifyAndRoute(
       });
       return { tier, selection, resolvedFrom: "judge" };
     } catch (error) {
+      if (timedOut && judgeRequestPromise) {
+        try { await judgeRequestPromise; } catch (cleanupError) {
+          logCatch("warn", "router.judge.cleanup", cleanupError, { sessionId: input.sessionId, runId: input.execution?.runId, operationId: input.execution?.operationId });
+          if (cleanupError !== error) {
+            error = new AggregateError([error, cleanupError], "Judge timed out and request cleanup failed.", { cause: error });
+          }
+        }
+      }
+      logCatch(input.abortSignal?.aborted ? "debug" : "warn", "router.judge.request", error, { sessionId: input.sessionId, runId: input.execution?.runId, operationId: input.execution?.operationId });
+      if (input.judgeRuntime.forExecution) throw error;
       if (input.abortSignal?.aborted) {
         throw error;
       }
@@ -325,6 +511,16 @@ function describeFailure(error: unknown, attempts: number): TokenSaverFailure {
 }
 
 function shouldRetryJudgeFailure(error: unknown): boolean {
+  const contractError = (candidate: unknown): boolean => {
+    if (candidate instanceof AggregateError) return candidate.errors.some(contractError);
+    if (!candidate || typeof candidate !== "object") return false;
+    const code = (candidate as { code?: unknown }).code;
+    return code === "JUDGE_ACCOUNTING_UNAVAILABLE"
+      || code === "JUDGE_EXECUTION_CONTEXT_REQUIRED"
+      || code === "JUDGE_EXECUTION_CONTEXT_MISMATCH"
+      || code === "JUDGE_INVOKER_UNAVAILABLE";
+  };
+  if (contractError(error)) return false;
   if (error instanceof TokenSaverTimeoutError || error instanceof ModelRequestError) {
     return false;
   }

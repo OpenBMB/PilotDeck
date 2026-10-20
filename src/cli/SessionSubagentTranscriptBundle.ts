@@ -28,7 +28,9 @@ export type SessionSubagentTranscriptBundleOptions = {
 export class SessionSubagentTranscriptBundle {
   constructor(private readonly options: SessionSubagentTranscriptBundleOptions) {}
 
-  compose(): AgentSubagentTranscriptHooks {
+  compose(): Omit<AgentSubagentTranscriptHooks, "subagentTranscriptResolver"> & {
+    subagentTranscriptResolver(subagentId: string, sessionId?: string): ReturnType<typeof createSidechainWriter>;
+  } {
     const sidechains = new Map<string, ReturnType<typeof createSidechainWriter>>();
     const resolveSidechain = (subagentId: string, sessionId?: string) => {
       let sidechain = sidechains.get(subagentId);
@@ -97,6 +99,8 @@ function createSidechainWriter(
     return disposePromise;
   };
   return {
+    commitWriter: writer,
+    ...(writer.queryCommitEntries ? { queryCommitEntries: writer.queryCommitEntries.bind(writer) } : {}),
     recordSessionEvent: writer.recordSessionEvent.bind(writer),
     recordAcceptedInput: async (sessionId: string, turnId: string, messages: import("../model/index.js").CanonicalMessage[], metadata?: Record<string, unknown>) => {
       await recordSubagentAcceptedInputWithDescriptor(

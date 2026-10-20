@@ -10,6 +10,7 @@ import {
   type ModelConfig,
   type ProviderConfig,
 } from "../../model/index.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { buildOpenAIResponsesRequest } from "../../model/providers/openai-responses/request.js";
 import { buildProviderHeaders } from "../../model/streaming/streamModel.js";
 import {
@@ -90,6 +91,7 @@ export class TokenAccountingRuntime {
           return { ...counted, localEstimateTokens };
         }
       } catch (error) {
+        logCaughtError("context.token_accounting.provider_count", error, {}, { expected: true });
         estimatorError = error instanceof Error ? error.message : String(error);
       }
     }
@@ -418,7 +420,8 @@ function providerOriginUrl(raw: string): string {
   try {
     const parsed = new URL(raw);
     return parsed.origin;
-  } catch {
+  } catch (error) {
+    logCaughtError("context.token_accounting.provider_origin", error, {}, { expected: true });
     return raw;
   }
 }
@@ -480,7 +483,8 @@ function sortValue(value: unknown): unknown {
 function safeJsonStringify(value: unknown): string {
   try {
     return JSON.stringify(value) ?? "";
-  } catch {
+  } catch (error) {
+    logCaughtError("context.token_accounting.stringify", error, {}, { expected: true });
     return "";
   }
 }

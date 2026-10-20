@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useState } from 'react';
 import type { FrontendModule, SurfaceProps } from '../contracts';
 import { ModulePage, ProfileTextSetting } from './shared';
@@ -15,7 +16,7 @@ function SearchFixture(props: SurfaceProps) {
     const response = await authenticatedFetch('/api/modules/knowledge/query', {
       method: 'POST', body: JSON.stringify({ query }),
     });
-    const body = await response.json().catch(() => ({}));
+    const body = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/composition/modules/fixture-knowledge-search.tsx:18", __pilotdeckCaught); return  ({}); });
     if (!response.ok) { setError(body?.error?.message || 'Replacement knowledge query failed.'); return; }
     setCitation(null);
     setResult(body.result ?? body);
@@ -27,7 +28,7 @@ function SearchFixture(props: SurfaceProps) {
     {result && <div className="mt-4 space-y-3"><pre className="overflow-auto rounded border border-neutral-200 p-3 text-xs dark:border-neutral-800">{JSON.stringify(result, null, 2)}</pre>
       {(result.chunks ?? []).map((chunk: { id: string; content?: string }) => <div key={chunk.id} className="flex items-start justify-between gap-3 rounded border border-neutral-200 p-3 text-sm dark:border-neutral-800"><p>{chunk.content}</p><button type="button" className="shrink-0 rounded border border-neutral-300 px-2 py-1 text-xs dark:border-neutral-700" onClick={async () => {
         const response = await authenticatedFetch('/api/modules/knowledge/citation', { method: 'POST', body: JSON.stringify({ chunkId: chunk.id }) });
-        const body = await response.json().catch(() => ({}));
+        const body = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/composition/modules/fixture-knowledge-search.tsx:30", __pilotdeckCaught); return  ({}); });
         if (!response.ok) { setError(body?.error?.message || 'Replacement citation resolve failed.'); return; }
         setCitation(body.result ?? body);
       }}>Resolve citation</button></div>)}

@@ -14,6 +14,7 @@ import type {
   SessionMetadataValue,
 } from "./TranscriptEntry.js";
 import {
+  classifyDurableMessageEntry,
   truncatePreview,
   SUBAGENT_PROMPT_PREVIEW_BYTES,
   SUBAGENT_SUMMARY_PREVIEW_BYTES,
@@ -21,6 +22,8 @@ import {
 import type { AgentStatusMessageInput } from "./TranscriptWriter.js";
 import type { AgentTranscriptWriter, AgentTranscriptWriterState } from "./TranscriptWriter.js";
 import type { FileArtifact } from "../artifacts/FileArtifact.js";
+import type { ModelInvocationIdentity, ModelInvocationSettlementQuery } from "../events/ModelInvocationSettlement.js";
+import { findModelInvocationSettlements, sameModelInvocationAccounting, validateModelInvocationIdentity, validateModelInvocationSettlementEntry } from "../events/ModelInvocationSettlement.js";
 
 export type InMemoryTranscriptEntry = AgentTranscriptEntry;
 
@@ -64,7 +67,7 @@ export class InMemoryTranscriptWriter implements AgentTranscriptWriter {
   }
 
   recordDurableMessage(sessionId: string, turnId: string, message: CanonicalMessage): void | Promise<void> {
-    return this.append(sessionId, turnId, { type: "durable_message", message });
+    return this.append(sessionId, turnId, { type: classifyDurableMessageEntry(message), message });
   }
 
   recordAgentStatusMessage(
@@ -222,7 +225,19 @@ export class InMemoryTranscriptWriter implements AgentTranscriptWriter {
     return structuredClone(this.entries.filter(entry => entry.runtimeCommit?.operationId === operationId));
   }
 
+  async queryInvocationAccounting(identity: ModelInvocationIdentity): Promise<ModelInvocationSettlementQuery> {
+    validateModelInvocationIdentity(identity);
+    const matches = findModelInvocationSettlements(this.entries, identity);
+    for (const match of matches) validateModelInvocationSettlementEntry(match);
+    const first = matches[0];
+    if (!first) return { state: "unknown" };
+    if (matches.some(match => !sameModelInvocationAccounting(match.accounting, first.accounting))) {
+      throw new Error("Conflicting model invocation settlement facts.");
+    }
+    return { state: "settled", accounting: structuredClone(first.accounting) };
+  }
+
   private append(sessionId: string, turnId: string, event: SessionEventDraft): Promise<void> {
-    return this.eventStore.append(sessionId, turnId, attributeCommitDraft(event)).then(entry => { acknowledgeCommitEntry(entry); });
+    return this.eventStore.append(sessionId, turnId, attributeCommitDraft(this, event, sessionId, turnId)).then(entry => { acknowledgeCommitEntry(this, entry); });
   }
 }

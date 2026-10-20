@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import multer from 'multer';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +28,7 @@ async function ensureDirectory(root, relative) {
   let current = root;
   for (const part of relative.split('/').filter(Boolean)) {
     current = path.join(current, part);
-    await fs.mkdir(current).catch(error => { if (error.code !== 'EEXIST') throw error; });
+    await fs.mkdir(current).catch(error => { logUiServerCatch("ui/server/services/workspaceFileUpload.js:31", error);  if (error.code !== 'EEXIST') throw error; });
     const info = await fs.lstat(current);
     if (info.isSymbolicLink() || !info.isDirectory()) {
       throw uploadError('UPLOAD_INVALID_PATH', 'Destination contains a symlink or is not a directory.');
@@ -45,7 +46,8 @@ async function destinationExists(root, relative) {
     current = path.join(current, parts[i]);
     let info;
     try { info = await fs.lstat(current); }
-    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    catch (error) {
+      logUiServerCatch("ui.ui/server/services/workspaceFileUpload.js:48", error); if (error.code === 'ENOENT') return false; throw error; }
     if (i === parts.length - 1) return true;
     if (info.isSymbolicLink() || !info.isDirectory()) {
       throw uploadError('UPLOAD_INVALID_PATH', 'Destination contains a symlink or is not a directory.');
@@ -74,6 +76,7 @@ export function createWorkspaceUploadCheckHandler({ resolveProject, getLimits = 
       }
       return res.json({ success: true });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/workspaceFileUpload.js:76", error);
       return res.status(error.status || 500).json({ error: { code: error.code || 'UPLOAD_FAILED', message: error.message } });
     }
   };
@@ -85,7 +88,7 @@ export function createWorkspaceUploadCheckHandler({ resolveProject, getLimits = 
 export async function publishWorkspaceFile(source, destination, signal, io = fs) {
   try {
     await io.link(source, destination);
-  } catch (error) {
+  } catch (error) { logUiServerCatch("ui/server/services/workspaceFileUpload.js:91", error);
     if (error.code !== 'EXDEV') throw error;
     const temporary = path.join(path.dirname(destination), `.pilotdeck-upload-${randomUUID()}`);
     try {
@@ -136,10 +139,18 @@ export function createWorkspaceFileUploadHandler({ resolveProject, getLimits = r
           });
           const writing = pipeline(file.stream, meter, createWriteStream(destination, { flags: 'wx', mode: 0o600 }), { signal: controller.signal });
           writes.add(writing);
-          writing.then(() => callback(null, { path: destination, size }), callback)
+          writing.then(() => callback(null, { path: destination, size }), error => {
+            logUiServerCatch('ui.workspace-upload.write', error);
+            return callback(error);
+          })
             .finally(() => writes.delete(writing));
         },
-        _removeFile(_request, file, callback) { fs.rm(file.path, { force: true }).then(() => callback(null), callback); },
+        _removeFile(_request, file, callback) {
+          fs.rm(file.path, { force: true }).then(() => callback(null), error => {
+            logUiServerCatch('ui.workspace-upload.remove', error);
+            return callback(error);
+          });
+        },
       };
       const middleware = multer({ storage, limits: {
         fileSize: limits.maxFileBytes, files: limits.maxFiles, fields: 3, fieldSize: 1024 * 1024,
@@ -159,7 +170,8 @@ export function createWorkspaceFileUploadHandler({ resolveProject, getLimits = r
       const target = relativePath(req.body.targetPath || '', true);
       let names;
       try { names = req.body.relativePaths ? JSON.parse(req.body.relativePaths) : files.map(file => file.originalname); }
-      catch { throw uploadError('UPLOAD_MANIFEST_INVALID', 'Invalid file paths.'); }
+      catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/workspaceFileUpload.js:162", __pilotdeckCaught); throw uploadError('UPLOAD_MANIFEST_INVALID', 'Invalid file paths.'); }
       if (!Array.isArray(names) || names.length !== files.length) {
         throw uploadError('UPLOAD_MANIFEST_INVALID', 'File paths do not match uploaded files.');
       }
@@ -168,7 +180,8 @@ export function createWorkspaceFileUploadHandler({ resolveProject, getLimits = r
       // Validate the complete batch before moving any file into the workspace.
       if (req.body.sizes) {
         let sizes;
-        try { sizes = JSON.parse(req.body.sizes); } catch { /* rejected below */ }
+        try { sizes = JSON.parse(req.body.sizes); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/workspaceFileUpload.js:171", __pilotdeckCaught); /* rejected below */ }
         if (!Array.isArray(sizes) || sizes.length !== files.length || sizes.some((size, i) => size !== files[i].size)) {
           throw uploadError('UPLOAD_INTEGRITY_MISMATCH', 'Received file sizes do not match the upload.', 422);
         }
@@ -190,6 +203,7 @@ export function createWorkspaceFileUploadHandler({ resolveProject, getLimits = r
           await publishWorkspaceFile(file.path, destination, controller.signal);
           saved.push({ name, path: destination, size: file.size, mimeType: file.mimetype });
         } catch (error) {
+      logUiServerCatch("ui.ui/server/services/workspaceFileUpload.js:192", error);
           errors.push(error.code === 'EEXIST'
             ? { name, code: 'UPLOAD_FILE_EXISTS', message: 'Destination already exists. Rename the file before uploading.' }
             : { name, code: error.code || 'UPLOAD_SAVE_FAILED', message: error.message });
@@ -197,6 +211,7 @@ export function createWorkspaceFileUploadHandler({ resolveProject, getLimits = r
       }
       if (!controller.signal.aborted) res.status(errors.length ? 207 : 200).json({ success: errors.length === 0, files: saved, errors, targetPath: path.join(root, target) });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/workspaceFileUpload.js:199", error);
       if (!controller.signal.aborted && !res.headersSent) {
         const code = error.code === 'LIMIT_FILE_SIZE' ? 'UPLOAD_FILE_TOO_LARGE'
           : ['LIMIT_FILE_COUNT', 'LIMIT_UNEXPECTED_FILE'].includes(error.code) ? 'UPLOAD_TOO_MANY_FILES' : error.code || 'UPLOAD_FAILED';

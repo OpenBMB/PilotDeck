@@ -11,6 +11,7 @@
  * binary metadata) is layered on top of these primitives.
  */
 
+import { logCaughtError } from "../../composition/catchLogging.js";
 import {
   readdir,
   readFile,
@@ -103,7 +104,8 @@ export class ProjectFileService {
     let canonical = resolved;
     try {
       canonical = realpathSync(resolved);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/web/projectFiles.ProjectFileService:106", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Path may not exist yet (writes to a fresh dir); fall back to the
       // lexical resolve.
     }
@@ -131,7 +133,8 @@ export class ProjectFileService {
         const childStats = await stat(childPath);
         size = childStats.size;
         modifiedAt = childStats.mtime.toISOString();
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("adapters/web/projectFiles.ProjectFileService.readTree:134", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
         // ignore
       }
       entries.push({
@@ -227,6 +230,7 @@ export class ProjectFileService {
       }
       return real;
     } catch (error) {
+      logCaughtError("adapters/web/projectFiles.ProjectFileService.resolveSafe:229", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return target;
       }

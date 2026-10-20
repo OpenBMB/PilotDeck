@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { CronResultDelivery } from "../../../cron/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
@@ -12,7 +13,8 @@ try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const wsMod = require("ws");
   WebSocketImpl = wsMod.WebSocket ?? wsMod;
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.callback:15", caughtError, () => typeof globalThis.WebSocket === "function" ? "debug" : "warn", {});
   WebSocketImpl = (globalThis as any).WebSocket;
 }
 
@@ -152,7 +154,8 @@ export class HomeAssistantChannel implements ChannelAdapter {
         ws.on("error", onError);
       }
     } catch (e) {
-      this.logger?.error?.(`homeassistant: connect failed: ${e}`);
+      logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.HomeAssistantChannel.openSocket:154", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       this.authSettle?.(false);
     }
   }
@@ -164,7 +167,7 @@ export class HomeAssistantChannel implements ChannelAdapter {
   private async cleanupWs(): Promise<void> {
     this.failPendingServiceCalls();
     if (this.ws) {
-      try { this.ws.close(); } catch { /* best effort */ }
+      try { this.ws.close(); } catch (caughtError) { logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.HomeAssistantChannel.cleanupWs:167", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
       this.ws = null;
     }
   }
@@ -175,7 +178,8 @@ export class HomeAssistantChannel implements ChannelAdapter {
       this.ws.send(JSON.stringify(obj));
       return true;
     } catch (e) {
-      this.logger?.error?.(`homeassistant: send failed: ${e}`);
+      logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.HomeAssistantChannel.sendJson:177", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }
@@ -223,7 +227,8 @@ export class HomeAssistantChannel implements ChannelAdapter {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.HomeAssistantChannel.onRawMessage:226", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return;
     }
 
@@ -290,7 +295,8 @@ export class HomeAssistantChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`homeassistant: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.HomeAssistantChannel.handleIncoming:292", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -316,8 +322,9 @@ export class HomeAssistantChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.HomeAssistantChannel.handleIncoming:318", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`homeassistant: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -366,7 +373,8 @@ export class HomeAssistantChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`homeassistant: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/homeassistant/HomeAssistantChannel.HomeAssistantChannel.processMessage:368", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 

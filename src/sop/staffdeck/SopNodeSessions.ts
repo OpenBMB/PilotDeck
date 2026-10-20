@@ -10,6 +10,7 @@ import { createDurableModelInvokerPort } from "../../agent/modules/llm/durableMo
 import { createDurableToolPort } from "../../agent/modules/capability/durableToolPort.js";
 import { createDurablePermissionAuditRecorder, unwrapDurablePermissionAuditRecorder } from "../../agent/modules/permission/durablePermissionAudit.js";
 import type { PilotDeckToolAuditRecorder } from "../../tool/audit/ToolAuditRecorder.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 
 export function sopNodeSessionId(parentSessionId: string, skillId: string, nodeId: string): string {
   return `${parentSessionId}:sop-node:${encodeURIComponent(skillId)}:${encodeURIComponent(nodeId)}`;
@@ -73,7 +74,10 @@ export class SopNodeSessions {
       this.sessions.set(sessionId, entry);
       return entry;
     } catch (error) {
-      await storage.dispose();
+      logLoopCatch("sop-node-session:create", error, "error", { sessionId });
+      await storage.dispose().catch((cleanupError) => {
+        logLoopCatch("sop-node-session:storage-dispose", cleanupError, "warn", { sessionId });
+      });
       throw error;
     }
   }

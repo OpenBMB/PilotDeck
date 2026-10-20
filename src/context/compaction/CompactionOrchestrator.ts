@@ -1,12 +1,14 @@
 import type { CanonicalMessage } from "../../model/index.js";
 import type { CanonicalModelRequest } from "../../model/index.js";
 import type { ContextDiagnostic } from "../protocol/types.js";
+import type { ModelExecutionContext } from "../../agent/modules/protocol.js";
 import type { TokenBudgetSnapshot } from "../budget/TokenBudgetManager.js";
 import type { TokenCalibrationBaseline } from "../budget/TokenAccountingRuntime.js";
 import type { CompactionPort, AutoCompactResult, CompactionAutoCompactInput } from "./CompactionPort.js";
 import { ensureTrailingUserMessage } from "./toolPairIntegrity.js";
-import type { CompactionResult } from "./CompactionEngine.js";
+import type { CompactionInput, CompactionResult } from "./CompactionEngine.js";
 import type { AutoCompactionDecision } from "./AutoCompactionPolicy.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 const POST_COMPACTION_TARGET_RATIO = 0.60;
 const EMERGENCY_KEEP_TAIL_RATIO = 0.05;
@@ -138,8 +140,9 @@ async function runCompaction(
         fullSummaryStarted: false,
       };
       options.onAutomaticTrigger?.(triggerObservation);
-    } catch {
+    } catch (error) {
       // Observation must not influence Context compaction.
+      logCaughtError("context.compaction.automatic_trigger_observation", error, { sessionId, turnId }, { expected: true });
     }
     log("policy_trigger", {
       reason: decision.reason,
@@ -192,7 +195,7 @@ async function runCompaction(
     triggerObservation.fullSummaryStarted = true;
     triggerObservation.summaryMessages = structuredClone(messages);
   }
-  const result = await port.summary.run({
+  const summaryInput: CompactionInput = {
     trigger: manualForce ? "manual" : "auto",
     messages,
     effectiveContextTokens,
@@ -200,7 +203,14 @@ async function runCompaction(
     signal: input.abortSignal,
     sessionId,
     turnId,
-  });
+  };
+  const result = input.execution === undefined
+    ? await port.summary.run(summaryInput)
+    : await port.summary.run(summaryInput, input.execution);
+  if (manualForce && result.error !== undefined) {
+    log("manual_compaction_failed", { error: result.error, preTokens: result.preTokens });
+    throw new Error(result.error);
+  }
   const summarySucceeded = compactionSummarySucceeded(result);
   if (result.error) log("full_compaction_no_summary", { error: result.error, preTokens: result.preTokens });
   else if (!result.summaryMessage) log("full_compaction_no_summary", { reason: "no_summarizable_live_turns", preTokens: result.preTokens });
@@ -304,7 +314,7 @@ async function runEmergencyCompaction(
   port: CompactionPort,
   options: {
     messages: CanonicalMessage[];
-    input: { abortSignal?: AbortSignal };
+    input: { abortSignal?: AbortSignal; execution?: ModelExecutionContext };
     evaluateBudget: (messages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>;
     effectiveContextTokens: number;
     targetPostTokens: number;
@@ -325,7 +335,7 @@ async function runEmergencyCompaction(
   let emergencyResult: CompactionResult | undefined;
   if (snapshot.ratio < 0.90) return { messages, snapshot, changed };
   if (port.summary) {
-    emergencyResult = await port.summary.run({
+    const summaryInput: CompactionInput = {
       trigger: "reactive",
       messages,
       keepTailRatio: EMERGENCY_KEEP_TAIL_RATIO,
@@ -337,7 +347,10 @@ async function runEmergencyCompaction(
       signal: options.input.abortSignal,
       sessionId: options.sessionId,
       turnId: options.turnId,
-    });
+    };
+    emergencyResult = options.input.execution === undefined
+      ? await port.summary.run(summaryInput)
+      : await port.summary.run(summaryInput, options.input.execution);
     if (emergencyResult.summaryMessage && emergencyResult.error === undefined) {
       messages = ensureTrailingUserMessage(port.buildPostCompactMessages({
         ...emergencyResult,

@@ -17,6 +17,7 @@ import type { LifecycleDispatcher } from "../lifecycleDispatch.js";
 import { stripTrailingErrorPair, TransientRecoveryPrompts } from "./modelRecoveryMessages.js";
 import type { RecoveryOutcome } from "./types.js";
 import type { TurnTermination } from "../TurnStopOutcome.js";
+import { logLoopCatch } from "../catchLogging.js";
 
 export type ModelRecoveryDependencies = {
   config: AgentRuntimeConfig;
@@ -63,7 +64,8 @@ export class ModelRecoveryContext {
       return await this.dependencies.contextRecovery?.recoverFromModelError({
         sessionId: input.turn.sessionId, turnId: input.turn.turnId, error, messages, hasAttemptedCompact,
       });
-    } catch {
+    } catch (error) {
+      logLoopCatch("agent-loop:context-recovery-probe", error, "info", { sessionId: input.turn.sessionId, turnId: input.turn.turnId });
       // 恢复探测失败沿用不可恢复分支；压缩持久化失败不在这里处理。
       return undefined;
     }

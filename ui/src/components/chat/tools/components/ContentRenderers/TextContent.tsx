@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import React from 'react';
 
 interface TextContentProps {
@@ -11,7 +12,8 @@ function stringifyContent(content: unknown): string {
   if (content === undefined || content === null) return '';
   try {
     return typeof content === 'object' ? JSON.stringify(content, null, 2) : String(content);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/ContentRenderers/TextContent.tsx:14", __pilotdeckCaught);
     return String(content);
   }
 }

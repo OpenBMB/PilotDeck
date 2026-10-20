@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 /**
  * Pure-JS port of the path helpers from `src/pilot/paths.ts`.
  *
@@ -132,17 +133,20 @@ function findStoredProjectId(projectRoot, pilotHome) {
             let marker;
             try {
                 marker = readFileSync(markerPath, 'utf8').trim();
-            } catch {
+            } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/pilotPaths.js:135", __pilotdeckCaught);
                 continue;
             }
             if (!marker || normalizeProjectPathForMarkerComparison(marker) !== target) continue;
             try {
                 if (statSync(marker).isDirectory()) return entry.name;
-            } catch {
+            } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/pilotPaths.js:141", __pilotdeckCaught);
                 continue;
             }
         }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/pilotPaths.js:145", __pilotdeckCaught);
         return null;
     }
     return null;

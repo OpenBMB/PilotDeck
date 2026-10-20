@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { ConfirmDialog, useConfirm } from '../../../ui/ConfirmDialog';
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -55,7 +56,8 @@ function parseMemoryJson(raw: string): Record<string, unknown> | null {
     if (value && typeof value === "object" && !Array.isArray(value)) {
       return value as Record<string, unknown>;
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/agentMemory/MemoryDataSection.tsx:58", __pilotdeckCaught);
     return null;
   }
   return null;
@@ -258,7 +260,8 @@ export default function MemoryDataSection({
         ? "pilotdeck-memory-all"
         : `pilotdeck-memory-${safeDownloadToken(selectedTargetLabel)}`;
       downloadMemoryText(raw, `${prefix}-${Date.now()}.json`);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/agentMemory/MemoryDataSection.tsx:261", __pilotdeckCaught);
       // Status banners on this page are intentionally omitted.
     } finally {
       setActionBusy(false);
@@ -271,7 +274,8 @@ export default function MemoryDataSection({
     let payload: Record<string, unknown> | null = null;
     try {
       payload = parseMemoryJson(await file.text());
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/agentMemory/MemoryDataSection.tsx:274", __pilotdeckCaught);
       payload = null;
     }
     if (!payload) return;
@@ -296,7 +300,8 @@ export default function MemoryDataSection({
         body: JSON.stringify(payload),
         suppressServerErrorToast: true,
       }).then(readMemoryResponse);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/agentMemory/MemoryDataSection.tsx:299", __pilotdeckCaught);
       // Status banners on this page are intentionally omitted.
     } finally {
       setActionBusy(false);
@@ -337,7 +342,8 @@ export default function MemoryDataSection({
       });
       await readMemoryResponse(response);
       setClearModalOpen(false);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/agentMemory/MemoryDataSection.tsx:340", __pilotdeckCaught);
       // Status banners on this page are intentionally omitted.
     } finally {
       setActionBusy(false);

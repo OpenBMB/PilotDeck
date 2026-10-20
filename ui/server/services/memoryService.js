@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
@@ -41,7 +42,8 @@ function buildServiceForDataDir(dataDir, workspaceDir = dataDir) {
   let memoryDefaults = {};
   try {
     memoryDefaults = buildMemoryDefaults(readPilotDeckConfigFile().config);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:44", __pilotdeckCaught);
     memoryDefaults = {};
   }
   const service = new EdgeClawMemoryService({
@@ -76,7 +78,8 @@ function readWorkspaceDirFromDataDir(dataDir) {
     } finally {
       db.close();
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:79", __pilotdeckCaught);
     return null;
   }
 }
@@ -105,7 +108,8 @@ function getOrCreateServiceForProjectPath(projectPath) {
   if (existing && existing.workspaceDir !== normalizedProjectPath) {
     try {
       existing.close();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:108", __pilotdeckCaught);
       // ignore close failures when refreshing workspace context
     }
     servicesByDataDir.delete(path.resolve(dataDir));
@@ -123,10 +127,13 @@ function enqueueTaskWithKeys(keys, task) {
       .filter(Boolean),
   ));
   const previous = Promise.all(
-    normalizedKeys.map((key) => (workspaceTaskChains.get(key) ?? Promise.resolve()).catch(() => undefined)),
+    normalizedKeys.map((key) => (workspaceTaskChains.get(key) ?? Promise.resolve()).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/memoryService.js:126", __pilotdeckCaught); return  undefined; })),
   );
   const next = previous.then(task);
-  const sentinel = next.then(() => undefined, () => undefined);
+  const sentinel = next.then(() => undefined, error => {
+    logUiServerCatch('ui.memory.task-chain', error);
+    return undefined;
+  });
   normalizedKeys.forEach((key) => workspaceTaskChains.set(key, sentinel));
   sentinel.finally(() => {
     normalizedKeys.forEach((key) => {
@@ -150,7 +157,8 @@ async function pathExists(targetPath) {
   try {
     await fs.access(targetPath);
     return true;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:153", __pilotdeckCaught);
     return false;
   }
 }
@@ -335,7 +343,8 @@ async function listWorkspaceDataDirs() {
       }
     }
     return dirs.sort((left, right) => left.localeCompare(right));
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:338", __pilotdeckCaught);
     return [];
   }
 }
@@ -396,7 +405,8 @@ export async function runMemorySchedulerCycle() {
     if (!config.memory?.enabled || !resolveModel(config, config.memory?.model || config.agent?.model, { allowMissing: true })) {
       return null;
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:399", __pilotdeckCaught);
     // If config cannot be read, keep the scheduler's default enabled behavior.
   }
 
@@ -426,7 +436,8 @@ export function startMemoryScheduler() {
     if (!config.memory?.enabled || !resolveModel(config, config.memory?.model || config.agent?.model, { allowMissing: true })) {
       return;
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:429", __pilotdeckCaught);
     // If config cannot be read, keep the scheduler's default enabled behavior.
   }
 
@@ -458,6 +469,7 @@ export function getMemorySchedulerStatus() {
   try {
     enabled = readPilotDeckConfigFile().config.memory?.enabled !== false;
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:460", error);
     configError = error instanceof Error ? error.message : String(error);
   }
 
@@ -474,7 +486,8 @@ export function closeMemoryServices() {
   for (const service of servicesByDataDir.values()) {
     try {
       service.close();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:477", __pilotdeckCaught);
       // ignore close failures during shutdown
     }
   }
@@ -486,7 +499,8 @@ export async function clearAllMemoryData() {
   for (const service of servicesByDataDir.values()) {
     try {
       service.close();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/memoryService.js:489", __pilotdeckCaught);
       // ignore close failures during clear
     }
   }

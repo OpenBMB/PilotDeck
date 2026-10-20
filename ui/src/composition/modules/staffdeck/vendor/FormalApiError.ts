@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 // Extracted without semantic changes from frontend-enterprise/src/api/client.ts.
 export class ApiError extends Error {
   status: number;
@@ -61,7 +62,8 @@ function parseErrorPayload(text: string): ParsedApiError {
       const code = stableErrorCode(structured.code) ?? topLevelCode;
       if (message || code) return { message: message || String(code), code };
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/FormalApiError.ts:64", __pilotdeckCaught);
     return { message: text };
   }
   return { message: text };

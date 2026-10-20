@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
@@ -13,7 +14,8 @@ let twilioFactory: any;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   twilioFactory = require("twilio");
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/sms/SmsChannel.callback:16", caughtError, "debug", {});
   // twilio not installed — start() will warn
 }
 
@@ -81,7 +83,8 @@ export class SmsChannel implements ChannelAdapter {
     try {
       this.client = twilioFactory(this.accountSid, this.authToken);
     } catch (e) {
-      this.logger?.error?.(`sms: twilio init failed: ${e}`);
+      logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.start:83", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -101,7 +104,8 @@ export class SmsChannel implements ChannelAdapter {
           (this.publicUrl ? ` (configure Twilio URL: ${this.publicUrl.replace(/\/$/, "")}${this.path})` : ""),
       );
     } catch (e) {
-      this.logger?.error?.(`sms: HTTP server failed: ${e}`);
+      logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.start:103", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       this.server = null;
       return { stop: async () => undefined };
     }
@@ -136,6 +140,7 @@ export class SmsChannel implements ChannelAdapter {
     try {
       bodyText = await readRequestBody(req, MAX_BODY_BYTES);
     } catch (e) {
+      logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.handleHttp:138", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
       res.statusCode = 400;
       res.end(`Bad Request: ${e}`);
       return;
@@ -149,7 +154,8 @@ export class SmsChannel implements ChannelAdapter {
       } else {
         params = Object.fromEntries(new URLSearchParams(bodyText));
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.handleHttp:152", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       res.statusCode = 400;
       res.end("Bad Request");
       return;
@@ -179,7 +185,7 @@ export class SmsChannel implements ChannelAdapter {
     if (!from || !body.trim()) return;
 
     void this.handleIncoming(from, body).catch((e) =>
-      this.logger?.error?.(`sms: handleIncoming error: ${e}`),
+      { logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.handleHttp:181", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger); return undefined; },
     );
   }
 
@@ -198,7 +204,8 @@ export class SmsChannel implements ChannelAdapter {
       const a = Buffer.from(hmac);
       const b = Buffer.from(signature);
       return a.length === b.length && timingSafeEqual(a, b);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.validateTwilioSignature:201", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return false;
     }
   }
@@ -209,7 +216,8 @@ export class SmsChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`sms: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.handleIncoming:211", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -235,8 +243,9 @@ export class SmsChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.handleIncoming:237", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`sms: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -285,7 +294,8 @@ export class SmsChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`sms: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.processMessage:287", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -308,7 +318,8 @@ export class SmsChannel implements ChannelAdapter {
       });
       return true;
     } catch (e) {
-      this.logger?.error?.(`sms: sendMessage failed: ${e}`);
+      logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.sendReply:310", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }

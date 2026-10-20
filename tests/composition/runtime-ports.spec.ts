@@ -1,9 +1,70 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { composeToolPorts } from "../../src/composition/runtimePorts.js";
+import { composeToolPorts, createRuntimeModulePorts } from "../../src/composition/runtimePorts.js";
+import { MODULE_SLOT_CONTRACTS, type ExternalModuleBinding } from "../../src/composition/types.js";
 import type { ToolPort } from "../../src/agent/modules/protocol.js";
 import type { PilotDeckToolCall, PilotDeckToolDefinition, PilotDeckToolResult } from "../../src/tool/index.js";
+
+test("runtime module assembly rejects incompatible bindings before constructing any port", () => {
+  let toolDescriptorsRead = false;
+  const tools: ExternalModuleBinding = {
+    ...bindingFor("tools", ["execute"]),
+    get tools() {
+      toolDescriptorsRead = true;
+      return [];
+    },
+  };
+  assert.throws(() => createRuntimeModulePorts({
+    tools,
+    context: { ...bindingFor("context", ["prepare_for_model"]), contract: "wrong/v1" },
+  }, "session"), /modules.context.contract/);
+  assert.equal(toolDescriptorsRead, false);
+});
+
+test("runtime module assembly validates existing contract, transport, method and identity declarations", () => {
+  const valid = bindingFor("modelProvider", ["prepare", "stream"]);
+  for (const [binding, expected] of [
+    [{ ...valid, contract: "wrong/v1" }, /modules.modelProvider.contract/],
+    [{ ...valid, transport: "module-tcp-v2" }, /modules.modelProvider.transport/],
+    [{ ...valid, methods: ["prepare"] }, /must include 'stream'/],
+    [{ ...valid, methods: ["prepare", "stream", "unknown"] }, /unsupported operation 'unknown'/],
+    [{ ...valid, implementationId: "  " }, /implementationId must not be empty/],
+  ] as const) {
+    assert.throws(() => createRuntimeModulePorts({
+      modelProvider: binding as ExternalModuleBinding,
+    }, "session"), expected);
+  }
+});
+
+test("runtime module assembly preserves native, disabled and existing HTTP binding shapes", () => {
+  assert.deepEqual(createRuntimeModulePorts(undefined, "session"), {});
+  assert.deepEqual(createRuntimeModulePorts({
+    modelProvider: { enabled: true, provider: "pilotdeck" },
+    tools: { enabled: false },
+  }, "session"), {});
+  const ports = createRuntimeModulePorts({
+    modelProvider: bindingFor("modelProvider", ["prepare", "stream"]),
+    tools: bindingFor("tools", ["execute"]),
+    context: bindingFor("context", ["prepare_for_model"]),
+  }, "session");
+  assert(ports.model);
+  assert(ports.tools);
+  assert(ports.context);
+});
+
+function bindingFor(slot: "modelProvider" | "tools" | "context", methods: string[]): ExternalModuleBinding {
+  return {
+    enabled: true,
+    implementationId: `test-${slot}`,
+    contract: MODULE_SLOT_CONTRACTS[slot],
+    transport: "module-http-v2",
+    endpoint: "http://127.0.0.1:1",
+    manifestPath: "/manifest",
+    callPath: "/call",
+    methods,
+  };
+}
 
 test("composed ToolPorts preserve per-owner batches while dispatching owners in parallel", async () => {
   let release!: () => void;

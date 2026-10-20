@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../../lib/catchLog";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../../../../../shared/view/ui";
@@ -93,11 +94,13 @@ export default function FeishuChannelSection({
             setQrPhase("error");
             setQrError(pollData.error || "Failed");
           }
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/FeishuChannelSection.tsx:96", __pilotdeckCaught);
           // ignore network errors while polling
         }
       }, 3000);
     } catch (err: any) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/FeishuChannelSection.tsx:100", err);
       setQrPhase("error");
       setQrError(err.message);
     }
@@ -124,6 +127,7 @@ export default function FeishuChannelSection({
       });
       setTestResult(await res.json());
     } catch (err: any) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/FeishuChannelSection.tsx:126", err);
       setTestResult({ ok: false, error: err.message });
     } finally {
       setTesting(false);
@@ -152,6 +156,7 @@ export default function FeishuChannelSection({
         setTestResult({ ok: false, error: data.error });
       }
     } catch (err: any) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/FeishuChannelSection.tsx:154", err);
       setTestResult({ ok: false, error: err.message });
     } finally {
       setSaving(false);
@@ -164,7 +169,8 @@ export default function FeishuChannelSection({
       if (!response.ok) return;
       showSettingsSuccess();
       onSaved();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/FeishuChannelSection.tsx:167", __pilotdeckCaught);
       // ignore
     }
   };

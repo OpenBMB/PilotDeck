@@ -17,5 +17,7 @@ export type GatewayTurnReplacementCoordinatorPort = {
   claimForSubmit(sessionKey: string, runId: string): "none" | "claimed" | "conflict";
   releaseSubmitClaim(sessionKey: string, runId: string): void;
   commitAcceptedInput(sessionKey: string, runId: string): Promise<void>;
+  /** Finalize accepted replacement storage only after the original turn pump drains. */
+  completeSubmit?(sessionKey: string, runId: string): Promise<void>;
   dispose(): void;
 };

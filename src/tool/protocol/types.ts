@@ -18,6 +18,7 @@ import type { PilotDeckUserDialogChannel } from "../dialog/PilotDeckUserDialogCh
 import type { PilotDeckToolInputSchema, PilotDeckToolValidationResult } from "./schema.js";
 import type { LspServicePort } from "../../lsp/index.js";
 import type { GoalSessionPort } from "../../goal/protocol/types.js";
+import type { HookExecutionIdentity } from "../../extension/hooks/protocol/input.js";
 
 /**
  * File-history sink used by `edit_file` / `write_file` to backup files
@@ -270,6 +271,8 @@ export type PilotDeckPlanTodoStateHandle = {
 export type PilotDeckToolRuntimeContext = {
   sessionId: string;
   turnId: string;
+  /** Trusted host parent for natural tool hooks; never populated from tool input. */
+  execution?: HookExecutionIdentity;
   cwd: string;
   abortSignal?: AbortSignal;
   subagentTimeoutMs?: number;

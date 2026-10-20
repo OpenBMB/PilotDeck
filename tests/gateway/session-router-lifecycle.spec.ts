@@ -257,6 +257,49 @@ test("dirty session recreation publishes the replacement and disposes the previo
   assert.equal(second.state, "disposed");
 });
 
+test("native recreation can release the exact previous handle before new storage admission", async () => {
+  const order: string[] = [];
+  const first = new AgentHandle(fakeSession("native-reload"), { onDispose: () => { order.push("old-storage-closed"); } });
+  const second = new AgentHandle(fakeSession("native-reload"));
+  const router = new SessionRouter({
+    idleSweepIntervalMs: 0,
+    createSession: () => first,
+    recreateSession: async (_context, previous, releasePrevious) => {
+      assert.equal(previous, first.session);
+      assert.ok(releasePrevious);
+      order.push("snapshot");
+      await releasePrevious();
+      order.push("new-storage");
+      return second;
+    },
+  });
+  await router.getOrCreate({ sessionKey: "native-reload", channelKey: "test" });
+  router.markAllDirty("reload");
+  assert.equal(await router.getOrCreate({ sessionKey: "native-reload", channelKey: "test" }), second);
+  assert.deepEqual(order, ["snapshot", "old-storage-closed", "new-storage"]);
+  await router.shutdown();
+});
+
+test("native recreation failure after old owner release never republishes the disposed handle", async () => {
+  const first = new AgentHandle(fakeSession("native-failed"));
+  const stop = new Error("new restore failed");
+  const router = new SessionRouter({
+    idleSweepIntervalMs: 0,
+    createSession: () => first,
+    recreateSession: async (_context, _previous, releasePrevious) => {
+      await releasePrevious!();
+      throw stop;
+    },
+  });
+  await router.getOrCreate({ sessionKey: "native-failed", channelKey: "test" });
+  router.markAllDirty("reload");
+  await assert.rejects(router.getOrCreate({ sessionKey: "native-failed", channelKey: "test" }), error => error === stop);
+  assert.equal(first.state, "disposed");
+  assert.equal(router.cachedSessionCount(), 0);
+  assert.equal(router.agents.get("native-failed"), undefined);
+  await router.shutdown();
+});
+
 test("failed dirty recreation keeps the previous published handle", async () => {
   const first = new AgentHandle(fakeSession("session-1"));
   const candidate = new AgentHandle(fakeSession("session-1"));

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import multer from 'multer';
 import { Readable } from 'node:stream';
@@ -50,7 +51,8 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
   const readConfig = loadConfig ?? (() => {
     const path = process.env.PILOTDECK_CONFIG_PATH || join(process.env.PILOT_HOME || join(homedir(), '.pilotdeck'), 'pilotdeck.yaml');
     if (!existsSync(path)) return {};
-    try { return parseYaml(readFileSync(path, 'utf8')) ?? {}; } catch { return {}; }
+    try { return parseYaml(readFileSync(path, 'utf8')) ?? {}; } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:53", __pilotdeckCaught); return {}; }
   });
   const route = express.Router();
   route.use((req, res, next) => {
@@ -96,6 +98,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       if (result.rawBody !== undefined) return res.end(result.rawBody);
       return res.json(result.body);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:98", error);
       if (res.headersSent || res.destroyed || req.moduleRequestSignal.aborted) { if (!res.destroyed) res.destroy(); return; }
       return res.status(error?.status || 502).json({ error: { code: error?.code || 'PILOTDECK_HOST_CALL_FAILED', message: error.message } });
     }
@@ -129,6 +132,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
         },
       });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:131", error);
       return res.status(503).json({
         error: { code: 'MODULE_RUNTIME_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) },
       });
@@ -168,12 +172,13 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
           module: 'knowledge', payload: { operation: 'query', input },
         }),
       });
-      const body = await response.json().catch(() => undefined);
+      const body = await response.json().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/routes/modules.js:171", __pilotdeckCaught); return  undefined; });
       if (!response.ok || !body || body.kind !== 'response' || body.inReplyTo !== messageId || body.ok !== true) {
         return res.status(response.ok ? 502 : response.status).json({ error: { code: body?.code || 'MODULE_QUERY_FAILED', message: body?.error?.message || 'Knowledge module query failed.' } });
       }
       return res.json({ result: body.payload?.result ?? body.payload });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:176", error);
       return res.status(error?.status || 502).json({ error: { code: error?.code || 'MODULE_QUERY_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) } });
     }
   });
@@ -202,12 +207,13 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
           module: 'knowledge', payload: { operation: 'resolve_citation', input },
         }),
       });
-      const body = await response.json().catch(() => undefined);
+      const body = await response.json().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/routes/modules.js:205", __pilotdeckCaught); return  undefined; });
       if (!response.ok || !body || body.kind !== 'response' || body.inReplyTo !== messageId || body.ok !== true) {
         return res.status(response.ok ? 502 : response.status).json({ error: { code: body?.code || 'MODULE_CITATION_FAILED', message: body?.error?.message || 'Knowledge citation resolve failed.' } });
       }
       return res.json({ result: body.payload?.result ?? body.payload });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:210", error);
       return res.status(error?.status || 502).json({ error: { code: error?.code || 'MODULE_CITATION_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) } });
     }
   });
@@ -238,6 +244,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       }
       return res.json({ result: response.body.payload?.result ?? response.body.payload });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:240", error);
       return res.status(error?.status || 502).json({ error: { code: error?.code || 'MODULE_CALL_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) } });
     }
   });
@@ -247,6 +254,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       const bundle = readSopDefinitions(binding);
       return res.json({ defaultSopId: binding.defaultSopId, definitions: bundle.sops });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:249", error);
       return res.status(501).json({ error: { code: 'SOP_DEFINITIONS_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) } });
     }
   });
@@ -267,6 +275,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       unavailableSlots.add('sop');
       return res.json({ definition, restartRequired: true });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:269", error);
       return res.status(422).json({ error: { code: 'SOP_DEFINITION_SAVE_FAILED', message: error instanceof Error ? error.message : String(error) } });
     }
   });
@@ -279,6 +288,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       return res.json({ enabled: true, methods: management.methods, agentId: owner.agentId,
         tenantId: owner.tenantId, actorUserId: owner.actorUserId, runtime });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:281", error);
       return res.status(Number.isInteger(error?.status) ? error.status : 502).json({ error: { code: error?.code || 'SOP_MANAGEMENT_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) } });
     }
   });
@@ -300,6 +310,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
         : await publish();
       return res.status(result.status).json({ result: result.body, ...(result.runtime ? { runtime: result.runtime } : {}) });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:302", error);
       const status = Number.isInteger(error?.status) ? error.status : 502;
       return res.status(status).json({ error: { code: error?.code || 'SOP_MANAGEMENT_CALL_FAILED', message: error instanceof Error ? error.message : String(error) } });
     }
@@ -390,6 +401,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       return res.end(operation === 'search_knowledge_base' && result.status >= 200 && result.status < 300
         ? JSON.stringify(result.body) : result.rawBody ?? JSON.stringify(result.body));
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:392", error);
       if (res.headersSent || res.destroyed || req.moduleRequestSignal.aborted) {
         if (!res.destroyed) res.destroy();
         return;
@@ -428,7 +440,8 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
           ...(fields.capability_scope !== undefined ? { capability_scope: fields.capability_scope } : {}),
           media_type: req.file.mimetype } } };
       return publicSdkCall(req, res, false, true);
-    } catch (error) { return res.status(error.status || 400).json({ error: { code: error.code || 'PUBLIC_FILE_INPUT_INVALID', message: error.message } }); }
+    } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:431", error); return res.status(error.status || 400).json({ error: { code: error.code || 'PUBLIC_FILE_INPUT_INVALID', message: error.message } }); }
   }));
   return route;
 }
@@ -444,7 +457,8 @@ async function readGatewayCapabilities(getGateway) {
     const gateway = await Promise.race([getGateway(), timeout]);
     const server = await Promise.race([gateway.describeServer(), timeout]);
     return { state: 'ready', capabilities: Array.isArray(server?.capabilities) ? server.capabilities : [] };
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:447", __pilotdeckCaught);
     return { state: 'unavailable', capabilities: [] };
   }
 }
@@ -461,7 +475,7 @@ async function callKnowledgeModule(binding, operation, input, signal) {
       module: 'knowledge', payload: { operation, input },
     }),
   });
-  return { response, body: await response.json().catch(() => undefined), messageId };
+  return { response, body: await response.json().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/routes/modules.js:464", __pilotdeckCaught); return  undefined; }), messageId };
 }
 
 function withKnowledgeDefaults(binding, value) {
@@ -558,7 +572,8 @@ async function verifySopManagementIdentity(config, management, user, signal, req
     const managementUrl = new URL(management.endpoint);
     if (!['http:', 'https:'].includes(copyUrl.protocol) || copyUrl.origin !== managementUrl.origin) throw new Error('Different StaffDeck origins');
     origin = copyUrl.origin;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:561", __pilotdeckCaught);
     throw managementError(501, 'SOP_MANAGEMENT_UNAVAILABLE', 'StaffDeck copy and SOP management must use the same formal service.');
   }
   if (!pilotDeckUserId || !tenantId || !actorUserId || !targetAgentId || !token) {
@@ -647,7 +662,7 @@ async function callSopManagement(management, operation, value, signal) {
     headers['if-match'] = text(input.etag);
   }
   const response = await fetchStaffDeckOwner(management, { method, path: target, headers, body, signal });
-  const payload = await response.json().catch(() => undefined);
+  const payload = await response.json().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/routes/modules.js:650", __pilotdeckCaught); return  undefined; });
   if (!response.ok) {
     throw Object.assign(new Error(payload?.error?.message || payload?.detail || `StaffDeck SOP management request failed (${response.status}).`), { code: payload?.error?.code || 'SOP_MANAGEMENT_UPSTREAM_FAILED', status: response.status });
   }
@@ -689,7 +704,8 @@ export function createStaffDeckPublicCapabilityGateway({ management, owner, sign
       }
       const raw = await response.text();
       let body = raw;
-      if (response.ok) { try { body = JSON.parse(raw); } catch {} }
+      if (response.ok) { try { body = JSON.parse(raw); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:692", __pilotdeckCaught);} }
       return { status: response.status, body, rawBody: raw, headers: response.headers };
     },
   });
@@ -719,7 +735,8 @@ export function createStaffDeckPublicCapabilityGateway({ management, owner, sign
       if (capability_scope !== undefined) form.append('capability_scope', capability_scope);
       const response = await fetchStaffDeckOwner(management, { ...plan, body: form, signal: options.signal ?? signal });
       const rawBody = await response.text();
-      let body = rawBody; try { body = JSON.parse(rawBody); } catch {}
+      let body = rawBody; try { body = JSON.parse(rawBody); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/modules.js:722", __pilotdeckCaught);}
       // Ingest is the original Knowledge task, not the SDK's 202 APIJob.
       return { status: response.status, body, rawBody, headers: response.headers };
     },

@@ -6,6 +6,7 @@
  * WebSocket. All endpoints require `Authorization: Bearer <token>`.
  */
 
+import { logCaughtError } from "../../composition/catchLogging.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import { ProjectFileService, WorkspaceBoundaryError } from "./projectFiles.js";
@@ -50,6 +51,7 @@ export async function handleWebApiRequest(
         });
         sendJson(response, 200, summary);
       } catch (error) {
+        logCaughtError("adapters/web/httpRouter.handleWebApiRequest:52", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         sendJson(response, 404, errorBody("project_not_found", error));
       }
       return true;
@@ -96,6 +98,7 @@ export async function handleWebApiRequest(
         return true;
       }
     } catch (error) {
+      logCaughtError("adapters/web/httpRouter.handleWebApiRequest:98", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if (error instanceof WorkspaceBoundaryError) {
         sendJson(response, 403, errorBody("workspace_boundary", error));
         return true;
@@ -137,7 +140,8 @@ async function readJsonBody<T>(request: IncomingMessage): Promise<T | undefined>
   if (chunks.length === 0) return undefined;
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8")) as T;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/web/httpRouter.readJsonBody:140", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return undefined;
   }
 }

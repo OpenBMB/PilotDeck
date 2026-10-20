@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 /**
  * MCP SERVER DETECTION UTILITY
  * ============================
@@ -33,6 +34,7 @@ export async function detectTaskMasterMCPServer() {
                 configPath = filepath;
                 break;
             } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/mcp-detector.js:35", error);
                 // File doesn't exist or is not valid JSON, try next
                 continue;
             }
@@ -166,6 +168,7 @@ export async function getAllMCPServers() {
                 configPath = filepath;
                 break;
             } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/mcp-detector.js:168", error);
                 continue;
             }
         }

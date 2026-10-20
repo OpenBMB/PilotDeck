@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import type { Dirent } from "node:fs";
 import { resolve } from "node:path";
@@ -76,6 +77,7 @@ async function discoverNativeCronProjectKeys(
   try {
     entries = await readdir(projectsDir, { withFileTypes: true });
   } catch (error) {
+    logCaughtError("src/cron/runtime/CronProjectStorageProvider.ts:78 discoverNativeCronProjectKeys", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   }
@@ -89,6 +91,7 @@ async function discoverNativeCronProjectKeys(
       const marker = (await readFile(resolve(projectDir, ".cwd"), "utf-8")).trim();
       if (marker) projectKeys.add(resolve(marker));
     } catch (error) {
+      logCaughtError("src/cron/runtime/CronProjectStorageProvider.ts:91 discoverNativeCronProjectKeys", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
@@ -109,11 +112,9 @@ async function collectProjectKeysFromTasks(
       }
     }
   } catch (error) {
+    logCaughtError("src/cron/runtime/CronProjectStorageProvider.ts:111 collectProjectKeysFromTasks", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      logger?.warn("cron project discovery skipped unreadable task store", {
-        projectDir,
-        error: error instanceof Error ? error.message : String(error),
-      });
+
     }
   }
 }
@@ -132,16 +133,15 @@ async function collectProjectKeysFromRuns(
         if (typeof run.projectKey === "string" && run.projectKey.trim()) {
           projectKeys.add(resolve(run.projectKey));
         }
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/cron/runtime/CronProjectStorageProvider.ts:135 collectProjectKeysFromRuns", caughtError, {  }, { logger: logger });
         // Preserve unreadable migration leftovers while scanning valid lines.
       }
     }
   } catch (error) {
+    logCaughtError("src/cron/runtime/CronProjectStorageProvider.ts:139 collectProjectKeysFromRuns", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-      logger?.warn("cron project discovery skipped unreadable run history", {
-        projectDir,
-        error: error instanceof Error ? error.message : String(error),
-      });
+
     }
   }
 }

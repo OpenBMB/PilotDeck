@@ -92,7 +92,7 @@ test("read-side bundle fails catalog closed while exact history remains provider
   const projectRoot = "/virtual/project";
   const pilotHome = "/virtual/pilot-home";
   const sessionId = "history-without-catalog";
-  persistence.entries.push({
+  await persistence.append({
     type: "accepted_input",
     sessionId,
     turnId: "turn-1",

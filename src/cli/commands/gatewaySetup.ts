@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { createInterface } from "node:readline/promises";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -181,7 +182,8 @@ async function attemptFeishuQRCreation(
   try {
     const mod = await import("@larksuiteoapi/node-sdk");
     Lark = (mod as { default?: unknown }).default ?? mod;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("cli/commands/gatewaySetup.attemptFeishuQRCreation:184", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return null;
   }
 
@@ -209,6 +211,7 @@ async function attemptFeishuQRCreation(
 
     return null;
   } catch (e) {
+    logCaughtError("cli.setup.feishu.autoCreate", e);
     console.log(`\n自动创建失败: ${e instanceof Error ? e.message : String(e)}`);
     console.log("将使用手动输入模式。\n");
     return null;
@@ -240,6 +243,7 @@ async function testFeishuCredentials(
       error: `code=${json.code} msg=${json.msg ?? "unknown"}`,
     };
   } catch (e) {
+    logCaughtError("cli/commands/gatewaySetup.testFeishuCredentials:242", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
     return {
       ok: false,
       error: e instanceof Error ? e.message : String(e),
@@ -411,7 +415,7 @@ export async function qrScanForWeComBotInfo(options: {
     const deadline = Date.now() + timeoutMs;
     const queryUrl = `${WECOM_QR_QUERY_URL}?scode=${encodeURIComponent(scode)}`;
     while (Date.now() < deadline) {
-      const result = await fetchJson(fetchImpl, queryUrl).catch(() => undefined);
+      const result = await fetchJson(fetchImpl, queryUrl).catch((caughtError: unknown) => { logCaughtError("cli/commands/gatewaySetup.qrScanForWeComBotInfo.result:414", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
       const resultData = isPlainObject(result?.data) ? result.data : {};
       const status = String(resultData.status ?? "").toLowerCase();
       if (status === "success") {
@@ -430,6 +434,7 @@ export async function qrScanForWeComBotInfo(options: {
     log("企业微信扫码超时。");
     return null;
   } catch (e) {
+    logCaughtError("cli/commands/gatewaySetup.qrScanForWeComBotInfo:432", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
     log(`企业微信扫码失败: ${e instanceof Error ? e.message : String(e)}`);
     return null;
   }
@@ -534,6 +539,7 @@ async function setupWeixin(rl: ReturnType<typeof createInterface>): Promise<void
     const mod = await import("weixin-ilink");
     loginWithQR = mod.loginWithQR;
   } catch (e) {
+    logCaughtError("cli.setup.weixin.loadModule", e, "debug");
     console.log("\n❌ weixin-ilink 模块加载失败");
     console.log("   请运行: npm install weixin-ilink\n");
     return;
@@ -575,6 +581,7 @@ async function setupWeixin(rl: ReturnType<typeof createInterface>): Promise<void
     console.log(`   凭据已保存到: ${WEIXIN_CREDS_PATH}`);
     console.log(`   重启 PilotDeck 服务后生效\n`);
   } catch (e) {
+    logCaughtError("cli.setup.weixin.login", e);
     console.log(`\n❌ 微信登录失败: ${e instanceof Error ? e.message : String(e)}`);
     console.log("   请检查网络连接后重试。\n");
   }
@@ -587,7 +594,8 @@ function loadWeixinCredentials(): { accountId: string; baseUrl: string; botToken
     const data = JSON.parse(raw);
     if (!data.baseUrl || !data.botToken || !data.accountId) return null;
     return data;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("cli/commands/gatewaySetup.loadWeixinCredentials:590", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return null;
   }
 }
@@ -617,7 +625,8 @@ function loadYamlConfig(): Record<string, any> | null {
     if (!existsSync(PILOTDECK_YAML_PATH)) return null;
     const raw = readFileSync(PILOTDECK_YAML_PATH, "utf-8");
     return parseYaml(raw) as Record<string, any>;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("cli/commands/gatewaySetup.loadYamlConfig:620", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return null;
   }
 }

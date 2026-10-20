@@ -56,19 +56,20 @@ function runSessionEventStoreContract(
     assert.equal(first.createdAt, createdAt);
     assert.deepEqual(store.snapshotState(), { sequence: 2, lastEntryId: second.entryId });
 
-    store.restoreState({ sequence: 8, lastEntryId: "entry-restored" });
+    assert.throws(() => store.restoreState({ sequence: 8, lastEntryId: "entry-restored" }), /does not match/);
+    store.restoreState({ sequence: 2, lastEntryId: second.entryId! });
     const restored = await store.append("session-store", "turn-2", {
       type: "session_metadata",
       metadata: { tag: "restored" },
     });
 
-    assert.equal(restored.sequence, 9);
-    assert.equal(restored.parentEntryId, "entry-restored");
+    assert.equal(restored.sequence, 3);
+    assert.equal(restored.parentEntryId, second.entryId);
     await store.flush();
 
     const readResult = await store.read();
     assert.equal(readResult.diagnostics.length, 0);
-    assert.deepEqual(readResult.entries.map((entry) => entry.sequence), [1, 2, 9]);
+    assert.deepEqual(readResult.entries.map((entry) => entry.sequence), [1, 2, 3]);
   });
 }
 

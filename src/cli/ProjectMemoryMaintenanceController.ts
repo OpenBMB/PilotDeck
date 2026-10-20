@@ -1,13 +1,16 @@
-import type { EdgeClawMemoryService } from "edgeclaw-memory-core";
+import { logCaughtError } from "../composition/catchLogging.js";
 
 import type { TelemetryClient } from "../telemetry/index.js";
-
-type ProjectMemoryMaintenanceService = Pick<EdgeClawMemoryService, "runDueScheduledMaintenance">;
+import type { WithIndependentMemoryOperation } from "../context/memory/MemoryResolver.js";
+import type { ProjectMemoryMaintenanceService } from "./ProjectMemoryBundle.js";
 
 /** The generation-scoped resources that maintenance is allowed to consume. */
 export type ProjectMemoryMaintenanceRuntime = {
   projectRoot: string;
   memoryService?: ProjectMemoryMaintenanceService;
+  memoryMaintenanceSignal?: AbortSignal;
+  withIndependentMemoryOperation?: WithIndependentMemoryOperation;
+  memoryMaintenanceRequiresScope?: true;
 };
 
 /**
@@ -53,10 +56,17 @@ export class ProjectMemoryMaintenanceController implements ProjectMemoryMaintena
 
   private scheduleRuntime(runtime: ProjectMemoryMaintenanceRuntime): void {
     const service = runtime.memoryService;
-    if (!service) return;
+    if (!service || runtime.memoryMaintenanceSignal?.aborted) return;
 
-    const state = this.states.get(runtime) ?? { requested: false };
-    this.states.set(runtime, state);
+    let state = this.states.get(runtime);
+    if (!state) {
+      state = { requested: false };
+      this.states.set(runtime, state);
+      const capturedState = state;
+      runtime.memoryMaintenanceSignal?.addEventListener("abort", () => {
+        capturedState.requested = false;
+      }, { once: true });
+    }
     state.requested = true;
     if (state.inFlight) return;
     this.run(runtime, service, state);
@@ -68,10 +78,21 @@ export class ProjectMemoryMaintenanceController implements ProjectMemoryMaintena
     state: MaintenanceState,
   ): void {
     state.inFlight = (async () => {
-      while (state.requested) {
+      while (state.requested && !runtime.memoryMaintenanceSignal?.aborted) {
         state.requested = false;
         try {
-          await service.runDueScheduledMaintenance("scheduled");
+          if (runtime.withIndependentMemoryOperation) {
+            await runtime.withIndependentMemoryOperation({
+              projectRoot: runtime.projectRoot,
+              reason: "scheduled",
+              signal: runtime.memoryMaintenanceSignal,
+            }, (scope) => service.runDueScheduledMaintenance("scheduled", scope));
+          } else {
+            if (runtime.memoryMaintenanceRequiresScope) {
+              throw new Error("Native memory maintenance requires independent operation admission.");
+            }
+            await service.runDueScheduledMaintenance("scheduled");
+          }
           this.options.telemetry.trackFeatureLoopStage({
             module: "memory",
             ownerModule: "memory",
@@ -84,6 +105,10 @@ export class ProjectMemoryMaintenanceController implements ProjectMemoryMaintena
             },
           });
         } catch (error) {
+          logCaughtError("cli/ProjectMemoryMaintenanceController.ts:96", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.onDiagnostic(
+            `[pilotdeck] memory maintenance failed for project ${runtime.projectRoot}:`,
+            error,
+          ) });
           this.options.telemetry.trackError(error, {
             module: "memory",
             ownerModule: "memory",
@@ -93,17 +118,13 @@ export class ProjectMemoryMaintenanceController implements ProjectMemoryMaintena
             errorCategory: "loop_error",
             code: error instanceof Error ? error.name : "UnknownError",
           });
-          this.onDiagnostic(
-            `[pilotdeck] memory maintenance failed for project ${runtime.projectRoot}:`,
-            error,
-          );
         }
       }
     })().finally(() => {
       state.inFlight = undefined;
       // A request can arrive after the loop observes an empty queue but before
       // this settlement callback. Resume the same runtime generation directly.
-      if (state.requested) this.run(runtime, service, state);
+      if (state.requested && !runtime.memoryMaintenanceSignal?.aborted) this.run(runtime, service, state);
     });
   }
 }

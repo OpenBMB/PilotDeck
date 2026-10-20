@@ -1,5 +1,6 @@
 import type { ModelRuntime } from "../../model/index.js";
 import type { PilotAgentModelSelection } from "../../pilot/config/types.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type ResolveRoutedModelMaxContextTokensInput = {
   modelRuntime: Pick<ModelRuntime, "getCapabilities">;
@@ -22,7 +23,8 @@ export function resolveRoutedModelMaxContextTokens(
 
   try {
     return input.modelRuntime.getCapabilities(input.provider, input.model).maxContextTokens;
-  } catch {
+  } catch (error) {
+    logLoopCatch("agent-model:context-window-probe", error, "debug");
     return undefined;
   }
 }

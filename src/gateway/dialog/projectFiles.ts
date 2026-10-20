@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { createHash } from "node:crypto";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
@@ -28,7 +29,8 @@ type Cursor = { version: 1; offset: number; signature: string };
 
 export async function listProjectFiles(input: ProjectFilesListInput): Promise<ProjectFilesListResult> {
   const projectRoot = resolveRequiredProjectKey(input.projectKey);
-  const canonicalRoot = await realpath(projectRoot).catch(() => {
+  const canonicalRoot = await realpath(projectRoot).catch((caughtError: unknown) => {
+    logCaughtError("gateway/dialog/projectFiles.listProjectFiles.canonicalRoot:31", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     throw new DialogGatewayError("PROJECT_NOT_FOUND", `Project does not exist: ${input.projectKey}`);
   });
   const rootInfo = await stat(canonicalRoot);
@@ -80,9 +82,9 @@ async function walk(
     }
     if (child.isDirectory() && EXCLUDED_DIRECTORIES.has(child.name)) continue;
     const absolute = resolve(directory, child.name);
-    const canonical = await realpath(absolute).catch(() => undefined);
+    const canonical = await realpath(absolute).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/projectFiles.walk.canonical:83", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
     if (!canonical || !isWithinRoot(root, canonical)) continue;
-    const info = await stat(canonical).catch(() => undefined);
+    const info = await stat(canonical).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/projectFiles.walk.info:85", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
     if (!info) continue;
     const relativePath = relative(root, canonical).split(sep).join("/");
     if (!relativePath) continue;
@@ -174,7 +176,8 @@ function decodeCursor(value: string | undefined, signature: string): number {
       throw new Error("invalid");
     }
     return parsed.offset as number;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("gateway/dialog/projectFiles.decodeCursor:177", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     throw new DialogGatewayError("INVALID_CURSOR", "cursor is invalid or does not match the query.");
   }
 }

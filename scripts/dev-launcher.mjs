@@ -28,6 +28,16 @@ import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { resolveFrontendProfile } from './frontend-profile.mjs';
 import { generateFrontendModules } from './generate-frontend-modules.mjs';
+function logScriptCatch(operation, error, level = 'warn') {
+  try {
+    let name; let code;
+    try { name = error && typeof error === 'object' ? error.name : undefined; } catch { name = undefined; }
+    try { code = error && typeof error === 'object' ? error.code : undefined; } catch { code = undefined; }
+    const safeName = typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(name) ? name : typeof error;
+    const safeCode = typeof code === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/.test(code) ? code : undefined;
+    process.stderr.write(`[pilotdeck-script:${level}] ${operation} ${JSON.stringify({ error: { name: safeName, ...(safeCode ? { code: safeCode } : {}) } })}\n`);
+  } catch { try { process.stderr.write('[pilotdeck-script] catch diagnostic unavailable\n'); } catch { /* Preserve launcher semantics. */ } }
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -61,7 +71,8 @@ function readYamlPortConfig() {
     const raw = readFileSync(configPath, 'utf8');
     const config = parseYaml(raw);
     return config?.webui?.runtime ?? {};
-  } catch {
+  } catch (error) {
+    logScriptCatch('dev-launcher.read-config', error, 'debug');
     return {};
   }
 }
@@ -173,6 +184,7 @@ async function main() {
 
 if (process.argv[1] && resolve(process.argv[1]) === __filename) {
   main().catch((error) => {
+    logScriptCatch('dev-launcher.main', error, 'error');
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
   });

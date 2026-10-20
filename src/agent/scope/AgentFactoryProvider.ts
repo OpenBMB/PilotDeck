@@ -1,6 +1,7 @@
 import type { AgentSession } from "../session/AgentSession.js";
 import { AgentHandle, asAgentHandle } from "./AgentHandle.js";
 import { AgentRegistry, type AgentReplacement } from "./AgentRegistry.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type AgentFactoryProviderState = "active" | "draining" | "disposed";
 
@@ -56,6 +57,7 @@ export class AgentFactoryProvider {
         this.publishedHandles.set(agentId, published);
         return published;
       } catch (error) {
+        logLoopCatch("agent-factory:create", error, "error", { agentId });
         return rollbackHandle(handle, error, `create agent ${agentId}`);
       }
     });
@@ -79,11 +81,15 @@ export class AgentFactoryProvider {
         if (previous && this.ownedHandles.has(previous)) {
           void replacement.previousDisposed.then(
             () => this.ownedHandles.delete(previous),
-            () => this.ownedHandles.delete(previous),
+            (error) => {
+              logLoopCatch("agent-factory:previous-dispose", error, "warn", { agentId });
+              this.ownedHandles.delete(previous);
+            },
           );
         }
         return replacement;
       } catch (error) {
+        logLoopCatch("agent-factory:replace", error, "error", { agentId });
         return rollbackHandle(handle, error, `replace agent ${agentId}`);
       }
     });
@@ -114,7 +120,10 @@ export class AgentFactoryProvider {
     this.transactions.add(transaction);
     void transaction.then(
       () => this.transactions.delete(transaction),
-      () => this.transactions.delete(transaction),
+      error => {
+        logLoopCatch("agent-factory:transaction", error, "warn");
+        return this.transactions.delete(transaction);
+      },
     );
     return transaction;
   }
@@ -161,6 +170,7 @@ async function rollbackHandle(
   try {
     await handle.dispose("agent_publication_rollback");
   } catch (rollbackError) {
+    logLoopCatch("agent-factory:rollback", rollbackError, "warn", { action });
     throw new AggregateError(
       [cause, rollbackError],
       `Failed to roll back unpublished resources while attempting to ${action}.`,

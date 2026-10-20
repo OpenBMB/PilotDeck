@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileText, Search, Settings } from 'lucide-react';
@@ -70,7 +71,8 @@ const stringifyMessageContent = (content: unknown): string => {
   if (content === undefined || content === null) return '';
   try {
     return typeof content === 'object' ? JSON.stringify(content, null, 2) : String(content);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/view/subcomponents/MessageComponent.tsx:73", __pilotdeckCaught);
     return String(content);
   }
 };
@@ -660,7 +662,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                                           setPermissionGrantState('idle');
                                           result.completion.then((completion) => {
                                             setPermissionGrantState(completion.success ? 'granted' : 'error');
-                                          }).catch(() => {
+                                          }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/chat/view/subcomponents/MessageComponent.tsx:663", __pilotdeckCaught);
                                             setPermissionGrantState('error');
                                           });
                                         } else if (result?.success) {
@@ -883,7 +885,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                           </Markdown>
                         </div>
                       );
-                    } catch {
+                    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/view/subcomponents/MessageComponent.tsx:886", __pilotdeckCaught);
                       // Not valid JSON, fall through to normal rendering
                     }
                   }

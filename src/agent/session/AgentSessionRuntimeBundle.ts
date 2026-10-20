@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { InMemoryTranscriptWriter } from "../../session/transcript/InMemoryTranscriptWriter.js";
 import { NullContextRuntime } from "../../context/NullContextRuntime.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
@@ -45,6 +46,14 @@ import {
   type SidecarTransportContext,
 } from "../modules/transport/sidecarHostModulePorts.js";
 import { composeToolPorts, createRuntimeModulePorts } from "../../composition/runtimePorts.js";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../../composition/moduleAssembly.js";
+import { createSessionCompactionModelBinding } from "./SessionCompactionModelBinding.js";
+import { createSessionMemoryModelBinding } from "./SessionMemoryModelBinding.js";
+import { createAuxiliaryAccountingConsumer } from "../modules/llm/auxiliaryInvocationAccounting.js";
+import { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
+import type { ModelInvocationSettlementPort } from "../../model/protocol/accounting.js";
+import { createSessionJudgeAccountingBinding } from "./SessionJudgeAccountingBinding.js";
+import { createSessionAuxiliaryModelOwner } from "./SessionAuxiliaryModelOwner.js";
 
 /**
  * Inputs used to compose the host resources consumed by one AgentSession.
@@ -83,6 +92,8 @@ export type AgentSessionRuntimeResources = {
   internalSessionPorts: NonNullable<import("../runtime/AgentLoopRuntimeFactory.js").AgentLoopRuntimeFactoryInput["internalSessionPorts"]>;
   sidecarModules: SidecarModuleComposition;
   eventRecorder: AgentSessionEventRecorder;
+  compactionModelBinding: import("./SessionCompactionModelBinding.js").SessionCompactionModelBinding;
+  memoryModelBinding: import("./SessionMemoryModelBinding.js").SessionMemoryModelBinding;
   sidecarTransportContext: SidecarTransportContext;
   dispose(): Promise<void>;
 };
@@ -97,7 +108,11 @@ export type AgentSessionRuntimeResources = {
  * createAgentSession.
  */
 export class AgentSessionRuntimeBundle {
-  constructor(private readonly options: AgentSessionRuntimeBundleOptions) {}
+  readonly moduleAssemblyRecords: readonly ModuleAssemblyRecord[];
+
+  constructor(private readonly options: AgentSessionRuntimeBundleOptions) {
+    this.moduleAssemblyRecords = validateModuleAssembly(sessionRecordingAssemblyRecords(options));
+  }
 
   compose(onRollback?: (rollback: Promise<void>) => void): AgentSessionRuntimeResources {
     let ownsScope = false;
@@ -105,6 +120,10 @@ export class AgentSessionRuntimeBundle {
     let storage: AgentProjectSessionStorage | undefined;
     let projections: SessionProjectionDriver | undefined;
     let ownsProjections = false;
+    let compactionModelBinding: import("./SessionCompactionModelBinding.js").SessionCompactionModelBinding | undefined;
+    let judgeAccountingBinding: ReturnType<typeof createSessionJudgeAccountingBinding> | undefined;
+    let auxiliaryModelOwner: ReturnType<typeof createSessionAuxiliaryModelOwner> | undefined;
+    const memoryModelBinding = this.options.dependencies.memoryModelBinding ?? createSessionMemoryModelBinding();
     try {
       const eventBuf = this.options.dependencies.drainEvents ? undefined : createAgentEventBuffer();
       const emitter = this.options.dependencies.eventEmitter ?? eventBuf?.emitter;
@@ -179,23 +198,68 @@ export class AgentSessionRuntimeBundle {
       ownsScope = sessionScope.ownsScope;
       const scopedElicitation = scope.services.elicitation ?? elicitation;
       const scopedLifecycle = scope.services.lifecycle ?? this.options.dependencies.lifecycle;
-      const selectedModelPort = externalPorts.model ?? this.options.dependencies.ports?.model ?? createRouterModelInvokerPort(
+      const suppliedModelPort = externalPorts.model ?? this.options.dependencies.ports?.model;
+      const nativeSettlementPort: ModelInvocationSettlementPort | undefined = suppliedModelPort
+        || typeof transcript.queryInvocationAccounting !== "function"
+        ? undefined
+        : {
+            record: (identity, accounting) => eventRecorder.recordModelInvocationSettlement(identity, accounting),
+            query: (identity) => eventRecorder.queryModelInvocationSettlement(identity),
+          };
+      if (nativeSettlementPort) {
+        judgeAccountingBinding = createSessionJudgeAccountingBinding({
+          sessionId: this.options.sessionId,
+          settlementPort: nativeSettlementPort,
+          resolveConsumer: () => {
+            const observation = RuntimeObservation.current();
+            if (!observation?.hasDeliveryConsumer()) return undefined;
+            return createAuxiliaryAccountingConsumer(() => observation);
+          },
+        });
+      }
+      const selectedModelPort = suppliedModelPort ?? createRouterModelInvokerPort(
         this.options.dependencies.router,
         {
           isMainAgent: !this.options.config.isSubagent,
           projectPath: this.options.config.cwd,
           fallbackModels: this.options.config.fallbackModels,
           managedModelPolicy: this.options.config.managedModelPolicy,
+          consumeAccounting: createAuxiliaryAccountingConsumer(() => RuntimeObservation.current()),
+          settlementPort: nativeSettlementPort,
+          ...(judgeAccountingBinding ? { judgeAccountingOwnerFactory: judgeAccountingBinding.bind } : {}),
         },
       );
       const modelPort = {
+        ...(selectedModelPort.usageMode ? { usageMode: selectedModelPort.usageMode } : {}),
+        ...(selectedModelPort.preparedUsageModes ? { preparedUsageModes: selectedModelPort.preparedUsageModes } : {}),
+        queryInvocationAccounting: selectedModelPort.queryInvocationAccounting?.bind(selectedModelPort),
         settleInvocation: selectedModelPort.settleInvocation?.bind(selectedModelPort),
+        consumeAccounting: selectedModelPort.consumeAccounting?.bind(selectedModelPort),
         prepare: selectedModelPort.prepare.bind(selectedModelPort),
         stream: selectedModelPort.stream.bind(selectedModelPort),
         validateSelection: selectedModelPort.validateSelection?.bind(selectedModelPort)
           ?? ((model: { provider: string; model: string }) => this.options.dependencies.router.validateModelSelection?.(
             model, this.options.config.managedModelPolicy)),
       };
+      if (nativeSettlementPort) {
+        auxiliaryModelOwner = createSessionAuxiliaryModelOwner({
+          sessionId: this.options.sessionId,
+          modelPort,
+          settlementPort: nativeSettlementPort,
+          resolveConsumer: () => {
+            const observation = RuntimeObservation.current();
+            return observation?.hasDeliveryConsumer()
+              ? createAuxiliaryAccountingConsumer(() => observation) : undefined;
+          },
+        });
+      }
+      compactionModelBinding = this.options.dependencies.compactionModelBinding
+        ?? createSessionCompactionModelBinding();
+      compactionModelBinding.bind({
+        modelPort,
+        consumeAccounting: modelPort.consumeAccounting,
+      });
+      memoryModelBinding.bind({ modelPort, consumeAccounting: modelPort.consumeAccounting });
       const hostToolPort = this.options.dependencies.ports?.tools ?? createToolSchedulerPort(
         this.options.dependencies.tools.registry,
         sessionScope.scheduler,
@@ -227,9 +291,16 @@ export class AgentSessionRuntimeBundle {
         },
         ports: {
           ...this.options.dependencies.ports,
-          model: durableModelPort,
+          model: {
+            ...durableModelPort,
+            // Auxiliary summaries must use the pre-durable model port. The
+            // main-step recorder is intentionally not exposed as a consumer.
+            consumeAccounting: undefined,
+          },
           tools: durableToolPort,
         },
+        compactionModelBinding,
+        memoryModelBinding,
         eventEmitter: emitter,
         drainEvents: this.options.dependencies.drainEvents ?? eventBuf?.drain,
         auditRecorder,
@@ -238,7 +309,9 @@ export class AgentSessionRuntimeBundle {
         config: this.options.config,
         dependencies,
       });
-      const modelServices = createHostModelServices(dependencies, this.options.config.cwd);
+      const modelServices = createHostModelServices(dependencies, this.options.config.cwd, {
+        ...(auxiliaryModelOwner ? { auxiliaryModelOwnerFactory: auxiliaryModelOwner.bind } : {}),
+      });
       const sidecarModules = createSidecarModuleComposition({
         model: durableModelPort,
         routing: modelServices.routing,
@@ -271,11 +344,16 @@ export class AgentSessionRuntimeBundle {
       let disposePromise: Promise<void> | undefined;
       const dispose = (): Promise<void> => {
         disposePromise ??= disposeAgentSessionRuntimeResources({
+          sessionId: this.options.sessionId,
           storage,
           scope,
           ownsScope,
           projections,
           ownsProjections,
+          compactionModelBinding,
+          memoryModelBinding,
+          judgeAccountingBinding,
+          auxiliaryModelOwner,
         });
         return disposePromise;
       };
@@ -292,21 +370,29 @@ export class AgentSessionRuntimeBundle {
         internalSessionPorts: { model: modelPort, tools: toolPort },
         sidecarModules,
         eventRecorder,
+        compactionModelBinding,
+        memoryModelBinding,
         sidecarTransportContext,
         dispose,
       };
     } catch (error) {
+      logCaughtError("src/agent/session/AgentSessionRuntimeBundle.ts:303 AgentSessionRuntimeBundle.compose", error, { sessionId: this.options.sessionId });
       const rollback = disposeAgentSessionRuntimeResources({
+        sessionId: this.options.sessionId,
         storage,
         scope,
         ownsScope,
         projections,
         ownsProjections,
+        compactionModelBinding,
+        memoryModelBinding,
+        judgeAccountingBinding,
+        auxiliaryModelOwner,
       });
       if (onRollback) {
         onRollback(rollback);
       } else {
-        void rollback.catch(() => undefined);
+        void rollback.catch((caughtError: unknown) => { logCaughtError("src/agent/session/AgentSessionRuntimeBundle.ts:314 AgentSessionRuntimeBundle.compose", caughtError, { sessionId: this.options.sessionId }); return undefined; });
       }
       throw error;
     }
@@ -314,23 +400,97 @@ export class AgentSessionRuntimeBundle {
 }
 
 async function disposeAgentSessionRuntimeResources(input: {
+  sessionId?: string;
   storage?: AgentProjectSessionStorage;
   scope?: AgentRuntimeScope;
   ownsScope: boolean;
   projections?: SessionProjectionDriver;
   ownsProjections: boolean;
+  compactionModelBinding?: import("./SessionCompactionModelBinding.js").SessionCompactionModelBinding;
+  memoryModelBinding?: import("./SessionMemoryModelBinding.js").SessionMemoryModelBinding;
+  judgeAccountingBinding?: ReturnType<typeof createSessionJudgeAccountingBinding>;
+  auxiliaryModelOwner?: ReturnType<typeof createSessionAuxiliaryModelOwner>;
 }): Promise<void> {
+  const memoryErrors: unknown[] = [];
+  const auxiliaryDrain = input.auxiliaryModelOwner?.dispose();
+  const judgeDrain = input.judgeAccountingBinding?.dispose();
+  try { await auxiliaryDrain; }
+  catch (error) {
+    logCaughtError("AgentSessionRuntimeBundle.dispose auxiliary calls", error, { sessionId: input.sessionId });
+    memoryErrors.push(error);
+  }
+  try { await judgeDrain; }
+  catch (error) {
+    logCaughtError("AgentSessionRuntimeBundle.dispose judge calls", error, { sessionId: input.sessionId });
+    memoryErrors.push(error);
+  }
+  try {
+    // The settlement writer and Context stay alive until admitted memory calls finish.
+    await input.memoryModelBinding?.dispose();
+  } catch (error) {
+    logCaughtError("AgentSessionRuntimeBundle.dispose memory calls", error, { sessionId: input.sessionId });
+    memoryErrors.push(error);
+  }
   const results = await Promise.allSettled([
-    input.storage ? input.storage.dispose() : Promise.resolve(),
-    input.ownsScope && input.scope ? input.scope.dispose() : Promise.resolve(),
-    input.ownsProjections && input.projections
-      ? Promise.resolve(input.projections.dispose())
-      : Promise.resolve(),
-  ]);
-  const errors = results
+    async () => { await input.storage?.dispose(); },
+    async () => { if (input.ownsScope) await input.scope?.dispose(); },
+    async () => { if (input.ownsProjections) input.projections?.dispose(); },
+  ].map(dispose => dispose()));
+  const errors = [...memoryErrors, ...results
     .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-    .map((result) => result.reason);
+    .map((result) => {
+      logCaughtError("src/agent/session/AgentSessionRuntimeBundle.ts:365 resource disposal", result.reason, { sessionId: input.sessionId });
+      return result.reason;
+    })];
+  try {
+    // The cell is retired only after the session-owned Context/loop resources
+    // have drained, so an admitted auxiliary call cannot race disposal.
+    input.compactionModelBinding?.dispose();
+  } catch (error) {
+    logCaughtError("src/agent/session/AgentSessionRuntimeBundle.ts:377 disposeAgentSessionRuntimeResources.compactionBinding", error, { sessionId: input.sessionId });
+    errors.push(error);
+  }
   if (errors.length > 0) {
     throw new AggregateError(errors, "Failed to dispose agent session runtime resources.");
   }
+}
+
+function sessionRecordingAssemblyRecords(options: AgentSessionRuntimeBundleOptions): ModuleAssemblyRecord[] {
+  const transcriptId = "session:transcript";
+  const base = {
+    scope: { kind: "session" as const, id: options.sessionId },
+    contractVersion: "1", instancePolicy: "single" as const,
+    requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
+    owner: "AgentSessionRuntimeBundle",
+    observation: {
+      tracking: "incomplete" as const, producer: "RuntimeObservation", entities: ["transcript.commit"],
+      queryScope: "session/turn/operation", gaps: "No real-provider or cross-process acceptance implied.",
+    },
+  };
+  return [{
+    ...base, moduleId: "M04", instanceId: transcriptId,
+    contract: "host.transcript-writer", implementationId: options.transcript
+      ? "caller-owned-transcript-port" : options.storage || options.projectStorage ? "project-storage-transcript" : "InMemoryTranscriptWriter",
+    provides: [{ port: "transcript", version: "1", methods: ["recordSessionEvent", "recordAcceptedInput", "recordDurableMessage", "recordTurnResult"], capabilities: [] }],
+    requires: [],
+    state: [{ entity: "session.transcript", field: "events", kind: "authority", source: "Host Transcript", revision: "entryId/sequence", persistenceOwner: "selected transcript backend" }],
+    lifecycle: {
+      activate: "Select the exact writer before recorder construction.", ready: "Caller restores and validates durable history before publication.",
+      stopAccepting: "Handle admission stops before session disposal.", drain: "TurnRunner closes its transcript after active turns drain.",
+      dispose: "Project storage releases its subscriptions; injected ownership follows the existing writer contract.",
+      rollback: "The original resources disposer releases only acquired resources.",
+    },
+  }, {
+    ...base, moduleId: "M18", instanceId: "session:metadata",
+    contract: "host.session-metadata", implementationId: "SessionMetadataStore",
+    provides: [{ port: "metadata", version: "1", methods: ["record", "reappendTail", "getSnapshot"], capabilities: ["serialized-tail"] }],
+    requires: [{ providerId: transcriptId, port: "transcript", version: "1", methods: ["recordSessionEvent"] }],
+    state: [{ entity: "session.metadata", field: "snapshot", kind: "projection", source: "session_metadata entries", revision: "serialized owner tail", persistenceOwner: "Host Transcript" }],
+    lifecycle: {
+      activate: "Create metadata owner after transcript selection.", ready: "Seed from the validated replay projection.",
+      stopAccepting: "TurnRunner invalidates background title saving at session disposal.",
+      drain: "Transcript closure waits for admitted writes.", dispose: "Session disposal owns the title and metadata lifecycle.",
+      rollback: "Session rollback precedes original resources disposal.",
+    },
+  }];
 }

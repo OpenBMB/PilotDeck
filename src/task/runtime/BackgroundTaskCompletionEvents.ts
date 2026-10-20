@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import type { PilotDeckBackgroundTaskStatus } from "../protocol/types.js";
 
 export type BackgroundTaskCompletionEvent = {
@@ -47,9 +48,11 @@ export class BackgroundTaskCompletionEventBus {
       try {
         subscription.handle(event);
       } catch (error) {
+        logCaughtError("src/task/runtime/BackgroundTaskCompletionEvents.ts:49 BackgroundTaskCompletionEventBus.emit", error, {  });
         try {
           this.options.onSubscriberError?.(error, event);
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("src/task/runtime/BackgroundTaskCompletionEvents.ts:52 BackgroundTaskCompletionEventBus.emit", caughtError, {  });
           // Diagnostics are never part of task completion semantics.
         }
       }

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { logCatch } from './catchLogging.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { loadDependencies } from './runtime.mjs';
@@ -78,7 +79,8 @@ function canonicalPartName(value) {
   let decoded;
   try {
     decoded = decodeURIComponent(raw);
-  } catch {
+  } catch (error) {
+    logCatch('debug', 'pptx.ooxml.decodePart', error);
     decoded = raw;
   }
   const normalized = path.posix.normalize(decoded);
@@ -144,7 +146,8 @@ function resolveRelationshipTarget(ownerPart, target) {
   let decoded;
   try {
     decoded = decodeURIComponent(raw);
-  } catch {
+  } catch (error) {
+    logCatch('debug', 'pptx.ooxml.decodeTarget', error);
     decoded = raw;
   }
   const joined = decoded.startsWith('/')
@@ -411,6 +414,7 @@ async function loadPptxPackage(inputPath) {
   try {
     zip = await JSZip.loadAsync(buffer);
   } catch (error) {
+    logCatch('warn', 'pptx.ooxml.loadZip', error);
     throw new Error(`Not a valid PPTX OOXML package: ${error instanceof Error ? error.message : String(error)}`);
   }
   assertSafeZipEntries(zip);

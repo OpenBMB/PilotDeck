@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 /**
  * Workspace apply & dispose helpers.
  *
@@ -207,12 +208,12 @@ export async function disposeWorkspace(
     const remove = await runProcess(gitBin, [
       "-C", projectRoot,
       "worktree", "remove", "--force", cwd,
-    ]).catch(() => undefined);
+    ]).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/WorkspaceApply.ts:207 disposeWorkspace.remove", caughtError, {  }); return undefined; });
 
     if (!remove || remove.exitCode !== 0) {
       await rm(cwd, { recursive: true, force: true });
       await runProcess(gitBin, ["-C", projectRoot, "worktree", "prune"]).catch(
-        () => undefined,
+        (caughtError: unknown) => { logCaughtError("src/always-on/workspace/WorkspaceApply.ts:214 disposeWorkspace", caughtError, {  }); return undefined; },
       );
     }
     return;

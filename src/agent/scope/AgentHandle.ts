@@ -7,6 +7,8 @@ import type { AgentCancelSteerResult, AgentSteerResult } from "../protocol/steer
 import type { AgentQueuedTurn } from "../session/AgentTurnInbox.js";
 import type { ManualCompactionResult } from "../session/ManualCompactionController.js";
 import { createTurnObservation } from "../runtime/observation/TraceStore.js";
+import type { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type AgentHandleState = "active" | "draining" | "disposed";
 
@@ -36,6 +38,10 @@ export type AgentMaintenanceTask<Result> = (signal: AbortSignal) => Promise<Resu
 export type AgentCompactOptions = {
   abortSignal?: AbortSignal;
   turnId?: string;
+  workspaceId?: string;
+  execution?: Pick<import("../modules/protocol.js").ModelExecutionContext,
+    "runId" | "operationId" | "idempotencyKey" | "operationDeadline" | "workspaceId" | "storageConfigVersion" | "invocationLogSink">;
+  observation?: RuntimeObservation;
 };
 
 export class AgentHandle {
@@ -166,12 +172,33 @@ export class AgentHandle {
   /** Run the session-owned manual compaction consumer in the reserved idle slot. */
   compact(options: AgentCompactOptions = {}): Promise<ManualCompactionResult> {
     const turnId = options.turnId ?? this.nextId();
-    return this.runMaintenance(async (maintenanceSignal) => {
-      const abortSignal = options.abortSignal
-        ? AbortSignal.any([maintenanceSignal, options.abortSignal])
-        : maintenanceSignal;
-      return this.session.compact({ abortSignal, turnId });
-    });
+    const observation = createTurnObservation({
+      observation: options.observation,
+      workspaceId: options.workspaceId ?? options.execution?.workspaceId,
+      execution: options.execution,
+    }, this.sessionId, turnId);
+    const releaseObservation = observation.retainProducer();
+    try {
+      return this.runMaintenance(async (maintenanceSignal) => {
+        const abortSignal = options.abortSignal
+          ? AbortSignal.any([maintenanceSignal, options.abortSignal])
+          : maintenanceSignal;
+        try {
+          return await observation.run(() => this.session.compact({
+            abortSignal,
+            turnId,
+            execution: options.execution,
+            observation,
+          }));
+        } finally {
+          releaseObservation();
+        }
+      });
+    } catch (error) {
+      logCaughtError("src/agent/scope/AgentHandle.ts:197 compact admission", error, { sessionId: this.sessionId, turnId });
+      releaseObservation();
+      throw error;
+    }
   }
 
   discardQueuedTurn(itemId: string): Promise<boolean> {
@@ -234,7 +261,10 @@ export class AgentHandle {
    */
   addDisposeStartListener(listener: (reason: string) => void | Promise<void>): () => void {
     if (this.handleState !== "active") {
-      void Promise.resolve(listener("agent_handle_already_disposing")).catch(() => undefined);
+      void Promise.resolve(listener("agent_handle_already_disposing")).catch((caughtError: unknown) => {
+        logCaughtError("src/agent/scope/AgentHandle.ts:262 disposeStartListener", caughtError, { sessionId: this.sessionId });
+        return undefined;
+      });
       return () => undefined;
     }
     this.disposeStartListeners.add(listener);
@@ -258,9 +288,12 @@ export class AgentHandle {
     // descendant owner. A needless await here would let an active turn advance
     // before this handle's cancellation is observed.
     if (disposeStart.length > 0) {
-      const startResults = await Promise.allSettled(disposeStart.map((listener) => listener(reason)));
+      const startResults = await Promise.allSettled(disposeStart.map(async (listener) => listener(reason)));
       for (const result of startResults) {
-        if (result.status === "rejected") errors.push(result.reason);
+        if (result.status === "rejected") {
+          logCaughtError("src/agent/scope/AgentHandle.ts:290 disposeStart listener", result.reason, { sessionId: this.sessionId });
+          errors.push(result.reason);
+        }
       }
     }
     if (this.maintenanceReserved) {
@@ -270,6 +303,7 @@ export class AgentHandle {
       try {
         this.session.abort(reason);
       } catch (error) {
+        logCaughtError("src/agent/scope/AgentHandle.ts:297 session.abort", error, { sessionId: this.sessionId });
         errors.push(error);
       }
     }
@@ -278,6 +312,7 @@ export class AgentHandle {
       try {
         await this.session.discardQueuedTurns("agent_disposed");
       } catch (error) {
+        logCaughtError("src/agent/scope/AgentHandle.ts:305 session.discardQueuedTurns", error, { sessionId: this.sessionId });
         errors.push(error);
       }
     }
@@ -287,6 +322,7 @@ export class AgentHandle {
     try {
       await this.options.onDispose?.();
     } catch (error) {
+      logCaughtError("src/agent/scope/AgentHandle.ts:314 onDispose", error, { sessionId: this.sessionId });
       errors.push(error);
     } finally {
       this.handleState = "disposed";
@@ -333,6 +369,7 @@ export class AgentHandle {
             const first = await stream.next();
             return { turn, stream, first };
           } catch (error) {
+            logCaughtError("src/agent/scope/AgentHandle.ts:371 queued iterator start", error, { sessionId: this.sessionId, turnId: turn?.turnId });
             this.releaseRun();
             throw error;
           }
@@ -344,9 +381,11 @@ export class AgentHandle {
           // Follow-up has admission semantics, not a second result stream.
         }
       } catch (error) {
+        logCaughtError("src/agent/scope/AgentHandle.ts:371 queuedPump", error, { sessionId: this.sessionId, turnId: turn?.turnId });
         try {
           if (turn) await this.options.onQueuedTurnError?.(error, turn);
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("src/agent/scope/AgentHandle.ts:374 onQueuedTurnError", caughtError, { sessionId: this.sessionId, turnId: turn?.turnId });
           // Diagnostics cannot change queue ownership or turn settlement.
         }
         this.queuedPumpBlocked = true;
@@ -401,7 +440,10 @@ export class AgentHandle {
 
   private enqueueAdmission<Result>(operation: () => Promise<Result>): Promise<Result> {
     const result = this.admissionTail.then(operation, operation);
-    this.admissionTail = result.then(() => undefined, () => undefined);
+    this.admissionTail = result.then(() => undefined, (error: unknown) => {
+      logCaughtError("src/agent/scope/AgentHandle.ts:438 admissionTail rejection", error, { sessionId: this.sessionId });
+      return undefined;
+    });
     return result;
   }
 
@@ -437,7 +479,10 @@ export function asAgentHandle(
       ]);
       const errors = results
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-        .map((result) => result.reason);
+        .map((result) => {
+          logCaughtError("src/agent/scope/AgentHandle.ts:476 session disposal", result.reason, { sessionId: session.sessionId });
+          return result.reason;
+        });
       if (errors.length > 0) {
         throw new AggregateError(errors, "Failed to dispose agent session.");
       }

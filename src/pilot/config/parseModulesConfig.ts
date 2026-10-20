@@ -8,6 +8,7 @@ import {
   type SopRuntimeConfig,
 } from "../../sop/staffdeck/types.js";
 import type { PilotConfigDiagnostic, PilotModulesConfig } from "./types.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 import {
   MODULE_HTTP_TRANSPORT,
   MODULE_SLOT_CONTRACTS,
@@ -294,7 +295,10 @@ function parseSopModule(
   let discoveryApiKey: string | undefined;
   if (value.discoveryApiKey !== undefined) {
     try { discoveryApiKey = resolveApiKey(value.discoveryApiKey, env); }
-    catch { /* The standard missing-credential diagnostic below contains no secret. */ }
+    catch (error) {
+      logLoopCatch("pilot-modules:credential-probe", error, "debug");
+      /* The standard missing-credential diagnostic below contains no secret. */
+    }
   }
   const discoveryPath = nonEmptyText(value.discoveryPath);
   const discoveryTimeoutMs = optionalPositiveInteger(value.discoveryTimeoutMs);
@@ -475,7 +479,8 @@ function isHttpUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return url.protocol === "http:" || url.protocol === "https:";
-  } catch {
+  } catch (error) {
+    logLoopCatch("pilot-modules:path-validation", error, "debug");
     return false;
   }
 }

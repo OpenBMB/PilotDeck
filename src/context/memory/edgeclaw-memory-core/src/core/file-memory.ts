@@ -27,6 +27,7 @@ import type {
 } from "./types.js";
 import { GENERAL_PROJECT_META_DIR } from "./general-projects.js";
 import { hashText, nowIso } from "./utils/id.js";
+import { logMemoryCatch } from "./utils/text.js";
 
 const MANIFEST_FILE = "MEMORY.md";
 const PROJECT_META_FILE = "project.meta.md";
@@ -149,7 +150,8 @@ function parseStringArray(value: string | undefined): string[] {
       if (Array.isArray(parsed)) {
         return uniqueStrings(parsed.filter((item): item is string => typeof item === "string"));
       }
-    } catch {
+    } catch (error) {
+      logMemoryCatch("file-memory-json", error);
       // Fall through.
     }
   }

@@ -1,0 +1,211 @@
+{
+  "boundary": "independent worker normal close then native owner restore and new localhost TCP server; no crash or remote provider",
+  "original": {
+    "phase": "write",
+    "state": "terminal",
+    "pid": 27146,
+    "transcriptPath": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-process-owner-recovery-GrmcRG/projects/var-folders-xd-mml9c6fj2g95x40hgf_n6lrr0000gn-T-E-process-owner-recovery-GrmcRG/chats/s.jsonl",
+    "entries": [
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 1,
+        "createdAt": "2026-10-20T07:07:33.249Z",
+        "entryId": "56a02906-1ce1-422a-9214-c7cde7a6c606",
+        "parentEntryId": null
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "streamId": "original-stream",
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 2,
+        "createdAt": "2026-10-20T07:07:33.254Z",
+        "entryId": "d2b69727-7f1d-420c-a691-79248b58cf0c",
+        "parentEntryId": "56a02906-1ce1-422a-9214-c7cde7a6c606"
+      },
+      {
+        "type": "agent_loop_operation_terminal",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "streamId": "original-stream",
+        "lastAppliedSequence": 2,
+        "outcome": "completed",
+        "result": {
+          "type": "success",
+          "sessionId": "s",
+          "turnId": "t",
+          "stopReason": "completed",
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T00:00:00Z",
+          "completedAt": "2026-10-20T00:00:01Z"
+        },
+        "messages": [],
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 3,
+        "createdAt": "2026-10-20T07:07:33.255Z",
+        "entryId": "12c9d720-d302-4621-840e-6c709d4d17e4",
+        "parentEntryId": "d2b69727-7f1d-420c-a691-79248b58cf0c"
+      }
+    ],
+    "exitCode": 0,
+    "signalCode": null
+  },
+  "successor": {
+    "phase": "recover",
+    "state": "terminal",
+    "pid": 27211,
+    "address": {
+      "host": "127.0.0.1",
+      "port": 65388
+    },
+    "lookups": [
+      {
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "request-successor-27211-4",
+        "sessionId": "s",
+        "turnId": "t",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-zj4dqqxdq2j",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-zj4dqqxdq2j-hq2ca2g57tc-rz41s0n41io"
+        }
+      },
+      {
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "request-successor-27211-8",
+        "sessionId": "s",
+        "turnId": "t",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-zj4dqqxdq2j",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-zj4dqqxdq2j-hq2ca2g57tc-rwiyxklcyr"
+        }
+      }
+    ],
+    "methods": [
+      "hello",
+      "capabilities",
+      "hello",
+      "capabilities"
+    ],
+    "starts": 0,
+    "executions": 0,
+    "modelSends": 0,
+    "terminals": [
+      {
+        "type": "success",
+        "sessionId": "s",
+        "turnId": "t",
+        "stopReason": "completed",
+        "usage": {},
+        "permissionDenials": [],
+        "turns": 1,
+        "startedAt": "2026-10-20T00:00:00Z",
+        "completedAt": "2026-10-20T00:00:01Z"
+      },
+      {
+        "type": "success",
+        "sessionId": "s",
+        "turnId": "t",
+        "stopReason": "completed",
+        "usage": {},
+        "permissionDenials": [],
+        "turns": 1,
+        "startedAt": "2026-10-20T00:00:00Z",
+        "completedAt": "2026-10-20T00:00:01Z"
+      }
+    ],
+    "entries": [
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 1,
+        "createdAt": "2026-10-20T07:07:33.249Z",
+        "entryId": "56a02906-1ce1-422a-9214-c7cde7a6c606",
+        "parentEntryId": null
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "streamId": "original-stream",
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 2,
+        "createdAt": "2026-10-20T07:07:33.254Z",
+        "entryId": "d2b69727-7f1d-420c-a691-79248b58cf0c",
+        "parentEntryId": "56a02906-1ce1-422a-9214-c7cde7a6c606"
+      },
+      {
+        "type": "agent_loop_operation_terminal",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "streamId": "original-stream",
+        "lastAppliedSequence": 2,
+        "outcome": "completed",
+        "result": {
+          "type": "success",
+          "sessionId": "s",
+          "turnId": "t",
+          "stopReason": "completed",
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T00:00:00Z",
+          "completedAt": "2026-10-20T00:00:01Z"
+        },
+        "messages": [],
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 3,
+        "createdAt": "2026-10-20T07:07:33.255Z",
+        "entryId": "12c9d720-d302-4621-840e-6c709d4d17e4",
+        "parentEntryId": "d2b69727-7f1d-420c-a691-79248b58cf0c"
+      }
+    ],
+    "exitCode": 0,
+    "signalCode": null
+  }
+}

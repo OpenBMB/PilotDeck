@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -41,7 +42,7 @@ export async function ensureGeneralWorkspaceDirectory(env = process.env) {
     const candidate = resolveGeneralWorkspaceDirectory(env);
     const pilotHome = resolvePilotHome(env);
 
-    const existing = await fs.lstat(candidate).catch((error) => {
+    const existing = await fs.lstat(candidate).catch((error) => { logUiServerCatch("ui/server/utils/generalWorkspace.js:44", error);
         if (error?.code === 'ENOENT') return null;
         throw error;
     });
@@ -67,12 +68,12 @@ export async function ensureGeneralWorkspaceDirectory(env = process.env) {
 
     const [realCandidate, realPilotHome] = await Promise.all([
         fs.realpath(candidate),
-        fs.realpath(pilotHome).catch((error) => {
+        fs.realpath(pilotHome).catch((error) => { logUiServerCatch("ui/server/utils/generalWorkspace.js:70", error);
             if (error?.code === 'ENOENT') return path.resolve(pilotHome);
             throw error;
         }),
     ]);
     assertSeparatedFromPilotHome(realCandidate, realPilotHome);
-    await fs.chmod(candidate, 0o700).catch(() => {});
+    await fs.chmod(candidate, 0o700).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/utils/generalWorkspace.js:76", __pilotdeckCaught); });
     return candidate;
 }

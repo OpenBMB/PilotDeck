@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { PilotDeckLoadedPlugin } from "../protocol/plugin.js";
 
 export type PluginRegistryState = "active" | "draining" | "disposed";
@@ -103,7 +104,7 @@ export class PluginRegistry {
     const disposeActive = this.disposeWhenUnreferenced(plugins);
     this.disposalPromise = (async () => {
       const pending = [...new Set([...this.pendingDisposals.values(), disposeActive])];
-      const results = await Promise.allSettled(pending);
+      const results = await Promise.allSettled(pending).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("extension/plugins/runtime/PluginRegistry.ts.settle:107", result.reason); return results; });
       this.registryState = "disposed";
       const errors = results
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
@@ -127,7 +128,7 @@ export class PluginRegistry {
     const pending = plugins
       .map((plugin) => this.pendingDisposals.get(plugin))
       .filter((value): value is Promise<void> => value !== undefined);
-    const results = await Promise.allSettled(pending);
+    const results = await Promise.allSettled(pending).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("extension/plugins/runtime/PluginRegistry.ts.settle:131", result.reason); return results; });
     const errors = results
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
@@ -153,11 +154,11 @@ export class PluginRegistry {
     this.pendingDisposals.set(plugin, disposal);
     // A caller may intentionally defer retirement disposal until a session
     // releases its snapshot. Keep the rejection owned by the returned handle.
-    void disposal.catch(() => undefined);
+    void disposal.catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRegistry.PluginRegistry.disposePluginWhenUnreferenced:156", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
     void disposal.finally(() => {
       this.pendingDisposals.delete(plugin);
       this.retiredPlugins.delete(plugin);
-    }).catch(() => undefined);
+    }).catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRegistry.PluginRegistry.disposePluginWhenUnreferenced:157", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
     return disposal;
   }
 
@@ -186,7 +187,7 @@ async function settlePluginDisposals(
   disposals: readonly Promise<void>[],
   message: string,
 ): Promise<void> {
-  const results = await Promise.allSettled(disposals);
+  const results = await Promise.allSettled(disposals).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("extension/plugins/runtime/PluginRegistry.ts.settle:190", result.reason); return results; });
   const errors = results
     .filter((result): result is PromiseRejectedResult => result.status === "rejected")
     .map((result) => result.reason);

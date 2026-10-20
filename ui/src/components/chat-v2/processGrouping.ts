@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import type { TFunction } from 'i18next';
 import type { ChatMessage, ChatRunMode } from '../chat/types/types';
 import { isReadOnlyModeToolDeny } from '../chat/utils/chatPermissions';
@@ -268,7 +269,8 @@ function parseToolInput(value: unknown): Record<string, unknown> {
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? parsed as Record<string, unknown>
       : {};
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/processGrouping.ts:271", __pilotdeckCaught);
     return {};
   }
 }

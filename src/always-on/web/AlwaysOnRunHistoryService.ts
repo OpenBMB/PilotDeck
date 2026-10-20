@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 /**
  * Always-On run history: event merging, session recovery, and
  * history querying.
@@ -129,7 +130,8 @@ async function readJsonlEntries(filePath: string): Promise<Array<Record<string, 
   let raw = "";
   try {
     raw = await fs.readFile(filePath, "utf8");
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:132 readJsonlEntries", caughtError, {  });
     return [];
   }
   return raw
@@ -138,7 +140,8 @@ async function readJsonlEntries(filePath: string): Promise<Array<Record<string, 
     .map((line) => {
       try {
         return JSON.parse(line) as Record<string, unknown>;
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:141 readJsonlEntries", caughtError, {  });
         return null;
       }
     })
@@ -370,13 +373,14 @@ async function recoverFromTaskNotification(record: RunRecord, projectName: strin
     let realOutputPath = outputPath;
     try {
       realOutputPath = await fs.realpath(outputPath);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:373 recoverFromTaskNotification", caughtError, { sessionId: record.sessionId, runId: record.runId });
       // symlink target may be cleaned up
     }
     const transcriptPath = realOutputPath.endsWith(".output")
       ? realOutputPath.replace(/\.output$/i, ".jsonl")
       : realOutputPath;
-    const realTranscriptPath = await fs.realpath(transcriptPath).catch(() => transcriptPath);
+    const realTranscriptPath = await fs.realpath(transcriptPath).catch((caughtError: unknown) => { logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:379 recoverFromTaskNotification.realTranscriptPath", caughtError, { sessionId: record.sessionId, runId: record.runId }); return transcriptPath; });
     if (!isWithinDirectory(projectDir, realTranscriptPath)) continue;
     const info = getTranscriptInfoFromPath(projectDir, realTranscriptPath);
     if (info) {
@@ -412,7 +416,8 @@ async function recoverFromSubagents(record: RunRecord, projectName: string) {
   let entries: import("node:fs").Dirent[] = [];
   try {
     entries = await fs.readdir(subagentsDir, { withFileTypes: true });
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:415 recoverFromSubagents", caughtError, { sessionId: record.sessionId, runId: record.runId });
     return null;
   }
 
@@ -501,7 +506,8 @@ async function buildSessionOutputLog(
     });
     const messages = Array.isArray(result?.messages) ? result.messages : [];
     return messages.map(formatMessageForLog).filter(Boolean).join("\n\n").slice(-OUTPUT_LOG_MAX_CHARS);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:504 buildSessionOutputLog", caughtError, { sessionId: sessionId, runId: record.runId });
     return "";
   }
 }
@@ -546,6 +552,7 @@ export class AlwaysOnRunHistoryService {
     try {
       raw = await fs.readFile(this.runHistoryPath(projectRoot), "utf8");
     } catch (error) {
+      logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:548 AlwaysOnRunHistoryService.readRecords", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
       throw error;
     }
@@ -560,7 +567,8 @@ export class AlwaysOnRunHistoryService {
           event.runId,
           existing ? mergeRunEvent(existing, event) : createRecordFromEvent(event),
         );
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:563 AlwaysOnRunHistoryService.readRecords", caughtError, {  });
         // corrupt line
       }
     }

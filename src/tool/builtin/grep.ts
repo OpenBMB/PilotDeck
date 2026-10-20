@@ -1,4 +1,5 @@
 import path from "node:path";
+import { logCatch } from "../catchLogging.js";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
@@ -387,6 +388,9 @@ async function sortFilesByModifiedTime(
   fs: Pick<FsPort, "stat">,
 ): Promise<string[]> {
   const stats = await Promise.allSettled(files.map((file) => fs.stat(path.join(cwd, file))));
+  for (const result of stats) {
+    if (result.status === "rejected") logCatch("warn", "tool.grep.sortFilesByModifiedTime.stat", result.reason);
+  }
   return files
     .map((file, index) => ({
       file,

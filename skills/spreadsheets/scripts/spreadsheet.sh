@@ -80,12 +80,12 @@ cmd_check() {
   if node_path="$(find_node)"; then
     node_ok=true
   fi
-  npm_path="$(find_npm || true)"
+  npm_path="$(find_npm || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.spreadsheets.scripts.spreadsheet.sh.fallback83' >&2 || :; true; })"
   if runtime_ready; then
     deps_ok=true
   fi
-  soffice_path="$(find_soffice || true)"
-  renderer_path="$(find_pdf_renderer || true)"
+  soffice_path="$(find_soffice || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.spreadsheets.scripts.spreadsheet.sh.fallback87' >&2 || :; true; })"
+  renderer_path="$(find_pdf_renderer || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.spreadsheets.scripts.spreadsheet.sh.fallback88' >&2 || :; true; })"
   if [[ -n "$soffice_path" ]]; then
     recalculate_available=true
   fi
@@ -141,8 +141,8 @@ case "${1:-}" in
     fi
     export SPREADSHEET_SKILL_ROOT="$SKILL_DIR"
     export SPREADSHEET_RUNTIME_ROOT="$RUNTIME_CACHE"
-    export SPREADSHEET_SKILL_SOFFICE="$(find_soffice || true)"
-    export SPREADSHEET_SKILL_PDF_RENDERER="$(find_pdf_renderer || true)"
+    export SPREADSHEET_SKILL_SOFFICE="$(find_soffice || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.spreadsheets.scripts.spreadsheet.sh.fallback144' >&2 || :; true; })"
+    export SPREADSHEET_SKILL_PDF_RENDERER="$(find_pdf_renderer || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.spreadsheets.scripts.spreadsheet.sh.fallback145' >&2 || :; true; })"
     exec "$(find_node)" "$SCRIPT_DIR/spreadsheet_cli.mjs" "$@"
     ;;
 esac

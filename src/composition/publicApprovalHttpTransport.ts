@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { logCaughtError } from './catchLogging.js';
 import type { PublicApprovalBridge } from './publicApprovalBridge.js';
 
 export async function handlePublicApprovalHttpRequest(req: IncomingMessage, res: ServerResponse,
@@ -21,7 +22,7 @@ export async function handlePublicApprovalHttpRequest(req: IncomingMessage, res:
     }
     let body;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-    catch { throw Object.assign(new Error('Invalid approval input'), { status: 400, code: 'APPROVAL_INPUT_INVALID' }); }
+    catch (error) { logCaughtError('approval.http.parseInput', error); throw Object.assign(new Error('Invalid approval input'), { status: 400, code: 'APPROVAL_INPUT_INVALID' }); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('Invalid approval input'), { status: 400, code: 'APPROVAL_INPUT_INVALID' });
     const operation = path.endsWith('/status') ? 'status' : 'resume';
     const allowed = ['tenantId', 'agentId', 'sessionKey', 'projectKey', ...(operation === 'resume'
@@ -36,6 +37,7 @@ export async function handlePublicApprovalHttpRequest(req: IncomingMessage, res:
       : await options.bridge.resume(input, controller.signal);
     send(200, result);
   } catch (error) {
+    logCaughtError('approval.http.call', error, () => controller.signal.aborted ? 'debug' : 'warn');
     if (controller.signal.aborted || res.destroyed) { if (!res.destroyed) res.destroy(); }
     else {
       const cause = error as { status?: number; code?: string };

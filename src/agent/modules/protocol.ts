@@ -1,5 +1,11 @@
 import { isRuntimeRecord } from "../runtime/observation/RuntimeObservation.js";
-export type { ModelInvocationAccounting, ModelAttemptAccounting } from "../../model/protocol/accounting.js";
+export type {
+  ModelInvocationAccounting,
+  ModelAttemptAccounting,
+  ModelInvocationIdentity,
+  ModelInvocationAccountingQueryResult,
+  ModelInvocationSettlementPort,
+} from "../../model/protocol/accounting.js";
 export const MODULE_PROTOCOL_VERSION = "2.0" as const;
 
 export type ModuleOutcome = "completed" | "failed" | "cancelled" | "result_unknown";
@@ -23,6 +29,7 @@ export const HOST_MODEL_MODULE_METHODS = [
   "stream_next",
   "close_stream",
   "settle_invocation",
+  "query_invocation_accounting",
   "get_metadata",
 ] as const;
 
@@ -64,7 +71,11 @@ export type HostPermissionModuleMethod = (typeof HOST_PERMISSION_MODULE_METHODS)
 export type HostLifecycleModuleMethod = (typeof HOST_LIFECYCLE_MODULE_METHODS)[number];
 export type HostEventModuleMethod = (typeof HOST_EVENT_MODULE_METHODS)[number];
 export type HostModuleCapabilities = {
-  model?: { methods: HostModelModuleMethod[] };
+  model?: {
+    methods: HostModelModuleMethod[];
+    usageMode?: import("../../model/protocol/canonical.js").CanonicalUsageMode;
+    preparedUsageModes?: readonly import("../../model/protocol/canonical.js").CanonicalUsageMode[];
+  };
   budget?: { methods: HostBudgetModuleMethod[] };
   turn?: { methods: HostTurnModuleMethod[] };
   context?: { methods: HostContextModuleMethod[] };
@@ -76,6 +87,10 @@ export type HostModuleCapabilities = {
 
 export function readHostModelModuleMethods(value: unknown): HostModelModuleMethod[] {
   return readHostModuleMethods(value, HOST_MODEL_MODULE_METHODS);
+}
+
+export function readHostModelUsageMode(value: unknown): import("../../model/protocol/canonical.js").CanonicalUsageMode | undefined {
+  return value === "snapshot" || value === "delta" ? value : undefined;
 }
 
 export function readHostBudgetModuleMethods(value: unknown): HostBudgetModuleMethod[] {
@@ -121,6 +136,8 @@ export type ModuleBinding = {
 };
 
 export type ModuleCapabilities = {
+  /** Explicit consumer support for usage mode selection on each preparation. */
+  preparedUsageModes?: readonly import("../../model/protocol/canonical.js").CanonicalUsageMode[];
   runtimeObservation?: 1;
   runtimeCommitReceipts?: 1;
   /** AgentLoop policy loading and minimal-default contract. */
@@ -477,6 +494,8 @@ export type ModelExecutionContext = {
 export type AgentExecutionContext = ModelExecutionContext;
 
 export type PreparedModelInvocation = {
+  /** Selected for this preparation; absence retains legacy usage semantics. */
+  readonly usageMode?: import("../../model/protocol/canonical.js").CanonicalUsageMode;
   request: import("../../model/index.js").CanonicalModelRequest;
   provider: string;
   model: string;
@@ -486,13 +505,23 @@ export type PreparedModelInvocation = {
 };
 
 export type ModelInvokerPort = {
+  /** Bridge support, not a declaration about any selected provider route. */
+  readonly preparedUsageModes?: readonly import("../../model/protocol/canonical.js").CanonicalUsageMode[];
+  /** Producer capability only; consumers must explicitly select the same mode. */
+  readonly usageMode?: import("../../model/protocol/canonical.js").CanonicalUsageMode;
+  /** Read the original invocation settlement without preparing or replaying it. */
+  queryInvocationAccounting?(identity: import("../../model/protocol/accounting.js").ModelInvocationIdentity): Promise<import("../../model/protocol/accounting.js").ModelInvocationAccountingQueryResult>;
   /** Idempotent accounting snapshot after the stream finishes or closes; undefined denotes legacy coverage. */
   settleInvocation?(input: { prepared: PreparedModelInvocation; context: ModelExecutionContext }): Promise<import("../../model/protocol/accounting.js").ModelInvocationAccounting | undefined>;
+  /** Local auxiliary-invocation delivery, awaited after settlement; not wire or durable confirmation. */
+  consumeAccounting?(accounting: import("../../model/protocol/accounting.js").ModelInvocationAccounting, context: ModelExecutionContext): void | Promise<void>;
   /** Validate an explicit model without routing or invoking it. Host-only admission hook. */
   validateSelection?(model: { provider: string; model: string }): void | Promise<void>;
   prepare(input: {
     request: import("../../model/index.js").CanonicalModelRequest;
     context: ModelExecutionContext;
+    /** Allowed consumer modes for this call. Missing or empty means legacy. */
+    usageModes?: readonly import("../../model/protocol/canonical.js").CanonicalUsageMode[];
   }): Promise<PreparedModelInvocation>;
   stream(input: {
     prepared: PreparedModelInvocation;

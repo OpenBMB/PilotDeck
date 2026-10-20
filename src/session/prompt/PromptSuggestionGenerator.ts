@@ -1,5 +1,8 @@
-import type { ModelRuntime } from "../../model/index.js";
+import { logCaughtError } from "../diagnostics/catchLog.js";
+import type { ModelRuntime, CanonicalModelRequest } from "../../model/index.js";
 import type { PilotAgentModelSelection } from "../../pilot/config/types.js";
+import type { ModelInvokerPort } from "../../agent/modules/protocol.js";
+import { completeAuxiliaryModelRequest, type AuxiliaryModelExecution } from "../title/auxiliaryModelCompletion.js";
 
 export const PROMPT_SUGGESTION_MAX_INPUT_CHARS = 6_000;
 export const PROMPT_SUGGESTION_MAX_OUTPUT_CHARS = 320;
@@ -15,6 +18,8 @@ export type PromptSuggestionGeneratorInput = {
   sessionId: string;
   turnId: string;
   signal: AbortSignal;
+  execution?: AuxiliaryModelExecution;
+  model?: Pick<PilotAgentModelSelection, "provider" | "model">;
 };
 
 /**
@@ -28,23 +33,26 @@ export type CreatePromptSuggestionGeneratorOptions = {
   modelRuntime: Pick<ModelRuntime, "complete">;
   agentModel: PilotAgentModelSelection;
   timeoutMs?: number;
+  modelPort?: Pick<ModelInvokerPort, "prepare" | "stream" | "settleInvocation">;
 };
+
+const promptOptions = new WeakMap<PromptSuggestionGenerator, CreatePromptSuggestionGeneratorOptions>();
 
 export function createPromptSuggestionGenerator(
   options: CreatePromptSuggestionGeneratorOptions,
 ): PromptSuggestionGenerator {
   const timeoutMs = options.timeoutMs ?? PROMPT_SUGGESTION_TIMEOUT_MS;
-  return async ({ userPrompt, assistantResponse, sessionId, turnId, signal }) => {
+  const generator: PromptSuggestionGenerator = async ({ userPrompt, assistantResponse, sessionId, turnId, signal, execution, model }) => {
     const prompt = normalizePromptSuggestionInput(userPrompt, assistantResponse);
     if (!prompt) return null;
 
     const timeoutSignal = AbortSignal.timeout(timeoutMs);
     const combinedSignal = AbortSignal.any([signal, timeoutSignal]);
     try {
-      const response = await options.modelRuntime.complete(
-        {
-          provider: options.agentModel.provider,
-          model: options.agentModel.model,
+      const selectedModel = model ?? options.agentModel;
+      const request: CanonicalModelRequest = {
+          provider: selectedModel.provider,
+          model: selectedModel.model,
           systemPrompt: PROMPT_SUGGESTION_SYSTEM_PROMPT,
           messages: [{ role: "user", content: [{ type: "text", text: prompt }] }],
           maxOutputTokens: 160,
@@ -54,15 +62,28 @@ export function createPromptSuggestionGenerator(
             sessionId,
             turnId,
           },
-        },
-        { signal: combinedSignal },
-      );
+        };
+      const response = options.modelPort
+        ? await completeAuxiliaryModelRequest({ modelPort: options.modelPort, request, sessionId, turnId, execution, signal: combinedSignal })
+        : await options.modelRuntime.complete(request, { signal: combinedSignal });
+      if (!response) return null;
       return sanitizePromptSuggestion(response.content);
     } catch (error) {
-      logPromptSuggestionFailure("provider_error", error);
+      logCaughtError("src/session/prompt/PromptSuggestionGenerator.ts:61 createPromptSuggestionGenerator", error, { sessionId: sessionId, turnId: turnId });
+
       return null;
     }
   };
+  promptOptions.set(generator, options);
+  return generator;
+}
+
+export function bindPromptSuggestionGenerator(
+  generator: PromptSuggestionGenerator,
+  modelPort: Pick<ModelInvokerPort, "prepare" | "stream" | "settleInvocation">,
+): PromptSuggestionGenerator {
+  const options = promptOptions.get(generator);
+  return options ? createPromptSuggestionGenerator({ ...options, modelPort }) : generator;
 }
 
 export function normalizePromptSuggestionInput(

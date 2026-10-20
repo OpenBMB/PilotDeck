@@ -1,3 +1,4 @@
+import { logUiCatch } from "./catchLog";
 import { MAX_BACKGROUND_BYTES, isImageId } from './lightAppearance';
 
 export function createBackgroundImageId(): string {
@@ -32,7 +33,8 @@ async function imageTransaction<T>(mode: IDBTransactionMode, operation: (store: 
 export async function prepareBackgroundImage(file: File): Promise<Blob> {
   if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > MAX_BACKGROUND_BYTES) throw new Error('invalidImage');
   let bitmap: ImageBitmap;
-  try { bitmap = await createImageBitmap(file); } catch { throw new Error('invalidImage'); }
+  try { bitmap = await createImageBitmap(file); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/lib/appearanceImages.ts:35", __pilotdeckCaught); throw new Error('invalidImage'); }
   try {
     const scale = Math.min(1, 3840 / Math.max(bitmap.width, bitmap.height));
     const canvas = document.createElement('canvas');

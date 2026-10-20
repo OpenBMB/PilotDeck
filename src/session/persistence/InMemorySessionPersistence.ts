@@ -5,14 +5,18 @@ import type {
 } from "./SessionPersistence.js";
 
 export class InMemorySessionPersistence implements SessionPersistence {
-  readonly entries: AgentTranscriptEntry[] = [];
+  private readonly storedEntries: AgentTranscriptEntry[] = [];
+
+  get entries(): AgentTranscriptEntry[] {
+    return structuredClone(this.storedEntries);
+  }
 
   async append(entry: AgentTranscriptEntry): Promise<void> {
-    this.entries.push(entry);
+    this.storedEntries.push(JSON.parse(JSON.stringify(entry)) as AgentTranscriptEntry);
   }
 
   async load(): Promise<SessionPersistenceReadResult> {
-    return { entries: [...this.entries], diagnostics: [] };
+    return { entries: this.entries, diagnostics: [] };
   }
 
   flush(): Promise<void> {

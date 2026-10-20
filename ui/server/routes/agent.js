@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { spawn } from 'child_process';
 import path from 'path';
@@ -284,7 +285,7 @@ async function createGitHubBranch(octokit, owner, repo, branchName, baseBranch =
     });
 
     console.log(`✅ Created branch '${branchName}' on GitHub`);
-  } catch (error) {
+  } catch (error) { logUiServerCatch("ui/server/routes/agent.js:288", error);
     if (error.status === 422 && error.message.includes('Reference already exists')) {
       console.log(`ℹ️ Branch '${branchName}' already exists on GitHub`);
     } else {
@@ -355,9 +356,11 @@ async function cloneGitHubRepo(githubUrl, githubToken = null, projectPath) {
             throw new Error(`Directory ${cloneDir} already exists with a different repository (${existingUrl}). Expected: ${githubUrl}`);
           }
         } catch (gitError) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:357", gitError);
           throw new Error(`Directory ${cloneDir} already exists but is not a valid git repository or git command failed`);
         }
       } catch (accessError) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:360", accessError);
         // Directory doesn't exist - proceed with clone
       }
 
@@ -407,6 +410,7 @@ async function cloneGitHubRepo(githubUrl, githubToken = null, projectPath) {
         reject(new Error(`Failed to execute git: ${error.message}`));
       });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:409", error);
       reject(error);
     }
   });
@@ -502,6 +506,7 @@ class ResponseCollector {
           this.sessionId = parsed.sessionId;
         }
       } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:504", e);
         // Not JSON, ignore
       }
     } else if (data && data.sessionId) {
@@ -545,6 +550,7 @@ class ResponseCollector {
             assistantMessages.push(parsed.data);
           }
         } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:547", e);
           // Not JSON, skip
         }
       }
@@ -570,6 +576,7 @@ class ResponseCollector {
         try {
           data = JSON.parse(msg);
         } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:572", e);
           continue;
         }
       }
@@ -885,6 +892,7 @@ router.post('/', validateExternalApiKey, async (req, res) => {
       try {
         await fs.access(finalProjectPath);
       } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:887", error);
         throw new Error(`Project path does not exist: ${finalProjectPath}`);
       }
     }
@@ -894,7 +902,7 @@ router.post('/', validateExternalApiKey, async (req, res) => {
     try {
       project = await addProjectManually(finalProjectPath);
       console.log('📦 Project registered:', project);
-    } catch (error) {
+    } catch (error) { logUiServerCatch("ui/server/routes/agent.js:905", error);
       // If project already exists, that's fine - continue with the existing registration
       if (error.message && error.message.includes('Project already configured')) {
         console.log('📦 Using existing project registration for:', finalProjectPath);
@@ -976,6 +984,7 @@ router.post('/', validateExternalApiKey, async (req, res) => {
             }
             console.log(`✅ Found GitHub remote: ${repoUrl}`);
           } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/agent.js:978", error);
             throw new Error(`Failed to get GitHub remote URL: ${error.message}`);
           }
         }

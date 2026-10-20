@@ -6,6 +6,7 @@ import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import { buildTurnEnvironment } from "../turn/TurnEnvironment.js";
 import type { AgentLoopInput } from "./AgentLoopInput.js";
 import { type AgentTurnCapabilities } from "./AgentTurnCapabilities.js";
+import type { HookExecutionIdentity } from "../../extension/hooks/protocol/input.js";
 
 export class LifecycleDispatcher {
   constructor(private readonly config: Pick<AgentRuntimeConfig, "cwd" | "env" | "permissionMode">,
@@ -17,6 +18,16 @@ export class LifecycleDispatcher {
     event: PilotDeckHookEvent,
     payload: Record<string, unknown>,
   ): Promise<LifecycleDispatchResult> {
+    const identity = input.execution?.identity;
+    const execution: HookExecutionIdentity | undefined = identity?.runId && identity.operationId
+      ? {
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
+          runId: identity.runId,
+          operationId: identity.operationId,
+          ...(identity.idempotencyKey ? { idempotencyKey: identity.idempotencyKey } : {}),
+        }
+      : undefined;
     return this.lifecycle?.dispatch({
       event,
       baseInput: {
@@ -28,6 +39,7 @@ export class LifecycleDispatcher {
       payload,
       matchQuery: event,
       signal: input.execution?.abortSignal,
+      ...(execution ? { execution } : {}),
       env: buildTurnEnvironment(
         this.config.env,
         this.config.cwd,

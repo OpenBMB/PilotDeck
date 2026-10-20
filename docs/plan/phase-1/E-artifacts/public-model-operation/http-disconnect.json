@@ -1,0 +1,193 @@
+{
+  "boundary": "real local HTTP; fixture fetch body cancel gate",
+  "stored": {
+    "entries": [
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "publicModelAdmission": {
+            "version": 1,
+            "projectKey": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-4zmTri",
+            "profileId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-4zmTri",
+            "requestId": "same-client-request",
+            "operation": "model_stream",
+            "principal": {
+              "pilotDeckUserId": "pilot",
+              "tenantId": "tenant",
+              "actorUserId": "actor"
+            }
+          }
+        },
+        "runtimeCommit": {
+          "receiptId": "e51855f2-7fd5-4bad-a897-d4455bfcfb25",
+          "operationId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c:public-metadata",
+          "owner": "transcript",
+          "input": {
+            "publicModelAdmission": {
+              "version": 1,
+              "projectKey": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-4zmTri",
+              "profileId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-4zmTri",
+              "requestId": "same-client-request",
+              "operation": "model_stream",
+              "principal": {
+                "pilotDeckUserId": "pilot",
+                "tenantId": "tenant",
+                "actorUserId": "actor"
+              }
+            }
+          }
+        },
+        "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+        "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+        "sequence": 1,
+        "createdAt": "2026-10-20T06:42:41.360Z",
+        "entryId": "f29d64b6-9911-47c4-b894-fe9baf819271",
+        "parentEntryId": null
+      },
+      {
+        "type": "turn_started",
+        "runtimeCommit": {
+          "receiptId": "4cf7ffe3-abd4-4899-9150-e8396cde73ea",
+          "operationId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c:public-start",
+          "owner": "transcript",
+          "input": {
+            "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+            "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+            "runId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+            "operationId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+            "invocationId": "a4526208-6068-430c-b7e1-902c03facc95"
+          }
+        },
+        "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+        "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+        "sequence": 2,
+        "createdAt": "2026-10-20T06:42:41.361Z",
+        "entryId": "0d4a8fa4-28c7-40c5-89e9-06d7a9268930",
+        "parentEntryId": "f29d64b6-9911-47c4-b894-fe9baf819271"
+      },
+      {
+        "type": "model_invocation_settled",
+        "schemaVersion": 1,
+        "runId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+        "operationId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+        "invocationId": "a4526208-6068-430c-b7e1-902c03facc95",
+        "accounting": {
+          "invocationId": "a4526208-6068-430c-b7e1-902c03facc95",
+          "coverage": "attempts",
+          "attempts": [
+            {
+              "attemptId": "a8eaca3c-ede5-415a-a46e-d1272852c8cd",
+              "provider": "p",
+              "model": "selected",
+              "status": "cancelled",
+              "usageSource": "unknown",
+              "costSource": "unknown"
+            }
+          ],
+          "knownCostUsd": 0,
+          "completeness": {
+            "unknownUsageCount": 1,
+            "unknownCostCount": 1,
+            "legacyUnknownCount": 0
+          }
+        },
+        "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+        "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+        "sequence": 3,
+        "createdAt": "2026-10-20T06:42:41.375Z",
+        "entryId": "3a7b1ade-b5e9-4b3f-8ca2-3d16b1233d9a",
+        "parentEntryId": "0d4a8fa4-28c7-40c5-89e9-06d7a9268930"
+      },
+      {
+        "type": "turn_result",
+        "result": {
+          "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+          "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+          "type": "aborted",
+          "stopReason": "aborted_streaming",
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 0,
+          "startedAt": "2026-10-20T06:42:41.358Z",
+          "completedAt": "2026-10-20T06:42:41.377Z"
+        },
+        "runtimeCommit": {
+          "receiptId": "00610d01-f540-4326-92b6-691197dd6d69",
+          "operationId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c:result",
+          "owner": "transcript",
+          "input": {
+            "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+            "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+            "type": "aborted",
+            "stopReason": "aborted_streaming",
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 0,
+            "startedAt": "2026-10-20T06:42:41.358Z",
+            "completedAt": "2026-10-20T06:42:41.377Z"
+          }
+        },
+        "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+        "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+        "sequence": 4,
+        "createdAt": "2026-10-20T06:42:41.377Z",
+        "entryId": "bb40335c-7d6f-4036-9e2c-376d6cd7df25",
+        "parentEntryId": "3a7b1ade-b5e9-4b3f-8ca2-3d16b1233d9a"
+      }
+    ],
+    "diagnostics": []
+  },
+  "completions": [
+    {
+      "type": "record",
+      "mode": "correlation",
+      "record": {
+        "schemaVersion": 1,
+        "eventId": "e4ed1124-0856-4422-8493-7ffbd6147c50",
+        "producerId": "runtime-13967-75c010e2-cca5-47b9-9d13-992b10c8b111-238c89de-1f82-43d8-bb27-7d09b37676a3",
+        "producerSequence": 7,
+        "timestamp": "2026-10-20T06:42:41.376Z",
+        "kind": "request",
+        "name": "model.public.completed",
+        "correlation": {
+          "sessionId": "d48a5469-1bc7-4508-8b07-acab5985d7b9",
+          "turnId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+          "runId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+          "operationId": "ebe9ff2d-b33d-4f7c-a38c-76c72be3fe1c",
+          "invocationId": "a4526208-6068-430c-b7e1-902c03facc95",
+          "abortSignal": {},
+          "requestId": "same-client-request",
+          "traceId": "495e9aa8-7ee4-41a2-8f78-853d4f32ab0e",
+          "spanId": "0040a2e7-19ea-45df-a837-68514a9c7e71",
+          "modelInvocationId": "a4526208-6068-430c-b7e1-902c03facc95",
+          "logicalCallId": "a4526208-6068-430c-b7e1-902c03facc95"
+        },
+        "data": {
+          "delivery": "process_local",
+          "durability": "unconfirmed",
+          "accounting": {
+            "invocationId": "a4526208-6068-430c-b7e1-902c03facc95",
+            "coverage": "attempts",
+            "attempts": [
+              {
+                "attemptId": "a8eaca3c-ede5-415a-a46e-d1272852c8cd",
+                "provider": "p",
+                "model": "selected",
+                "status": "cancelled",
+                "usageSource": "unknown",
+                "costSource": "unknown"
+              }
+            ],
+            "knownCostUsd": 0,
+            "completeness": {
+              "unknownUsageCount": 1,
+              "unknownCostCount": 1,
+              "legacyUnknownCount": 0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "sends": 1
+}

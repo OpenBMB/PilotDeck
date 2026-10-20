@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import {
   TelemetryObserverRegistry,
   createObservingTelemetryClient,
@@ -51,12 +52,14 @@ export class GatewayTelemetryBundle {
     try {
       await this.observers.dispose();
     } catch (error) {
+      logCaughtError("cli/GatewayTelemetryBundle.GatewayTelemetryBundle.disposeResources:53", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(error);
     }
     if (this.ownsBase) {
       try {
         await this.base.shutdown();
       } catch (error) {
+        logCaughtError("cli/GatewayTelemetryBundle.GatewayTelemetryBundle.disposeResources:59", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         failures.push(error);
       }
     }

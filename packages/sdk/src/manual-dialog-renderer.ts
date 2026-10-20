@@ -1,3 +1,4 @@
+import { logCaughtError } from "./catch-logging.js";
 import {
   PilotDeckError,
   type OnUserDialog,
@@ -86,7 +87,7 @@ class ManualUserDialogRenderer implements PilotDeckManualDialogRenderer {
         this.active.get(change.requestId)?.controller.abort("gateway_dialog_settled");
         return;
       }
-      void this.refresh().catch(() => undefined);
+      void this.refresh().catch((caughtError: unknown) => { logCaughtError("manual-dialog-renderer.ManualUserDialogRenderer.start:89", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionId })); return undefined; });
     });
     await this.refresh();
   }
@@ -136,7 +137,7 @@ class ManualUserDialogRenderer implements PilotDeckManualDialogRenderer {
     const controller = new AbortController();
     const stopRenewal = this.renewLease(request.requestId, claim.leaseId, controller);
     this.active.set(request.requestId, { controller, stopRenewal });
-    void this.renderClaimed(request, claim.leaseId, controller, stopRenewal).catch(() => undefined);
+    void this.renderClaimed(request, claim.leaseId, controller, stopRenewal).catch((caughtError: unknown) => { logCaughtError("manual-dialog-renderer.ManualUserDialogRenderer.claimAndRender:139", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: request?.requestId, sessionId: this.options?.sessionId })); return undefined; });
   }
 
   private renewLease(requestId: string, leaseId: string, controller: AbortController): () => void {
@@ -153,7 +154,7 @@ class ManualUserDialogRenderer implements PilotDeckManualDialogRenderer {
         ttlMs: this.options.leaseTtlMs,
       }).then((renewal) => {
         if (!renewal.claimed) controller.abort("gateway_dialog_lease_lost");
-      }).catch(() => controller.abort("gateway_dialog_lease_renewal_failed"))
+      }).catch((caughtError: unknown) => { logCaughtError("manual-dialog-renderer.ManualUserDialogRenderer.renewLease.timer:148", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: requestId, sessionId: this.options?.sessionId })); return controller.abort("gateway_dialog_lease_renewal_failed"); })
         .finally(() => { renewing = false; });
     }, intervalMs);
     return () => clearInterval(timer);
@@ -186,7 +187,7 @@ class ManualUserDialogRenderer implements PilotDeckManualDialogRenderer {
           ...(this.options.projectKey ? { projectKey: this.options.projectKey } : {}),
           requestId: request.requestId,
           leaseId,
-        }).catch(() => undefined);
+        }).catch((caughtError: unknown) => { logCaughtError("manual-dialog-renderer.ManualUserDialogRenderer.renderClaimed:184", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: request?.requestId, sessionId: this.options?.sessionId })); return undefined; });
       }
     }
   }

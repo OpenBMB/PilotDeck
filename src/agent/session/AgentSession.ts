@@ -46,6 +46,8 @@ import type {
   ManualCompactionController,
   ManualCompactionResult,
 } from "./ManualCompactionController.js";
+import type { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
+import { planColdSteerSeed } from "./ColdSteerRecovery.js";
 
 export type AgentSessionOptions = {
   sessionId: string;
@@ -58,6 +60,8 @@ export type AgentSessionOptions = {
   lifecycle?: LifecycleRuntime;
   eventRecorder?: AgentSessionEventRecorder;
   restoredEntries?: readonly AgentTranscriptEntry[];
+  /** Read the original runtime facts, including boundaries committed since restore. */
+  readRecoveryEntries?: () => Promise<import("../../session/events/SessionEventStore.js").SessionEventReadResult>;
   projections?: {
     snapshot(names?: readonly string[]): SessionProjectionSnapshot;
   };
@@ -115,7 +119,13 @@ export class AgentSession {
     yield* this.submitInternal(input, submitOptions, false);
   }
 
-  async compact(input: { abortSignal: AbortSignal; turnId: string }): Promise<ManualCompactionResult> {
+  async compact(input: {
+    abortSignal: AbortSignal;
+    turnId: string;
+    execution?: Pick<import("../modules/protocol.js").ModelExecutionContext,
+      "runId" | "operationId" | "idempotencyKey" | "operationDeadline" | "workspaceId" | "storageConfigVersion" | "invocationLogSink">;
+    observation?: RuntimeObservation;
+  }): Promise<ManualCompactionResult> {
     const controller = this.options.manualCompactionController;
     if (!controller) {
       throw new Error("Manual compaction is unavailable for this agent session.");
@@ -187,6 +197,14 @@ export class AgentSession {
     this.state.currentTurnId = turnId;
     this.state.abortController = new AbortController();
     const controller = this.state.abortController;
+    const execution = submitOptions.execution;
+    const hookExecution = execution?.runId?.trim() && execution.operationId?.trim() ? {
+      sessionId: this.state.sessionId,
+      turnId,
+      runId: execution.runId,
+      operationId: execution.operationId,
+      ...(execution.idempotencyKey !== undefined ? { idempotencyKey: execution.idempotencyKey } : {}),
+    } : undefined;
     let settled = false;
     let sessionEndReason = "other";
     const settle = (result: TurnRunnerResult | undefined): void => {
@@ -205,11 +223,25 @@ export class AgentSession {
     };
     try {
       yield { type: "session_started", sessionId: this.state.sessionId };
+      const hasColdSteer = this.options.restoredEntries?.some(entry => entry.type === "inbox_mutation");
+      const recovery = hasColdSteer ? await this.options.readRecoveryEntries?.() : undefined;
+      if (recovery?.diagnostics.some(diagnostic => diagnostic.severity === "error")) {
+        throw new Error("Cold Steer recovery source has invalid entries");
+      }
+      const durable = this.projectedDurableState();
+      if (hasColdSteer && !durable) throw new Error("Cold Steer recovery requires an exact conversation mapping");
+      const seed = hasColdSteer ? planColdSteerSeed({
+        sessionId: this.state.sessionId,
+        entries: recovery?.entries ?? this.options.restoredEntries!,
+        conversation: durable!.conversation,
+        abortSignal: controller.signal,
+      }) : undefined;
       yield* this.options.turnRunner.run({
         hostLifecycle: {
           start: async () => {
             await this.options.lifecycle?.dispatch({
               event: "SessionStart",
+              ...(hookExecution ? { execution: hookExecution } : {}),
               baseInput: {
                 sessionId: this.state.sessionId,
                 transcriptPath: this.options.transcriptPath ?? "",
@@ -221,6 +253,7 @@ export class AgentSession {
             });
             await this.options.lifecycle?.dispatch({
               event: "Setup",
+              ...(hookExecution ? { execution: hookExecution } : {}),
               baseInput: {
                 sessionId: this.state.sessionId,
                 transcriptPath: this.options.transcriptPath ?? "",
@@ -235,6 +268,7 @@ export class AgentSession {
             sessionEndReason = result?.type === "aborted" || controller.signal.aborted ? "other" : "prompt_input_exit";
             await this.options.lifecycle?.dispatch({
               event: "SessionEnd",
+              ...(hookExecution ? { execution: hookExecution } : {}),
               baseInput: {
                 sessionId: this.state.sessionId,
                 transcriptPath: this.options.transcriptPath ?? "",
@@ -249,8 +283,9 @@ export class AgentSession {
         },
         sessionId: this.state.sessionId,
         turnId,
-        messages: this.projectedMessages(),
-        messageEntries: this.projectedDurableState()?.conversation.messageEntries,
+        messages: seed?.messages ?? durable?.conversation.messages ?? this.state.messages,
+        messageEntries: seed?.messageEntries ?? durable?.conversation.messageEntries,
+        savedSteer: seed?.savedSteer,
         input,
         execution: submitOptions.execution,
         workspaceId: submitOptions.workspaceId,

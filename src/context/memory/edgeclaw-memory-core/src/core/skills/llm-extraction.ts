@@ -12,6 +12,7 @@ import type {
 } from "../types.js";
 
 type LoggerLike = {
+  debug?: (...args: unknown[]) => void;
   info?: (...args: unknown[]) => void;
   warn?: (...args: unknown[]) => void;
   error?: (...args: unknown[]) => void;
@@ -19,6 +20,68 @@ type LoggerLike = {
 
 type ProviderHeaders = Record<string, string> | undefined;
 type PromptDebugSink = (debug: RetrievalPromptDebug) => void;
+
+export type MemoryModelCall = {
+  (input: {
+    provider: string;
+    model: string;
+    systemPrompt: string;
+    userPrompt: string;
+    signal?: AbortSignal;
+    execution: {
+      sessionId: string;
+      turnId: string;
+      runId: string;
+      operationId?: string;
+      idempotencyKey?: string;
+      operationDeadline?: string;
+      abortSignal?: AbortSignal;
+    };
+  }): Promise<string>;
+};
+
+/** Structural boundary for the standalone package; the host owns admission. */
+export type MemoryOperationScope = Readonly<{
+  execution: Parameters<MemoryModelCall>[0]["execution"] & { operationId: string };
+  modelCall: MemoryModelCall;
+}>;
+
+export function assertMemoryOperationScope(scope: MemoryOperationScope | undefined): void {
+  if (scope === undefined) return;
+  if (!scope || typeof scope.modelCall !== "function" || !scope.execution
+    || [scope.execution.sessionId, scope.execution.turnId, scope.execution.runId, scope.execution.operationId]
+      .some(value => typeof value !== "string" || !value.trim())) {
+    throw Object.assign(new Error("Independent memory operation requires host admission and model call."), {
+      code: "MEMORY_EXECUTION_CONTEXT_REQUIRED",
+    });
+  }
+  scope.execution.abortSignal?.throwIfAborted();
+}
+
+function safeErrorDetails(error: unknown): { name?: string; code?: string; thrownType: string } {
+  const value = error && (typeof error === "object" || typeof error === "function")
+    ? error as { name?: unknown; code?: unknown }
+    : undefined;
+  let rawName: unknown;
+  let rawCode: unknown;
+  try { rawName = value?.name; } catch { rawName = undefined; }
+  try { rawCode = value?.code; } catch { rawCode = undefined; }
+  const details: { name?: string; code?: string; thrownType: string } = { thrownType: typeof error };
+  if (typeof rawName === "string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(rawName)) details.name = rawName;
+  if (typeof rawCode === "string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(rawCode)) details.code = rawCode;
+  return details;
+}
+
+function logMemoryError(logger: LoggerLike | undefined, level: "debug" | "warn", operation: string, error: unknown): void {
+  try {
+    const details = safeErrorDetails(error);
+    if (logger?.[level]) logger[level](`[clawxmemory] ${operation}`, details);
+    else process.stderr.write(`${JSON.stringify({ source: "edgeclaw-memory", level, operation, error: details })}\n`);
+  } catch {
+    try { process.stderr.write("edgeclaw-memory logging failed\n"); }
+    catch { /* Diagnostics must not replace the extractor outcome. */ }
+  }
+}
 
 const REQUEST_RETRYABLE_STATUS_CODES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 const DEFAULT_REQUEST_MAX_ATTEMPTS = 3;
@@ -45,6 +108,17 @@ function isTimeoutError(error: unknown): boolean {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function forwardAbort(source: AbortSignal | undefined, target: AbortController): (() => void) | undefined {
+  if (!source) return undefined;
+  if (source.aborted) {
+    target.abort(source.reason);
+    return () => {};
+  }
+  const onAbort = () => target.abort(source.reason);
+  source.addEventListener("abort", onAbort, { once: true });
+  return () => source.removeEventListener("abort", onAbort);
 }
 
 function getErrorStatusCode(error: unknown): number | null {
@@ -369,6 +443,7 @@ export interface LlmDreamFileRecordInput {
 }
 
 export interface LlmDreamFileGlobalPlanInput {
+  scope?: MemoryOperationScope;
   currentProjects: LlmDreamFileProjectMetaInput[];
   records: LlmDreamFileRecordInput[];
   agentId?: string;
@@ -397,6 +472,7 @@ export interface LlmDreamFileGlobalPlanOutput {
 }
 
 export interface LlmDreamFileProjectRewriteInput {
+  scope?: MemoryOperationScope;
   project: LlmDreamFileGlobalPlanProject & { projectId: string };
   currentMeta: LlmDreamFileProjectMetaInput | null;
   records: LlmDreamFileRecordInput[];
@@ -434,6 +510,7 @@ export interface LlmDreamFileProjectRewriteOutput {
 }
 
 export interface LlmGeneralProjectMetaMergeInput {
+  scope?: MemoryOperationScope;
   projectMetas: LlmDreamFileProjectMetaInput[];
   agentId?: string;
   timeoutMs?: number;
@@ -464,6 +541,7 @@ export interface LlmDreamCluster {
 }
 
 export interface LlmDreamClusterPlanInput {
+  scope?: MemoryOperationScope;
   kind: "project" | "feedback";
   headers: LlmDreamClusterHeaderInput[];
   agentId?: string;
@@ -477,6 +555,7 @@ export interface LlmDreamClusterPlanOutput {
 }
 
 export interface LlmDreamClusterRefineInput {
+  scope?: MemoryOperationScope;
   kind: "project" | "feedback";
   records: LlmDreamFileRecordInput[];
   agentId?: string;
@@ -494,6 +573,7 @@ export interface LlmDreamClusterRefineOutput {
 }
 
 export interface LlmDreamProjectMetaReviewInput {
+  scope?: MemoryOperationScope;
   currentMeta: LlmDreamFileProjectMetaInput;
   recentProjectRecords: LlmDreamFileRecordInput[];
   recentFeedbackRecords: LlmDreamFileRecordInput[];
@@ -2264,11 +2344,15 @@ export class LlmMemoryExtractor {
     agentId?: string;
     requestLabel: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
+    modelCall?: MemoryModelCall;
+    modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
+    scope?: MemoryOperationScope;
   }): Promise<string> {
+    assertMemoryOperationScope(input.scope);
+    const modelCall = input.scope === undefined ? input.modelCall : input.scope.modelCall;
+    const modelExecution = input.scope === undefined ? input.modelExecution : input.scope.execution;
     const selection = this.resolveSelection(input.agentId);
-    if (!selection.baseUrl) {
-      throw new Error(`${input.requestLabel} provider "${selection.provider}" does not have a baseUrl`);
-    }
     const telemetry = resolveMemoryTelemetry(this.runtime);
     telemetry?.trackFeatureLoopStage?.({
       module: "memory",
@@ -2284,6 +2368,35 @@ export class LlmMemoryExtractor {
         requestLabel: input.requestLabel,
       },
     });
+    const timeoutMs = resolveRequestTimeoutMs(input.timeoutMs);
+    if (modelCall) {
+      if (!modelExecution) {
+        throw new Error("Memory model execution context is required for a delegated call.");
+      }
+      const controller = new AbortController();
+      const timeoutId = timeoutMs === null ? null : setTimeout(() => controller.abort(), timeoutMs);
+      const signals = [input.signal, modelExecution.abortSignal].filter((signal): signal is AbortSignal => signal !== undefined);
+      const detachAbort = forwardAbort(signals.length > 1 ? AbortSignal.any(signals) : signals[0], controller);
+      try {
+        controller.signal.throwIfAborted();
+        const result = await modelCall({
+          provider: selection.provider,
+          model: selection.model,
+          systemPrompt: input.systemPrompt,
+          userPrompt: input.userPrompt,
+          signal: controller.signal,
+          execution: modelExecution,
+        });
+        controller.signal.throwIfAborted();
+        return result;
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+        detachAbort?.();
+      }
+    }
+    if (!selection.baseUrl) {
+      throw new Error(`${input.requestLabel} provider "${selection.provider}" does not have a baseUrl`);
+    }
     const apiKey = await this.resolveApiKey(selection.provider);
     const headers = new Headers(selection.headers);
     if (!headers.has("content-type")) headers.set("content-type", "application/json");
@@ -2340,23 +2453,25 @@ export class LlmMemoryExtractor {
     }
 
     const executeOnce = async (payloadBody: Record<string, unknown>): Promise<Response> => {
-      const controller = new AbortController();
-      const timeoutMs = resolveRequestTimeoutMs(input.timeoutMs);
-      const timeoutId = timeoutMs === null ? null : setTimeout(() => controller.abort(), timeoutMs);
+      const requestController = new AbortController();
+      const requestTimeoutId = timeoutMs === null ? null : setTimeout(() => requestController.abort(), timeoutMs);
+      const detachRequestAbort = forwardAbort(input.signal, requestController);
       try {
         return await fetch(url, {
           method: "POST",
           headers,
           body: JSON.stringify(payloadBody),
-          signal: controller.signal,
+          signal: requestController.signal,
         });
       } catch (error) {
+        logMemoryError(this.logger, "warn", `${input.requestLabel.toLowerCase()} request failed`, error);
         if (timeoutMs !== null && error instanceof Error && error.name === "AbortError") {
           throw new Error(`${input.requestLabel} request timed out after ${timeoutMs}ms`);
         }
         throw error;
       } finally {
-        if (timeoutId) clearTimeout(timeoutId);
+        if (requestTimeoutId) clearTimeout(requestTimeoutId);
+        detachRequestAbort?.();
       }
     };
 
@@ -2376,6 +2491,7 @@ export class LlmMemoryExtractor {
             throw error;
           }
         } catch (error) {
+          logMemoryError(this.logger, "warn", `${input.requestLabel.toLowerCase()} retry failed`, error);
           lastError = error;
           if (!isTransientRequestError(error) || attempt >= DEFAULT_REQUEST_MAX_ATTEMPTS - 1) {
             throw error;
@@ -2390,6 +2506,7 @@ export class LlmMemoryExtractor {
     try {
       response = await executeWithRetry(body);
     } catch (error) {
+      logMemoryError(this.logger, "warn", `${input.requestLabel.toLowerCase()} structured request failed`, error);
       if (!("response_format" in body)) {
         telemetry?.trackError?.(error, {
           module: "memory",
@@ -2411,6 +2528,7 @@ export class LlmMemoryExtractor {
       try {
         response = await executeWithRetry(fallbackBody);
       } catch (fallbackError) {
+        logMemoryError(this.logger, "warn", `${input.requestLabel.toLowerCase()} fallback request failed`, fallbackError);
         telemetry?.trackError?.(fallbackError, {
           module: "memory",
           ownerModule: "memory",
@@ -2455,6 +2573,10 @@ export class LlmMemoryExtractor {
     agentId?: string;
     requestLabel: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
+    modelCall?: MemoryModelCall;
+    modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
+    scope?: MemoryOperationScope;
     debugTrace?: PromptDebugSink;
     parse: (raw: string) => T;
   }): Promise<T> {
@@ -2471,6 +2593,7 @@ export class LlmMemoryExtractor {
       });
       return parsedResult;
     } catch (error) {
+      logMemoryError(this.logger, "warn", `${input.requestLabel.toLowerCase()} debug/parse failed`, error);
       input.debugTrace?.({
         requestLabel: input.requestLabel,
         systemPrompt: input.systemPrompt,
@@ -2485,6 +2608,7 @@ export class LlmMemoryExtractor {
   }
 
   async rewriteUserProfile(input: {
+    scope?: MemoryOperationScope;
     existingProfile: MemoryUserSummary | null;
     candidates: MemoryCandidate[];
     agentId?: string;
@@ -2500,6 +2624,7 @@ export class LlmMemoryExtractor {
         systemPrompt: USER_PROFILE_REWRITE_SYSTEM_PROMPT,
         userPrompt: buildUserProfileRewritePrompt(input),
         requestLabel: "User profile rewrite",
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_USER_PROFILE_REWRITE_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2510,13 +2635,15 @@ export class LlmMemoryExtractor {
         latestCandidate,
       });
     } catch (error) {
-      this.logger?.warn?.(`[clawxmemory] user profile rewrite failed: ${String(error)}`);
+      logMemoryError(this.logger, "warn", "user profile rewrite failed", error);
+      if (input.scope !== undefined) throw error;
     }
 
     return null;
   }
 
   async classifyMemoryTurn(input: {
+    scope?: MemoryOperationScope;
     timestamp: string;
     sessionKey?: string;
     focusUserTurn: MemoryMessage;
@@ -2535,6 +2662,7 @@ export class LlmMemoryExtractor {
           currentProjectMeta: input.currentProjectMeta,
         }),
         requestLabel: "Memory turn classification",
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_EXTRACTION_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2544,12 +2672,14 @@ export class LlmMemoryExtractor {
       const shouldStore = Boolean(parsed.should_store) && labels.length > 0;
       return { shouldStore, labels };
     } catch (error) {
-      this.logger?.warn?.(`[clawxmemory] memory turn classification fallback: ${String(error)}`);
+      logMemoryError(this.logger, "warn", "memory turn classification fallback", error);
+      if (input.scope !== undefined) throw error;
       return { shouldStore: false, labels: [] };
     }
   }
 
   private async createMemoryNote(input: {
+    scope?: MemoryOperationScope;
     kind: MemoryCreateKind;
     timestamp: string;
     sessionKey?: string;
@@ -2590,6 +2720,7 @@ export class LlmMemoryExtractor {
         systemPrompt,
         userPrompt,
         requestLabel,
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_EXTRACTION_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
       });
@@ -2599,7 +2730,8 @@ export class LlmMemoryExtractor {
       try {
         parsed = JSON.parse(extractFirstJsonObject(rawResponse)) as RawMemoryCreatePayload;
       } catch (error) {
-        strictParseError = error instanceof Error ? error.message : String(error);
+        logMemoryError(this.logger, "debug", `${requestLabel.toLowerCase()} strict JSON parse failed`, error);
+        strictParseError = "strict JSON parse failed";
         const fallback = tryParseLooseMemoryCreatePayload(rawResponse);
         if (!fallback) throw error;
         parsed = fallback;
@@ -2626,6 +2758,7 @@ export class LlmMemoryExtractor {
         ...(input.sessionKey ? { sessionKey: input.sessionKey } : {}),
       });
     } catch (error) {
+      logMemoryError(this.logger, "warn", `${requestLabel.toLowerCase()} fallback`, error);
       input.debugTrace?.({
         requestLabel,
         systemPrompt,
@@ -2635,12 +2768,13 @@ export class LlmMemoryExtractor {
         timedOut: isTimeoutError(error) || (error instanceof Error && /timed out/i.test(error.message)),
         errorMessage: error instanceof Error ? error.message : String(error),
       });
-      this.logger?.warn?.(`[clawxmemory] ${requestLabel.toLowerCase()} fallback: ${String(error)}`);
+      if (input.scope !== undefined) throw error;
       return null;
     }
   }
 
   async createUserMemoryNote(input: {
+    scope?: MemoryOperationScope;
     timestamp: string;
     sessionKey?: string;
     focusUserTurn: MemoryMessage;
@@ -2655,6 +2789,7 @@ export class LlmMemoryExtractor {
   }
 
   async createProjectMemoryNote(input: {
+    scope?: MemoryOperationScope;
     timestamp: string;
     sessionKey?: string;
     focusUserTurn: MemoryMessage;
@@ -2669,6 +2804,7 @@ export class LlmMemoryExtractor {
   }
 
   async createFeedbackMemoryNote(input: {
+    scope?: MemoryOperationScope;
     timestamp: string;
     sessionKey?: string;
     focusUserTurn: MemoryMessage;
@@ -2694,6 +2830,7 @@ export class LlmMemoryExtractor {
       systemPrompt: buildDreamClusterPlanSystemPrompt(input.kind),
       userPrompt: buildDreamClusterPlanPrompt(input),
       requestLabel: input.kind === "project" ? "Dream project cluster plan" : "Dream feedback cluster plan",
+      scope: input.scope,
       timeoutMs: input.timeoutMs ?? DEFAULT_DREAM_CLUSTER_PLAN_TIMEOUT_MS,
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2722,6 +2859,7 @@ export class LlmMemoryExtractor {
       systemPrompt: buildDreamClusterRefineSystemPrompt(input.kind),
       userPrompt: buildDreamClusterRefinePrompt(input),
       requestLabel: input.kind === "project" ? "Dream project cluster refine" : "Dream feedback cluster refine",
+      scope: input.scope,
       timeoutMs: input.timeoutMs ?? DEFAULT_DREAM_CLUSTER_REFINE_TIMEOUT_MS,
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2753,6 +2891,7 @@ export class LlmMemoryExtractor {
       systemPrompt: GENERAL_PROJECT_META_MERGE_SYSTEM_PROMPT,
       userPrompt: buildGeneralProjectMetaMergePrompt(input),
       requestLabel: "General project meta merge plan",
+      scope: input.scope,
       timeoutMs: input.timeoutMs ?? DEFAULT_GENERAL_PROJECT_META_MERGE_TIMEOUT_MS,
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2780,6 +2919,7 @@ export class LlmMemoryExtractor {
       systemPrompt: DREAM_PROJECT_META_REVIEW_SYSTEM_PROMPT,
       userPrompt: buildDreamProjectMetaReviewPrompt(input),
       requestLabel: "Dream project meta review",
+      scope: input.scope,
       timeoutMs: input.timeoutMs ?? DEFAULT_DREAM_PROJECT_META_REVIEW_TIMEOUT_MS,
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2806,6 +2946,7 @@ export class LlmMemoryExtractor {
       systemPrompt: DREAM_FILE_GLOBAL_PLAN_SYSTEM_PROMPT,
       userPrompt: buildDreamFileGlobalPlanPrompt(input),
       requestLabel: "Dream file global plan",
+      scope: input.scope,
       timeoutMs: input.timeoutMs ?? DEFAULT_DREAM_FILE_PLAN_TIMEOUT_MS,
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2849,6 +2990,7 @@ export class LlmMemoryExtractor {
       systemPrompt: DREAM_FILE_PROJECT_REWRITE_SYSTEM_PROMPT,
       userPrompt: buildDreamFileProjectRewritePrompt(input),
       requestLabel: "Dream file project rewrite",
+      scope: input.scope,
       timeoutMs: input.timeoutMs ?? DEFAULT_DREAM_FILE_PROJECT_REWRITE_TIMEOUT_MS,
       ...(input.agentId ? { agentId: input.agentId } : {}),
       ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2875,11 +3017,15 @@ export class LlmMemoryExtractor {
   }
 
   async decideFileMemoryRoute(input: {
+    scope?: MemoryOperationScope;
     query: string;
     recentMessages?: MemoryMessage[];
     agentId?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
     debugTrace?: PromptDebugSink;
+    modelCall?: MemoryModelCall;
+    modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
   }): Promise<MemoryRoute> {
     try {
       const parsed = await this.callStructuredJsonWithDebug<{ route?: unknown }>({
@@ -2902,26 +3048,35 @@ export class LlmMemoryExtractor {
           })),
         }, null, 2),
         requestLabel: "File memory gate",
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_GATE_TIMEOUT_MS,
+        signal: input.signal,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
+        ...(input.modelCall ? { modelCall: input.modelCall } : {}),
+        ...(input.modelExecution ? { modelExecution: input.modelExecution } : {}),
         parse: (raw) => JSON.parse(extractFirstJsonObject(raw)) as { route?: unknown },
       });
       return normalizeMemoryRoute(parsed.route) || "none";
     } catch (error) {
-      this.logger?.warn?.(`[clawxmemory] file memory gate fallback: ${String(error)}`);
+      logMemoryError(this.logger, "warn", "file memory gate fallback", error);
+      if (input.modelCall || input.scope !== undefined) throw error;
       return "none";
     }
   }
 
   async selectRecallProject(input: {
+    scope?: MemoryOperationScope;
     query: string;
     recentUserMessages?: MemoryMessage[];
     shortlist: ProjectShortlistCandidate[];
     allowEmpty?: boolean;
     agentId?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
     debugTrace?: PromptDebugSink;
+    modelCall?: MemoryModelCall;
+    modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
   }): Promise<{ projectId?: string; reason?: string }> {
     if (input.shortlist.length === 0) return {};
     const fallbackProject = chooseBestRecallProjectFallback(input.shortlist);
@@ -2971,9 +3126,13 @@ export class LlmMemoryExtractor {
           })),
         }, null, 2),
         requestLabel: "File memory project selection",
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_PROJECT_SELECTION_TIMEOUT_MS,
+        signal: input.signal,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
+        ...(input.modelCall ? { modelCall: input.modelCall } : {}),
+        ...(input.modelExecution ? { modelExecution: input.modelExecution } : {}),
         parse: (raw) => JSON.parse(extractFirstJsonObject(raw)) as { selected_project_id?: unknown; reason?: unknown },
       });
       const selectedProjectId = typeof parsed.selected_project_id === "string"
@@ -3002,7 +3161,8 @@ export class LlmMemoryExtractor {
           : { reason: `Fallback selected ${fallbackProject.projectName}; model returned no valid project id.` }),
       };
     } catch (error) {
-      this.logger?.warn?.(`[clawxmemory] file memory project selection fallback: ${String(error)}`);
+      logMemoryError(this.logger, "warn", "file memory project selection fallback", error);
+      if (input.modelCall || input.scope !== undefined) throw error;
       if (allowEmpty) {
         return {
           reason: "Project selection failed; no existing project was forced.",
@@ -3016,6 +3176,7 @@ export class LlmMemoryExtractor {
   }
 
   async selectIndexProject(input: {
+    scope?: MemoryOperationScope;
     candidate: MemoryCandidate;
     candidatePreview: string;
     focusTurn: MemoryMessage;
@@ -3084,6 +3245,7 @@ export class LlmMemoryExtractor {
           })),
         }, null, 2),
         requestLabel: "File memory project assignment",
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_PROJECT_SELECTION_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -3115,7 +3277,8 @@ export class LlmMemoryExtractor {
           : { reason: decision === "attach_existing" ? "Model selected an invalid project id." : "Model chose to create a new General project." }),
       };
     } catch (error) {
-      this.logger?.warn?.(`[clawxmemory] file memory project assignment fallback: ${String(error)}`);
+      logMemoryError(this.logger, "warn", "file memory project assignment fallback", error);
+      if (input.scope !== undefined) throw error;
       return {
         decision: "create_new",
         reason: "Project assignment failed; creating a new General project is safer than forcing an existing project.",
@@ -3124,6 +3287,7 @@ export class LlmMemoryExtractor {
   }
 
   async selectFileManifestEntries(input: {
+    scope?: MemoryOperationScope;
     query: string;
     route: MemoryRoute;
     recentUserMessages?: MemoryMessage[];
@@ -3132,7 +3296,10 @@ export class LlmMemoryExtractor {
     limit?: number;
     agentId?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
     debugTrace?: PromptDebugSink;
+    modelCall?: MemoryModelCall;
+    modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
   }): Promise<string[]> {
     try {
       const parsed = await this.callStructuredJsonWithDebug<{ selected_ids?: unknown }>({
@@ -3164,20 +3331,26 @@ export class LlmMemoryExtractor {
           limit: Math.max(1, Math.min(5, input.limit ?? 5)),
         }, null, 2),
         requestLabel: "File memory selection",
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_SELECTION_TIMEOUT_MS,
+        signal: input.signal,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
+        ...(input.modelCall ? { modelCall: input.modelCall } : {}),
+        ...(input.modelExecution ? { modelExecution: input.modelExecution } : {}),
         parse: (raw) => JSON.parse(extractFirstJsonObject(raw)) as { selected_ids?: unknown },
       });
       const selected = normalizeStringArray(parsed.selected_ids, Math.max(1, Math.min(5, input.limit ?? 5)));
       return selected;
     } catch (error) {
-      this.logger?.warn?.(`[clawxmemory] file memory selection fallback: ${String(error)}`);
+      logMemoryError(this.logger, "warn", "file memory selection fallback", error);
+      if (input.modelCall || input.scope !== undefined) throw error;
       return [];
     }
   }
 
   async extractFileMemoryCandidates(input: {
+    scope?: MemoryOperationScope;
     timestamp: string;
     sessionKey?: string;
     messages: MemoryMessage[];
@@ -3282,6 +3455,7 @@ export class LlmMemoryExtractor {
           })),
         }, null, 2),
         requestLabel: "File memory extraction",
+        scope: input.scope,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_EXTRACTION_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -3600,7 +3774,8 @@ export class LlmMemoryExtractor {
       });
       return finalCandidates;
     } catch (error) {
-      this.logger?.warn?.(`[clawxmemory] file memory extraction fallback: ${String(error)}`);
+      logMemoryError(this.logger, "warn", "file memory extraction fallback", error);
+      if (input.scope !== undefined) throw error;
       input.decisionTrace?.({
         parsedItems: [],
         normalizedCandidates: [],

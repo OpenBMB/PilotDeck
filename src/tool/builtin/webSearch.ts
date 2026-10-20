@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type { PermissionResult } from "../../permission/index.js";
 import { WEB_SEARCH_ENDPOINTS, type SerpApiEngine, type WebSearchProvider } from "../../pilot/config/webSearchProviders.js";
 import { additionalSearchRequest, additionalSearchResults, isAdditionalSearchProvider, redactSearchError, type AdditionalSearchProvider } from "./additionalWebSearch.js";
@@ -323,7 +324,7 @@ async function performAdditionalSearch(args: {
     const output: WebSearchOutput = { query, organic };
     return { content: [{ type: "text", text: formatTextSummary(output) }, { type: "json", value: output }], data: output,
       metadata: { provider, endpoint, ...(provider === "serpapi" ? { engine: args.searchEngine ?? "google" } : {}), organicCount: organic.length } };
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.webSearch.performAdditionalSearch.catch326", error);
     if (isLocalTimeout(error, controller.signal, context.abortSignal)) throw new PilotDeckToolRuntimeError("tool_timeout", `web_search (${provider}) timed out after ${timeoutMs}ms.`);
     throw new PilotDeckToolRuntimeError("tool_execution_failed", `web_search (${provider}) request failed: ${redactSearchError(error, apiKey)}`);
   } finally { clearTimeout(timeout); detachAbort?.(); }
@@ -356,7 +357,7 @@ function assertHttpEndpoint(endpoint: string, provider: WebSearchProvider): void
   try {
     const parsed = new URL(endpoint);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("unsupported protocol");
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.webSearch.assertHttpEndpoint.catch359", caughtError);
     throw new PilotDeckToolRuntimeError(
       "setup_required",
       `web_search (${provider}) requires a valid HTTP(S) endpoint URL.`,
@@ -432,7 +433,7 @@ async function performStructuredProviderSearch(
       fetchImpl,
       retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 5_000, retryOnPost: provider === "serper" },
     });
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.webSearch.performStructuredProviderSearch.catch435", error);
     if (isLocalTimeout(error, controller.signal, context.abortSignal)) {
       throw new PilotDeckToolRuntimeError(
         "tool_timeout",
@@ -449,7 +450,7 @@ async function performStructuredProviderSearch(
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => response.statusText);
+    const detail = await response.text().catch((caughtError) => { logCatch("warn", "tool.builtin.webSearch.detail.catch452", caughtError); return response.statusText; });
     throw new PilotDeckToolRuntimeError(
       "tool_execution_failed",
       `${provider} API error (${response.status}): ${truncate(detail, 500)}`,
@@ -521,7 +522,7 @@ async function performTavilySearch(
       fetchImpl,
       retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 5_000, retryOnPost: true },
     });
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.webSearch.performTavilySearch.catch524", error);
     if (isLocalTimeout(error, controller.signal, context.abortSignal)) {
       throw new PilotDeckToolRuntimeError(
         "tool_timeout",
@@ -538,7 +539,7 @@ async function performTavilySearch(
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => response.statusText);
+    const detail = await response.text().catch((caughtError) => { logCatch("warn", "tool.builtin.webSearch.detail.catch541", caughtError); return response.statusText; });
     throw new PilotDeckToolRuntimeError(
       "tool_execution_failed",
       `Tavily API error (${response.status}): ${truncate(detail, 500)}`,
@@ -638,7 +639,7 @@ async function performGlmSearch(
       fetchImpl,
       retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 5_000, retryOnPost: true },
     });
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.webSearch.performGlmSearch.catch641", error);
     if (isLocalTimeout(error, controller.signal, context.abortSignal)) {
       throw new PilotDeckToolRuntimeError(
         "tool_timeout",
@@ -655,7 +656,7 @@ async function performGlmSearch(
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => response.statusText);
+    const detail = await response.text().catch((caughtError) => { logCatch("warn", "tool.builtin.webSearch.detail.catch658", caughtError); return response.statusText; });
     throw new PilotDeckToolRuntimeError(
       "tool_execution_failed",
       `GLM web search error (${response.status}): ${truncate(detail, 500)}`,
@@ -721,7 +722,7 @@ async function performCustomSearch(
   try {
     url = new URL(endpoint);
     if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("unsupported protocol");
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.webSearch.performCustomSearch.catch724", caughtError);
     throw new PilotDeckToolRuntimeError(
       "invalid_tool_input",
       `web_search custom provider endpoint is not a valid URL: ${endpoint}`,
@@ -769,7 +770,7 @@ async function performCustomSearch(
       fetchImpl,
       retry: { maxRetries: 2, baseDelayMs: 500, maxDelayMs: 5_000, retryOnPost: method === "POST" },
     });
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.webSearch.performCustomSearch.catch772", error);
     if (isLocalTimeout(error, controller.signal, context.abortSignal)) {
       throw new PilotDeckToolRuntimeError(
         "tool_timeout",
@@ -786,7 +787,7 @@ async function performCustomSearch(
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => response.statusText);
+    const detail = await response.text().catch((caughtError) => { logCatch("warn", "tool.builtin.webSearch.detail.catch789", caughtError); return response.statusText; });
     throw new PilotDeckToolRuntimeError(
       "tool_execution_failed",
       `Custom web search error (${response.status}): ${truncate(detail, 500)}`,

@@ -3,6 +3,16 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import { spawn } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { verifyPortableSopRuntime } from './compose-limited-staffdeck-profile.mjs';
+function logScriptCatch(operation, error, level = 'warn') {
+  try {
+    let name; let code;
+    try { name = error && typeof error === 'object' ? error.name : undefined; } catch { name = undefined; }
+    try { code = error && typeof error === 'object' ? error.code : undefined; } catch { code = undefined; }
+    const safeName = typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(name) ? name : typeof error;
+    const safeCode = typeof code === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/.test(code) ? code : undefined;
+    process.stderr.write(`[pilotdeck-startup:${level}] ${operation} ${JSON.stringify({ error: { name: safeName, ...(safeCode ? { code: safeCode } : {}) } })}\n`);
+  } catch { try { process.stderr.write('[pilotdeck-startup] catch diagnostic unavailable\n'); } catch { /* Preserve startup semantics. */ } }
+}
 
 function requireValue(condition, code) {
   if (!condition) throw Object.assign(new Error(code), { code });
@@ -16,7 +26,7 @@ function statePath(config, name) {
 }
 async function requireFile(path, code) {
   try { requireValue((await stat(path)).isFile(), code); }
-  catch { throw Object.assign(new Error(code), { code }); }
+  catch (error) { logScriptCatch('startup.required-file', error, 'error'); throw Object.assign(new Error(code), { code }); }
 }
 
 /** One run's authoritative auth DB is used for bootstrap and enabled processes. */
@@ -47,7 +57,8 @@ export async function prepareMinimumStartup(config, stage, {
   if (stage === 'pd-bootstrap') {
     try { await writeFile(authReceiptPath, JSON.stringify(authRoot), { flag: 'wx', mode: 0o600 }); }
     catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+      if (error.code !== 'EEXIST') { logScriptCatch('startup.auth-root.write', error, 'error'); throw error; }
+      logScriptCatch('startup.auth-root.exists', error, 'debug');
       const recorded = JSON.parse(await readFile(authReceiptPath, 'utf8'));
       requireValue(recorded.databasePath === database && recorded.pilotdeckHome === home,
         'STARTUP_AUTH_DATABASE_MISMATCH');
@@ -74,7 +85,7 @@ export async function prepareMinimumStartup(config, stage, {
   if (stage.endsWith('-enabled')) {
     let recorded;
     try { recorded = JSON.parse(await readFile(authReceiptPath, 'utf8')); }
-    catch { throw Object.assign(new Error('STARTUP_BOOTSTRAP_AUTH_ROOT_REQUIRED'), { code: 'STARTUP_BOOTSTRAP_AUTH_ROOT_REQUIRED' }); }
+    catch (error) { logScriptCatch('startup.auth-root.read', error, 'error'); throw Object.assign(new Error('STARTUP_BOOTSTRAP_AUTH_ROOT_REQUIRED'), { code: 'STARTUP_BOOTSTRAP_AUTH_ROOT_REQUIRED' }); }
     requireValue(recorded.databasePath === database && recorded.pilotdeckHome === home,
       'STARTUP_AUTH_DATABASE_MISMATCH');
     const preparedPath = statePath(config, 'preparedBindingsPath');
@@ -116,7 +127,7 @@ export async function prepareMinimumStartup(config, stage, {
       requireValue(env.PILOTDECK_GATEWAY_TOKEN_PATH === tokenPath, 'STARTUP_GATEWAY_TOKEN_PATH_MISMATCH');
       let token;
       try { token = (await readFile(tokenPath, 'utf8')).trim(); }
-      catch { throw Object.assign(new Error('STARTUP_GATEWAY_TOKEN_NOT_READY'), { code: 'STARTUP_GATEWAY_TOKEN_NOT_READY' }); }
+      catch (error) { logScriptCatch('startup.gateway-token.read', error, 'error'); throw Object.assign(new Error('STARTUP_GATEWAY_TOKEN_NOT_READY'), { code: 'STARTUP_GATEWAY_TOKEN_NOT_READY' }); }
       requireValue(token, 'STARTUP_GATEWAY_TOKEN_NOT_READY');
       const gateway = new URL(env.PILOTDECK_GATEWAY_URL);
       requireValue(['ws:', 'wss:', 'http:', 'https:'].includes(gateway.protocol)
@@ -132,8 +143,8 @@ export async function prepareMinimumStartup(config, stage, {
           response = await fetchImpl(new URL(gateway), { method: 'POST', signal: AbortSignal.timeout(5000),
             headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
             body: JSON.stringify({ ...payload, principal }) });
-        } catch { throw Object.assign(new Error('STARTUP_GATEWAY_NOT_READY'), { code: 'STARTUP_GATEWAY_NOT_READY' }); }
-        const body = await response.json().catch(() => null);
+        } catch (error) { logScriptCatch('startup.gateway.request', error, 'error'); throw Object.assign(new Error('STARTUP_GATEWAY_NOT_READY'), { code: 'STARTUP_GATEWAY_NOT_READY' }); }
+        const body = await response.json().catch((error) => { logScriptCatch('startup.gateway.response-json', error, 'warn'); return null; });
         if (!response.ok) throw Object.assign(new Error('STARTUP_GATEWAY_BINDING_REJECTED'), {
           code: 'STARTUP_GATEWAY_BINDING_REJECTED', receipt: { path, status: response.status, body },
         });
@@ -183,7 +194,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } catch (error) {
     if (error.receipt && config?.failureReceiptPath) {
       try { await writeFile(statePath(config, 'failureReceiptPath'), JSON.stringify(error.receipt), { flag: 'wx', mode: 0o600 }); }
-      catch { /* Keep the original startup failure; never overwrite an earlier receipt. */ }
+      catch (receiptError) { logScriptCatch('startup.failure-receipt', receiptError, 'warn'); /* Keep the original startup failure; never overwrite an earlier receipt. */ }
     }
     process.stderr.write(`${error.code ?? 'STARTUP_INPUT_INVALID'}\n`);
     process.exitCode = 1;

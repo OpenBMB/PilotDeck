@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { CronResultDelivery } from "../../../cron/index.js";
@@ -12,7 +13,8 @@ let DingStream: any = null;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   DingStream = require("dingtalk-stream");
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/dingtalk/DingTalkChannel.callback:15", caughtError, "debug", {});
   // dingtalk-stream not installed — start() will warn
 }
 
@@ -71,7 +73,8 @@ export class DingTalkChannel implements ChannelAdapter {
 
       this.client.registerAllEventListener((msg: any) => {
         void this.onDownstream(msg).catch((e: unknown) => {
-          this.logger?.error?.(`dingtalk: onDownstream error: ${e}`);
+          logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.start:73", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         });
         return { status: DingStream.EventAck.SUCCESS };
       });
@@ -79,7 +82,8 @@ export class DingTalkChannel implements ChannelAdapter {
       await this.client.connect();
       this.logger?.info?.("dingtalk: connected via Stream mode");
     } catch (e) {
-      this.logger?.error?.(`dingtalk: start failed: ${e}`);
+      logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.start:81", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -87,7 +91,7 @@ export class DingTalkChannel implements ChannelAdapter {
       stop: async (reason?: string) => {
         this.logger?.info?.(`dingtalk: stopping (${reason ?? "no reason"})`);
         if (this.client) {
-          try { this.client.disconnect(); } catch { /* best effort */ }
+          try { this.client.disconnect(); } catch (caughtError) { logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.start:90", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
           this.client = null;
         }
         this.sessionWebhooks.clear();
@@ -107,7 +111,8 @@ export class DingTalkChannel implements ChannelAdapter {
     let data: Record<string, unknown>;
     try {
       data = JSON.parse(msg.data) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.onDownstream:110", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return;
     }
 
@@ -137,7 +142,8 @@ export class DingTalkChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text.trim(), this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`dingtalk: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.onDownstream:139", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -163,8 +169,9 @@ export class DingTalkChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.onDownstream:165", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`dingtalk: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -239,7 +246,8 @@ export class DingTalkChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`dingtalk: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.processMessage:241", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -283,7 +291,8 @@ export class DingTalkChannel implements ChannelAdapter {
       }
       return true;
     } catch (e) {
-      this.logger?.error?.(`dingtalk: sendReply failed: ${e}`);
+      logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.sendReply:285", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }

@@ -85,8 +85,9 @@ export function parseRouterConfig(
   }
 
   if (!enabled) {
+    const stats = parseStats(raw.stats, modelConfig, diagnostics);
     return {
-      config: { enabled: false },
+      config: { enabled: false, ...(stats ? { stats } : {}) },
       diagnostics,
     };
   }

@@ -13,6 +13,7 @@ import {
 import type { AgentStatusMessage } from "../loop/AgentLoopInput.js";
 import { agentError } from "../protocol/errors.js";
 import type { AgentTurnResult } from "../protocol/result.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export function classifyModelError(error: CanonicalModelError): {
   stopReason: AgentTurnResult["stopReason"];
@@ -443,7 +444,8 @@ export function stringifyAbortReason(reason: unknown): string | undefined {
   if (reason instanceof Error) return reason.message;
   try {
     return JSON.stringify(reason);
-  } catch {
+  } catch (error) {
+    logLoopCatch("agent-status:abort-reason-stringify", error, "debug");
     return String(reason);
   }
 }

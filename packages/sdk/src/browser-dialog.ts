@@ -1,3 +1,4 @@
+import { logCaughtError } from "./catch-logging.js";
 import type {
   OnUserDialog,
   PilotDeckUserDialogRequest,
@@ -90,6 +91,7 @@ export async function renderBrowserUserDialog(
         return cancelled("browser dialog renderer does not handle native elicitation");
     }
   } catch (error) {
+    logCaughtError("browser-dialog.renderBrowserUserDialog:92", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: request?.requestId }));
     if (signal.aborted) return cancelled("browser dialog was aborted");
     const message = error instanceof Error ? error.message : String(error);
     await driver.alert?.(`PilotDeck dialog cancelled: ${message}`);
@@ -222,7 +224,8 @@ function parseObject(value: string): Record<string, unknown> | undefined {
   try {
     const parsed = JSON.parse(value) as unknown;
     return isRecord(parsed) ? parsed : undefined;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("browser-dialog.parseObject:225", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return undefined;
   }
 }

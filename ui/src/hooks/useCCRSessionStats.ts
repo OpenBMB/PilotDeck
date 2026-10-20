@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { authenticatedFetch } from '../utils/api';
 import type { TokenBucket } from './useRouterSettings';
@@ -30,7 +31,8 @@ export function useCCRSessionStats(sessionId: string | null | undefined) {
       } else {
         setStats(null);
       }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useCCRSessionStats.ts:33", __pilotdeckCaught);
       setStats(null);
     } finally {
       hasFetchedRef.current = true;

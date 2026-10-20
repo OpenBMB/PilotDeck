@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import {
   LITELLM_COMPLETION_HTTP_FALLBACK_MS,
   LITELLM_HTTP_CONNECTOR_LIMIT,
@@ -113,7 +114,8 @@ async function applyDirectDispatcher(logRemoval = false): Promise<string | undef
     if (logRemoval) {
       console.log("[proxy] Global fetch proxy removed");
     }
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("cli/proxy.applyDirectDispatcher:116", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     // best effort
   }
   return undefined;
@@ -138,10 +140,8 @@ async function applyGlobalProxy(
     console.log(`[proxy] Global fetch proxy → ${proxyUrl} (noProxy: ${noProxy})`);
     return proxyUrl;
   } catch (error) {
-    console.warn(
-      `[proxy] Failed to install global proxy (${proxyUrl}):`,
-      error instanceof Error ? error.message : String(error),
-    );
+    logCaughtError("cli/proxy.applyGlobalProxy:140", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+
     return undefined;
   }
 }

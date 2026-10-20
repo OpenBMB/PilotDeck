@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 import path from "node:path";
 
 const IMAGE_MIME = new Map<string, string>([
@@ -172,7 +173,7 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | undefin
     const doc = mupdf.Document.openDocument(pdfBuffer, "application/pdf");
     const count = doc.countPages();
     return count > 0 ? count : undefined;
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.builtin.filesystem.fileTypeSafety.countPdfPages.catch175", caughtError);
     return undefined;
   }
 }

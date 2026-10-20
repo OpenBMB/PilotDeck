@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 /**
  * `web_fetch` builtin tool — full-fat parity port. See
  * `docs/pilotdeck-deferred-feature-implementation-guide.md` §5.2 (B2) for
@@ -301,7 +302,7 @@ export function createWebFetchTool(
       let httpResult: WebFetchHttpResult;
       try {
         httpResult = await fetchUrl(url, signal);
-      } catch (err) {
+      } catch (err) { logCatch("warn", "tool.builtin.webFetch.execute.catch304", err);
         if (err instanceof WebFetchHttpError) {
           throw new PilotDeckToolRuntimeError(
             "tool_execution_failed",
@@ -420,7 +421,7 @@ export function createWebFetchTool(
               break;
           }
         }
-      } catch (err) {
+      } catch (err) { logCatch("warn", "tool.builtin.webFetch.execute.catch423", err);
         if (err instanceof PilotDeckToolRuntimeError) throw err;
         const message = err instanceof Error ? err.message : String(err);
         const modelError = extractCanonicalModelError(err);

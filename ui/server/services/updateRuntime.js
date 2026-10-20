@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -33,7 +34,8 @@ async function whereExecutables(name, execFileAsync) {
   try {
     const { stdout } = await execFileAsync('where', [name]);
     return String(stdout || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/updateRuntime.js:36", __pilotdeckCaught);
     return [];
   }
 }

@@ -9,6 +9,12 @@ function load(pathApi = path) {
   const mod = { exports: {} };
   new Function('module', 'exports', 'require', compiled)(mod, mod.exports, id => {
     if (id === 'node:path') return pathApi;
+    if (id === './catchLogging') {
+      const logging = { exports: {} };
+      const code = ts.transpileModule(fs.readFileSync(new URL('../src/catchLogging.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+      new Function('module', 'exports', code)(logging, logging.exports);
+      return logging.exports;
+    }
     throw new Error(`Unexpected runtime dependency ${id}`);
   });
   return mod.exports;

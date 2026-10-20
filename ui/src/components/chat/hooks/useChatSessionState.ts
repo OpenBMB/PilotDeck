@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
@@ -857,7 +858,7 @@ export function useChatSessionState({
           : null);
       }
       setIsLoadingSessionMessages(false);
-    }).catch((error) => {
+    }).catch((error) => { logUiCatch("ui/src/components/chat/hooks/useChatSessionState.ts:844", error);
       setSessionLoadError(error instanceof Error ? error.message : 'Unable to load conversation messages.');
       setIsLoadingSessionMessages(false);
     });
@@ -978,7 +979,8 @@ export function useChatSessionState({
               allMessagesLoadedRef.current = true;
               await new Promise(resolve => setTimeout(resolve, 300));
             }
-          } catch {
+          } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useChatSessionState.ts:981", __pilotdeckCaught);
             // Fall through and scroll in current messages
           }
         }

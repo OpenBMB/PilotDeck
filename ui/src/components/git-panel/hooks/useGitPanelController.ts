@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import { DEFAULT_BRANCH, RECENT_COMMITS_LIMIT } from '../constants/constants';
@@ -100,7 +101,7 @@ export function useGitPanelController({
             [filePath]: data.diff as string,
           }));
         }
-      } catch (error) {
+      } catch (error) { logUiCatch("ui/src/components/git-panel/hooks/useGitPanelController.ts:104", error);
         if (signal?.aborted || isAbortError(error)) {
           return;
         }
@@ -144,7 +145,7 @@ export function useGitPanelController({
       changedFiles.forEach((filePath) => {
         void fetchFileDiff(filePath, signal);
       });
-    } catch (error) {
+    } catch (error) { logUiCatch("ui/src/components/git-panel/hooks/useGitPanelController.ts:148", error);
       if (signal?.aborted || isAbortError(error)) {
         return;
       }
@@ -302,6 +303,7 @@ export function useGitPanelController({
         void fetchBranches();
         return true;
       } catch (error) {
+      logUiCatch("ui.ui/src/components/git-panel/hooks/useGitPanelController.ts:304", error);
         setOperationError(error instanceof Error ? error.message : 'Delete branch failed');
         return false;
       }
@@ -334,6 +336,7 @@ export function useGitPanelController({
 
       setOperationError(data.error ?? 'Fetch failed');
     } catch (error) {
+      logUiCatch("ui.ui/src/components/git-panel/hooks/useGitPanelController.ts:336", error);
       setOperationError(error instanceof Error ? error.message : 'Fetch failed');
     } finally {
       setIsFetching(false);
@@ -364,6 +367,7 @@ export function useGitPanelController({
 
       setOperationError(data.error ?? 'Pull failed');
     } catch (error) {
+      logUiCatch("ui.ui/src/components/git-panel/hooks/useGitPanelController.ts:366", error);
       setOperationError(error instanceof Error ? error.message : 'Pull failed');
     } finally {
       setIsPulling(false);
@@ -394,6 +398,7 @@ export function useGitPanelController({
 
       setOperationError(data.error ?? 'Push failed');
     } catch (error) {
+      logUiCatch("ui.ui/src/components/git-panel/hooks/useGitPanelController.ts:396", error);
       setOperationError(error instanceof Error ? error.message : 'Push failed');
     } finally {
       setIsPushing(false);

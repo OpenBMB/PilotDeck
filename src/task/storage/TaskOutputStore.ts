@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 /**
  * Per-task output buffer (C5 §6.5.5 step 2).
  *
@@ -207,7 +208,8 @@ export class TaskOutputStore {
         this.spillReady = true;
       }
       await fs.appendFile(this.diskSpillPath, chunk);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/task/storage/TaskOutputStore.ts:210 TaskOutputStore.writeSpill", caughtError, { taskId: this.options.taskId });
       // Disk spill is best-effort; never crash the runtime over a write
       // error. Subsequent appends retry through the same ordered chain.
       this.spillReady = false;
@@ -225,6 +227,7 @@ export class TaskOutputStore {
     try {
       output = readFileSync(this.diskSpillPath);
     } catch (error) {
+      logCaughtError("src/task/storage/TaskOutputStore.ts:227 TaskOutputStore.restoreFromSpill", error, { taskId: this.options.taskId }, { expected: expectedTotalBytes === 0 && isMissingFile(error) });
       if (expectedTotalBytes === 0 && isMissingFile(error)) {
         output = Buffer.alloc(0);
       } else {
@@ -250,7 +253,8 @@ export class TaskOutputStore {
     let size: number;
     try {
       size = statSync(this.diskSpillPath).size;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/task/storage/TaskOutputStore.ts:253 TaskOutputStore.readDiskSlice", caughtError, { taskId: this.options.taskId });
       return undefined;
     }
     const readable = Math.min(size, this.totalSeenBytes) - offset;
@@ -263,7 +267,8 @@ export class TaskOutputStore {
       const read = readSync(handle, target, 0, wanted, offset);
       if (read === 0) return undefined;
       return { content: target.subarray(0, read), nextOffset: offset + read };
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/task/storage/TaskOutputStore.ts:266 TaskOutputStore.readDiskSlice", caughtError, { taskId: this.options.taskId });
       return undefined;
     } finally {
       if (handle !== undefined) closeSync(handle);

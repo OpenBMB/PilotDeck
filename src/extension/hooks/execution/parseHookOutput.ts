@@ -1,4 +1,5 @@
 import type { PilotDeckHookOutput, PilotDeckHookSpecificOutput } from "../protocol/output.js";
+import { logCaughtError } from "../../../composition/catchLogging.js";
 
 export function parseHookOutput(stdout: string): PilotDeckHookOutput {
   const parsed = parseFirstJsonLine(stdout);
@@ -42,7 +43,8 @@ function parseFirstJsonLine(stdout: string): unknown | undefined {
     }
     try {
       return JSON.parse(trimmed) as unknown;
-    } catch {
+    } catch (error) {
+      logCaughtError("hook.output.parseJson", error);
       return undefined;
     }
   }

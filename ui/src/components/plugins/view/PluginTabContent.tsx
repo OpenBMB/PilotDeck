@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useEffect, useRef } from 'react';
 import { useTheme } from '../../../contexts/ThemeContext';
 import { authenticatedFetch } from '../../../utils/api';
@@ -61,7 +62,8 @@ export default function PluginTabContent({
     contextRef.current = ctx;
 
     for (const cb of contextCallbacksRef.current) {
-      try { cb(ctx); } catch { /* plugin error — ignore */ }
+      try { cb(ctx); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/plugins/view/PluginTabContent.tsx:64", __pilotdeckCaught); /* plugin error — ignore */ }
     }
   }, [isDarkMode, selectedProject, selectedSession]);
 
@@ -113,11 +115,12 @@ export default function PluginTabContent({
 
         await mod.mount?.(container, api);
         if (!active) {
-          try { mod.unmount?.(container); } catch { /* ignore */ }
+          try { mod.unmount?.(container); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/plugins/view/PluginTabContent.tsx:116", __pilotdeckCaught); /* ignore */ }
           moduleRef.current = null;
           return;
         }
-      } catch (err) {
+      } catch (err) { logUiCatch("ui/src/components/plugins/view/PluginTabContent.tsx:123", err);
         if (!active) return;
         console.error(`[Plugin:${pluginName}] Failed to load:`, err);
         if (containerRef.current) {
@@ -131,7 +134,8 @@ export default function PluginTabContent({
 
     return () => {
       active = false;
-      try { moduleRef.current?.unmount?.(container); } catch { /* ignore */ }
+      try { moduleRef.current?.unmount?.(container); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/plugins/view/PluginTabContent.tsx:134", __pilotdeckCaught); /* ignore */ }
       contextCallbacks.clear();
       moduleRef.current = null;
     };

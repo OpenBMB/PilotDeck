@@ -1,5 +1,10 @@
 import { priceUsage } from "./usage/cost.js";
 import { randomUUID } from "node:crypto";
+import { logCatch } from "../telemetry/catchLog.js";
+import { isDeepStrictEqual } from "node:util";
+import type { ModelAttemptAccounting } from "../model/protocol/accounting.js";
+import type { CanonicalUsageMode } from "../model/protocol/canonical.js";
+import { copySupportedUsageModes } from "../model/streaming/usageMode.js";
 import type {
   CanonicalModelEvent,
   CanonicalModelRequest,
@@ -52,7 +57,6 @@ import {
 import {
   createZeroUsageState,
   observeEventForZeroUsage,
-  shouldRetryZeroUsage,
 } from "./retry/zeroUsageRetry.js";
 import { classifyAndRoute } from "./tokenSaver/classifyAndRoute.js";
 import {
@@ -138,6 +142,8 @@ export type InvalidateStickyResult = {
 };
 
 export type RouterRuntime = {
+  getProviderGeneration?(providerId: string): number | undefined;
+  getSupportedUsageModes?(providerId: string, expectedGeneration?: number): readonly CanonicalUsageMode[] | undefined;
   validateModelSelection?(model: { provider: string; model: string }, policy?: RouterExecuteContext["managedModelPolicy"]): void;
   decide(input: RouterDecisionInput): Promise<RouterDecision>;
   execute(
@@ -159,6 +165,9 @@ export type RouterRuntime = {
   invalidateSticky(sessionId: string): InvalidateStickyResult;
   observeUsage(sessionId: string, usage: import("../model/index.js").CanonicalUsage | undefined): void;
   estimateUsageCost(usage: import("../model/index.js").CanonicalUsage | undefined, provider: string, model: string): number | undefined;
+  observeModelAttempt(attempt: ModelAttemptAccounting,
+    context: import("../agent/modules/protocol.js").ModelExecutionContext,
+    options: { projectPath: string; caller: "public_model"; purpose: "model_prepare" | "model_stream" }): ModelAttemptAccounting;
   stats: RouterStatsPort;
   shutdown(): Promise<void>;
 };
@@ -204,7 +213,7 @@ export function createRouterRuntime(
   }
   const statsConfig = {
     ...config.stats,
-    enabled: enabled && (config.stats?.enabled ?? false),
+    enabled: config.stats?.enabled ?? false,
     baselineModel: config.stats?.baselineModel
       ?? (config.scenarios?.default
         ? { provider: config.scenarios.default.provider, model: config.scenarios.default.model }
@@ -235,15 +244,17 @@ export function createRouterRuntime(
     now: () => (deps.now?.() ?? new Date()).getTime(),
   }));
   const customRouters = deps.customRouterRegistry ?? noopCustomRouterRegistry;
-  const judgeRuntime = deps.judgeInvoker
+  const judgeRuntime: RouterJudgeInvocationPort | undefined = deps.judgeInvoker
     ?? deps.judgeRuntime
     ?? (modelInvoker.complete
       ? { complete: (request, options) => modelInvoker.complete!(request, options) }
       : undefined);
-  if (config.tokenSaver?.enabled && !judgeRuntime) {
+  if (config.tokenSaver?.enabled && (!judgeRuntime || (!judgeRuntime.forExecution &&
+    !judgeRuntime.complete && !(judgeRuntime.prepare && judgeRuntime.stream && judgeRuntime.settleInvocation)
+  ))) {
     throw new RouterRuntimeError(
       "judge_invoker_missing",
-      "Token-saver routing requires a judge invocation provider with complete().",
+      "Token-saver routing requires a judge invocation provider with complete() or prepare/stream/settleInvocation().",
     );
   }
   const events = deps.events ?? { emit: () => undefined };
@@ -267,7 +278,8 @@ export function createRouterRuntime(
         modelInvoker.getMultimodal(ref.provider, ref.model),
         required,
       );
-    } catch {
+    } catch (error) {
+      logCatch("debug", "router.media_capabilities.lookup", error);
       return [...required];
     }
   }
@@ -347,6 +359,7 @@ export function createRouterRuntime(
         },
       });
     } catch (error) {
+      logCatch("warn", "router.custom_decision", error, { sessionId: input.sessionId, runId: input.execution?.runId, operationId: input.execution?.operationId, extensionId: config.customRouter.extensionId });
       events.emit({
         type: "pilotdeck_router_custom_failed",
         sessionId: input.sessionId,
@@ -358,6 +371,8 @@ export function createRouterRuntime(
   }
 
   async function decide(input: RouterDecisionInput): Promise<RouterDecision> {
+    input = { ...input };
+    input.abortSignal?.throwIfAborted();
     if (!enabled) {
       return {
         provider: input.request.provider,
@@ -385,6 +400,7 @@ export function createRouterRuntime(
     };
 
     const custom = await resolveCustom(inputWithUsage);
+    input.abortSignal?.throwIfAborted();
     const scenarioOutcome = decideScenario(inputWithUsage, config.scenarios ?? {} as any);
 
     let scenarioType: RouterScenarioType = scenarioOutcome.scenarioType;
@@ -448,6 +464,7 @@ export function createRouterRuntime(
       }
 
       if (!stickyHit) {
+        const judgeFacts = new Map<string, ModelAttemptAccounting>();
         const tokenSaver = await classifyAndRoute({
           config: config.tokenSaver,
           messages: input.request.messages,
@@ -456,7 +473,21 @@ export function createRouterRuntime(
           previousTier: input.metadata?.previousTier,
           sessionId: input.sessionId,
           telemetry,
+          execution: input.execution,
+          resolveJudgeAccounting: input.resolveJudgeAccounting,
+          observeJudgeAttempt: (record, child) => {
+            const previous = judgeFacts.get(record.attemptId);
+            if (previous) {
+              if (!isDeepStrictEqual(previous, record)) throw new ModelRequestError("accounting_attempt_conflict", "Conflicting judge transport accounting.");
+              return;
+            }
+            judgeFacts.set(record.attemptId, structuredClone(record));
+            observeAccountingRecord(record, { sessionId: child.sessionId, turnId: child.turnId,
+              logicalCallId: child.invocationId }, { provider: record.provider, model: record.model,
+              scenarioType: "default", isSubagent: false, orchestrating: false, resolvedFrom: "tokenSaver", mutations: {} });
+          },
         });
+        input.abortSignal?.throwIfAborted();
         if (tokenSaver) {
           if (tokenSaver.failureReason) {
             events.emit({
@@ -574,12 +605,114 @@ export function createRouterRuntime(
     return decision;
   }
 
-  async function* execute(
+  function execute(
     decision: RouterDecision,
     request: CanonicalModelRequest,
     ctx: RouterExecuteContext,
   ): AsyncIterable<CanonicalModelEvent> {
+    const generation = modelInvoker.getProviderGeneration?.(decision.provider);
+    const usageGenerations = new Map<string, number | undefined>([[decision.provider, generation]]);
+    const admitUsage = (providerId: string): number | undefined => {
+      if (!ctx.usageMode) return undefined;
+      if (!usageGenerations.has(providerId)) {
+        usageGenerations.set(providerId, modelInvoker.getProviderGeneration?.(providerId));
+      }
+      const expected = usageGenerations.get(providerId);
+      const assertGeneration = () => {
+        if (modelInvoker.getProviderGeneration && (expected === undefined
+          || modelInvoker.getProviderGeneration(providerId) !== expected)) {
+          throw new ModelRequestError("prepared_provider_replaced", "The selected model provider generation is no longer active.");
+        }
+      };
+      assertGeneration();
+      const modes = getSupportedUsageModes(providerId, expected);
+      assertGeneration();
+      if (!modes?.includes(ctx.usageMode)) {
+        throw new ModelRequestError("model_usage_mode_unsupported", "The selected model provider does not declare the selected usage mode.");
+      }
+      return expected;
+    };
+    const assertPreparedGeneration = (): void => {
+      if (modelInvoker.getProviderGeneration && (generation === undefined
+        || modelInvoker.getProviderGeneration(decision.provider) !== generation)) {
+        throw new ModelRequestError("prepared_provider_replaced", "The prepared model provider generation is no longer active.");
+      }
+    };
+    return executePrepared(decision, request, ctx, assertPreparedGeneration, admitUsage);
+  }
+
+  function getSupportedUsageModes(providerId: string, expectedGeneration?: number): readonly CanonicalUsageMode[] | undefined {
+    const generation = modelInvoker.getProviderGeneration?.(providerId);
+    if (expectedGeneration !== undefined && generation !== expectedGeneration) return undefined;
+    const modes = copySupportedUsageModes(modelInvoker.getSupportedUsageModes?.(providerId, expectedGeneration));
+    return modelInvoker.getProviderGeneration?.(providerId) === generation ? modes : undefined;
+  }
+
+  function subagentBudgetError(
+    decision: RouterDecision,
+    request: CanonicalModelRequest,
+  ): import("../model/index.js").CanonicalModelError | undefined {
+    const budget = config.autoOrchestrate?.subagentMaxTokens;
+    if (!decision.isSubagent || !budget) return undefined;
+    const estimated = tokenMeter.estimateInput(request.messages);
+    if (!(estimated > budget)) return undefined;
+    return {
+      provider: decision.provider,
+      protocol: protocolForProvider(modelInvoker, decision.provider),
+      code: "subagent_budget_exceeded",
+      message: `Sub-agent budget exceeded (${estimated} estimated tokens > ${budget} limit).`,
+      retryable: false,
+      userHint: "Reduce the subagent prompt/context, increase the subagent token budget, or split the task into smaller steps.",
+    };
+  }
+
+  function observeAccountingRecord(record: ModelAttemptAccounting, ctx: Pick<RouterExecuteContext,
+    "sessionId" | "turnId" | "projectPath" | "logicalCallId"> & {
+      caller?: "agent" | "subagent" | "router_judge" | "public_model"; purpose?: "model_prepare" | "model_stream";
+    }, decision: RouterDecision): ModelAttemptAccounting {
+    const hasCost = typeof record.costUsd === "number" && Number.isFinite(record.costUsd) && record.costUsd >= 0;
+    const canPrice = record.usageSource !== "unknown" && record.usage && [record.usage.inputTokens, record.usage.outputTokens,
+      record.usage.cacheReadTokens, record.usage.cacheWriteTokens, record.usage.nativeCost]
+      .some(value => typeof value === "number" && Number.isFinite(value) && value >= 0);
+    const priced = !hasCost && canPrice ? priceUsage(record.usage!, record.provider, record.model, statsConfig?.modelPricing) : undefined;
+    const fact = { ...record, ...(priced ? { costUsd: priced.breakdown.total, costSource: priced.source } : {}) };
+    usageObserver.observeRequest({ sessionId: ctx.sessionId, turnId: ctx.turnId, projectPath: ctx.projectPath,
+      invocationId: ctx.logicalCallId, attemptId: record.attemptId, status: record.status,
+      usageSource: record.usageSource, usage: record.usage ?? {},
+      costSource: fact.costSource as import("./stats/TokenStatsCollector.js").RouterCostSource,
+      ...(priced ? { cost: priced.breakdown } : hasCost ? { cost: { input: 0, output: 0, cacheRead: 0, total: record.costUsd! } } : {}),
+      provider: record.provider, model: record.model, tier: decision.tokenSaverTier,
+      ...(ctx.caller === "public_model" ? { caller: ctx.caller, purpose: ctx.purpose } : {}),
+      role: decision.isSubagent ? "subagent" : "main", scenarioType: decision.scenarioType, resolvedFrom: decision.resolvedFrom,
+      startedAt: (deps.now?.() ?? new Date()).toISOString(), endedAt: (deps.now?.() ?? new Date()).toISOString() });
+    return fact;
+  }
+
+  async function* executePrepared(
+    decision: RouterDecision,
+    request: CanonicalModelRequest,
+    ctx: RouterExecuteContext,
+    assertPreparedGeneration: () => void,
+    admitUsage: (providerId: string) => number | undefined,
+  ): AsyncIterable<CanonicalModelEvent> {
+    assertPreparedGeneration();
+    if (ctx.invocationLogSink && !ctx.workspaceId?.trim()) {
+      throw new ModelRequestError("invocation_scope_required", "An explicit model invocation sink requires a workspace scope.");
+    }
     ctx = { ...ctx, logicalCallId: ctx.logicalCallId ?? randomUUID() };
+    const originalAccounting = ctx.onAttemptAccounting;
+    const delivered = new Map<string, ModelAttemptAccounting>();
+    ctx = { ...ctx, onAttemptAccounting(record) {
+      const previous = delivered.get(record.attemptId);
+      if (previous) {
+        if (!isDeepStrictEqual(previous, record)) throw new ModelRequestError("accounting_attempt_conflict", "Conflicting transport accounting.");
+        return;
+      }
+      delivered.set(record.attemptId, structuredClone(record));
+      let fact = record;
+      try { fact = observeAccountingRecord(record, ctx, decision); }
+      finally { originalAccounting?.(fact); }
+    } };
     const requestedAttempt: RouterModelRef = {
       id: `${decision.provider}/${decision.model}`,
       provider: decision.provider,
@@ -614,8 +747,14 @@ export function createRouterRuntime(
         modelInvoker,
       );
       const cappedPassthroughRequest = clampMaxOutputTokensToModelCap(downgradedPassthrough, modelInvoker);
+      const budgetError = subagentBudgetError(decision, cappedPassthroughRequest);
+      if (budgetError) {
+        yield { type: "error", error: budgetError };
+        return;
+      }
       let sawErrorEvent = false;
-      for await (const item of streamAttempt(cappedPassthroughRequest, modelInvoker, ctx, events)) {
+      assertPreparedGeneration();
+      for await (const item of streamAttempt(cappedPassthroughRequest, modelInvoker, ctx, events, admitUsage)) {
         if (item.kind === "event") {
           if (item.event.type === "error") {
             sawErrorEvent = true;
@@ -711,23 +850,10 @@ export function createRouterRuntime(
       lastAttempt = attempt;
       lastDecision = attemptDecision;
 
-      if (decision.isSubagent && config.autoOrchestrate?.subagentMaxTokens) {
-        const budget = config.autoOrchestrate.subagentMaxTokens;
-        const estimated = tokenMeter.estimateInput(attemptRequest.messages);
-        if (estimated > budget) {
-          yield {
-            type: "error",
-            error: {
-              provider: attempt.provider,
-              protocol: protocolForProvider(modelInvoker, attempt.provider),
-              code: "subagent_budget_exceeded",
-              message: `Sub-agent budget exceeded (${estimated} estimated tokens > ${budget} limit).`,
-              retryable: false,
-              userHint: "Reduce the subagent prompt/context, increase the subagent token budget, or split the task into smaller steps.",
-            },
-          } as CanonicalModelEvent;
-          return;
-        }
+      const budgetError = subagentBudgetError(attemptDecision, attemptRequest);
+      if (budgetError) {
+        yield { type: "error", error: budgetError };
+        return;
       }
 
       let zeroUsageAttempt = 0;
@@ -741,63 +867,28 @@ export function createRouterRuntime(
         const pending: CanonicalModelEvent[] = [];
         let outcome: AttemptOutcome | undefined;
 
-        const attemptId = randomUUID();
-        const attemptStartedAt = (deps.now?.() ?? new Date()).toISOString();
-        const observedEvents: CanonicalModelEvent[] = [];
-        let attemptFinished = false;
-        try {
-          for await (const item of streamAttempt(attemptRequest, modelInvoker, ctx, events)) {
-            if (item.kind === "outcome") {
-              outcome = item.outcome;
-              break;
-            }
-            const event = item.event;
-            observedEvents.push(event);
-            if (!hasYieldedContent && isContentEvent(event)) {
-              // Flush any framing events queued before the first content delta
-              // (request_started / message_start) and the content event itself.
-              for (const queued of pending) {
-                yield queued;
-              }
-              pending.length = 0;
-              yield event;
-              hasYieldedContent = true;
-              continue;
-            }
-            if (hasYieldedContent) {
-              yield event;
-              continue;
-            }
-            // Pre-content phase: defer framing events; we may need to swallow
-            // them and replay from a fallback attempt.
-            pending.push(event);
+        assertPreparedGeneration();
+        for await (const item of streamAttempt(attemptRequest, modelInvoker, ctx, events, admitUsage)) {
+          if (item.kind === "outcome") {
+            outcome = item.outcome;
+            break;
           }
-
-          attemptFinished = true;
-        } finally {
-          // 每个真实尝试仅在此结算；包括被消费者关闭或取消的流。
-          const observedUsage = outcome?.usage ?? observedEvents.filter((e) => e.type === "usage").at(-1)?.usage;
-          const reported = observedUsage && Object.values(observedUsage).some(v => typeof v === "number" && Number.isFinite(v) && v >= 0);
-          const usage = reported ? observedUsage : (() => {
-            const inputTokens = tokenMeter.estimateInput(attemptRequest.messages);
-            const outputTokens = tokenMeter.estimateOutput(outcome?.buffered ?? observedEvents);
-            return { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens };
-          })();
-          const priced = priceUsage(usage!, attempt.provider, attempt.model, statsConfig?.modelPricing);
-          const status = ctx.abortSignal?.aborted ? "cancelled" as const
-            : outcome?.error || observedEvents.some(e => e.type === "error") ? "failed" as const
-            : !attemptFinished ? "cancelled" as const : "completed" as const;
-          const usageSource = reported ? "provider" as const : "estimated" as const;
-          usageObserver.observeRequest({
-            sessionId: ctx.sessionId, turnId: ctx.turnId, projectPath: ctx.projectPath,
-            invocationId: ctx.logicalCallId, attemptId, status, usageSource,
-            scenarioType: attemptDecision.scenarioType, resolvedFrom: attemptDecision.resolvedFrom,
-            provider: attempt.provider, model: attempt.model, tier: decision.tokenSaverTier,
-            role: decision.isSubagent ? "subagent" : "main", usage: usage!,
-            startedAt: attemptStartedAt, endedAt: (deps.now?.() ?? new Date()).toISOString(),
-          });
-          ctx.onAttemptAccounting?.({ attemptId, provider: attempt.provider, model: attempt.model,
-            status, usage, usageSource, costUsd: priced.breakdown.total, costSource: priced.source });
+          const event = item.event;
+          if (!hasYieldedContent && isContentEvent(event)) {
+            // Flush framing only after admitting the first content event.
+            for (const queued of pending) {
+              yield queued;
+            }
+            pending.length = 0;
+            yield event;
+            hasYieldedContent = true;
+            continue;
+          }
+          if (hasYieldedContent) {
+            yield event;
+            continue;
+          }
+          pending.push(event);
         }
 
         if (!outcome) {
@@ -810,7 +901,7 @@ export function createRouterRuntime(
         if (outcome.error) {
           lastError = outcome.error;
           providerHealth.recordFailure(attemptHealth);
-          if (!hasYieldedContent && fallbackPolicy.isEligible(outcome.error)) {
+          if (!hasYieldedContent && !outcome.usage && isExplicitRejection(outcome.error) && fallbackPolicy.isEligible(outcome.error)) {
             if (attemptIndex < attemptPlans.length - 1) {
               const next = attemptPlans[attemptIndex + 1].attempt;
               events.emit({
@@ -846,7 +937,7 @@ export function createRouterRuntime(
               continue outer;
             }
           }
-          const transientRetryDecision = !hasYieldedContent && fallbackPolicy.isEligible(outcome.error)
+          const transientRetryDecision = !hasYieldedContent && !outcome.usage && isExplicitRejection(outcome.error) && fallbackPolicy.isEligible(outcome.error)
             ? retryPolicy.decide({
                 kind: "transient",
                 attempt: transientRetryCount,
@@ -903,9 +994,10 @@ export function createRouterRuntime(
             continue;
           }
           for (const queued of pending) {
-            yield queued;
+            if (queued.type !== "error") yield queued;
           }
-          lastHasYieldedContent = hasYieldedContent;
+          // Pending facts have now been delivered even without visible text.
+          lastHasYieldedContent = true;
           break outer;
         }
 
@@ -1046,6 +1138,10 @@ export function createRouterRuntime(
   }
 
   return {
+    getSupportedUsageModes,
+    ...(modelInvoker.getProviderGeneration ? {
+      getProviderGeneration: (providerId: string) => modelInvoker.getProviderGeneration!(providerId),
+    } : {}),
     validateModelSelection(model, policy) {
       assertSelectionPolicy({ ...model, id: `${model.provider}/${model.model}` }, policy);
       modelInvoker.getCapabilities(model.provider, model.model);
@@ -1061,6 +1157,13 @@ export function createRouterRuntime(
     },
     estimateUsageCost(usage, provider, model) {
       return stats.estimateCost?.(usage, provider, model);
+    },
+    observeModelAttempt(attempt, context, observation) {
+      return observeAccountingRecord(attempt, { sessionId: context.sessionId, turnId: context.turnId,
+        logicalCallId: context.invocationId, ...observation }, {
+        provider: attempt.provider, model: attempt.model, scenarioType: "explicit", resolvedFrom: "explicit",
+        isSubagent: false, orchestrating: false, mutations: {},
+      });
     },
     stats,
     async shutdown() {
@@ -1113,7 +1216,8 @@ function downgradeRequestForAttempt(
   let multimodal: ReturnType<ModelRuntime["getMultimodal"]>;
   try {
     multimodal = modelRuntime.getMultimodal(attempt.provider, attempt.model);
-  } catch {
+  } catch (error) {
+    logCatch("debug", "router.multimodal.lookup", error, { providerId: attempt.provider, modelId: attempt.model });
     // Unknown provider/model should still be reported by validateModelRequest.
     return request;
   }
@@ -1139,18 +1243,34 @@ async function* streamAttempt(
   modelRuntime: RouterModelInvocationPort,
   ctx: RouterExecuteContext,
   events: RouterEventBus,
+  admitUsage: (providerId: string) => number | undefined,
 ): AsyncGenerator<
   | { kind: "event"; event: CanonicalModelEvent }
   | { kind: "outcome"; outcome: AttemptOutcome }
 > {
+  const expectedGeneration = admitUsage(request.provider);
   const buffered: CanonicalModelEvent[] = [];
   const state = createZeroUsageState();
   let providerError: import("../model/index.js").CanonicalModelError | undefined;
   const abortSignal = ctx.abortSignal;
+  let transportFacts: readonly ModelAttemptAccounting[] | undefined;
+  let completed = false;
+  let failed = false;
+  let primaryError: unknown;
+  let admissionRejected = false;
+  let streamOpened = false;
 
   try {
-    for await (const event of modelRuntime.stream(request, {
+    const stream = modelRuntime.stream(request, {
       signal: abortSignal,
+      ...(ctx.usageMode ? { usageMode: ctx.usageMode } : {}),
+      ...(expectedGeneration !== undefined ? { expectedProviderGeneration: expectedGeneration } : {}),
+      onTransportAccounting(attempts) {
+        if (transportFacts && !isDeepStrictEqual(transportFacts, attempts)) {
+          throw new ModelRequestError("accounting_attempt_conflict", "Conflicting transport accounting callback.");
+        }
+        transportFacts ??= structuredClone(attempts);
+      },
       ...(ctx.invocationLogSink && ctx.workspaceId ? {
         invocation: {
           sink: ctx.invocationLogSink,
@@ -1160,7 +1280,7 @@ async function* streamAttempt(
             turnId: ctx.turnId,
             runId: ctx.runId ?? ctx.turnId,
             logicalCallId: ctx.logicalCallId ?? randomUUID(),
-            runtimeCorrelation: ctx.runtimeCorrelation,
+            ...(ctx.runtimeCorrelation ? { runtimeCorrelation: ctx.runtimeCorrelation } : {}),
             caller: ctx.caller ?? "agent",
             ...(ctx.subSessionId ? { subSessionId: ctx.subSessionId } : {}),
             ...(ctx.parentToolCallId ? { parentToolCallId: ctx.parentToolCallId } : {}),
@@ -1181,18 +1301,33 @@ async function* streamAttempt(
           model: progress.model,
         });
       },
-    })) {
+    });
+    streamOpened = true;
+    for await (const event of stream) {
       if (abortSignal?.aborted) {
         throwAbortError(abortSignal.reason);
       }
       observeEventForZeroUsage(state, event);
       buffered.push(event);
       if (event.type === "error") {
-        providerError = event.error;
+        providerError = conservativeTransportError(event.error);
+        yield { kind: "event", event: { ...event, error: providerError } };
+      } else {
+        yield { kind: "event", event };
       }
-      yield { kind: "event", event };
     }
+    completed = true;
   } catch (error) {
+    logCatch(abortSignal?.aborted ? "debug" : "error", "router.stream_attempt", error, {
+      sessionId: ctx.sessionId,
+      runId: ctx.runId, invocationId: ctx.logicalCallId,
+    });
+    failed = true;
+    primaryError = error;
+    admissionRejected = !streamOpened && transportFacts === undefined && error instanceof ModelRequestError
+      && (error.code === "prepared_provider_replaced" || error.code === "model_usage_mode_unsupported");
+    if (admissionRejected) throw error;
+    if (error instanceof ModelRequestError && error.code === "accounting_attempt_conflict") throw error;
     if (abortSignal?.aborted) {
       throw error;
     }
@@ -1203,8 +1338,28 @@ async function* streamAttempt(
       protocol,
       code: classifyNetworkErrorCode(error),
       message: error instanceof Error ? error.message : String(error),
-      retryable: isNetworkTransient(error),
+      retryable: false,
     };
+    if ((!fromError && !(error instanceof ModelRequestError) || isNetworkTransient(error)) && providerError.code !== "RESULT_UNKNOWN") {
+      providerError = { ...providerError, code: "RESULT_UNKNOWN", retryable: false, raw: providerError };
+    }
+  } finally {
+    if (!admissionRejected) {
+      const errors: unknown[] = [];
+      try { ctx.onAccountingCoverage?.(transportFacts ? "attempts" : "single_attempt_estimate"); }
+      catch (error) { logCatch("error", "router.accounting_coverage", error, { sessionId: ctx.sessionId, runId: ctx.runId, invocationId: ctx.logicalCallId }); errors.push(error); }
+      const usage = state.observedUsage;
+      const facts = transportFacts ?? [{ attemptId: randomUUID(), provider: request.provider, model: request.model,
+        status: abortSignal?.aborted ? "cancelled" as const : failed || providerError ? "failed" as const
+          : completed ? "completed" as const : "cancelled" as const,
+        usage, usageSource: usage ? "provider" as const : "unknown" as const, costSource: "unknown" }];
+      for (const fact of facts) {
+        try { ctx.onAttemptAccounting?.(fact); } catch (error) { logCatch("error", "router.accounting_attempt", error, { sessionId: ctx.sessionId, runId: ctx.runId, invocationId: ctx.logicalCallId }); errors.push(error); }
+      }
+      if (errors.length && failed) throw new AggregateError([primaryError, ...errors], "Model execution and accounting delivery failed.", { cause: primaryError });
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Transport accounting delivery failed.");
+    }
   }
 
   yield {
@@ -1213,9 +1368,23 @@ async function* streamAttempt(
       buffered,
       error: providerError,
       usage: state.observedUsage,
-      shouldRetryZeroUsage: shouldRetryZeroUsage(state),
+      // Empty output/zero usage is a completed request, not proof of no send.
+      shouldRetryZeroUsage: false,
     },
   };
+}
+
+function isExplicitRejection(error: import("../model/index.js").CanonicalModelError): boolean {
+  // Transport exhaustion and missing results cannot consume another Router
+  // budget or switch providers to bypass the original operation.
+  return !error.retryable && error.status !== undefined && error.status >= 400 && error.status < 500
+    && ["auth_error", "billing", "model_not_found", "invalid_request"].includes(error.code);
+}
+
+function conservativeTransportError(error: import("../model/index.js").CanonicalModelError) {
+  const ambiguous = error.retryable || error.streamInterruption !== undefined
+    || ["timeout", "server_error", "connection_reset", "network_error", "unknown"].includes(error.code);
+  return ambiguous ? { ...error, code: "RESULT_UNKNOWN", retryable: false, raw: error } : error;
 }
 
 function canonicalizeModelRequestError(
@@ -1240,7 +1409,8 @@ function canonicalizeModelRequestError(
 function protocolForProvider(modelRuntime: RouterModelInvocationPort, providerId: string): ModelProtocol {
   try {
     return modelRuntime.getProviderProtocol(providerId) ?? "openai";
-  } catch {
+  } catch (error) {
+    logCatch("debug", "router.provider_protocol.lookup", error, { providerId });
     return "openai";
   }
 }

@@ -1,0 +1,121 @@
+{
+  "startedAt": "2026-10-20T03:59:53.450Z",
+  "source": "/Users/a1/.pilotdeck/pilotdeck.yaml",
+  "provider": "provider2",
+  "model": "CLAUDE_5boy00",
+  "protocol": "anthropic",
+  "defaultNegotiationEnabled": false,
+  "selectedMode": "snapshot",
+  "limits": {
+    "sends": 2,
+    "requestMaxRetries": 0,
+    "streamMaxRetries": 0,
+    "callTimeoutMs": 45000
+  },
+  "runs": [
+    {
+      "kind": "complete",
+      "sessionId": "C-real-complete-ec6f4c7d-8c13-41fc-98b3-c0f3cb528e20",
+      "logicalCallId": "6968bf41-83b8-4eab-8c06-7524983eaa55",
+      "generation": 1,
+      "supportedModes": [
+        "snapshot",
+        "delta"
+      ],
+      "startedAt": "2026-10-20T03:59:53.452Z",
+      "cancelledOnContent": false,
+      "iterationSettled": true,
+      "remoteComputationStopped": "unverified",
+      "events": [
+        {
+          "type": "request_started",
+          "attemptId": "4e53cc91-0e73-441d-8cf6-c7de7a160742",
+          "provider": "provider2",
+          "model": "CLAUDE_5boy00",
+          "providerBaseUrl": "[REDACTED]",
+          "requestFingerprint": "4e69d6c8e84037b48879833e2ebe4efd99c718a9522b0f837e19c166e7535625"
+        },
+        {
+          "type": "error",
+          "error": {
+            "provider": "anthropic",
+            "protocol": "anthropic",
+            "code": "RESULT_UNKNOWN",
+            "message": "模型不存在",
+            "retryable": false,
+            "raw": {
+              "provider": "anthropic",
+              "protocol": "anthropic",
+              "code": "RESULT_UNKNOWN",
+              "message": "模型不存在",
+              "retryable": false,
+              "raw": {
+                "provider": "anthropic",
+                "protocol": "anthropic",
+                "code": "api_error",
+                "message": "模型不存在",
+                "retryable": true,
+                "raw": {
+                  "type": "error",
+                  "error": {
+                    "type": "api_error",
+                    "message": "模型不存在"
+                  }
+                }
+              },
+              "streamInterruption": {
+                "phase": "empty"
+              }
+            },
+            "streamInterruption": {
+              "phase": "empty"
+            }
+          }
+        }
+      ],
+      "attempts": [
+        {
+          "attemptId": "4e53cc91-0e73-441d-8cf6-c7de7a160742",
+          "provider": "provider2",
+          "model": "CLAUDE_5boy00",
+          "status": "failed",
+          "usageSource": "unknown",
+          "costSource": "unknown"
+        }
+      ],
+      "assemblerUsageByAttempt": [],
+      "observations": [
+        {
+          "sessionId": "C-real-complete-ec6f4c7d-8c13-41fc-98b3-c0f3cb528e20",
+          "turnId": "real-acceptance",
+          "invocationId": "6968bf41-83b8-4eab-8c06-7524983eaa55",
+          "attemptId": "4e53cc91-0e73-441d-8cf6-c7de7a160742",
+          "status": "failed",
+          "usageSource": "unknown",
+          "usage": {},
+          "costSource": "unknown",
+          "provider": "provider2",
+          "model": "CLAUDE_5boy00",
+          "role": "main",
+          "scenarioType": "explicit",
+          "resolvedFrom": "explicit",
+          "startedAt": "2026-10-20T03:59:53.562Z",
+          "endedAt": "2026-10-20T03:59:53.562Z"
+        }
+      ],
+      "raw": [
+        {
+          "requestId": "4e53cc91-0e73-441d-8cf6-c7de7a160742",
+          "attempt": 1,
+          "outcome": "incomplete",
+          "httpStatus": 200,
+          "responseComplete": false,
+          "responseBody": "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"模型不存在\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n: llm-center-stream-end\n\n: llm-center-stream-end\n\n"
+        }
+      ],
+      "endedAt": "2026-10-20T03:59:53.562Z",
+      "registryDisposed": true
+    }
+  ],
+  "endedAt": "2026-10-20T03:59:53.563Z"
+}

@@ -29,7 +29,14 @@ public static class PilotDeckJob {
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
   [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
   [DllImport("kernel32.dll", SetLastError=true)] static extern bool IsProcessInJob(IntPtr process, IntPtr job, out bool result);
-  static void Trace(string stopped, string message) { File.AppendAllText(stopped + ".trace", DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine); }
+  static void Diagnostic(string message) {
+    try { Console.Error.WriteLine(message); }
+    catch { /* Terminal diagnostic guard: stderr may itself be unavailable. */ }
+  }
+  static void Trace(string stopped, string message) {
+    try { File.AppendAllText(stopped + ".trace", DateTime.UtcNow.ToString("o") + " " + message + Environment.NewLine); }
+    catch { Diagnostic("Windows Job trace write failed"); }
+  }
   static void Check(bool success) { if (!success) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); }
   public static void Run(int pid, string ready, string stopped, string stop, string birth) {
     IntPtr job = CreateJobObject(IntPtr.Zero, null), process = IntPtr.Zero;
@@ -70,7 +77,8 @@ public static class PilotDeckJob {
       File.WriteAllText(stopped, "stopped");
       Trace(stopped, "Job empty");
     } catch (Exception error) {
-      Trace(stopped, error.ToString());
+      try { Trace(stopped, error.ToString()); }
+      catch { Diagnostic("Windows Job error diagnostic failed"); }
       throw;
     } finally { if (process != IntPtr.Zero) CloseHandle(process); CloseHandle(job); }
   }

@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import path from "node:path";
 import type { PermissionResult, PermissionRule } from "../../permission/index.js";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../protocol/types.js";
@@ -164,7 +165,7 @@ async function findInternalWorkRoot(
 async function tryRealpath(delivery: AttachmentDeliveryPort, value: string): Promise<string | undefined> {
   try {
     return await delivery.realpath(value);
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.sendAttachment.tryRealpath.catch167", caughtError, {}, ["ENOENT", "ENOTDIR"]);
     return undefined;
   }
 }

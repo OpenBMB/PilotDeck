@@ -1,3 +1,5 @@
+import { logCaughtError } from "./catch-logging.js";
+
 import { randomUUID } from "node:crypto";
 import { PILOTDECK_GATEWAY_PROTOCOL_VERSION } from "./gateway-protocol.js";
 import { PilotDeckError, type PilotDeckMessage, type PilotDeckServerInfo } from "./types.js";
@@ -78,7 +80,7 @@ export class GatewayTransport {
     this.connecting = connecting;
     void connecting.then(
       () => { if (this.connecting === connecting) this.connecting = undefined; },
-      () => { if (this.connecting === connecting) this.connecting = undefined; },
+      (caughtError: unknown) => { logCaughtError("transport.GatewayTransport.connect:80", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); if (this.connecting === connecting) this.connecting = undefined; },
     );
     return connecting;
   }
@@ -96,6 +98,7 @@ export class GatewayTransport {
       try {
         return await this.open();
       } catch (error) {
+        logCaughtError("transport.GatewayTransport.openWithRetry:98", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         const mapped = mapError(error);
         if (attempt >= maxAttempts || !isRetryableConnectError(mapped) || this.closed) throw mapped;
         const failedSocket = this.socket;
@@ -173,7 +176,7 @@ export class GatewayTransport {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new PilotDeckError({ code: "timeout", message: `Gateway request timed out: ${method}`, requestId: id, retryable: true })); }, this.options.requestTimeoutMs ?? 30_000);
       this.pending.set(id, { resolve, reject, timer });
       try { this.send({ type: "request", id, method, params }); }
-      catch (error) { clearTimeout(timer); this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
+      catch (error) { logCaughtError("transport.GatewayTransport.request:176", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { requestId: id }); clearTimeout(timer); this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
     });
   }
 
@@ -183,7 +186,7 @@ export class GatewayTransport {
     this.streams.set(id, queue);
     this.lastSeq.set(id, -1);
     try { this.send({ type: "request", id, method, params }); }
-    catch (error) { this.streams.delete(id); this.lastSeq.delete(id); queue.fail(error instanceof Error ? error : new Error(String(error))); }
+    catch (error) { logCaughtError("transport.GatewayTransport.stream:186", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { requestId: id }); this.streams.delete(id); this.lastSeq.delete(id); queue.fail(error instanceof Error ? error : new Error(String(error))); }
     return queue;
   }
 
@@ -245,7 +248,7 @@ export class GatewayTransport {
 
   private handleMessage(raw: string): void {
     let frame: WireHelloOk | WireResponse | WireEventFrame | { type: "notification"; name: string; payload?: unknown };
-    try { frame = JSON.parse(raw); } catch (cause) { this.failPending(new PilotDeckError({ code: "validation_error", message: "Invalid Gateway JSON frame.", cause })); return; }
+    try { frame = JSON.parse(raw); } catch (cause) { logCaughtError("transport.GatewayTransport.handleMessage:248", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {}); this.failPending(new PilotDeckError({ code: "validation_error", message: "Invalid Gateway JSON frame.", cause })); return; }
     if (frame.type === "hello_ok") { this.hello = frame; return; }
     if (frame.type === "response") {
       const pending = this.pending.get(frame.id);
@@ -286,7 +289,8 @@ export class GatewayTransport {
       for (const listener of this.notificationListeners) {
         try {
           listener({ name: frame.name, ...(frame.payload === undefined ? {} : { payload: frame.payload }) });
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("transport.GatewayTransport.handleMessage:289", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
           // Application listeners must not break transport semantics.
         }
       }

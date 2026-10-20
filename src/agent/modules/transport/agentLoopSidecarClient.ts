@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { parseLoopPluginState } from "../../loop/plugins/config.js";
 import { describeLoopPlugins, type LoopPluginDescriptor } from "../../loop/plugins/loader.js";
 import type { LoopPluginState } from "../../loop/plugins/protocol.js";
@@ -56,7 +57,7 @@ import { agentError } from "../../protocol/errors.js";
 import type { AgentTurnResult } from "../../protocol/result.js";
 import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
 import type { AgentLoopRunner } from "../../turn/TurnRunner.js";
-import { createSidecarDefaultModuleDispatcher } from "./sidecarDefaultModuleDispatcher.js";
+import { createSidecarDefaultModuleDispatcher, readPreparedUsageModes } from "./sidecarDefaultModuleDispatcher.js";
 import {
   type SidecarCapabilityModulePort,
   type SidecarContextModulePort,
@@ -365,6 +366,7 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
         input,
         checkpoint: hostToolCheckpoint,
         manifest: dispatcher.manifest,
+        bindModelUsageModes: dispatcher.bindModelUsageModes,
         pluginState: this.pluginState,
         loopPlugins: await describeLoopPlugins(this.options.config.agentLoop, this.options.config.cwd),
         expectedModuleId: this.options.expectedModuleId,
@@ -507,12 +509,14 @@ class SidecarTurnProtocol {
   private readonly hostToolCheckpoint: HostToolCheckpoint;
   private readonly manifest: ReturnType<typeof createSidecarDefaultModuleDispatcher>["manifest"];
   private readonly handlers: SidecarModuleHandlers;
+  private negotiatedUsageModes: import("../../../model/protocol/canonical.js").CanonicalUsageMode[] = [];
 
   constructor(private readonly options: {
     config: AgentRuntimeConfig;
     input: AgentLoopInput;
     checkpoint: HostToolCheckpoint;
     manifest: ReturnType<typeof createSidecarDefaultModuleDispatcher>["manifest"];
+    bindModelUsageModes: ReturnType<typeof createSidecarDefaultModuleDispatcher>["bindModelUsageModes"];
     pluginState?: LoopPluginState;
   loopPlugins?: LoopPluginDescriptor[];
     expectedModuleId?: string;
@@ -542,6 +546,7 @@ class SidecarTurnProtocol {
   async *execute(connection: AgentLoopSidecarConnection): AsyncGenerator<AgentEvent, SidecarTerminal, unknown> {
     const removeAbortListener = this.linkCancellation();
     let executeStarted = false;
+    let checkingOperation = false;
     let terminalObserved = false;
     let phase: "hello" | "capabilities" | "resume" | "execute" = "hello";
     let reconnecting = false;
@@ -554,6 +559,7 @@ class SidecarTurnProtocol {
         try {
           next = await iterator.next();
         } catch (error) {
+          logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.execute:557", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId }));
           const replacement = await this.reconnect();
           if (!replacement) throw error;
           reconnecting = true;
@@ -609,6 +615,7 @@ class SidecarTurnProtocol {
             } else {
               phase = "execute";
               if (this.options.input.execution?.abortSignal?.aborted) return abortedResult(this.options.input);
+              checkingOperation = true;
               const recovered = await this.options.operationLedger?.recover?.(this.operationIdentity());
               if (recovered?.state === "terminal") {
                 const terminal = readResolvedTerminal(recovered.resolution, this.options.input);
@@ -647,8 +654,8 @@ class SidecarTurnProtocol {
                 throw new Error("A recovered sidecar operation is incomplete and cannot be safely re-executed.");
               }
               await this.options.operationLedger?.start(this.operationIdentity());
-              await this.send(this.executeRequest());
               executeStarted = true;
+              await this.send(this.executeRequest());
             }
             continue;
           }
@@ -702,6 +709,7 @@ class SidecarTurnProtocol {
         }
       }
     } catch (error) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.execute:706", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId }));
       this.observeReconnectFailure();
       if (isAgentLoopResultUnknownError(error)) {
         this.observe({
@@ -724,7 +732,8 @@ class SidecarTurnProtocol {
             result: terminal.result,
           };
           return terminal;
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.execute:729", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId }));
           // Preserve the original transport error. A failed status query or
           // durable write must not be mistaken for a business terminal.
           this.observe({
@@ -732,6 +741,13 @@ class SidecarTurnProtocol {
             source: this.resultUnknownSource ?? "transport_interruption",
           });
         }
+      }
+      if (checkingOperation && !terminalObserved) {
+        const unknown = new AgentLoopResultUnknownError(
+          `Sidecar operation could not be confirmed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        Object.defineProperty(unknown, "cause", { value: error });
+        throw unknown;
       }
       throw error;
     } finally {
@@ -752,7 +768,7 @@ class SidecarTurnProtocol {
       kind: "request",
       messageId,
       method,
-      payload: { runtimeObservation: 1 },
+      payload: { runtimeObservation: 1, preparedUsageModes: this.hostPreparedUsageModes() },
     };
   }
 
@@ -777,6 +793,7 @@ class SidecarTurnProtocol {
         pluginState: this.options.pluginState ?? {},
         messages: input.turn.messages,
         messageEntries: input.turn.messageEntries,
+        ...(input.turn.savedSteer === undefined ? {} : { savedSteer: input.turn.savedSteer }),
         ...(input.policy?.maxTurns !== undefined ? { maxTurns: input.policy?.maxTurns } : {}),
         ...(input.policy?.canElicit !== undefined ? { canElicit: input.policy?.canElicit } : {}),
         ...(input.policy?.modelOverride !== undefined ? { modelOverride: input.policy?.modelOverride } : {}),
@@ -784,7 +801,10 @@ class SidecarTurnProtocol {
         ...(input.policy?.allowPlanModeTools !== undefined ? { allowPlanModeTools: input.policy?.allowPlanModeTools } : {}),
         tools: this.manifest.tools,
         permissionContext: this.manifest.permissionContext,
-        hostModules: this.manifest.hostModules,
+        hostModules: { ...this.manifest.hostModules, model: {
+          ...(this.manifest.hostModules.model as Record<string, unknown>),
+          preparedUsageModes: this.negotiatedUsageModes,
+        } },
         interactionCapabilities: this.manifest.interactionCapabilities,
         ...(seedState ? { seedState: serializeAgentLoopSeedStateProjection(seedState) } : {}),
       },
@@ -843,6 +863,11 @@ class SidecarTurnProtocol {
       throw new Error("Sidecar changed its binding during handshake.");
     }
     const capabilities = parseCapabilities(message, binding.capabilitiesVersion);
+    const peerModes = readPreparedUsageModes(capabilities.preparedUsageModes);
+    const fixedMode = (this.manifest.hostModules.model as { usageMode?: import("../../../model/protocol/canonical.js").CanonicalUsageMode } | undefined)?.usageMode;
+    if (fixedMode && !peerModes.includes(fixedMode)) throw new Error("Sidecar does not support the explicitly fixed model usage mode.");
+    this.negotiatedUsageModes = this.hostPreparedUsageModes().filter(mode => peerModes.includes(mode));
+    this.options.bindModelUsageModes(binding.connectionGeneration, this.negotiatedUsageModes);
     this.supportsObservation = capabilities.runtimeObservation === 1;
     this.supportsCommitReceipts = capabilities.runtimeCommitReceipts === 1;
     if (!this.supportsObservation) (this.options.input.host?.observation ?? RuntimeObservation.current())
@@ -864,6 +889,10 @@ class SidecarTurnProtocol {
       moduleId: binding.moduleId,
       capabilitiesVersion: binding.capabilitiesVersion,
     });
+  }
+
+  private hostPreparedUsageModes(): import("../../../model/protocol/canonical.js").CanonicalUsageMode[] {
+    return readPreparedUsageModes((this.manifest.hostModules.model as Record<string, unknown> | undefined)?.preparedUsageModes);
   }
 
   private resumeRequest(): Extract<ModuleMessage, { kind: "request"; method: "resume" }> {
@@ -937,6 +966,7 @@ class SidecarTurnProtocol {
         lastAppliedSequence,
       });
     } catch (error) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.reconnect:948", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId }));
       this.observeReconnectFailure();
       throw error;
     }
@@ -976,7 +1006,7 @@ class SidecarTurnProtocol {
       operationId: this.operationId,
       requestId: this.requestId,
       reason,
-    })).catch(() => undefined);
+    })).catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.sendCancelIfReady:980", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId })); return undefined; });
   }
 
   private sendAckIfReady(): void {
@@ -987,7 +1017,7 @@ class SidecarTurnProtocol {
       method: "ack",
       streamId: this.streamId,
       lastAppliedSequence: this.nextSequence - 1,
-    })).catch(() => undefined);
+    })).catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.sendAckIfReady:993", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId })); return undefined; });
   }
 
   private send(message: ModuleMessage): void | Promise<void> {
@@ -1109,6 +1139,7 @@ class SidecarTurnProtocol {
       const payload = await this.dispatchModule(call);
       return moduleResponse(call, this.options.uuid, true, payload);
     } catch (error) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.dispatchModuleCall:1120", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: call?.runId, operationId: call?.operationId, requestId: call?.requestId, messageId: call?.messageId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId }));
       return moduleResponse(call, this.options.uuid, false, undefined, error);
     }
   }
@@ -1127,6 +1158,7 @@ class SidecarTurnProtocol {
       }
       return undefined;
     } catch (error) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.sendModuleResponse:1138", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: call?.runId, operationId: call?.operationId, requestId: call?.requestId, messageId: call?.messageId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId }));
       const replacement = await this.reconnect();
       if (!replacement) throw error;
       return replacement;
@@ -1155,8 +1187,9 @@ class SidecarTurnProtocol {
 
   private observe(observation: AgentLoopSidecarTransportObservation): void {
     try {
-      void Promise.resolve(this.options.transportObserver?.observe(observation)).catch(() => undefined);
-    } catch {
+      void Promise.resolve(this.options.transportObserver?.observe(observation)).catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.observe:1167", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId })); return undefined; });
+    } catch (caughtError) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarClient.SidecarTurnProtocol.observe:1168", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: this?.runId, operationId: this?.operationId, requestId: this?.requestId, sessionId: this.options?.input?.turn?.sessionId, turnId: this.options?.input?.turn?.turnId }));
       // Deployment telemetry is not part of the AgentLoop or host terminal.
     }
   }
@@ -1695,7 +1728,7 @@ function stripMessageTimeline(message: CanonicalMessage): CanonicalMessage {
 }
 
 function isModuleOwnedTerminalMessage(message: CanonicalMessage): boolean {
-  return message.role === "assistant" || message.content.some((block) => block.type === "tool_result");
+  return message.role === "assistant" || message.content.some((block) => block.type === "tool_result" || block.type === "tool_result_reference");
 }
 
 function markModuleOwnedEvent(event: AgentEvent, moduleId: string): AgentEvent {

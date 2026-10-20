@@ -4,6 +4,7 @@ import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptW
 import { GoalConflictError } from "../protocol/errors.js";
 import { GOAL_PROJECTION_NAME } from "../projection/GoalProjection.js";
 import type { GoalPort, GoalSessionPort, GoalSnapshot, GoalStateSnapshot, GoalUpdate } from "../protocol/types.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type NativeGoalRuntimeOptions = {
   sessionId: string;
@@ -113,7 +114,10 @@ export class NativeGoalRuntime implements GoalPort {
 
   private enqueue<Result>(operation: () => Promise<Result>): Promise<Result> {
     const run = this.mutationTail.then(operation, operation);
-    this.mutationTail = run.then(() => undefined, () => undefined);
+    this.mutationTail = run.then(() => undefined, (error: unknown) => {
+      logCaughtError("src/goal/runtime/NativeGoalRuntime.ts:116 mutationTail rejection", error, { sessionId: this.options.sessionId });
+      return undefined;
+    });
     return run;
   }
 }

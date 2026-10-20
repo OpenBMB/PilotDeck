@@ -11,6 +11,7 @@ import {
 import type { AgentContextRuntime } from "../context/index.js";
 import type { PilotDeckToolDefinition } from "../tool/index.js";
 import { HttpModuleClient } from "./HttpModuleClient.js";
+import { validateExternalContract } from "./registry.js";
 import { isExternalModuleBinding, type CoreModuleBinding, type ExternalModuleBinding } from "./types.js";
 
 export type RuntimeModuleBindings = Readonly<{
@@ -83,6 +84,20 @@ export function createRuntimeModulePorts(
   sessionId: string,
 ): ResolvedRuntimeModulePorts {
   if (!bindings) return {};
+  for (const slot of ["modelProvider", "tools", "context"] as const) {
+    const binding = bindings[slot];
+    if (!binding?.enabled || !("implementationId" in binding)) continue;
+    if (!binding.implementationId.trim()) {
+      throw new Error(`modules.${slot}.implementationId must not be empty.`);
+    }
+    const error = validateExternalContract({
+      slot,
+      contract: binding.contract,
+      transport: binding.transport,
+      methods: binding.methods,
+    });
+    if (error) throw new Error(error);
+  }
   const modelBinding = external(bindings.modelProvider);
   const toolBinding = external(bindings.tools);
   const contextBinding = external(bindings.context);

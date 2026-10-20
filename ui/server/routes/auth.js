@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import bcrypt from 'bcrypt';
 import { userDb, db } from '../database/db.js';
@@ -84,6 +85,7 @@ router.post('/register', async (req, res) => {
         token
       });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/auth.js:86", error);
       db.prepare('ROLLBACK').run();
       throw error;
     }

@@ -15,6 +15,7 @@ import type {
   PermissionDecisionReason,
   PermissionMode,
 } from "../../permission/protocol/types.js";
+import type { ModelInvocationAccounting } from "../../model/protocol/accounting.js";
 
 export type AgentTranscriptEntryType =
   | "accepted_input"
@@ -54,6 +55,7 @@ export type AgentTranscriptEntryType =
   | "subagent_descriptor"
   | "subagent_started"
   | "subagent_completed"
+  | "model_invocation_settled"
   | "plan_todo_plan_changed"
   | "plan_todo_written"
   | "plan_todo_progressed"
@@ -68,6 +70,15 @@ export type AgentTranscriptEntryBase = {
   createdAt: string;
   entryId?: string;
   parentEntryId?: string | null;
+};
+
+export type AgentModelInvocationSettledTranscriptEntry = AgentTranscriptEntryBase & {
+  type: "model_invocation_settled";
+  schemaVersion: 1;
+  runId: string;
+  operationId: string;
+  invocationId: string;
+  accounting: ModelInvocationAccounting;
 };
 
 export type AgentAcceptedInputTranscriptEntry = AgentTranscriptEntryBase & {
@@ -412,6 +423,15 @@ export type AgentControlBoundaryTranscriptEntry = AgentTranscriptEntryBase & {
 };
 
 export type SessionMetadataValue = {
+  /** Original host admission only; public request metadata cannot populate this field. */
+  publicModelAdmission?: Readonly<{
+    version: 1;
+    profileId: string;
+    projectKey: string;
+    requestId: string;
+    operation: "model_prepare" | "model_stream";
+    principal: Readonly<{ pilotDeckUserId: string; tenantId: string; actorUserId: string; agentId?: string }>;
+  }>;
   /** Host-recorded original admission scope; never accepted from SDK/browser metadata. */
   staffDeckAdmission?: Readonly<{ tenantId: string; agentId: string; pilotDeckUserId: string; projectKey: string; actorUserId: string; credentialId: string; staffDeckOrigin: string }>;
   /** Marks a metadata entry written by `reappendTail()` as a full snapshot. */
@@ -444,6 +464,21 @@ export type SessionMetadataValue = {
   forkedFromTurnId?: string;
   updatedAt?: string;
 };
+
+export function validatePublicModelAdmission(value: unknown): asserts value is NonNullable<SessionMetadataValue["publicModelAdmission"]> {
+  const record = (item: unknown): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item);
+  const text = (item: unknown) => typeof item === "string" && item.trim().length > 0;
+  if (!record(value) || value.version !== 1
+    || ![value.profileId, value.projectKey, value.requestId].every(text)
+    || (value.operation !== "model_prepare" && value.operation !== "model_stream")
+    || Object.keys(value).some(key => !["version", "profileId", "projectKey", "requestId", "operation", "principal"].includes(key))
+    || !record(value.principal)
+    || ![value.principal.pilotDeckUserId, value.principal.tenantId, value.principal.actorUserId].every(text)
+    || (value.principal.agentId !== undefined && !text(value.principal.agentId))
+    || Object.keys(value.principal).some(key => !["pilotDeckUserId", "tenantId", "actorUserId", "agentId"].includes(key))) {
+    throw new TypeError("Session metadata publicModelAdmission is invalid.");
+  }
+}
 
 export type AgentSessionMetadataTranscriptEntry = AgentTranscriptEntryBase & {
   type: "session_metadata";
@@ -594,6 +629,7 @@ export type AgentTranscriptEntry =
   | AgentSubagentDescriptorTranscriptEntry
   | AgentSubagentStartedTranscriptEntry
   | AgentSubagentCompletedTranscriptEntry
+  | AgentModelInvocationSettledTranscriptEntry
   | AgentPlanTodoPlanChangedTranscriptEntry
   | AgentPlanTodoWrittenTranscriptEntry
   | AgentPlanTodoProgressedTranscriptEntry

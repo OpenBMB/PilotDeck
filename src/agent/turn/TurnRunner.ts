@@ -1,19 +1,21 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { AgentRuntimeError, agentError, normalizeAgentError } from "../protocol/errors.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentModelOverride } from "../protocol/input.js";
 import type { AgentRunMode } from "../protocol/input.js";
 import type { AgentTurnResult } from "../protocol/result.js";
-import type { AgentLoopInput } from "../loop/AgentLoopInput.js";
+import type { AgentLoopInput, AgentLoopSavedSteer } from "../loop/AgentLoopInput.js";
 import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
-import { TurnInputProcessor, type TurnInputProcessorResult } from "./TurnInputProcessor.js";
+import { TurnInputProcessor, snapshotInputMessages, type TurnInputProcessorResult } from "./TurnInputProcessor.js";
 import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
 import type { LifecycleRuntime } from "../../lifecycle/index.js";
 import type { PermissionMode, PermissionRuleSet } from "../../permission/index.js";
 import type { AgentStatusMessageInput, AgentTranscriptWriterState } from "../../session/transcript/TranscriptWriter.js";
 import type { SessionMetadataStore } from "../../session/metadata/SessionMetadataStore.js";
 import type { SessionMetadataValue } from "../../session/transcript/TranscriptEntry.js";
+import { classifyDurableMessageEntry } from "../../session/transcript/TranscriptEntry.js";
 import type { SessionTitleGenerator } from "../../session/title/SessionTitleGenerator.js";
 import type { SessionTitlePort } from "../../session/title/SessionTitlePort.js";
 import type { PromptSuggestionGenerator } from "../../session/prompt/PromptSuggestionGenerator.js";
@@ -27,6 +29,7 @@ import { HostTurnUnitRuntime, type HostTurnStage, type HostTurnUnit } from "./Ho
 import { RuntimeObservation, observeGenerator } from "../runtime/observation/RuntimeObservation.js";
 import { commitTranscript } from "../runtime/context/CommitReceipt.js";
 import { createTurnObservation } from "../runtime/observation/TraceStore.js";
+import { snapshotCandidate } from "../../session/metadata/snapshotCandidate.js";
 
 export type { HostTurnStage } from "./HostTurnUnitRuntime.js";
 
@@ -35,6 +38,7 @@ export type TurnRunnerOptions = {
   turnId: string;
   messages: CanonicalMessage[];
   messageEntries?: readonly ({ entryId: string; position: number } | null)[];
+  savedSteer?: readonly AgentLoopSavedSteer[];
   input: AgentInput;
   /** Host-owned execution identity forwarded unchanged to the loop provider. */
   execution?: Pick<import("../modules/protocol.js").AgentExecutionContext, "runId" | "operationId" | "idempotencyKey" | "operationDeadline">;
@@ -116,7 +120,7 @@ type PendingSessionTitle = {
   completed: boolean;
   title: string | null;
   messageSequences: readonly number[];
-  /** Settles when the title generation finishes (success, failure, or timeout). */
+  /** Settles after the provider call and its metadata continuation finish. */
   promise: Promise<void>;
 };
 
@@ -134,7 +138,9 @@ const SESSION_LISTING_PROMPT_MAX_CHARS = 1_200;
 
 export class TurnRunner {
   private disposed = false;
+  private disposePromise?: Promise<void>;
   private pendingSessionTitle: PendingSessionTitle | undefined;
+  private readonly sessionTitleErrors: unknown[] = [];
   private readonly unitEvents = new LifecycleUnitEvents<HostTurnStage>();
   private lastUnits: LifecycleUnitDescriptor<HostTurnStage>[] = [];
   readonly sessionEventRecorder: AgentSessionEventRecorder;
@@ -178,6 +184,12 @@ export class TurnRunner {
   }
 
   async *run(options: TurnRunnerOptions): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
+    options = {
+      ...options,
+      input: snapshotCandidate(options.input),
+      syntheticMessages: snapshotInputMessages(options.syntheticMessages ?? []),
+      ...(options.modelSelection ? { modelSelection: snapshotCandidate(options.modelSelection) } : {}),
+    };
     const observation = createTurnObservation(options, options.sessionId, options.turnId);
     const releaseObservation = observation.retainProducer();
     try { return yield* observeGenerator(observation, this.runObserved({ ...options, observation })); }
@@ -203,7 +215,7 @@ export class TurnRunner {
       before: ["host.turn.commit-input"],
       execute: () => {
         input.accepted = this.inputProcessor.accept(options.input);
-        input.allAcceptedMessages = [...input.accepted.messages, ...(options.syntheticMessages ?? [])];
+        input.allAcceptedMessages = snapshotInputMessages([...input.accepted.messages, ...(options.syntheticMessages ?? [])]);
       },
     }, {
       id: "host.turn.commit-input", owner: "TurnRunner", stage: "hostInput",
@@ -212,9 +224,15 @@ export class TurnRunner {
         try {
           const receipt = await commitTranscript(this.transcript, `${options.turnId}:accepted-input`, input.allAcceptedMessages,
             () => this.transcript.recordAcceptedInput(options.sessionId, options.turnId,
-              input.allAcceptedMessages, acceptedInputMetadata(options)));
+              input.allAcceptedMessages, acceptedInputMetadata(options)), {
+              sessionId: options.sessionId, turnId: options.turnId,
+              expectedEntries: [{ type: "accepted_input", messages: input.allAcceptedMessages,
+                ...(acceptedInputMetadata(options) ? { metadata: acceptedInputMetadata(options) } : {}) }],
+            });
           input.acceptedEntryId = receipt.entries.find(entry => entry.recordKind === "accepted_input")?.entryId;
         } catch (error) {
+          logCaughtError("src/agent/turn/TurnRunner.ts:231 TurnRunner.runObserved", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
+          if (isUnknownExecutionResult(error)) throw error;
           throw new AgentRuntimeError("agent_transcript_error", "Failed to record accepted input.", error);
         }
         input.messages = [...options.messages, ...input.allAcceptedMessages];
@@ -230,6 +248,15 @@ export class TurnRunner {
         input.prompt = inputToPromptText(options.input);
         input.hooks = await this.lifecycle?.dispatch({
           event: "UserPromptSubmit",
+          ...(options.execution?.runId?.trim() && options.execution.operationId?.trim() ? {
+            execution: {
+              sessionId: options.sessionId,
+              turnId: options.turnId,
+              runId: options.execution.runId,
+              operationId: options.execution.operationId,
+              ...(options.execution.idempotencyKey !== undefined ? { idempotencyKey: options.execution.idempotencyKey } : {}),
+            },
+          } : {}),
           baseInput: { sessionId: options.sessionId, transcriptPath: this.runtimeContext.transcriptPath, cwd: this.runtimeContext.cwd },
           payload: { prompt: input.prompt }, matchQuery: "UserPromptSubmit", signal: options.abortSignal,
         });
@@ -243,6 +270,12 @@ export class TurnRunner {
       before: ["host.turn.commit-result"], enabled: () => entered,
       execute: () => lifecycle.end(hostResult?.result),
       onFailure: error => {
+        logCaughtError("TurnRunner SessionEnd failure", error, {
+          sessionId: options.sessionId,
+          turnId: options.turnId,
+          runId: options.execution?.runId,
+          operationId: options.execution?.operationId,
+        });
         const normalized = normalizeAgentError(error);
         if (hostResult) {
           const preserveExecution = primaryError !== undefined || hostResult.result.type === "error" || hostResult.result.type === "aborted";
@@ -258,8 +291,6 @@ export class TurnRunner {
               errors: [...(hostResult.result.errors ?? []), diagnostic],
             },
           };
-        } else {
-          console.warn("[host-turn:end]", error);
         }
       },
     });
@@ -313,11 +344,13 @@ export class TurnRunner {
             yield next.value;
           }
         } finally {
-          await execution.return(undefined as never);
+          let closing = await execution.return(undefined as never);
+          while (!closing.done) closing = await execution.next();
         }
       } catch (error) {
+        logCaughtError("src/agent/turn/TurnRunner.ts:334 TurnRunner.runObserved", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
         primaryError = error;
-        if (!started || isAgentLoopResultUnknownError(error)) {
+        if (!started || isUnknownExecutionResult(error)) {
           executionResult = undefined;
           throw error;
         }
@@ -362,7 +395,7 @@ export class TurnRunner {
       artifactsFinished = true;
       const artifacts = await artifactCollector.finish(
         result.type === "success" ? "complete" : "incomplete",
-      ).catch(() => []);
+      ).catch((caughtError: unknown) => { logCaughtError("src/agent/turn/TurnRunner.ts:379 TurnRunner.runExecution.finishArtifacts.artifacts", caughtError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId }); return []; });
       if (artifacts.length > 0) {
         await Promise.resolve(
           this.transcript.recordFileArtifacts?.(
@@ -370,7 +403,8 @@ export class TurnRunner {
             options.turnId,
             artifacts,
           ),
-        ).catch(() => {});
+        ).catch((caughtError: unknown) => {
+          logCaughtError("src/agent/turn/TurnRunner.ts:383 TurnRunner.runExecution.finishArtifacts", caughtError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });});
       }
       return artifacts;
     };
@@ -382,7 +416,10 @@ export class TurnRunner {
         steerDelivery = new TurnSteerDelivery(
           options.sessionId, options.turnId, options.steer,
           (message, itemId) => commitTranscript(this.transcript, `${options.turnId}:steer:${itemId}`, message,
-            () => this.transcript.recordDurableMessage(options.sessionId, options.turnId, message)),
+            () => this.transcript.recordDurableMessage(options.sessionId, options.turnId, message), {
+              sessionId: options.sessionId, turnId: options.turnId,
+              expectedEntries: [{ type: classifyDurableMessageEntry(message), message }],
+            }),
           (message) => { messages.push(message); },
         );
       }
@@ -397,7 +434,7 @@ export class TurnRunner {
             cwd: this.runtimeContext.cwd,
             allowedInputPaths: options.allowedReadFiles,
             now: this.now,
-          }).catch(() => undefined);
+          }).catch((caughtError: unknown) => { logCaughtError("src/agent/turn/TurnRunner.ts:415 TurnRunner.runExecution", caughtError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId }); return undefined; });
 
       await units.dispatch("hostInputHooks");
       const { prompt, hooks: userPromptHooks } = input;
@@ -454,6 +491,7 @@ export class TurnRunner {
             sessionId: options.sessionId,
             turnId: options.turnId,
             messages,
+            savedSteer: options.savedSteer,
             messageEntries: [...(options.messageEntries ?? options.messages.map(() => null)),
               ...input.allAcceptedMessages.map((_message, position) => input.acceptedEntryId ? { entryId: input.acceptedEntryId, position } : null),
               ...messages.slice(options.messages.length + input.allAcceptedMessages.length).map(() => null)],
@@ -479,16 +517,23 @@ export class TurnRunner {
           host: {
             persistence: {
               commitMessage: (msg, operationId) => commitTranscript(this.transcript, operationId, msg,
-                () => this.transcript.recordDurableMessage(options.sessionId, options.turnId, msg)),
+                () => this.transcript.recordDurableMessage(options.sessionId, options.turnId, msg), {
+                  sessionId: options.sessionId, turnId: options.turnId,
+                  expectedEntries: [{ type: classifyDurableMessageEntry(msg), message: msg }],
+                }),
               commitCompaction: async (compact, operationId) => {
                 try {
                   const receipt = await commitTranscript(this.transcript, operationId, compact, async () => {
                     await this.persistCompaction(options, compact.boundary, compact.messages);
-                  });
+                  }, compactionDescriptor(options, compact.boundary, compact.messages));
                   await this.sessionEventRecorder.commitDeferredCompaction(options.sessionId, options.turnId);
                   return receipt;
                 } catch (error) {
-                  await this.sessionEventRecorder.failDeferredCompaction(options.sessionId, options.turnId, error).catch(() => {});
+                  logCaughtError("src/agent/turn/TurnRunner.ts:512 TurnRunner.runExecution.generator", error, { operationId: operationId, sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId });
+                  if (!isUnknownExecutionResult(error)) {
+                    await this.sessionEventRecorder.failDeferredCompaction(options.sessionId, options.turnId, error).catch((caughtError: unknown) => {
+                      logCaughtError("src/agent/turn/TurnRunner.ts:514 TurnRunner.runExecution.generator", caughtError, { operationId: operationId, sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId });});
+                  }
                   loopAbortController.abort("compaction_persistence_failed");
                   throw error;
                 }
@@ -499,14 +544,21 @@ export class TurnRunner {
               onCompactPersisted: async ({ boundary, messages: compactMessages }) => {
                 try {
                   await commitTranscript(this.transcript, randomUUID(), { boundary, messages: compactMessages },
-                    () => this.persistCompaction(options, boundary, compactMessages));
+                    () => this.persistCompaction(options, boundary, compactMessages),
+                    compactionDescriptor(options, boundary, compactMessages));
                   await this.sessionEventRecorder.commitDeferredCompaction(options.sessionId, options.turnId);
                 } catch (error) {
+                  logCaughtError("src/agent/turn/TurnRunner.ts:529 TurnRunner.runExecution.generator", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
+                  if (isUnknownExecutionResult(error)) {
+                    loopAbortController.abort("compaction_persistence_unknown");
+                    throw error;
+                  }
                   // Close the durable bracket and abort before an unpersisted
                   // compacted context can reach the model.
                   await this.sessionEventRecorder
                     .failDeferredCompaction(options.sessionId, options.turnId, error)
-                    .catch(() => {});
+                    .catch((caughtError: unknown) => {
+                      logCaughtError("src/agent/turn/TurnRunner.ts:536 TurnRunner.runExecution.generator", caughtError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });});
                   loopAbortController.abort("compaction_persistence_failed");
                 }
               },
@@ -555,14 +607,17 @@ export class TurnRunner {
             yield event;
           }
         } catch (error) {
+          logCaughtError("src/agent/turn/TurnRunner.ts:586 TurnRunner.runExecution", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
           loopFailure = error;
           throw error;
         } finally {
           try {
-            await generator.return(undefined as never);
+            let closing = await generator.return(undefined as never);
+            while (!closing.done) closing = await generator.next();
           } catch (error) {
+            logCaughtError("src/agent/turn/TurnRunner.ts:593 TurnRunner.runExecution", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
             if (loopFailure === undefined) throw error;
-            console.warn("[host-turn:loop-close]", error);
+
           }
         }
 
@@ -579,13 +634,15 @@ export class TurnRunner {
         if (turnCompletedEvent) yield turnCompletedEvent;
         return runResult;
       } catch (error) {
+        logCaughtError("src/agent/turn/TurnRunner.ts:611 TurnRunner.runExecution", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
         let cleanupDiagnostic: ReturnType<typeof agentError> | undefined;
         const unappliedSteers = await closeSteer().catch(cleanupError => {
+          logCaughtError("src/agent/turn/TurnRunner.ts:613 TurnRunner.runExecution.unappliedSteers", cleanupError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
           cleanupDiagnostic = normalizeAgentError(cleanupError);
-          console.warn("[host-turn:steer-close]", cleanupError);
+
           return [];
         });
-        if (isAgentLoopResultUnknownError(error)) {
+        if (isUnknownExecutionResult(error)) {
           throw error;
         }
         const normalized = normalizeAgentError(error);
@@ -604,14 +661,16 @@ export class TurnRunner {
         return { result, messages };
       }
     } catch (error) {
+      logCaughtError("src/agent/turn/TurnRunner.ts:636 TurnRunner.runExecution", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
       executionFailure = error;
       throw error;
     } finally {
       unlinkLoopAbort();
       try {
         await closeSteer().catch(error => {
+          logCaughtError("src/agent/turn/TurnRunner.ts:642 TurnRunner.runExecution", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
           if (executionFailure !== undefined || knownResult?.type === "error" || knownResult?.type === "aborted") {
-            console.warn("[host-turn:steer-close]", error);
+
             return [];
           }
           throw error;
@@ -675,7 +734,8 @@ export class TurnRunner {
     error: ReturnType<typeof agentError>,
   ): Promise<AgentStatusMessageInput> {
     const status = this.createTurnFailureStatus(error);
-    await Promise.resolve().then(() => this.transcript.recordAgentStatusMessage?.(options.sessionId, options.turnId, status)).catch(() => {});
+    await Promise.resolve().then(() => this.transcript.recordAgentStatusMessage?.(options.sessionId, options.turnId, status)).catch((caughtError: unknown) => {
+      logCaughtError("src/agent/turn/TurnRunner.ts:708 TurnRunner.recordTurnFailureStatus", caughtError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });});
     return status;
   }
 
@@ -706,15 +766,34 @@ export class TurnRunner {
     };
   }
 
-  /** Invalidate background work before the session transcript is removed/replaced. */
-  async dispose(): Promise<void> {
+  /** Cancel and drain background work before the transcript is removed/replaced. */
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
-    this.pendingSessionTitle?.controller.abort("session_closed");
-    this.pendingSessionTitle?.cleanup();
-    // A provider may ignore cancellation. Do not wait for its network request;
-    // the completion guard below prevents it from ever saving a late title.
-    await this.transcript.close?.();
-    await this.loop.dispose?.();
+    const pending = this.pendingSessionTitle;
+    pending?.controller.abort("session_closed");
+    pending?.cleanup();
+    this.disposePromise = (async () => {
+      const errors: unknown[] = [];
+      for (const dispose of [
+        () => this.turnDependencies.metadataStore?.close(),
+        async () => {
+          if (!pending) return;
+          await pending.promise;
+          if (this.sessionTitleErrors.length) {
+            throw new AggregateError([...this.sessionTitleErrors], "Session title calls failed");
+          }
+        },
+        () => this.transcript.close?.(),
+        () => this.loop.dispose?.(),
+      ]) {
+        try { await dispose(); }
+        catch (error) {
+          logCaughtError("src/agent/turn/TurnRunner.ts:761 TurnRunner.dispose", error, {  }); errors.push(error); }
+      }
+      if (errors.length) throw new AggregateError(errors, "Failed to dispose turn runner");
+    })();
+    return this.disposePromise;
   }
 
   private maybeGenerateSessionTitle(
@@ -758,14 +837,15 @@ export class TurnRunner {
       completed: false,
       title: null,
       messageSequences: [...messageSequences],
-      promise: generateTitle({
+      promise: Promise.resolve().then(() => generateTitle({
         text,
         sessionId: options.sessionId,
         turnId: options.turnId,
         messageSequences: [...messageSequences],
         signal: controller.signal,
+        execution: options.execution,
         model: selectedModel ? { provider: selectedModel.provider, model: selectedModel.model } : undefined,
-      })
+      }))
         .then(async (title) => {
           if (this.disposed || controller.signal.aborted) return;
           pending.title = title;
@@ -780,7 +860,10 @@ export class TurnRunner {
             }
           }
         })
-        .catch(() => {})
+        .catch((error: unknown) => {
+          logCaughtError("src/agent/turn/TurnRunner.ts:809 TurnRunner.maybeGenerateSessionTitle.pending", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
+          this.sessionTitleErrors.push(error);
+        })
         .finally(() => {
           pending.completed = true;
           cleanup();
@@ -827,7 +910,8 @@ export class TurnRunner {
     // Title completion saves its own metadata. It must not hold the session
     // slot after the reply finishes; later turns can continue while it runs.
     pending?.cleanup();
-    await this.turnDependencies.metadataStore?.reappendTail(options.turnId).catch(() => {});
+    await this.turnDependencies.metadataStore?.reappendTail(options.turnId).catch((caughtError: unknown) => {
+      logCaughtError("src/agent/turn/TurnRunner.ts:880 TurnRunner.finalizeSessionMetadata", caughtError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });});
   }
 
   private async generatePromptSuggestion(
@@ -850,10 +934,12 @@ export class TurnRunner {
         sessionId: options.sessionId,
         turnId: options.turnId,
         signal: options.abortSignal ?? new AbortController().signal,
+        execution: options.execution,
+        model: options.modelOverride
+          ?? (options.modelSelection?.mode === "model" ? options.modelSelection : undefined),
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.debug(`[prompt-suggestion] generation skipped (provider_error): ${message.slice(0, 200)}`);
+      logCaughtError("src/agent/turn/TurnRunner.ts:904 TurnRunner.generatePromptSuggestion", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
       return null;
     }
   }
@@ -877,7 +963,8 @@ export class TurnRunner {
       } : {}),
       ...(options.modelSelection ? { modelSelection: { ...options.modelSelection } } : {}),
       updatedAt: this.now().toISOString(),
-    }).catch(() => {});
+    }).catch((caughtError: unknown) => {
+      logCaughtError("src/agent/turn/TurnRunner.ts:923 TurnRunner.persistListingPromptMetadata", caughtError, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });});
   }
 }
 
@@ -904,6 +991,14 @@ function acceptedInputMetadata(options: TurnRunnerOptions): Record<string, unkno
   return Object.keys(metadata).length > 0 ? metadata : undefined;
 }
 
+function compactionDescriptor(options: TurnRunnerOptions,
+  boundary: import("../../session/transcript/TranscriptEntry.js").AgentControlBoundaryTranscriptEntry["boundary"],
+  messages: CanonicalMessage[]): import("../runtime/context/CommitReceipt.js").TranscriptCommitDescriptor {
+  if (boundary.kind !== "compact" || boundary.subtype !== "compact_boundary") throw new Error("Invalid compact boundary");
+  return { sessionId: options.sessionId, turnId: options.turnId, expectedEntries: [{ type: "control_boundary",
+    boundary: { ...boundary, snapshot: { version: 1, messages } } }] };
+}
+
 function emptyUsage(): CanonicalUsage {
   return {};
 }
@@ -916,6 +1011,11 @@ function inputToPromptText(input: AgentInput): string {
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("\n");
+}
+
+function isUnknownExecutionResult(error: unknown): boolean {
+  return isAgentLoopResultUnknownError(error)
+    || Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "RESULT_UNKNOWN");
 }
 
 function allHumanText(messages: CanonicalMessage[]): string | null {

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { CanonicalModelEvent, CanonicalToolCall } from "../../protocol/canonical.js";
 import { ModelProviderError } from "../../protocol/errors.js";
 import { normalizeOpenAIUsage } from "../../response/normalizeUsage.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
 
 type ToolCallState = Partial<CanonicalToolCall> & {
   argumentsBuffer?: string;
@@ -114,6 +115,8 @@ export function normalizeOpenAIResponsesStreamEvent(
 
   if (type === "response.incomplete") {
     ensureStarted(events, state, raw);
+    const usage = normalizeOpenAIUsage(response.usage);
+    if (usage) events.push({ type: "usage", usage, raw });
     events.push({ type: "message_end", finishReason: "length", raw });
   }
 
@@ -202,7 +205,8 @@ function finishToolCall(toolCall: ToolCallState, raw: unknown): CanonicalModelEv
   let wasRepaired = false;
   try {
     input = JSON.parse(rawArguments || "{}");
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.openai_responses_stream.parse_tool_json", error);
     try {
       input = JSON.parse(jsonrepair(rawArguments));
       wasRepaired = true;
@@ -210,7 +214,8 @@ function finishToolCall(toolCall: ToolCallState, raw: unknown): CanonicalModelEv
         `[openai-responses-stream] repaired invalid JSON for tool "${toolCall.name ?? "?"}" `
         + `(buf_len=${rawArguments.length})`,
       );
-    } catch {
+    } catch (error) {
+      logCatch("warn", "model.openai_responses_stream.repair_tool_json", error);
       throw new ModelProviderError({
         provider: "openai-responses",
         protocol: "openai-responses",

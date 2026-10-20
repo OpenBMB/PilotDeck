@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authenticatedFetch } from '../../../../../utils/api';
 
@@ -37,7 +38,8 @@ export function useConnectionTestTasks() {
         setTasks(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
         setChecking(false); setErrorCode('');
       }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/hooks/useConnectionTestTasks.ts:40", __pilotdeckCaught);
       if (mounted.current && current === version.current && (!signal.aborted || signal.reason?.name === 'TimeoutError')) {
         setChecking(true); setErrorCode('STATUS_UNAVAILABLE');
       }
@@ -74,7 +76,8 @@ export function useConnectionTestTasks() {
       if (!mounted.current) return;
       if (Array.isArray(data.tasks)) { setTasks(data.tasks); setChecking(false); }
       if (!response.ok) setErrorCode(data.code || 'TEST_FAILED');
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/hooks/useConnectionTestTasks.ts:77", __pilotdeckCaught);
       if (mounted.current) { setChecking(true); setErrorCode('STATUS_UNAVAILABLE'); }
     } finally {
       pendingRef.current = false;

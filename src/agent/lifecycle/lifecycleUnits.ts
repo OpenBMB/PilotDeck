@@ -1,4 +1,5 @@
 import { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export interface LifecycleUnitDescriptor<S extends string = string> {
   readonly id: string;
@@ -45,12 +46,12 @@ export class LifecycleUnitEvents<S extends string = string> {
     for (const handler of [...this.handlers]) {
       try {
         const result = handler(Object.freeze({ ...event }));
-        if (result) void Promise.resolve(result).catch(error => this.warn(error));
-      } catch (error) { this.warn(error); }
+        if (result) void Promise.resolve(result).catch(error => this.warn(error, event));
+      } catch (error) { this.warn(error, event); }
     }
   }
 
-  private warn(error: unknown): void {
-    try { console.warn(this.warningPrefix, error); } catch { /* Diagnostics cannot fail execution. */ }
+  private warn(error: unknown, event: LifecycleUnitEvent<S>): void {
+    logLoopCatch("lifecycle-unit:observer", error, "warn", { ...event, path: this.warningPrefix });
   }
 }

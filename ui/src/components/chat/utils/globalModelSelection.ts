@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { authenticatedFetch } from '../../../utils/api';
 import { modelSelectionId, normalizeModelSelection, parseCatalogItem } from '../../chat-v2/modelCapabilityOptions';
 import type { ChatModelCatalogItem, ChatModelSelection } from '../hooks/useChatProviderState';
@@ -8,7 +9,8 @@ const SESSION_PREFIX = 'composer-model-session-sent:';
 export const sessionModelSelectionKey = (projectKey: string, sessionId: string) => SESSION_PREFIX + JSON.stringify([projectKey, sessionId]);
 export function readSessionModelSelection(projectKey: string, sessionId: string): ChatModelSelection | null {
   try { return normalizeModelSelection(JSON.parse(safeLocalStorage.getItem(sessionModelSelectionKey(projectKey, sessionId)) || 'null')); }
-  catch { return null; }
+  catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/globalModelSelection.ts:11", __pilotdeckCaught); return null; }
 }
 
 type State = {
@@ -20,7 +22,8 @@ type State = {
 
 function readPreference(): ChatModelSelection | null {
   try { return normalizeModelSelection(JSON.parse(safeLocalStorage.getItem(GLOBAL_MODEL_SELECTION_KEY) || 'null')); }
-  catch { return null; }
+  catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/globalModelSelection.ts:23", __pilotdeckCaught); return null; }
 }
 
 /** Shared catalog and last accepted submission; clicks are local composer state. */
@@ -66,6 +69,7 @@ export function createGlobalModelSelectionStore() {
           loaded = true;
           publish({ catalog, selection: preference || defaultSelection, loading: false, error: null });
         } catch (error) {
+      logUiCatch("ui.ui/src/components/chat/utils/globalModelSelection.ts:68", error);
           if (reloadRequested) continue;
           loaded = false;
           publish({ loading: false, error: error instanceof Error ? error.message : String(error) });

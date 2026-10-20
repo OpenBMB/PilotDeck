@@ -1,3 +1,5 @@
+import { logCaughtError } from "./catch-logging.js";
+
 import { randomUUID } from "node:crypto";
 import {
   createPilotDeckClientWithTransportFactory,
@@ -245,7 +247,8 @@ export class PilotDeckEmbeddedTransport implements GatewayTransportClient {
         if (this.connecting === connecting) this.connecting = undefined;
         if (this.endpointState.connecting === connecting) this.endpointState.connecting = undefined;
       },
-      () => {
+      (caughtError: unknown) => {
+        logCaughtError("embedded.PilotDeckEmbeddedTransport.connect:244", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         if (this.connecting === connecting) this.connecting = undefined;
         if (this.endpointState.connecting === connecting) this.endpointState.connecting = undefined;
       },
@@ -259,6 +262,7 @@ export class PilotDeckEmbeddedTransport implements GatewayTransportClient {
         token: this.options.token,
       }));
     } catch (cause) {
+      logCaughtError("embedded.PilotDeckEmbeddedTransport.connect:261", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
       this.endpointState.rejectHello?.(mapError(cause));
     }
     return connecting;
@@ -275,6 +279,7 @@ export class PilotDeckEmbeddedTransport implements GatewayTransportClient {
       try {
         this.send({ type: "request", id, method, params });
       } catch (cause) {
+        logCaughtError("embedded.PilotDeckEmbeddedTransport.request:277", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", { requestId: id });
         clearTimeout(timer);
         this.pending.delete(id);
         reject(mapError(cause));
@@ -290,6 +295,7 @@ export class PilotDeckEmbeddedTransport implements GatewayTransportClient {
     try {
       this.send({ type: "request", id, method, params });
     } catch (cause) {
+      logCaughtError("embedded.PilotDeckEmbeddedTransport.stream:292", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", { requestId: id });
       this.streams.delete(id);
       this.lastSequence.delete(id);
       queue.fail(mapError(cause));
@@ -325,6 +331,7 @@ export class PilotDeckEmbeddedTransport implements GatewayTransportClient {
     try {
       frame = JSON.parse(raw);
     } catch (cause) {
+      logCaughtError("embedded.PilotDeckEmbeddedTransport.handleMessage:327", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
       this.fail(new PilotDeckError({ code: "validation_error", message: "Embedded Gateway emitted invalid JSON.", cause }));
       return;
     }
@@ -355,7 +362,8 @@ export class PilotDeckEmbeddedTransport implements GatewayTransportClient {
       for (const listener of this.notificationListeners) {
         try {
           listener({ name: frame.name, ...(frame.payload === undefined ? {} : { payload: frame.payload }) });
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("embedded.PilotDeckEmbeddedTransport.handleMessage:358", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
           // Application listeners cannot interfere with Gateway dispatch.
         }
       }

@@ -1,4 +1,5 @@
 import type { CanonicalMessage } from "../../../model/index.js";
+import { logCaughtError } from "../../../session/diagnostics/catchLog.js";
 import { parseAgentLoopSeedStateProjection, serializeAgentLoopSeedStateProjection } from "../checkpoint/seedStateProjection.js";
 import type { AgentTranscriptEntry } from "../../../session/transcript/TranscriptEntry.js";
 import type { AgentTranscriptWriter } from "../../../session/transcript/TranscriptWriter.js";
@@ -50,6 +51,7 @@ export class SessionAgentLoopOperationLedger implements AgentLoopOperationLedger
   }
 
   start(input: AgentLoopOperationIdentity): Promise<void> {
+    input = cloneIdentity(input);
     return this.enqueue(async () => {
       this.assertSession(input);
       const existing = this.records.get(input.operationId);
@@ -72,6 +74,7 @@ export class SessionAgentLoopOperationLedger implements AgentLoopOperationLedger
   }
 
   accept(input: AgentLoopOperationAccepted): Promise<void> {
+    input = { ...cloneIdentity(input), streamId: input.streamId };
     return this.enqueue(async () => {
       this.assertSession(input);
       const record = this.requireActive(input);
@@ -95,10 +98,12 @@ export class SessionAgentLoopOperationLedger implements AgentLoopOperationLedger
   }
 
   terminal(input: AgentLoopOperationKnownTerminal): Promise<void> {
+    input = cloneKnownTerminal(input);
     return this.enqueue(async () => {
       this.assertSession(input);
       validateKnownTerminal(input);
       const record = this.requireActive(input, input.streamId);
+      assertTerminalTransition(record.terminal, input);
       if (record.terminal) {
         if (isKnownTerminal(record.terminal) && sameKnownTerminal(record.terminal, input)) return;
         if (isKnownTerminal(record.terminal)) {
@@ -130,12 +135,14 @@ export class SessionAgentLoopOperationLedger implements AgentLoopOperationLedger
   }
 
   resultUnknown(input: AgentLoopOperationUnknownTerminal): Promise<void> {
+    input = cloneUnknownTerminal(input);
     return this.enqueue(async () => {
       this.assertSession(input);
+      validateUnknownTerminal(input);
       const record = this.requireActive(input, input.streamId);
+      assertTerminalTransition(record.terminal, input);
       if (record.terminal) {
-        if (isKnownTerminal(record.terminal)) return;
-        if (sameUnknownTerminal(record.terminal, input)) return;
+        if (!isKnownTerminal(record.terminal) && sameUnknownTerminal(record.terminal, input)) return;
         throw new Error(`AgentLoop operation ${input.operationId} already has a different unresolved terminal.`);
       }
       await this.options.transcript.recordSessionEvent(input.sessionId, input.turnId, {
@@ -186,7 +193,10 @@ export class SessionAgentLoopOperationLedger implements AgentLoopOperationLedger
 
   private enqueue(work: () => Promise<void>): Promise<void> {
     const next = this.writeTail.then(work);
-    this.writeTail = next.then(() => undefined, () => undefined);
+    this.writeTail = next.then(() => undefined, (error: unknown) => {
+      logCaughtError("SessionAgentLoopOperationLedger.enqueue rejection continuation", error,
+        { sessionId: this.options.sessionId });
+    });
     return next;
   }
 
@@ -223,14 +233,9 @@ export class SessionAgentLoopOperationLedger implements AgentLoopOperationLedger
       throw new Error(`Restored AgentLoop operation ${entry.operationId} terminal has the wrong stream id.`);
     }
     const terminal = terminalFromEntry(entry);
-    if (
-      record.terminal
-      && isKnownTerminal(record.terminal)
-      && isKnownTerminal(terminal)
-      && !sameKnownTerminal(record.terminal, terminal)
-    ) {
-      throw new Error(`Restored AgentLoop operation ${entry.operationId} has conflicting durable terminals.`);
-    }
+    if (isKnownTerminal(terminal)) validateKnownTerminal(terminal);
+    else validateUnknownTerminal(terminal);
+    assertTerminalTransition(record.terminal, terminal);
     record.streamId ??= entry.streamId;
     record.lastAppliedSequence = entry.lastAppliedSequence;
     record.terminal = terminal;
@@ -293,6 +298,25 @@ function validateKnownTerminal(input: AgentLoopOperationKnownTerminal): void {
   }
 }
 
+function validateUnknownTerminal(input: AgentLoopOperationUnknownTerminal): void {
+  if (!input.streamId || !Number.isInteger(input.lastAppliedSequence) || input.lastAppliedSequence < -1) {
+    throw new Error("AgentLoop unresolved terminal binding or sequence is invalid.");
+  }
+}
+
+function assertTerminalTransition(
+  previous: LedgerRecord["terminal"],
+  next: NonNullable<LedgerRecord["terminal"]>,
+): void {
+  if (!previous) return;
+  if (isKnownTerminal(previous)) {
+    if (isKnownTerminal(next) && sameKnownTerminal(previous, next)) return;
+  } else if (isKnownTerminal(next)) {
+    if (next.streamId === previous.streamId && next.lastAppliedSequence >= previous.lastAppliedSequence) return;
+  } else if (sameUnknownTerminal(previous, next)) return;
+  throw new Error("AgentLoop operation has conflicting durable terminals.");
+}
+
 function sameIdentity(left: AgentLoopOperationIdentity, right: AgentLoopOperationIdentity): boolean {
   return left.runId === right.runId
     && left.operationId === right.operationId
@@ -326,6 +350,8 @@ function sameKnownTerminal(left: AgentLoopOperationKnownTerminal, right: AgentLo
   return left.outcome === right.outcome
     && left.streamId === right.streamId
     && left.lastAppliedSequence === right.lastAppliedSequence
+    && left.code === right.code
+    && JSON.stringify(left.error) === JSON.stringify(right.error)
     && JSON.stringify(left.result) === JSON.stringify(right.result)
     && JSON.stringify(left.messages) === JSON.stringify(right.messages)
     && JSON.stringify(left.seedState ? serializeAgentLoopSeedStateProjection(left.seedState) : undefined)

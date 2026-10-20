@@ -17,6 +17,7 @@ import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemo
 import { readTranscript } from "../../../src/session/transcript/TranscriptReader.js";
 import { projectAgentTranscriptEntries } from "../../../src/session/projection/AgentTranscriptProjections.js";
 import type { CanonicalMessage, CanonicalModelRequest } from "../../../src/model/index.js";
+import { RuntimeObservation } from "../../../src/agent/runtime/observation/RuntimeObservation.js";
 
 const now = "2026-09-09T00:00:00.000Z";
 
@@ -64,6 +65,72 @@ test("manual compaction writes a standalone durable replacement without model-lo
   }
   const replay = projectAgentTranscriptEntries(transcript.entries);
   assert.equal(replay.messages[0]?.content[0]?.type === "text" && replay.messages[0].content[0].text, "summary");
+});
+
+test("manual compaction forwards the original execution identity to the context summary", async () => {
+  const transcript = new InMemoryTranscriptWriter({ now: () => new Date(now), uuid: ids("entry") });
+  const recorder = new AgentSessionEventRecorder(transcript, { uuid: ids("operation") });
+  let received: { runId?: string; operationId?: string; idempotencyKey?: string; operationDeadline?: string; sessionId?: string; turnId?: string; abortSignal?: AbortSignal } | undefined;
+  const context: AgentContextRuntime = {
+    prepareForModel: async () => ({ messages: [], systemPromptParts: [], tools: [], diagnostics: [], boundaries: [] }),
+    tryAutoCompact: async (input) => {
+      received = input.execution;
+      return compacted();
+    },
+  };
+  const controller = new ManualCompactionController({
+    sessionId: "session-execution",
+    context,
+    recorder,
+    transcript,
+    messages: () => [{ role: "user", content: [{ type: "text", text: "old history" }] }],
+    now: () => new Date(now),
+  });
+  const abortSignal = new AbortController().signal;
+  const deadline = "2099-01-01T00:00:00.000Z";
+  const result = await controller.compact({
+    turnId: "manual-execution",
+    abortSignal,
+    execution: {
+      runId: "host-run",
+      operationId: "host-operation",
+      idempotencyKey: "host-key",
+      operationDeadline: deadline,
+    },
+  });
+  assert.equal(result.type, "compacted");
+  assert.equal(received?.runId, "host-run");
+  assert.equal(received?.operationId, "operation-1");
+  assert.equal(received?.idempotencyKey, "host-key");
+  assert.equal(received?.operationDeadline, deadline);
+  assert.equal(received?.sessionId, "session-execution");
+  assert.equal(received?.turnId, "manual-execution");
+  assert.equal(received?.abortSignal, abortSignal);
+});
+
+test("AgentHandle manual compaction preserves caller execution and observation scope", async () => {
+  let received: { execution?: { runId?: string; operationId?: string }; observation?: RuntimeObservation } | undefined;
+  const session = {
+    sessionId: "session-handle-execution",
+    pendingTurnCount: 0,
+    pendingTurns: () => [],
+    compact: async (input: { execution?: { runId?: string; operationId?: string } }) => {
+      received = { execution: input.execution, observation: RuntimeObservation.current() };
+      return { type: "skipped" as const, turnId: "manual", reason: "no_compactable_history" as const, usage: {} };
+    },
+    snapshot: () => ({ sessionId: "session-handle-execution", messages: [], usage: {}, status: "idle", permissionDenials: [], abortController: new AbortController() }),
+  } as unknown as AgentSession;
+  const handle = new AgentHandle(session);
+  const observation = new RuntimeObservation({ traceId: "manual-trace", spanId: "manual-span" });
+  const result = await handle.compact({
+    turnId: "manual",
+    observation,
+    execution: { runId: "run", operationId: "operation" },
+  });
+  assert.equal(result.type, "skipped");
+  assert.deepEqual(received?.execution, { runId: "run", operationId: "operation" });
+  assert.equal(received?.observation, observation);
+  await handle.dispose();
 });
 
 test("manual compaction records failure when the replacement cannot be appended", async () => {

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { logUiServerCatch } from "./utils/catchLog.js";
 
 import { existsSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
@@ -126,6 +127,7 @@ export function createRuntimeSupervisor({
         ...(gatewayError ? { error: gatewayError } : {}),
       });
     } catch (sendError) {
+      logUiServerCatch("ui.ui/server/webRuntimeSupervisor.js:128", sendError);
       error(`[runtime-supervisor] Failed to publish Gateway state: ${sendError.message}`);
     }
   };
@@ -218,7 +220,7 @@ export function createRuntimeSupervisor({
           sendGatewayState('ready');
         }
       })
-      .catch((waitError) => {
+      .catch((waitError) => { logUiServerCatch("ui/server/webRuntimeSupervisor.js:216", waitError);
         if (children.get('gateway') !== child) return;
         reportedFailure = true;
         void stopGateway();
@@ -259,6 +261,7 @@ export function createRuntimeSupervisor({
       try {
         unlink(requestFile);
       } catch (unlinkError) {
+      logUiServerCatch("ui.ui/server/webRuntimeSupervisor.js:261", unlinkError);
         error(`[runtime-supervisor] Failed to consume restart request: ${unlinkError.message}`);
         exit(1);
         return;

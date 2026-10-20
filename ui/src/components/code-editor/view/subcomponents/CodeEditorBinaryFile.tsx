@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import {
   Suspense,
   lazy,
@@ -156,8 +157,9 @@ async function readPreviewErrorResponse(res: Response) {
     const body = await res.json();
     detail = body?.error || body?.code || '';
     code = body?.code || '';
-  } catch {
-    detail = await res.text().catch(() => '');
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:159", __pilotdeckCaught);
+    detail = await res.text().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:160", __pilotdeckCaught); return  ''; });
   }
   const error = new Error(detail || `HTTP ${res.status}`) as Error & { code?: string };
   error.code = code;
@@ -222,7 +224,7 @@ function useFileBlob(
         if (cancelled) return;
         setBlob(nextBlob);
       })
-      .catch((error: Error & { code?: string }) => {
+      .catch((error: Error & { code?: string }) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:215", error);
         if (cancelled) return;
         if (isNewFile) {
           setBlob(null);
@@ -294,12 +296,12 @@ function useOfficePdfPreviewUrl(
         if (!res.ok) {
           throw await readPreviewErrorResponse(res);
         }
-        await res.arrayBuffer().catch(() => null);
+        await res.arrayBuffer().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:297", __pilotdeckCaught); return  null; });
         if (!controller.signal.aborted) {
           setPreviewUrl(nextPreviewUrl);
         }
       })
-      .catch((error: Error & { code?: string; name?: string }) => {
+      .catch((error: Error & { code?: string; name?: string }) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:290", error);
         if (controller.signal.aborted || error.name === 'AbortError') return;
         if (isNewFile) {
           setPreviewUrl(null);
@@ -375,7 +377,7 @@ function useSpreadsheetPreviewManifest(
         }
         setManifest(nextManifest);
       })
-      .catch((error: Error & { code?: string; name?: string }) => {
+      .catch((error: Error & { code?: string; name?: string }) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:364", error);
         if (controller.signal.aborted || error.name === 'AbortError') return;
         if (isNewFile) setManifest(null);
         setErrorMessage(error.message || 'Failed to read workbook worksheets.');
@@ -452,7 +454,7 @@ function useSpreadsheetInteractivePreview(
         }
         setData(nextData);
       })
-      .catch((error: Error & { code?: string; name?: string }) => {
+      .catch((error: Error & { code?: string; name?: string }) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:441", error);
         if (controller.signal.aborted || error.name === 'AbortError') return;
         if (isNewFile) setData(null);
         setErrorMessage(error.message || 'Failed to load interactive workbook preview.');
@@ -523,10 +525,10 @@ function useSpreadsheetSheetPreviewUrl({
     })
       .then(async (res: Response) => {
         if (!res.ok) throw await readPreviewErrorResponse(res);
-        await res.arrayBuffer().catch(() => null);
+        await res.arrayBuffer().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:526", __pilotdeckCaught); return  null; });
         if (!controller.signal.aborted) setPreviewUrl(nextPreviewUrl);
       })
-      .catch((error: Error & { code?: string; name?: string }) => {
+      .catch((error: Error & { code?: string; name?: string }) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:522", error);
         if (controller.signal.aborted || error.name === 'AbortError') return;
         setPreviewUrl(null);
         setErrorMessage(error.message || 'Failed to load worksheet preview.');
@@ -623,7 +625,7 @@ function useOfficePreviewService() {
         );
         setStatus(nextStatus);
       })
-      .catch(() => {
+      .catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/CodeEditorBinaryFile.tsx:619", __pilotdeckCaught);
         if (generation !== requestGenerationRef.current) return;
         setStatus(null);
       })

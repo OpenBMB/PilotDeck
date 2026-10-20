@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { CronResultDelivery } from "../../../cron/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
@@ -11,7 +12,8 @@ let Bot: any;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   Bot = require("grammy").Bot;
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/telegram/TelegramChannel.callback:14", caughtError, "debug", {});
   // grammy not installed — start() will warn
 }
 
@@ -60,7 +62,8 @@ export class TelegramChannel implements ChannelAdapter {
       this.bot = new Bot(this.token);
       this.bot.on("message:text", (ctx: any) => this.handleTextMessage(ctx));
       this.bot.catch((err: any) => {
-        this.logger?.error?.(`telegram: bot error: ${err}`);
+        logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.start:62", err, () => err instanceof Error && (err.name === "AbortError" || err.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       });
 
       if (this.webhookUrl) {
@@ -75,7 +78,8 @@ export class TelegramChannel implements ChannelAdapter {
       const me = await this.bot.api.getMe();
       this.logger?.info?.(`telegram: connected as @${me.username}`);
     } catch (e) {
-      this.logger?.error?.(`telegram: start failed: ${e}`);
+      logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.start:77", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -83,7 +87,7 @@ export class TelegramChannel implements ChannelAdapter {
       stop: async (reason?: string) => {
         this.logger?.info?.(`telegram: stopping (${reason ?? "no reason"})`);
         if (this.bot) {
-          try { await this.bot.stop(); } catch { /* best effort */ }
+          try { await this.bot.stop(); } catch (caughtError) { logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.start:86", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
           this.bot = null;
         }
       },
@@ -104,7 +108,8 @@ export class TelegramChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, msg.text, this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`telegram: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.handleTextMessage:106", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -130,8 +135,9 @@ export class TelegramChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.handleTextMessage:132", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`telegram: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -182,7 +188,8 @@ export class TelegramChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`telegram: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.processMessage:184", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -202,7 +209,8 @@ export class TelegramChannel implements ChannelAdapter {
       try {
         await this.bot.api.sendMessage(chatId, chunk);
       } catch (e) {
-        this.logger?.error?.(`telegram: sendMessage failed: ${e}`);
+        logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.sendReply:204", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         ok = false;
       }
     }
@@ -213,7 +221,7 @@ export class TelegramChannel implements ChannelAdapter {
     if (!this.bot) return;
     try {
       await this.bot.api.sendChatAction(chatId, "typing");
-    } catch { /* best effort */ }
+    } catch (caughtError) { logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.sendTyping:216", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
   }
 }
 

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 /**
  * `BackgroundTaskRuntime` — the central registry + spawn / kill orchestrator
  * for C5 background bash tasks (§6.5). Mirrors the legacy upstream
@@ -298,6 +299,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       // Admission becomes durable before a provider can create a child.
       await this.persistEntry(entry);
     } catch (error) {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:300 BackgroundTaskRuntime.startTask", error, { taskId: taskId, sessionId: task.sessionId });
       this.entries.delete(taskId);
       await output.close();
       throw error;
@@ -311,9 +313,14 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
         env: spec.env,
         onStdout: (chunk) => this.appendOutput(entry, chunk),
         onStderr: (chunk) => this.appendOutput(entry, chunk),
-        onError: (err) => this.appendOutput(entry, Buffer.from(`error: ${err.message}\n`)),
+        onError: (err) => {
+          logCaughtError("BackgroundTaskRuntime detached shell error", err,
+            { taskId, sessionId: task.sessionId });
+          this.appendOutput(entry, Buffer.from(`error: ${err.message}\n`));
+        },
       });
     } catch (err) {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:316 BackgroundTaskRuntime.startTask", err, { taskId: taskId, sessionId: task.sessionId });
       task.status = "failed";
       task.completionStatusSentInAttachment = true;
       task.endedAt = this.options.now();
@@ -344,6 +351,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
         void this.settleEntry(entry).finally(resolveDone);
       },
       (error: unknown) => {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:334 BackgroundTaskRuntime.startTask rejection continuation", error, { taskId: taskId, sessionId: task.sessionId });
         task.endedAt = this.options.now();
         task.exitCode = null;
         task.status = "failed";
@@ -358,11 +366,13 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       // Synchronous provider output may arrive before start() resolves.
       await this.persistEntry(entry, { flushOutput: true });
     } catch (error) {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:360 BackgroundTaskRuntime.startTask", error, { taskId: taskId, sessionId: task.sessionId });
       task.interrupted = true;
       this.reportDiagnostic(error);
       try {
         child.terminate("SIGTERM");
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:365 BackgroundTaskRuntime.startTask", caughtError, { taskId: taskId, sessionId: task.sessionId });
         // The provider may have already reported an exit.
       }
       throw error;
@@ -393,7 +403,8 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     }
     try {
       child.terminate("SIGTERM");
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:396 BackgroundTaskRuntime.stop", caughtError, { taskId: taskId, sessionId: task.sessionId });
       // child already exited
     }
     const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
@@ -404,7 +415,8 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
         timer = setTimeout(() => {
           try {
             child.terminate("SIGKILL");
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:407 BackgroundTaskRuntime.stop", caughtError, { taskId: taskId, sessionId: task.sessionId });
             // already exited between the timer firing and termination
           }
           resolve();
@@ -507,7 +519,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
         // The live runtime never exposes the old running state. Persisting the
         // reconciliation is best effort here; a later successful write keeps
         // future restarts fail-closed even after this process exits quickly.
-        void this.persistEntry(entry).catch((error) => this.reportDiagnostic(error));
+        void this.persistEntry(entry).catch((error) => { logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:510 BackgroundTaskRuntime.restoreSnapshots", error, { sessionId: task.sessionId, taskId: task.taskId }); return this.reportDiagnostic(error); });
       }
     }
   }
@@ -515,7 +527,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   private appendOutput(entry: RuntimeEntry, chunk: Buffer | string): void {
     entry.output.append(chunk);
     entry.task.outputBytes = entry.output.totalBytes();
-    void this.persistEntry(entry).catch((error) => this.reportDiagnostic(error));
+    void this.persistEntry(entry).catch((error) => { logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:518 BackgroundTaskRuntime.appendOutput", error, {  }); return this.reportDiagnostic(error); });
   }
 
   private async settleEntry(entry: RuntimeEntry): Promise<void> {
@@ -523,6 +535,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     try {
       await this.persistEntry(entry, { flushOutput: true });
     } catch (error) {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:525 BackgroundTaskRuntime.settleEntry", error, {  });
       this.reportDiagnostic(error);
       return;
     }
@@ -549,7 +562,8 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   private reportDiagnostic(error: unknown): void {
     try {
       this.options.onDiagnostic?.(error);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:552 BackgroundTaskRuntime.reportDiagnostic", caughtError, {  });
       // Diagnostic observers cannot change task cleanup or completion state.
     }
   }
@@ -571,7 +585,8 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     };
     try {
       this.options.onCompletion?.(event);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:574 BackgroundTaskRuntime.notifyCompletion", caughtError, { sessionId: task.sessionId, taskId: task.taskId });
       // Completion notifications are best-effort and must never break task cleanup.
     }
     this.completionEvents.emit(event);

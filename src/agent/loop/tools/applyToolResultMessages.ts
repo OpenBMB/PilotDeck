@@ -7,6 +7,8 @@ import type { AgentTurnCapabilities } from "../AgentTurnCapabilities.js";
 import { bindSupplementalMessagesToToolCalls, projectToolResults } from "./projectToolResults.js";
 import { appendLoopContext, persistProjectedLoopMessage, readLoopContext, persistLoopMessage } from "../../runtime/context/loopContext.js";
 import { isDeepStrictEqual } from "node:util";
+import { isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
+import { logLoopCatch } from "../catchLogging.js";
 
 export async function* applyToolResultMessages(
   input: AgentLoopInput,
@@ -39,7 +41,9 @@ export async function* applyToolResultMessages(
       appendedMessages = appended;
       messages = applied.messages.slice(0, boundary);
       projectionChanged = true;
-    } catch {
+    } catch (error) {
+      logLoopCatch("agent-loop:tool-result-apply", error, "warn", { sessionId: input.turn.sessionId, turnId: input.turn.turnId });
+      if (isAgentLoopResultUnknownError(error)) throw error;
       // 结果体积处理失败时仍保留调用与结果配对；工具已执行，不能因此丢弃其结果。
     }
   }
@@ -51,7 +55,7 @@ export async function* applyToolResultMessages(
       messages = appendLoopContext(input, messages, [appended], "M16.tool-result");
     }
     projectionChanged = false;
-    yield { type: "tool_results_projected", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: appended };
+    yield { type: "tool_results_projected", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: messages[messages.length - 1] };
   }
   return messages;
 }

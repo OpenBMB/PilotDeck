@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import path from "node:path";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import type { PermissionResult, PermissionRule } from "../../permission/index.js";
@@ -687,7 +688,7 @@ async function renderPdfPagesAsImages(
       lastPage,
       truncated,
     };
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.readFile.renderPdfPagesAsImages.catch690", error);
     const message = error instanceof Error ? error.message : String(error);
     return { ok: false, error: message || "mupdf rendering failed" };
   }
@@ -750,7 +751,7 @@ async function validateAndRepairImage(
       const sharp = sharpModule.default;
       await sharp(buffer).metadata();
       return { buffer, mimeType };
-    } catch {
+    } catch (caughtError) { logCatch("warn", "tool.builtin.readFile.validateAndRepairImage.catch753", caughtError);
       // Fall through to repair attempt
     }
   }
@@ -760,7 +761,7 @@ async function validateAndRepairImage(
     const sharp = sharpModule.default;
     const repaired = await sharp(buffer).jpeg({ quality: 90 }).toBuffer();
     return { buffer: repaired, mimeType: "image/jpeg" };
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.readFile.validateAndRepairImage.catch763", caughtError);
     throw new PilotDeckToolRuntimeError(
       "invalid_tool_input",
       `Image file appears truncated or corrupted (${buffer.length} bytes). Cannot decode.`,
@@ -779,7 +780,7 @@ async function prepareImageForModel(
   try {
     const validated = await validateAndRepairImage(buffer, mimeType);
     return { ok: true, image: await compressImageForBudget(validated.buffer, validated.mimeType, maxBytes) };
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.readFile.prepareImageForModel.catch782", error);
     return { ok: false, error: formatImageDecodeError(error) };
   }
 }
@@ -854,7 +855,7 @@ async function compressImageForBudget(
           .toBuffer();
         outputMimeType = "image/jpeg";
       }
-    } catch {
+    } catch (caughtError) { logCatch("warn", "tool.builtin.readFile.compressImageForBudget.catch857", caughtError);
       // Fall back to the original bytes when image compression is unavailable.
     }
   }

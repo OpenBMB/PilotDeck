@@ -83,7 +83,7 @@ runtime_ready() {
 }
 
 poppler_hint() {
-  case "$(uname -s 2>/dev/null || true)" in
+  case "$(uname -s 2>/dev/null || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.pdf.scripts.pdf.sh.fallback86' >&2 || :; true; })" in
     Darwin)
       printf 'Install Poppler with Homebrew: brew install poppler'
       ;;
@@ -165,8 +165,8 @@ case "${1:-}" in
       printf '{"status":"error","error":"PDF Python dependencies are missing or stale","hint":"Run: bash %s fix"}\n' "$0" >&2
       exit 2
     fi
-    pdfinfo_path="$(find_pdfinfo || true)"
-    pdftoppm_path="$(find_pdftoppm || true)"
+    pdfinfo_path="$(find_pdfinfo || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.pdf.scripts.pdf.sh.fallback168' >&2 || :; true; })"
+    pdftoppm_path="$(find_pdftoppm || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.pdf.scripts.pdf.sh.fallback169' >&2 || :; true; })"
     if [[ -z "$pdfinfo_path" || -z "$pdftoppm_path" ]]; then
       printf '{"status":"error","error":"Poppler is missing","hint":"%s"}\n' "$(poppler_hint)" >&2
       exit 2

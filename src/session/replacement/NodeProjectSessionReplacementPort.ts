@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import {
   readFileSync,
@@ -6,11 +7,18 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  openSync,
+  closeSync,
 } from "node:fs";
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { getPilotProjectChatDir } from "../../pilot/index.js";
 import { sanitizeSessionIdForPath } from "../storage/ProjectSessionStorage.js";
+import { JsonlSessionPersistence } from "../persistence/JsonlSessionPersistence.js";
+import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
+import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
+import { sameModelInvocationAccounting, validateModelInvocationSettlementEntry } from "../events/ModelInvocationSettlement.js";
+import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
 import type {
   ProjectSessionReplacementFinalizeInput,
   ProjectSessionReplacementOwner,
@@ -95,9 +103,9 @@ function readReplacementJournalSync(
       || !parsed.sessionKey.trim()
       || typeof parsed.replacementTurnId !== "string"
       || !parsed.replacementTurnId.trim()
-      || typeof parsed.preparedAt !== "string"
+      || typeof parsed.preparedAt !== "string" || !Number.isFinite(Date.parse(parsed.preparedAt))
     ) {
-      return undefined;
+      throw new Error(`Invalid replacement journal at ${journalPath}`);
     }
     if (
       parsed.version === 2
@@ -110,35 +118,66 @@ function readReplacementJournalSync(
         || parsed.owner.pid <= 0
       )
     ) {
-      return undefined;
+      throw new Error(`Invalid replacement journal owner at ${journalPath}`);
     }
     return parsed as ReplacementJournal;
-  } catch {
-    return undefined;
+  } catch (error) {
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:122 readReplacementJournalSync", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
   }
 }
 
-function acceptedTurnIds(body: string): Set<string> {
+function acceptedTurnIds(body: string, sessionId?: string): Set<string> {
   const turnIds = new Set<string>();
-  for (const line of body.split(/\r?\n/)) {
-    if (!line.includes('"type":"accepted_input"') || !line.includes('"turnId"')) continue;
-    try {
-      const entry = JSON.parse(line) as { type?: unknown; turnId?: unknown };
+  const entries = body.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line) as AgentTranscriptEntry);
+  const durableIdentity = sessionId ?? entries[0]?.sessionId;
+  if (entries.some(entry => !entry || typeof entry.sessionId !== "string" || entry.sessionId !== durableIdentity)) {
+    throw new Error("Replacement transcript identity conflict");
+  }
+  validateSessionEventLog(entries);
+  validateSessionDomainLog(entries);
+  for (const entry of entries) {
       if (entry.type === "accepted_input" && typeof entry.turnId === "string") {
         turnIds.add(entry.turnId);
       }
-    } catch {
-      // Malformed lines do not provide durable commit evidence.
-    }
   }
   return turnIds;
 }
 
-function readAcceptedTurnIdsSync(transcriptPath: string): Set<string> {
+function validateSettlementRetention(
+  originalEntries: readonly AgentTranscriptEntry[],
+  replacementEntries: readonly AgentTranscriptEntry[],
+  sessionId: string,
+): void {
+  const original = originalEntries.filter(entry => entry.type === "model_invocation_settled");
+  const replacement = replacementEntries.filter(entry => entry.type === "model_invocation_settled");
+  for (const entry of original) {
+    validateModelInvocationSettlementEntry(entry);
+    const matches = replacement.filter(candidate =>
+      candidate.type === "model_invocation_settled"
+      && candidate.sessionId === entry.sessionId
+      && candidate.turnId === entry.turnId
+      && candidate.runId === entry.runId
+      && candidate.operationId === entry.operationId
+      && candidate.invocationId === entry.invocationId,
+    );
+    if (!matches.length || matches.some(candidate => !sameModelInvocationAccounting(candidate.accounting, entry.accounting))) {
+      throw new NodeProjectSessionReplacementError(
+        "replace_settlement_lost",
+        `Replacement for ${sessionId} does not retain model settlement ${entry.invocationId}.`,
+      );
+    }
+  }
+}
+
+function readAcceptedTurnIdsSync(transcriptPath: string, sessionId?: string): Set<string> {
   try {
-    return acceptedTurnIds(readFileSync(transcriptPath, "utf8"));
-  } catch {
-    return new Set();
+    return acceptedTurnIds(readFileSync(transcriptPath, "utf8"), sessionId);
+  } catch (error) {
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:148 readAcceptedTurnIdsSync", error, { sessionId: sessionId }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    throw error;
   }
 }
 
@@ -159,13 +198,17 @@ type ReplacementArtifactState = {
 function artifactMtimeMs(path: string): number | undefined {
   try {
     return statSync(path).mtimeMs;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:171 artifactMtimeMs", caughtError, {  });
     return undefined;
   }
 }
 
 function replacementArtifactState(artifact: ReplacementArtifact): ReplacementArtifactState {
   const journal = readReplacementJournalSync(artifact.journalPath, artifact.transactionId);
+  if (journal && sanitizeSessionIdForPath(journal.sessionKey) !== artifact.safeId) {
+    throw new Error("Replacement journal path identity conflict");
+  }
   const preparedAt = journal ? Date.parse(journal.preparedAt) : Number.NaN;
   const backupMtime = artifactMtimeMs(artifact.backupPath);
   const journalMtime = artifactMtimeMs(artifact.journalPath);
@@ -186,6 +229,8 @@ function isProcessAlive(pid: number): boolean {
     process.kill(pid, 0);
     return true;
   } catch (error) {
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:200 isProcessAlive", error, {},
+      { expected: ["ESRCH", "EPERM"].includes((error as NodeJS.ErrnoException | null)?.code ?? "") });
     return (
       typeof error === "object"
       && error !== null
@@ -216,7 +261,8 @@ export function recoverNodeProjectSessionReplacements(
     let names: string[];
     try {
       names = readdirSync(chatDir);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:231 recoverNodeProjectSessionReplacements", caughtError, {  });
       continue;
     }
     for (const name of names) {
@@ -241,6 +287,7 @@ export function recoverNodeProjectSessionReplacements(
   }
 
   for (const group of groups.values()) {
+    let release: (() => void) | undefined;
     try {
       const states = group.artifacts
         .map(replacementArtifactState)
@@ -253,18 +300,18 @@ export function recoverNodeProjectSessionReplacements(
         result.skipped += 1;
         continue;
       }
+      release = acquireRecoveryWriter(group.transcriptPath);
 
-      const currentAcceptedTurnIds = readAcceptedTurnIdsSync(group.transcriptPath);
+      const currentAcceptedTurnIds = readAcceptedTurnIdsSync(group.transcriptPath, latest.journal?.sessionKey);
       let committed: boolean;
       if (latest.journal) {
         committed = currentAcceptedTurnIds.has(latest.journal.replacementTurnId);
       } else {
-        try {
-          const originalTurnIds = acceptedTurnIds(readFileSync(latest.artifact.backupPath, "utf8"));
-          committed = [...currentAcceptedTurnIds].some((turnId) => !originalTurnIds.has(turnId));
-        } catch {
-          committed = false;
-        }
+          const originalBody = readFileSync(latest.artifact.backupPath, "utf8");
+          const originalTurnIds = acceptedTurnIds(originalBody);
+          const originalIdentity = originalBody.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line) as AgentTranscriptEntry)[0]?.sessionId;
+          const validatedCurrent = readAcceptedTurnIdsSync(group.transcriptPath, originalIdentity);
+          committed = [...validatedCurrent].some((turnId) => !originalTurnIds.has(turnId));
       }
       if (committed) {
         for (const artifact of group.artifacts) {
@@ -281,6 +328,7 @@ export function recoverNodeProjectSessionReplacements(
       }
 
       const originalBody = readFileSync(latest.artifact.backupPath, "utf8");
+      acceptedTurnIds(originalBody, latest.journal?.sessionKey);
       const temporaryPath = resolve(
         dirname(group.transcriptPath),
         `.${latest.artifact.safeId}.${randomUUID()}.recovery.tmp`,
@@ -298,14 +346,33 @@ export function recoverNodeProjectSessionReplacements(
       result.rolledBack += 1;
       result.cleaned += group.artifacts.length;
     } catch (error) {
+      logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:314 recoverNodeProjectSessionReplacements", error, {  });
       result.failures.push({
         transcriptPath: group.transcriptPath,
         message: error instanceof Error ? error.message : String(error),
       });
+    } finally {
+      try { release?.(); } catch (error) {
+        logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:320 recoverNodeProjectSessionReplacements", error, {  });
+        result.failures.push({ transcriptPath: group.transcriptPath, message: String(error) });
+      }
     }
   }
 
   return result;
+}
+
+function acquireRecoveryWriter(transcriptPath: string): () => void {
+  const lockPath = `${transcriptPath}.writer.lock`;
+  const token = randomUUID();
+  const fd = openSync(lockPath, "wx", 0o600);
+  try { writeFileSync(fd, JSON.stringify({ pid: process.pid, token })); }
+  finally { closeSync(fd); }
+  return () => {
+    const owner = JSON.parse(readFileSync(lockPath, "utf8")) as { token?: string };
+    if (owner.token !== token) throw new Error("Replacement recovery writer ownership changed");
+    rmSync(lockPath);
+  };
 }
 
 function discoverProjectChatDirs(pilotHome: string): string[] {
@@ -314,7 +381,8 @@ function discoverProjectChatDirs(pilotHome: string): string[] {
     return readdirSync(projectsDir, { withFileTypes: true, encoding: "utf8" })
       .filter((entry) => entry.isDirectory())
       .map((entry) => resolve(projectsDir, entry.name, "chats"));
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:348 discoverProjectChatDirs", caughtError, {  });
     return [];
   }
 }
@@ -331,9 +399,19 @@ async function prepareNodeProjectSessionReplacement(
     input.chatDir,
   );
   if (!backupPath || !journalPath) throw new Error("Replacement transaction paths were not created.");
+  if (!Number.isFinite(Date.parse(input.preparedAt))) throw new Error("Replacement preparedAt is invalid");
   const originalBody = await readFile(transcriptPath, "utf8");
+  acceptedTurnIds(originalBody, input.sessionId);
+  const originalEntries = originalBody.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line) as AgentTranscriptEntry);
+  if (JSON.stringify(originalEntries) !== JSON.stringify(input.originalEntries)) {
+    throw new Error("Replacement source no longer matches the original entries");
+  }
   const body = input.replacementEntries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+  acceptedTurnIds(body, input.sessionId);
+  validateSettlementRetention(originalEntries, input.replacementEntries, input.sessionId);
   const temporaryPath = resolve(dirname(transcriptPath), `.${safeId}.${randomUUID()}.replace.tmp`);
+  let journalCreated = false;
+  let backupCreated = false;
   try {
     const journal: ReplacementJournal = {
       version: input.owner ? 2 : 1,
@@ -348,13 +426,16 @@ async function prepareNodeProjectSessionReplacement(
       mode: 0o600,
       flag: "wx",
     });
+    journalCreated = true;
     await writeFile(backupPath, originalBody, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    backupCreated = true;
     await writeFile(temporaryPath, body, { encoding: "utf8", mode: 0o600 });
     await rename(temporaryPath, transcriptPath);
   } catch (error) {
-    await rm(temporaryPath, { force: true }).catch(() => undefined);
-    await rm(backupPath, { force: true }).catch(() => undefined);
-    await rm(journalPath, { force: true }).catch(() => undefined);
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:396 prepareNodeProjectSessionReplacement", error, { sessionId: input.sessionId });
+    await rm(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:397 prepareNodeProjectSessionReplacement", caughtError, { sessionId: input.sessionId }); return undefined; });
+    if (backupCreated) await rm(backupPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:398 prepareNodeProjectSessionReplacement", caughtError, { sessionId: input.sessionId }); return undefined; });
+    if (journalCreated) await rm(journalPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:399 prepareNodeProjectSessionReplacement", caughtError, { sessionId: input.sessionId }); return undefined; });
     throw error;
   }
 }
@@ -372,7 +453,13 @@ async function finalizeNodeProjectSessionReplacement(
   );
   if (!backupPath || !journalPath) throw new Error("Replacement transaction paths were not created.");
 
+  const journal = readReplacementJournalSync(journalPath, input.transactionId);
+  if (!journal || journal.sessionKey !== input.sessionId) throw new Error("Replacement journal missing or identity conflict");
+
   if (input.action === "commit") {
+    if (!readAcceptedTurnIdsSync(transcriptPath, input.sessionId).has(journal.replacementTurnId)) {
+      throw new Error("Replacement commit lacks durable accepted input");
+    }
     await rm(backupPath, { force: true });
     await rm(journalPath, { force: true });
     return;
@@ -382,27 +469,30 @@ async function finalizeNodeProjectSessionReplacement(
   try {
     originalBody = await readFile(backupPath, "utf8");
   } catch (error) {
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:432 finalizeNodeProjectSessionReplacement", error, { sessionId: input.sessionId });
     throw new NodeProjectSessionReplacementError(
       "replace_transaction_missing",
       `The replacement transaction could not be restored: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
   const temporaryPath = resolve(dirname(transcriptPath), `.${safeId}.${randomUUID()}.rollback.tmp`);
+  acceptedTurnIds(originalBody, input.sessionId);
   try {
     await writeFile(temporaryPath, originalBody, { encoding: "utf8", mode: 0o600 });
     await rename(temporaryPath, transcriptPath);
     await rm(backupPath, { force: true });
     await rm(journalPath, { force: true });
   } catch (error) {
-    await rm(temporaryPath, { force: true }).catch(() => undefined);
+    logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:445 finalizeNodeProjectSessionReplacement", error, { sessionId: input.sessionId });
+    await rm(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:446 finalizeNodeProjectSessionReplacement", caughtError, { sessionId: input.sessionId }); return undefined; });
     throw error;
   }
 }
 
 /** Native JSONL prepared-replacement provider. */
 export const nodeProjectSessionReplacementPort: ProjectSessionReplacementPort = Object.freeze({
-  prepare: prepareNodeProjectSessionReplacement,
-  finalize: finalizeNodeProjectSessionReplacement,
+  prepare: input => withReplacementWriter(input, () => prepareNodeProjectSessionReplacement(input)),
+  finalize: input => withReplacementWriter(input, () => finalizeNodeProjectSessionReplacement(input)),
   recover(input): ProjectSessionReplacementRecoveryResult {
     const result = recoverNodeProjectSessionReplacements(input.pilotHome);
     return {
@@ -411,3 +501,13 @@ export const nodeProjectSessionReplacementPort: ProjectSessionReplacementPort = 
     };
   },
 });
+
+async function withReplacementWriter(
+  input: ProjectSessionReplacementPrepareInput | ProjectSessionReplacementFinalizeInput,
+  work: () => Promise<void>,
+): Promise<void> {
+  const { transcriptPath } = replacementPaths(input.sessionId, input.projectRoot, input.pilotHome, undefined, input.chatDir);
+  const owner = new JsonlSessionPersistence({ path: transcriptPath });
+  try { await owner.acquireWriter(); await work(); }
+  finally { await owner.close(); }
+}

@@ -30,9 +30,10 @@ test("steer mailbox accepts only the active turn and deduplicates retries", asyn
   assert.deepEqual(await mailbox.enqueue("turn-1", steer("item-1", "adjust direction")), {
     accepted: true,
   });
-  assert.deepEqual(await mailbox.enqueue("turn-1", steer("item-1", "duplicate retry")), {
+  assert.deepEqual(await mailbox.enqueue("turn-1", steer("item-1", "adjust direction")), {
     accepted: true,
   });
+  await assert.rejects(mailbox.enqueue("turn-1", steer("item-1", "duplicate retry")), /payload conflict/);
   assert.deepEqual((await mailbox.drain("turn-1")).map((entry) => entry.itemId), ["item-1"]);
   assert.deepEqual((await mailbox.drain("turn-1")), []);
 });

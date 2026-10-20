@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { logCaughtError } from './catchLogging.js';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { PublicHostCapabilityProvider, PublicHostPrincipal } from './nativeHostCapabilityProvider.js';
@@ -15,6 +16,7 @@ export async function handlePublicHostHttpRequest(req: IncomingMessage, res: Ser
   if (req.method !== 'POST') { send(405, { code: 'PUBLIC_HOST_METHOD_NOT_ALLOWED' }); return true; }
   const controller = new AbortController();
   const abort = () => controller.abort();
+  let unclaimedBody: unknown;
   req.once('aborted', abort);
   res.once('close', abort);
   try {
@@ -26,11 +28,14 @@ export async function handlePublicHostHttpRequest(req: IncomingMessage, res: Ser
       chunks.push(buffer);
     }
     let input;
-    try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { send(400, { code: 'PUBLIC_HOST_INPUT_INVALID' }); return true; }
-    const principal = input?.principal;
-    if (!principal || !['pilotDeckUserId', 'tenantId', 'actorUserId', 'agentId'].every(name => typeof principal[name] === 'string' && principal[name].trim())) {
+    try { input = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch (error) { logCaughtError('host.http.parseInput', error); send(400, { code: 'PUBLIC_HOST_INPUT_INVALID' }); return true; }
+    const rawPrincipal = input?.principal;
+    if (!rawPrincipal || !['pilotDeckUserId', 'tenantId', 'actorUserId'].every(name => typeof rawPrincipal[name] === 'string' && rawPrincipal[name].trim())
+      || (rawPrincipal.agentId !== undefined && (typeof rawPrincipal.agentId !== 'string' || !rawPrincipal.agentId.trim()))) {
       send(400, { code: 'PUBLIC_HOST_PRINCIPAL_REQUIRED' }); return true;
     }
+    const principal: PublicHostPrincipal = { pilotDeckUserId: rawPrincipal.pilotDeckUserId, tenantId: rawPrincipal.tenantId,
+      actorUserId: rawPrincipal.actorUserId, ...(rawPrincipal.agentId !== undefined ? { agentId: rawPrincipal.agentId } : {}) };
     const provider = await options.resolve(principal);
     const operations = provider.operations.filter(operation => PUBLIC_HOST_WIRE_OPERATIONS.includes(operation));
     if (path.endsWith('/describe')) { send(200, { operations }); return true; }
@@ -40,6 +45,7 @@ export async function handlePublicHostHttpRequest(req: IncomingMessage, res: Ser
       send(400, { code: 'PUBLIC_SCOPE_OVERRIDE' }); return true;
     }
     const response = await provider.call(input.operation, input.input, { principal, signal: controller.signal });
+    unclaimedBody = response.body;
     if (!Number.isInteger(response.status) || response.status < 100 || response.status > 599) throw Object.assign(new Error('Invalid host status'), { status: 502 });
     const headers = new Headers(response.headers);
     res.statusCode = response.status;
@@ -53,6 +59,7 @@ export async function handlePublicHostHttpRequest(req: IncomingMessage, res: Ser
       if (!body) throw Object.assign(new Error('Missing host stream'), { status: 502 });
       const source = typeof body.getReader === 'function' ? Readable.fromWeb(body as never) : body;
       res.flushHeaders();
+      unclaimedBody = undefined;
       await pipeline(Readable.from(encodeHostCapabilityStream(source, contentType)), res, { signal: controller.signal });
     } else if ((response as typeof response & { rawBody?: string }).rawBody !== undefined) {
       res.end((response as typeof response & { rawBody?: string }).rawBody);
@@ -63,10 +70,26 @@ export async function handlePublicHostHttpRequest(req: IncomingMessage, res: Ser
       res.end(JSON.stringify(response.body));
     }
   } catch (error) {
+    logCaughtError('host.http.call', error, () => controller.signal.aborted ? 'debug' : 'warn');
     if (controller.signal.aborted || res.headersSent || res.destroyed) { if (!res.destroyed) res.destroy(); }
     else { const cause = error as { status?: number; code?: string; message?: string }; send(cause.status ?? 502, { code: cause.code ?? 'PUBLIC_HOST_TRANSPORT_FAILED', message: cause.message }); }
   } finally {
-    req.removeListener('aborted', abort); res.removeListener('close', abort);
+    try {
+      if (isHostCapabilityStreamBody(unclaimedBody)) await closeUnclaimedStream(unclaimedBody);
+    } finally {
+      req.removeListener('aborted', abort); res.removeListener('close', abort);
+    }
   }
   return true;
+}
+
+async function closeUnclaimedStream(body: unknown): Promise<void> {
+  const stream = body as { cancel?: () => Promise<void>; [Symbol.asyncIterator]?: () => AsyncIterator<unknown> };
+  if (typeof stream.cancel === 'function') {
+    await stream.cancel();
+    return;
+  }
+  const iterator = stream[Symbol.asyncIterator]?.();
+  let result = await iterator?.return?.();
+  while (result && !result.done) result = await iterator!.next();
 }

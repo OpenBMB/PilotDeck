@@ -6,6 +6,7 @@ import { discoverPluginPaths } from "../../../extension/plugins/discovery/discov
 import { parsePluginManifest } from "../../../extension/plugins/config/parsePluginManifest.js";
 import { BUILTIN_LOOP_PLUGINS, MODEL_POLICY_PLUGIN, expandedLoopPlugins } from "./config.js";
 import type { LoopPlugin, LoopPluginConfig } from "./protocol.js";
+import { logLoopCatch } from "../catchLogging.js";
 export type LoopPluginDescriptor = { id: string; version: string; apiVersion: 2 };
 type Installed = LoopPluginDescriptor & { entry: string };
 
@@ -20,7 +21,10 @@ export async function resolveLoopPlugins(config: LoopPluginConfig | undefined, c
   for (const candidate of candidates.sort((a, b) => a.source === b.source ? a.path.localeCompare(b.path) : a.source === "global" ? -1 : 1)) {
     let raw: unknown;
     try { raw = JSON.parse(await readFile(resolve(candidate.path, "plugin.json"), "utf8")); }
-    catch { continue; }
+    catch (error) {
+      logLoopCatch("agent-loop:plugin-manifest-read", error, "debug", { path: resolve(candidate.path, "plugin.json") });
+      continue;
+    }
     if (!raw || typeof raw !== "object" || !selected.some(p => p.id === (raw as { name?: unknown }).name)) continue;
     const manifest = parsePluginManifest(raw);
     if (!manifest.agentLoop || !manifest.version) throw new Error(`AgentLoop plugin ${manifest.name} requires version and agentLoop entry.`);

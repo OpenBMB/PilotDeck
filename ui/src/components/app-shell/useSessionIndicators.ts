@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { createContext, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
 export const SessionViewReadyContext = createContext<(sessionId: string | null) => void>(() => {});
@@ -13,13 +14,15 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
     snapshot = {processingSessions: new Set(processing), unreadSessionIds: new Set(Object.keys(records).filter(id => records[id].unread))};
     listeners.forEach(listener => listener());
   };
-  const persist = () => { try { storage?.setItem(storageKey, JSON.stringify(records)); } catch { /* Private mode/storage quota. */ } };
+  const persist = () => { try { storage?.setItem(storageKey, JSON.stringify(records)); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/useSessionIndicators.ts:16", __pilotdeckCaught); /* Private mode/storage quota. */ } };
   const restore = () => {
     try {
       const value = JSON.parse(storage?.getItem(storageKey) || '{}');
       records = Object.assign(Object.create(null), Object.fromEntries(Object.entries(value).filter(([, record]) => record && typeof record === 'object' &&
         typeof (record as ReadRecord).runId === 'string' && typeof (record as ReadRecord).unread === 'boolean'))) as Record<string, ReadRecord>;
-    } catch { records = Object.create(null); }
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/useSessionIndicators.ts:22", __pilotdeckCaught); records = Object.create(null); }
     publish();
   };
   restore();
@@ -64,7 +67,8 @@ export function useSessionIndicators({scope, viewedSessionId, subscribe, sendMes
   const key = `pilotdeck-session-read-v1:${scope}`;
   const store = useMemo(() => {
     let storage: Storage | undefined;
-    try { storage = window.localStorage; } catch { /* Unavailable storage must not break chat. */ }
+    try { storage = window.localStorage; } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/useSessionIndicators.ts:67", __pilotdeckCaught); /* Unavailable storage must not break chat. */ }
     return createSessionIndicatorStore(key, storage);
   }, [key]);
   const viewRef = useRef(viewedSessionId);

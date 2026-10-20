@@ -15,6 +15,7 @@ export type RunContext = {
   };
   readonly startedAt: string;
   readonly context: import("../runtime/context/ContextStore.js").ContextStore;
+  readonly commits: import("./CommitLedger.js").CommitLedger;
   readonly executionRunId: string;
   readonly plugins: LoopPluginRuntime;
   readonly finalizer: TurnFinalizer;

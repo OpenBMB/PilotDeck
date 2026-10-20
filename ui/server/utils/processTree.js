@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import identities from './processIdentity.cjs';
@@ -25,7 +26,8 @@ async function stopRegisteredTree(child, {
     ? identities.getProcessIdentities([...new Set(records().flatMap(entry => [entry.identity?.pid, entry.job?.holder].filter(Boolean)))], platform)
     : listProcesses(platform), signal = (pid, name) => process.kill(pid, name),
   scope = child[scopes.KEY], records = () => readRecords(scope.directory, scope.entry),
-  closeScope = () => { try { mkdirSync(path.join(scope.directory, scope.entry ? `${scope.entry}.closing` : 'closing')); } catch (error) { if (error.code !== 'EEXIST') throw error; } },
+  closeScope = () => { try { mkdirSync(path.join(scope.directory, scope.entry ? `${scope.entry}.closing` : 'closing')); } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/processTree.js:28", error); if (error.code !== 'EEXIST') throw error; } },
   cleanup = () => {
     const owned = readRecords(scope.directory, scope.entry);
     for (const record of owned) scopes.writeRecord(path.join(scope.directory, `${record.entry}.json`), { state: 'done', parent: record.parent });
@@ -108,7 +110,8 @@ async function stopRegisteredTree(child, {
         signal(groupOwned ? -row.group : row.pid, name);
         if (groupOwned && name === 'SIGKILL') forceKilledGuards.add(guard.pid);
       }
-      catch (error) { if (error.code !== 'ESRCH') throw error; }
+      catch (error) {
+      logUiServerCatch("ui.ui/server/utils/processTree.js:111", error); if (error.code !== 'ESRCH') throw error; }
       if (groupOwned) groups.add(row.group);
     }
   };
@@ -136,7 +139,8 @@ async function stopRegisteredTree(child, {
     if (uncertain) throw new Error('Process ownership or descendant cleanup could not be confirmed.');
     cleanup();
     scope.stopped = true;
-  } catch (error) { throw stopError(error.message); }
+  } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/processTree.js:139", error); throw stopError(error.message); }
 }
 
 export function stopProcessTree(child, options = {}) {
@@ -166,7 +170,8 @@ export function runManagedCommand(command, args, {
       try {
         if (child.pid) await stop(child);
         if (failure) reject(failure); else resolve();
-      } catch (error) { reject(error); }
+      } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/processTree.js:169", error); reject(error); }
       finally {
         child.stdout.destroy(); child.stderr.destroy(); child.unref();
       }

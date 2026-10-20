@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { CanonicalContentBlock, CanonicalMessage, CanonicalToolResultContentBlock } from "../model/index.js";
 
 export type GatewayMemoryDiagnosticSession = {
@@ -124,7 +125,8 @@ function summarizeBlock(block: CanonicalContentBlock | CanonicalToolResultConten
 function estimateJsonBytes(value: unknown): number {
   try {
     return Buffer.byteLength(JSON.stringify(value), "utf8");
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("gateway/memoryDiagnostics.estimateJsonBytes:127", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return 0;
   }
 }

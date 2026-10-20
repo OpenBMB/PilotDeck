@@ -1,4 +1,8 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { resolve } from "node:path";
+import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
+import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
+import { SessionAgentLoopOperationLedger } from "../../agent/modules/transport/sessionOperationLedger.js";
 import { getPilotProjectChatDir } from "../../pilot/index.js";
 import { SessionRuntime } from "../events/SessionRuntime.js";
 import { attachSessionPersistence } from "../persistence/SessionPersistenceBinding.js";
@@ -24,6 +28,8 @@ import {
   type ReadTranscriptOptions,
 } from "../transcript/TranscriptReader.js";
 import type { AgentTranscriptWriter, AgentTranscriptWriterState } from "../transcript/TranscriptWriter.js";
+import type { ModelInvocationIdentity, ModelInvocationSettlementQuery } from "../events/ModelInvocationSettlement.js";
+import { findModelInvocationSettlements, sameModelInvocationAccounting, validateModelInvocationIdentity, validateModelInvocationSettlementEntry } from "../events/ModelInvocationSettlement.js";
 import type { FileHistoryBackupStorage } from "../filesystem/types.js";
 import type { ToolResultArtifactStorage } from "../artifacts/ToolResultArtifactStorage.js";
 import {
@@ -244,13 +250,19 @@ export function sanitizeSessionIdForPath(sessionId: string): string {
   return sessionId.replace(illegal, "-").replace(/^-+|-+$/g, "") || "session";
 }
 
-/** Reads a native session transcript through its configured host backend. */
+export type ReadAgentProjectSessionTranscriptOptions = ReadTranscriptOptions & {
+  /** Omission preserves legacy recovery-before-read compatibility. */
+  replacementRecovery?: "none" | "legacy";
+};
+
+/** Reads through the configured backend, with optional legacy replacement recovery. */
 export async function readAgentProjectSessionTranscript(
   storage: AgentProjectSessionStorage,
-  options: ReadTranscriptOptions = {},
+  options: ReadAgentProjectSessionTranscriptOptions = {},
 ): Promise<AgentTranscriptReadResult> {
-  await storage.recoverTranscriptReplacements?.();
-  return storage.readTranscript?.(options) ?? readTranscriptFile(storage.transcriptPath, options);
+  const { replacementRecovery = "legacy", ...readOptions } = options;
+  if (replacementRecovery === "legacy") await storage.recoverTranscriptReplacements?.();
+  return storage.readTranscript?.(readOptions) ?? readTranscriptFile(storage.transcriptPath, readOptions);
 }
 
 export function createAgentProjectSessionStorage(
@@ -264,14 +276,16 @@ export function createAgentProjectSessionStorage(
  * runtime. Read-only consumers such as Web history must use this instead of
  * assuming that the storage provider has a JSONL artifact on disk.
  */
-export function readAgentProjectSessionPersistence(
+export async function readAgentProjectSessionPersistence(
   options: AgentProjectSessionStorageOptions,
 ): Promise<SessionPersistenceReadResult> {
-  return selectProjectSessionStorageBackends(
+  const result = await selectProjectSessionStorageBackends(
     options,
     agentSessionStoragePaths(options),
     "agent",
   ).persistence.load();
+  validateSessionHistory(result, options.sessionId);
+  return result;
 }
 
 /** Durable child storage owned by one exact parent session. */
@@ -287,15 +301,17 @@ export function createSubagentProjectSessionStorage(
 }
 
 /** Read a continuable child backend without constructing session resources. */
-export function readSubagentProjectSessionPersistence(
+export async function readSubagentProjectSessionPersistence(
   options: SubagentProjectSessionStorageOptions,
 ): Promise<SessionPersistenceReadResult> {
-  return selectProjectSessionStorageBackends(
+  const result = await selectProjectSessionStorageBackends(
     options,
     subagentSessionStoragePaths(options),
     "subagent",
     options.parentSessionId,
   ).persistence.load();
+  validateSessionHistory(result, options.sessionId);
+  return result;
 }
 
 type ProjectSessionStoragePaths = {
@@ -315,14 +331,39 @@ function createProjectSessionStorage(
   const { chatDir, transcriptPath, toolResultsDir, fileHistoryDir, subagentsDir } = paths;
   const {
     projectionCheckpointPath,
-    persistence,
+    persistence: backendPersistence,
     projectionCheckpointStore,
   } = selectProjectSessionStorageBackends(options, paths, kind, parentSessionId);
+  let initialized = false;
+  let restoring = false;
+  let disposed = false;
+  const persistence: SessionPersistence = {
+    load: () => backendPersistence.load(),
+    flush: () => backendPersistence.flush(),
+    ...(backendPersistence.acquireWriter ? { acquireWriter: () => backendPersistence.acquireWriter!() } : {}),
+    ...(backendPersistence.close ? { close: () => backendPersistence.close!() } : {}),
+    append: async entry => {
+      if (disposed) throw new Error("Project session storage is disposed");
+      if (entry.sessionId !== options.sessionId) throw new Error("Session transcript identity conflict");
+      await backendPersistence.acquireWriter?.();
+      if (!initialized) {
+        validateSessionHistory(await backendPersistence.load(), options.sessionId);
+        initialized = true;
+      }
+      await backendPersistence.append(entry);
+    },
+  };
   const subagentTranscriptPath = (subagentId: string): string =>
     resolve(subagentsDir, `${sanitizeSessionIdForPath(subagentId)}.jsonl`);
   const events = new SessionRuntime({
     now: options.now,
   });
+  const appendEvent = events.append.bind(events);
+  const appendRecorded = events.appendRecorded.bind(events);
+  events.append = (...args) => restoring || disposed
+    ? Promise.reject(new Error("Project session storage is restoring or disposed")) : appendEvent(...args);
+  events.appendRecorded = (...args) => restoring || disposed
+    ? Promise.reject(new Error("Project session storage is restoring or disposed")) : appendRecorded(...args);
   const persistenceBinding = attachSessionPersistence(events, persistence);
   const projectionRegistry = createDefaultSessionProjectionRegistry();
   const projections = new SessionProjectionDriver({ runtime: events, registry: projectionRegistry });
@@ -335,16 +376,29 @@ function createProjectSessionStorage(
   let disposePromise: Promise<void> | undefined;
 
   const restore = async (): Promise<SessionPersistenceReadResult> => {
-    const readResult = await persistence.load();
-    events.restore(readResult.entries);
-    const checkpoint = await projectionCheckpointStore.load(options.sessionId);
-    projections.hydrate(
-      readResult.entries,
-      checkpoint && checkpointMatchesLog(checkpoint, readResult.entries)
-        ? checkpoint.projections
-        : {},
-    );
-    return readResult;
+    if (disposed) throw new Error("Project session storage is disposed");
+    if (restoring) throw new Error("Project session storage is already restoring");
+    restoring = true;
+    try {
+      await events.flush();
+      await persistence.acquireWriter?.();
+      const readResult = await persistence.load();
+      validateSessionHistory(readResult, options.sessionId);
+      // Validate every consumer before publishing either runtime or projection.
+      new SessionAgentLoopOperationLedger({ sessionId: options.sessionId, transcript, restoredEntries: readResult.entries });
+      const checkpoint = await projectionCheckpointStore.load(options.sessionId);
+      await events.flush();
+      if (disposed) throw new Error("Project session storage is disposed");
+      projections.hydrate(
+        readResult.entries,
+        checkpoint && checkpointMatchesLog(checkpoint, readResult.entries)
+          ? checkpoint.projections
+          : {},
+      );
+      events.restore(readResult.entries);
+      initialized = true;
+      return readResult;
+    } finally { restoring = false; }
   };
   const flush = async (): Promise<void> => {
     await events.flush();
@@ -352,15 +406,50 @@ function createProjectSessionStorage(
   };
   const dispose = (): Promise<void> => {
     disposePromise ??= (async () => {
+      const errors: unknown[] = [];
       try {
-        await flush();
+        await transcript.close();
+        disposed = true;
+        if (initialized) await flush();
+      } catch (error) {
+        logCaughtError("src/session/storage/ProjectSessionStorage.ts:405 createProjectSessionStorage.dispose", error, { sessionId: options.sessionId });
+        errors.push(error);
       } finally {
-        await projectionCheckpointBinding.dispose();
-        projections.dispose();
-        persistenceBinding.dispose();
+        disposed = true;
+        for (const cleanup of [
+          () => projectionCheckpointBinding.dispose(), () => projections.dispose(),
+          () => persistenceBinding.dispose(), () => persistence.close?.(),
+        ]) {
+          try { await cleanup(); } catch (error) {
+            logCaughtError("src/session/storage/ProjectSessionStorage.ts:413 createProjectSessionStorage.dispose", error, { sessionId: options.sessionId }); errors.push(error); }
+        }
       }
+      if (errors.length) throw new AggregateError(errors, "Failed to dispose project session storage");
     })();
     return disposePromise;
+  };
+  const transcript = new JsonlTranscriptWriter({
+    path: transcriptPath, now: options.now, subagentTranscriptPath, eventStore: events,
+  });
+  transcript.queryCommitEntries = async operationId => {
+    await events.flush();
+    const result = await persistence.load();
+    validateSessionHistory(result, options.sessionId);
+    return result.entries.filter(entry => entry.runtimeCommit?.operationId === operationId);
+  };
+  transcript.queryInvocationAccounting = async (identity: ModelInvocationIdentity): Promise<ModelInvocationSettlementQuery> => {
+    validateModelInvocationIdentity(identity);
+    await events.flush();
+    const result = await persistence.load();
+    validateSessionHistory(result, options.sessionId);
+    const matches = findModelInvocationSettlements(result.entries, identity);
+    for (const match of matches) validateModelInvocationSettlementEntry(match);
+    const first = matches[0];
+    if (!first) return { state: "unknown" };
+    if (matches.some(match => !sameModelInvocationAccounting(match.accounting, first.accounting))) {
+      throw new Error("Conflicting model invocation settlement facts.");
+    }
+    return { state: "settled", accounting: structuredClone(first.accounting) };
   };
   return {
     chatDir,
@@ -377,13 +466,12 @@ function createProjectSessionStorage(
     projections,
     projectionCheckpointStore,
     projectionCheckpointBinding,
-    transcript: new JsonlTranscriptWriter({
-      path: transcriptPath,
-      now: options.now,
-      subagentTranscriptPath,
-      eventStore: events,
-    }),
-    readTranscript: (readOptions) => readTranscriptFile(transcriptPath, readOptions),
+    transcript,
+    readTranscript: async (readOptions) => {
+      const result = await readTranscriptFile(transcriptPath, readOptions);
+      validateSessionHistory(result, options.sessionId);
+      return result;
+    },
     readTranscriptAtPath: (path, readOptions) => readTranscriptFile(path, readOptions),
     createSidechainStorage: (input) => createSubagentProjectSessionStorage({
       ...options,
@@ -396,6 +484,13 @@ function createProjectSessionStorage(
     flush,
     dispose,
   };
+}
+
+function validateSessionHistory(result: SessionPersistenceReadResult, sessionId: string): void {
+  if (result.diagnostics.some(item => item.severity === "error")) throw new Error("Session transcript has error diagnostics; recovery refused");
+  if (result.entries.some(entry => entry.sessionId !== sessionId)) throw new Error("Session transcript identity conflict");
+  validateSessionEventLog(result.entries);
+  validateSessionDomainLog(result.entries);
 }
 
 function agentSessionStoragePaths(

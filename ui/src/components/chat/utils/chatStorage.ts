@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import type { PilotDeckSettings } from '../types/types';
 import { authenticatedFetch } from '../../../utils/api.js';
 
@@ -12,7 +13,7 @@ export const safeLocalStorage = {
   setItem: (key: string, value: string) => {
     try {
       localStorage.setItem(key, value);
-    } catch (error: any) {
+    } catch (error: any) { logUiCatch("ui/src/components/chat/utils/chatStorage.ts:16", error);
       if (error?.name === 'QuotaExceededError') {
         console.warn('localStorage quota exceeded, clearing old data');
 
@@ -80,7 +81,8 @@ export function getPilotDeckSettings(): PilotDeckSettings {
           : false,
       projectSortOrder: parsed.projectSortOrder || 'date',
     };
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/chatStorage.ts:83", __pilotdeckCaught);
     return {
       allowedTools: [],
       askTools: [],

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { logCatch } from './catchLogging.mjs';
 import path from 'node:path';
 import { validatePptxPackage } from './ooxml.mjs';
 import {
@@ -69,7 +70,7 @@ export async function deliverPptx(inputPath, outputPath, options = {}) {
     if (await fileSha256(temporary) !== digest) throw new Error('The staged deliverable does not match the candidate');
     await fs.rename(temporary, output);
   } finally {
-    await fs.rm(temporary, { force: true }).catch(() => {});
+    await fs.rm(temporary, { force: true }).catch((error) => { logCatch('warn', 'pptx.delivery.cleanup', error); });
   }
 
   if (await fileSha256(output) !== digest) throw new Error('The final deliverable does not match the candidate');

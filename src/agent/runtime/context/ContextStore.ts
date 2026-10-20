@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { logLoopCatch } from "../../loop/catchLogging.js";
 import { isDeepStrictEqual } from "node:util";
 import type { CanonicalMessage } from "../../../model/index.js";
 import { RuntimeObservation } from "../observation/RuntimeObservation.js";
@@ -49,7 +50,7 @@ export class ContextStore {
   private state: ContextSnapshot;
   private readonly appliedOperations = new Set<string>();
   private readonly facts: MutationReceipt[] = [];
-  private reservation?: string;
+  private reservation?: { operationId: string };
 
   constructor(messages: readonly CanonicalMessage[], private readonly observation = RuntimeObservation.current(),
     options: { contextId?: string; entries?: readonly ({ entryId: string; position: number } | null)[] } = {}) {
@@ -57,6 +58,15 @@ export class ContextStore {
     const values = structuredClone(messages);
     validateToolProjection(values);
     if (options.entries && options.entries.length !== values.length) throw new Error("Initial entry mapping length mismatch");
+    const entryIdentities = new Set<string>();
+    for (const entry of options.entries ?? []) {
+      if (entry === null) continue;
+      if (!entry || typeof entry.entryId !== "string" || !entry.entryId
+        || !Number.isSafeInteger(entry.position) || entry.position < 0) throw new Error("Invalid initial entry mapping");
+      const identity = `${entry.entryId}:${entry.position}`;
+      if (entryIdentities.has(identity)) throw new Error("Duplicate initial entry mapping");
+      entryIdentities.add(identity);
+    }
     this.state = freezeDeep({ contextId, revision: 0, messages: values.map((value, index) => ({
       messageId: options.entries?.[index] ? `${contextId}:entry:${options.entries[index].entryId}:${options.entries[index].position}` : `${contextId}:initial:${index}`,
       version: 1, value,
@@ -72,8 +82,9 @@ export class ContextStore {
   /** Reserve the revision across a host save; no other operation may pass it. */
   reserve(operationId: string, expectedRevision: number): () => void {
     if (this.reservation || this.state.revision !== expectedRevision) throw new Error("Context revision is reserved or stale");
-    this.reservation = operationId;
-    return () => { if (this.reservation === operationId) this.reservation = undefined; };
+    const reservation = { operationId };
+    this.reservation = reservation;
+    return () => { if (this.reservation === reservation) this.reservation = undefined; };
   }
 
   validate(operation: ContextOperation, expectedRevision: number): void {
@@ -87,7 +98,7 @@ export class ContextStore {
     try {
       if (!attribution.operationId || !attribution.actor || !attribution.reason) throw new Error("Mutation attribution is required");
       if (this.appliedOperations.has(attribution.operationId)) throw new Error("Context operation already applied");
-      if (this.reservation && this.reservation !== attribution.operationId) throw new Error("Context revision is reserved");
+      if (this.reservation && this.reservation.operationId !== attribution.operationId) throw new Error("Context revision is reserved");
       const isolated = structuredClone(operation);
       this.validate(isolated, expectedRevision);
       const before = this.state;
@@ -125,6 +136,7 @@ export class ContextStore {
       this.observation?.record("mutation", "operation.applied", { receipt, attribution, operation: isolated, snapshot: state });
       return receipt;
     } catch (error) {
+      logLoopCatch("context-store:apply", error, "warn", { operationId: attribution.operationId });
       this.observation?.record("diagnostic", "operation.rejected", { attribution, expectedRevision,
         error: error instanceof Error ? error.message : String(error) });
       throw error;
@@ -157,7 +169,7 @@ export function validateToolProjection(messages: readonly DeepReadonly<Canonical
       if (calls.has(block.id) && !results.has(block.id)) throw new Error(`Duplicate tool call: ${block.id}`);
       calls.add(block.id);
       results.delete(block.id);
-    } else if (block.type === "tool_result") {
+    } else if (block.type === "tool_result" || block.type === "tool_result_reference") {
       if (!calls.has(block.toolCallId) || results.has(block.toolCallId)) throw new Error(`Unpaired tool result: ${block.toolCallId}`);
       results.add(block.toolCallId);
     }
@@ -169,7 +181,7 @@ export function validateCompletedToolProjection(messages: readonly DeepReadonly<
   const pending = new Set<string>();
   for (const message of messages) for (const block of message.content) {
     if (block.type === "tool_call") pending.add(block.id);
-    else if (block.type === "tool_result") pending.delete(block.toolCallId);
+    else if (block.type === "tool_result" || block.type === "tool_result_reference") pending.delete(block.toolCallId);
   }
   if (pending.size) throw new Error("Context contains unpaired tool calls");
 }

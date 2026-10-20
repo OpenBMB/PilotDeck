@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { FsPort, FsReadRangeResult, FsWriteTextResult, FsFileStat, FsDirectoryEntry } from "../../tool/execution-world/FsPort.js";
 import type { SandboxPort } from "../../tool/execution-world/SandboxPort.js";
@@ -83,11 +84,11 @@ export function createNsjailFsPort(sandbox: SandboxPort, workspace: string, addi
     toolResultSpill: {
       writeTextIfAbsent: async (path, content) => {
         try { await port.writeText(path, content); return { created: true }; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return { created: false }; throw error; }
+        catch (error) { logCatch("warn", "sandbox.nsjail.NsjailFsPort.writeTextIfAbsent.catch86", error, {}, ["EEXIST"]);  if ((error as NodeJS.ErrnoException).code === "EEXIST") return { created: false }; throw error; }
       },
       copyFileIfAbsent: async (source, destination) => {
         try { await call("copy", source, { destination: guestPath(destination), exclusive: true }); return { created: true }; }
-        catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return { created: false }; throw error; }
+        catch (error) { logCatch("warn", "sandbox.nsjail.NsjailFsPort.copyFileIfAbsent.catch90", error, {}, ["EEXIST"]);  if ((error as NodeJS.ErrnoException).code === "EEXIST") return { created: false }; throw error; }
       },
     },
   };
@@ -97,6 +98,12 @@ const WORKER = String.raw`
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const kind = s => s.isFile() ? 'file' : s.isDirectory() ? 'directory' : 'other';
+const log = (level, operation, error) => {
+  try {
+    const safe = value => typeof value === 'string' && /^[a-zA-Z0-9_.-]{1,80}$/.test(value) ? value : undefined;
+    require('node:fs').writeSync(2, JSON.stringify({ source: 'pilotdeck.catch', level, operation, error: { name: safe(error?.name), code: safe(error?.code) } }) + '\n');
+  } catch { /* fd2 unavailable: do not recurse or alter the stdout protocol. */ }
+};
 (async () => {
   let input = ''; for await (const chunk of process.stdin) input += chunk;
   const r = JSON.parse(input); let value;
@@ -136,12 +143,12 @@ const kind = s => s.isFile() ? 'file' : s.isDirectory() ? 'directory' : 'other';
       totalLines: lines.length, totalBytes: b.length, readBytes: Buffer.byteLength(content), mtimeMs: Math.floor(s.mtimeMs),
       startLine: actual, endLine: actual + selected.length - 1, truncated: start > 1 || end < lines.length };
   } else if (r.op === 'write') {
-    const existing = await fs.stat(r.path).catch(e => { if (e.code === 'ENOENT') return null; throw e; });
+    const existing = await fs.stat(r.path).catch(e => { log(e.code === 'ENOENT' ? 'debug' : 'warn', 'sandbox.fs.worker.stat', e); if (e.code === 'ENOENT') return null; throw e; });
     if (existing && (!existing.isFile() || !r.overwrite)) throw Object.assign(new Error('File conflict'), { code: 'EEXIST' });
     await fs.mkdir(path.dirname(r.path), { recursive: true });
     await fs.writeFile(r.path, r.content, { encoding: 'utf8', flag: r.overwrite ? 'w' : 'wx' });
     value = { action: existing ? 'overwritten' : 'created', mtimeMs: Math.floor((await fs.stat(r.path)).mtimeMs) };
   } else throw new Error('Unknown filesystem operation');
   process.stdout.write(JSON.stringify({ value }));
-})().catch(e => process.stdout.write(JSON.stringify({ error: { message: e.message, code: e.code } })));
+})().catch(e => { log('warn', 'sandbox.fs.worker.request', e); return process.stdout.write(JSON.stringify({ error: { message: e.message, code: e.code } })); });
 `;

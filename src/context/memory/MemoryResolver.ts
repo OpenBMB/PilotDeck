@@ -1,4 +1,27 @@
 import type { CanonicalMessage } from "../../model/index.js";
+import type { ModelExecutionContext } from "../../agent/modules/protocol.js";
+
+export type MemoryModelCall = (input: {
+  provider: string;
+  model: string;
+  systemPrompt: string;
+  userPrompt: string;
+  signal?: AbortSignal;
+  execution: Pick<ModelExecutionContext,
+    "sessionId" | "turnId" | "runId" | "operationId" | "idempotencyKey" | "operationDeadline" | "abortSignal">;
+}) => Promise<string>;
+
+export type MemoryModelExecution = Parameters<MemoryModelCall>[0]["execution"];
+
+export type IndependentMemoryScope = Readonly<{
+  execution: MemoryModelExecution & { sessionId: string; turnId: string; runId: string; operationId: string };
+  modelCall: MemoryModelCall;
+}>;
+
+export type WithIndependentMemoryOperation = <T>(
+  input: { projectRoot: string; reason: string; signal?: AbortSignal },
+  run: (scope: IndependentMemoryScope) => Promise<T>,
+) => Promise<T>;
 
 export type ContextMemoryMessage = {
   msgId?: string;
@@ -12,6 +35,10 @@ export type MemoryRetrieveInput = {
   projectRoot: string;
   recentMessages: CanonicalMessage[];
   signal?: AbortSignal;
+  /** Session-bound model execution; absent means retrieval is unavailable. */
+  modelCall?: MemoryModelCall;
+  modelExecution?: MemoryModelExecution;
+  modelCallRequired?: boolean;
 };
 
 export type MemoryRetrieveResult = {
@@ -28,7 +55,7 @@ export type MemoryCaptureTurnInput = {
 };
 
 export type MemoryDiagnostic = {
-  code: "memory_disabled" | "memory_provider_error" | "memory_context_empty";
+  code: "memory_disabled" | "memory_provider_error" | "memory_context_empty" | "memory_model_unavailable";
   message: string;
   severity: "info" | "warning" | "error";
 };

@@ -1,5 +1,6 @@
 /** Stateless text extraction for the selected PD file Port. Domain ingest owns its job. */
 import { extname } from "node:path";
+import { logCaughtError } from "./catchLogging.js";
 
 export type ActiveTextParseInput = {
   filename: string;
@@ -49,13 +50,15 @@ export function createActiveRuntimeTextParsingPort() {
           text = pages.join("\n");
         } finally { document.destroy(); }
       } catch (error) {
+        logCaughtError("file.extract.pdf", error, () => input.signal?.aborted ? "debug" : "warn");
         if (input.signal?.aborted) throw parseError(499, "PUBLIC_HOST_CANCELLED", "File extraction aborted");
         throw parseError(422, "PUBLIC_FILE_PARSE_FAILED", "PDF text extraction failed");
       }
     } else {
       try {
         text = new TextDecoder("utf-8", { fatal: true }).decode(input.bytes);
-      } catch {
+      } catch (error) {
+        logCaughtError("file.decode.utf8", error);
         throw parseError(422, "PUBLIC_FILE_ENCODING_UNSUPPORTED", "File is not valid UTF-8");
       }
     }

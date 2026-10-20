@@ -5,6 +5,8 @@
  * session facts stay in SessionRuntime; this carrier only gives scoped live
  * consumers DSH-style ancestor visibility and lifecycle ownership.
  */
+import { logLoopCatch } from "../loop/catchLogging.js";
+
 export type AgentScopeLiveEvent = Readonly<{
   type: string;
 }>;
@@ -166,9 +168,11 @@ export class AgentScopeLiveEventBus {
   }
 
   private reportSubscriberError(error: unknown, event: AgentScopeLiveEvent): void {
+    logLoopCatch("agent-live-events:subscriber", error, "warn");
     try {
       this.onSubscriberError(error, event);
-    } catch {
+    } catch (failure) {
+      logLoopCatch("agent-live-events:error-callback", failure, "warn");
       // Observability must not turn a failed subscriber into a failed event bus.
     }
   }

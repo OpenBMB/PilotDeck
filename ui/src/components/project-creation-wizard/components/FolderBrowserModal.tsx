@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -23,7 +24,8 @@ function readPreferences(key: string): Preferences {
     const data = JSON.parse(localStorage.getItem(key) || '{}');
     const paths = (value: unknown) => Array.isArray(value) ? value.filter((p): p is string => typeof p === 'string').slice(0, 12) : [];
     return { recent: paths(data.recent), favorites: paths(data.favorites) };
-  } catch { return { recent: [], favorites: [] }; }
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/components/FolderBrowserModal.tsx:26", __pilotdeckCaught); return { recent: [], favorites: [] }; }
 }
 
 export default function FolderBrowserModal(props: Props) {
@@ -64,7 +66,8 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
 
   const persist = (next: Preferences) => {
     setPreferences(next);
-    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Browsing works without storage. */ }
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/components/FolderBrowserModal.tsx:67", __pilotdeckCaught); /* Browsing works without storage. */ }
   };
   const read = async (path: string) => {
     const saved = cache.current.get(path);
@@ -82,13 +85,15 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
       let next = parentColumns;
       if (!next) {
         const parent = getParentPath(data.path);
-        try { next = parent ? [await read(parent)] : []; } catch { next = []; }
+        try { next = parent ? [await read(parent)] : []; } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/components/FolderBrowserModal.tsx:85", __pilotdeckCaught); next = []; }
       }
       if (sequence.current !== request) return false;
       setColumns([...next, data]); setSearch(''); setEditingPath(false); setAddress(data.path); setNewFolder(null);
       setHistory(previous => historyIndex !== undefined ? { ...previous, index: historyIndex } : previous.paths[previous.index] === data.path ? previous : { paths: [...previous.paths.slice(0, previous.index + 1), data.path], index: previous.index + 1 });
       return true;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/components/FolderBrowserModal.tsx:91", __pilotdeckCaught);
       if (sequence.current === request) setError(label('loadFailed'));
       return false;
     } finally { if (sequence.current === request) setBusy(false); }
@@ -105,7 +110,7 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
       const ok = await navigate(initialPath?.trim() || preferences.recent[0] || data.path);
       if (!ok && active && sequence.current === initialSequence + 1) await navigate(data.path, []);
 
-    }).catch(() => { if (active) { setBusy(false); setError(label('loadFailed')); } });
+    }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/project-creation-wizard/components/FolderBrowserModal.tsx:106", __pilotdeckCaught);  if (active) { setBusy(false); setError(label('loadFailed')); } });
     const keydown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation();
@@ -148,7 +153,8 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
       const path = await createFolderInFilesystem(joinFolderPath(currentPath, newFolder));
       cache.current.clear();
       await navigate(path);
-    } catch { setError(label('createFailed')); }
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/components/FolderBrowserModal.tsx:151", __pilotdeckCaught); setError(label('createFailed')); }
     finally { setCreating(false); }
   };
   const shortcut = (path: string, name: string, icon: React.ReactNode) => <button key={path} type="button" className={currentPath === path ? 'is-selected' : ''} title={path} disabled={creating} onClick={() => void navigate(path)}>{icon}<span>{name}</span></button>;

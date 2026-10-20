@@ -401,6 +401,7 @@ test("replaceLastWebSessionTurn removes only the latest turn and leaves workspac
       role: "assistant",
       content: [{ type: "text", text: "obsolete answer" }],
     });
+    await storage.dispose();
 
     const workspaceFile = join(projectRoot, "already-changed.txt");
     await writeFile(workspaceFile, "keep current workspace state", "utf8");
@@ -454,6 +455,7 @@ test("replaceLastWebSessionTurn preserves session metadata written after the edi
       modelSelection: { mode: "model", provider: "openai", model: "gpt-test" },
       updatedAt: "2026-08-25T10:00:00.000Z",
     });
+    await storage.dispose();
 
     await replaceLastWebSessionTurn(
       {
@@ -499,6 +501,7 @@ test("failed replacement submission can restore the original transcript exactly"
       content: [{ type: "text", text: "original answer" }],
     });
     const original = await readFile(storage.transcriptPath, "utf8");
+    await storage.dispose();
 
     const replacement = await replaceLastWebSessionTurn(
       {
@@ -541,6 +544,7 @@ test("startup recovery restores a prepared replacement that was never accepted",
       content: [{ type: "text", text: "original answer" }],
     });
     const original = await readFile(storage.transcriptPath, "utf8");
+    await storage.dispose();
 
     await replaceLastWebSessionTurn(
       {
@@ -583,6 +587,7 @@ test("startup recovery supports a Gateway-resolved native chat directory", async
       content: [{ type: "text", text: "original native answer" }],
     });
     const original = await readFile(storage.transcriptPath, "utf8");
+    await storage.dispose();
 
     await replaceLastWebSessionTurn(
       {
@@ -591,7 +596,9 @@ test("startup recovery supports a Gateway-resolved native chat directory", async
         expectedTurnId: "turn-1",
         replacementTurnId: "turn-2",
       },
-      { projectRoot, pilotHome, storage },
+      { projectRoot, pilotHome, storage: createAgentProjectSessionStorage({
+        projectRoot, pilotHome: nativeStorageHome, sessionId: sessionKey,
+      }) },
     );
 
     const recovery = recoverPendingLastTurnReplacements(pilotHome, {
@@ -618,6 +625,7 @@ test("startup recovery recognizes a durable legacy replacement without its journ
       role: "user",
       content: [{ type: "text", text: "original request" }],
     }]);
+    await storage.dispose();
 
     await replaceLastWebSessionTurn(
       {
@@ -628,13 +636,9 @@ test("startup recovery recognizes a durable legacy replacement without its journ
       },
       { projectRoot, pilotHome },
     );
-    const prepared = await readTranscript(storage.transcriptPath);
-    const latest = prepared.entries.at(-1);
-    storage.transcript.restoreState(
-      prepared.entries.reduce((highest, entry) => Math.max(highest, entry.sequence), 0),
-      latest?.entryId ?? null,
-    );
-    await storage.transcript.recordAcceptedInput(sessionKey, "turn-2", [{
+    const writer = createAgentProjectSessionStorage({ projectRoot, pilotHome, sessionId: sessionKey });
+    await writer.restore();
+    await writer.transcript.recordAcceptedInput(sessionKey, "turn-2", [{
       role: "user",
       content: [{ type: "text", text: "corrected request" }],
     }]);
@@ -642,6 +646,7 @@ test("startup recovery recognizes a durable legacy replacement without its journ
       .find((name) => name.endsWith(".replace.json"));
     assert.ok(legacyJournal);
     await rm(join(storage.chatDir, legacyJournal));
+    await writer.dispose();
 
     const recovery = recoverPendingLastTurnReplacements(pilotHome);
     assert.equal(recovery.committed, 1);
@@ -672,6 +677,7 @@ test("startup recovery decides from the newest replacement transaction only", as
       role: "user",
       content: [{ type: "text", text: "first request" }],
     }]);
+    await storage.dispose();
 
     await replaceLastWebSessionTurn(
       {
@@ -687,18 +693,17 @@ test("startup recovery decides from the newest replacement transaction only", as
       },
     );
     let prepared = await readTranscript(storage.transcriptPath);
-    storage.transcript.restoreState(
-      prepared.entries.reduce((highest, entry) => Math.max(highest, entry.sequence), 0),
-      prepared.entries.at(-1)?.entryId ?? null,
-    );
-    await storage.transcript.recordAcceptedInput(sessionKey, "turn-2", [{
+    const writer = createAgentProjectSessionStorage({ projectRoot, pilotHome, sessionId: sessionKey });
+    await writer.restore();
+    await writer.transcript.recordAcceptedInput(sessionKey, "turn-2", [{
       role: "user",
       content: [{ type: "text", text: "committed corrected request" }],
     }]);
-    await storage.transcript.recordAcceptedInput(sessionKey, "turn-3", [{
+    await writer.transcript.recordAcceptedInput(sessionKey, "turn-3", [{
       role: "user",
       content: [{ type: "text", text: "newest original request" }],
     }]);
+    await writer.dispose();
 
     // Leave transaction 1's artifacts behind as if commit cleanup failed,
     // then prepare a second edit that has not yet been accepted.
@@ -742,6 +747,7 @@ test("startup recovery skips a replacement owned by a live Gateway process", asy
       role: "user",
       content: [{ type: "text", text: "original request" }],
     }]);
+    await storage.dispose();
 
     await replaceLastWebSessionTurn(
       {

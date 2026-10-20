@@ -4,6 +4,7 @@ import type { CanonicalModelEvent, CanonicalToolCall } from "../../protocol/cano
 import { ModelProviderError } from "../../protocol/errors.js";
 import { normalizeOpenAIFinishReason } from "../../response/normalizeFinishReason.js";
 import { normalizeOpenAIUsage } from "../../response/normalizeUsage.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
 
 type OpenAIStreamToolCallState = Partial<CanonicalToolCall> & {
   argumentsBuffer?: string;
@@ -185,7 +186,8 @@ function finishToolCalls(
     let wasRepaired = false;
     try {
       input = JSON.parse(rawArguments);
-    } catch {
+    } catch (error) {
+      logCatch("debug", "model.openai_stream.parse_tool_json", error);
       try {
         const repaired = jsonrepair(rawArguments);
         input = JSON.parse(repaired);
@@ -193,7 +195,8 @@ function finishToolCalls(
         console.warn(
           `[openai-stream] repaired invalid JSON for tool "${toolCall.name ?? "?"}" (buf_len=${rawArguments.length})`,
         );
-      } catch {
+      } catch (error) {
+        logCatch("warn", "model.openai_stream.repair_tool_json", error);
         const preview = rawArguments.length > 500
           ? rawArguments.slice(0, 250) + "\n…[truncated]…\n" + rawArguments.slice(-250)
           : rawArguments;

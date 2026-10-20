@@ -282,6 +282,53 @@ test("queued admission failure keeps the accepted item pending for a later wake"
   await handle.dispose();
 });
 
+test("queued pump logs its original error before waiting for a diagnostic callback", async () => {
+  const original = new Error("private queued failure");
+  const diagnostic = new Error("private callback failure");
+  const transcript = new InMemoryTranscriptWriter();
+  const record = transcript.recordSessionEvent.bind(transcript);
+  let failStart = true;
+  transcript.recordSessionEvent = async (sessionId, turnId, event) => {
+    if (event.type === "turn_started" && failStart) { failStart = false; throw original; }
+    await record(sessionId, turnId, event);
+  };
+  let release!: () => void, entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const callbackEntered = new Promise<void>(resolve => { entered = resolve; });
+  const rows: Array<Record<string, unknown>> = [];
+  const stderr = process.stderr.write;
+  process.stderr.write = ((chunk: unknown) => { rows.push(JSON.parse(String(chunk))); return true; }) as typeof stderr;
+  const session = sessionWithLoop(transcript, async input => successResult(input));
+  let observedError: unknown;
+  const handle = new AgentHandle(session, { onQueuedTurnError: async error => {
+    observedError = error;
+    entered();
+    await gate;
+    throw diagnostic;
+  } });
+  try {
+    await handle.followup({ type: "text", text: "first" }, { itemId: "item-log", turnId: "turn-log" });
+    await callbackEntered;
+    assert.equal(observedError, original);
+    const originalRows = rows.filter(row => String(row.operation).endsWith("queuedPump"));
+    assert.equal(originalRows.length, 1);
+    assert.equal(originalRows[0]!.level, "warn");
+    assert.equal(originalRows[0]!.turnId, "turn-log");
+    assert.equal(rows.some(row => String(row.operation).endsWith("onQueuedTurnError")), false);
+    assert.deepEqual(handle.pendingTurns().map(turn => turn.itemId), ["item-log"]);
+    release();
+    for (let i = 0; i < 20 && !rows.some(row => String(row.operation).endsWith("onQueuedTurnError")); i++) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    assert.equal(rows.filter(row => String(row.operation).endsWith("onQueuedTurnError")).length, 1);
+    assert.equal(rows.filter(row => String(row.operation).endsWith("queuedPump")).length, 1);
+    assert.equal(JSON.stringify(rows).includes("private"), false);
+    await handle.followup({ type: "text", text: "second" }, { itemId: "item-next", turnId: "turn-next" });
+    await handle.whenIdle();
+    assert.deepEqual(handle.pendingTurns(), []);
+  } finally { release(); await handle.dispose(); process.stderr.write = stderr; }
+});
+
 test("agent handle disposal discards queued turns and drains the active queued turn", async () => {
   let firstStarted!: () => void;
   const started = new Promise<void>((resolve) => { firstStarted = resolve; });

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -23,6 +24,7 @@ export class JsonFileSessionProjectionCheckpointStore implements SessionProjecti
       const raw = await readFile(this.options.path, "utf8");
       return parseSessionProjectionCheckpointEnvelope(JSON.parse(raw), sessionId);
     } catch (error) {
+      logCaughtError("src/session/projection/checkpoint/JsonFileSessionProjectionCheckpointStore.ts:25 JsonFileSessionProjectionCheckpointStore.load", error, { sessionId: sessionId }, { expected: isNotFoundError(error) });
       if (!isNotFoundError(error)) this.report(error);
       return undefined;
     }
@@ -43,13 +45,15 @@ export class JsonFileSessionProjectionCheckpointStore implements SessionProjecti
         });
         await rename(temporaryPath, this.options.path);
       } catch (error) {
-        await unlink(temporaryPath).catch(() => {});
+        logCaughtError("src/session/projection/checkpoint/JsonFileSessionProjectionCheckpointStore.ts:45 JsonFileSessionProjectionCheckpointStore.save.write", error, {  });
+        await unlink(temporaryPath).catch((caughtError: unknown) => {
+          logCaughtError("src/session/projection/checkpoint/JsonFileSessionProjectionCheckpointStore.ts:46 JsonFileSessionProjectionCheckpointStore.save.write", caughtError, {  });});
         throw error;
       }
     });
     this.writeTail = write.then(
       () => undefined,
-      () => undefined,
+      (caughtError: unknown) => { logCaughtError("src/session/projection/checkpoint/JsonFileSessionProjectionCheckpointStore.ts:54 JsonFileSessionProjectionCheckpointStore.save rejection continuation", caughtError, {  }); return undefined; },
     );
     return write;
   }
@@ -57,7 +61,8 @@ export class JsonFileSessionProjectionCheckpointStore implements SessionProjecti
   private report(error: unknown): void {
     try {
       this.options.onError?.(error);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/projection/checkpoint/JsonFileSessionProjectionCheckpointStore.ts:60 JsonFileSessionProjectionCheckpointStore.report", caughtError, {  });
       // A diagnostic sink must not make a disposable cache authoritative.
     }
   }

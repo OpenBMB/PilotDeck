@@ -5,6 +5,7 @@ import type { AgentSteerMessage } from "../protocol/steer.js";
 import type { AgentRunMode, AgentModelOverride } from "../protocol/input.js";
 import type { AgentExecutionContext } from "../modules/protocol.js";
 import type { PermissionMode, PermissionRuleSet } from "../../permission/index.js";
+import type { CommitReceipt } from "../runtime/context/CommitReceipt.js";
 
 export type AgentStatusMessage = {
   event: string;
@@ -13,11 +14,21 @@ export type AgentStatusMessage = {
   detail?: Record<string, unknown>;
 };
 
+export type AgentLoopSavedSteer = Readonly<{
+  sessionId: string;
+  sourceTurnId: string;
+  itemId: string;
+  message: CanonicalMessage;
+  receipt: CommitReceipt;
+}>;
+
 export type AgentLoopTurnInput = {
   sessionId: string;
   turnId: string;
   messages: CanonicalMessage[];
   messageEntries?: readonly ({ entryId: string; position: number } | null)[];
+  /** Host-restored saved items already present in the initial messages; never replayed. */
+  savedSteer?: readonly AgentLoopSavedSteer[];
 };
 
 export type AgentLoopPolicy = {

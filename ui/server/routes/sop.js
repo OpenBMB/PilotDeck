@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 
 import {
@@ -83,6 +84,7 @@ export function createSopRouter({
       res.setHeader('Cache-Control', 'no-store');
       return res.json(login ? { token: bearer.slice(7), user } : { user });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/sop.js:85", error);
       const status = STATUS_BY_CODE[error?.code] ?? 503;
       return res.status(status).json({ code: error?.code && STATUS_BY_CODE[error.code] ? error.code : 'APPROVAL_SESSION_UNAVAILABLE' });
     }
@@ -110,6 +112,7 @@ export function createSopRouter({
       });
       return res.json({ status });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/sop.js:112", error);
       return sendGatewayError(res, error, 'SOP_STATUS_FAILED');
     }
   });
@@ -155,6 +158,7 @@ export function createSopRouter({
       });
       return res.json(result);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/sop.js:157", error);
       return sendGatewayError(res, error, 'SOP_RESUME_FAILED');
     }
   });

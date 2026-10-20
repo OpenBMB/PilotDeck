@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GatewayChannelKey } from "../../../gateway/index.js";
@@ -54,7 +55,8 @@ export function readChannelRuntimeStatusSnapshot(pilotHome: string): ChannelRunt
       updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : new Date(0).toISOString(),
       channels: parsed.channels && typeof parsed.channels === "object" ? parsed.channels : {},
     };
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/protocol/ChannelRuntimeStatus.readChannelRuntimeStatusSnapshot:57", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return { updatedAt: new Date(0).toISOString(), channels: {} };
   }
 }

@@ -7,6 +7,7 @@
  * by the parity / contract tests under `tests/web-ui-client/`.
  */
 
+import { logCaughtError } from "../../../packages/sdk/src/catch-logging.js";
 import {
   PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB,
   type WebCancelSteerInput,
@@ -363,7 +364,8 @@ export class GatewayBrowserClient {
     let frame: WebGatewayFrame;
     try {
       frame = JSON.parse(raw) as WebGatewayFrame;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("web/client/GatewayBrowserClient.GatewayBrowserClient.handleMessage:366", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return;
     }
     if ((frame as WebHelloOk).type === "hello_ok") {

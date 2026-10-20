@@ -35,6 +35,48 @@ test("logger fields cannot overwrite identity and sink failures cannot replace a
   await assert.rejects(broken.run(async () => { broken.record("diagnostic", "broken"); throw error; }), e => e === error);
 });
 
+test("strict delivery requires a sink capability and preserves the original acceptance error", async () => {
+  const observation = new RuntimeObservation();
+  await assert.rejects(observation.deliver("request", "missing", {}), error =>
+    (error as { code?: string }).code === "AUXILIARY_ACCOUNTING_CONSUMER_UNAVAILABLE");
+
+  const failure = new Error("delivery failed");
+  const records: RuntimeRecord[] = [];
+  const delivered = new RuntimeObservation({}, {
+    emit: record => records.push(record),
+    deliver: () => { throw failure; },
+  });
+  await assert.rejects(delivered.deliver("request", "strict", { copied: { value: 1 } }), error => error === failure);
+  assert.deepEqual(records, []);
+});
+
+test("strict delivery awaits acceptance and rejects a full observation buffer without eviction", async () => {
+  const buffer = new ObservationBuffer(1);
+  const observation = new RuntimeObservation({}, buffer);
+  let accepted = false;
+  let release!: () => void;
+  const waiting = new Promise<void>(resolve => { release = resolve; });
+  const sink = {
+    emit: buffer.emit.bind(buffer),
+    async deliver(record: RuntimeRecord) {
+      await waiting;
+      await buffer.deliver(record);
+      accepted = true;
+    },
+  };
+  const gated = new RuntimeObservation({}, sink);
+  const pending = gated.deliver("request", "awaited", { value: 1 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(accepted, false);
+  release();
+  await pending;
+  assert.equal(accepted, true);
+
+  await assert.rejects(observation.deliver("request", "full", { value: 2 }), error =>
+    (error as { code?: string }).code === "OBSERVATION_BUFFER_CAPACITY_EXCEEDED");
+  assert.equal(buffer.snapshot().records.length, 1);
+});
+
 test("generator scope includes cancellation cleanup and does not leak into the consumer", async () => {
   const scope = new RuntimeObservation();
   let cleaned = false;

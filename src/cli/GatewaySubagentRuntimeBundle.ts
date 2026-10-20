@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import {
   AgentRegistry,
   SubagentSessionHost,
@@ -80,16 +81,19 @@ export class GatewaySubagentRuntimeBundle {
     try {
       await this.manager.dispose(reason);
     } catch (error) {
+      logCaughtError("cli/GatewaySubagentRuntimeBundle.GatewaySubagentRuntimeBundle.disposeResources:82", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(error);
     }
     try {
       await this.providers.dispose();
     } catch (error) {
+      logCaughtError("cli/GatewaySubagentRuntimeBundle.GatewaySubagentRuntimeBundle.disposeResources:87", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(error);
     }
     try {
       await this.agents.dispose();
     } catch (error) {
+      logCaughtError("cli/GatewaySubagentRuntimeBundle.GatewaySubagentRuntimeBundle.disposeResources:92", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(error);
     }
     if (failures.length === 1) throw failures[0];

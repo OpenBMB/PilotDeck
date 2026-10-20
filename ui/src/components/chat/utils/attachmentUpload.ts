@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { postFormDataWithProgress } from '../../../utils/uploadFormData';
 import { authenticatedFetch } from '../../../utils/api';
 
@@ -67,7 +68,7 @@ function uploadError(record: Partial<AttachmentUploadRecord>, fallback: string):
 }
 
 async function readJson(response: Response): Promise<Record<string, any>> {
-  return response.json().catch(() => ({}));
+  return response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/chat/utils/attachmentUpload.ts:70", __pilotdeckCaught); return  ({}); });
 }
 
 async function readSse(
@@ -176,7 +177,7 @@ export async function uploadAttachmentBatch({
         }
       });
     }
-  } catch (error) {
+  } catch (error) { logUiCatch("ui/src/components/chat/utils/attachmentUpload.ts:180", error);
     if (signal.aborted) throw error;
     console.warn('Upload progress stream unavailable; final status will still be verified.', error);
   }
@@ -230,6 +231,7 @@ export async function uploadAttachmentBatch({
 
   if (eventsTask) {
     void eventsTask.catch((error) => {
+      logUiCatch('ui.upload.progress-stream', error);
       if (!signal.aborted) {
         console.warn('Upload progress stream ended unexpectedly.', error);
       }

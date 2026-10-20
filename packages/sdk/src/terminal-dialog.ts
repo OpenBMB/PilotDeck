@@ -1,3 +1,4 @@
+import { logCaughtError } from "./catch-logging.js";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
@@ -95,6 +96,7 @@ export async function renderTerminalUserDialog(
         return cancelled("terminal dialog renderer does not handle native elicitation");
     }
   } catch (error) {
+    logCaughtError("terminal-dialog.renderTerminalUserDialog:97", error, () => error instanceof Error && error.name === "AbortError" ? "debug" : "warn", () => ({ requestId: request?.requestId }));
     if (signal.aborted || isAbortError(error)) return cancelled("terminal dialog was aborted");
     const message = error instanceof Error ? error.message : String(error);
     io.write(`PilotDeck dialog cancelled: ${message}`);
@@ -110,6 +112,7 @@ export function createNodeTerminalDialogIO(): PilotDeckTerminalDialogIO {
       try {
         return await terminal.question(prompt, { signal: options.signal });
       } catch (error) {
+        logCaughtError("terminal-dialog.createNodeTerminalDialogIO.ask:112", error, () => error instanceof Error && error.name === "AbortError" ? "debug" : "warn", {});
         if (isAbortError(error)) return undefined;
         throw error;
       } finally {
@@ -249,7 +252,8 @@ function getTerminalFormValidator(schema: PilotDeckUserDialogFormSchema): Valida
     const validator = ajv.compile(schema);
     formValidators.set(schema, validator);
     return validator;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("terminal-dialog.getTerminalFormValidator:252", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     // A valid Gateway form can still use a local extension unknown to this
     // package. Do not reject it client-side: Gateway will validate it.
     formValidators.set(schema, null);
@@ -518,7 +522,8 @@ function validateString(value: string, schema: PilotDeckUserDialogFormFieldSchem
   if (typeof schema.pattern === "string") {
     try {
       if (!(new RegExp(schema.pattern)).test(value)) return "The value does not match the required pattern.";
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("terminal-dialog.validateString:521", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Gateway performs the authoritative schema validation. A malformed
       // local regex should not make the renderer manufacture a different rule.
     }
@@ -555,7 +560,8 @@ function cancelled(reason: string): PilotDeckUserDialogResult {
 function parseJson(value: string): unknown | undefined {
   try {
     return JSON.parse(value);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("terminal-dialog.parseJson:558", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return undefined;
   }
 }

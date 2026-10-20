@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type {
   HookExecutionEventSubscription,
   PilotDeckHookExecutionEventHandler,
@@ -109,9 +110,11 @@ export class GatewaySessionLiveProjectionBundle {
       ]));
       this.attached = true;
     } catch (error) {
+      logCaughtError("gateway/GatewaySessionLiveProjectionBundle.GatewaySessionLiveProjectionBundle.attach:111", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
       try {
         disposeSubscriptions([taskSubscription, hookSubscription, projectionSubscription]);
       } catch (disposeError) {
+        logCaughtError("gateway/GatewaySessionLiveProjectionBundle.GatewaySessionLiveProjectionBundle.attach:114", disposeError, () => disposeError instanceof Error && (disposeError.name === "AbortError" || disposeError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
         throw new AggregateError(
           [error, disposeError],
           "Failed to attach Gateway session live projections.",
@@ -155,6 +158,7 @@ function disposeSubscriptions(
     try {
       subscription?.dispose();
     } catch (error) {
+      logCaughtError("gateway/GatewaySessionLiveProjectionBundle.disposeSubscriptions:157", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       errors.push(error);
     }
   }

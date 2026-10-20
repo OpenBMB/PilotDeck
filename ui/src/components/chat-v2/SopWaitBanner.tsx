@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CirclePause, Loader2, RefreshCw } from 'lucide-react';
 
@@ -84,6 +85,7 @@ export default function SopWaitBanner({
       setStatus(nextStatus);
       onWaitKind?.(nextStatus?.wait?.kind ?? null);
     } catch (error) {
+      logUiCatch("ui.ui/src/components/chat-v2/SopWaitBanner.tsx:86", error);
       if (requestId !== statusRequestRef.current) return;
       setStatus(null);
       onWaitKind?.(null);
@@ -124,6 +126,7 @@ export default function SopWaitBanner({
       writeDraft(draftKey, '');
       onPrepared(result.message);
     } catch (error) {
+      logUiCatch("ui.ui/src/components/chat-v2/SopWaitBanner.tsx:126", error);
       onError(error instanceof Error ? error.message : String(error));
       await loadStatus();
     } finally {
@@ -197,7 +200,8 @@ function isSopStatus(value: unknown): value is SopStatus {
 
 function readDraft(key: string | null): string {
   if (!key) return '';
-  try { return window.sessionStorage.getItem(key) ?? ''; } catch { return ''; }
+  try { return window.sessionStorage.getItem(key) ?? ''; } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/SopWaitBanner.tsx:200", __pilotdeckCaught); return ''; }
 }
 
 function writeDraft(key: string | null, value: string): void {
@@ -205,14 +209,16 @@ function writeDraft(key: string | null, value: string): void {
   try {
     if (value) window.sessionStorage.setItem(key, value);
     else window.sessionStorage.removeItem(key);
-  } catch { /* Session storage is optional draft persistence. */ }
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/SopWaitBanner.tsx:208", __pilotdeckCaught); /* Session storage is optional draft persistence. */ }
 }
 
 async function responseMessage(response: Response, fallback: string): Promise<string> {
   try {
     const body = await response.clone().json();
     if (typeof body?.error?.message === 'string') return body.error.message;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/SopWaitBanner.tsx:215", __pilotdeckCaught);
     // Use the stable fallback for non-JSON proxy failures.
   }
   return fallback;

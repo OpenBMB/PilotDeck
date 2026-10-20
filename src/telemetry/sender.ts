@@ -6,6 +6,7 @@ import type {
   TelemetryConfig,
   TelemetrySenderMetrics,
 } from "./types.js";
+import { logCatch } from "./catchLog.js";
 
 type TelemetrySenderDeps = {
   fetchImpl?: typeof fetch;
@@ -88,7 +89,8 @@ export class TelemetrySender {
           await this.sendBatch(batch.map((item) => item.event));
           this.metrics.sent += batch.length;
           this.metrics.lastSuccessAt = new Date().toISOString();
-        } catch {
+        } catch (error) {
+          logCatch("warn", "telemetry.flush.send_batch", error);
           this.metrics.sendFailures += 1;
           for (const item of batch) {
             if (item.attempts + 1 > this.config.maxRetries) {
@@ -153,13 +155,15 @@ export class TelemetrySender {
               attempts: Math.max(0, Number(parsed.attempts) || 0),
             });
           }
-        } catch {
+        } catch (error) {
+          logCatch("debug", "telemetry.queue.restore_line", error);
           // Ignore malformed lines.
         }
       }
       this.syncQueueDepth();
       // Keep the queue file on disk; it will be overwritten on clean shutdown.
-    } catch {
+    } catch (error) {
+      logCatch("debug", "telemetry.queue.restore", error);
       // noop: file might not exist or malformed lines were ignored.
     }
   }
@@ -177,7 +181,8 @@ export class TelemetrySender {
         `${lines.join("\n")}\n`,
         "utf8",
       );
-    } catch {
+    } catch (error) {
+      logCatch("warn", "telemetry.queue.persist", error);
       // noop
     }
   }

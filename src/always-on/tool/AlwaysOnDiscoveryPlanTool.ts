@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
 import type { PilotDeckToolDefinition } from "../../tool/protocol/types.js";
@@ -78,6 +79,7 @@ export function createAlwaysOnDiscoveryPlanTool(
       try {
         parsed = parsePlanMarkdown(input.content, options.contract);
       } catch (error) {
+        logCaughtError("src/always-on/tool/AlwaysOnDiscoveryPlanTool.ts:80 createAlwaysOnDiscoveryPlanTool", error, { sessionId: context.sessionId, turnId: context.turnId });
         if (error instanceof AlwaysOnError) {
           throw new PilotDeckToolRuntimeError(
             "tool_execution_failed",

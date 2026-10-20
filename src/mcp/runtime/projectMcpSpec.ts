@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +12,7 @@ export const PILOTDECK_FUNASR_INSTALL_COMMAND_MARKER = "__PILOTDECK_FUNASR_INSTA
 export const PILOTDECK_PLAYWRIGHT_MCP_ENTRYPOINT_MARKER = "__PILOTDECK_PLAYWRIGHT_MCP_ENTRYPOINT__";
 
 const MODULE_DIR = (() => {
-  try { return resolve(fileURLToPath(import.meta.url), ".."); } catch { return resolve(process.cwd()); }
+  try { return resolve(fileURLToPath(import.meta.url), ".."); } catch (caughtError) { logCatch("debug", "mcp.runtime.projectMcpSpec.MODULE_DIR.catch14", caughtError);  return resolve(process.cwd()); }
 })();
 
 function findPackageRoot(start: string): string {

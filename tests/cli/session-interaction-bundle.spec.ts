@@ -15,6 +15,7 @@ import { ToolRegistry, type ShellPort } from "../../src/tool/index.js";
 import {
   SessionInteractionBundle,
   type GatewaySessionInteractionFacade,
+  type SessionInteractionBundleOptions,
 } from "../../src/cli/SessionInteractionBundle.js";
 
 const shell: ShellPort = {
@@ -139,12 +140,12 @@ test("failed scope attachment rolls the permission callback back", async () => {
       throw new Error("scope already closed");
     },
   }), /scope already closed/);
-  await bundle.lifecycle.dispatch({
+  await assert.rejects(bundle.lifecycle.dispatch({
     event: "PermissionRequest",
     baseInput: { sessionId: "session-interactive", transcriptPath: "", cwd: "/workspace" },
     payload: { toolName: "write_file", toolCallId: "call-rollback", toolInput: { path: "a.txt" } },
     matchQuery: "PermissionRequest",
-  });
+  }), /draining|disposed/);
   assert.equal(gateway.events.length, 0);
   assert.equal(gateway.permissionBus.pendingCount("session-interactive"), 0);
 });
@@ -179,10 +180,95 @@ test("scope disposal releases callback registration and the owned Gateway channe
   assert.equal(gateway.events.length, 0);
 });
 
+test("E-08 composition keeps shared observers until every hook runtime drains", async () => {
+  const gateway = createGatewayFacade(() => true);
+  const started = new Set<string>();
+  const releases = new Map<string, () => void>();
+  let allStarted!: () => void;
+  const ready = new Promise<void>((resolve) => { allStarted = resolve; });
+  let configHandler: ((payload: { changedPaths: string[]; changeClasses: string[] }) => void) | undefined;
+  const facade: GatewaySessionInteractionFacade = {
+    ...gateway.facade,
+    registerConfigChangeHandler(handler) {
+      configHandler = handler;
+      return () => { configHandler = undefined; };
+    },
+  };
+  const bundle = createBundle({
+    profile: "headless", gateway: facade,
+    sdkHooks: { url: "http://hooks.test", events: { PreToolUse: [{}], ConfigChange: [{}], FileChanged: [{}] } },
+    networkFetch: async (url) => {
+      const event = new URL(String(url)).searchParams.get("event")!;
+      await new Promise<void>((resolve) => {
+        releases.set(event, resolve);
+        started.add(event);
+        if (started.size === 3) allStarted();
+      });
+      return new Response("{}");
+    },
+  });
+  const effects: Array<() => void | Promise<void>> = [];
+  bundle.attach({ own(dispose) { effects.push(dispose); } });
+  assert.deepEqual(bundle.moduleAssemblyRecords.map((record) => record.instanceId), [
+    "session-hooks:event-bus", "session-hooks:main", "session-hooks:config-change", "session-hooks:file-changed",
+  ]);
+  assert.ok(bundle.moduleAssemblyRecords.every((record) => record.scope.id === "session-interactive"));
+  assert.equal(Object.isFrozen(bundle.moduleAssemblyRecords[0]!.lifecycle), true);
+  const events: string[] = [];
+  const observer = bundle.lifecycle.subscribeHookExecutionEvents((event) => events.push(`${event.hookEvent}:${event.type}`));
+  const main = bundle.lifecycle.dispatch({
+    event: "PreToolUse", baseInput: { sessionId: "session-interactive", cwd: "/workspace", transcriptPath: "" },
+    payload: {},
+  });
+  configHandler!({ changedPaths: ["settings.json"], changeClasses: ["hooks"] });
+  const file = bundle.fileUpdateNotifier!.didSave!({
+    relativePath: "a.txt", absolutePath: "/workspace/a.txt", root: "/workspace",
+    previousContent: null, content: "text",
+  });
+  await ready;
+  let disposed = false;
+  const disposal = Promise.all(effects.reverse().map((dispose) => dispose())).then(() => { disposed = true; });
+  releases.get("PreToolUse")!();
+  await main;
+  assert.equal(disposed, false);
+  releases.get("ConfigChange")!();
+  releases.get("FileChanged")!();
+  await file;
+  await disposal;
+  assert.equal(configHandler, undefined);
+  assert.equal(observer.active, false);
+  assert.deepEqual(events.filter((event) => event.endsWith(":response")).sort(), [
+    "ConfigChange:response", "FileChanged:response", "PreToolUse:response",
+  ]);
+});
+
+test("E-08 failed attachment rolls back the shared bus and all hook runtimes", async () => {
+  const gateway = createGatewayFacade(() => true);
+  let removed = 0;
+  const bundle = createBundle({
+    profile: "headless", gateway: {
+      ...gateway.facade,
+      registerConfigChangeHandler: () => () => { removed += 1; },
+    },
+    sdkHooks: { url: "http://hooks.test", events: { ConfigChange: [{}], FileChanged: [{}] } },
+  });
+  const observer = bundle.lifecycle.subscribeHookExecutionEvents(() => {});
+  assert.throws(() => bundle.attach({ own() { throw new Error("scope closed"); } }), /scope closed/);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(removed, 1);
+  assert.equal(observer.active, false);
+  await assert.rejects(bundle.lifecycle.dispatch({
+    event: "PreToolUse", baseInput: { sessionId: "session-interactive", cwd: "/workspace", transcriptPath: "" },
+    payload: {},
+  }), /disposed/);
+});
+
 function createBundle(input: {
   profile: "interactive" | "headless" | "disabled";
   canPrompt?: boolean;
   gateway?: GatewaySessionInteractionFacade;
+  sdkHooks?: SessionInteractionBundleOptions["sdkHooks"];
+  networkFetch?: typeof fetch;
 }): SessionInteractionBundle {
   const profile = resolveInteractionProfile(input.profile);
   return new SessionInteractionBundle({
@@ -194,6 +280,8 @@ function createBundle(input: {
     shell,
     projectRoot: "/workspace",
     gateway: input.gateway,
+    sdkHooks: input.sdkHooks,
+    networkFetch: input.networkFetch,
   });
 }
 

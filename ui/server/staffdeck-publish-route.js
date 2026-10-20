@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 import { resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { parse as parseYaml } from 'yaml';
@@ -10,7 +11,7 @@ const sameOwner = (a, b) => ['tenantId', 'actorUserId', 'agentId', 'credentialId
 
 async function serialize(path, action) {
   const previous = queues.get(path) ?? Promise.resolve();
-  const current = previous.catch(() => {}).then(action);
+  const current = previous.catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/staffdeck-publish-route.js:14", __pilotdeckCaught); }).then(action);
   queues.set(path, current);
   try { return await current; }
   finally { if (queues.get(path) === current) queues.delete(path); }
@@ -35,6 +36,7 @@ async function readReceipts(store, path) {
     if (!record(receipt) || !record(receipt.receipts)) throw Object.assign(new Error('Invalid publish receipts'), { code: 'SOP_RUNTIME_RECEIPT_INVALID' });
     return receipt;
   } catch (error) {
+      logUiServerCatch("ui.ui/server/staffdeck-publish-route.js:37", error);
     if (error.code === 'ENOENT') return { receipts: {} };
     throw error;
   }
@@ -72,7 +74,8 @@ export function createStaffDeckPublishRoute({ getGateway, bundleStore = createAt
           receipts.receipts[receiptKey(owner, sopId)] = { owner: structuredClone(owner), sopId, runtime: persisted };
           await receiptStore.write(receiptPath, receipts);
           runtime.receiptPersisted = true;
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/staffdeck-publish-route.js:75", __pilotdeckCaught);
           runtime.receiptFailure = { code: 'SOP_RUNTIME_RECEIPT_FAILED' };
         }
         return { ...publicResult, runtime };
@@ -86,7 +89,8 @@ export function createStaffDeckPublishRoute({ getGateway, bundleStore = createAt
         const stored = await readReceipts(receiptStore, runtimeBinding.definitionsPath + '.publish-receipts.json');
         return { receipts: Object.values(stored.receipts).filter(receipt => record(receipt) && sameOwner(receipt.owner, owner))
           .map(receipt => ({ sopId: receipt.sopId, ...receipt.runtime })) };
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/staffdeck-publish-route.js:89", __pilotdeckCaught);
         return { receipts: [], failure: { code: 'SOP_RUNTIME_RECEIPT_READ_FAILED' } };
       }
     },

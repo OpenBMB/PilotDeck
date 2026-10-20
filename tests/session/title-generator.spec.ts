@@ -110,3 +110,28 @@ test("system language checks every locale candidate and rejects und", () => {
 function textResponse(text: string): CanonicalModelResponse {
   return { content: [{ type: "text", text }] } as CanonicalModelResponse;
 }
+
+for (const aggregate of [false, true]) {
+  test(`ordinary title failure remains best effort with aggregate=${aggregate}`, async () => {
+    const original = aggregate ? new AggregateError([new Error("ordinary provider failure")]) : new Error("ordinary provider failure");
+    const generator = createSessionTitleGenerator({
+      agentModel: { id: "default", provider: "test", model: "model" },
+      modelRuntime: { async complete() { throw original; } },
+    });
+    assert.equal(await generator({ text: "task", sessionId: "s", turnId: "t", signal: new AbortController().signal }), null);
+  });
+
+  test(`cancelled title preserves the original error with aggregate=${aggregate}`, async () => {
+    const controller = new AbortController();
+    const original = aggregate ? new AggregateError([new Error("cancelled"), new Error("cleanup failed")]) : new Error("cancelled");
+    const generator = createSessionTitleGenerator({
+      agentModel: { id: "default", provider: "test", model: "model" },
+      modelRuntime: { async complete(_request, options) {
+        controller.abort("session_closed");
+        assert.equal(options?.signal?.aborted, true);
+        throw original;
+      } },
+    });
+    await assert.rejects(generator({ text: "task", sessionId: "s", turnId: "t", signal: controller.signal }), error => error === original);
+  });
+}

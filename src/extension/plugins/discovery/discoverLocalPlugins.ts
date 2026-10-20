@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { PilotDeckPluginSourceKind } from "../protocol/plugin.js";
@@ -15,7 +16,8 @@ export async function discoverPluginPaths(
     let entries: string[];
     try {
       entries = await readdir(directory.path);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverPluginPaths:18", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       continue;
     }
 
@@ -25,7 +27,8 @@ export async function discoverPluginPaths(
         if ((await stat(pluginPath)).isDirectory()) {
           discovered.push({ path: pluginPath, source: directory.source });
         }
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverPluginPaths:28", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
         continue;
       }
     }
@@ -45,7 +48,8 @@ export async function discoverSkillPaths(
     let entries: string[];
     try {
       entries = await readdir(directory.path);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverSkillPaths:48", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       continue;
     }
     for (const entry of entries) {
@@ -56,7 +60,8 @@ export async function discoverSkillPaths(
         if (files.some((f) => /^skill\.md$/i.test(f))) {
           discovered.push({ path: skillDir, source: directory.source });
         }
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverSkillPaths:59", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
         continue;
       }
     }

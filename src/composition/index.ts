@@ -1,5 +1,16 @@
 export { HttpModuleClient, type ModuleCallInput } from "./HttpModuleClient.js";
 export {
+  assembleModules,
+  validateModuleAssembly,
+  type ModuleAssemblyRecord,
+  type ModuleAssemblyDefinition,
+  type ModuleAssemblyInstance,
+  type ModuleAssemblyScope,
+  type ModuleAssemblyPort,
+  type ModuleAssemblyDependency,
+  type ModuleAssemblyCapability,
+} from "./moduleAssembly.js";
+export {
   composeToolPorts,
   createRuntimeModulePorts,
   type ResolvedRuntimeModulePorts,

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 /**
  * Project / session metadata layer (PilotDeck-only).
  *
@@ -53,11 +54,13 @@ async function detectTaskMaster(projectPath) {
         try {
             await fs.access(path.join(taskMasterDir, 'tasks/tasks.json'));
             tasksJson = true;
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/projects.js:56", __pilotdeckCaught);
             tasksJson = false;
         }
         return { hasTaskmaster: true, hasTasksJson: tasksJson };
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/projects.js:60", __pilotdeckCaught);
         return { hasTaskmaster: false };
     }
 }
@@ -136,7 +139,8 @@ async function readMarkedProjectPaths() {
     let entries = [];
     try {
         entries = await fs.readdir(projectsDir, { withFileTypes: true });
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/projects.js:139", __pilotdeckCaught);
         return result;
     }
     for (const entry of entries) {
@@ -146,7 +150,8 @@ async function readMarkedProjectPaths() {
             const raw = await fs.readFile(cwdFile, 'utf8');
             const cwd = raw.trim();
             if (cwd) result.set(entry.name, cwd);
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/projects.js:149", __pilotdeckCaught);
             // No marker — listProjects can still surface this project via
             // its heuristic decoder when the path is unambiguous.
         }
@@ -158,7 +163,8 @@ async function readProjectCreatedAt(projectId) {
     try {
         const stats = await fs.stat(path.join(resolvePilotHome(process.env), 'projects', projectId));
         return stats.birthtimeMs || stats.ctimeMs;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/projects.js:161", __pilotdeckCaught);
         return undefined;
     }
 }
@@ -235,6 +241,7 @@ async function getProjects(progressCallback = null) {
                 (gateway) => gateway.listSessions({ projectKey: fullPath, limit: 5 }),
             );
         } catch (error) {
+      logUiServerCatch("ui.ui/server/projects.js:237", error);
             if (isGatewayUnavailableError(error)) throw error;
             sessionsResult = { sessions: [] };
             sessionPreviewSucceeded = false;
@@ -249,9 +256,9 @@ async function getProjects(progressCallback = null) {
         );
         const projectCreatedAt = project.createdAt ?? await readProjectCreatedAt(name);
 
-        const taskmaster = await detectTaskMaster(fullPath).catch(() => ({
+        const taskmaster = await detectTaskMaster(fullPath).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/projects.js:252", __pilotdeckCaught); return  ({
             hasTaskmaster: false,
-        }));
+        }); });
 
         result.push({
             name,
@@ -311,7 +318,7 @@ async function getProjects(progressCallback = null) {
             (gateway) => gateway.listSessions({ projectKey: generalHome, limit: 5 }),
         )
             .then((sessionsResult) => ({ sessionsResult, succeeded: true }))
-            .catch((error) => {
+            .catch((error) => { logUiServerCatch("ui/server/projects.js:317", error);
                 if (isGatewayUnavailableError(error)) throw error;
                 return { sessionsResult: { sessions: [] }, succeeded: false };
             });
@@ -319,7 +326,7 @@ async function getProjects(progressCallback = null) {
             (gateway) => gateway.describeProject({ projectKey: generalHome }),
         )
             .then((summary) => ({ summary, succeeded: true }))
-            .catch((error) => {
+            .catch((error) => { logUiServerCatch("ui/server/projects.js:325", error);
                 if (isGatewayUnavailableError(error)) throw error;
                 return { summary: null, succeeded: false };
             });
@@ -345,6 +352,7 @@ async function getProjects(progressCallback = null) {
                 ? generalSummary?.createdAt
                 : generalSummary?.lastActivity;
     } catch (error) {
+      logUiServerCatch("ui.ui/server/projects.js:347", error);
         if (isGatewayUnavailableError(error)) throw error;
         generalSessions = [];
         generalTotal = 0;
@@ -394,13 +402,13 @@ async function getSessions(projectName, limit = 5, offset = 0) {
     const [listResult, summary] = await Promise.all([
         withPilotDeckGatewayReadRetry(
             (gateway) => gateway.listSessions({ projectKey: projectPath, limit, cursor }),
-        ).catch((error) => {
+        ).catch((error) => { logUiServerCatch("ui/server/projects.js:403", error);
             if (isGatewayUnavailableError(error)) throw error;
             return { sessions: [] };
         }),
         withPilotDeckGatewayReadRetry(
             (gateway) => gateway.describeProject({ projectKey: projectPath }),
-        ).catch((error) => {
+        ).catch((error) => { logUiServerCatch("ui/server/projects.js:409", error);
             if (isGatewayUnavailableError(error)) throw error;
             return null;
         }),
@@ -500,6 +508,7 @@ async function allocateProjectIdForPath(absolutePath, pilotHome) {
     try {
         await fs.access(legacyDir);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/projects.js:502", error);
         if (error?.code === 'ENOENT') {
             return legacyId;
         }
@@ -513,6 +522,7 @@ async function allocateProjectIdForPath(absolutePath, pilotHome) {
             return legacyId;
         }
     } catch (error) {
+      logUiServerCatch("ui.ui/server/projects.js:515", error);
         if (error?.code !== 'ENOENT') {
             throw error;
         }
@@ -555,6 +565,7 @@ async function deleteSession(projectName, sessionId, _options = {}) {
                 await fs.unlink(transcript);
                 removed = true;
             } catch (error) {
+      logUiServerCatch("ui.ui/server/projects.js:557", error);
                 if (error?.code !== 'ENOENT') {
                     throw error;
                 }
@@ -582,6 +593,7 @@ async function deleteProject(projectName, force = false) {
         directoryCache.delete(projectName);
         return true;
     } catch (error) {
+      logUiServerCatch("ui.ui/server/projects.js:584", error);
         if (error?.code === 'ENOENT') { deleted = true; return false; }
         throw error;
     } finally {
@@ -696,7 +708,7 @@ async function searchConversations(query, limit = 50, onProjectResult = null, si
                         scannedProjects: index + 1,
                         totalProjects: projects.length,
                     }),
-                ).catch(() => undefined);
+                ).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/projects.js:692", __pilotdeckCaught); return  undefined; });
             }
             if (totalMatches >= limit) break;
         }

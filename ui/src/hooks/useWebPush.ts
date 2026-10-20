@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useCallback, useEffect, useState } from 'react';
 import { authenticatedFetch } from '../utils/api';
 
@@ -38,7 +39,7 @@ export function useWebPush(): WebPushState {
       registration.pushManager.getSubscription().then((sub) => {
         setIsSubscribed(sub !== null);
       });
-    }).catch(() => {
+    }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/hooks/useWebPush.ts:37", __pilotdeckCaught);
       // SW not ready yet
     });
   }, [permission]);

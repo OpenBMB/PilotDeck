@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { CronResultDelivery } from "../../../cron/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
@@ -12,13 +13,15 @@ let nodemailer: any;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   ImapFlow = require("imapflow").ImapFlow;
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/email/EmailChannel.callback:15", caughtError, "debug", {});
   // imapflow not installed — start() will warn
 }
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   nodemailer = require("nodemailer");
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/email/EmailChannel.callback:21", caughtError, "debug", {});
   // nodemailer not installed — start() will warn
 }
 
@@ -101,7 +104,8 @@ export class EmailChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
-        this.logger?.warn?.(`email: UID priming skipped: ${e}`);
+        logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.start:103", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
       }
 
       this.transporter = nodemailer.createTransport({
@@ -120,7 +124,8 @@ export class EmailChannel implements ChannelAdapter {
 
       this.logger?.info?.(`email: IMAP+SMTP connected (${imapHost} / ${smtpHost})`);
     } catch (e) {
-      this.logger?.error?.(`email: connect failed: ${e}`);
+      logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.start:122", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       await this.cleanupImap();
       this.transporter = null;
       return { stop: async () => undefined };
@@ -146,7 +151,7 @@ export class EmailChannel implements ChannelAdapter {
 
   private async cleanupImap(): Promise<void> {
     if (this.imapClient) {
-      try { await this.imapClient.logout(); } catch { /* best effort */ }
+      try { await this.imapClient.logout(); } catch (caughtError) { logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.cleanupImap:149", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
       this.imapClient = null;
     }
   }
@@ -157,7 +162,8 @@ export class EmailChannel implements ChannelAdapter {
     try {
       lock = await this.imapClient.getMailboxLock("INBOX");
     } catch (e) {
-      this.logger?.error?.(`email: failed to acquire mailbox lock: ${e}`);
+      logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.pollOnce:159", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return;
     }
     try {
@@ -180,7 +186,8 @@ export class EmailChannel implements ChannelAdapter {
               ? msg.source.toString("utf8")
               : String((msg as { source?: Buffer }).source ?? "");
           text = this.extractPlainText(raw);
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.pollOnce:183", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
           text = "[Could not decode message body]";
         }
 
@@ -189,9 +196,10 @@ export class EmailChannel implements ChannelAdapter {
         void this.handleIncoming(replyAddr, text);
       }
     } catch (e) {
-      this.logger?.error?.(`email: poll error: ${e}`);
+      logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.pollOnce:191", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
     } finally {
-      try { lock?.release?.(); } catch { /* best effort */ }
+      try { lock?.release?.(); } catch (caughtError) { logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.pollOnce:194", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
     }
   }
 
@@ -221,7 +229,8 @@ export class EmailChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`email: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.handleIncoming:223", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -247,8 +256,9 @@ export class EmailChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.handleIncoming:249", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`email: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -297,7 +307,8 @@ export class EmailChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`email: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.processMessage:299", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -321,7 +332,8 @@ export class EmailChannel implements ChannelAdapter {
       });
       return true;
     } catch (e) {
-      this.logger?.error?.(`email: sendMail failed: ${e}`);
+      logCaughtError("adapters/channel/email/EmailChannel.EmailChannel.sendReply:323", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }

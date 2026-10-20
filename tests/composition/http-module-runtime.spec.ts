@@ -11,6 +11,17 @@ import {
 import { createRuntimeModulePorts } from "../../src/composition/runtimePorts.js";
 import type { ExternalModuleBinding } from "../../src/composition/types.js";
 
+test("domain module factories reject incompatible declarations before calling a peer", () => {
+  for (const factory of [createSkillModulePort, createSkillManagementPort]) {
+    assert.throws(() => factory(binding("skills", "wrong/v1", "http://127.0.0.1:1", ["list", "read"])),
+      /modules.skills.contract/);
+    assert.throws(() => factory(binding("skills", "pilotdeck.skills/v1", "http://127.0.0.1:1", ["list"])),
+      /must include 'read'/);
+  }
+  assert.throws(() => createKnowledgeModulePort(binding("knowledge", "staffdeck.knowledge/v1", "http://127.0.0.1:1", [])),
+    /must include 'query'/);
+});
+
 test("unknown model, tool, and context implementations execute through module-http-v2", async (t) => {
   const calls: Array<{ implementationId: string; operation: string }> = [];
   const server = createServer(async (request, response) => route(request, response, calls));
@@ -338,7 +349,14 @@ test("external Model prepare disconnect after dispatch remains an unknown transp
 test("external Model stream disconnect before its first event remains an unknown transport outcome", async (t) => {
   let streamCalls = 0;
   const server = createServer(async (request, response) => {
-    if (request.method === "GET") return json(response, manifest("unknown.model", "pilotdeck.model/v1", ["stream"]));
+    if (request.method === "GET") return json(response, manifest("unknown.model", "pilotdeck.model/v1", ["prepare", "stream"]));
+    const body = await readJson(request) as Record<string, unknown>;
+    const payload = body.payload as Record<string, unknown>;
+    if (payload.operation === "prepare") return json(response, {
+      kind: "response", messageId: `response-${String(body.messageId)}`,
+      inReplyTo: body.messageId, requestId: body.requestId, ok: true,
+      payload: { prepared: { request: payload.request, provider: "remote", model: "m" } },
+    });
     streamCalls += 1;
     request.socket.destroy();
     response.destroy();
@@ -349,7 +367,7 @@ test("external Model stream disconnect before its first event remains an unknown
   if (!address || typeof address === "string") throw new Error("test server has no TCP address");
   const ports = createRuntimeModulePorts({
     modelProvider: {
-      ...binding("unknown.model", "pilotdeck.model/v1", `http://127.0.0.1:${address.port}`, ["stream"]),
+      ...binding("unknown.model", "pilotdeck.model/v1", `http://127.0.0.1:${address.port}`, ["prepare", "stream"]),
       timeoutMs: 2_000,
     },
   }, "model-stream-disconnect-session");
@@ -374,7 +392,14 @@ test("external Model stream disconnect before its first event remains an unknown
 test("external Model stream observes caller cancellation before yielding an event", async (t) => {
   let streamCalls = 0;
   const server = createServer(async (request, response) => {
-    if (request.method === "GET") return json(response, manifest("unknown.model", "pilotdeck.model/v1", ["stream"]));
+    if (request.method === "GET") return json(response, manifest("unknown.model", "pilotdeck.model/v1", ["prepare", "stream"]));
+    const body = await readJson(request) as Record<string, unknown>;
+    const payload = body.payload as Record<string, unknown>;
+    if (payload.operation === "prepare") return json(response, {
+      kind: "response", messageId: `response-${String(body.messageId)}`,
+      inReplyTo: body.messageId, requestId: body.requestId, ok: true,
+      payload: { prepared: { request: payload.request, provider: "remote", model: "m" } },
+    });
     streamCalls += 1;
     await delay(100);
     if (!response.destroyed) json(response, { ignored: true });
@@ -385,7 +410,7 @@ test("external Model stream observes caller cancellation before yielding an even
   if (!address || typeof address === "string") throw new Error("test server has no TCP address");
   const ports = createRuntimeModulePorts({
     modelProvider: {
-      ...binding("unknown.model", "pilotdeck.model/v1", `http://127.0.0.1:${address.port}`, ["stream"]),
+      ...binding("unknown.model", "pilotdeck.model/v1", `http://127.0.0.1:${address.port}`, ["prepare", "stream"]),
       timeoutMs: 2_000,
     },
   }, "model-abort-session");

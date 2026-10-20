@@ -271,6 +271,8 @@ export type CanonicalModelRequest = {
   cachePlan?: CachePlan;
 };
 
+export type CanonicalUsageMode = "snapshot" | "delta";
+
 export type CanonicalUsage = {
   inputTokens?: number;
   outputTokens?: number;
@@ -292,6 +294,8 @@ export type CanonicalFinishReason =
 export type CanonicalModelEvent =
   | {
       type: "request_started";
+      /** Original transport attempt identity, when supported by both peers. */
+      attemptId?: string;
       provider: string;
       model: string;
       providerBaseUrl?: string;
@@ -306,7 +310,7 @@ export type CanonicalModelEvent =
   | { type: "tool_call_delta"; id: string; delta: string; raw?: unknown }
   | { type: "tool_call_end"; toolCall: CanonicalToolCall; wasRepaired?: boolean; raw?: unknown }
   | { type: "message_end"; finishReason: CanonicalFinishReason; raw?: unknown }
-  | { type: "usage"; usage: CanonicalUsage; raw?: unknown }
+  | { type: "usage"; usage: CanonicalUsage; usageMode?: CanonicalUsageMode; attemptId?: string; raw?: unknown }
   | { type: "error"; error: CanonicalModelError };
 
 export type CanonicalModelResponse = {

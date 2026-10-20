@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import type { ChatAttachment } from '../types/types';
 import {
   DOCUMENT_SELECTION_ATTACHMENT_KIND,
@@ -53,7 +54,8 @@ function parseAttachmentPathNoteLine(line: string): AttachmentPathNoteFile | nul
         return null;
       }
       return { name: parsed.name, path: parsed.path };
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/attachmentNotes.ts:56", __pilotdeckCaught);
       return null;
     }
   }

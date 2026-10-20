@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { isTimelineMessage } from '../../stores/sessionTimeline';
 import { computeMerged } from '../../stores/useSessionStore';
 import { useEffect, useLayoutEffect, useMemo, useState, useRef } from 'react';
@@ -189,7 +190,7 @@ export function useSubagentMessages(
         setSnapshot({ scope, refreshKey, messages: normalized });
         setRequest({ scope, isLoading: false, error: null });
       })
-      .catch((err) => {
+      .catch((err) => { logUiCatch("ui/src/components/chat-v2/useSubagentMessages.ts:179", err);
         if (controller.signal.aborted) return;
         setRequest({ scope, isLoading: false, error: err instanceof Error ? err.message : String(err) });
       });

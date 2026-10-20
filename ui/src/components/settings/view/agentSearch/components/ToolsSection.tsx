@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { isOptionalFeatureEnabled } from "../../../../../../../src/pilot/config/optionalFeature.js";
 import { WEB_SEARCH_PROVIDERS, WEB_SEARCH_DOCS, SERPAPI_ENGINES, isSerpApiEngine } from "../../../../../../../src/pilot/config/webSearchProviders.js";
 import { useEffect, useState } from "react";
@@ -404,6 +405,7 @@ export default function ToolsSection({ config, onChange }: ToolsSectionProps) {
         );
       }
     } catch (error) {
+      logUiCatch("ui.ui/src/components/settings/view/agentSearch/components/ToolsSection.tsx:406", error);
       setTestStatus("error");
       setTestErrorKind("connection");
       setTestMessage(

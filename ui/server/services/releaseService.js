@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 // Shared release discovery. Installation policy belongs to each platform.
 export const RELEASE_REPOSITORY = 'OpenBMB/PilotDeck';
 export const RELEASE_TAG = /^v\d{4}\.\d{2}\.\d{2}(?:-r[1-9]\d*)?$/;
@@ -45,7 +46,8 @@ export async function getLatestRelease(options = {}) {
   const manifest = await requestJson(`https://github.com/${repository}/releases/latest/download/release.json`, options);
   let expectedVersion;
   try { expectedVersion = releaseVersion(manifest?.tag); }
-  catch { throw new Error('Release manifest does not match the published release.'); }
+  catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/releaseService.js:48", __pilotdeckCaught); throw new Error('Release manifest does not match the published release.'); }
   if (manifest.schemaVersion !== 1 || manifest.repository !== repository
       || !COMMIT_SHA.test(manifest.sourceSha || '')
       || manifest.version !== expectedVersion

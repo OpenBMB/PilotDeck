@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, posix, resolve } from "node:path";
@@ -240,6 +241,7 @@ export class SkillManager {
     try {
       content = await fs.readFile(skillFile, "utf8");
     } catch (e) {
+      logCaughtError("extension/skills/SkillManager.SkillManager.read:242", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
       if ((e as NodeJS.ErrnoException).code === "ENOENT") {
         throw new SkillManagerError("not_found", `SKILL.md not found at ${skillFile}.`);
       }
@@ -270,6 +272,7 @@ export class SkillManager {
       await fs.access(skillDir);
       exists = true;
     } catch (e) {
+      logCaughtError("extension/skills/SkillManager.SkillManager.create:272", e, () => (e as { code?: string } | null)?.code === "ENOENT" || (e as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
         throw e;
       }
@@ -305,6 +308,7 @@ export class SkillManager {
     try {
       await fs.rm(skillDir, { recursive: true, force: true });
     } catch (e) {
+      logCaughtError("extension/skills/SkillManager.SkillManager.delete:307", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
     return { ok: true, scope: input.scope, slug: input.slug };
@@ -337,6 +341,7 @@ export class SkillManager {
     try {
       stat = await fs.stat(resolvedSource);
     } catch (e) {
+      logCaughtError("extension/skills/SkillManager.SkillManager.import:339", e, "warn", {});
       if ((e as NodeJS.ErrnoException).code === "ENOENT") {
         throw new SkillManagerError(
           "source_missing",
@@ -353,7 +358,8 @@ export class SkillManager {
     }
     try {
       await fs.access(join(resolvedSource, "SKILL.md"));
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/skills/SkillManager.SkillManager.import:356", caughtError, "warn", {});
       throw new SkillManagerError(
         "no_skill_md",
         `Source folder does not contain a SKILL.md at the root: ${resolvedSource}`,
@@ -382,7 +388,8 @@ export class SkillManager {
     try {
       await fs.access(targetDir);
       exists = true;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/skills/SkillManager.SkillManager.import:385", caughtError, "debug", {});
       /* not present, good */
     }
     if (exists && !input.force) {
@@ -439,6 +446,7 @@ export class SkillManager {
       }
       entries = await fs.readdir(resolvedRoot, { withFileTypes: true });
     } catch (e) {
+      logCaughtError("extension/skills/SkillManager.SkillManager.scan:441", e, "warn", {});
       if (e instanceof SkillManagerError) throw e;
       if ((e as NodeJS.ErrnoException).code === "ENOENT") {
         throw new SkillManagerError("not_found", `Directory not found: ${resolvedRoot}`);
@@ -455,7 +463,8 @@ export class SkillManager {
         try {
           const target = await fs.stat(join(resolvedRoot, entry.name));
           isDir = target.isDirectory();
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("extension/skills/SkillManager.SkillManager.scan:458", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
           isDir = false;
         }
       }
@@ -583,7 +592,8 @@ function parseSkillFrontmatterWithMeta(content: string): FrontmatterParseResult 
           : {},
       usedCompatibilityFallback: false,
     };
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.parseSkillFrontmatterWithMeta:586", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     const compat = parseCompatFrontmatter(fmRaw);
     return {
       frontmatter: compat,
@@ -631,7 +641,8 @@ async function readSkillMeta(skillDir: string, scope: SkillScope): Promise<Skill
   let content: string;
   try {
     content = await fs.readFile(skillFile, "utf8");
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.readSkillMeta:634", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return null;
   }
   const fm = parseSkillFrontmatter(content);
@@ -639,7 +650,8 @@ async function readSkillMeta(skillDir: string, scope: SkillScope): Promise<Skill
   try {
     const stat = await fs.stat(skillFile);
     mtime = stat.mtimeMs;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.readSkillMeta:642", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     /* ignore */
   }
   return {
@@ -667,7 +679,8 @@ async function buildSkillScanFolder(skillDir: string, folderName: string): Promi
     await fs.access(join(skillDir, "SKILL.md"));
     hasSkillMd = true;
     meta = await readSkillMeta(skillDir, "user");
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.buildSkillScanFolder:670", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     /* no SKILL.md */
   }
 
@@ -683,11 +696,13 @@ async function buildSkillScanFolder(skillDir: string, folderName: string): Promi
             fileCount++;
             totalSize += stats.size;
           }
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("extension/skills/SkillManager.buildSkillScanFolder:686", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
           /* skip */
         }
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/skills/SkillManager.buildSkillScanFolder:690", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       /* skip */
     }
   }
@@ -708,6 +723,7 @@ async function listSkillsIn(root: string, scope: SkillScope): Promise<SkillSumma
   try {
     entries = await fs.readdir(root, { withFileTypes: true });
   } catch (e) {
+    logCaughtError("extension/skills/SkillManager.listSkillsIn:710", e, () => (e as { code?: string } | null)?.code === "ENOENT" || (e as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw e;
   }
@@ -721,7 +737,8 @@ async function listSkillsIn(root: string, scope: SkillScope): Promise<SkillSumma
       try {
         const target = await fs.stat(join(root, entry.name));
         isSkillDir = target.isDirectory();
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("extension/skills/SkillManager.listSkillsIn:724", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
         isSkillDir = false;
       }
     }
@@ -802,7 +819,8 @@ async function validateFromDisk(sourcePath: string): Promise<SkillValidationResu
   let stat: import("node:fs").Stats;
   try {
     stat = await fs.stat(sourcePath);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.validateFromDisk:805", caughtError, "warn", {});
     pushIssue(hardFails, "source_missing", `Source path does not exist: ${sourcePath}`);
     return { ok: false, hardFails, warnings, stats, frontmatter };
   }
@@ -814,7 +832,8 @@ async function validateFromDisk(sourcePath: string): Promise<SkillValidationResu
   let skillMdContent = "";
   try {
     skillMdContent = await fs.readFile(join(sourcePath, "SKILL.md"), "utf8");
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.validateFromDisk:817", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     pushIssue(hardFails, "no_skill_md", "Source folder does not contain a SKILL.md at the root.");
     return { ok: false, hardFails, warnings, stats, frontmatter };
   }
@@ -846,7 +865,8 @@ async function walkDir(
   let entries: import("node:fs").Dirent[];
   try {
     entries = await fs.readdir(dir, { withFileTypes: true });
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.walkDir:849", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     return;
   }
   for (const entry of entries) {
@@ -878,7 +898,8 @@ async function walkDir(
           `Large file: ${rel} (${(fileStat.size / 1024 / 1024).toFixed(1)} MB)`,
         );
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/skills/SkillManager.walkDir:881", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       /* unreadable, skip */
     }
     const ext = extOf(entry.name).toLowerCase();
@@ -932,7 +953,8 @@ function decodeListCursor(value: string | undefined, signature: string): number 
       throw new Error("invalid cursor");
     }
     return parsed.offset as number;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/SkillManager.decodeListCursor:935", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     throw new SkillManagerError("invalid_input", "cursor is invalid or does not match the query.");
   }
 }

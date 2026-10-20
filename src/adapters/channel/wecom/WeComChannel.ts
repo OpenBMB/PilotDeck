@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createDecipheriv, createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -252,7 +253,8 @@ export class WeComChannel implements ChannelAdapter {
       await this.connectWs();
       this.logger?.info?.(`wecom: connected to ${this.wsUrl} as bot ${this.botId}`);
     } catch (e) {
-      this.logger?.error?.(`wecom: start failed: ${e}`);
+      logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.start:254", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       this.intentionalStop = true;
       this.failPending(new Error("WeCom startup failed"));
       await this.cleanupWs();
@@ -293,7 +295,8 @@ export class WeComChannel implements ChannelAdapter {
 
     this.ws.on("message", (data: any) => {
       void this.onSocketData(data.toString()).catch((e: unknown) => {
-        this.logger?.error?.(`wecom: message handling failed: ${e}`);
+        logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.connectWs:295", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       });
     });
     this.ws.on("close", () => {
@@ -334,7 +337,7 @@ export class WeComChannel implements ChannelAdapter {
 
   private async cleanupWs(): Promise<void> {
     if (this.ws) {
-      try { this.ws.close(); } catch { /* best effort */ }
+      try { this.ws.close(); } catch (caughtError) { logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.cleanupWs:337", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
       this.ws = null;
     }
   }
@@ -419,7 +422,8 @@ export class WeComChannel implements ChannelAdapter {
           this.logger?.info?.("wecom: reconnected");
         })
         .catch((e: unknown) => {
-          this.logger?.warn?.(`wecom: reconnect failed: ${e}`);
+          logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.scheduleReconnect:417", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
           void this.cleanupWs().finally(() => this.scheduleReconnect());
         });
     }, delay);
@@ -548,7 +552,8 @@ export class WeComChannel implements ChannelAdapter {
     let payload: Record<string, unknown>;
     try {
       payload = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.onSocketData:551", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return;
     }
 
@@ -603,7 +608,8 @@ export class WeComChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(interactionKey, text, this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation, { chatType, replyToMessageId: messageId });
       } catch (e) {
-        this.logger?.error?.(`wecom: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.onBotCallback:605", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { messageId: messageId }, this.logger);
+
       }
       return;
     }
@@ -628,8 +634,9 @@ export class WeComChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.onBotCallback:630", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { messageId: messageId }, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(interactionKey, answerToken);
-        this.logger?.error?.(`wecom: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -858,7 +865,8 @@ export class WeComChannel implements ChannelAdapter {
       try {
         data = Buffer.from(String(media.base64), "base64");
       } catch (e) {
-        this.logger?.warn?.(`wecom: failed to decode inbound ${kind} base64: ${e}`);
+        logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.cacheInboundMedia:860", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
         return undefined;
       }
     } else {
@@ -868,7 +876,8 @@ export class WeComChannel implements ChannelAdapter {
         const downloaded = await this.downloadRemoteBytes(url, FILE_MAX_BYTES);
         data = downloaded.data;
       } catch (e) {
-        this.logger?.warn?.(`wecom: failed to download inbound ${kind}: ${e}`);
+        logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.cacheInboundMedia:870", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
         return undefined;
       }
     }
@@ -878,7 +887,8 @@ export class WeComChannel implements ChannelAdapter {
       try {
         data = decryptWeComBytes(data, aesKey);
       } catch (e) {
-        this.logger?.warn?.(`wecom: failed to decrypt inbound ${kind}: ${e}`);
+        logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.cacheInboundMedia:880", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
         return undefined;
       }
     }
@@ -948,7 +958,8 @@ export class WeComChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`wecom: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.processMessage:950", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", () => ({ sessionId: input?.sessionKey }), this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -1006,7 +1017,8 @@ export class WeComChannel implements ChannelAdapter {
       }
       return true;
     } catch (e) {
-      this.logger?.error?.(`wecom: sendReply failed: ${e}`);
+      logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.sendReply:1008", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }
@@ -1033,7 +1045,8 @@ export class WeComChannel implements ChannelAdapter {
           await this.sendReply(chatId, "图片结果生成成功，但发送到企业微信失败。", context);
         }
       } catch (e) {
-        this.logger?.error?.(`wecom: failed to send inline image result: ${e}`);
+        logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.sendEventMedia:1035", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", () => ({ runId: event?.runId }), this.logger);
+
         await this.sendReply(chatId, "图片结果生成成功，但发送到企业微信失败。", context);
       }
     }
@@ -1093,7 +1106,8 @@ export class WeComChannel implements ChannelAdapter {
       if (ok && options.caption) await this.sendReply(chatId, options.caption, context);
       return ok;
     } catch (e) {
-      this.logger?.error?.(`wecom: send media source failed: ${e}`);
+      logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.sendMediaSource:1095", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }
@@ -1175,7 +1189,8 @@ export class WeComChannel implements ChannelAdapter {
       }
       return true;
     } catch (e) {
-      this.logger?.error?.(`wecom: send media failed: ${e}`);
+      logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.sendPreparedMedia:1177", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }
@@ -1309,7 +1324,8 @@ export class WeComChannel implements ChannelAdapter {
         headers: { req_id: this.newReqId("ping") },
         body: {},
       });
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.sendPingFrame:1312", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Best effort heartbeat; close/error handlers drive reconnects.
     }
   }
@@ -1563,14 +1579,15 @@ async function validateWeComDeliverablePath(rawPath: string): Promise<
   let info: Awaited<ReturnType<typeof stat>>;
   try {
     info = await stat(resolvedPath);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/wecom/WeComChannel.validateWeComDeliverablePath:1566", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     return { ok: false, reason: "附件文件不存在。" };
   }
   if (!info.isFile()) {
     return { ok: false, reason: "附件路径不是普通文件。" };
   }
 
-  const realPath = await realpath(resolvedPath).catch(() => resolvedPath);
+  const realPath = await realpath(resolvedPath).catch((caughtError: unknown) => { logCaughtError("adapters/channel/wecom/WeComChannel.validateWeComDeliverablePath.realPath:1573", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return resolvedPath; });
   if (isDeniedDeliverablePath(realPath)) {
     return { ok: false, reason: "该路径位于敏感目录或敏感配置文件中。" };
   }
@@ -1654,7 +1671,8 @@ function safeFileName(value: string): string {
 function tryParseUrl(value: string): URL | undefined {
   try {
     return new URL(value);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/wecom/WeComChannel.tryParseUrl:1657", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return undefined;
   }
 }

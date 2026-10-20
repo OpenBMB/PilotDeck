@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -110,7 +111,7 @@ async function scanCommandsDirectory(dir, baseDir, namespace) {
         }
       }
     }
-  } catch (err) {
+  } catch (err) { logUiServerCatch("ui/server/routes/commands.js:114", err);
     // Directory doesn't exist or can't be accessed - this is okay
     if (err.code !== 'ENOENT' && err.code !== 'EACCES') {
       console.error(`Error scanning directory ${dir}:`, err.message);
@@ -147,7 +148,7 @@ async function scanSkillsDirectory(dir, namespace) {
       let content;
       try {
         content = await fs.readFile(skillFile, 'utf8');
-      } catch (err) {
+      } catch (err) { logUiServerCatch("ui/server/routes/commands.js:151", err);
         if (err.code !== 'ENOENT') {
           console.error(`Error reading SKILL.md at ${skillFile}:`, err.message);
         }
@@ -176,7 +177,7 @@ async function scanSkillsDirectory(dir, namespace) {
         console.error(`Error parsing skill ${skillFile}:`, err.message);
       }
     }
-  } catch (err) {
+  } catch (err) { logUiServerCatch("ui/server/routes/commands.js:180", err);
     if (err.code !== 'ENOENT' && err.code !== 'EACCES') {
       console.error(`Error scanning skills directory ${dir}:`, err.message);
     }
@@ -529,6 +530,7 @@ Custom commands can be created in:
       await fs.access(pilotDeckMdPath);
       exists = true;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/commands.js:531", err);
       // File doesn't exist
     }
 
@@ -609,6 +611,7 @@ Custom commands can be created in:
           },
         };
       } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/commands.js:611", e);
         return {
           type: 'builtin',
           action: 'update',
@@ -784,6 +787,7 @@ Custom commands can be created in:
       stdout = result.stdout || '';
       stderr = result.stderr || '';
     } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/commands.js:786", e);
       runError = e;
       stdout = e.stdout || '';
       stderr = e.stderr || '';
@@ -802,10 +806,12 @@ Custom commands can be created in:
           description: fm.description || '',
           version: fm.version || null,
         };
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/commands.js:805", __pilotdeckCaught);
         /* SKILL.md exists but unreadable/unparseable — keep installed=true */
       }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/commands.js:808", __pilotdeckCaught);
       /* SKILL.md missing — installed stays false */
     }
 
@@ -975,7 +981,7 @@ router.post('/load', async (req, res) => {
       metadata,
       content: commandContent
     });
-  } catch (error) {
+  } catch (error) { logUiServerCatch("ui/server/routes/commands.js:984", error);
     if (error.code === 'ENOENT') {
       return res.status(404).json({
         error: 'Command not found',
@@ -1123,7 +1129,7 @@ router.post('/execute', async (req, res) => {
       hasFileIncludes: processedContent.includes('@'),
       hasBashCommands: processedContent.includes('!')
     });
-  } catch (error) {
+  } catch (error) { logUiServerCatch("ui/server/routes/commands.js:1132", error);
     if (error.code === 'ENOENT') {
       return res.status(404).json({
         error: 'Command not found',

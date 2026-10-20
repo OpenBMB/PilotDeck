@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 
 type PdfReference = {
@@ -53,7 +54,8 @@ async function resolveDestinationPage(
     return pageNumber >= 1 && pageNumber <= pdfDocument.numPages
       ? pageNumber
       : null;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/code-editor/utils/pdfOutline.ts:56", __pilotdeckCaught);
     return null;
   }
 }

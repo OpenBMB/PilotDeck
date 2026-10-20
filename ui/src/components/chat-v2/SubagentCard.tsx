@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CheckCircle2, Loader2, XCircle, Bot } from 'lucide-react';
@@ -5,7 +6,8 @@ import type { ChatMessage, SessionRuntimeState } from '../chat/types/types';
 
 function parseToolInput(toolInput: unknown): Record<string, unknown> {
   if (typeof toolInput === 'string') {
-    try { return JSON.parse(toolInput); } catch { return {}; }
+    try { return JSON.parse(toolInput); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/SubagentCard.tsx:8", __pilotdeckCaught); return {}; }
   }
   return (toolInput as Record<string, unknown>) || {};
 }

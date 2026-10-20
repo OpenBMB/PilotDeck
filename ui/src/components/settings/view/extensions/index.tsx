@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { ConfirmDialog } from '../../../ui/ConfirmDialog';
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -151,6 +152,7 @@ export default function McpServersSection({
       setEditingIds({ global: null, project: null });
       setEditBackups({ global: null, project: null });
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/settings/view/extensions/index.tsx:153", caught);
       setError(
         caught instanceof Error ? caught.message : "Failed to load MCP config",
       );
@@ -210,6 +212,7 @@ export default function McpServersSection({
       await load();
       showSettingsSuccess(t("mcpConfig.saved"));
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/settings/view/extensions/index.tsx:212", caught);
       setError(
         caught instanceof Error ? caught.message : "Failed to save MCP config",
       );
@@ -282,6 +285,7 @@ export default function McpServersSection({
       await load();
       showSettingsSuccess(t("mcpConfig.removed"));
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/settings/view/extensions/index.tsx:284", caught);
       setError(
         caught instanceof Error
           ? caught.message

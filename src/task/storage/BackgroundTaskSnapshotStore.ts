@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
@@ -69,7 +70,7 @@ export class JsonFileBackgroundTaskSnapshotStore implements BackgroundTaskSnapsh
     const write = this.writeTail.then(() => this.writeCurrent());
     // A failed write must reject its caller, but later attempts still need a
     // chance to persist a newly settled task.
-    this.writeTail = write.catch(() => undefined);
+    this.writeTail = write.catch((caughtError: unknown) => { logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:72 JsonFileBackgroundTaskSnapshotStore.write", caughtError, {  }); return undefined; });
     return write;
   }
 
@@ -94,6 +95,7 @@ function loadSnapshotFile(filePath: string): PersistedBackgroundTask[] {
   try {
     text = readFileSync(filePath, "utf8");
   } catch (error) {
+    logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:96 loadSnapshotFile", error, {  }, { expected: isMissingFile(error) });
     if (isMissingFile(error)) return [];
     throw new BackgroundTaskSnapshotRecoveryError(
       `Could not read background task snapshot ${filePath}.`,
@@ -105,6 +107,7 @@ function loadSnapshotFile(filePath: string): PersistedBackgroundTask[] {
   try {
     value = JSON.parse(text);
   } catch (error) {
+    logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:107 loadSnapshotFile", error, {  });
     throw new BackgroundTaskSnapshotRecoveryError(
       `Background task snapshot ${filePath} is not valid JSON; recovery is required.`,
       { cause: error },
@@ -122,6 +125,7 @@ function loadSnapshotFile(filePath: string): PersistedBackgroundTask[] {
     try {
       snapshot = validateSnapshot(entry);
     } catch (error) {
+      logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:124 loadSnapshotFile", error, {  });
       throw new BackgroundTaskSnapshotRecoveryError(
         `Background task snapshot ${filePath} has an invalid task at index ${index}; recovery is required.`,
         { cause: error },

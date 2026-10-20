@@ -4,6 +4,41 @@
 
 全局职责与问题台账见 [模块审核台账](module-responsibilities-review.zh.md)。本协议补充现有 [runtime 契约](agent-runtime-contract.zh.md)，不替代 Module Protocol v2，不更改 AgentEvent、Transcript 提交或完成事件顺序。
 
+
+## 条款主题与唯一权威入口
+
+本索引指定每个主题的规范正文；不按章节位置、追加日期或版本标题自动覆盖规则。历史试点、方法清单、维护卡和贯穿示例用于说明或收集证据，不构成另一套规范。目标合同不等于现有 wire 或实现能力；已发布协议继续按版本协商执行。
+
+| 条款主题 | 唯一权威入口 | 其他章节的用途与边界 |
+| --- | --- | --- |
+| 状态所有权、Context/Transcript/Request、执行身份、提交与完成 | [Runtime 架构契约](agent-runtime-contract.zh.md) | 本文只作领域接入补充，不改变 owner 或完成顺序 |
+| unit 阶段、effects、排序及控制决定 | [生命周期 unit 协议](lifecycle-units.zh.md) | Loop 插件的具体阶段另按插件协议，不新增调度 owner |
+| Loop 插件 API 与默认策略 | [Loop 插件协议](agent-loop-plugins.zh.md) | 安装生效不代替阶段规则 |
+| manifest、能力与依赖 | [模块声明](#authority-manifest) | “五项协议缺口”中的 manifest 是扩展目标，不是现有 schema 证明 |
+| 方法主语义、顺序、短路、异常与取消 | [通信类型与扩展点语义](#authority-communication) | 方法表是适用性登记；模块内/跨模块补充用于细化前后置条件 |
+| 缺失、断连、卸载、替换及资源排空 | [缺失、断连、拔除与替换](#authority-replacement) | 全局四场景矩阵是每模块证据，不自行改变默认规则 |
+| 禁止重复 store/registry/retry/history | [UNI-01–08](#authority-reuse) | 各维护卡引用门禁，不复制判定规则 |
+| 实体查询权限、持久性、分页与完整性 | [实体查询合同](#authority-entity-query) | v0.2 与试点章节是历史实现边界，不将 truncated 当通用缺口语义 |
+| 持久事件迁移与重放 | [持久事件、迁移与重放](#authority-persistence) | 恢复不得重放外部副作用 |
+| 模型请求来源与重建 | [模型请求可重建](#authority-request-reconstruction) | 普通关联日志不证明精确重建 |
+| 类型来源与 wire 映射 | [类型权威与一致性闭环](#authority-types) | 较早“类型与 schema”章节按此划定范围：v2 schema 仅拥有其 wire，Gateway/ACP 各有协议来源 |
+| A2A / 挂起恢复 / Agent 组合 | [A2A](#authority-a2a)、[挂起恢复](#authority-suspension)、[Agent 组合](#authority-agent-composition)（分别对应独立主题） | 外部框架只作参考，不产生 PilotDeck 能力声明 |
+| 消息与事件投影 | [消息与事件投影契约](#authority-projection) | SDK/UI/adapter 不反向提交事实 |
+| Memory provider | [Memory 生命周期](#authority-memory) | 后文“渠道与 Memory”中的 Memory 段落仅作应用说明；不得升级 capture 为必需 turn 提交 |
+| 插件安装、启用与实际生效回执 | [插件兼容与生效合同](#authority-activation) | 管理回执不等于业务提交收据 |
+| 渠道注册与投递 | [渠道领域合同](#authority-channels)（仅渠道段落） | Memory 部分引用前述唯一入口 |
+| 扩展贡献、输入、插件状态、会话分支、展示、资源发现 | [扩展、输入与会话恢复契约](extension-session-contract.zh.md)第 2–7 节，各自负责对应主题 | 通用合同中的模板只引用专项规则 |
+| ACP 映射 | [ACP 接入契约](acp-integration-contract.zh.md) | 与 A2A 分开；目标合同不证明 ACP 已接入 |
+| 契约一致性验收 | [契约一致性验收契约](#authority-conformance) | 用例表是证据索引，不可降低验收要求 |
+| 模块职责、内部卡、跨模块边卡与问题状态 | [全局职责台账](module-responsibilities-review.zh.md) | 本文多版模板为参考；执行时统一填台账“模块内部维护卡模板 / 跨模块交互卡模板” |
+| Module Protocol v2 现行 wire | [通信约定](../pilotdeck-module-communication-sop.zh.md)与 [schema](../pilotdeck-module-protocol-v2.schema.json)（语义/结构分别负责） | 不把目标 manifest/lifecycle 自动视为已发布字段 |
+
+### 冲突登记与裁决
+
+冲突统一登记在[全局台账的文档裁决记录](module-responsibilities-review.zh.md#document-decisions)。每项包含两端条款链接、冲突主题、适用版本/scope、拟保留入口、裁决人或负责角色、结论及理由、受影响模块/测试、关闭证据。重复摘要引用该记录，不新建平行问题。
+
+同义重复由文档维护者改为引用；涉及行为变化或不兼容的冲突，在裁决前保持 pending，相关审核不能判 PASS，也不得擅自改变当前公开行为。裁决须同步权威入口和冲突处，记录适用版本，并重审受影响调用双方；新协议版本或较晚日期本身不是裁决依据。已确认的文档范围澄清见 DOC-01；实现是否符合仍单独验收。
+
 ## 1. 通用约定
 
 模块以代码中的公开 Port、注册与装配边界识别；目录和 M01–M21 审查单元不直接等同可插拔模块。每个模块维护：owner、scope、触发阶段、输入与能力、可修改状态、提交边界、取消/重试、观测字段、内部组件、依赖和验收证据。
@@ -37,9 +72,9 @@
 
 默认总缓冲 1024 条。溢出丢弃最早条目，查询保守报告 truncated；未溢出也只报告 process_local，绝不报告完整历史。查询返回副本。重启丢失记录、fork/delete/provider 全局 dispose、文件变化、真实子进程内事件目前不在试点覆盖中。
 
-## 4. SDK 契约
+## 4. SDK 接入目标（待实现）
 
-实验导出 `experimentalExecutionEntities(transport).query(sessionId)`；transport 由调用者创建和关闭。先通过既有 hello 的 capabilities 协商 `execution_entities_query`，再调用同名 Gateway 方法 `{sessionKey}`。返回 schemaVersion=1、durability=memory、completeness 和 records；SDK 校验版本、记录身份、操作/阶段及请求 session 一致性。旧端缺能力直接报不支持，不推断空历史。
+当前只有 Gateway/runtime 的进程内实体查询试点；`experimentalExecutionEntities` 尚未有 SDK 源文件或公共导出，不能作为现有 API 使用。未来 SDK 接入需先通过既有 hello 的 capabilities 协商 `execution_entities_query`，再调用同名 Gateway 方法 `{sessionKey}`，并校验 schemaVersion、durability、completeness、记录身份、操作/阶段及请求 session 一致性。旧端缺能力直接报不支持，不推断空历史。
 
 正常业务继续通过 SDK submit turn 进入既有工具/权限链。此查询不提供 SDK 选 provider、执行文件写入、恢复文件或内部 handle 的能力。当前查询覆盖 Gateway 当前进程缓冲，不提供历史持久化 SLA。WebSocket 沿用已有 Gateway 认证，未增加授权机制。
 
@@ -51,7 +86,7 @@
 | SEP-02 | 同实例身份、独立操作、重复 dispose 不重复执行 | 本地测试通过 |
 | SEP-03 | 未知结果不盲目重试、不覆盖原异常 | 注入失败测试通过 |
 | SEP-04 | 副本隔离、有界记录、缺口与非持久语义 | 测试通过 |
-| SEP-05 | SDK 能力协商、真实 WebSocket 查询 | 测试通过；Gateway 方法提供者为测试装配 |
+| SEP-05 | Gateway/runtime 能力协商、真实 WebSocket 查询 | Gateway 方法提供者为测试装配；SDK 公共导出待实现，不能宣称 SDK 验收通过 |
 | SEP-06 | createLocalGateway 实际装配后的完整 SDK 提交工具链 | 待验收；不能以 SEP-05 替代 |
 | SEP-07 | 本地和真实 Linux/nsjail 同契约验证 | 本地 FsPort 实测；真实 nsjail 阻塞，待主机/rootfs |
 | SEP-08 | 全生命周期：fork/delete、创建中取消/排空、provider shutdown | 创建中 release 排空已修复并测试；其余待实现/审核 |
@@ -70,13 +105,15 @@
 
 SessionExecutionTracking 现在仅为 provider 适配器，复用 RuntimeObservation 的 producer/sequence、trace/span、异常隔离；有当前异步作用域时保留 trace 和 parent operation。无独立日志格式或记录数组。createLocalGateway 创建共享实体 store，Session Execution 是首个真实接入源。其他实体可以使用同一 envelope；Context/Permission 测试样例不代表这些业务模块已自动迁移。
 
-通用 SDK：`experimentalEntities(transport).query({sessionId, entityType?, entityId?, operationId?})`，协商 `entities_query`。返回标准 RuntimeRecords、reasons、durability=memory、process_local/incomplete。旧 execution_entities_query 保留为同一 store 的兼容投影，不维护第二份事实。未接入的实体查不到记录不代表实体不存在。
+Gateway/runtime 试点提供 `entities_query`；`experimentalEntities(transport).query({sessionId, entityType?, entityId?, operationId?})` 仅是未来 SDK 目标，当前没有对应 SDK 源文件或公共导出。实现后应返回标准 RuntimeRecords、reasons、durability=memory、process_local/incomplete；旧 `execution_entities_query` 保留为同一 store 的兼容投影，不维护第二份事实。未接入的实体查不到记录不代表实体不存在。
 
 统一 store 有界复制、重复记录去重、身份/序号冲突标记、序号缺口识别；乱序补齐后可恢复 process_local，但不宣称历史完整。丢弃和冲突保守影响共享 store 的完整性。可注入现有 JsonlRuntimeTraceSink，并隔离 downstream emit/flush 失败；JSONL 使用原 RuntimeRecord 格式。
 
 范围限制：Gateway 默认仍是进程内查询，未自动为 session 生命周期伪造 turnId 或启用落盘。已有 TraceStore 查询侧含模型重建专用判定，尚未扩展成通用实体历史查询；持久历史、跨进程汇聚及全部领域自动接入仍待后续。不能据 JSONL 格式复用测试宣称生产历史追踪已完成。
 
 验证：通用类型共存、嵌套副本隔离基础、去重、乱序/缺口、sink 失败隔离、真实 SDK/WebSocket 通用查询、原查询兼容和现有 JSONL sink 格式复用。具体最终测试结果见全局台账。
+
+<a id="authority-reuse"></a>
 
 ## 统一机制复用审核门禁（UNI-01–UNI-08）
 
@@ -115,6 +152,8 @@ SessionExecutionTracking 现在仅为 provider 适配器，复用 RuntimeObserva
 
 本节是后续模块审核和接入的统一合同。它补充 Module Protocol v2 的业务方法和 wire 信封，不创建 v3，也不把 DSH 的动态插件树或 AgentScope 的可变 middleware state 直接引入 PilotDeck。
 
+<a id="authority-manifest"></a>
+
 ### 模块声明
 
 每个可替换模块必须提交一份 manifest 或等价的装配记录。字段含义固定如下：
@@ -134,6 +173,8 @@ SessionExecutionTracking 现在仅为 provider 适配器，复用 RuntimeObserva
 
 装配器必须先校验 manifest，再创建实例；缺少必需依赖、能力冲突、重复 owner、循环依赖或版本不兼容时失败并回滚已经完成的注册。manifest 不是授权文件，模型输入和 SDK 参数不能覆盖 host 绑定。
 
+<a id="authority-communication"></a>
+
 ### 通信类型与扩展点语义
 
 Port 或事件必须标注一种主语义；adapter 只能做序列化、传输和错误映射：
@@ -150,6 +191,8 @@ Port 或事件必须标注一种主语义；adapter 只能做序列化、传输�
 | `bail` | 产生决定性结果 | 首个决定性结果结束后续 | 未决定前的取消/失败按 owner 规则处理 |
 
 每个方法还必须声明：输入是否只读、输出是否候选、允许修改哪些实体、是否能短路、异常是否改变主流程、取消信号的接收方、重试责任、幂等键和提交收据。缺少声明时默认：输入只读、不可短路、失败传播、不可自动重试。
+
+<a id="authority-replacement"></a>
 
 ### 缺失、断连、拔除与替换
 
@@ -169,7 +212,7 @@ Port 或事件必须标注一种主语义；adapter 只能做序列化、传输�
 
 ### 类型与 schema 合同
 
-领域类型由领域模块拥有，跨模块 payload 以 Module Protocol schema 为权威运行时校验来源；Gateway、SDK 和内部 TypeScript 类型只能生成或映射该事实，不能各自扩展另一份必需字段。新增字段默认可选；未知字段按下文统一兼容规则处理；新增必需字段、枚举删除、语义改变或 wire 变化必须提升对应 contract version。未知枚举、缺少必需能力、schema 不匹配和协议版本不兼容必须返回明确错误，不能当作空结果。
+领域类型由领域模块拥有；Module Protocol schema 仅是其 v2 wire payload 的权威结构来源，Gateway 独有 wire 与 ACP 分别遵循对应协议，详见[类型权威入口](#authority-types)及 DOC-01；Gateway、SDK 和内部 TypeScript 类型只能生成或映射该事实，不能各自扩展另一份必需字段。新增字段默认可选；未知字段按下文统一兼容规则处理；新增必需字段、枚举删除、语义改变或 wire 变化必须提升对应 contract version。未知枚举、缺少必需能力、schema 不匹配和协议版本不兼容必须返回明确错误，不能当作空结果。
 
 持久事件的格式迁移由相邻版本迁移器负责，投影只能从当前逻辑事件重建；兼容 adapter 不得写第二份历史。SDK 查询与 CLI 查询必须读取同一来源，兼容输出可以裁剪字段，但必须保留 `completeness`、`reasons` 和 `result_unknown` 语义。
 
@@ -209,14 +252,16 @@ host 必须报告 `unsupported` 或追踪不完整。跨进程状态转换按稳
 | event | `emit` | event/observation | 仅持久事实由 owner | serial | sink 失败只记 gap | pending |
 | Gateway | `entities_query`, `execution_entities_query` | query | 不修改实体 | parallel | 目标分页 cursor 尚未实现；不自动补事实 | pending |
 | Gateway | `submit_turn`, `steer_turn`, `abort_turn`, `close_session`, `delete_session` | command | session/turn owner | serial | host receipt；取消排空 | pending |
-| SDK | `experimentalEntities.query` | query | 无 | parallel | 透传 completeness/reasons | pending |
+| SDK | 未来 `experimentalEntities.query` | query | 无 | parallel | 待实现后透传 completeness/reasons | pending |
 | Session Execution Provider | `probe`, `createSession`, `stop`, `dispose`, `forkSession`, `deleteSessionStorage` | command/query | sandbox provider | serial；排空 | lease receipt；result_unknown | pilot pending |
 
 默认规则：未登记方法不可短路、失败传播、不可自动重试；有副作用的方法不得因未登记而被归为 query。新增方法未登记不得激活，既有方法保持原语义并标记待审核。
 
+<a id="authority-entity-query"></a>
+
 ### 实体查询合同
 
-**当前实现**：通用查询按 sessionId、entityType、entityId、operationId 过滤，返回 memory 和 process_local/incomplete；尚无通用持久查询或 cursor/limit 分页。
+**当前实现**：Gateway/runtime 试点按 sessionId、entityType、entityId、operationId 过滤，返回 memory 和 process_local/incomplete；SDK 公共查询导出尚不存在，且尚无通用持久查询或 cursor/limit 分页。
 
 **规范要求／待实现**：查询扩展须定义 actor/project/session 范围及 cursor、limit，字段与 wire 映射经版本协商后提供，不是当前 API 承诺。
 Gateway 负责校验 host 绑定的 project/session；跨 session、project 或 tenant 默认拒绝，只有显式
@@ -276,12 +321,16 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 - 跨模块：以现有 wire schema 为运行时边界来源，Gateway/SDK 显式映射领域类型。可选未知字段可忽略，声明透传的扩展字段保留但不执行；未知枚举、必需字段缺失、版本冲突及必需能力缺失必须明确失败。破坏性语义或字段变更升级对应契约版本，不只改 TypeScript。
 - 验收：新旧 peer 双向兼容、未知字段/枚举和能力不足均有预期响应；文档中的目标字段在实现协商之前不得进入现有必需输入。
 
+<a id="authority-persistence"></a>
+
 ### 持久事件、迁移与重放
 
 - 模块内：持久 owner 定义格式版本及相邻版本迁移链，校验后产出当前逻辑事件。只读打开只作内存转换；写入升级先完整验证，再独占发布新版本，保留原始历史。迁移失败不发布半成品，未来格式明确拒绝。
 - 投影声明事件来源、定义版本、处理水位和缓存版本；定义或来源变化时失效并从权威事实重建，不能让缓存反写历史。迁移与中断尾部修复分别声明，查询不自动补写修复事实。
 - 跨模块：导出声明逻辑格式和边界；恢复与 fork 明确已确认事件边界、父来源及新身份，不复制运行中的 lease/iterator。消费者必须使用对应投影定义，缺失时返回不支持或不完整，不能伪装空状态。
 - 验收：旧格式读取/升级、迁移失败重开、未来版本拒绝、重复重放、投影失效、fork 后独立写入均有确定结果；本节是待逐模块实现/核实的要求，不宣称现有迁移链完整。
+
+<a id="authority-request-reconstruction"></a>
 
 ### 模型请求可重建
 
@@ -379,6 +428,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 | 四种边界 | 分别写启动缺失、运行断连、主动卸载、实现替换；不得合并成 disabled |
 | 验收 | 双方及生产装配的证据、正常/异常预期、待实现与待验收项 |
 
+<a id="authority-a2a"></a>
+
 ### 1. A2A 适配契约
 
 **当前基线：**已有 Module Protocol v2 和 SubagentProvider；本次静态检查的 src、SDK、docs 未定位 A2A/AgentCard 实现。以下适配规范待实现、待验收。内部 sidecar 协议不等于 A2A；MCP 工具发现也不能替代 Agent Card。客户端接入和对外服务端暴露分别声明能力，支持前者不表示支持后者。
@@ -398,6 +449,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 
 **验收条件：**正常任务产物可归属；同 context 多 task 不串线；重复/断连不重复发送未知副作用；等待输入不会变成功；无取消/查询能力明确报告；本地释放与远端终态分别证明。
 
+<a id="authority-suspension"></a>
+
 ### 2. 挂起、答复与恢复契约
 
 **当前基线：**permission、interaction、steer 和 session resume 已有入口；[SDK 恢复边界](../sdk/public/concepts/sessions-and-runs.zh.md) 明确重启不恢复 active turn/tool promise。统一的可序列化等待及跨模块恢复规范仍待实现、待验收，不能从 session resume 推导其已存在。
@@ -416,6 +469,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 启动无交互能力时按原权限/工具规则拒绝或取消，不自动批准；断连只影响答复交付，等待是否继续由 owner 的期限规则决定；卸载须拒绝新答复并处理现存等待，不能默默丢弃；替换仅绑定新 scope，旧等待要有显式迁移与持久确认能力才可交接。未声明期限时不隐式到期。
 
 **验收条件：**正确路由父子等待；重复、过期、冲突答复无重复效果；取消竞争结果唯一；重启后按声明恢复或明确不可恢复；原操作 unknown 不因一次答复被清除。
+
+<a id="authority-agent-composition"></a>
 
 ### 3. 可组合 Agent 执行契约
 
@@ -438,6 +493,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 
 **验收条件：**各实现跑同一最小合同；父子上下文隔离、usage 不重复；并发失败仍排空已启动项；重复启动不双执行；交互与取消送达正确子 owner；不支持能力可被调用方区分。
 
+<a id="authority-projection"></a>
+
 ### 4. 消息与事件投影契约
 
 **当前基线：**已有 CanonicalMessage、AgentEvent、timeline/blockId、GatewayAgentEventProjector 及 session projection。以下补足消费与重建规则，不改变现有消息粒度、AgentEvent 名称或完成顺序；完整覆盖待验收，新增能力待实现。
@@ -456,6 +513,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 启动缺可选进度能力仍可读取已保存结果，但不得声称完整流；断连从声明的游标/快照恢复；卸载排空已接受交付，未完成投影保持不完整；替换 projector 以同一事实源重建，不另写历史。终态与释放继续区分 loop.finished、turn.committed、turn.settled 和 delivery.drained。
 
 **验收条件：**正常事件与权威消息一致；重复不重复追加；丢失/冲突可见；快照加增量不遗漏、不重复；瞬态缺失不伪造持久事实；媒体不可用有明确降级。
+
+<a id="authority-memory"></a>
 
 ### 5. Memory provider 生命周期契约
 
@@ -478,6 +537,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 启动无可选 memory 时使用基础上下文并说明降级；断连检索可降级，写回结果未知不得盲重试；卸载停止新任务并按声明 flush/close；替换只影响新绑定，已有任务留在原 provider，记忆数据迁移另需显式能力，不能混用两个后端确认。
 
 **验收条件：**候选注入不绕过 ContextStore；迟到结果不污染已发送 Request；重复捕获无重复写入或明确不具备幂等保证且禁止自动重试；写回失败不改 turn 成功事实；关闭范围、来源不足与不支持能力可见。
+
+<a id="authority-conformance"></a>
 
 ### 6. 契约一致性验收契约
 
@@ -555,6 +616,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 
 完成事实沿用 runtime 合同：方法返回只证明该方法承诺的边界；`operation.committed` 需要对应保存确认；`turn.committed`、`turn.settled`、`delivery.drained` 分别证明最终保存、必需清理和 Gateway 交付排空。渠道发送成功不证明用户已读，Gateway 排空不证明外部平台最终送达。
 
+<a id="authority-types"></a>
+
 ### 类型权威与一致性闭环
 
 **现有基线**：Module Protocol 的实际类型/校验入口是 `src/agent/modules/protocol.ts`，Gateway 公共接口位于 `src/gateway/protocol/types.ts`，SDK 继续显式映射。当前多份定义不等于已具备自动生成闭环。
@@ -564,6 +627,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 新增/变更一个公开方法必须同步维护方法目录、输入、成功结果、错误、事件、能力门禁与兼容策略。未来检查须证明：生成产物未过期、TS/运行时 validator/schema 一致、方法有 handler、SDK/UI 映射保留未知/完整性语义。请求边界拒绝非法输入，错误结果不包装成空成功。开放 metadata 与封闭枚举分别声明，不用“忽略未知字段”放过未知操作或必需能力。
 
 本轮不新增生成器或校验代码；机器校验和公开 API 发布均待实现验收。
+
+<a id="authority-activation"></a>
 
 ### 插件兼容与生效回执
 
@@ -581,6 +646,8 @@ host authorization 才能放行。返回必须声明 `durability`（`memory`/`du
 安装仅表示文件可发现；启用表示配置选择；装配表示依赖和实例绑定；生效表示某个 scope 开始使用；卸载表示停止新绑定并释放既有资源。回执是管理结果，不是业务 CommitReceipt。每份回执必须列出插件/实现身份、配置 generation、已生效贡献、延期贡献及其 next-turn/next-session/restart 边界、restartRequired、失败/降级原因和仍绑定的 scope。
 
 默认不承诺热替换：既有 run 保留绑定；Loop 配置在后续 run 装配，代码替换需重启相应 sidecar；工具 schema/prompt 默认新 session 生效；MCP 显式重连须等待在途调用排空并重新发现。只有已声明且验证的能力才能立即生效。禁用、删除文件与运行中实例结束分开显示；不得以 installed/enabled 代替生效成功。
+
+<a id="authority-channels"></a>
 
 ### 渠道与 Memory Provider 领域合同
 

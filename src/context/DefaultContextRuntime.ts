@@ -22,6 +22,7 @@ import { NullExtensionResolver, type ExtensionResolver } from "./extension/Exten
 import type { InstructionDiscovery, InstructionScope } from "./instructions/InstructionDiscovery.js";
 import { MemoryAttachmentBuilder } from "./memory/MemoryAttachmentBuilder.js";
 import type { MemoryResolver } from "./memory/MemoryResolver.js";
+import type { MemoryModelCall } from "./memory/MemoryResolver.js";
 import { PromptAssembler } from "./prompt/PromptAssembler.js";
 import {
   PromptContributionRegistry,
@@ -41,6 +42,8 @@ import type {
   ContextToolResultResult,
   ModelContext,
 } from "./protocol/types.js";
+import { logCaughtError } from "../session/diagnostics/catchLog.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 
 export type CompactionTier = "micro" | "snip" | "full" | "emergency";
 export type { AutoCompactResult } from "./compaction/CompactionPort.js";
@@ -55,6 +58,8 @@ export type DefaultContextRuntimeOptions = {
   messageProjector?: MessageProjector;
   toolResultBudget?: ToolResultBudget;
   memoryResolver?: MemoryResolver;
+  /** Session-bound auxiliary model call used by turn-assisted memory recall. */
+  memoryModelCall?: MemoryModelCall;
   /** Dynamic runtime-context projection. Defaults to the native-compatible system prompt path. */
   runtimeContextSurface?: RuntimeContextSurface;
   /** Application-selected owner for session prompt-cache generations. */
@@ -107,6 +112,7 @@ export class DefaultContextRuntime implements ContextRuntime {
   private readonly messageProjector: MessageProjector;
   private readonly toolResultBudget?: ToolResultBudget;
   private readonly memoryResolver?: MemoryResolver;
+  private readonly memoryModelCall?: MemoryModelCall;
   private readonly memoryAttachmentBuilder?: MemoryAttachmentBuilder;
   private readonly runtimeContextSurface: RuntimeContextSurface;
   /** Legacy inspection fields retained while consumers migrate to CompactionPort. */
@@ -137,6 +143,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     this.messageProjector = options.messageProjector ?? new MessageProjector();
     this.toolResultBudget = options.toolResultBudget;
     this.memoryResolver = options.memoryResolver;
+    this.memoryModelCall = options.memoryModelCall;
     this.memoryAttachmentBuilder = options.memoryResolver
       ? new MemoryAttachmentBuilder(options.memoryResolver)
       : undefined;
@@ -308,6 +315,9 @@ export class DefaultContextRuntime implements ContextRuntime {
         projectRoot: this.projectRoot ?? input.cwd,
         recentMessages: projection.messages,
         signal: input.abortSignal,
+        ...(this.memoryModelCall ? { modelCall: this.memoryModelCall } : {}),
+        modelExecution: resolveMemoryModelExecution(input.sessionId, input.turnId, input.abortSignal),
+        modelCallRequired: true,
         timeoutMs: this.memoryRetrievalTimeoutMs,
       });
       for (const [blockIndex, block] of memory.attachments.entries()) {
@@ -370,7 +380,8 @@ export class DefaultContextRuntime implements ContextRuntime {
             `${blocks.join("\n\n")}\n</project-instructions>`,
           );
         }
-      } catch {
+      } catch (error) {
+        logCaughtError("context.instruction_discovery", error, { sessionId: input.sessionId, turnId: input.turnId }, { expected: false });
         diagnostics.push({
           code: "instruction_discovery_failed",
           severity: "warning",
@@ -442,6 +453,7 @@ export class DefaultContextRuntime implements ContextRuntime {
           })),
         );
       } catch (error) {
+        logCaughtError("context.tool_result_budget", error, { sessionId: input.sessionId, turnId: input.turnId }, { expected: false });
         diagnostics.push({
           code: "tool_result_persistence_failed",
           severity: "error",
@@ -481,9 +493,10 @@ export class DefaultContextRuntime implements ContextRuntime {
         messages: input.messages.filter((message) => !message.metadata?.forkCarryover),
         errored: input.errored,
       });
-    } catch {
+    } catch (error) {
       // Memory capture must never break the agent turn — provider already
       // swallows in EdgeClawMemoryProvider, this catch is belt-and-suspenders.
+      logCaughtError("context.memory_capture", error, { sessionId: input.sessionId, turnId: input.turnId }, { expected: false });
     }
   }
 
@@ -582,6 +595,22 @@ export class DefaultContextRuntime implements ContextRuntime {
   }
 }
 
+function resolveMemoryModelExecution(
+  sessionId: string,
+  turnId: string,
+  abortSignal?: AbortSignal,
+): import("./memory/MemoryResolver.js").MemoryModelExecution | undefined {
+  const correlation = RuntimeObservation.current()?.correlation;
+  if (!correlation?.runId || !correlation.operationId) return undefined;
+  return {
+    sessionId,
+    turnId,
+    runId: correlation.runId,
+    operationId: correlation.operationId,
+    ...(abortSignal ? { abortSignal } : {}),
+  };
+}
+
 function insertBeforeLatestUserRequest(
   messages: CanonicalMessage[],
   additions: CanonicalMessage[],
@@ -655,7 +684,7 @@ function logAutoCompactEvent(
   };
   try {
     console.warn(`[context:auto-compact] ${stage} ${JSON.stringify(payload)}`);
-  } catch {
-    console.warn(`[context:auto-compact] ${stage}`);
+  } catch (error) {
+    logCaughtError("context.auto_compact.log", error, { stage }, { expected: true });
   }
 }

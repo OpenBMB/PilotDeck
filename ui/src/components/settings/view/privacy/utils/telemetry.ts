@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 
 export function readTelemetryEnabled(raw: string): boolean {
@@ -11,7 +12,8 @@ export function readTelemetryEnabled(raw: string): boolean {
       return false;
     }
     return (telemetry as Record<string, unknown>).enabled === true;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/privacy/utils/telemetry.ts:14", __pilotdeckCaught);
     return false;
   }
 }
@@ -31,7 +33,8 @@ export function setTelemetryEnabled(raw: string, enabled: boolean): string | nul
         : {};
     config.telemetry = { ...telemetry, enabled };
     return stringifyYaml(config, { indent: 2, lineWidth: 0 });
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/privacy/utils/telemetry.ts:34", __pilotdeckCaught);
     return null;
   }
 }

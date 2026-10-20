@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 import { readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -84,7 +85,7 @@ export function createAtomicBundleStore({ parse = JSON.parse } = {}) {
         await writeFile(temporary, `${JSON.stringify(bundle)}\n`, { flag: 'wx', mode: 0o600 });
         await rename(temporary, path);
       } finally {
-        await unlink(temporary).catch(cause => { if (cause.code !== 'ENOENT') throw cause; });
+        await unlink(temporary).catch(cause => { logUiServerCatch("ui/server/staffdeck-publish-runtime.mjs:88", cause);  if (cause.code !== 'ENOENT') throw cause; });
       }
     },
   };
@@ -92,7 +93,7 @@ export function createAtomicBundleStore({ parse = JSON.parse } = {}) {
 
 async function serialize(key, action) {
   const previous = queues.get(key) ?? Promise.resolve();
-  const current = previous.catch(() => {}).then(action);
+  const current = previous.catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/staffdeck-publish-runtime.mjs:96", __pilotdeckCaught); }).then(action);
   queues.set(key, current);
   try { return await current; }
   finally { if (queues.get(key) === current) queues.delete(key); }
@@ -139,6 +140,7 @@ export function createPublishRuntimeCoordinator({ store = createAtomicBundleStor
           runtime.refreshRequested = true;
           runtime.status = 'awaiting-runtime-observation';
         } catch (cause) {
+      logUiServerCatch("ui.ui/server/staffdeck-publish-runtime.mjs:141", cause);
           runtime.status = 'failed';
           runtime.failure = { phase, code: typeof cause?.code === 'string' ? cause.code : 'SOP_RUNTIME_REFRESH_FAILED' };
           // Original cause is server-side only; it can contain endpoints or secrets.

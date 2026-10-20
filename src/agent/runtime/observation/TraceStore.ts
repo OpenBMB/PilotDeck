@@ -1,7 +1,9 @@
 import { appendFile, mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { invocationLogPath, resolveInvocationStorageConfig, type InvocationStorageConfig, type InvocationLogRecord } from "../../../storage/invocationStorage.js";
 import { RuntimeObservation, isRuntimeRecord, type RuntimeObservationSink, type RuntimeRecord } from "./RuntimeObservation.js";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../../../composition/moduleAssembly.js";
 
 export type TraceContentMode = "correlation" | "snapshot";
 export interface TraceScope { workspaceId: string; sessionId: string; turnId: string }
@@ -11,6 +13,52 @@ export interface TraceQuery {
   modelCall?: string;
   messageId?: string;
   workspaceId?: string;
+}
+
+/** Host assembly versions describe these local sources, not stored trace schemas. */
+export function traceModuleAssemblyRecords(
+  scope: { workspaceId?: string; sessionId: string; turnId?: string },
+  selection: "observation" | "sink" | "query",
+  storageEnabled: boolean,
+): readonly ModuleAssemblyRecord[] {
+  const scopeId = JSON.stringify([scope.workspaceId ?? "all-workspaces", scope.sessionId, scope.turnId ?? "all-turns"]);
+  const roles = selection === "observation"
+    ? [...(storageEnabled ? ["sink"] : []), "observation"]
+    : selection === "query" ? [...(storageEnabled ? ["trace-source", "invocation-source"] : []), "query"] : ["sink"];
+  return validateModuleAssembly(roles.map((role): ModuleAssemblyRecord => ({
+    moduleId: `runtime-trace:${role}`, instanceId: role,
+    contract: `host.runtime-trace.${role}`, contractVersion: "1",
+    implementationId: role === "sink" ? "JsonlRuntimeTraceSink" : role === "observation" ? "RuntimeObservation"
+      : role === "query" ? "queryRuntimeTrace" : role === "trace-source" ? "runtime-trace-jsonl" : "invocation-log-jsonl",
+    scope: { kind: scope.turnId ? "turn" : "session", id: scopeId }, instancePolicy: "parallel",
+    provides: [{ port: role, version: "1", methods: role === "sink" ? ["emit", "flush", "deliver"]
+      : role === "observation" ? ["record", "flush", "deliver"] : role === "query" ? ["query"] : ["read"], capabilities: [] }],
+    requires: role === "observation" && storageEnabled
+      ? [{ providerId: "sink", port: "sink", version: "1", methods: ["emit", "flush"] }]
+      : role === "query" && storageEnabled ? ["trace-source", "invocation-source"].map((source) => ({
+          providerId: source, port: source, version: "1", methods: ["read"],
+        })) : [],
+    requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
+    owner: role === "sink" ? "JsonlRuntimeTraceSink" : role === "observation" ? "RuntimeObservation" : "queryRuntimeTrace",
+    state: [{ entity: "runtime.trace", field: role === "sink" ? "writeTail" : role === "observation" ? "producerSequence" : "records",
+      kind: role === "sink" || role === "observation" ? "ephemeral" : "projection",
+      source: role === "invocation-source" ? "invocation log owner" : "RuntimeRecord producers",
+      revision: "producerId/producerSequence", persistenceOwner: role === "invocation-source" ? "invocation log owner" : "JsonlRuntimeTraceSink" }],
+    lifecycle: {
+      activate: role === "sink" ? "Construct path only; first emit starts filesystem work." : "Local function or producer construction.",
+      ready: "Selected source shape validated; storage availability is not promised.",
+      stopAccepting: "Caller must stop its producers before final flush; no independent sink close API.",
+      drain: role === "sink" || role === "observation" ? "Caller awaits flush of the admitted write tail." : "Await the single read-only query.",
+      dispose: "No listener or independent service; caller releases the local object.",
+      rollback: "No acquisition at declaration validation; IO failures follow original owner semantics.",
+    },
+    observation: {
+      tracking: "incomplete", producer: "RuntimeObservation", entities: ["runtime.record"],
+      queryScope: scopeId,
+      gaps: storageEnabled ? "Collector loss, scope joins and producer watermarks retain existing limitations; observations are not receipts."
+        : "Storage disabled; query unavailable and no persisted trace history.",
+    },
+  })));
 }
 
 function part(value: string): string {
@@ -28,6 +76,7 @@ export class JsonlRuntimeTraceSink implements RuntimeObservationSink {
 
   constructor(config: InvocationStorageConfig, scope: TraceScope, readonly mode: TraceContentMode = "correlation",
     private readonly capacity = 512) {
+    traceModuleAssemblyRecords(scope, "sink", true);
     if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error("Collector capacity must be positive");
     this.path = join(config.root, "workspaces", part(scope.workspaceId), "sessions", part(scope.sessionId), "runtime", `${part(scope.turnId)}.jsonl`);
   }
@@ -43,7 +92,39 @@ export class JsonlRuntimeTraceSink implements RuntimeObservationSink {
     this.tail = this.tail.then(async () => {
       await mkdir(join(this.path, ".."), { recursive: true });
       await appendFile(this.path, `${JSON.stringify({ type: "record", mode: this.mode, record: stable })}\n`, "utf8");
-    }).catch(() => { this.failed = true; }).finally(() => { this.queued--; });
+    }).catch((error) => {
+      this.failed = true;
+      reportTraceFailure("write", error);
+    }).finally(() => { this.queued--; });
+  }
+
+  /** Await this local append only; this is not a durable settlement receipt. */
+  async deliver(record: RuntimeRecord): Promise<void> {
+    if (this.queued >= this.capacity) {
+      const prior = this.dropped.get(record.producerId);
+      this.dropped.set(record.producerId, { from: prior?.from ?? record.producerSequence, through: record.producerSequence });
+      const error = Object.assign(new Error("Runtime trace collector capacity exceeded"), { code: "RUNTIME_TRACE_CAPACITY_EXCEEDED" });
+      reportTraceFailure("deliver", error);
+      throw error;
+    }
+    let stable: RuntimeRecord;
+    try { stable = projectRecord(record, this.mode); }
+    catch (error) {
+      this.failed = true;
+      reportTraceFailure("deliver", error);
+      throw error;
+    }
+    this.queued++;
+    const append = this.tail.then(async () => {
+      await mkdir(join(this.path, ".."), { recursive: true });
+      await appendFile(this.path, `${JSON.stringify({ type: "record", mode: this.mode, record: stable })}\n`, "utf8");
+    });
+    const delivery = append.finally(() => { this.queued--; });
+    this.tail = delivery.catch((error) => {
+      this.failed = true;
+      reportTraceFailure("deliver", error);
+    });
+    await delivery;
   }
 
   async flush(): Promise<void> {
@@ -62,9 +143,12 @@ function projectRecord(record: RuntimeRecord, mode: TraceContentMode): RuntimeRe
   if (mode === "snapshot") return copy;
   const data = { ...copy.data };
   if (data.snapshot) {
-    const snapshot = data.snapshot as { contextId: string; revision: number; messages: Array<{ messageId: string; version: number }> };
+    const snapshot = object(data.snapshot);
     data.snapshot = { contextId: snapshot.contextId, revision: snapshot.revision,
-      messages: snapshot.messages.map(({ messageId, version }) => ({ messageId, version })) };
+      messages: Array.isArray(snapshot.messages) ? snapshot.messages.map(message => {
+        const reference = object(message);
+        return { messageId: reference.messageId, version: reference.version };
+      }) : undefined };
   }
   if (copy.kind === "mutation" && data.operation) {
     const operation = data.operation as { type: string; messages?: unknown[]; sources?: unknown; commitReceiptId?: string };
@@ -72,6 +156,7 @@ function projectRecord(record: RuntimeRecord, mode: TraceContentMode): RuntimeRe
       sources: operation.sources, commitReceiptId: operation.commitReceiptId };
   }
   if (copy.kind === "request") { delete data.request; delete data.messages; }
+  if (copy.name === "observation.batch") delete data.records;
   const receipt = data.receipt as { entries?: unknown[] } | undefined;
   if (receipt && copy.name === "committed_projection_failed") delete data.operation;
   return { ...copy, data };
@@ -79,6 +164,7 @@ function projectRecord(record: RuntimeRecord, mode: TraceContentMode): RuntimeRe
 
 export function createStoredRuntimeObservation(config: InvocationStorageConfig | undefined, scope: TraceScope,
   identity: { runId?: string; operationId?: string }, mode: TraceContentMode = "correlation"): RuntimeObservation {
+  traceModuleAssemblyRecords(scope, "observation", Boolean(config));
   return new RuntimeObservation({ ...identity, sessionId: scope.sessionId, turnId: scope.turnId },
     config ? new JsonlRuntimeTraceSink(config, scope, mode) : undefined);
 }
@@ -91,6 +177,7 @@ export function createTurnObservation(options: { observation?: RuntimeObservatio
 }
 
 export async function queryRuntimeTrace(config: InvocationStorageConfig | undefined, query: TraceQuery) {
+  traceModuleAssemblyRecords(query, "query", Boolean(config));
   const reasons: string[] = [];
   const records: RuntimeRecord[] = [];
   const modes = new Set<string>();
@@ -102,7 +189,7 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     for (const file of files) {
       let contents: string;
       try { contents = await readFile(join(directory, file), "utf8"); }
-      catch (error) { if (!missing(error)) reasons.push("storage_read_failed"); continue; }
+      catch (error) { reportTraceFailure("read", error); if (!missing(error)) reasons.push("storage_read_failed"); continue; }
       const fileRecords: RuntimeRecord[] = [];
       const fileReasons: string[] = [];
       const fileModes = new Set<string>();
@@ -115,7 +202,7 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
           }
           else if (value.type === "integrity" && (value.storageFailed || value.gaps?.length)) fileReasons.push("collector_loss");
           else if (value.type !== "integrity") fileReasons.push("unknown_trace_entry");
-        } catch { fileReasons.push("invalid_trace_entry"); }
+        } catch (error) { reportTraceFailure("parse", error); fileReasons.push("invalid_trace_entry"); }
       }
       if ((query.modelCall || query.messageId) && !fileRecords.some(record => matchesTarget(record, query))) continue;
       records.push(...fileRecords); reasons.push(...fileReasons); fileModes.forEach(mode => modes.add(mode));
@@ -136,17 +223,24 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     if (record.name === "observation.unsupported") reasons.push("unsupported_producer");
   }
   const all = [...unique.values()];
-  for (const record of all) if (record.name === "observation.batch" && Array.isArray(record.data.gaps)) {
-    for (const gap of record.data.gaps as Array<{ producerId: string; from: number; through: number }>) {
+  for (const record of all) if (record.name === "observation.batch") {
+    if (!Array.isArray(record.data.gaps)) { reasons.push("invalid_observation_batch"); continue; }
+    for (const value of record.data.gaps) {
+      const gap = object(value);
+      if (typeof gap.producerId !== "string" || !gap.producerId || !Number.isSafeInteger(gap.from)
+        || !Number.isSafeInteger(gap.through) || Number(gap.from) < 1 || Number(gap.through) < Number(gap.from)) {
+        reasons.push("invalid_observation_batch"); continue;
+      }
       const sequence = sequences.get(gap.producerId);
-      const retained = sequence ? [...sequence.keys()].filter(value => value >= gap.from && value <= gap.through).length : 0;
-      if (retained !== gap.through - gap.from + 1) reasons.push("producer_overflow");
+      const retained = sequence ? [...sequence.keys()].filter(value => value >= Number(gap.from) && value <= Number(gap.through)).length : 0;
+      if (retained !== Number(gap.through) - Number(gap.from) + 1) reasons.push("producer_overflow");
     }
   }
   for (const [producer, sequence] of sequences) {
     const ordered = [...sequence.keys()].sort((a, b) => a - b);
     if (ordered[0] !== 1 || ordered.some((value, index) => index > 0 && value !== ordered[index - 1] + 1)) reasons.push(`sequence_gap:${producer}`);
-    const ended = all.some(record => record.producerId === producer && record.name === "producer.ended")
+    const ended = all.some(record => record.producerId === producer && record.name === "producer.ended"
+      && record.producerSequence === ordered.at(-1))
       || all.some(record => record.name === "observation.batch" && record.data.ended === true
         && Array.isArray(record.data.producers) && record.data.producers.includes(producer));
     if (!ended) reasons.push(`producer_end_missing:${producer}`);
@@ -159,15 +253,17 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     return typeof record.data.contextId === "string" ? [record.data.contextId] : receipt?.contextId ? [receipt.contextId]
       : snapshot?.contextId ? [snapshot.contextId] : record.correlation.contextId ? [record.correlation.contextId] : [];
   }));
-  const result = query.modelCall || query.messageId ? all.filter(record => selected.includes(record)
+  let result = query.modelCall || query.messageId ? all.filter(record => selected.includes(record)
     || contextIds.has(String(record.data.contextId)) || contextIds.has(String((record.data.snapshot as { contextId?: string } | undefined)?.contextId))
     || contextIds.has(String((record.data.receipt as { contextId?: string } | undefined)?.contextId))
     || contextIds.has(String(record.correlation.contextId))) : all;
-  const providerRefs = result.filter(record => record.name === "provider.attempt.started");
   const callIds = new Set(result.flatMap(record => {
     const id = record.correlation.logicalCallId ?? record.data.logicalCallId;
     return typeof id === "string" ? [id] : [];
   }));
+  if (query.modelCall || query.messageId) result = all.filter(record => result.includes(record)
+    || callIds.has(String(record.correlation.logicalCallId ?? record.data.logicalCallId)));
+  const providerRefs = result.filter(record => record.name === "provider.attempt.started");
   const providerLogs: InvocationLogRecord[] = [];
   for (const workspace of workspaces) {
     try {
@@ -177,15 +273,17 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
         if (value.sessionId === query.sessionId && (callIds.has(value.logicalCallId)
           || providerRefs.some(record => record.data.requestLogId === value.requestLogId))) providerLogs.push(value);
       }
-    } catch (error) { if (!missing(error)) reasons.push("provider_log_read_failed"); }
+    } catch (error) { reportTraceFailure("provider-log-read", error); if (!missing(error)) reasons.push("provider_log_read_failed"); }
   }
   const providerAvailable = providerRefs.length > 0 && providerRefs.every(record => providerLogs.some(log =>
     log.requestLogId === record.data.requestLogId && log.requestId === record.correlation.requestId
     && log.attempt === record.correlation.attempt && log.logicalCallId === record.data.logicalCallId && validJson(log.requestBody)));
   if (providerLogs.some(log => !providerRefs.some(record => record.data.requestLogId === log.requestLogId))) reasons.push("provider_attempt_unobserved");
   const canonicals = result.filter(record => record.name === "request.canonical");
-  if (!canonicals.length || canonicals.some(record => !record.data.request)) reasons.push("canonical_snapshot_missing");
+  if (!canonicals.length || canonicals.some(record => !Array.isArray(object(record.data.request).messages))) reasons.push("canonical_snapshot_missing");
   for (const canonical of canonicals) {
+    if (typeof canonical.data.contextId !== "string" || !canonical.data.contextId
+      || !Number.isSafeInteger(canonical.data.revision) || Number(canonical.data.revision) < 0) reasons.push("canonical_context_missing");
     const callId = canonical.correlation.logicalCallId ?? canonical.data.logicalCallId;
     if (!providerRefs.some(record => (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId)) reasons.push("provider_attempt_missing");
   }
@@ -194,23 +292,38 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     const snapshot = record.data.snapshot as { contextId?: string } | undefined;
     return [record.data.contextId, receipt?.contextId, snapshot?.contextId].filter((id): id is string => typeof id === "string");
   }))) {
-    const initial = result.find(record => record.name === "context.initialized"
+    const initials = result.filter(record => record.name === "context.initialized"
       && (record.data.snapshot as { contextId?: string })?.contextId === contextId);
+    const initial = initials[0];
+    if (initials.some(record => !isDeepStrictEqual(record.data.snapshot, initial.data.snapshot))) reasons.push(`context_initial_conflict:${contextId}`);
     const snapshot = initial?.data.snapshot as { revision?: number; messages?: Array<{ value?: unknown }> } | undefined;
-    if (!snapshot || snapshot.revision !== 0 || !snapshot.messages?.every(message => message.value)) reasons.push(`context_snapshot_missing:${contextId}`);
+    if (!snapshot || snapshot.revision !== 0 || !hasMessageValues(snapshot.messages)) reasons.push(`context_snapshot_missing:${contextId}`);
     const mutations = result.filter(record => record.name === "operation.applied"
       && (record.data.receipt as { contextId?: string })?.contextId === contextId)
       .sort((a, b) => Number((a.data.receipt as { afterRevision: number }).afterRevision) - Number((b.data.receipt as { afterRevision: number }).afterRevision));
     let revision = 0;
+    let previousMessages: unknown = snapshot?.messages;
+    const snapshots = new Map<number, unknown>([[0, previousMessages]]);
     for (const mutation of mutations) {
       const receipt = mutation.data.receipt as { beforeRevision: number; afterRevision: number };
       const operation = mutation.data.operation as { messages?: unknown[] } | undefined;
       const applied = mutation.data.snapshot as { contextId?: string; revision?: number; messages?: Array<{ value?: unknown }> } | undefined;
       if (receipt.beforeRevision !== revision || receipt.afterRevision !== revision + 1 || !Array.isArray(operation?.messages)
-        || applied?.contextId !== contextId || applied.revision !== receipt.afterRevision || !applied.messages?.every(message => message.value)) reasons.push(`context_chain_broken:${contextId}`);
+        || applied?.contextId !== contextId || applied.revision !== receipt.afterRevision || !hasMessageValues(applied.messages)) reasons.push(`context_chain_broken:${contextId}`);
+      if (!matchesOperation(previousMessages, object(mutation.data.operation), applied?.messages)) reasons.push(`context_chain_broken:${contextId}`);
       revision = receipt.afterRevision;
+      previousMessages = applied?.messages;
+      snapshots.set(revision, previousMessages);
     }
     if (canonicals.some(record => record.data.contextId === contextId && Number(record.data.revision) > revision)) reasons.push(`context_revision_missing:${contextId}`);
+    for (const canonical of canonicals.filter(record => record.data.contextId === contextId)) {
+      const messages = snapshots.get(Number(canonical.data.revision));
+      if (!Array.isArray(messages) || (canonical.data.sources !== undefined
+        && !isDeepStrictEqual(canonical.data.sources, messages.map(message => {
+          const ref = object(message);
+          return { messageId: ref.messageId, version: ref.version };
+        })))) reasons.push(`canonical_context_mismatch:${contextId}`);
+    }
   }
   if (!modes.size || !all.length) reasons.push("trace_missing");
   if (!modes.has("snapshot") || modes.has("correlation")) reasons.push("snapshots_disabled");
@@ -231,9 +344,35 @@ function matchesTarget(record: RuntimeRecord, query: TraceQuery): boolean {
     && (!query.messageId || containsMessage(record.data, query.messageId));
 }
 
+function hasMessageValues(value: unknown): boolean {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<string>();
+  return value.every(item => {
+    const message = object(item);
+    const canonical = object(message.value);
+    if (typeof message.messageId !== "string" || !message.messageId || ids.has(message.messageId)
+      || !Number.isSafeInteger(message.version) || Number(message.version) < 1
+      || !["user", "assistant", "system", "tool"].includes(String(canonical.role)) || !Array.isArray(canonical.content)) return false;
+    ids.add(message.messageId);
+    return true;
+  });
+}
+
+function object(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+function matchesOperation(before: unknown, operation: Record<string, unknown>, after: unknown): boolean {
+  if (!Array.isArray(before) || !Array.isArray(after) || !Array.isArray(operation.messages)) return false;
+  const values = after.map(message => object(message).value);
+  if (operation.type === "append") return isDeepStrictEqual(after.slice(0, before.length), before)
+    && isDeepStrictEqual(values.slice(before.length), operation.messages);
+  return ["replace", "compact"].includes(String(operation.type)) && isDeepStrictEqual(values, operation.messages);
+}
+
 function validJson(value: unknown): boolean {
   if (typeof value !== "string" || !value) return false;
-  try { JSON.parse(value); return true; } catch { return false; }
+  try { JSON.parse(value); return true; } catch (error) { reportTraceFailure("json-validate", error); return false; }
 }
 
 function containsMessage(value: unknown, id: string): boolean {
@@ -243,6 +382,10 @@ function containsMessage(value: unknown, id: string): boolean {
   return record.messageId === id || Object.values(record).some(item => containsMessage(item, id));
 }
 async function directories(path: string): Promise<string[]> {
-  try { return await readdir(path); } catch (error) { if (missing(error)) return []; throw error; }
+  try { return await readdir(path); } catch (error) { reportTraceFailure("directory-read", error); if (missing(error)) return []; throw error; }
 }
 function missing(error: unknown): boolean { return !!error && typeof error === "object" && "code" in error && error.code === "ENOENT"; }
+function reportTraceFailure(operation: string, error: unknown): void {
+  try { process.stderr.write(`[runtime-trace:${operation}] ${error instanceof Error ? error.message : String(error)}\n`); }
+  catch { /* stderr is unavailable; never recurse through trace logging. */ }
+}

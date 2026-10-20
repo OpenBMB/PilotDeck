@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { logUiServerCatch } from "./utils/catchLog.js";
 import { createWorkspaceFileUploadHandler, createWorkspaceUploadCheckHandler } from './services/workspaceFileUpload.js';
 import { createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
 import '../../scripts/check-node-runtime.mjs';
@@ -171,6 +172,7 @@ async function requireRealProjectFilesystem(req, res, next) {
         }
         return next();
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:173", error);
         return res.status(404).json({
             error: {
                 code: 'PROJECT_NOT_FOUND',
@@ -424,7 +426,8 @@ function normalizeDetectedUrl(url) {
             return null;
         }
         return parsed.toString();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:427", __pilotdeckCaught);
         return null;
     }
 }
@@ -564,6 +567,7 @@ app.get('/api/projects/files', authenticateToken, async (req, res) => {
         });
         return res.json(result);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:566", error);
         const code = typeof error?.code === 'string' ? error.code : 'gateway_request_failed';
         const statuses = {
             PROJECT_NOT_FOUND: 404,
@@ -816,6 +820,7 @@ app.get('/api/ccr/stats/summary', authenticateToken, (_req, res) => {
     try {
         res.json(getRouterStatsSummary());
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:818", error);
         res.status(500).json({ error: error?.message || 'router-stats-summary failed' });
     }
 });
@@ -828,6 +833,7 @@ app.get('/api/ccr/stats/sessions/:sessionId', authenticateToken, (req, res) => {
         }
         res.json(stats);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:830", error);
         res.status(500).json({ error: error?.message || 'router-stats-session failed' });
     }
 });
@@ -908,6 +914,7 @@ app.get('/api/projects', authenticateToken, async (req, res) => {
         res.setHeader('X-Projects-Revision', String(snapshot.revision));
         res.json(snapshot.projects);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:910", error);
         if (isGatewayUnavailableError(error)) {
             return res.status(503).json({
                 error: {
@@ -927,6 +934,7 @@ app.get('/api/projects/:projectName/sessions', authenticateToken, async (req, re
         applyCustomSessionNames(result.sessions, 'pilotdeck');
         res.json(result);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:929", error);
         if (isGatewayUnavailableError(error)) {
             return res.status(503).json({
                 error: {
@@ -946,6 +954,7 @@ app.put('/api/projects/:projectName/rename', authenticateToken, async (req, res)
         await renameProject(req.params.projectName, displayName);
         res.json({ success: true });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:948", error);
         res.status(500).json({ error: error.message });
     }
 });
@@ -1008,6 +1017,7 @@ app.delete('/api/projects/:projectName', authenticateToken, async (req, res) => 
         await deleteProject(projectName, force);
         res.json({ success: true });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:1010", error);
         res.status(500).json({ error: error.message });
     }
 });
@@ -1123,6 +1133,7 @@ const getWindowsDriveSuggestions = async () => {
                 type: 'drive',
             };
         } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:1125", error);
             return null;
         }
     });
@@ -1398,6 +1409,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
                 return res.status(400).json({ error: 'Path is not a directory' });
             }
         } catch (err) {
+      logUiServerCatch("ui.ui/server/index.js:1400", err);
             return res.status(404).json({ error: 'Directory not accessible' });
         }
 
@@ -1409,6 +1421,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
         try {
             resolvedWorkspaceRoot = await fsPromises.realpath(defaultRoot);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:1411", error);
             // Use default root as-is if realpath fails
         }
         if (resolvedPath === resolvedWorkspaceRoot) {
@@ -1468,18 +1481,21 @@ app.post('/api/create-folder', authenticateToken, async (req, res) => {
         try {
             await fs.promises.access(parentDir);
         } catch (err) {
+      logUiServerCatch("ui.ui/server/index.js:1470", err);
             return res.status(404).json({ error: 'Parent directory does not exist' });
         }
         try {
             await fs.promises.access(targetPath);
             return res.status(409).json({ error: 'Folder already exists' });
         } catch (err) {
+      logUiServerCatch("ui.ui/server/index.js:1476", err);
             // Folder doesn't exist, which is what we want
         }
         try {
             await fs.promises.mkdir(targetPath, { recursive: false });
             res.json({ success: true, path: targetPath });
         } catch (mkdirError) {
+      logUiServerCatch("ui.ui/server/index.js:1482", mkdirError);
             if (mkdirError.code === 'EEXIST') {
                 return res.status(409).json({ error: 'Folder already exists' });
             }
@@ -1503,7 +1519,7 @@ app.get('/api/projects/:projectName/file', authenticateToken, requireRealProject
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1506", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1541,7 +1557,7 @@ app.get('/api/projects/:projectName/files/content', authenticateToken, requireRe
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1544", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1552,7 +1568,7 @@ app.get('/api/projects/:projectName/files/content', authenticateToken, requireRe
         }
 
         const resolved = resolvedResult.resolved;
-        const stats = await fsPromises.stat(resolved).catch(() => null);
+        const stats = await fsPromises.stat(resolved).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1555", __pilotdeckCaught); return  null; });
         if (!stats?.isFile()) {
             return res.status(404).json({ error: 'File not found' });
         }
@@ -1616,7 +1632,7 @@ app.get('/api/projects/:projectName/files/preview/pdf', authenticateToken, requi
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1619", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1632,7 +1648,7 @@ app.get('/api/projects/:projectName/files/preview/pdf', authenticateToken, requi
             return res.status(400).json({ error: 'Unsupported Office preview format' });
         }
 
-        const stats = await fsPromises.stat(resolved).catch(() => null);
+        const stats = await fsPromises.stat(resolved).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1635", __pilotdeckCaught); return  null; });
         if (!stats?.isFile()) {
             return res.status(404).json({ error: 'File not found' });
         }
@@ -1679,7 +1695,7 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/manifest', authent
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1682", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1722,7 +1738,7 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/data', authenticat
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1725", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1771,7 +1787,7 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/sheet', authentica
             return res.status(400).json({ error: 'File path and worksheet index are required' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1774", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1819,7 +1835,7 @@ app.get('/api/projects/:projectName/preview/*', authenticateToken, requireRealPr
         const { projectName } = req.params;
         const relativeFilePath = req.params[0] || 'index.html';
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1822", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1830,10 +1846,10 @@ app.get('/api/projects/:projectName/preview/*', authenticateToken, requireRealPr
         }
 
         let resolved = resolvedResult.resolved;
-        let stats = await fsPromises.stat(resolved).catch(() => null);
+        let stats = await fsPromises.stat(resolved).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1833", __pilotdeckCaught); return  null; });
         if (stats?.isDirectory()) {
             resolved = path.join(resolved, 'index.html');
-            stats = await fsPromises.stat(resolved).catch(() => null);
+            stats = await fsPromises.stat(resolved).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1836", __pilotdeckCaught); return  null; });
         }
 
         if (!stats || !stats.isFile()) {
@@ -1853,12 +1869,12 @@ app.get('/api/projects/:projectName/preview/*', authenticateToken, requireRealPr
 app.get('/api/projects/:projectName/download', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1856", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
 
-        const rootStats = await fsPromises.stat(projectRoot).catch(() => null);
+        const rootStats = await fsPromises.stat(projectRoot).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1861", __pilotdeckCaught); return  null; });
         if (!rootStats?.isDirectory()) {
             return res.status(404).json({ error: 'Project directory not found' });
         }
@@ -1908,7 +1924,7 @@ app.put('/api/projects/:projectName/file', authenticateToken, requireRealProject
             return res.status(400).json({ error: 'Content is required' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:1911", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1960,6 +1976,7 @@ app.get('/api/projects/:projectName/files', authenticateToken, requireRealProjec
         try {
             await fsPromises.access(actualPath);
         } catch (e) {
+      logUiServerCatch("ui.ui/server/index.js:1962", e);
             return res.status(404).json({ error: `Project path not found: ${actualPath}` });
         }
 
@@ -2038,7 +2055,7 @@ app.post('/api/projects/:projectName/files/create', authenticateToken, requireRe
         }
 
         // Get project root
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:2041", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -2057,7 +2074,8 @@ app.post('/api/projects/:projectName/files/create', authenticateToken, requireRe
         try {
             await fsPromises.access(resolvedPath);
             return res.status(409).json({ error: `${type === 'file' ? 'File' : 'Directory'} already exists` });
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:2060", __pilotdeckCaught);
             // Doesn't exist, which is what we want
         }
 
@@ -2069,7 +2087,8 @@ app.post('/api/projects/:projectName/files/create', authenticateToken, requireRe
             const parentDir = path.dirname(resolvedPath);
             try {
                 await fsPromises.access(parentDir);
-            } catch {
+            } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:2072", __pilotdeckCaught);
                 await fsPromises.mkdir(parentDir, { recursive: true });
             }
             await fsPromises.writeFile(resolvedPath, '', 'utf8');
@@ -2111,7 +2130,7 @@ app.put('/api/projects/:projectName/files/rename', authenticateToken, requireRea
         }
 
         // Get project root
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:2114", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -2127,7 +2146,8 @@ app.put('/api/projects/:projectName/files/rename', authenticateToken, requireRea
         // Check if old path exists
         try {
             await fsPromises.access(resolvedOldPath);
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:2130", __pilotdeckCaught);
             return res.status(404).json({ error: 'File or directory not found' });
         }
 
@@ -2143,7 +2163,8 @@ app.put('/api/projects/:projectName/files/rename', authenticateToken, requireRea
         try {
             await fsPromises.access(resolvedNewPath);
             return res.status(409).json({ error: 'A file or directory with this name already exists' });
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:2146", __pilotdeckCaught);
             // Doesn't exist, which is what we want
         }
 
@@ -2183,7 +2204,7 @@ app.delete('/api/projects/:projectName/files', authenticateToken, requireRealPro
         }
 
         // Get project root
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = await extractProjectDirectory(projectName).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/index.js:2186", __pilotdeckCaught); return  null; });
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -2200,7 +2221,8 @@ app.delete('/api/projects/:projectName/files', authenticateToken, requireRealPro
         let stats;
         try {
             stats = await fsPromises.stat(resolvedPath);
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:2203", __pilotdeckCaught);
             return res.status(404).json({ error: 'File or directory not found' });
         }
 
@@ -2773,6 +2795,7 @@ function handleShellConnection(ws) {
                             throw new Error('Not a directory');
                         }
                     } catch (pathErr) {
+      logUiServerCatch("ui.ui/server/index.js:2775", pathErr);
                         ws.send(JSON.stringify({ type: 'error', message: 'Invalid project path' }));
                         return;
                     }
@@ -3051,7 +3074,8 @@ function normalizeUploadedFilename(name, fallback = 'attachment') {
         if (looksMojibake && decoded && !decoded.includes('�')) {
             return decoded;
         }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:3054", __pilotdeckCaught);
         // Keep the browser-provided name when transcoding is not applicable.
     }
     return original;
@@ -3072,7 +3096,8 @@ async function moveUploadedAttachment(file, attachmentDir, index) {
             candidate = `${index + 1}-${stem}-${suffix}${ext}`;
             destination = path.join(attachmentDir, candidate);
             suffix += 1;
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:3075", __pilotdeckCaught);
             break;
         }
     }
@@ -3101,6 +3126,7 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
                     await fsPromises.mkdir(uploadRoot, { recursive: true });
                     cb(null, uploadRoot);
                 } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:3103", error);
                     cb(error);
                 }
             },
@@ -3164,15 +3190,15 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
             }
 
             if (files.length === 0 && images.length === 0 && attachmentDir) {
-                await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
+                await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/index.js:3193", __pilotdeckCaught);  });
             }
 
             res.json({ images, files });
         } catch (error) {
             console.error('Error processing attachments:', error);
-            await Promise.all((req.files || []).map(file => fsPromises.unlink(file.path).catch(() => { })));
+            await Promise.all((req.files || []).map(file => fsPromises.unlink(file.path).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/index.js:3199", __pilotdeckCaught);  })));
             if (attachmentDir) {
-                await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
+                await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/index.js:3201", __pilotdeckCaught);  });
             }
             res.status(500).json({ error: 'Failed to process attachments' });
         }
@@ -3254,7 +3280,7 @@ app.post('/api/projects/:projectName/upload-images', authenticateToken, async (r
             } catch (error) {
                 console.error('Error processing images:', error);
                 // Clean up any remaining files
-                await Promise.all(req.files.map(f => fs.unlink(f.path).catch(() => { })));
+                await Promise.all(req.files.map(f => fs.unlink(f.path).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/index.js:3283", __pilotdeckCaught);  })));
                 res.status(500).json({ error: 'Failed to process images' });
             }
         });
@@ -3323,6 +3349,7 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
                         }
                     }
                 } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:3325", error);
                     // Skip directories we can't read
                 }
                 return null;
@@ -3339,6 +3366,7 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
             try {
                 fileContent = await fsPromises.readFile(sessionFilePath, 'utf8');
             } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:3341", error);
                 if (error.code === 'ENOENT') {
                     return res.status(404).json({ error: 'Session file not found', path: sessionFilePath });
                 }
@@ -3365,6 +3393,7 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
                         break; // Stop after finding the latest token count
                     }
                 } catch (parseError) {
+      logUiServerCatch("ui.ui/server/index.js:3367", parseError);
                     // Skip lines that can't be parsed
                     continue;
                 }
@@ -3402,6 +3431,7 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
         try {
             fileContent = await fsPromises.readFile(jsonlPath, 'utf8');
         } catch (error) {
+      logUiServerCatch("ui.ui/server/index.js:3404", error);
             if (error.code === 'ENOENT') {
                 return res.status(404).json({ error: 'Session file not found', path: jsonlPath });
             }
@@ -3432,6 +3462,7 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
                     break; // Stop after finding the latest assistant message
                 }
             } catch (parseError) {
+      logUiServerCatch("ui.ui/server/index.js:3434", parseError);
                 // Skip lines that can't be parsed
                 continue;
             }
@@ -3544,6 +3575,7 @@ async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showHidden =
                 item.permissions = ((mode >> 6) & 7).toString() + ((mode >> 3) & 7).toString() + (mode & 7).toString();
                 item.permissionsRwx = permToRwx(ownerPerm) + permToRwx(groupPerm) + permToRwx(otherPerm);
             } catch (statError) {
+      logUiServerCatch("ui.ui/server/index.js:3546", statError);
                 // If stat fails, provide default values
                 item.size = 0;
                 item.modified = null;
@@ -3558,6 +3590,7 @@ async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showHidden =
                     await fsPromises.access(item.path, fs.constants.R_OK);
                     item.children = await getFileTree(item.path, maxDepth, currentDepth + 1, showHidden);
                 } catch (e) {
+      logUiServerCatch("ui.ui/server/index.js:3560", e);
                     // Silently skip directories we can't access (permission denied, etc.)
                     item.children = [];
                 }
@@ -3565,7 +3598,7 @@ async function getFileTree(dirPath, maxDepth = 3, currentDepth = 0, showHidden =
 
             items.push(item);
         }
-    } catch (error) {
+    } catch (error) { logUiServerCatch("ui/server/index.js:3601", error);
         // Only log non-permission errors to avoid spam
         if (error.code !== 'EACCES' && error.code !== 'EPERM') {
             console.error('Error reading directory:', error);
@@ -3746,7 +3779,8 @@ async function startServer() {
                         const { shutdownGlobalChrome, stopChromeHealthCheck } = await import('./utils/globalChrome.js');
                         stopChromeHealthCheck();
                         shutdownGlobalChrome();
-                    } catch { /* Chrome may not have been started */ }
+                    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/index.js:3749", __pilotdeckCaught); /* Chrome may not have been started */ }
                     // PilotDeck cron is owned by `pilotdeck server` and shuts
                     // down with it; ui/server never spawns its own daemon.
                 } finally {

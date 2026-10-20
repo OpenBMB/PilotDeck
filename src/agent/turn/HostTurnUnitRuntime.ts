@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { LifecycleUnitEvents, type LifecycleUnitDescriptor } from "../lifecycle/lifecycleUnits.js";
 import { orderLifecycleUnits } from "../lifecycle/ordering.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type HostTurnStage = "hostStart" | "hostInput" | "hostInputHooks" | "hostFinalize" | "hostSettle";
 
@@ -68,12 +69,14 @@ export class HostTurnUnitRuntime {
         await unit.execute();
         this.events.emit({ ...invocation, type: "completed", durationMs: performance.now() - startedAt, decision: "proceed" });
       } catch (error) {
+        logLoopCatch("host-turn:unit", error, "warn", invocation);
         this.events.emit({ ...invocation, type: "failed", durationMs: performance.now() - startedAt,
           error: error instanceof Error ? error.message : String(error) });
         try {
           if (!unit.onFailure) throw error;
           unit.onFailure(error);
         } catch (unhandled) {
+          logLoopCatch("host-turn:unit-failure-handler", unhandled, "warn", invocation);
           for (const remaining of units.slice(index + 1)) {
             this.events.emit({ ...invocation, unitId: remaining.descriptor.id, invocationId: randomUUID(),
               type: "skipped", durationMs: 0, reason: "failed" });

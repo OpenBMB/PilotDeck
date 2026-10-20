@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { spawn } from "node:child_process";
 import {
   NodeShellCommandRunner,
@@ -63,7 +64,7 @@ function runNodeExecutable(request: SubprocessFileRequest, maxOutputBytes?: numb
         detached: process.platform !== "win32",
         windowsHide: true,
       });
-    } catch (error) {
+    } catch (error) { logCatch("warn", "tool.execution-world.SubprocessPort.runNodeExecutable.catch66", error);
       reject(error);
       return;
     }
@@ -82,9 +83,9 @@ function runNodeExecutable(request: SubprocessFileRequest, maxOutputBytes?: numb
     let timeout: ReturnType<typeof setTimeout> | undefined;
     const stop = () => {
       if (process.platform !== "win32" && child.pid) {
-        try { process.kill(-child.pid, "SIGTERM"); } catch { /* process already exited */ }
+        try { process.kill(-child.pid, "SIGTERM"); } catch (caughtError) { logCatch("warn", "tool.execution-world.SubprocessPort.stop.catch85", caughtError, {}, ["ESRCH"]);  /* process already exited */ }
         setTimeout(() => {
-          try { process.kill(-child.pid!, "SIGKILL"); } catch { /* process already exited */ }
+          try { process.kill(-child.pid!, "SIGKILL"); } catch (caughtError) { logCatch("warn", "tool.execution-world.SubprocessPort.unref.catch87", caughtError, {}, ["ESRCH"]);  /* process already exited */ }
         }, 1_000).unref();
         return;
       }
@@ -123,17 +124,17 @@ function runNodeExecutable(request: SubprocessFileRequest, maxOutputBytes?: numb
       stdoutTruncated ||= Buffer.byteLength(kept) < Buffer.byteLength(chunk);
       stdoutBytes += Buffer.byteLength(kept);
       stdout += kept;
-      try { if (kept) request.onStdout?.(kept); } catch { /* progress is best-effort */ }
+      try { if (kept) request.onStdout?.(kept); } catch (caughtError) { logCatch("warn", "tool.execution-world.SubprocessPort.runNodeExecutable.catch126", caughtError);  /* progress is best-effort */ }
     });
     child.stderr?.on("data", (chunk: string) => {
       const kept = retain(chunk, stderrBytes);
       stderrTruncated ||= Buffer.byteLength(kept) < Buffer.byteLength(chunk);
       stderrBytes += Buffer.byteLength(kept);
       stderr += kept;
-      try { if (kept) request.onStderr?.(kept); } catch { /* progress is best-effort */ }
+      try { if (kept) request.onStderr?.(kept); } catch (caughtError) { logCatch("warn", "tool.execution-world.SubprocessPort.runNodeExecutable.catch133", caughtError);  /* progress is best-effort */ }
     });
     child.stdin?.end(request.stdin ?? "");
-    child.on("error", (error) => fail(error));
+    child.on("error", (error) => { logCatch("warn", "tool.execution-world.SubprocessPort.error137", error); return fail(error); });
     child.on("close", (exitCode, exitSignal) => {
       if (aborted) {
         fail(new Error("Subprocess execution was aborted."));

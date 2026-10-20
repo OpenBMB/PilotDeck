@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useRef, useState } from 'react';
 import {
   cloneWorkspaceWithProgress,
@@ -101,6 +102,7 @@ export default function useOnboardingWorkspace() {
       createdDraftsRef.current.add(fingerprint);
       return result;
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useOnboardingWorkspace.ts:103", caughtError);
       const message = caughtError instanceof Error ? caughtError.message : 'Failed to create workspace';
       setError(message);
       throw caughtError;

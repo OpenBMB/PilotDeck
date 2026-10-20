@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { join } from "node:path";
 import { resolvePilotHome } from "../../../pilot/index.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
@@ -13,7 +14,8 @@ let MatrixSdk: any;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   MatrixSdk = require("matrix-bot-sdk");
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/matrix/MatrixChannel.callback:16", caughtError, "debug", {});
   // matrix-bot-sdk not installed — start() will warn
 }
 
@@ -79,7 +81,8 @@ export class MatrixChannel implements ChannelAdapter {
 
       try {
         this.userId = (await this.client.getUserId()) ?? this.userIdOption ?? null;
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.start:82", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         this.userId = this.userIdOption ?? null;
       }
 
@@ -87,20 +90,23 @@ export class MatrixChannel implements ChannelAdapter {
         try {
           await this.client.joinRoom(roomId);
         } catch (e) {
-          this.logger?.warn?.(`matrix: joinRoom failed: ${e}`);
+          logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.start:89", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
         }
       });
 
       this.client.on("room.message", (roomId: string, raw: any) => {
         void this.handleRoomMessage(roomId, raw).catch((e) => {
-          this.logger?.error?.(`matrix: room.message error: ${e}`);
+          logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.start:95", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         });
       });
 
       await this.client.start();
       this.logger?.info?.(`matrix: syncing as ${this.userId ?? "(unknown user)"}`);
     } catch (e) {
-      this.logger?.error?.(`matrix: start failed: ${e}`);
+      logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.start:102", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -108,7 +114,7 @@ export class MatrixChannel implements ChannelAdapter {
       stop: async (reason?: string) => {
         this.logger?.info?.(`matrix: stopping (${reason ?? "no reason"})`);
         if (this.client) {
-          try { this.client.stop(); } catch { /* best effort */ }
+          try { this.client.stop(); } catch (caughtError) { logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.start:111", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
           this.client = null;
         }
         this.userId = null;
@@ -141,7 +147,8 @@ export class MatrixChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(roomId, text, this.gateway);
         if (confirmation) await this.sendReply(roomId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`matrix: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.handleRoomMessage:143", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -167,8 +174,9 @@ export class MatrixChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.handleRoomMessage:169", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(roomId, answerToken);
-        this.logger?.error?.(`matrix: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -217,7 +225,8 @@ export class MatrixChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`matrix: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.processMessage:219", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -241,7 +250,8 @@ export class MatrixChannel implements ChannelAdapter {
           body: chunk,
         });
       } catch (e) {
-        this.logger?.error?.(`matrix: sendMessage failed: ${e}`);
+        logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.sendReply:243", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         ok = false;
       }
     }

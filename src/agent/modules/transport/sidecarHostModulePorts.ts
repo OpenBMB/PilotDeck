@@ -64,6 +64,7 @@ export type ToolRuntimeContextFactoryPort = Readonly<{
     value: unknown,
     planTodo?: PilotDeckPlanTodoStateHandle,
     includeOneShotSubagent?: boolean,
+    execution?: AgentExecutionContext,
   ): PilotDeckToolRuntimeContext;
   executionContext(call: ModuleCallRequest): AgentExecutionContext;
   contextIdentity(source: Record<string, unknown> | undefined): Record<string, unknown>;

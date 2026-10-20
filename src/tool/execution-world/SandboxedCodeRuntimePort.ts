@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type {
   CodeRuntimePort,
   CodeRuntimeRequest,
@@ -29,7 +30,7 @@ export function createNodeSandboxedCodeRuntimePort(
           });
           const result = await options.runtime.run({ ...command, signal, timeoutMs: 5_000, stdoutMaxBytes: 4096, stderrMaxBytes: 4096 });
           if (result.exitCode === 0 && !result.cancelled && !result.timedOut) return executable;
-        } catch {
+        } catch (caughtError) { logCatch("debug", "tool.execution-world.SandboxedCodeRuntimePort.resolveExecutable.catch32", caughtError);
           signal?.throwIfAborted();
         }
       }

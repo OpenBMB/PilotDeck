@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { IS_PLATFORM } from '../../../constants/config';
 import type { ShellIncomingMessage, ShellOutgoingMessage } from '../types/types';
 
@@ -15,7 +16,8 @@ export function getShellWebSocketUrl(): string | null {
 export function parseShellMessage(payload: string): ShellIncomingMessage | null {
   try {
     return JSON.parse(payload) as ShellIncomingMessage;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/shell/utils/socket.ts:18", __pilotdeckCaught);
     return null;
   }
 }

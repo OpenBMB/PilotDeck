@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 import { api } from '../utils/api';
@@ -259,7 +260,8 @@ const readPersistedTab = (): AppTab => {
     if (stored && isValidTab(stored)) {
       return stored as AppTab;
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useProjectsState.ts:262", __pilotdeckCaught);
     // localStorage unavailable
   }
   return 'chat';
@@ -282,7 +284,8 @@ export function useProjectsState({
   useEffect(() => {
     try {
       localStorage.setItem('activeTab', activeTab);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useProjectsState.ts:285", __pilotdeckCaught);
       // Silently ignore storage errors
     }
   }, [activeTab]);
@@ -362,7 +365,7 @@ export function useProjectsState({
         setIsLoadingProjects(true);
       }
       const response = await api.projects();
-      const payload = await response.json().catch(() => null) as
+      const payload = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/hooks/useProjectsState.ts:365", __pilotdeckCaught); return  null; }) as
         | Project[]
         | { error?: string | { message?: string } }
         | null;

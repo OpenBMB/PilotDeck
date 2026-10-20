@@ -23,6 +23,7 @@
  *   - Multi-select answers preserved as `Array<string>` (E4).
  */
 
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type {
   PilotDeckElicitationAnswer,
@@ -144,6 +145,7 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
           metadata: request.metadata,
         });
       } catch (error) {
+        logCaughtError("gateway/elicitation/GatewayElicitationChannel.GatewayElicitationChannel.askUser.result:146", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
         const consumed = bus.consume(sessionKey, requestId);
         consumed?.reject(error instanceof Error ? error : new Error(String(error)));
         registration.dispose();
@@ -156,20 +158,23 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
           requestId,
           toolName: request.toolName,
           toolCallId: request.toolCallId,
-        })).catch(() => {});
-      } catch {
+        })).catch((caughtError: unknown) => { logCaughtError("gateway/elicitation/GatewayElicitationChannel.GatewayElicitationChannel.askUser.result:155", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });});
+      } catch (caughtError) {
+        logCaughtError("gateway/elicitation/GatewayElicitationChannel.GatewayElicitationChannel.askUser.result:160", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
         // Observer failure is isolated from the host round-trip.
       }
       try {
         this.options.emitAgentEvent?.("elicitation_requested", { requestId, toolName: request.toolName });
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("gateway/elicitation/GatewayElicitationChannel.GatewayElicitationChannel.askUser.result:165", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
         // Observer failure is isolated from the host round-trip.
       }
 
       const emitCancellation = (reason: string): void => {
         try {
           emit({ type: "elicitation_cancelled", requestId, reason });
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("gateway/elicitation/GatewayElicitationChannel.GatewayElicitationChannel.askUser.result.emitCancellation:172", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
           // The request is already terminal; cancellation delivery is best effort.
         }
       };
@@ -204,7 +209,10 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
     const cleanup = () => {
       this.pending.delete(result);
     };
-    void result.then(cleanup, cleanup);
+    void result.then(cleanup, (error: unknown) => {
+      logCaughtError("gateway.elicitation.cleanupRejected", error, "debug", { sessionId: this.options.sessionKey });
+      cleanup();
+    });
     return result;
   }
 
@@ -213,7 +221,7 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
     this.state = "draining";
     this.disposePromise = (async () => {
       this.options.bus.rejectSession(this.options.sessionKey, reason);
-      await Promise.allSettled([...this.pending]);
+      await Promise.allSettled([...this.pending]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("gateway/elicitation/GatewayElicitationChannel.ts.settle:224", result.reason); return results; });
       this.state = "disposed";
     })();
     return this.disposePromise;

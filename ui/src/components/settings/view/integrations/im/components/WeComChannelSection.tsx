@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../../lib/catchLog";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../../../../../shared/view/ui";
@@ -112,11 +113,13 @@ export default function WeComChannelSection({
             setQrPhase("error");
             setQrError(pollData.error || "Failed");
           }
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/WeComChannelSection.tsx:115", __pilotdeckCaught);
           // ignore network errors while polling
         }
       }, 3000);
     } catch (err: any) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/WeComChannelSection.tsx:119", err);
       setQrPhase("error");
       setQrError(err.message);
     }
@@ -163,6 +166,7 @@ export default function WeComChannelSection({
         setSaveResult({ ok: false, error: data.error || "Failed" });
       }
     } catch (err: any) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/WeComChannelSection.tsx:165", err);
       setSaveResult({ ok: false, error: err.message });
     } finally {
       setSaving(false);
@@ -175,7 +179,8 @@ export default function WeComChannelSection({
       if (!response.ok) return;
       showSettingsSuccess();
       onSaved();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/components/WeComChannelSection.tsx:178", __pilotdeckCaught);
       // ignore
     }
   };

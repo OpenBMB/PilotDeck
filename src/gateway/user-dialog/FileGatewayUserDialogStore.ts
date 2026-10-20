@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import {
   mkdir,
@@ -319,6 +320,7 @@ export class FileGatewayUserDialogStore implements GatewayUserDialogStore {
         }
         return;
       } catch (error) {
+        logCaughtError("gateway/user-dialog/FileGatewayUserDialogStore.FileGatewayUserDialogStore.acquireLock:321", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
         if (!isAlreadyExists(error)) throw error;
       }
 
@@ -339,6 +341,7 @@ export class FileGatewayUserDialogStore implements GatewayUserDialogStore {
       // renderer lease; renderer ownership lives in the durable record.
       await rm(lockPath, { force: true });
     } catch (error) {
+      logCaughtError("gateway/user-dialog/FileGatewayUserDialogStore.FileGatewayUserDialogStore.reclaimStaleLock:341", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       if (!isMissing(error)) throw error;
     }
   }
@@ -349,6 +352,7 @@ export class FileGatewayUserDialogStore implements GatewayUserDialogStore {
       if (!isStoreRecord(parsed)) throw new Error("invalid store record");
       return cloneRecord(parsed);
     } catch (error) {
+      logCaughtError("gateway/user-dialog/FileGatewayUserDialogStore.FileGatewayUserDialogStore.read:351", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
       if (isMissing(error)) return { version: 1, dialogs: [] };
       throw new Error(`Unable to read Gateway user-dialog store ${path}: ${error instanceof Error ? error.message : String(error)}`);
     }

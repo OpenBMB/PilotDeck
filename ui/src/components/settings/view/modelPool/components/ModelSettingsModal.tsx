@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { THINKING_EFFORTS, thinkingFormatsForProtocol, type ModelThinkingSettings, type ThinkingFormat } from '../../../../../../../src/model/thinking/settings.js';
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, CircleHelp, Loader2, Plug, XCircle } from 'lucide-react';
@@ -49,7 +50,8 @@ export default function ModelSettingsModal({ modelId, protocol = 'openai', initi
     try {
       const saved = await onSave({ maxOutputTokens: Number(output), maxContextTokens: Number(context), supportsImage: image, thinking: { ...thinking, format: effectiveFormat } });
       if (saved.ok) onClose(); else setError(saved.error || label('saveFailed'));
-    } catch { setError(label('saveFailed')); }
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/components/ModelSettingsModal.tsx:52", __pilotdeckCaught); setError(label('saveFailed')); }
     finally { saveLock.current = false; setSaving(false); }
   };
   const status = (value?: string) => value === 'supported'

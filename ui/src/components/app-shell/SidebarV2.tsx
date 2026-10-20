@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { createFrameBatcher } from '../../utils/frameBatcher';
 import {
   useCallback,
@@ -318,7 +319,8 @@ export default function SidebarV2({
       // The old default wrote 0.5 even without a drag. Preserve other saved sizes.
       const stored = current !== null ? Number(current) : legacy === 0.5 ? NaN : legacy;
       return Number.isFinite(stored) && stored > 0 && stored < 1 ? stored : null;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/SidebarV2.tsx:321", __pilotdeckCaught);
       return null;
     }
   });
@@ -372,7 +374,8 @@ export default function SidebarV2({
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
     try {
       window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/SidebarV2.tsx:375", __pilotdeckCaught);
       // localStorage may be unavailable.
     }
   }, []);
@@ -389,7 +392,8 @@ export default function SidebarV2({
     if (savedProjectsSplitRatio === null || projectsSplitResizing) return;
     try {
       window.localStorage.setItem(SIDEBAR_SPLIT_STORAGE_KEY, String(savedProjectsSplitRatio));
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/SidebarV2.tsx:392", __pilotdeckCaught);
       // Split remains usable when persistent storage is unavailable.
     }
   }, [savedProjectsSplitRatio, projectsSplitResizing]);
@@ -456,7 +460,8 @@ export default function SidebarV2({
       setIsResizing(false);
       try {
         window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(latestWidth)));
-      } catch { /* The width remains usable without persistent storage. */ }
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/SidebarV2.tsx:459", __pilotdeckCaught); /* The width remains usable without persistent storage. */ }
     };
     widthDragCleanupRef.current = cleanup;
     document.addEventListener('mousemove', onMove);
@@ -1441,7 +1446,8 @@ export default function SidebarV2({
           setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
           try {
             window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
-          } catch {
+          } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/app-shell/SidebarV2.tsx:1444", __pilotdeckCaught);
             // ignore
           }
         }}

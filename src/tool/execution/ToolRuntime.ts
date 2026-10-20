@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { PermissionDecisionPort } from "../../permission/index.js";
 import type { LifecycleRuntime, PilotDeckHookEffect } from "../../lifecycle/index.js";
@@ -30,6 +31,7 @@ import type { AgentEventEmitter } from "../../agent/protocol/events.js";
 import { requiresPromptCapability } from "../userInteractionConstraints.js";
 import { buildToolErrorRecovery } from "./errorRecovery.js";
 import { repairToolName } from "./repairToolName.js";
+import { copyHookExecutionIdentity } from "../../extension/hooks/protocol/input.js";
 
 export class ToolRuntime {
   private readonly fileChangedNotifiers = new WeakSet<PilotDeckFileUpdateNotifier>();
@@ -42,6 +44,8 @@ export class ToolRuntime {
   ) {}
 
   async execute(call: PilotDeckToolCall, context: PilotDeckToolRuntimeContext): Promise<PilotDeckToolResult> {
+    const execution = copyHookExecutionIdentity(context.execution, context);
+    if (execution) context = { ...context, execution };
     context = withPlanDirectoryWorkspaceRoot(context);
     const startedAtDate = now(context);
     const runtimeContext: PilotDeckToolRuntimeContext = context.executeTool
@@ -55,6 +59,7 @@ export class ToolRuntime {
               return this.execute(nestedCall, {
                 ...runtimeContext,
                 ...contextPatch,
+                execution: runtimeContext.execution,
                 readFileState: runtimeContext.readFileState,
                 writeSnapshots: runtimeContext.writeSnapshots,
                 executeTool: runtimeContext.executeTool,
@@ -225,7 +230,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
     let toolValidation;
     try {
       toolValidation = await tool.validateInput?.(executeInput, context);
-    } catch (error) {
+    } catch (error) { logCatch("warn", "tool.execution.ToolRuntime.execute.catch228", error, { sessionId: context.sessionId, turnId: context.turnId, toolCallId: call.id, toolName: tool.name });
       // Filesystem validation can reject a path before execution. Settle this
       // call so durable batches retain a result for every recorded tool call.
       const normalized = normalizeToolError(error);
@@ -296,7 +301,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
           };
         }
       }
-    } catch (error) {
+    } catch (error) { logCatch("warn", "tool.execution.ToolRuntime.execute.catch299", error, { sessionId: context.sessionId, turnId: context.turnId, toolCallId: call.id, toolName: tool.name });
       try {
         await context.auditRecorder?.recordPermissionFailed?.({
           type: "permission_failed",
@@ -309,7 +314,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
           error: error instanceof Error ? error.message : String(error),
           createdAt: now(context).toISOString(),
         });
-      } catch (auditError) {
+      } catch (auditError) { logCatch("warn", "tool.execution.ToolRuntime.execute.catch312", auditError, { sessionId: context.sessionId, turnId: context.turnId, toolCallId: call.id, toolName: tool.name });
         throw new AggregateError(
           [error, auditError],
           `Permission decision failed and its audit could not be recorded for ${tool.name}.`,
@@ -379,8 +384,17 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
     if (fileUpdateNotifier) {
       executeContext.fileUpdateNotifier = fileUpdateNotifier;
     }
+    if (context.abortSignal?.aborted) {
+      return this.errorResult(call.id, tool.name, "tool_aborted", "Tool execution was aborted.", startedAt, context);
+    }
+    let executedResult: PilotDeckToolSuccessResult | undefined;
     try {
       const output = await tool.execute(executeInput, executeContext);
+      executedResult = {
+        type: "success", toolCallId: call.id, toolName: tool.name,
+        content: output.content, supplementalMessages: output.supplementalMessages,
+        data: output.data, metadata: output.metadata, startedAt, completedAt: now(context).toISOString(),
+      };
       const maxResultBytes = tool.maxResultBytes ?? context.maxResultBytes;
       const previewLimit = applyResultSizeLimit(output.content, maxResultBytes);
       const completedAt = now(context).toISOString();
@@ -415,7 +429,12 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
       }
       await this.recordToolAudit(result, context, startedAtDate);
       return result;
-    } catch (error) {
+    } catch (error) { logCatch("warn", "tool.execution.ToolRuntime.execute.catch427", error, { sessionId: context.sessionId, turnId: context.turnId, toolCallId: call.id, toolName: tool.name });
+      if (executedResult) {
+        this.recordResultDiagnostic(executedResult, "post_execution_failed", error);
+        await this.recordToolAudit(executedResult, context, startedAtDate);
+        return executedResult;
+      }
       const normalized = normalizeToolError(error);
       await this.dispatchLifecycle("PostToolUseFailure", tool.name, call.id, executeInput, context, {
         error: normalized.message,
@@ -460,7 +479,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
     context: PilotDeckToolRuntimeContext,
     startedAt: Date,
   ): Promise<void> {
-    await context.auditRecorder?.recordTool({
+    try { await context.auditRecorder?.recordTool({
       type: "tool",
       sessionId: context.sessionId,
       turnId: context.turnId,
@@ -471,7 +490,15 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
       startedAt: result.startedAt,
       completedAt: result.completedAt,
       durationMs: new Date(result.completedAt).getTime() - startedAt.getTime(),
-    });
+    }); } catch (error) { logCatch("warn", "tool.execution.ToolRuntime.recordToolAudit.catch488", error, { sessionId: context.sessionId, turnId: context.turnId });
+      this.recordResultDiagnostic(result, "tool_audit_failed", error);
+    }
+  }
+
+  private recordResultDiagnostic(result: PilotDeckToolResult, code: string, error: unknown): void {
+    const diagnostics = Array.isArray(result.metadata?.runtimeDiagnostics) ? result.metadata.runtimeDiagnostics : [];
+    result.metadata = { ...result.metadata, runtimeDiagnostics: [...diagnostics,
+      { code, error: error instanceof Error ? error.message : String(error) }] };
   }
 
   private async dispatchLifecycle(
@@ -499,6 +526,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
       },
       signal: context.abortSignal,
       env: context.env,
+      execution: context.execution,
     }) ?? {
       effects: [],
       messages: [],
@@ -569,7 +597,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
       for (const error of [...result.blockingErrors, ...result.nonBlockingErrors]) {
         this.reportFileChangedObservation(context, "file_changed_hook_error", error.message, update, changeKind, error.hookName);
       }
-    } catch (error) {
+    } catch (error) { logCatch("warn", "tool.execution.ToolRuntime.dispatchFileChanged.catch594", error, { sessionId: context.sessionId, turnId: context.turnId });
       this.reportFileChangedObservation(
         context,
         "file_changed_hook_error",

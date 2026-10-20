@@ -1,3 +1,5 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
 import type { AgentInput, AgentSubmitOptions } from "../protocol/input.js";
 import type { AgentSessionEventRecorder } from "./AgentSessionEventRecorder.js";
@@ -20,8 +22,9 @@ export type AgentTurnInboxOptions = {
 /** Agent-owned durable FIFO for input that must start a later turn. */
 export class AgentTurnInbox {
   private readonly pendingTurns: AgentQueuedTurn[] = [];
-  private readonly knownItemIds = new Set<string>();
+  private readonly admissions = new Map<string, { turn: AgentQueuedTurn; saved: Promise<void> }>();
   private readonly knownTurnIds = new Set<string>();
+  private enqueueTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: AgentTurnInboxOptions) {
     this.restore(options.restoredEntries ?? []);
@@ -42,15 +45,24 @@ export class AgentTurnInbox {
 
   async enqueue(turn: AgentQueuedTurn): Promise<void> {
     const stable = snapshotQueuedTurn(turn);
+    const previous = this.admissions.get(stable.itemId);
+    if (previous) {
+      if (!isDeepStrictEqual(previous.turn, stable)) throw new Error(`Queued turn payload conflict: ${stable.itemId}`);
+      return previous.saved;
+    }
     this.validateNew(stable);
-    await this.options.recorder.recordTurnEnqueued(this.options.sessionId, stable.turnId, {
-      itemId: stable.itemId,
-      input: stable.input,
-      submitOptions: stable.submitOptions,
+    const saved = this.enqueueTail.then(async () => {
+      await this.options.recorder.recordTurnEnqueued(this.options.sessionId, stable.turnId, {
+        itemId: stable.itemId,
+        input: stable.input,
+        submitOptions: stable.submitOptions,
+      });
+      this.pendingTurns.push(stable);
     });
-    this.pendingTurns.push(stable);
-    this.knownItemIds.add(stable.itemId);
+    this.admissions.set(stable.itemId, { turn: stable, saved });
     this.knownTurnIds.add(stable.turnId);
+    this.enqueueTail = saved.catch((caughtError: unknown) => { logCaughtError("src/agent/session/AgentTurnInbox.ts:63 AgentTurnInbox.enqueue", caughtError, { turnId: turn.turnId, sessionId: this.options.sessionId }); return undefined; });
+    await saved;
   }
 
   /** Apply the claim already committed atomically by turn_started. */
@@ -83,7 +95,7 @@ export class AgentTurnInbox {
   private validateNew(turn: AgentQueuedTurn): void {
     if (turn.itemId.trim().length === 0) throw new Error("Queued turn itemId must not be empty.");
     if (turn.turnId.trim().length === 0) throw new Error("Queued turn turnId must not be empty.");
-    if (this.knownItemIds.has(turn.itemId)) {
+    if (this.admissions.has(turn.itemId)) {
       throw new Error(`Queued turn itemId has already been used: ${turn.itemId}`);
     }
     if (this.knownTurnIds.has(turn.turnId)) {
@@ -102,7 +114,7 @@ export class AgentTurnInbox {
         });
         this.validateNew(turn);
         this.pendingTurns.push(turn);
-        this.knownItemIds.add(turn.itemId);
+        this.admissions.set(turn.itemId, { turn, saved: Promise.resolve() });
         this.knownTurnIds.add(turn.turnId);
         continue;
       }

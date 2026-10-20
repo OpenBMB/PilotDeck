@@ -1,14 +1,16 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { access, mkdir, mkdtemp, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { accessSync, constants } from "node:fs";
 import { spawnSync } from "node:child_process";
 import type { SandboxMode, SandboxPort, SandboxedCommand } from "../../tool/execution-world/SandboxPort.js";
 import type { ExecutionWorldBundle } from "../../tool/execution-world/ExecutionWorldBundle.js";
-import { createNodeExecutionWorldBundle } from "../../tool/execution-world/ExecutionWorldBundle.js";
+import { createExecutionWorldBundleWithOwner, createNodeExecutionWorldBundle } from "../../tool/execution-world/ExecutionWorldBundle.js";
 import { createNsjailFsPort } from "./NsjailFsPort.js";
 import { createNsjailAttachmentDeliveryPort } from "./NsjailAttachmentDeliveryPort.js";
 import { createNsjailExecutionTransportPort, createNsjailExecutionWorkspacePort, createNsjailPlanStoragePort, fenceNsjailSessionPort } from "./NsjailSessionPorts.js";
 import { acquireNsjailCgroupLease, nsjailCgroupSessionKey } from "./NsjailCgroupLease.js";
 import { bindNsjailBackgroundTasks } from "./NsjailBackgroundTasks.js";
+import { SessionExecutionForks } from "../SessionExecutionForks.js";
 import { createDeniedNetworkPort } from "../../tool/execution-world/NetworkPort.js";
 import { createSessionEgressProxy, type SessionEgressLocalService, type SessionEgressObservation, type SessionEgressRule } from "../egress/SessionEgressProxy.js";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -64,6 +66,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
   private readonly bindings = new Map<string, TrustedSessionBinding>();
   private readonly pendingCreates = new Set<Promise<SessionExecutionHandle>>();
   private readonly deletingSessions = new Set<string>();
+  private readonly forks = new SessionExecutionForks();
   private readonly cgroups = new Map<string, Awaited<ReturnType<typeof acquireNsjailCgroupLease>>>();
   private readonly egress = new Map<string, Awaited<ReturnType<typeof createSessionEgressProxy>>>();
   private disposePromise?: Promise<void>;
@@ -87,7 +90,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
     try {
       await access(this.options.rootfs, constants.R_OK | constants.X_OK);
       await access(this.options.sessionsRoot, constants.R_OK | constants.W_OK | constants.X_OK);
-    } catch (error) {
+    } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.probe.catch90", error);
       return { ready: false, providerId: this.id, reason: `storage unavailable: ${String(error)}` };
     }
     const executable = this.options.executable ?? "nsjail";
@@ -119,7 +122,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
         };
       }
       return { ready: true, providerId: this.id, capabilities: { filesystemIsolation: true, processIsolation: true } };
-    } catch (error) {
+    } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.probe.catch122", error);
       return { ready: false, providerId: this.id, reason: `nsjail probe failed: ${String(error)}` };
     } finally {
       if (probeRoot) await rm(probeRoot, { recursive: true, force: true });
@@ -127,11 +130,15 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
   }
 
   createSession(binding: TrustedSessionBinding): Promise<SessionExecutionHandle> {
+    if (this.forks.has(binding.sandboxKey)) return Promise.reject(new SessionExecutionProviderError("Session fork storage is active", "session_conflict"));
     binding = { ...binding, storage: { ...binding.storage }, policy: { ...binding.policy } };
     if (this.deletingSessions.has(binding.sandboxKey)) return Promise.reject(new SessionExecutionProviderError("Session storage is being deleted", "session_conflict"));
     const pending = this.createSessionHandle(binding);
     this.pendingCreates.add(pending);
-    void pending.then(() => this.pendingCreates.delete(pending), () => this.pendingCreates.delete(pending));
+    void pending.then(() => this.pendingCreates.delete(pending), (error) => {
+      logCatch("warn", "sandbox.nsjail.settleCreate", error, { sessionKey: binding.sessionKey, generation: binding.generation, providerId: this.id });
+      this.pendingCreates.delete(pending);
+    });
     return pending;
   }
 
@@ -173,7 +180,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
         const value = Number((await readFile(generationFile, "utf8")).trim());
         if (!Number.isSafeInteger(value) || value < 1) throw new SessionExecutionProviderError("Invalid persisted generation", "session_conflict");
         previousGeneration = value;
-      } catch (error) {
+      } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.createSessionHandle.catch176", error, { sessionKey: binding.sessionKey, generation: binding.generation, providerId: this.id }, ["ENOENT"]);
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
       if (binding.generation <= previousGeneration) {
@@ -229,7 +236,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
         ...Object.fromEntries(Object.entries(guestStoragePaths).map(([name, guest]) => [guest, storage[name as keyof SessionStorageMounts]])),
       }, controller.signal);
       const sessionTransport = createNsjailExecutionTransportPort(storage.temp, assertActive);
-      const world = this.options.worldFactory ? nativeWorld : {
+      const worldParts = this.options.worldFactory ? nativeWorld : {
         ...nativeWorld,
         shell: fenceNsjailSessionPort(nativeWorld.shell, assertActive),
         subprocess: fenceNsjailSessionPort(nativeWorld.subprocess, assertActive),
@@ -248,14 +255,14 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
         attachmentDelivery: fenceNsjailSessionPort(createNsjailAttachmentDeliveryPort(sessionFs, join(storage.control, "exports"), join(storage.artifact, "imports")), assertActive),
         executionWorkspace: createNsjailExecutionWorkspacePort(sessionFs, storage.temp, assertActive),
         executionTransport: sessionTransport,
-        async dispose() {
-          try { await nativeWorld.dispose(); }
-          finally { await sessionTransport.dispose(); }
-        },
         planStorage: createNsjailPlanStoragePort(storage.workspace, (command) => this.buildCommand({
           ...command, executable: resolveGuestExecutable(command.executable, command.env.PATH, this.options.rootfs, storage),
         }, this.options.executable ?? "nsjail", binding.policy.network, storage, binding.policy), assertActive),
       };
+      const world = createExecutionWorldBundleWithOwner(worldParts, async () => {
+        try { await nativeWorld.dispose(); }
+        finally { await sessionTransport.dispose(); }
+      });
       if (this.disposed) {
         stopped = true;
         controller.abort();
@@ -296,7 +303,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
         world,
         stop,
         dispose: () => {
-          disposePromise ??= stop().finally(() => cgroup?.release()).finally(() => {
+          disposePromise ??= stop().then(() => cgroup?.release()).then(() => {
             this.activeSessions.delete(binding.sandboxKey);
             this.handles.delete(binding.sandboxKey);
             this.cgroups.delete(storage.workspace);
@@ -308,7 +315,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
       this.handles.set(binding.sandboxKey, handle);
       this.bindings.set(binding.sandboxKey, { ...binding, storage, policy: { ...binding.policy } });
       return handle;
-    } catch (error) {
+    } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.createSessionHandle.catch311", error);
       if (!alreadyActive) this.activeSessions.delete(binding.sandboxKey);
       const workspace = resolve(binding.storage.workspace);
       await this.egress.get(workspace)?.dispose();
@@ -323,7 +330,19 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
     }
   }
 
-  async forkSession(input: { source: TrustedSessionBinding; target: TrustedSessionBinding }) {
+  forkSession(input: { source: TrustedSessionBinding; target: TrustedSessionBinding }) {
+    if (this.disposed) return Promise.reject(new SessionExecutionProviderError("nsjail provider is disposed", "provider_unavailable"));
+    if (this.deletingSessions.has(input.source.sandboxKey) || this.deletingSessions.has(input.target.sandboxKey)) {
+      return Promise.reject(new SessionExecutionProviderError("Session fork storage is being deleted", "session_conflict"));
+    }
+    const snapshot = {
+      source: { ...input.source, storage: { ...input.source.storage }, policy: { ...input.source.policy } },
+      target: { ...input.target, storage: { ...input.target.storage }, policy: { ...input.target.policy } },
+    };
+    return this.forks.run(snapshot.source.sandboxKey, snapshot.target.sandboxKey, () => this.forkSessionStorage(snapshot));
+  }
+
+  private async forkSessionStorage(input: { source: TrustedSessionBinding; target: TrustedSessionBinding }) {
     validateBinding(input.source, this.options.sessionsRoot);
     validateBinding(input.target, this.options.sessionsRoot);
     if (input.source.sandboxKey === input.target.sandboxKey) throw new SessionExecutionProviderError("Fork target must be a new sandbox", "session_conflict");
@@ -332,18 +351,23 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
     try {
       await access(targetRoot);
       throw new SessionExecutionProviderError("Fork target storage already exists", "session_conflict");
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.forkSession.catch335", error, {}, ["ENOENT"]);  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     const existingSource = this.handles.get(input.source.sandboxKey);
     const sourceBinding = this.bindings.get(input.source.sandboxKey) ?? input.source;
     if (existingSource && resolve(sourceBinding.storage.workspace) !== resolve(input.source.storage.workspace)) throw new SessionExecutionProviderError("Fork source storage mismatch", "session_conflict");
-    const source = existingSource ?? await this.createSession(input.source);
+    const source = existingSource ?? await this.createSessionHandle(input.source);
     let target: SessionExecutionHandle | undefined;
     const release = async () => {
-      await target?.dispose();
-      if (!existingSource) await source.dispose();
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => target?.dispose()),
+        Promise.resolve().then(() => existingSource ? undefined : source.dispose()),
+      ]);
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      for (const error of errors) logCatch("warn", "sandbox.nsjail.forkRelease", error);
+      if (errors.length) throw new AggregateError(errors, "Fork handles failed to drain");
     };
     try {
-      target = await this.createSession(input.target);
+      target = await this.createSessionHandle(input.target);
       let copiedBytes = 0;
       let copiedEntries = 0;
       const copy = async (sourcePath: string, targetPath: string, depth = 0): Promise<void> => {
@@ -369,13 +393,13 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
       for (const key of ["workspace", "home", "spill", "artifact"] as const) {
         await copy(normalizeStorage(sourceBinding.storage)[key], normalizeStorage(input.target.storage)[key]);
       }
-      let finished = false;
       return {
-        commit: async () => { if (finished) return; await release(); finished = true; },
-        rollback: async () => { if (finished) return; finished = true; try { await release(); } finally { await rm(targetRoot, { recursive: true, force: true }); } },
+        commit: () => release(),
+        rollback: async () => { await release(); await rm(targetRoot, { recursive: true, force: true }); },
       };
-    } catch (error) {
-      try { await release(); } finally { await rm(targetRoot, { recursive: true, force: true }); }
+    } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.forkSession.catch377", error);
+      try { await release(); await rm(targetRoot, { recursive: true, force: true }); }
+      catch (cleanupError) { logCatch("warn", "sandbox.nsjail.forkCleanup", cleanupError); throw new AggregateError([error, cleanupError], "Fork and its cleanup failed"); }
       throw error;
     }
   }
@@ -384,7 +408,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
     if (!sessionKey.trim()) throw new SessionExecutionProviderError("Session key is required", "session_conflict");
     const binding = [...this.bindings.values()].find((entry) => entry.sessionKey === sessionKey);
     const sandboxKey = binding?.sandboxKey ?? Buffer.from(sessionKey).toString("base64url");
-    if (this.activeSessions.has(sandboxKey) || this.deletingSessions.has(sandboxKey)) {
+    if (this.activeSessions.has(sandboxKey) || this.deletingSessions.has(sandboxKey) || this.forks.has(sandboxKey)) {
       throw new SessionExecutionProviderError("Cannot delete active session storage", "session_conflict");
     }
     this.deletingSessions.add(sandboxKey);
@@ -392,7 +416,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
       const root = resolve(this.options.sessionsRoot, sandboxKey);
       let actual: string;
       try { actual = await realpath(root); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+      catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.deleteSessionStorage.catch395", error, {}, ["ENOENT"]);  if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
       if (actual !== root || !isPathWithin(actual, await realpath(this.options.sessionsRoot))) {
         throw new SessionExecutionProviderError("Session deletion path is outside its owned root", "session_conflict");
       }
@@ -404,10 +428,13 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
+    const forks = this.forks.dispose();
     this.disposePromise = (async () => {
+      const forkResults = await Promise.allSettled([forks]);
       await Promise.allSettled([...this.pendingCreates]);
       const results = await Promise.allSettled([...this.handles.values()].map((handle) => handle.dispose()));
-      const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+      const failures = [...forkResults, ...results].filter((result): result is PromiseRejectedResult => result.status === "rejected");
+      for (const failure of failures) logCatch("warn", "sandbox.nsjail.disposeSessions", failure.reason, { providerId: this.id });
       if (failures.length) throw new AggregateError(failures.map((result) => result.reason), "Failed to dispose nsjail sessions");
     })();
     return this.disposePromise;
@@ -508,10 +535,10 @@ async function ensureOwnedDirectory(root: string, path: string): Promise<void> {
       const child = `/proc/self/fd/${parent.fd}/${part}`;
       let next;
       try { next = await open(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
-      catch (error) {
+      catch (error) { logCatch("warn", "sandbox.nsjail.NsjailProvider.ensureOwnedDirectory.catch511", error, {}, ["ENOENT"]);
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new SessionExecutionProviderError("Session directory contains a symlink or non-directory", "session_conflict");
         try { await mkdir(child, { mode: 0o700 }); }
-        catch (createError) { if ((createError as NodeJS.ErrnoException).code !== "EEXIST") throw createError; }
+        catch (createError) { logCatch("warn", "sandbox.nsjail.NsjailProvider.ensureOwnedDirectory.catch514", createError, {}, ["EEXIST"]);  if ((createError as NodeJS.ErrnoException).code !== "EEXIST") throw createError; }
         next = await open(child, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       }
       await parent.close();
@@ -553,7 +580,7 @@ function disabledPackageManagerMounts(rootfs: string): string[] {
       try {
         accessSync(join(rootfs, path), constants.F_OK);
         return true;
-      } catch {
+      } catch (caughtError) { logCatch("debug", "sandbox.nsjail.NsjailProvider.flatMap.catch556", caughtError);
         return false;
       }
     })
@@ -581,13 +608,13 @@ function isExecutableAvailable(executable: string): boolean {
   if (executable.includes("/")) {
     try {
       return spawnSync(executable, ["--help"], { stdio: "ignore", timeout: 2_000 }).status !== null;
-    } catch {
+    } catch (caughtError) { logCatch("debug", "sandbox.nsjail.NsjailProvider.isExecutableAvailable.catch584", caughtError);
       return false;
     }
   }
   try {
     return spawnSync("which", [executable], { stdio: "ignore", timeout: 2_000 }).status === 0;
-  } catch {
+  } catch (caughtError) { logCatch("debug", "sandbox.nsjail.NsjailProvider.isExecutableAvailable.catch590", caughtError);
     return false;
   }
 }
@@ -684,7 +711,7 @@ function resolveGuestExecutable(
   if (isAbsolute(executable)) {
     if (storage && Object.values(storage).some((root) => isPathWithin(executable, root))) return executable;
     if (executable.startsWith("/home/agent/")) return executable;
-    try { accessSync(join(rootfs, executable), constants.X_OK); return executable; } catch {}
+    try { accessSync(join(rootfs, executable), constants.X_OK); return executable; } catch (caughtError) { logCatch("debug", "sandbox.nsjail.NsjailProvider.resolveGuestExecutable.catch687", caughtError); }
     // Builtin consumers resolve host interpreters and bundled rg. Select the
     // corresponding rootfs binary rather than mounting the host executable.
     if (!/^(node|rg|python(?:3(?:\.\d+)?)?)$/.test(basename(executable))) return executable;
@@ -700,7 +727,7 @@ function resolveGuestExecutable(
     try {
       accessSync(hostCandidate, constants.X_OK);
       return join(guestDirectory, executable);
-    } catch {
+    } catch (caughtError) { logCatch("debug", "sandbox.nsjail.NsjailProvider.resolveGuestExecutable.catch703", caughtError);
       // Try the next guest PATH entry.
     }
   }

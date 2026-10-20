@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import type { KeyValueRow, McpServerForm } from "../types/mcp";
 import { EMPTY_CONFIG } from "./constants";
 
@@ -60,6 +61,7 @@ export function parseServers(raw: string): { servers: McpServerForm[]; error?: s
       ),
     };
   } catch (error) {
+      logUiCatch("ui.ui/src/components/settings/view/extensions/utils/mcpServerForm.ts:62", error);
     return {
       servers: [],
       error: error instanceof Error ? error.message : "Invalid JSON",

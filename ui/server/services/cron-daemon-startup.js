@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import path from 'path';
 import { promises as fs, openSync } from 'fs';
 import { mkdirSync } from 'fs';
@@ -108,9 +109,10 @@ async function acquireStartLock() {
     await handle.writeFile(`${process.pid}\n`, 'utf8');
     await handle.close();
     return async () => {
-      await fs.rm(lockPath, { force: true }).catch(() => {});
+      await fs.rm(lockPath, { force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/cron-daemon-startup.js:112", __pilotdeckCaught); });
     };
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-startup.js:113", error);
     if (error?.code !== 'EEXIST') {
       throw error;
     }
@@ -118,9 +120,9 @@ async function acquireStartLock() {
 
   const ageMs = await fs.stat(lockPath)
     .then((stats) => Date.now() - stats.mtimeMs)
-    .catch(() => 0);
+    .catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/cron-daemon-startup.js:119", __pilotdeckCaught); return  0; });
   if (ageMs > START_LOCK_STALE_MS) {
-    await fs.rm(lockPath, { force: true }).catch(() => {});
+    await fs.rm(lockPath, { force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/cron-daemon-startup.js:125", __pilotdeckCaught); });
     return await acquireStartLock();
   }
   return null;
@@ -184,6 +186,7 @@ export async function ensureCronDaemonForUiStartup({
   try {
     return await pingCronDaemon({ sendCronDaemonRequestFn });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-startup.js:186", error);
     if (!isCronDaemonUnavailableError(error)) {
       throw error;
     }
@@ -194,7 +197,8 @@ export async function ensureCronDaemonForUiStartup({
     try {
       try {
         return await pingCronDaemon({ sendCronDaemonRequestFn });
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-startup.js:197", __pilotdeckCaught);
         // We own startup now; any unhealthy ping means this process should spawn.
       }
 
@@ -209,6 +213,7 @@ export async function ensureCronDaemonForUiStartup({
         try {
           return await pingCronDaemon({ sendCronDaemonRequestFn });
         } catch (error) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-startup.js:211", error);
           lastError = error;
           if (attempt < retryAttempts - 1) {
             await sleepFn(retryDelayMs);
@@ -227,6 +232,7 @@ export async function ensureCronDaemonForUiStartup({
     try {
       return await pingCronDaemon({ sendCronDaemonRequestFn });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/cron-daemon-startup.js:229", error);
       lastError = error;
       if (attempt < retryAttempts - 1) {
         await sleepFn(retryDelayMs);

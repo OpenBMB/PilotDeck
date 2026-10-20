@@ -4,12 +4,14 @@ import type {
   CanonicalModelResponse,
   ModelConfig,
   ModelProtocol,
+  CanonicalUsageMode,
 } from "./protocol/canonical.js";
 import type { ModelCapabilities } from "./protocol/capabilities.js";
 import { ModelRequestError } from "./protocol/errors.js";
 import type { MultimodalConstraints } from "./protocol/multimodal.js";
 import { normalizeProviderBaseUrl } from "./normalizeProviderBaseUrl.js";
 import { complete, streamModel, type ModelRuntimeOptions } from "./streaming/streamModel.js";
+import { NATIVE_SUPPORTED_USAGE_MODES } from "./streaming/usageMode.js";
 
 export interface ModelRuntime {
   stream(request: CanonicalModelRequest, options?: ModelRuntimeOptions): AsyncIterable<CanonicalModelEvent>;
@@ -18,6 +20,8 @@ export interface ModelRuntime {
   getMultimodal(providerId: string, modelId: string): MultimodalConstraints;
   getProviderProtocol(providerId: string): ModelProtocol | undefined;
   getProviderBaseUrl(providerId: string): string | undefined;
+  getProviderGeneration?(providerId: string): number | undefined;
+  getSupportedUsageModes?(providerId: string, expectedGeneration?: number): readonly CanonicalUsageMode[] | undefined;
 }
 
 export function createModelRuntime(
@@ -44,6 +48,8 @@ export function createModelRuntime(
   return {
     stream: (request, callOptions) => streamModel(request, config, { ...options, ...callOptions }),
     complete: (request, callOptions) => complete(request, config, { ...options, ...callOptions }),
+    getSupportedUsageModes: (providerId, expectedGeneration) =>
+      expectedGeneration === undefined && config.providers[providerId] ? NATIVE_SUPPORTED_USAGE_MODES : undefined,
     getCapabilities: (providerId, modelId) => getModel(providerId, modelId).capabilities,
     getMultimodal: (providerId, modelId) => getModel(providerId, modelId).multimodal,
     getProviderProtocol: (providerId) => config.providers[providerId]?.protocol,

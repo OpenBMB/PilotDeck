@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import { existsSync, watch, type FSWatcher } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { getPilotExtensionPaths } from "../pilot/index.js";
@@ -57,7 +58,8 @@ export class ExtensionWatchManager {
       for (const watcher of record.watchers) {
         try {
           watcher.close();
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("cli/ExtensionWatchManager.ExtensionWatchManager.stop:60", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
           // Best-effort shutdown.
         }
       }
@@ -140,7 +142,8 @@ export class ExtensionWatchManager {
       const watcher = watch(target, { recursive }, (_event, filename) => onSignal(toUtf8(filename)));
       watcher.on("error", onError);
       return watcher;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("cli/ExtensionWatchManager.ExtensionWatchManager.tryWatch:143", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return undefined;
     }
   }

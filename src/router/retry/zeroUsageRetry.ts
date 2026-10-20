@@ -1,10 +1,12 @@
 import type { CanonicalModelEvent, CanonicalUsage } from "../../model/index.js";
+import { aggregateCanonicalUsage, applyCanonicalUsage } from "../../model/streaming/usageMode.js";
 
 export type ZeroUsageState = {
   observedAnyText: boolean;
   observedFinish: boolean;
   observedUsage?: CanonicalUsage;
   observedError: boolean;
+  observedUsageByAttempt: Map<string, CanonicalUsage>;
 };
 
 export function createZeroUsageState(): ZeroUsageState {
@@ -12,6 +14,7 @@ export function createZeroUsageState(): ZeroUsageState {
     observedAnyText: false,
     observedFinish: false,
     observedError: false,
+    observedUsageByAttempt: new Map(),
   };
 }
 
@@ -28,7 +31,13 @@ export function observeEventForZeroUsage(
   } else if (event.type === "message_end") {
     state.observedFinish = true;
   } else if (event.type === "usage") {
-    state.observedUsage = event.usage;
+    if (event.usageMode && event.attemptId) {
+      state.observedUsageByAttempt.set(event.attemptId,
+        applyCanonicalUsage(state.observedUsageByAttempt.get(event.attemptId), event.usage, event.usageMode));
+      state.observedUsage = aggregateCanonicalUsage(state.observedUsageByAttempt.values());
+    } else {
+      state.observedUsage = event.usage;
+    }
   } else if (event.type === "error") {
     state.observedError = true;
   }

@@ -6,6 +6,7 @@
  * history through the selected assistant entry and continue from there.
  */
 
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import { cp, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
@@ -344,6 +345,9 @@ export async function forkWebSession(
 ): Promise<WebForkSessionResult> {
   const effectiveProjectRoot = input.projectKey ?? options.projectRoot;
   const sourceStorage = options.storageForSession?.(input.sessionKey);
+  let targetStorage: AgentProjectSessionStorage | undefined;
+  let forkFailure: { error: unknown } | undefined;
+  try {
   const { entries } = sourceStorage
     ? await sourceStorage.restore()
     : await readAgentProjectSessionPersistence({
@@ -373,7 +377,7 @@ export async function forkWebSession(
   const carriedMessageCount = countCarriedUserAssistantMessages(preservedSourceEntries);
 
   const newSessionKey = newWebSessionKey();
-  const targetStorage = options.storageForSession?.(newSessionKey);
+  targetStorage = options.storageForSession?.(newSessionKey);
   const preserved = retargetEntriesToSession(preservedSourceEntries, {
     sessionId: newSessionKey,
     sourceStorage,
@@ -429,7 +433,13 @@ export async function forkWebSession(
     });
     await executionFork?.commit();
   } catch (error) {
-    await executionFork?.rollback();
+    logCaughtError("web/server/forkSession.forkWebSession:434", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+    try {
+      await executionFork?.rollback();
+    } catch (rollbackError) {
+      logCaughtError("web/server/forkSession.forkWebSession:437", rollbackError, () => rollbackError instanceof Error && (rollbackError.name === "AbortError" || rollbackError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+      throw new AggregateError([error, rollbackError], "Failed to fork and roll back execution storage.", { cause: error });
+    }
     throw error;
   }
 
@@ -440,6 +450,20 @@ export async function forkWebSession(
     ...(forkRunMode ? { runMode: forkRunMode } : {}),
     ...(forkMode ? { mode: forkMode } : {}),
   };
+  } catch (error) {
+    logCaughtError("web/server/forkSession.forkWebSession:450", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+    forkFailure = { error };
+    throw error;
+  } finally {
+    const storages = new Set([sourceStorage, targetStorage]);
+    const results = await Promise.allSettled([...storages].map(storage => Promise.resolve().then(() => storage?.dispose()))).then((results) => {
+      for (const result of results) if (result.status === "rejected") logCaughtError("web.fork.disposeStorage", result.reason);
+      return results;
+    });
+    const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map(result => result.reason);
+    if (failures.length) throw new AggregateError(forkFailure ? [forkFailure.error, ...failures] : failures,
+      "Failed to dispose fork session storage.", forkFailure ? { cause: forkFailure.error } : undefined);
+  }
 }
 
 function createLegacyStorageForkPort(
@@ -479,6 +503,7 @@ async function forkNativeStorage(
   const targetSessionDir = dirname(targetStorage.subagentsDir);
   const temporaryPath = `${targetStorage.transcriptPath}.${randomUUID()}.fork.tmp`;
   const exists = async (path: string) => stat(path).then(() => true).catch((error: NodeJS.ErrnoException) => {
+    logCaughtError("web/server/forkSession.forkNativeStorage.exists:498", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     if (error.code === "ENOENT") return false;
     throw error;
   });
@@ -504,8 +529,9 @@ async function forkNativeStorage(
     );
     await rename(temporaryPath, targetStorage.transcriptPath);
   } catch (error) {
-    await rm(temporaryPath, { force: true }).catch(() => undefined);
-    if (createdTargetDir) await rm(targetSessionDir, { recursive: true, force: true }).catch(() => undefined);
+    logCaughtError("web/server/forkSession.forkNativeStorage:523", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+    await rm(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("web/server/forkSession.forkNativeStorage:524", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
+    if (createdTargetDir) await rm(targetSessionDir, { recursive: true, force: true }).catch((caughtError: unknown) => { logCaughtError("web/server/forkSession.forkNativeStorage:525", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
     throw error;
   }
 }

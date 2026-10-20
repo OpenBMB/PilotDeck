@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { chmod, cp, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -23,6 +24,7 @@ async function pathExists(path: string): Promise<boolean> {
     await stat(path);
     return true;
   } catch (error) {
+    logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:25 pathExists", error, {  }, { expected: isNotFoundError(error) });
     if (isNotFoundError(error)) return false;
     throw error;
   }
@@ -136,6 +138,7 @@ async function retargetCopiedSubagentTranscripts(
   try {
     entries = await readdir(targetSubagentsDir, { withFileTypes: true });
   } catch (error) {
+    logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:138 retargetCopiedSubagentTranscripts", error, {  }, { expected: isNotFoundError(error) });
     if (isNotFoundError(error)) return;
     throw error;
   }
@@ -154,7 +157,8 @@ async function retargetCopiedSubagentTranscripts(
         if (!line.trim()) return line;
         let parsed: AgentTranscriptEntry;
         try { parsed = JSON.parse(line) as AgentTranscriptEntry; }
-        catch { return line; }
+        catch (caughtError) {
+          logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:157 retargetCopiedSubagentTranscripts.rewritten", caughtError, {  }); return line; }
         const retargeted = retargetTranscriptEntryAuxiliaryPaths(parsed, sourceSessionDir, targetSessionDir);
         return JSON.stringify(transformEntry ? transformEntry(retargeted) : retargeted);
       })
@@ -208,8 +212,9 @@ export const nodeProjectSessionForkPort: ProjectSessionForkPort = Object.freeze(
       await rename(temporaryPath, targetTranscriptPath);
       await chmod(chatDir, 0o700);
     } catch (error) {
-      await rm(temporaryPath, { force: true }).catch(() => undefined);
-      if (createdTargetDir) await rm(targetSessionDir, { recursive: true, force: true }).catch(() => undefined);
+      logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:210 nodeProjectSessionForkPort.fork", error, {  });
+      await rm(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:211 nodeProjectSessionForkPort.fork", caughtError, {  }); return undefined; });
+      if (createdTargetDir) await rm(targetSessionDir, { recursive: true, force: true }).catch((caughtError: unknown) => { logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:212 nodeProjectSessionForkPort.fork", caughtError, {  }); return undefined; });
       throw error;
     }
   },

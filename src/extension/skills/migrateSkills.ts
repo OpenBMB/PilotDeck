@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { access, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -169,6 +170,7 @@ export async function migrateSkillsToPilotDeck(
         });
         items.push(toMigratedItem(source, result));
       } catch (error) {
+        logCaughtError("extension/skills/migrateSkills.migrateSkillsToPilotDeck:171", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         items.push(toErrorItem(source, sourcePath, destinationPath, slug, error));
       }
     }
@@ -243,7 +245,8 @@ async function discoverSkillDirs(sourceRoot: string): Promise<string[] | null> {
   try {
     await access(join(sourceRoot, "SKILL.md"));
     return [sourceRoot];
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/migrateSkills.discoverSkillDirs:246", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     /* Source root is a parent directory, not a single skill. */
   }
 
@@ -251,6 +254,7 @@ async function discoverSkillDirs(sourceRoot: string): Promise<string[] | null> {
   try {
     entries = await readdir(sourceRoot, { withFileTypes: true });
   } catch (error) {
+    logCaughtError("extension/skills/migrateSkills.discoverSkillDirs:253", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
@@ -262,7 +266,8 @@ async function discoverSkillDirs(sourceRoot: string): Promise<string[] | null> {
     try {
       await access(join(skillDir, "SKILL.md"));
       dirs.push(skillDir);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/skills/migrateSkills.discoverSkillDirs:265", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       continue;
     }
   }
@@ -345,7 +350,8 @@ async function pathExists(path: string): Promise<boolean> {
   try {
     await access(path);
     return true;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/migrateSkills.pathExists:348", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     return false;
   }
 }

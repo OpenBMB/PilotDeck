@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { SessionTimeline, isTimelineMessage, mergeTimeline, type TimelinePosition } from './sessionTimeline';
 /**
  * Session-keyed message store.
@@ -1757,7 +1758,7 @@ export function useSessionStore() {
 
       notify(sessionId);
       return slot;
-    } catch (error) {
+    } catch (error) { logUiCatch("ui/src/stores/useSessionStore.ts:1760", error);
       if (slot._serverLoadingGeneration !== requestGeneration) return slot;
       slot._serverLoadingGeneration = null;
       console.error(`[SessionStore] fetch failed for ${sessionId}:`, error);
@@ -2272,7 +2273,7 @@ export function useSessionStore() {
         slot.lastError = null;
       }
       notify(sessionId);
-    } catch (error) {
+    } catch (error) { logUiCatch("ui/src/stores/useSessionStore.ts:2275", error);
       if (requestGeneration < slot._serverAppliedGeneration) return;
       console.error(`[SessionStore] refresh failed for ${sessionId}:`, error);
     }

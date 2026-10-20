@@ -1,14 +1,16 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import type { ManualCompactionResult } from "../../agent/session/ManualCompactionController.js";
 import type { GatewayEvent } from "../protocol/types.js";
 import type {
   GatewayManualCompactionCoordinatorPort,
   GatewayManualCompactionInput,
+  GatewayManualCompactionExecution,
 } from "./GatewayManualCompactionCoordinatorPort.js";
 
 export type GatewayManualCompactionRouterPort = {
   compact(
     sessionKey: string,
-    options: { turnId?: string; abortSignal?: AbortSignal },
+    options: { turnId?: string; abortSignal?: AbortSignal; execution?: GatewayManualCompactionExecution },
   ): Promise<ManualCompactionResult>;
 };
 
@@ -28,13 +30,26 @@ export class GatewayManualCompactionCoordinator implements GatewayManualCompacti
 
   async *execute(input: GatewayManualCompactionInput): AsyncIterable<GatewayEvent> {
     const timeoutController = new AbortController();
-    const timeoutHandle = input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
-      ? setTimeout(() => timeoutController.abort(`timeout:${input.runId}`), input.timeoutMs)
-      : undefined;
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
+      const acceptedAt = Date.now();
+      const operationDeadline = input.execution?.operationDeadline ?? (
+        input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0
+          ? new Date(acceptedAt + input.timeoutMs).toISOString() : undefined);
+      const remainingMs = operationDeadline === undefined ? undefined : Date.parse(operationDeadline) - acceptedAt;
+      if (remainingMs !== undefined && !Number.isFinite(remainingMs)) throw new Error("Invalid manual compaction operation deadline");
+      timeoutHandle = remainingMs !== undefined && remainingMs > 0
+        ? setTimeout(() => timeoutController.abort(`timeout:${input.runId}`), remainingMs)
+        : undefined;
+      if (remainingMs !== undefined && remainingMs <= 0) timeoutController.abort(`timeout:${input.runId}`);
       const result = await this.options.router.compact(input.sessionKey, {
         turnId: input.runId,
         abortSignal: timeoutController.signal,
+        execution: {
+          runId: input.runId,
+          ...(input.execution?.idempotencyKey !== undefined ? { idempotencyKey: input.execution.idempotencyKey } : {}),
+          ...(operationDeadline !== undefined ? { operationDeadline } : {}),
+        },
       });
       yield {
         type: "agent_status",
@@ -50,6 +65,7 @@ export class GatewayManualCompactionCoordinator implements GatewayManualCompacti
         finishReason: result.type === "aborted" ? "aborted_streaming" : result.type === "failed" ? "model_error" : "completed",
       };
     } catch (error) {
+      logCaughtError("gateway/client/GatewayManualCompactionCoordinator.GatewayManualCompactionCoordinator.execute:52", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, runId: input?.runId }));
       const message = error instanceof Error ? error.message : String(error);
       const busy = /active turn|not idle|not available/i.test(message);
       yield {

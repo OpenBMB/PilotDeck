@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Dispatch, KeyboardEvent, RefObject, SetStateAction } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
@@ -195,7 +196,7 @@ export function useSlashCommands({
           setSlashCommands(sortedCommands);
           setFilteredCommands(sortedCommands);
         }
-      } catch (error) {
+      } catch (error) { logUiCatch("ui/src/components/chat/hooks/useSlashCommands.ts:199", error);
         if ((error as { name?: string })?.name === 'AbortError') return;
         console.error('Error fetching slash commands:', error);
         if (commandQuery) setFilteredCommands([]);
@@ -292,7 +293,8 @@ export function useSlashCommands({
         ta.focus();
         try {
           ta.setSelectionRange(caret, caret);
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useSlashCommands.ts:295", __pilotdeckCaught);
           // Ignore: setSelectionRange throws on unfocused/hidden inputs in some browsers.
         }
       }, 0);

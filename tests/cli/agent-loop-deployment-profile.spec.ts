@@ -4,19 +4,51 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  createAgentLoopBindingFactory,
   createAgentLoopDeploymentFactory,
   resolveAgentLoopDeploymentProfile,
+  agentLoopDeploymentAssemblyRecords,
 } from "../../src/cli/AgentLoopDeploymentProfile.js";
 import { createAgentSession } from "../../src/agent/session/createAgentSession.js";
 import { createDefaultPermissionContext } from "../../src/permission/index.js";
 import type { ModelInvokerPort, ToolPort } from "../../src/agent/modules/protocol.js";
 import type { CanonicalModelEvent } from "../../src/model/index.js";
+import type { CoreModuleBinding, ExternalAgentLoopBinding } from "../../src/composition/types.js";
+
+test("agent loop binding rejects incompatible declarations before creating a transport factory", () => {
+  const binding: ExternalAgentLoopBinding = {
+    enabled: true,
+    implementationId: "external-loop",
+    contract: "pilotdeck.agent-loop/v1",
+    transport: "module-tcp-v2",
+    host: "127.0.0.1",
+    port: 32123,
+    methods: ["execute"],
+  };
+  for (const [invalid, expected] of [
+    [{ ...binding, contract: "wrong/v1" }, /modules.agentLoop.contract/],
+    [{ ...binding, transport: "module-http-v2" }, /modules.agentLoop.transport/],
+    [{ ...binding, methods: [] }, /must include 'execute'/],
+    [{ ...binding, implementationId: " " }, /implementationId must not be empty/],
+  ] as const) {
+    assert.throws(() => createAgentLoopBindingFactory(invalid as CoreModuleBinding), expected);
+  }
+  assert.equal(typeof createAgentLoopBindingFactory(binding), "function");
+  assert.equal(createAgentLoopBindingFactory(undefined), undefined);
+  assert.equal(createAgentLoopBindingFactory({ enabled: false }), undefined);
+});
 
 test("agent loop deployment profile defaults to automatic stdio sidecar execution", () => {
   const profile = resolveAgentLoopDeploymentProfile({ env: {} });
 
   assert.equal(profile.transport, "stdio");
   assert.equal(typeof createAgentLoopDeploymentFactory(profile), "function");
+  const records = agentLoopDeploymentAssemblyRecords(profile);
+  assert.equal(records[0]!.scope.kind, "process");
+  assert.equal(records[0]!.contractVersion, "1");
+  assert.equal(records[0]!.implementationId, "host-selected-stdio-entry");
+  assert.equal(records[0]!.observation.tracking, "incomplete");
+  assert.equal(Object.isFrozen(records[0]!.lifecycle), true);
 });
 
 test("agent loop deployment profile rejects removed native execution", () => {

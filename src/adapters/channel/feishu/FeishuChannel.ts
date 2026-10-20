@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createDecipheriv, createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { homedir } from "node:os";
@@ -30,7 +31,8 @@ async function loadLarkSdk(): Promise<any> {
   try {
     const mod = await import("@larksuiteoapi/node-sdk");
     Lark = (mod as { default?: unknown }).default ?? mod;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/feishu/FeishuChannel.loadLarkSdk:33", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     Lark = null;
   }
   return Lark;
@@ -227,7 +229,7 @@ export class FeishuChannel implements ChannelAdapter {
       stop: async (reason?: string) => {
         this.logger?.info?.(`feishu: stopping (${reason ?? "no reason"})`);
         if (this.wsClient && typeof this.wsClient.stop === "function") {
-          try { this.wsClient.stop(); } catch { /* best effort */ }
+          try { this.wsClient.stop(); } catch (caughtError) { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.start:230", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
         }
         this.wsClient = null;
       },
@@ -249,7 +251,8 @@ export class FeishuChannel implements ChannelAdapter {
         "im.message.receive_v1": (data: unknown) => {
           this.logger?.info?.("feishu: ★ im.message.receive_v1 fired");
           void this.handleStreamEvent(data).catch((e: unknown) => {
-            this.logger?.error?.(`feishu: stream event handler error: ${e}`);
+            logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.startStreamMode.dispatcher:251", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
           });
         },
       });
@@ -270,7 +273,8 @@ export class FeishuChannel implements ChannelAdapter {
       this.logger?.info?.(`feishu: stream mode connected (appId=${maskAppId(this.appId)})`);
       return true;
     } catch (e) {
-      this.logger?.error?.(`feishu: stream mode start failed: ${e}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.startStreamMode:272", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }
@@ -341,7 +345,8 @@ export class FeishuChannel implements ChannelAdapter {
     batch.timer = setTimeout(() => {
       batch.timer = undefined;
       void this.drainInboundBatch(input.chatId).catch((error: unknown) => {
-        this.logger?.error?.(`feishu: drainInboundBatch error: ${error}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.enqueueInboundMessage:343", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", () => ({ messageId: input?.messageId }), this.logger);
+
       });
     }, shouldBatchFeishuMessage(input) ? FEISHU_MULTI_ATTACHMENT_BATCH_MS : 0);
     batch.timer.unref?.();
@@ -352,7 +357,8 @@ export class FeishuChannel implements ChannelAdapter {
     if (!this.gateway) return false;
     if (this.elicitation.hasPending(input.chatId)) {
       void this.answerPendingElicitation(input.chatId, input.text).catch((e: unknown) => {
-        this.logger?.error?.(`feishu: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.tryHandlePendingInteraction:354", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", () => ({ messageId: input?.messageId }), this.logger);
+
       });
       return true;
     }
@@ -363,7 +369,8 @@ export class FeishuChannel implements ChannelAdapter {
       this.permissionAnsweringTokens.set(input.chatId, answeringToken);
       void this.answerPendingPermission(input.chatId, input.text)
         .catch((e: unknown) => {
-          this.logger?.error?.(`feishu: permission answer error: ${e}`);
+          logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.tryHandlePendingInteraction:364", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", () => ({ messageId: input?.messageId }), this.logger);
+
         })
         .finally(() => {
           if (this.permissionAnsweringTokens.get(input.chatId) !== answeringToken) return;
@@ -403,6 +410,7 @@ export class FeishuChannel implements ChannelAdapter {
         }
       }
     } catch (error) {
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.answerPendingPermission:405", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
       throw error;
     }
@@ -427,7 +435,8 @@ export class FeishuChannel implements ChannelAdapter {
       } else {
         this.inboundBatches.set(chatId, batch);
         void this.drainInboundBatch(chatId).catch((error: unknown) => {
-          this.logger?.error?.(`feishu: drainInboundBatch retry error: ${error}`);
+          logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.drainInboundBatch:429", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         });
       }
     }
@@ -449,7 +458,8 @@ export class FeishuChannel implements ChannelAdapter {
       try {
         await this.answerPendingElicitation(chatId, messageText);
       } catch (e) {
-        this.logger?.error?.(`feishu: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processInboundMessages:451", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -458,7 +468,8 @@ export class FeishuChannel implements ChannelAdapter {
       try {
         await this.answerPendingPermission(chatId, messageText);
       } catch (e) {
-        this.logger?.error?.(`feishu: permission answer error: ${e}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processInboundMessages:460", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -474,7 +485,8 @@ export class FeishuChannel implements ChannelAdapter {
         sessionKey: activeRun?.sessionKey ?? previousSessionKey,
         ...(activeRun?.runId ? { runId: activeRun.runId } : {}),
       }).catch((error: unknown) => {
-        this.logger?.warn?.(`feishu: abort previous session on /new failed: ${formatError(error)}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processInboundMessages:473", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
       });
       if (!mapped.message) {
         await this.send({ chatId, text: "已创建新会话。" });
@@ -571,11 +583,13 @@ export class FeishuChannel implements ChannelAdapter {
             watchdogSettled = true;
             this.logger?.warn?.(`feishu: live reply timed out for chat ${chatId}`);
             void liveReply.markTimedOut().catch((error: unknown) => {
-              this.logger?.warn?.(`feishu: mark timeout failed: ${error}`);
+              logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processTurn.watchdog:573", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
             });
             void this.gateway?.abortTurn({ sessionKey: turn.sessionKey, ...(activeRunId ? { runId: activeRunId } : {}), reason: "system:timeout" })
               .catch((error: unknown) => {
-                this.logger?.warn?.(`feishu: abort timeout turn failed: ${error}`);
+                logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processTurn.watchdog:576", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
               });
           }, turnTimeoutMs)
         : undefined;
@@ -624,7 +638,8 @@ export class FeishuChannel implements ChannelAdapter {
           await liveReply.handleEvent(event);
         }
       } catch (e) {
-        this.logger?.error?.(`feishu: submitTurn error: ${e}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processTurn:626", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         await liveReply.handleEvent({
           type: "agent_status",
           event: "channel_submit_failed",
@@ -724,7 +739,7 @@ export class FeishuChannel implements ChannelAdapter {
       headers: { Authorization: `Bearer ${token}` },
       body: form,
     });
-    const json = (await res.json().catch(() => ({}))) as { code?: number; msg?: string; data?: { image_key?: string } };
+    const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.uploadFeishuImage.json:727", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); })) as { code?: number; msg?: string; data?: { image_key?: string } };
     if (!res.ok || json.code !== 0 || !json.data?.image_key) {
       if (json.code === 99991663 || json.code === 99991664) this.tokenCache = undefined;
       throw new Error(`feishu image upload failed code=${json.code} msg=${json.msg}`);
@@ -743,7 +758,7 @@ export class FeishuChannel implements ChannelAdapter {
       headers: { Authorization: `Bearer ${token}` },
       body: form,
     });
-    const json = (await res.json().catch(() => ({}))) as { code?: number; msg?: string; data?: { file_key?: string } };
+    const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.uploadFeishuFile.json:746", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); })) as { code?: number; msg?: string; data?: { file_key?: string } };
     if (!res.ok || json.code !== 0 || !json.data?.file_key) {
       if (json.code === 99991663 || json.code === 99991664) this.tokenCache = undefined;
       throw new Error(`feishu file upload failed code=${json.code} msg=${json.msg}`);
@@ -769,6 +784,7 @@ export class FeishuChannel implements ChannelAdapter {
     try {
       const content = parseJsonObject(input.content);
       const token = await this.getTenantAccessToken().catch((error: unknown) => {
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.extractIncomingAttachments.token:771", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ messageId: input?.messageId }));
         throw new Error(`tenant token unavailable: ${formatError(error)}`);
       });
       if (messageType === "image") {
@@ -805,7 +821,8 @@ export class FeishuChannel implements ChannelAdapter {
       });
       return { attachments: [attachment], diagnostics: [] };
     } catch (error) {
-      this.logger?.warn?.(`feishu: attachment download failed: ${formatError(error)}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.extractIncomingAttachments:807", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ messageId: input?.messageId }), this.logger);
+
       return { attachments: [], diagnostics: [`[Attachment diagnostics] 飞书附件下载失败：${formatError(error)}`] };
     }
   }
@@ -827,7 +844,8 @@ export class FeishuChannel implements ChannelAdapter {
         await this.explicitSend(message);
         return undefined;
       } catch (error) {
-        this.logger?.error?.(`feishu: custom send failed: ${error}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendTextMessage:829", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         return false;
       }
     }
@@ -854,7 +872,7 @@ export class FeishuChannel implements ChannelAdapter {
           content: JSON.stringify(content),
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as {
+      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendRawMessage.json:857", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); })) as {
         code?: number;
         msg?: string;
         data?: { message_id?: string };
@@ -868,7 +886,8 @@ export class FeishuChannel implements ChannelAdapter {
       }
       return json.data?.message_id;
     } catch (e) {
-      this.logger?.error?.(`feishu: send ${msgType} threw: ${e}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendRawMessage:870", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
     }
     return false;
   }
@@ -903,7 +922,7 @@ export class FeishuChannel implements ChannelAdapter {
           content: JSON.stringify({ text }),
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as { code?: number; msg?: string };
+      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editTextMessage.json:906", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }); return ({}); })) as { code?: number; msg?: string };
       if (!res.ok || (json.code !== undefined && json.code !== 0)) {
         if (json.code === 99991663 || json.code === 99991664) {
           this.tokenCache = undefined;
@@ -913,7 +932,8 @@ export class FeishuChannel implements ChannelAdapter {
       }
       return true;
     } catch (e) {
-      this.logger?.warn?.(`feishu: update message threw: ${e}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editTextMessage:915", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }, this.logger);
+
       return false;
     }
   }
@@ -939,7 +959,7 @@ export class FeishuChannel implements ChannelAdapter {
           content: JSON.stringify(renderFeishuLivePost(text, options)),
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as {
+      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendPostMessage.json:942", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); })) as {
         code?: number;
         msg?: string;
         data?: { message_id?: string };
@@ -953,7 +973,8 @@ export class FeishuChannel implements ChannelAdapter {
       }
       return json.data?.message_id ?? false;
     } catch (e) {
-      this.logger?.warn?.(`feishu: send post threw: ${e}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendPostMessage:955", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
       return false;
     }
   }
@@ -978,7 +999,7 @@ export class FeishuChannel implements ChannelAdapter {
           content: JSON.stringify(renderFeishuLivePost(text, options)),
         }),
       });
-      const json = (await res.json().catch(() => ({}))) as { code?: number; msg?: string };
+      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editPostMessage.json:981", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }); return ({}); })) as { code?: number; msg?: string };
       if (!res.ok || (json.code !== undefined && json.code !== 0)) {
         if (json.code === 99991663 || json.code === 99991664) {
           this.tokenCache = undefined;
@@ -988,7 +1009,8 @@ export class FeishuChannel implements ChannelAdapter {
       }
       return true;
     } catch (e) {
-      this.logger?.warn?.(`feishu: update post threw: ${e}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editPostMessage:990", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }, this.logger);
+
       return false;
     }
   }
@@ -1011,7 +1033,7 @@ export class FeishuChannel implements ChannelAdapter {
         },
         body: JSON.stringify({ reaction_type: { emoji_type: PROCESSING_EMOJI } }),
       });
-      const json = (await res.json().catch(() => ({}))) as {
+      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.addReaction.json:1014", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }); return ({}); })) as {
         code?: number;
         data?: { reaction_id?: string };
       };
@@ -1020,7 +1042,8 @@ export class FeishuChannel implements ChannelAdapter {
       }
       this.logger?.info?.(`feishu: addReaction non-zero code=${json.code}`);
     } catch (e) {
-      this.logger?.info?.(`feishu: addReaction failed: ${e}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.addReaction:1022", e, "info", { messageId: messageId }, this.logger);
+
     }
     return undefined;
   }
@@ -1034,7 +1057,8 @@ export class FeishuChannel implements ChannelAdapter {
         headers: { Authorization: `Bearer ${token}` },
       });
     } catch (e) {
-      this.logger?.info?.(`feishu: removeReaction failed: ${e}`);
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.removeReaction:1036", e, "info", { messageId: messageId }, this.logger);
+
     }
   }
 
@@ -1074,7 +1098,8 @@ export class FeishuChannel implements ChannelAdapter {
     let raw: Record<string, unknown>;
     try {
       raw = JSON.parse(body) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.parseInbound:1077", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return { kind: "ignore" };
     }
 
@@ -1083,7 +1108,8 @@ export class FeishuChannel implements ChannelAdapter {
         const decrypted = decryptFeishuPayload(raw.encrypt, this.encryptKey);
         raw = JSON.parse(decrypted) as Record<string, unknown>;
       } catch (e) {
-        this.logger?.error?.(`feishu: decrypt failed: ${e}`);
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.parseInbound:1085", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         return { kind: "ignore" };
       }
     }
@@ -1203,7 +1229,8 @@ function extractFeishuMessageText(messageType: string | undefined, content: stri
   try {
     const parsed = JSON.parse(content) as { text?: string };
     return parsed.text ?? "";
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/feishu/FeishuChannel.extractFeishuMessageText:1206", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return content;
   }
 }
@@ -1218,7 +1245,8 @@ function parseJsonObject(content: string | undefined): Record<string, unknown> {
   try {
     const parsed = JSON.parse(content) as unknown;
     return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/feishu/FeishuChannel.parseJsonObject:1221", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return {};
   }
 }

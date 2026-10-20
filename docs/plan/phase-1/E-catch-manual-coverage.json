@@ -1,0 +1,37 @@
+[
+  {
+    "path": "install.sh",
+    "owner": "E",
+    "scope": "installer shell and embedded generated launcher",
+    "disposition": "existing E.md non-AST table; diagnostic fallback and terminal output guard reviewed",
+    "validation": "prior bash -n and extracted helper 2/2; installation not executed"
+  },
+  {
+    "path": "install.ps1",
+    "owner": "E",
+    "scope": "PowerShell installer and generated PowerShell launcher",
+    "disposition": "existing E.md non-AST table; cleanup/download/port/ClawHub diagnostics reviewed",
+    "validation": "PowerShell parser unavailable; Windows and installer execution unverified"
+  },
+  {
+    "path": "products/pilotdeck-staffdeck-sop/scripts/export-composition.mjs",
+    "owner": "E",
+    "scope": "embedded generated healthcheck template only; outer JS remains in AST inventory",
+    "disposition": "existing E.md non-AST table; HTTP/fetch failure logs before exit",
+    "validation": "source review; no export, healthcheck or deployment execution this increment"
+  },
+  {
+    "path": "scripts/update.sh",
+    "owner": "E",
+    "scope": "production update launcher",
+    "disposition": "set -euo pipefail; exec update-web.mjs; no caught or suppressed failure",
+    "validation": "bash -n only; update not executed"
+  },
+  {
+    "path": "docker-entrypoint.sh",
+    "owner": "E",
+    "scope": "production Docker entrypoint selected by Dockerfile",
+    "disposition": "set -euo pipefail; explicit stderr/exit for rejected configuration; exec supervisor; grep -q is a branch predicate, no suppressed exception handler",
+    "validation": "bash -n only; container/config/deployment not executed"
+  }
+]

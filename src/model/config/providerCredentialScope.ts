@@ -1,4 +1,5 @@
 import { lookupCatalogProvider } from "../catalog/index.js";
+import { logCatch } from "../../telemetry/catchLog.js";
 import type { ModelProtocol } from "../protocol/canonical.js";
 
 const GOOGLE_OPENAI_COMPATIBLE_URL =
@@ -10,7 +11,8 @@ function canonicalProviderUrl(value: unknown): string {
     const parsed = new URL(value.trim());
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
     return parsed.toString().replace(/\/+$/, "");
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.credentials.canonical_url", error);
     return "";
   }
 }

@@ -1,6 +1,7 @@
 import { extname, resolve } from "node:path";
 import type { CanonicalContentBlock, CanonicalMessage } from "../../model/index.js";
 import { createNodeAttachmentPort, type AttachmentPort } from "./AttachmentPort.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type AttachmentRequest =
   | { type: "file"; path: string; name?: string }
@@ -131,6 +132,7 @@ export class AttachmentResolver {
     try {
       info = await this.attachmentPort.stat(absolute);
     } catch (error) {
+      logCaughtError("context.attachment.file_stat", error, { path: absolute }, { expected: true });
       return {
         blocks: [],
         diagnostics: [
@@ -188,6 +190,7 @@ export class AttachmentResolver {
     try {
       info = await this.attachmentPort.stat(absolute);
     } catch (error) {
+      logCaughtError("context.attachment.image_stat", error, { path: absolute }, { expected: true });
       return {
         blocks: [],
         diagnostics: [
@@ -290,6 +293,7 @@ export class AttachmentResolver {
     try {
       info = await this.attachmentPort.stat(absolute);
     } catch (error) {
+      logCaughtError("context.attachment.pdf_stat", error, { path: absolute }, { expected: true });
       return {
         blocks: [],
         diagnostics: [
@@ -352,12 +356,14 @@ async function validateImageForProvider(buffer: Buffer, mimeType: string): Promi
     await sharp(buffer).metadata();
     return { ok: true, buffer, mimeType };
   } catch (error) {
+    logCaughtError("context.attachment.image_validate", error, {}, { expected: true });
     try {
       const sharpModule = await import("sharp");
       const sharp = sharpModule.default;
       const repaired = await sharp(buffer).rotate().jpeg({ quality: 90 }).toBuffer();
       return { ok: true, buffer: repaired, mimeType: "image/jpeg" };
     } catch (repairError) {
+      logCaughtError("context.attachment.image_repair", repairError, {}, { expected: false });
       return { ok: false, error: formatImageError(repairError || error) };
     }
   }

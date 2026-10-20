@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import jwt from 'jsonwebtoken';
 import { userDb, appConfigDb } from '../database/db.js';
 import { IS_PLATFORM, DISABLE_LOCAL_AUTH } from '../constants/config.js';
@@ -34,7 +35,8 @@ function extractDashboardRefererToken(req) {
       return null;
     }
     return refererUrl.searchParams.get('token');
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/middleware/auth.js:37", __pilotdeckCaught);
     return null;
   }
 }

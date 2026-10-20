@@ -5,10 +5,15 @@ import type { CanonicalUsage } from "../../model/index.js";
 import type { RouterStatsConfig } from "../config/schema.js";
 import { resolvePilotHome } from "../../pilot/paths.js";
 import type { RouterDecision } from "../protocol/decision.js";
+import type { ModelInvocationAccounting } from "../../model/protocol/accounting.js";
+import { logCatch } from "../../telemetry/catchLog.js";
 
-export type RouterCostSource = "provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown";
+export type RouterCostSource = "provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown" | "unknown";
+type Completeness = NonNullable<ModelInvocationAccounting["completeness"]>;
 
 export type RouterStatsRecord = {
+  caller?: "agent" | "subagent" | "router_judge" | "public_model";
+  purpose?: "model_prepare" | "model_stream";
   invocationId?: string;
   attemptId?: string;
   status?: "completed" | "failed" | "cancelled";
@@ -32,6 +37,7 @@ export type RouterStatsRecord = {
 };
 
 export type RouterModelUsageRoleAggregate = {
+  completeness?: Completeness;
   totalRequests: number;
   inputTokens: number;
   outputTokens: number;
@@ -50,6 +56,7 @@ export type RouterModelUsageAggregate = RouterModelUsageRoleAggregate & {
 };
 
 export type RouterStatsAggregate = {
+  completeness?: Completeness;
   /** 实际执行 attempt 数；旧记录保留原有口径，不回填历史失败尝试。 */
   totalRequests: number;
   totalInputTokens: number;
@@ -94,7 +101,6 @@ export class TokenStatsCollector {
   /** Present only when retention is configured, and contains every retained record. */
   private retainedRecords: RouterStatsRecord[] | undefined;
   private expiredRecordsLoaded = false;
-  private fd: number | undefined;
 
   constructor(config: RouterStatsConfig | undefined) {
     this.enabled = config?.enabled ?? false;
@@ -106,7 +112,9 @@ export class TokenStatsCollector {
       const routerDir = config?.filePath
         ? path.dirname(config.filePath)
         : path.join(resolvePilotHome(), "router");
-      try { fs.mkdirSync(routerDir, { recursive: true }); } catch { /* ok */ }
+      try { fs.mkdirSync(routerDir, { recursive: true }); } catch (error) {
+        logCatch("warn", "router.stats.directory.initialize", error);
+      }
 
       this.jsonlPath = path.join(routerDir, "stats.jsonl");
 
@@ -115,14 +123,6 @@ export class TokenStatsCollector {
 
       this.data = this.rebuildFromJsonl();
       if (this.expiredRecordsLoaded) this.compactRetainedRecords();
-
-      // Default append-only stats keep an O_APPEND descriptor. Retention uses
-      // short-lived locked writes because it may atomically replace the file.
-      if (this.retentionMs === undefined) {
-        try {
-          this.fd = fs.openSync(this.jsonlPath, "a");
-        } catch { /* will fall back to per-write open */ }
-      }
     } else {
       this.data = createPersistedData();
     }
@@ -132,12 +132,26 @@ export class TokenStatsCollector {
     if (!this.enabled) return;
     this.pruneExpiredRecords();
 
-    const cost = this.estimateCostBreakdown(record.usage, record.provider, record.model);
-    record.cost = cost.breakdown;
-    record.costSource = cost.source;
+    record.usageSource ??= hasUsage(record.usage) ? "provider" : "unknown";
+    if (record.costSource === "unknown") {
+      delete record.cost;
+      delete record.baselineCost;
+    } else if (record.costSource !== "legacy_unknown") {
+      if (!hasAmount(record.cost?.total)) {
+        const canPrice = record.usageSource !== "unknown" && [record.usage.inputTokens, record.usage.outputTokens,
+          record.usage.cacheReadTokens, record.usage.cacheWriteTokens, record.usage.nativeCost].some(hasAmount);
+        const cost = canPrice ? this.estimateCostBreakdown(record.usage, record.provider, record.model) : undefined;
+        if (cost) record.cost = cost.breakdown;
+        else delete record.cost;
+        record.costSource = cost?.source ?? "unknown";
+      } else {
+        record.costSource ??= "legacy_unknown";
+      }
+      if (record.cost) record.baselineCost = this.calculateBaselineCostForRecord(record.usage, record.provider, record.model) ?? record.cost.total;
+      else delete record.baselineCost;
+    }
 
-    record.baselineCost = this.calculateBaselineCostForRecord(record.usage, record.provider, record.model) ?? record.cost!.total;
-
+    this.appendRecord(record);
     this.retainedRecords?.push(record);
 
     this.recentRecords.push(record);
@@ -169,10 +183,6 @@ export class TokenStatsCollector {
       sess.requestLog = sess.requestLog.slice(-100);
     }
     this.pruneSessions();
-
-    // Append immediately — no batching needed; O_APPEND is atomic for
-    // small writes on Linux/macOS so concurrent collectors are safe.
-    this.appendRecord(record);
   }
 
   snapshot(): RouterStatsAggregate {
@@ -233,44 +243,25 @@ export class TokenStatsCollector {
   }
 
   clear(): void {
+    if (this.jsonlPath) {
+      this.withRetentionJournalLock(() => fs.writeFileSync(this.jsonlPath!, "", "utf-8"));
+    }
     this.data = createPersistedData();
     this.recentRecords = [];
     if (this.retainedRecords) this.retainedRecords = [];
-    if (this.jsonlPath) {
-      if (this.retentionMs !== undefined) {
-        if (!this.withRetentionJournalLock(() => fs.writeFileSync(this.jsonlPath!, "", "utf-8"))) {
-          try { fs.writeFileSync(this.jsonlPath, "", "utf-8"); } catch { /* ok */ }
-        }
-      } else {
-        try { fs.writeFileSync(this.jsonlPath, "", "utf-8"); } catch { /* ok */ }
-      }
-    }
   }
 
-  dispose(): void {
-    if (this.fd !== undefined) {
-      try { fs.closeSync(this.fd); } catch { /* ok */ }
-      this.fd = undefined;
-    }
-  }
+  dispose(): void {}
 
   // ── JSONL persistence ──────────────────────────────────────────────
 
   private appendRecord(record: RouterStatsRecord): void {
     const line = JSON.stringify(record) + "\n";
-    try {
-      if (this.retentionMs !== undefined && this.jsonlPath) {
-        if (!this.withRetentionJournalLock(() => fs.appendFileSync(this.jsonlPath!, line, "utf-8"))) {
-          fs.appendFileSync(this.jsonlPath, line, "utf-8");
-        }
-        return;
-      }
-      if (this.fd !== undefined) {
-        fs.writeSync(this.fd, line);
-      } else if (this.jsonlPath) {
-        fs.appendFileSync(this.jsonlPath, line, "utf-8");
-      }
-    } catch { /* best-effort */ }
+    if (this.jsonlPath) {
+      // Every writer opens the current journal while locked, including those
+      // without retention; another collector may have compacted its inode.
+      this.withRetentionJournalLock(() => fs.appendFileSync(this.jsonlPath!, line, "utf-8"));
+    }
   }
 
   private rebuildFromJsonl(): PersistedData {
@@ -280,8 +271,10 @@ export class TokenStatsCollector {
     let raw: string;
     try {
       raw = fs.readFileSync(this.jsonlPath, "utf-8");
-    } catch {
-      return createPersistedData();
+    } catch (error) {
+      logCatch("debug", "router.stats.rebuild.read", error);
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return createPersistedData();
+      throw error;
     }
     for (const line of raw.split("\n")) {
       if (!line) continue;
@@ -294,7 +287,10 @@ export class TokenStatsCollector {
         }
         records.push(record);
         this.retainedRecords?.push(record);
-      } catch { /* skip malformed lines */ }
+      } catch (error) {
+        logCatch("debug", "router.stats.rebuild.parse_line", error);
+        /* skip malformed lines */
+      }
     }
     return createDataFromRecords(records);
   }
@@ -311,9 +307,6 @@ export class TokenStatsCollector {
     if (!this.retainedRecords) return;
     const retained = this.retainedRecords.filter((record) => this.isRetained(record));
     if (retained.length === this.retainedRecords.length) return;
-    this.retainedRecords = retained;
-    this.recentRecords = this.recentRecords.filter((record) => this.isRetained(record));
-    this.data = createDataFromRecords(retained);
     this.compactRetainedRecords();
   }
 
@@ -323,17 +316,30 @@ export class TokenStatsCollector {
     this.withRetentionJournalLock(() => {
       const current = readStatsRecords(this.jsonlPath!);
       const retained = current.filter((record) => this.isRetained(record));
+      const temporaryPath = `${this.jsonlPath}.${process.pid}.${Date.now()}.tmp`;
+      const failures: unknown[] = [];
+      try {
+        fs.writeFileSync(temporaryPath, retained.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
+        fs.renameSync(temporaryPath, this.jsonlPath!);
+      } catch (error) {
+        logCatch("warn", "router.stats.compaction.publish", error);
+        failures.push(error);
+      } finally {
+        try { fs.unlinkSync(temporaryPath); } catch (error) {
+          logCatch("warn", "router.stats.compaction.cleanup", error);
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") failures.push(error);
+        }
+      }
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "Router stats compaction and temporary cleanup failed.");
       this.retainedRecords = retained;
       this.recentRecords = this.recentRecords.filter((record) => this.isRetained(record));
       this.data = createDataFromRecords(retained);
-      const temporaryPath = `${this.jsonlPath}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(temporaryPath, retained.map((record) => `${JSON.stringify(record)}\n`).join(""), "utf8");
-      fs.renameSync(temporaryPath, this.jsonlPath!);
     });
   }
 
-  private withRetentionJournalLock(action: () => void): boolean {
-    if (!this.jsonlPath) return false;
+  private withRetentionJournalLock(action: () => void): void {
+    if (!this.jsonlPath) return;
     const lockPath = `${this.jsonlPath}.retention.lock`;
     let lock: number | undefined;
     const waiter = new Int32Array(new SharedArrayBuffer(4));
@@ -342,19 +348,19 @@ export class TokenStatsCollector {
         lock = fs.openSync(lockPath, "wx");
         break;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") return false;
+        logCatch("debug", "router.stats.lock.acquire", error);
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         Atomics.wait(waiter, 0, 0, 1);
       }
     }
-    if (lock === undefined) return false;
+    if (lock === undefined) {
+      throw Object.assign(new Error("Router stats journal is busy; persistence was not changed."), { code: "ROUTER_STATS_BUSY" });
+    }
     try {
       action();
-      return true;
-    } catch {
-      return false;
     } finally {
-      try { fs.closeSync(lock); } catch { /* ok */ }
-      try { fs.unlinkSync(lockPath); } catch { /* ok */ }
+      try { fs.closeSync(lock); } catch (error) { logCatch("warn", "router.stats.lock.close", error); }
+      try { fs.unlinkSync(lockPath); } catch (error) { logCatch("warn", "router.stats.lock.cleanup", error); }
     }
   }
 
@@ -432,6 +438,7 @@ function createAggregate(): RouterStatsAggregate {
     perTier: {},
     perRole: {},
     costSources: {},
+    completeness: emptyCompleteness(),
     perModelUsage: {},
   };
 }
@@ -484,8 +491,10 @@ function readStatsRecords(filePath: string): RouterStatsRecord[] {
   let raw: string;
   try {
     raw = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return [];
+  } catch (error) {
+    logCatch("debug", "router.stats.read_records", error);
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
   }
   const records: RouterStatsRecord[] = [];
   for (const line of raw.split("\n")) {
@@ -493,7 +502,10 @@ function readStatsRecords(filePath: string): RouterStatsRecord[] {
     try {
       const record = JSON.parse(line) as RouterStatsRecord;
       if (record.sessionId && record.startedAt) records.push(record);
-    } catch { /* ignore malformed append-only journal rows */ }
+    } catch (error) {
+      logCatch("debug", "router.stats.read_records.parse_line", error);
+      /* ignore malformed append-only journal rows */
+    }
   }
   return records;
 }
@@ -501,6 +513,7 @@ function readStatsRecords(filePath: string): RouterStatsRecord[] {
 function copyAggregate(a: RouterStatsAggregate): RouterStatsAggregate {
   return {
     ...a,
+    ...(a.completeness ? { completeness: { ...a.completeness } } : {}),
     perScenario: { ...a.perScenario },
     perModel: { ...a.perModel },
     perProvider: { ...a.perProvider },
@@ -512,6 +525,8 @@ function copyAggregate(a: RouterStatsAggregate): RouterStatsAggregate {
 }
 
 function bumpAggregate(agg: RouterStatsAggregate, record: RouterStatsRecord): void {
+  const completeness = recordCompleteness(record);
+  bumpCompleteness(agg, completeness);
   agg.totalRequests += 1;
   agg.totalInputTokens += record.usage.inputTokens ?? 0;
   agg.totalOutputTokens += record.usage.outputTokens ?? 0;
@@ -539,11 +554,11 @@ function bumpAggregate(agg: RouterStatsAggregate, record: RouterStatsRecord): vo
 
   const usage = agg.perModelUsage[modelKey] ?? createModelUsage(record.provider, record.model);
   agg.perModelUsage[modelKey] = usage;
-  bumpModelUsage(usage, record.usage, cost, record.costSource ?? "legacy_unknown");
+  bumpModelUsage(usage, record.usage, cost, record.costSource ?? "legacy_unknown", completeness);
   if (record.role) {
     const roleUsage = usage.roles[record.role] ?? createModelUsageRole();
     usage.roles[record.role] = roleUsage;
-    bumpModelUsage(roleUsage, record.usage, cost, record.costSource ?? "legacy_unknown");
+    bumpModelUsage(roleUsage, record.usage, cost, record.costSource ?? "legacy_unknown", completeness);
   }
 }
 
@@ -557,6 +572,7 @@ function createModelUsageRole(): RouterModelUsageRoleAggregate {
     totalTokens: 0,
     totalCost: 0,
     costSources: {},
+    completeness: emptyCompleteness(),
   };
 }
 
@@ -569,7 +585,9 @@ function bumpModelUsage(
   usage: CanonicalUsage,
   cost: number,
   costSource: RouterCostSource,
+  completeness: Completeness,
 ): void {
+  bumpCompleteness(aggregate, completeness);
   aggregate.totalRequests += 1;
   aggregate.inputTokens += usage.inputTokens ?? 0;
   aggregate.outputTokens += usage.outputTokens ?? 0;
@@ -592,12 +610,44 @@ function bumpCostSource(target: Partial<Record<RouterCostSource, number>>, sourc
 function copyModelUsage(usage: RouterModelUsageAggregate): RouterModelUsageAggregate {
   return {
     ...usage,
+    ...(usage.completeness ? { completeness: { ...usage.completeness } } : {}),
     costSources: { ...(usage.costSources ?? {}) },
     roles: Object.fromEntries(Object.entries(usage.roles ?? {}).map(([role, totals]) => [
       role,
-      { ...totals, costSources: { ...(totals.costSources ?? {}) } },
+      { ...totals, ...(totals.completeness ? { completeness: { ...totals.completeness } } : {}), costSources: { ...(totals.costSources ?? {}) } },
     ])),
   };
+}
+
+function hasAmount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function hasUsage(usage: CanonicalUsage): boolean {
+  return [usage.inputTokens, usage.outputTokens, usage.cacheReadTokens, usage.cacheWriteTokens,
+    usage.totalTokens, usage.nativeCost].some(hasAmount);
+}
+
+function emptyCompleteness(): Completeness {
+  return { unknownUsageCount: 0, unknownCostCount: 0, legacyUnknownCount: 0 };
+}
+
+function recordCompleteness(record: RouterStatsRecord): Completeness {
+  if (!record.usageSource || !record.costSource || record.costSource === "legacy_unknown") {
+    return { ...emptyCompleteness(), legacyUnknownCount: 1 };
+  }
+  return {
+    unknownUsageCount: Number(record.usageSource === "unknown" || !hasUsage(record.usage)),
+    unknownCostCount: Number(record.costSource === "unknown" || !hasAmount(record.cost?.total)),
+    legacyUnknownCount: 0,
+  };
+}
+
+function bumpCompleteness(target: { completeness?: Completeness }, increment: Completeness): void {
+  const counts = target.completeness ??= emptyCompleteness();
+  counts.unknownUsageCount += increment.unknownUsageCount;
+  counts.unknownCostCount += increment.unknownCostCount;
+  counts.legacyUnknownCount += increment.legacyUnknownCount;
 }
 
 function isAggregate(val: unknown): val is RouterStatsAggregate {
@@ -618,6 +668,7 @@ function migrateJsonToJsonl(routerDir: string, jsonlPath: string): void {
   ];
 
   for (const jsonPath of candidates) {
+    let publishing = false;
     try {
       if (!fs.existsSync(jsonPath)) continue;
       const raw = fs.readFileSync(jsonPath, "utf-8");
@@ -638,12 +689,32 @@ function migrateJsonToJsonl(routerDir: string, jsonlPath: string): void {
         const bStart = (JSON.parse(b) as RouterStatsRecord).startedAt;
         return aStart.localeCompare(bStart);
       });
-      if (lines.length > 0) {
-        fs.writeFileSync(jsonlPath, lines.join("\n") + "\n", "utf-8");
+      // Publish a complete file without replacing a journal created by another
+      // collector while the legacy source was being read.
+      publishing = true;
+      const temporaryDir = fs.mkdtempSync(`${jsonlPath}.migration-`);
+      try {
+        const temporaryPath = path.join(temporaryDir, "stats.jsonl");
+        fs.writeFileSync(temporaryPath, lines.length ? lines.join("\n") + "\n" : "", "utf-8");
+        try {
+          fs.linkSync(temporaryPath, jsonlPath);
+        } catch (error) {
+          logCatch("debug", "router.stats.migration.publish", error);
+          if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+          throw error;
+        }
+      } finally {
+        fs.rmSync(temporaryDir, { recursive: true, force: true });
       }
       // Rename old file so it won't be read again
-      try { fs.renameSync(jsonPath, jsonPath + ".bak"); } catch { /* ok */ }
+      try { fs.renameSync(jsonPath, jsonPath + ".bak"); } catch (error) {
+        logCatch("warn", "router.stats.migration.archive", error);
+      }
       return;
-    } catch { /* skip this candidate */ }
+    } catch (error) {
+      logCatch("debug", "router.stats.migration.candidate", error);
+      if (publishing) throw error;
+      // Preserve the existing candidate policy for unreadable legacy input.
+    }
   }
 }

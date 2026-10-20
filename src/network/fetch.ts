@@ -1,4 +1,5 @@
 import { fetch as undiciFetch } from "undici";
+import { logCatch } from "../tool/catchLogging.js";
 
 export type NetworkErrorCode =
   | "network_timeout"
@@ -78,7 +79,7 @@ export async function networkFetch(
         attempt < maxRetries &&
         shouldRetryStatus(response.status, retry.retryStatuses)
       ) {
-        await response.body?.cancel().catch(() => undefined);
+        await response.body?.cancel().catch((caughtError) => { logCatch("warn", "network.fetch.networkFetch.catch82", caughtError); return undefined; });
         await delay(resolveRetryDelay(attempt, retry, response.headers.get("retry-after")), parentSignal);
         continue;
       }
@@ -87,6 +88,7 @@ export async function networkFetch(
     } catch (error) {
       lastError = error;
       const normalized = normalizeNetworkError(error, controller.signal, parentSignal);
+      logCatch(normalized.code === "network_abort" ? "debug" : "warn", "network.fetch.failed", error, { method, attempt });
       if (!canRetryMethod || attempt >= maxRetries || !isRetryableNetworkCode(normalized.code)) {
         throw normalized;
       }
@@ -118,6 +120,7 @@ export async function networkFetchJson<T = unknown>(
   try {
     return { response, json: JSON.parse(text) as T, text };
   } catch (error) {
+    logCatch("warn", "network.json.parse_failed", error);
     throw new NetworkFetchError("network_fetch_failed", `Non-JSON response from ${String(input)}: ${text.slice(0, 500)}`, error);
   }
 }

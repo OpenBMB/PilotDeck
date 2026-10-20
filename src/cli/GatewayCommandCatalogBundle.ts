@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { ExtensionCommandContribution } from "../gateway/dialog/commands.js";
 import { listCommands } from "../gateway/dialog/commands.js";
 import type {
@@ -65,7 +66,7 @@ export class GatewayCommandCatalogBundle {
     } catch (error) {
       // A retired plugin disposer belongs to this short-lived catalog consumer.
       // Preserve the built response but retain the diagnostic for operators.
-      this.warn("[pilotdeck] failed to release extension command catalog lease:", error);
+      logCaughtError("cli/GatewayCommandCatalogBundle.ts:68", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.warn("[pilotdeck] failed to release extension command catalog lease:", error) });
     }
   }
 }

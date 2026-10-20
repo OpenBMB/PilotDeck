@@ -1,3 +1,6 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
+import { readPreparedUsageModes } from "./sidecarDefaultModuleDispatcher.js";
+
 import { createInterface } from "node:readline";
 import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
 import { ObservationBuffer } from "../../runtime/observation/ObservationBuffer.js";
@@ -7,6 +10,7 @@ import type { AgentLoopInput } from "../../loop/AgentLoopInput.js";
 import type { SidecarModuleCall, SidecarModuleCallClient } from "./sidecarPorts.js";
 import { ModuleOperationHost } from "./moduleRuntime.js";
 import { SidecarStreamReplayStore } from "./streamReplayStore.js";
+import { isAgentLoopResultUnknownError } from "./operationLedger.js";
 import {
   MODULE_PROTOCOL_VERSION,
   type ModuleBinding,
@@ -40,6 +44,12 @@ export type AgentLoopSidecarOptions = {
   capabilities?: ModuleCapabilities;
   /** Optional process-local replay provider for a reconnectable transport. */
   replayStore?: SidecarStreamReplayStore;
+  /** Explicit owner deadline after a resumable disconnect; omitted means no implicit expiry. */
+  disconnectGraceMs?: number;
+  /** Fixed retention after actual execution exit, including unknown outcomes. */
+  terminalRetentionMs?: number;
+  /** Lifetime identity budget; exhaustion rejects new operations rather than forgetting deduplication. */
+  maxOperations?: number;
   uuid?: () => string;
 };
 
@@ -48,9 +58,11 @@ type ActiveSidecarExecution = {
   requestId: string;
   controller: AbortController;
   deadlineExceeded: boolean;
+  streamId?: string;
 };
 
 type SidecarConnection = {
+  preparedUsageModes?: readonly import("../../../model/protocol/canonical.js").CanonicalUsageMode[];
   observation?: boolean;
   binding: ModuleBinding;
   output: Writable;
@@ -60,6 +72,7 @@ type SidecarConnection = {
 
 type PendingModuleCall = {
   streamId: string;
+  drainOnCancel: boolean;
   /** Immutable request retained only while this sidecar process is alive. */
   request: ModuleCallRequest;
   resolve: (response: ModuleResponse) => void;
@@ -79,6 +92,7 @@ export class AgentLoopSidecarServer {
   readonly connectionGeneration: string;
   private readonly uuid: () => string;
   private readonly pendingCalls = new Map<string, PendingModuleCall>();
+  private readonly completedToolCalls = new Map<string, Set<string>>();
   private readonly moduleFailures = new Map<string, { code?: string; message: string; retryability?: string }>();
   private readonly abortControllers = new Map<string, ActiveSidecarExecution>();
   private readonly operations = new ModuleOperationHost();
@@ -88,11 +102,24 @@ export class AgentLoopSidecarServer {
   private readonly streamConnections = new Map<string, SidecarConnection>();
   private readonly streamDeliveryChains = new Map<string, Promise<void>>();
   private readonly observationReplays = new Map<string, { request: ModuleExecuteRequest; buffer: ObservationBuffer; ended: boolean }>();
+  private readonly disconnectedStreams = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly terminalTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly connections = new Set<() => void>();
+  private closing?: Promise<void>;
 
   constructor(
     private readonly factory: SidecarExecutionFactory,
     private readonly options: AgentLoopSidecarOptions = {},
   ) {
+    if (options.disconnectGraceMs !== undefined
+      && (!Number.isSafeInteger(options.disconnectGraceMs) || options.disconnectGraceMs <= 0)) {
+      throw new Error("disconnectGraceMs must be a positive safe integer.");
+    }
+    for (const [name, value] of [["terminalRetentionMs", options.terminalRetentionMs], ["maxOperations", options.maxOperations]] as const) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0 || value > 2_147_483_647)) {
+        throw new Error(`${name} must be a positive integer at most 2147483647.`);
+      }
+    }
     this.uuid = options.uuid ?? (() => Math.random().toString(36).slice(2));
     this.moduleId = options.moduleId ?? "pilotdeck-agent-loop";
     // A stream can resume only inside the same sidecar process. The default
@@ -104,15 +131,23 @@ export class AgentLoopSidecarServer {
   }
 
   async serve(input: Readable = process.stdin, output: Writable = process.stdout): Promise<void> {
+    if (this.closing) throw new Error("AgentLoop sidecar server is closed.");
     const connection = this.openConnection(output);
     const lines = createInterface({ input, crlfDelay: Infinity });
+    const closeConnection = () => {
+      connection.closed = true;
+      this.detachConnection(connection);
+      lines.close();
+    };
+    this.connections.add(closeConnection);
     try {
       for await (const line of lines) {
         if (!line.trim()) continue;
         let value: unknown;
         try {
           value = JSON.parse(line);
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.serve:143", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
           await this.send(connection, {
             kind: "error",
             messageId: this.nextId("parse"),
@@ -144,6 +179,8 @@ export class AgentLoopSidecarServer {
         }
         if (message.kind !== "request") continue;
         if (message.method === "hello") {
+          const hostModes = readPreparedUsageModes(message.payload.preparedUsageModes);
+          connection.preparedUsageModes = readPreparedUsageModes(this.capabilities().preparedUsageModes).filter(mode => hostModes.includes(mode));
           connection.observation = message.payload.runtimeObservation === 1 && this.capabilities().runtimeObservation === 1;
           await this.send(connection, this.handshake(connection, message.messageId, "hello"));
         } else if (message.method === "capabilities") {
@@ -154,7 +191,7 @@ export class AgentLoopSidecarServer {
         } else if (message.method === "execute") {
           const execution = this.handleExecute(message, connection);
           this.activeExecutions.add(execution);
-          void execution.finally(() => this.activeExecutions.delete(execution));
+          void execution.then(() => this.activeExecutions.delete(execution), (caughtError: unknown) => { logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.serve:187", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return this.activeExecutions.delete(execution); });
         } else if (message.method === "module_call") {
           // module_call is sidecar-originated; receiving one is a protocol error.
           await this.send(connection, {
@@ -200,22 +237,65 @@ export class AgentLoopSidecarServer {
         }
       }
     } finally {
-      connection.closed = true;
-      this.detachConnection(connection);
+      closeConnection();
+      this.connections.delete(closeConnection);
     }
     await Promise.all([...this.activeExecutions]);
   }
 
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    this.closing = Promise.resolve().then(async () => {
+      for (const closeConnection of this.connections) closeConnection();
+      for (const timer of this.disconnectedStreams.values()) clearTimeout(timer);
+      this.disconnectedStreams.clear();
+      for (const streamId of new Set([...this.pendingCalls.values()].map(pending => pending.streamId))) this.rejectUnconfirmedCalls(streamId);
+      for (const active of this.abortControllers.values()) active.controller.abort("sidecar_server_closed");
+      await Promise.allSettled([...this.activeExecutions]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("agent/modules/transport/agentLoopSidecarServer.ts.settle:247", result.reason); return results; });
+      for (const timer of this.terminalTimers.values()) clearTimeout(timer);
+      this.terminalTimers.clear();
+      this.operations.clear();
+      this.requestOperations.clear();
+      this.streamConnections.clear();
+      this.streamDeliveryChains.clear();
+      this.observationReplays.clear();
+      this.replayStore.clear();
+    });
+    return this.closing;
+  }
+
   private async handleExecute(request: ModuleExecuteRequest, connection: SidecarConnection): Promise<void> {
-    const active = this.abortControllers.get(request.operationId);
-    if (active) {
+    if (this.closing) throw new Error("AgentLoop sidecar server is closed.");
+    const hostModel = (request.payload.hostModules as { model?: { preparedUsageModes?: unknown; usageMode?: unknown } } | undefined)?.model;
+    const modes = readPreparedUsageModes(hostModel?.preparedUsageModes);
+    if (modes.some(mode => !connection.preparedUsageModes?.includes(mode))
+      || (hostModel?.usageMode !== undefined && !readPreparedUsageModes(this.capabilities().preparedUsageModes).includes(hostModel.usageMode as never))) {
+      await this.send(connection, { kind: "response", messageId: this.nextId("usage-rejected"), inReplyTo: request.messageId,
+        requestId: request.requestId, ok: false, code: "UNNEGOTIATED_MODEL_USAGE_MODE" });
+      return;
+    }
+    const retired = this.operations.retiredIdentity(request.operationId);
+    const requestOperation = this.requestOperations.get(request.requestId);
+    if (retired || this.operations.hasRetiredRequest(request.requestId)
+      || (requestOperation && requestOperation !== request.operationId)
+      || (!this.operations.status(request.operationId) && this.operations.size >= (this.options.maxOperations ?? 4_096))) {
       await this.send(connection, {
-        kind: "response",
-        messageId: this.nextId("execute-rejected"),
-        inReplyTo: request.messageId,
-        requestId: request.requestId,
-        ok: false,
-        code: active.runId === request.runId ? "OPERATION_ALREADY_ACTIVE" : "OPERATION_IDENTITY_MISMATCH",
+        kind: "response", messageId: this.nextId("execute-rejected"), inReplyTo: request.messageId,
+        requestId: request.requestId, ok: false,
+        code: retired ? (retired.runId === request.runId ? "OPERATION_EXPIRED" : "OPERATION_IDENTITY_MISMATCH")
+          : this.operations.hasRetiredRequest(request.requestId) ? "REQUEST_EXPIRED"
+          : requestOperation ? "OPERATION_IDENTITY_MISMATCH" : "OPERATION_CAPACITY_EXCEEDED",
+      });
+      return;
+    }
+    const existing = this.operations.status(request.operationId);
+    if (existing) {
+      await this.send(connection, {
+        kind: "response", messageId: this.nextId("execute-rejected"), inReplyTo: request.messageId,
+        requestId: request.requestId, ok: false,
+        code: existing.runId !== request.runId ? "OPERATION_IDENTITY_MISMATCH"
+          : this.abortControllers.has(request.operationId) ? "OPERATION_ALREADY_ACTIVE" : "OPERATION_ALREADY_EXISTS",
+        payload: existing as unknown as Record<string, unknown>,
       });
       return;
     }
@@ -224,6 +304,7 @@ export class AgentLoopSidecarServer {
     const deadlineAt = earliestDeadline(request.operationDeadline, request.attemptDeadline);
     if (deadlineAt !== undefined && deadlineAt <= Date.now()) {
       this.operations.expire(request.operationId, request.requestId);
+      this.retainTerminal(request.operationId);
       await this.send(connection, {
         kind: "response",
         messageId: this.nextId("deadline"),
@@ -254,18 +335,7 @@ export class AgentLoopSidecarServer {
       else deadlineTimer = setTimeout(abortForDeadline, Math.min(2_147_483_647, deadlineAt - Date.now()));
     }
     const streamId = this.nextId("stream");
-    this.replayStore.start(streamId, connection.binding);
-    this.streamConnections.set(streamId, connection);
-    this.streamDeliveryChains.set(streamId, Promise.resolve());
-    await this.send(connection, {
-      kind: "response",
-      messageId: this.nextId("accepted"),
-      inReplyTo: request.messageId,
-      requestId: request.requestId,
-      ok: true,
-      streamId,
-      cursor: 0,
-    });
+    activeExecution.streamId = streamId;
     let sequence = 0;
     let finalSent = false;
     const buffer = connection.observation ? new ObservationBuffer() : undefined;
@@ -304,10 +374,16 @@ export class AgentLoopSidecarServer {
         target.output.write(`${JSON.stringify({ kind: "observation", schemaVersion: 1, runId: request.runId,
           operationId: request.operationId, ...snapshot, records, ended: observationEnded })}\n`, () => {});
         sentSequence = records.at(-1)?.producerSequence ?? sentSequence;
-      } catch { /* The collector detects missing producer ranges and end markers. */ }
+      } catch (caughtError) { logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.handleExecute.publishObservations:359", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: request?.sessionId, turnId: request?.turnId, runId: request?.runId, operationId: request?.operationId, requestId: request?.requestId, messageId: request?.messageId })); /* The collector detects missing producer ranges and end markers. */ }
     };
     observation?.record("lifecycle", "producer.started");
     try {
+      this.replayStore.start(streamId, connection.binding);
+      this.streamConnections.set(streamId, connection);
+      await this.send(connection, {
+        kind: "response", messageId: this.nextId("accepted"), inReplyTo: request.messageId,
+        requestId: request.requestId, ok: true, streamId, cursor: 0,
+      });
       const execution = await this.factory({
         request,
           abortSignal: controller.signal,
@@ -387,6 +463,7 @@ export class AgentLoopSidecarServer {
       });
       finalSent = true;
     } catch (error) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.handleExecute:447", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: request?.sessionId, turnId: request?.turnId, runId: request?.runId, operationId: request?.operationId, requestId: request?.requestId, messageId: request?.messageId }));
       publishObservations(true);
       if (activeExecution.deadlineExceeded) {
         await this.sendDeadlineUnknown(request, streamId, sequence++);
@@ -418,33 +495,66 @@ export class AgentLoopSidecarServer {
       });
       finalSent = true;
     } finally {
+      for (const [messageId, pending] of this.pendingCalls) {
+        if (pending.streamId === streamId) {
+          this.pendingCalls.delete(messageId);
+          pending.reject(new SidecarAbortError());
+        }
+      }
+      this.completedToolCalls.delete(streamId);
       if (scheduled) clearImmediate(scheduled);
       if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
-      if (!finalSent) {
-        this.operations.recordFinal(request.operationId, request.requestId, "result_unknown");
-        await this.publishStreamEvent(streamId, {
-          kind: "event",
-          messageId: this.nextId("unknown"),
-          eventType: "agent.execute.unknown",
-          streamId,
-          sequence: sequence++,
-          runId: request.runId,
-          operationId: request.operationId,
-          requestId: request.requestId,
-          final: true,
-          outcome: "result_unknown",
-          payload: {},
-        });
-      }
-      if (this.abortControllers.get(request.operationId)?.controller === controller) {
-        this.abortControllers.delete(request.operationId);
-        this.moduleFailures.delete(request.operationId);
-      }
-      if (this.observationReplays.size > 64) {
-        const oldest = [...this.observationReplays].find(([, value]) => value.ended);
-        if (oldest) this.observationReplays.delete(oldest[0]);
+      try {
+        if (!finalSent) {
+          this.operations.recordFinal(request.operationId, request.requestId, "result_unknown");
+          await this.publishStreamEvent(streamId, {
+            kind: "event",
+            messageId: this.nextId("unknown"),
+            eventType: "agent.execute.unknown",
+            streamId,
+            sequence: sequence++,
+            runId: request.runId,
+            operationId: request.operationId,
+            requestId: request.requestId,
+            final: true,
+            outcome: "result_unknown",
+            payload: {},
+          });
+        }
+      } finally {
+        if (this.abortControllers.get(request.operationId)?.controller === controller) {
+          this.abortControllers.delete(request.operationId);
+          this.moduleFailures.delete(request.operationId);
+        }
+        const disconnectedTimer = this.disconnectedStreams.get(streamId);
+        if (disconnectedTimer) clearTimeout(disconnectedTimer);
+        this.disconnectedStreams.delete(streamId);
+        this.retainTerminal(request.operationId, streamId);
+        if (this.observationReplays.size > 64) {
+          const oldest = [...this.observationReplays].find(([, value]) => value.ended);
+          if (oldest) this.observationReplays.delete(oldest[0]);
+        }
       }
     }
+  }
+
+  private retainTerminal(operationId: string, streamId?: string): void {
+    const expire = () => {
+      this.terminalTimers.delete(operationId);
+      for (const [requestId, current] of this.requestOperations) {
+        if (current === operationId) this.requestOperations.delete(requestId);
+      }
+      if (streamId) {
+        this.streamConnections.delete(streamId);
+        this.streamDeliveryChains.delete(streamId);
+        this.observationReplays.delete(streamId);
+        this.replayStore.remove(streamId);
+      }
+      this.operations.retire(operationId);
+    };
+    const timer = setTimeout(expire, this.options.terminalRetentionMs ?? 30_000);
+    timer.unref();
+    this.terminalTimers.set(operationId, timer);
   }
 
   private sendDeadlineUnknown(
@@ -483,37 +593,62 @@ export class AgentLoopSidecarServer {
   }
 
   private async callModule(streamId: string, call: SidecarModuleCall, abortSignal?: AbortSignal): Promise<ModuleResponse> {
+    const operation = call.payload.operation;
+    const toolExecution = call.module === "capability" && (operation === "execute_batch" || operation === "execute" || operation === undefined);
+    const resultPersistence = this.isCompletedToolPersistence(streamId, call);
+    if (!resultPersistence) abortSignal?.throwIfAborted();
+    const drainOnCancel = toolExecution || resultPersistence;
     const messageId = this.nextId("module-call");
-    const { recordFailure = true, ...wireCall } = call;
+    const { recordFailure = true, abortSignal: _abortSignal, ...wireCall } = call;
     const request: ModuleCallRequest = {
       kind: "request",
       messageId,
       method: "module_call",
       ...wireCall,
     };
+    let removeAbortListener = () => {};
     const response = new Promise<ModuleResponse>((resolve, reject) => {
-      const entry = { streamId, request, resolve, reject };
+      const finish = (settle: () => void) => {
+        removeAbortListener();
+        settle();
+      };
+      const entry = { streamId, request, drainOnCancel,
+        resolve: (value: ModuleResponse) => finish(() => resolve(value)),
+        reject: (error: unknown) => finish(() => reject(error)),
+      };
       this.pendingCalls.set(messageId, entry);
-      if (abortSignal?.aborted) {
-        this.pendingCalls.delete(messageId);
-        reject(new SidecarAbortError());
-      } else {
-        abortSignal?.addEventListener("abort", () => {
-          if (this.pendingCalls.delete(messageId)) reject(new SidecarAbortError());
-        }, { once: true });
-      }
+      const onAbort = () => {
+        if (!drainOnCancel && this.pendingCalls.delete(messageId)) entry.reject(new SidecarAbortError());
+      };
+      removeAbortListener = () => abortSignal?.removeEventListener("abort", onAbort);
+      abortSignal?.addEventListener("abort", onAbort, { once: true });
     });
+    // Observe a rejected reply even while a transport write is pending.
+    void response.catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.callModule:603", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ messageId: messageId, runId: call?.runId, operationId: call?.operationId, requestId: call?.requestId }));});
     try {
       await this.sendForStream(streamId, request);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.callModule:606", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ messageId: messageId, runId: call?.runId, operationId: call?.operationId, requestId: call?.requestId }));
       // Keep the request pending. A reconnectable transport can rebind the
       // stream and receive this exact request again; failing the loop here
       // would turn an otherwise recoverable host reply into a second terminal.
+      if (drainOnCancel && (!this.supportsStreamResume() || this.closing)) this.rejectUnconfirmedCalls(streamId);
     }
     const result = await response;
+    if (toolExecution && result.ok) {
+      const results = operation === "execute_batch" ? result.payload?.results : [result.payload];
+      if (Array.isArray(results)) {
+        const completed = this.completedToolCalls.get(streamId) ?? new Set<string>();
+        for (const value of results) {
+          if (value && typeof value === "object" && typeof value.toolCallId === "string") completed.add(value.toolCallId);
+        }
+        this.completedToolCalls.set(streamId, completed);
+      }
+    }
     if (isExplicitResultUnknownResponse(result)) {
       throw resultUnknownModuleCallError(result);
     }
+    if (resultPersistence && !result.ok) throw resultUnknownModuleCallError(result);
     if (call.module === "capability" && isExplicitTerminalFailureResponse(result)) {
       throw terminalModuleCallError(result);
     }
@@ -531,6 +666,18 @@ export class AgentLoopSidecarServer {
       }
     }
     return result;
+  }
+
+  private isCompletedToolPersistence(streamId: string, call: SidecarModuleCall): boolean {
+    if (call.module !== "turn" || call.payload.operation !== "persist_message") return false;
+    const completed = this.completedToolCalls.get(streamId);
+    const message = call.payload.message as { role?: unknown; content?: unknown; metadata?: { purpose?: unknown; toolCallId?: unknown } } | undefined;
+    if (!completed?.size || message?.role !== "user" || !Array.isArray(message.content) || !message.content.length) return false;
+    // Only the original returned tool facts and their supplemental projection
+    // may cross cancellation. This does not admit new user/model/tool work.
+    return message.content.every(block => block?.type === "tool_result" && completed.has(block.toolCallId))
+      || (message.metadata?.purpose === "tool_result_supplemental" && typeof message.metadata.toolCallId === "string"
+        && completed.has(message.metadata.toolCallId));
   }
 
   private handshake(
@@ -563,7 +710,7 @@ export class AgentLoopSidecarServer {
       ok: snapshot !== undefined,
       ...(snapshot
         ? { payload: snapshot as unknown as Record<string, unknown> }
-        : { code: "UNKNOWN_REQUEST" }),
+        : { code: this.operations.hasRetiredRequest(request.requestId) ? "REQUEST_EXPIRED" : "UNKNOWN_REQUEST" }),
     };
   }
 
@@ -581,6 +728,9 @@ export class AgentLoopSidecarServer {
       return;
     }
     this.replayStore.rebind(request.streamId, connection.binding);
+    const disconnectedTimer = this.disconnectedStreams.get(request.streamId);
+    if (disconnectedTimer) clearTimeout(disconnectedTimer);
+    this.disconnectedStreams.delete(request.streamId);
     this.streamConnections.set(request.streamId, connection);
     const pendingRequests = [...this.pendingCalls.values()]
       .filter((pending) => pending.streamId === request.streamId)
@@ -631,10 +781,11 @@ export class AgentLoopSidecarServer {
     if (!connection || connection.closed) return;
     try {
       await this.sendForStream(streamId, event);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.publishStreamEvent:735", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: event?.runId, operationId: event?.operationId, requestId: event?.requestId, messageId: event?.messageId }));
       // The event remains in the live replay store. A reconnectable transport
       // may bind a new connection; no durable state is inferred here.
-      if (this.streamConnections.get(streamId) === connection) this.streamConnections.delete(streamId);
+      if (this.streamConnections.get(streamId) === connection) this.detachConnection(connection);
     }
   }
 
@@ -650,7 +801,7 @@ export class AgentLoopSidecarServer {
     messages: readonly ModuleMessage[],
   ): Promise<void> {
     const previous = this.streamDeliveryChains.get(streamId) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(async () => {
+    const next = previous.catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.enqueueStreamDelivery.next:754", caughtError, "debug", {}); return undefined; }).then(async () => {
       for (const message of messages) await this.send(connection, message);
     });
     this.streamDeliveryChains.set(streamId, next);
@@ -658,14 +809,36 @@ export class AgentLoopSidecarServer {
       await next;
     } finally {
       if (this.streamDeliveryChains.get(streamId) === next) {
-        this.streamDeliveryChains.set(streamId, next.catch(() => undefined));
+        this.streamDeliveryChains.delete(streamId);
       }
     }
   }
 
   private detachConnection(connection: SidecarConnection): void {
     for (const [streamId, current] of this.streamConnections) {
-      if (current === connection) this.streamConnections.delete(streamId);
+      if (current !== connection) continue;
+      this.streamConnections.delete(streamId);
+      if (!this.supportsStreamResume() || this.closing) this.rejectUnconfirmedCalls(streamId);
+      const active = [...this.abortControllers.values()].find((execution) => execution.streamId === streamId);
+      if (!active) continue;
+      if (!this.supportsStreamResume() || this.closing) active.controller.abort("sidecar_transport_closed");
+      else if (this.options.disconnectGraceMs !== undefined && !this.disconnectedStreams.has(streamId)) {
+        const timer = setTimeout(() => {
+          this.disconnectedStreams.delete(streamId);
+          this.rejectUnconfirmedCalls(streamId);
+          active.controller.abort("sidecar_resume_expired");
+        }, Math.min(2_147_483_647, this.options.disconnectGraceMs));
+        timer.unref();
+        this.disconnectedStreams.set(streamId, timer);
+      }
+    }
+  }
+
+  private rejectUnconfirmedCalls(streamId: string): void {
+    for (const [messageId, pending] of this.pendingCalls) {
+      if (pending.streamId !== streamId || !pending.drainOnCancel) continue;
+      this.pendingCalls.delete(messageId);
+      pending.reject(Object.assign(new Error("Transport disconnected before the admitted host call was confirmed."), { code: "RESULT_UNKNOWN" }));
     }
   }
 
@@ -731,6 +904,7 @@ function writeSidecarLine(output: Writable, line: string): Promise<void> {
     try {
       output.write(line, (error) => finish(error));
     } catch (error) {
+      logCaughtError("agent/modules/transport/agentLoopSidecarServer.writeSidecarLine:846", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       finish(error instanceof Error ? error : new Error(String(error)));
     }
   });
@@ -759,8 +933,9 @@ function serializeExecutionError(error: unknown): Record<string, unknown> {
   return { message: error instanceof Error ? error.message : String(error) };
 }
 
-function isResultUnknownExecutionError(error: unknown): error is Error & { code: "RESULT_UNKNOWN" } {
-  return Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "RESULT_UNKNOWN");
+function isResultUnknownExecutionError(error: unknown): error is Error & { code: string } {
+  return isAgentLoopResultUnknownError(error)
+    || Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "RESULT_UNKNOWN");
 }
 
 function resultUnknownModuleCallError(response: ModuleResponse): Error & { code: "RESULT_UNKNOWN" } {
@@ -810,6 +985,7 @@ class SidecarAbortError extends Error {
 function defaultCapabilities(): ModuleCapabilities {
   return {
     capabilitiesVersion: "1",
+    preparedUsageModes: ["snapshot", "delta"],
     runtimeObservation: 1,
     runtimeCommitReceipts: 1,
     agentLoopPlugins: 2,

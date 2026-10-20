@@ -31,7 +31,7 @@ PilotDeck；宿主产品的 session、turn、permission、tool、checkpoint、SO
 
 ## 阅读顺序
 
-非 UI 代码维护与简化另见 [代码瘦身范围、起点与验收](architecture/core-slimming-plan.zh.md)。
+非 UI 代码维护与简化的历史说明已移除；当前边界以 Agent Runtime 契约、迁移方案和模块职责台账为准。
 
 2026-10-10 更新：生产 AgentLoop 统一经 sidecar，默认 stdio，显式 TCP 保留；`native` transport
 已移除且不会作为故障回退。主会话、一次性/后台/可续接子代理与 SOP 独立节点共用宿主部署工厂。
@@ -363,7 +363,7 @@ normalization 规则隐藏 semantic diff。
 2026-10-10 sidecar 唯一路径：TypeScript 编译通过，最终受影响回归 142/142、SDK/持久化/Gateway
 集成 111/111、原 B0 七场景 sidecar 行为断言 7/7。真实 stdio/TCP 握手覆盖主会话、子代理与 SOP 节点。
 正式审批的三个外部 SOP 场景需要 `STAFFDECK_SOP_ROOT`，本地环境未满足，未算通过。
-完整范围与删除清单见 [Core 瘦身计划](architecture/core-slimming-plan.zh.md#8-本次验证记录2026-10-10)。
+完整范围与删除清单以本页列出的当前 Runtime 契约、迁移方案和实施证据为准。
 
 以下保留 2026-09 双路径时期的历史验收记录，不代表本次迁移后的线上验收。
 

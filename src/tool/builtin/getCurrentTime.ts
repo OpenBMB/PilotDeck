@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 
@@ -55,7 +56,7 @@ export function createGetCurrentTimeTool(): PilotDeckToolDefinition<GetCurrentTi
 function assertValidTimezone(timezone: string): void {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format();
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.builtin.getCurrentTime.assertValidTimezone.catch58", caughtError);
     throw new PilotDeckToolRuntimeError(
       "tool_execution_failed",
       `Invalid timezone: ${timezone}`,

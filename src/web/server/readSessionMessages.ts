@@ -16,6 +16,7 @@
  * `WebMessage` boundaries.
  */
 
+import { logCaughtError } from "../../composition/catchLogging.js";
 import {
   flattenToolResultBlockText,
   type CanonicalContentBlock,
@@ -77,7 +78,9 @@ export async function readWebSessionMessages(
     : options.storage?.transcriptPath ?? resolveTranscriptPath(input, chatDir);
   const isBackgroundTask = isBackgroundTaskInput(input);
   const { entries } = !isBackgroundTask && options.storage
-    ? await readAgentProjectSessionTranscript(options.storage)
+    ? await readAgentProjectSessionTranscript(options.storage, {
+        replacementRecovery: typeof options.storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
+      })
     : !isBackgroundTask && options.storageProvider
       ? await readAgentProjectSessionPersistence({
         projectRoot: effectiveProjectRoot,
@@ -278,7 +281,9 @@ export async function readSubagentWebMessages(
   const isBackgroundTask = isBackgroundTaskInput(input);
 
   const { entries: parentEntries } = !isBackgroundTask && options.storage
-    ? await readAgentProjectSessionTranscript(options.storage)
+    ? await readAgentProjectSessionTranscript(options.storage, {
+        replacementRecovery: typeof options.storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
+      })
     : !isBackgroundTask && options.storageProvider
       ? await readAgentProjectSessionPersistence({
         projectRoot: effectiveProjectRoot,
@@ -426,6 +431,7 @@ async function locateSession(
           ...(options.storage ? { chatDir: options.storage.chatDir } : {}),
         });
   } catch (error) {
+    logCaughtError("web/server/readSessionMessages.locateSession:428", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
     // Exact-session history already has durable entries from the selected
     // provider. Catalog enumeration is optional and must not force a JSONL
     // fallback for this direct read.

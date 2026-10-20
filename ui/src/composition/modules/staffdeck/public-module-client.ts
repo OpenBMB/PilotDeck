@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { authenticatedFetch } from '../../../utils/api';
 import { moduleApiError } from './clients';
 import type { PublicCapabilityClient, PublicCapabilityResponse } from './public-capability-adapter';
@@ -22,7 +23,8 @@ export function createPublicModuleClient(endpoint: string): PublicCapabilityClie
       options.signal?.throwIfAborted();
       let body: unknown = raw;
       if (raw) {
-        try { body = JSON.parse(raw); } catch {
+        try { body = JSON.parse(raw); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/public-module-client.ts:25", __pilotdeckCaught);
           if (response.ok) throw new Error('Public module response is not JSON.');
         }
       }
@@ -56,7 +58,8 @@ export async function uploadPublicKnowledgeDocument(input: {
   input.signal?.throwIfAborted();
   if (!response.ok) throw moduleApiError(response.status, raw, response.statusText);
   let body: unknown;
-  try { body = JSON.parse(raw); } catch { throw new Error('Knowledge ingest response is not JSON.'); }
+  try { body = JSON.parse(raw); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/public-module-client.ts:59", __pilotdeckCaught); throw new Error('Knowledge ingest response is not JSON.'); }
   const job = body as Record<string, unknown>;
   if (response.status !== 200 || !job || typeof job.id !== 'string' || typeof job.status !== 'string' || job.knowledge_base_id !== input.knowledgeBaseId) {
     throw new Error('Knowledge upload did not return the original ingest job.');
@@ -88,7 +91,8 @@ export async function uploadPublicKnowledgeDocumentAuto(input: {
   input.signal?.throwIfAborted();
   if (!response.ok) throw moduleApiError(response.status, raw, response.statusText);
   let body: unknown;
-  try { body = JSON.parse(raw); } catch { throw new Error('Knowledge ingest response is not JSON.'); }
+  try { body = JSON.parse(raw); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/public-module-client.ts:91", __pilotdeckCaught); throw new Error('Knowledge ingest response is not JSON.'); }
   const job = body as Record<string, unknown>;
   if (response.status !== 200 || typeof job?.id !== 'string' || !job.id || typeof job.status !== 'string' ||
       typeof job.knowledge_base_id !== 'string' || !job.knowledge_base_id) {

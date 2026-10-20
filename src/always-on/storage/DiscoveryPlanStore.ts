@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative } from "node:path";
 import type { DiscoveryPlanIndex, DiscoveryPlanRecord, DiscoveryPlanStatus } from "../protocol/types.js";
@@ -13,6 +14,7 @@ export class DiscoveryPlanStore {
     try {
       raw = await readFile(this.paths.planIndexFile, "utf-8");
     } catch (error) {
+      logCaughtError("src/always-on/storage/DiscoveryPlanStore.ts:15 DiscoveryPlanStore.readIndex", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return cloneIndex(DEFAULT_INDEX);
       }
@@ -23,7 +25,8 @@ export class DiscoveryPlanStore {
       if (parsed && typeof parsed === "object" && parsed.schemaVersion === 1 && Array.isArray(parsed.plans)) {
         return parsed as DiscoveryPlanIndex;
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/storage/DiscoveryPlanStore.ts:26 DiscoveryPlanStore.readIndex", caughtError, {  });
       // fall through
     }
     return cloneIndex(DEFAULT_INDEX);
@@ -46,6 +49,7 @@ export class DiscoveryPlanStore {
     try {
       return await readFile(filePath, "utf-8");
     } catch (error) {
+      logCaughtError("src/always-on/storage/DiscoveryPlanStore.ts:48 DiscoveryPlanStore.readPlanMarkdown", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return undefined;
       }

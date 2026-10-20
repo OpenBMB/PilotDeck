@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 import { createHash } from "node:crypto";
 import type {
   PilotDeckToolRuntimeContext,
@@ -50,7 +51,7 @@ export async function validateWriteSnapshotFresh(
   absolutePath: string,
   fs: Pick<FsPort, "stat" | "readFile"> = createNodeFsPort(),
 ): Promise<{ exists: boolean }> {
-  const fileStat = await fs.stat(absolutePath).catch((error: unknown) => {
+  const fileStat = await fs.stat(absolutePath).catch((error: unknown) => { logCatch(isNodeError(error) && error.code === "ENOENT" ? "debug" : "warn", "tool.builtin.filesystem.writeSnapshots.fileStat.catch53", error, { sessionId: context.sessionId, turnId: context.turnId });
     if (isNodeError(error) && error.code === "ENOENT") {
       return undefined;
     }
@@ -103,7 +104,7 @@ export async function ensureWriteSnapshotFresh(
   absolutePath: string,
   fs: Pick<FsPort, "stat" | "readFile"> = createNodeFsPort(),
 ): Promise<{ exists: boolean; previousContent: string | null; mtimeMs: number | null }> {
-  const fileStat = await fs.stat(absolutePath).catch((error: unknown) => {
+  const fileStat = await fs.stat(absolutePath).catch((error: unknown) => { logCatch(isNodeError(error) && error.code === "ENOENT" ? "debug" : "warn", "tool.builtin.filesystem.writeSnapshots.fileStat.catch106", error, { sessionId: context.sessionId, turnId: context.turnId });
     if (isNodeError(error) && error.code === "ENOENT") {
       return undefined;
     }

@@ -1,3 +1,4 @@
+import { logCatch } from "../tool/catchLogging.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { resolvePilotHome } from "../pilot/paths.js";
@@ -44,7 +45,7 @@ export function readPermissionSettings(env: NodeJS.ProcessEnv = process.env): Pe
     const raw = readFileSync(getPermissionSettingsPath(env), "utf8");
     const parsed = JSON.parse(raw) as unknown;
     return normalizePermissionSettings(parsed);
-  } catch {
+  } catch (caughtError) { logCatch("warn", "permission.settings.readPermissionSettings.catch47", caughtError, {}, ["ENOENT"]);
     return { ...DEFAULT_PERMISSION_SETTINGS };
   }
 }

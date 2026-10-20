@@ -1,3 +1,4 @@
+import { logDesktopCatch } from "./catchLogging";
 import { Transform, type Readable, type TransformCallback } from "node:stream";
 import type { IncomingMessage, ClientRequest } from "electron";
 import type { AppUpdater } from "electron-updater";
@@ -67,7 +68,7 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
       Object.assign(gate, { statusCode: response.statusCode, statusMessage: response.statusMessage, headers: response.headers });
       this.gates.add(gate);
       gate.once("close", () => this.gates.delete(gate));
-      response.on("error", error => gate.destroy(error));
+      response.on("error", error => { logDesktopCatch("warn", "apps.desktop.src.updateDownload.error70", error); return gate.destroy(error); });
       callback(gate);
       response.pipe(gate);
     });

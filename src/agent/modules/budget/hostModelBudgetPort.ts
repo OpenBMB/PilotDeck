@@ -9,6 +9,8 @@ import type {
 type BudgetModuleCall = Omit<ModuleCallRequest, "kind" | "messageId" | "method"> & {
   idempotencyKey?: string;
   recordFailure?: boolean;
+  /** Host-local cancellation; never serialized into Module Protocol. */
+  abortSignal?: AbortSignal;
 };
 
 export type HostBudgetModuleClient = (request: BudgetModuleCall) => Promise<ModuleResponse>;
@@ -31,11 +33,13 @@ export function createHostModelBudgetPort(
   const invoke = async (
     operation: HostBudgetModuleMethod,
     payload: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> => {
     const response = await callModule({
       ...binding,
       requestId: `budget-${operation}-${uuid()}`,
       module: "budget",
+      ...(signal ? { abortSignal: signal } : {}),
       payload: { operation, ...payload },
     });
     if (!response.ok) throw moduleFailure(response, `Budget module ${operation} failed.`);
@@ -58,11 +62,13 @@ export function createHostModelBudgetPort(
         request: Parameters<NonNullable<ModelBudgetPort["evaluateRequestBudget"]>>[0],
         options: Parameters<NonNullable<ModelBudgetPort["evaluateRequestBudget"]>>[1],
       ) => {
-        const { signal: _signal, ...serializableOptions } = options;
+        const { signal, ...serializableOptions } = options;
+        signal?.throwIfAborted();
         const payload = await invoke("evaluate_request_budget", {
           request: snapshotCanonicalModelRequest(request),
           options: serializableOptions,
-        });
+        }, signal);
+        signal?.throwIfAborted();
         return tokenBudgetSnapshot(payload.snapshot);
       },
     } : {}),

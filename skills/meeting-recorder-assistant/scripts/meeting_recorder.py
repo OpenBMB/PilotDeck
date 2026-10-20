@@ -10,6 +10,28 @@ from typing import Dict, Optional
 import speech_recognition as sr
 
 
+
+
+def _log_catch(level: str, operation: str, expected_missing: bool = False) -> None:
+    """Best-effort stderr diagnostic without exception messages or payloads."""
+    try:
+        diagnostic_sys = __import__("sys")
+        error_type, error, _ = diagnostic_sys.exc_info()
+        name = error_type.__name__ if error_type else "unknown"
+        if not name.isascii() or not name.replace("_", "").isalnum() or len(name) > 64:
+            name = "unknown"
+        if expected_missing and isinstance(error, OSError) and error.errno in (2, 20):
+            level = "debug"
+        if name in ("KeyboardInterrupt", "CancelledError"):
+            level = "debug"
+        diagnostic_sys.stderr.write(f"pilotdeck.catch level={level} operation={operation} error={name}\n")
+    except BaseException:
+        try:
+            __import__("sys").stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n")
+        except BaseException:
+            # No reliable stderr remains; this terminal guard must not recurse.
+            pass
+
 class MeetingRecorder:
     """Meeting audio recorder with transcription capabilities"""
     
@@ -51,6 +73,7 @@ class MeetingRecorder:
             print(f"Recording started... Saving to {output_path}")
             return True
         except Exception as e:
+            _log_catch("warn", "meeting-recorder-assistant.scripts.meeting_recorder.py.catch53")
             print(f"Error starting recording: {e}")
             return False
     
@@ -80,6 +103,7 @@ class MeetingRecorder:
             print(f"Recording saved to {self.audio_file}")
             return True
         except Exception as e:
+            _log_catch("warn", "meeting-recorder-assistant.scripts.meeting_recorder.py.catch82")
             print(f"Error stopping recording: {e}")
             return False
     
@@ -119,12 +143,14 @@ class MeetingRecorder:
                 "duration_seconds": len(audio_data.frame_data) / audio_data.sample_rate
             }
         except sr.UnknownValueError:
+            _log_catch("warn", "meeting-recorder-assistant.scripts.meeting_recorder.py.catch121")
             return {
                 "status": "error",
                 "error": "Could not understand audio",
                 "audio_file": audio_file
             }
         except sr.RequestError as e:
+            _log_catch("warn", "meeting-recorder-assistant.scripts.meeting_recorder.py.catch127")
             return {
                 "status": "error",
                 "error": f"Recognition service error: {e}",
@@ -156,11 +182,13 @@ class MeetingRecorder:
                 "duration_seconds": duration
             }
         except sr.UnknownValueError:
+            _log_catch("warn", "meeting-recorder-assistant.scripts.meeting_recorder.py.catch158")
             return {
                 "status": "error",
                 "error": "Could not understand audio"
             }
         except sr.RequestError as e:
+            _log_catch("warn", "meeting-recorder-assistant.scripts.meeting_recorder.py.catch163")
             return {
                 "status": "error",
                 "error": f"Recognition service error: {e}"

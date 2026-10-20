@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import * as http from "node:http";
 import * as crypto from "node:crypto";
 import { URL } from "node:url";
@@ -127,7 +128,8 @@ export class WeComCallbackChannel implements ChannelAdapter {
       });
       this.logger?.info?.(`wecom_callback: listening on 0.0.0.0:${this.port}`);
     } catch (e) {
-      this.logger?.error?.(`wecom_callback: start failed: ${e}`);
+      logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.start:129", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -196,10 +198,11 @@ export class WeComCallbackChannel implements ChannelAdapter {
 
       res.writeHead(405).end();
     } catch (e) {
-      this.logger?.error?.(`wecom_callback: HTTP error: ${e}`);
+      logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.onHttp:198", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       try {
         res.writeHead(500).end("error");
-      } catch { /* ignore */ }
+      } catch (caughtError) { logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.onHttp:202", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* ignore */ }
     }
   }
 
@@ -218,7 +221,8 @@ export class WeComCallbackChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`wecom_callback: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.dispatchInboundXml:220", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -244,8 +248,9 @@ export class WeComCallbackChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.dispatchInboundXml:246", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`wecom_callback: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -294,7 +299,8 @@ export class WeComCallbackChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`wecom_callback: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.processMessage:296", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -323,7 +329,7 @@ export class WeComCallbackChannel implements ChannelAdapter {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(60_000),
       });
-      const raw = (await res.json().catch(() => ({}))) as { errcode?: number; errmsg?: string };
+      const raw = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.sendReply.raw:326", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); })) as { errcode?: number; errmsg?: string };
       const errcode = raw.errcode;
       if (!res.ok || (errcode != null && errcode !== 0)) {
         const err = raw.errmsg ?? res.statusText;
@@ -335,7 +341,8 @@ export class WeComCallbackChannel implements ChannelAdapter {
       }
       return true;
     } catch (e) {
-      this.logger?.error?.(`wecom_callback: sendReply error: ${e}`);
+      logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.sendReply:337", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }

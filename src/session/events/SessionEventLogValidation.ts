@@ -1,4 +1,5 @@
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
+import { validatePublicModelAdmission } from "../transcript/TranscriptEntry.js";
 import type { SessionEventStoreState } from "./SessionEventStore.js";
 
 export type SessionEventValidationErrorCode =
@@ -7,7 +8,8 @@ export type SessionEventValidationErrorCode =
   | "invalid_entry_id"
   | "duplicate_entry_id"
   | "invalid_parent_entry_id"
-  | "self_parent";
+  | "self_parent"
+  | "parent_cycle";
 
 export class SessionEventValidationError extends Error {
   constructor(
@@ -52,6 +54,20 @@ export function validateSessionEventLog(
     }
   }
 
+  const parents = new Map(entries.filter(entry => entry.entryId).map(entry => [entry.entryId!, entry.parentEntryId]));
+  const visited = new Set<string>();
+  for (const id of parents.keys()) {
+    const path = new Set<string>();
+    let current: string | null | undefined = id;
+    while (current && parents.has(current) && !visited.has(current)) {
+      if (path.has(current)) {
+        throw new SessionEventValidationError("parent_cycle", `Session event parent cycle includes ${current}.`);
+      }
+      path.add(current);
+      current = parents.get(current);
+    }
+    for (const ancestor of path) visited.add(ancestor);
+  }
   return { sequence, lastEntryId, entryIds };
 }
 
@@ -91,6 +107,9 @@ export function validateSessionEventStoreState(state: SessionEventStoreState): v
 }
 
 function validateSessionEventEnvelope(entry: AgentTranscriptEntry): void {
+  if (entry.type === "session_metadata" && entry.metadata.publicModelAdmission !== undefined) {
+    validatePublicModelAdmission(entry.metadata.publicModelAdmission);
+  }
   if (!Number.isSafeInteger(entry.sequence) || entry.sequence <= 0) {
     throw new SessionEventValidationError(
       "invalid_sequence",

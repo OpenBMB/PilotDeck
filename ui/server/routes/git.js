@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { spawn } from 'child_process';
 import path from 'path';
@@ -147,7 +148,8 @@ async function validateGitRepository(projectPath) {
   try {
     // Check if directory exists
     await fs.access(projectPath);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/git.js:150", __pilotdeckCaught);
     throw new Error(`Project path not found: ${projectPath}`);
   }
 
@@ -161,7 +163,8 @@ async function validateGitRepository(projectPath) {
 
     // Ensure git can resolve the repository root for this directory.
     await spawnAsync('git', ['rev-parse', '--show-toplevel'], { cwd: projectPath });
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/git.js:164", __pilotdeckCaught);
     throw new Error('Not a git repository. This directory does not contain a .git folder. Initialize a git repository with "git init" to use source control features.');
   }
 }
@@ -187,6 +190,7 @@ async function getCurrentBranchName(projectPath) {
       return branchName;
     }
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:189", error);
     // Fall back to rev-parse for detached HEAD and older git edge cases.
   }
 
@@ -199,6 +203,7 @@ async function repositoryHasCommits(projectPath) {
     await spawnAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: projectPath });
     return true;
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:201", error);
     if (isMissingHeadRevisionError(error)) {
       return false;
     }
@@ -495,6 +500,7 @@ router.get('/file-with-diff', async (req, res) => {
           );
           oldContent = headContent;
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:497", error);
           // File might be newly added to git (staged but not committed)
           oldContent = '';
         }
@@ -532,6 +538,7 @@ router.post('/initial-commit', async (req, res) => {
       await spawnAsync('git', ['rev-parse', 'HEAD'], { cwd: projectPath });
       return res.status(400).json({ error: 'Repository already has commits. Use regular commit instead.' });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:534", error);
       // No HEAD - this is good, we can create initial commit
     }
 
@@ -603,6 +610,7 @@ router.post('/revert-local-commit', async (req, res) => {
     try {
       await spawnAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: projectPath });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:605", error);
       return res.status(400).json({
         error: 'No local commit to revert',
         details: 'This repository has no commit yet.',
@@ -613,6 +621,7 @@ router.post('/revert-local-commit', async (req, res) => {
       // Soft reset rewinds one commit while preserving all file changes in the index.
       await spawnAsync('git', ['reset', '--soft', 'HEAD~1'], { cwd: projectPath });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:615", error);
       const errorDetails = `${error.stderr || ''} ${error.message || ''}`;
       const isInitialCommit = errorDetails.includes('HEAD~1') &&
         (errorDetails.includes('unknown revision') || errorDetails.includes('ambiguous argument'));
@@ -795,6 +804,7 @@ router.get('/commits', async (req, res) => {
         );
         commit.stats = stats.trim().split('\n').pop(); // Get the summary line
       } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:797", error);
         commit.stats = '';
       }
     }
@@ -1084,6 +1094,7 @@ router.get('/remote-status', async (req, res) => {
       trackingBranch = stdout.trim();
       remoteName = trackingBranch.split('/')[0]; // Extract remote name (e.g., "origin/main" -> "origin")
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:1086", error);
       return res.json({
         hasRemote,
         hasUpstream: false,
@@ -1333,6 +1344,7 @@ router.post('/publish', async (req, res) => {
       }
       remoteName = remotes.includes('origin') ? 'origin' : remotes[0];
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/git.js:1335", error);
       return res.status(400).json({
         error: 'No remote repository configured. Add a remote with: git remote add origin <url>'
       });

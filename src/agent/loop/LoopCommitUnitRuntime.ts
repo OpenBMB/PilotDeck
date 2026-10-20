@@ -4,6 +4,7 @@ import { LifecycleUnitEvents, type LifecycleUnitDescriptor } from "../lifecycle/
 import type { AgentLoopHost } from "./AgentLoopInput.js";
 import type { LoopStage } from "./plugins/protocol.js";
 import type { CommitReceipt } from "../runtime/context/CommitReceipt.js";
+import { logLoopCatch } from "./catchLogging.js";
 
 export type LoopCommitStage = "commitMessage" | "commitCompaction" | "closePairs";
 export type AgentLoopUnitStage = LoopStage | LoopCommitStage;
@@ -79,6 +80,7 @@ export class LoopCommitUnitRuntime {
       this.events.emit({ ...invocation, type: "completed", durationMs: performance.now() - started, decision: "proceed" });
       return receipt;
     } catch (error) {
+      logLoopCatch("agent-loop:commit-receipt", error, "error", { ...this.identity, unitId: id });
       this.events.emit({ ...invocation, type: "failed", durationMs: performance.now() - started, error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
@@ -98,6 +100,7 @@ export class LoopCommitUnitRuntime {
       await unit.execute(input);
       this.events.emit({ ...invocation, type: "completed", durationMs: performance.now() - startedAt, decision: "proceed" });
     } catch (error) {
+      logLoopCatch("agent-loop:commit-unit", error, "error", { ...this.identity, unitId: id });
       this.events.emit({ ...invocation, type: "failed", durationMs: performance.now() - startedAt,
         error: error instanceof Error ? error.message : String(error) });
       throw error;

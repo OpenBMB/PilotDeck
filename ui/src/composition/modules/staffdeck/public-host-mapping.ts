@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { PILOTDECK_HOST_OPERATIONS, type PilotDeckHostCapabilityPort } from './pilotdeck-host-capabilities';
 import { authenticatedFetch } from '../../../utils/api';
 import { moduleApiError } from './clients';
@@ -117,7 +118,7 @@ export async function gatewayEvents(operation: 'job_events' | 'preview_job_event
         if (field === 'id' && !value.includes('\0')) id = value;
       }
     }
-  } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+  } finally { await reader.cancel().catch((__pilotdeckCaught) => { logUiCatch("ui/src/composition/modules/staffdeck/public-host-mapping.ts:120", __pilotdeckCaught); }); reader.releaseLock(); }
 }
 
 export const previewEvents = (jobId: string, scope: PublicSelectedScope, afterSeq: string | undefined, onEvent: (event: { event: string; data: Record<string, unknown> }) => void, signal?: AbortSignal) => gatewayEvents('preview_job_events', jobId, scope, afterSeq, onEvent, signal);

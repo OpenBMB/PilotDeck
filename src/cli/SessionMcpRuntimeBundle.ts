@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import {
   createMcpToolDefinitionsFromRuntime,
   createNativeMcpRuntime,
@@ -53,7 +54,8 @@ export class SessionMcpRuntimeBundle {
     try {
       this.options.resources.add("shared MCP runtime lease", sharedLease.release);
     } catch (error) {
-      await sharedLease.release().catch(() => undefined);
+      logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:55", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
+      await sharedLease.release().catch((caughtError: unknown) => { logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:56", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey })); return undefined; });
       throw error;
     }
 
@@ -120,7 +122,8 @@ export class SessionMcpRuntimeBundle {
     try {
       this.options.resources.add("per-session MCP runtime", registration.dispose);
     } catch (error) {
-      await registration.dispose().catch(() => undefined);
+      logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:122", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
+      await registration.dispose().catch((caughtError: unknown) => { logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:123", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey })); return undefined; });
       throw error;
     }
 
@@ -143,10 +146,11 @@ export class SessionMcpRuntimeBundle {
         }
       }
     } catch (error) {
-      this.options.onDiagnostic?.(
-        `Per-session MCP startup failed for ${this.options.sessionKey}`,
-        error,
-      );
+      logCaughtError("cli.sessionMcp.startup", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: this.options.sessionKey }, {
+        warn: this.options.onDiagnostic ? () => this.options.onDiagnostic!(
+          `Per-session MCP startup failed for ${this.options.sessionKey}`, error,
+        ) : undefined,
+      });
     }
     return tools;
   }

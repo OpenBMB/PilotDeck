@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 /**
  * Discovery plan lifecycle service.
  *
@@ -241,6 +242,7 @@ async function readPlanStore(projectDir: string): Promise<PlanIndex> {
       plans: (parsed.plans as unknown[]).map((p) => normalizeDiscoveryPlanRecord(p as Record<string, unknown>)),
     };
   } catch (error) {
+    logCaughtError("src/always-on/web/DiscoveryPlanService.ts:243 readPlanStore", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
       return { ...EMPTY_STORE };
     }
@@ -262,6 +264,7 @@ async function readPlanBody(projectDir: string, planFilePath: string): Promise<s
   try {
     return await fs.readFile(absolutePath, "utf8");
   } catch (error) {
+    logCaughtError("src/always-on/web/DiscoveryPlanService.ts:264 readPlanBody", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return "";
     throw error;
   }
@@ -273,7 +276,8 @@ async function readRawPlanRecord(projectDir: string, planId: string): Promise<Re
     const parsed = JSON.parse(raw);
     if (!parsed || !Array.isArray(parsed.plans)) return null;
     return (parsed.plans as Record<string, unknown>[]).find((p) => p.id === planId) ?? null;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/always-on/web/DiscoveryPlanService.ts:276 readRawPlanRecord", caughtError, {  });
     return null;
   }
 }
@@ -329,7 +333,7 @@ export class DiscoveryPlanService {
 
     const sessionResult = await this.deps.sessions
       .getSessions(projectName, Number.MAX_SAFE_INTEGER, 0)
-      .catch(() => ({ sessions: [] }));
+      .catch((caughtError: unknown) => { logCaughtError("src/always-on/web/DiscoveryPlanService.ts:330 DiscoveryPlanService.getPlansOverview.sessionResult", caughtError, {  }); return ({ sessions: [] }); });
     const sessionsById = new Map<string, Record<string, unknown>>();
     if (Array.isArray(sessionResult?.sessions)) {
       for (const s of sessionResult.sessions) {
@@ -381,7 +385,8 @@ export class DiscoveryPlanService {
           cycle.workspace.cwd,
           projectRoot,
         );
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/web/DiscoveryPlanService.ts:384 DiscoveryPlanService.archiveCycle", caughtError, {  });
         // Best effort — workspace may already be gone.
       }
     }
@@ -403,7 +408,8 @@ export class DiscoveryPlanService {
     if (this.deps.state) {
       try {
         await this.deps.state.clearActiveWorkCycleId(projectRoot);
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/web/DiscoveryPlanService.ts:406 DiscoveryPlanService.archiveCycle", caughtError, {  });
         // Best effort — state cleanup should not block archive.
       }
     }
@@ -497,7 +503,8 @@ export class DiscoveryPlanService {
             cycle.workspace.cwd,
             projectRoot,
           );
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("src/always-on/web/DiscoveryPlanService.ts:500 DiscoveryPlanService.updateCycleExecution", caughtError, {  });
           // Best effort cleanup.
         }
       }
@@ -519,7 +526,8 @@ export class DiscoveryPlanService {
         if (this.deps.state) {
           try {
             await this.deps.state.clearActiveWorkCycleId(projectRoot);
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("src/always-on/web/DiscoveryPlanService.ts:522 DiscoveryPlanService.updateCycleExecution", caughtError, {  });
             // Best effort — state cleanup should not block apply finalization.
           }
         }
@@ -613,6 +621,7 @@ async function readCycleIndex(projectDir: string): Promise<CycleIndex> {
     }
     return { ...EMPTY_CYCLE_INDEX };
   } catch (error) {
+    logCaughtError("src/always-on/web/DiscoveryPlanService.ts:615 readCycleIndex", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
       return { ...EMPTY_CYCLE_INDEX };
     }

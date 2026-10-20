@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { spawn } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -22,9 +23,9 @@ export class GitWorktreeProvider implements WorkspaceProvider {
   constructor(private readonly options: GitWorktreeProviderOptions) {}
 
   async isApplicable(projectRoot: string): Promise<boolean> {
-    const top = await runGit(this.git(), ["-C", projectRoot, "rev-parse", "--show-toplevel"]).catch(() => undefined);
+    const top = await runGit(this.git(), ["-C", projectRoot, "rev-parse", "--show-toplevel"]).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/GitWorktreeProvider.ts:25 GitWorktreeProvider.isApplicable.top", caughtError, {  }); return undefined; });
     if (!top || top.exitCode !== 0) return false;
-    const head = await runGit(this.git(), ["-C", projectRoot, "rev-parse", "HEAD"]).catch(() => undefined);
+    const head = await runGit(this.git(), ["-C", projectRoot, "rev-parse", "HEAD"]).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/GitWorktreeProvider.ts:27 GitWorktreeProvider.isApplicable.head", caughtError, {  }); return undefined; });
     if (!head || head.exitCode !== 0) return false;
     return true;
   }
@@ -74,7 +75,7 @@ export class GitWorktreeProvider implements WorkspaceProvider {
 
   async publish(handle: WorkspaceHandle): Promise<WorkspacePublishOutput> {
     const repoRoot = handle.metadata.repoRoot ?? handle.cwd;
-    const diff = await runGit(this.git(), ["-C", handle.cwd, "diff", "--stat"]).catch(() => undefined);
+    const diff = await runGit(this.git(), ["-C", handle.cwd, "diff", "--stat"]).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/GitWorktreeProvider.ts:77 GitWorktreeProvider.publish.diff", caughtError, {  }); return undefined; });
     return {
       diff: diff && diff.exitCode === 0 ? diff.stdout : undefined,
       commit: undefined,
@@ -94,14 +95,14 @@ export class GitWorktreeProvider implements WorkspaceProvider {
       "remove",
       "--force",
       handle.cwd,
-    ]).catch(() => undefined);
+    ]).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/GitWorktreeProvider.ts:90 GitWorktreeProvider.dispose.remove", caughtError, {  }); return undefined; });
     if (!remove || remove.exitCode !== 0) {
       await rm(handle.cwd, { recursive: true, force: true });
-      await runGit(this.git(), ["-C", repoRoot, "worktree", "prune"]).catch(() => undefined);
+      await runGit(this.git(), ["-C", repoRoot, "worktree", "prune"]).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/GitWorktreeProvider.ts:100 GitWorktreeProvider.dispose", caughtError, {  }); return undefined; });
     }
     const branchName = handle.metadata.branchName as string | undefined;
     if (branchName) {
-      await runGit(this.git(), ["-C", repoRoot, "branch", "-D", branchName]).catch(() => undefined);
+      await runGit(this.git(), ["-C", repoRoot, "branch", "-D", branchName]).catch((caughtError: unknown) => { logCaughtError("src/always-on/workspace/GitWorktreeProvider.ts:104 GitWorktreeProvider.dispose", caughtError, {  }); return undefined; });
     }
   }
 

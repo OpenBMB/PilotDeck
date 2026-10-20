@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useState, useEffect, useCallback } from 'react';
 import { authenticatedFetch } from '../utils/api';
 
@@ -85,15 +86,16 @@ export function useRouterSettings() {
     setError(null);
     try {
       const [healthRes, configRes, summaryRes] = await Promise.all([
-        authenticatedFetch('/api/ccr/health').catch(() => null),
-        authenticatedFetch('/api/ccr/config').catch(() => null),
-        authenticatedFetch('/api/ccr/stats/summary').catch(() => null),
+        authenticatedFetch('/api/ccr/health').catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/hooks/useRouterSettings.ts:88", __pilotdeckCaught); return  null; }),
+        authenticatedFetch('/api/ccr/config').catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/hooks/useRouterSettings.ts:89", __pilotdeckCaught); return  null; }),
+        authenticatedFetch('/api/ccr/stats/summary').catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/hooks/useRouterSettings.ts:90", __pilotdeckCaught); return  null; }),
       ]);
 
       if (healthRes?.ok) setHealth(await healthRes.json());
       if (configRes?.ok) setConfig(await configRes.json());
       if (summaryRes?.ok) setSummary(await summaryRes.json());
     } catch (err: unknown) {
+      logUiCatch("ui.ui/src/hooks/useRouterSettings.ts:96", err);
       setError(err instanceof Error ? err.message : 'Failed to load CCR data');
     } finally {
       setLoading(false);
@@ -123,6 +125,7 @@ export function useRouterSettings() {
         setSaveResult({ success: false, message: data.error || 'Save failed' });
       }
     } catch (err: unknown) {
+      logUiCatch("ui.ui/src/hooks/useRouterSettings.ts:125", err);
       setSaveResult({ success: false, message: err instanceof Error ? err.message : 'Save failed' });
     } finally {
       setSaving(false);
@@ -133,7 +136,8 @@ export function useRouterSettings() {
     try {
       await authenticatedFetch('/api/ccr/stats/reset', { method: 'POST' });
       await fetchAll();
-    } catch { /* best effort */ }
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useRouterSettings.ts:136", __pilotdeckCaught); /* best effort */ }
   }, [fetchAll]);
 
   return {

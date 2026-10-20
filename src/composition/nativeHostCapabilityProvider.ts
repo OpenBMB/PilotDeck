@@ -7,6 +7,7 @@
  * Bash background tasks are never presented as SOP/Knowledge jobs.
  */
 import type { ModelConfig, CanonicalModelRequest } from "../model/protocol/canonical.js";
+import { logCaughtError } from "./catchLogging.js";
 import type { ModelRuntime } from "../model/ModelRuntime.js";
 import { validateModelRequest } from "../model/request/validateModelRequest.js";
 import { ModelProviderError, ModelRequestError } from "../model/protocol/errors.js";
@@ -265,6 +266,7 @@ export function createNativeHostCapabilityProvider(runtime: NativePublicHostRunt
           return unsupported(operation);
       }
     } catch (error) {
+      logCaughtError(`host.native.${operation}`, error, () => options.signal?.aborted ? "debug" : "warn");
       if (options.signal?.aborted) return { status: 499, body: { code: "PUBLIC_HOST_CANCELLED" } };
       if (error instanceof ModelProviderError) {
         return { status: error.error.status ?? 502, body: error.error };

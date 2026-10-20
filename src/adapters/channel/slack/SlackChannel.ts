@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
 import { ImElicitationHelper } from "../protocol/ImElicitationHelper.js";
@@ -9,7 +10,8 @@ let BoltApp: any;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   BoltApp = require("@slack/bolt").App;
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/slack/SlackChannel.callback:12", caughtError, "debug", {});
   // @slack/bolt not installed — start() will warn
 }
 
@@ -70,7 +72,8 @@ export class SlackChannel implements ChannelAdapter {
         try {
           await this.handleSlackMessage(event);
         } catch (e) {
-          this.logger?.error?.(`slack: message handler error: ${e}`);
+          logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.start:72", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         }
       });
 
@@ -83,7 +86,8 @@ export class SlackChannel implements ChannelAdapter {
       this.botUserId = (auth.user_id as string) ?? null;
       this.logger?.info?.(`slack: Socket Mode connected as ${auth.user ?? auth.user_id}`);
     } catch (e) {
-      this.logger?.error?.(`slack: start failed: ${e}`);
+      logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.start:85", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -91,7 +95,7 @@ export class SlackChannel implements ChannelAdapter {
       stop: async (reason?: string) => {
         this.logger?.info?.(`slack: stopping (${reason ?? "no reason"})`);
         if (this.app) {
-          try { await this.app.stop(); } catch { /* best effort */ }
+          try { await this.app.stop(); } catch (caughtError) { logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.start:94", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
           this.app = null;
         }
         this.botUserId = null;
@@ -125,7 +129,8 @@ export class SlackChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
         if (confirmation) await this.sendReply({ channelId, threadTs }, confirmation);
       } catch (e) {
-        this.logger?.error?.(`slack: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.handleSlackMessage:127", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -151,8 +156,9 @@ export class SlackChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.handleSlackMessage:153", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`slack: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -208,7 +214,8 @@ export class SlackChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`slack: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.processMessage:210", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -237,7 +244,8 @@ export class SlackChannel implements ChannelAdapter {
           ...(ctx.threadTs ? { thread_ts: ctx.threadTs } : {}),
         });
       } catch (e) {
-        this.logger?.error?.(`slack: postMessage failed: ${e}`);
+        logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.sendReply:239", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         delivered = false;
       }
     }

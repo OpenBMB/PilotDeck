@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useEffect, useMemo, useState } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import type { ChatAttachment } from '../types/types';
@@ -25,7 +26,8 @@ export function useUploadedAttachmentPreviews(attachments: ChatAttachment[]): Ch
           const attachment = { name: '', uploadId, attachmentId, previewData: data };
           rememberUploadedPreview(attachment);
           setLoaded(previous => ({ ...previous, [uploadedPreviewKey(attachment)]: data }));
-        } catch { /* Failed/expired previews retain the ordinary attachment card. */ }
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useUploadedAttachmentPreviews.ts:28", __pilotdeckCaught); /* Failed/expired previews retain the ordinary attachment card. */ }
       })();
     }
     return () => controller.abort();

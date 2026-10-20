@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { GenerateContentResponse } from "@google/genai";
 
 import {
   ModelInvocationProviderRegistry,
+  createNativeModelInvocationProvider,
+  parseModelConfig,
   type CanonicalModelEvent,
   type CanonicalModelRequest,
   type CanonicalModelResponse,
@@ -57,6 +60,83 @@ function provider(
     },
     dispose: options.onDispose,
   };
+}
+
+for (const closing of ["return", "abort"] as const) {
+  test(`native Google ${closing} holds its retired registry lease through actual SDK cleanup`, async () => {
+    const registry = new ModelInvocationProviderRegistry();
+    const controller = new AbortController();
+    const cancellation = new Error("native Google cancelled");
+    const cleanupFailure = new Error("native Google cleanup failed");
+    let enter!: () => void;
+    const entered = new Promise<void>(resolve => { enter = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let drained = false;
+    let disposed = 0;
+    const stream = (async function* (): AsyncGenerator<GenerateContentResponse> {
+      try {
+        yield Object.assign(new GenerateContentResponse(), {
+          candidates: [{ content: { parts: [{ text: "hello" }] } }],
+        });
+        yield new GenerateContentResponse();
+      } finally {
+        enter();
+        await gate;
+        yield new GenerateContentResponse();
+        drained = true;
+        if (closing === "abort") throw cleanupFailure;
+      }
+    })();
+    const config = parseModelConfig({ providers: { primary: {
+      protocol: "google", url: "https://example.test", apiKey: "test-key", models: { model: {} },
+      retry: { requestMaxRetries: 0, streamMaxRetries: 0 },
+    } } });
+    const native = createNativeModelInvocationProvider(config.providers.primary!, {
+      googleClientFactory: () => ({ models: {
+        async generateContent() { throw new Error("unexpected complete"); },
+        async generateContentStream() { return stream; },
+      } }),
+    });
+    registry.register({ ...native, dispose() { assert.equal(drained, true); disposed += 1; } });
+    const iterator = registry.stream(request, { signal: controller.signal })[Symbol.asyncIterator]();
+    while (true) {
+      const next = await iterator.next();
+      assert.equal(next.done, false);
+      if (next.value.type === "text_delta") break;
+    }
+    const replacement = registry.replace(provider("new"));
+    let retired = false;
+    const retirement = replacement.retired!.then(() => { retired = true; });
+    let stopped = false;
+    const shutdown = registry.dispose().then(() => { stopped = true; });
+    if (closing === "abort") controller.abort(cancellation);
+    let settled = false;
+    const closingPromise = (closing === "return" ? iterator.return!() : (async () => {
+      while (!(await iterator.next()).done) {}
+    })()).then(() => { settled = true; return undefined; }, error => { settled = true; return error; });
+    try {
+      await entered;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(settled, false);
+      assert.equal(retired, false);
+      assert.equal(stopped, false);
+      assert.equal(disposed, 0);
+    } finally {
+      release();
+      await closingPromise;
+      await retirement;
+      await shutdown;
+    }
+    const failure = await closingPromise;
+    if (closing === "abort") {
+      assert.ok(failure instanceof AggregateError);
+      assert.deepEqual(failure.errors, [cancellation, cleanupFailure]);
+    } else assert.equal(failure, undefined);
+    assert.equal(drained, true);
+    assert.equal(disposed, 1);
+    assert.equal((await iterator.next()).done, true);
+  });
 }
 
 test("replacement publishes a new provider generation before the retired stream drains", async () => {
@@ -157,4 +237,102 @@ test("registry disposes every route even when one provider disposer fails", asyn
 
   await assert.rejects(registry.dispose(), /broken dispose/);
   assert.equal(healthyDisposed, 1);
+});
+
+test("an unstarted stream releases its original generation on return", async () => {
+  const registry = new ModelInvocationProviderRegistry();
+  let streams = 0;
+  let disposed = 0;
+  registry.register(provider("old", {
+    stream: async function* () { streams += 1; },
+    onDispose() { disposed += 1; },
+  }));
+  const iterator = registry.stream(request)[Symbol.asyncIterator]();
+  const replacement = registry.replace(provider("new"));
+  assert.equal(disposed, 0);
+  await iterator.return?.();
+  await iterator.return?.();
+  await replacement.retired;
+  assert.equal(streams, 0);
+  assert.equal(disposed, 1);
+  await registry.dispose();
+});
+
+test("aborting an unstarted stream releases the lease without admitting provider work", async () => {
+  const registry = new ModelInvocationProviderRegistry();
+  const controller = new AbortController();
+  let streams = 0;
+  registry.register(provider("old", { stream: async function* () { streams += 1; } }));
+  const iterator = registry.stream(request, { signal: controller.signal })[Symbol.asyncIterator]();
+  const replacement = registry.replace(provider("new"));
+  controller.abort(new Error("cancel before first pull"));
+  await replacement.retired;
+  await assert.rejects(iterator.next(), /cancel before first pull/);
+  assert.equal(streams, 0);
+  await registry.dispose();
+});
+
+test("shutdown waits for a retired generation and shares repeated disposal", async () => {
+  const registry = new ModelInvocationProviderRegistry();
+  let disposed = 0;
+  registry.register(provider("old", { onDispose() { disposed += 1; } }));
+  const iterator = registry.stream(request)[Symbol.asyncIterator]();
+  await iterator.next();
+  const replacement = registry.replace(provider("new"));
+  let finished = false;
+  const shutdown = registry.dispose();
+  assert.equal(registry.dispose(), shutdown);
+  void shutdown.then(() => { finished = true; });
+  await Promise.resolve();
+  assert.equal(finished, false);
+  assert.equal(disposed, 0);
+  await iterator.return?.();
+  await replacement.retired;
+  await shutdown;
+  assert.equal(disposed, 1);
+});
+
+test("shutdown preserves a retired provider disposal failure", async () => {
+  const registry = new ModelInvocationProviderRegistry();
+  registry.register(provider("old", { onDispose() { throw new Error("retired disposal failed"); } }));
+  const replacement = registry.replace(provider("new"));
+  await assert.rejects(replacement.retired!, /retired disposal failed/);
+  await assert.rejects(registry.dispose(), /retired disposal failed/);
+});
+
+test("a provider that yields during return keeps its generation until cleanup drains", async () => {
+  const registry = new ModelInvocationProviderRegistry();
+  let disposed = 0;
+  registry.register(provider("old", {
+    stream: async function* () {
+      try {
+        yield { type: "text_delta", text: "content" };
+      } finally {
+        yield { type: "usage", usage: { inputTokens: 3 } };
+      }
+    },
+    onDispose() { disposed += 1; },
+  }));
+  const iterator = registry.stream(request)[Symbol.asyncIterator]();
+  await iterator.next();
+  const replacement = registry.replace(provider("new"));
+  assert.equal((await iterator.return?.())?.done, false);
+  await Promise.resolve();
+  assert.equal(disposed, 0);
+  assert.equal((await iterator.next()).done, true);
+  await replacement.retired;
+  assert.equal(disposed, 1);
+  await registry.dispose();
+});
+
+test("throwing into an unstarted stream releases its lease without provider work", async () => {
+  const registry = new ModelInvocationProviderRegistry();
+  let streams = 0;
+  registry.register(provider("old", { stream: async function* () { streams += 1; } }));
+  const iterator = registry.stream(request)[Symbol.asyncIterator]();
+  const replacement = registry.replace(provider("new"));
+  await assert.rejects(iterator.throw!(new Error("close unused")), /close unused/);
+  await replacement.retired;
+  assert.equal(streams, 0);
+  await registry.dispose();
 });

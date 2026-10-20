@@ -15,6 +15,9 @@ import {
   type LastDreamSnapshotMetadata,
   type LastDreamSnapshotSourceAction,
   LlmMemoryExtractor,
+  type MemoryModelCall,
+  type MemoryOperationScope,
+  assertMemoryOperationScope,
   type MemoryActionRequest,
   type MemoryActionResult,
   type MemoryExportBundle,
@@ -35,6 +38,7 @@ import {
   type TranscriptMessageInfo,
   inspectTranscriptMessage,
 } from "./message-utils.js";
+import { logMemoryCatch } from "./core/utils/text.js";
 
 type LoggerLike = {
   info?: (...args: unknown[]) => void;
@@ -252,7 +256,8 @@ function resolveOpenClawModelConfig(): OpenClawResolvedModelConfig | null {
       apiKey: getString(providerConfig, "apiKey") || undefined,
       ...(Object.keys(headers).length > 0 ? { headers } : {}),
     };
-  } catch {
+  } catch (error) {
+    logMemoryCatch("openclaw-config", error);
     cachedOpenClawModelConfig = null;
   }
 
@@ -777,7 +782,8 @@ export class EdgeClawMemoryService {
     batchSize?: number;
     sessionKeys?: string[];
     reason?: string;
-  } = {}): Promise<HeartbeatStats> {
+  } = {}, scope?: MemoryOperationScope): Promise<HeartbeatStats> {
+    assertMemoryOperationScope(scope);
     const manualResetAt = options.reason === "manual" ? nowIso() : undefined;
     if (manualResetAt) {
       this.reconcileAutoIndexAnchor({
@@ -785,7 +791,7 @@ export class EdgeClawMemoryService {
         ...(options.sessionKeys ? { sessionKeys: options.sessionKeys } : {}),
       });
     }
-    const stats = await this.indexer.runHeartbeat(options);
+    const stats = await this.indexer.runHeartbeat(options, scope);
     this.reconcileAutoIndexAnchor(options.sessionKeys ? { sessionKeys: options.sessionKeys } : {});
     if (stats.writtenFiles > 0) {
       this.reconcileAutoDreamAnchor({ fallbackAt: nowIso() });
@@ -796,13 +802,14 @@ export class EdgeClawMemoryService {
     return stats;
   }
 
-  async dream(trigger: "manual" | "scheduled" = "manual"): Promise<DreamRunResult> {
+  async dream(trigger: "manual" | "scheduled" = "manual", scope?: MemoryOperationScope): Promise<DreamRunResult> {
+    assertMemoryOperationScope(scope);
     if (trigger === "manual") {
       this.reconcileAutoDreamAnchor({ manualResetAt: nowIso() });
     }
     const prepFlush = await this.flush({
       reason: trigger === "manual" ? "manual_dream_prep" : "scheduled_dream_prep",
-    });
+    }, scope);
     const stage = this.repository.createDreamStage("dream");
     let outcome;
     let stagedSnapshot;
@@ -810,10 +817,11 @@ export class EdgeClawMemoryService {
       const stagedRunner = new DreamRewriteRunner(stage.repository, this.extractor, {
         logger: this.logger,
       });
-      outcome = await stagedRunner.run(trigger);
+      outcome = await stagedRunner.run(trigger, scope);
       stagedSnapshot = stage.repository.captureCurrentMemorySnapshot();
       stage.repository.close();
     } catch (error) {
+      logMemoryCatch("dream-stage-run", error);
       stage.dispose();
       throw error;
     }
@@ -892,6 +900,9 @@ export class EdgeClawMemoryService {
       recentMessages?: MemoryMessage[];
       workspaceHint?: string;
       retrievalMode?: "auto" | "explicit";
+      signal?: AbortSignal;
+      modelCall?: MemoryModelCall;
+      modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
     } = {},
   ): Promise<RetrievalResult> {
     return this.retriever.retrieve(query, options);
@@ -903,6 +914,9 @@ export class EdgeClawMemoryService {
       recentMessages?: MemoryMessage[];
       workspaceHint?: string;
       retrievalMode?: "auto" | "explicit";
+      signal?: AbortSignal;
+      modelCall?: MemoryModelCall;
+      modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
     } = {},
   ): Promise<RetrieveContextResult> {
     const result = await this.retrieve(query, options);
@@ -912,12 +926,13 @@ export class EdgeClawMemoryService {
     };
   }
 
-  async runDueScheduledMaintenance(reason = "scheduled"): Promise<{
+  async runDueScheduledMaintenance(reason = "scheduled", scope?: MemoryOperationScope): Promise<{
     indexRan: boolean;
     dreamRan: boolean;
     indexStats?: HeartbeatStats;
     dreamResult?: DreamRunResult;
   }> {
+    assertMemoryOperationScope(scope);
     const settings = this.getSettings();
     const nowMs = Date.now();
     let overview = this.overview();
@@ -939,7 +954,7 @@ export class EdgeClawMemoryService {
         reason: shouldIndexByBacklog
           ? `${scheduledReason}:pending_threshold`
           : scheduledReason,
-      });
+      }, scope);
       overview = this.overview();
     }
 
@@ -957,7 +972,7 @@ export class EdgeClawMemoryService {
         nowMs,
       )
     ) {
-      dreamResult = await this.dream("scheduled");
+      dreamResult = await this.dream("scheduled", scope);
     }
 
     return {

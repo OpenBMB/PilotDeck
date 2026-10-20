@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -201,7 +202,8 @@ function buildWorkspaceSnapshot(repository, { query = '', limit = 100, offset = 
       manifestContent: (() => {
         try {
           return fs.readFileSync(manifestPath, 'utf-8');
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:204", __pilotdeckCaught);
           return '';
         }
       })(),
@@ -252,7 +254,8 @@ function buildWorkspaceSnapshot(repository, { query = '', limit = 100, offset = 
     manifestContent: (() => {
       try {
         return fs.readFileSync(manifestPath, 'utf-8');
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:255", __pilotdeckCaught);
         return '';
       }
     })(),
@@ -310,6 +313,7 @@ async function withMemoryService(req, res, fn) {
     const { projectPath, dataDir, service } = await getMemoryServiceForRequest(req);
     return await fn({ projectPath, dataDir, service, repository: service.repository });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:312", error);
     const message = error instanceof Error ? error.message : String(error);
     return res.status(error?.statusCode || 400).json({
       error: message,
@@ -432,6 +436,7 @@ router.post('/memory/actions', async (req, res) =>
     try {
       res.json(service.act(req.body ?? {}));
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:434", error);
       res.status(400).json({
         error: error instanceof Error ? error.message : String(error),
       });
@@ -463,6 +468,7 @@ router.route('/project-meta')
       try {
         res.json(service.updateProjectMeta(req.body ?? {}));
       } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:465", error);
         res.status(400).json({
           error: error instanceof Error ? error.message : String(error),
         });
@@ -542,6 +548,7 @@ router.get('/export/all-projects', async (_req, res) => {
     const bundle = await exportAllProjectsMemoryBundle();
     sendBundleDownload(res, bundle, 'pilotdeck-memory-all-projects');
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:544", error);
     res.status(500).json({
       error: error instanceof Error ? error.message : String(error),
     });
@@ -553,6 +560,7 @@ router.post('/import/current-project', async (req, res) =>
     try {
       res.json(service.importBundle(req.body));
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:555", error);
       const status = error instanceof MemoryBundleValidationError ? 400 : 500;
       res.status(status).json({
         error: error instanceof Error ? error.message : String(error),
@@ -565,6 +573,7 @@ router.post('/import/all-projects', async (req, res) => {
   try {
     res.json(await importAllProjectsMemoryBundle(req.body));
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:567", error);
     const status = error instanceof MemoryBundleValidationError ? 400 : 500;
     res.status(status).json({
       error: error instanceof Error ? error.message : String(error),
@@ -584,6 +593,7 @@ router.post('/import', async (req, res) =>
     try {
       res.json(service.importBundle(req.body));
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:586", error);
       const status = error instanceof MemoryBundleValidationError ? 400 : 500;
       res.status(status).json({
         error: error instanceof Error ? error.message : String(error),
@@ -611,6 +621,7 @@ router.post('/clear', async (req, res) => {
         }),
       });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/memory.js:613", error);
       res.status(500).json({
         error: error instanceof Error ? error.message : String(error),
       });

@@ -1,3 +1,4 @@
+import { logUiCatch } from "./catchLog";
 import { deriveLightBackgrounds, deriveLightColors, hasBackgroundImage, hexToHsl, isCustomizedLightAppearance, LIGHT_APPEARANCE_KEY, mixColor, normalizeLightAppearance, type LightAppearance } from './lightAppearance';
 
 export function readLightAppearance(): LightAppearance {
@@ -5,7 +6,8 @@ export function readLightAppearance(): LightAppearance {
     const desktop = window.pilotdeckDesktop?.getAppearance?.();
     if (desktop) return normalizeLightAppearance(desktop.lightAppearance);
     return normalizeLightAppearance(JSON.parse(localStorage.getItem(LIGHT_APPEARANCE_KEY) || 'null'));
-  } catch { return normalizeLightAppearance(); }
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/lib/appearanceRuntime.ts:8", __pilotdeckCaught); return normalizeLightAppearance(); }
 }
 // A dedicated stylesheet gives light overrides lower priority than dark mode,
 // without leaving inline custom properties on the document after switching.
@@ -60,5 +62,6 @@ export function bootAppearance() {
     const dark = mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
     document.documentElement.classList.toggle('dark', dark);
     applyLightAppearance(readLightAppearance(), dark);
-  } catch { /* Storage may be disabled; default stylesheet remains usable. */ }
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/lib/appearanceRuntime.ts:63", __pilotdeckCaught); /* Storage may be disabled; default stylesheet remains usable. */ }
 }

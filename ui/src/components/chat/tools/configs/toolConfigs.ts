@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import i18n, { type TFunction } from 'i18next';
 /**
  * Centralized tool configuration registry
@@ -634,7 +635,8 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
               if (Array.isArray(parsed)) {
                 content = parsed;
               }
-            } catch {
+            } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/configs/toolConfigs.ts:637", __pilotdeckCaught);
               // Not JSON — use as-is
               return { content };
             }

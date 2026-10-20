@@ -1,3 +1,5 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
+
 export function matchHookMatcher(matcher: string | undefined, query: string | undefined): boolean {
   if (!matcher || matcher === "*") {
     return true;
@@ -14,7 +16,8 @@ export function matchHookMatcher(matcher: string | undefined, query: string | un
   if (matcher.startsWith("/") && matcher.endsWith("/") && matcher.length > 2) {
     try {
       return new RegExp(matcher.slice(1, -1)).test(query);
-    } catch {
+    } catch (error) {
+      logCaughtError("hook.matcher.compile", error);
       return false;
     }
   }

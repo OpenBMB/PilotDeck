@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createConnection, type Socket } from "node:net";
 import { createInterface, type Interface } from "node:readline";
 
@@ -73,7 +74,7 @@ export class TcpAgentLoopSidecarConnection implements AgentLoopSidecarConnection
   }
 
   async send(message: ModuleMessage): Promise<void> {
-    this.writeChain = this.writeChain.catch(() => undefined).then(async () => {
+    this.writeChain = this.writeChain.catch((caughtError: unknown) => { logCaughtError("agent/modules/transport/tcpAgentLoopSidecarConnection.TcpAgentLoopSidecarConnection.send:76", caughtError, "debug", {}); return undefined; }).then(async () => {
       await this.connected;
       if (this.closed || this.socket.destroyed || !this.socket.writable) {
         throw this.transportError("Sidecar TCP socket is not writable.");
@@ -82,6 +83,7 @@ export class TcpAgentLoopSidecarConnection implements AgentLoopSidecarConnection
       try {
         encoded = `${JSON.stringify(message)}\n`;
       } catch (error) {
+        logCaughtError("agent/modules/transport/tcpAgentLoopSidecarConnection.TcpAgentLoopSidecarConnection.send:84", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         throw this.transportError("Sidecar TCP message is not JSON serializable.", error);
       }
       await writeSocket(this.socket, encoded, () => this.transportError("Failed to write to sidecar TCP socket."));
@@ -97,10 +99,12 @@ export class TcpAgentLoopSidecarConnection implements AgentLoopSidecarConnection
         try {
           yield JSON.parse(line);
         } catch (error) {
+          logCaughtError("agent/modules/transport/tcpAgentLoopSidecarConnection.TcpAgentLoopSidecarConnection.receive:99", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
           throw this.transportError("Sidecar TCP stream contains malformed NDJSON.", error);
         }
       }
     } catch (error) {
+      logCaughtError("agent/modules/transport/tcpAgentLoopSidecarConnection.TcpAgentLoopSidecarConnection.receive:103", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if (error instanceof Error && error.message.includes("Sidecar TCP stream contains malformed NDJSON.")) {
         throw error;
       }
@@ -179,7 +183,8 @@ async function writeSocket(socket: Socket, value: string, onFailure: () => Error
     socket.once("error", onError);
     try {
       socket.write(value, (error) => finish(error ? onFailure() : undefined));
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("agent/modules/transport/tcpAgentLoopSidecarConnection.writeSocket:182", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       finish(onFailure());
     }
   });

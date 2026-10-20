@@ -191,8 +191,8 @@ export async function* modelErrorRecovery(
             env.modelState.clearCalibration();
           }
         } catch (error: unknown) {
-          if (isFatalCompactionError(error)) throw error;
           logAutoCompactFailure("model-error-recovery", input.turn, error);
+          if (isFatalCompactionError(error)) throw error;
           messages = truncateHeadKeepRatio(messages, 0.5);
           env.modelState.clearCalibration();
         }

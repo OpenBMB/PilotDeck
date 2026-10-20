@@ -1,3 +1,5 @@
+import { logCaughtError } from "../composition/catchLogging.js";
+
 import {
   AgentFactoryProvider,
   AgentRegistry,
@@ -7,6 +9,7 @@ import {
 import type { CanonicalMessage } from "../model/index.js";
 import type { AgentCancelSteerResult, AgentSteerResult } from "../agent/protocol/steer.js";
 import type { ManualCompactionResult } from "../agent/session/ManualCompactionController.js";
+import type { GatewayManualCompactionExecution } from "./client/GatewayManualCompactionCoordinatorPort.js";
 import type { GatewaySessionInfo, ListSessionsInput, ListSessionsResult } from "./protocol/types.js";
 import type { AgentStatusMessageInput } from "../session/transcript/TranscriptWriter.js";
 
@@ -24,6 +27,7 @@ export type GatewaySessionFactory = (
 export type GatewaySessionRecreator = (
   context: GatewaySessionContext,
   previousSession: AgentSession,
+  releasePrevious?: () => Promise<void>,
 ) => AgentSession | AgentHandle | Promise<AgentSession | AgentHandle>;
 export type GatewaySessionSetup = (
   context: GatewaySessionContext,
@@ -115,7 +119,7 @@ export class SessionRouter {
     const operation = this.getOrCreateActive(context);
     const tracked = operation.then(
       () => undefined,
-      () => undefined,
+      (caughtError: unknown) => { logCaughtError("gateway/SessionRouter.SessionRouter.getOrCreate.tracked:118", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey })); return undefined; },
     );
     this.pendingSessionCreations.add(tracked);
     this.creatingSessions.set(tracked, context);
@@ -147,15 +151,27 @@ export class SessionRouter {
           ...cached,
           context: { ...cached.context },
         };
-        const replacement = await this.agentFactory.replace(
-          context.sessionKey,
-          () => this.options.recreateSession!(cached.context, previousSession),
-          {
-            setup: this.options.setupSession
-              ? (handle) => this.options.setupSession!(cached.context, handle, previousSession)
-              : undefined,
-          },
-        );
+        let replacement;
+        try {
+          replacement = await this.agentFactory.replace(
+            context.sessionKey,
+            () => this.options.recreateSession!(cached.context, previousSession,
+              () => cached.handle.dispose("session_runtime_reload")),
+            {
+              setup: this.options.setupSession
+                ? (handle) => this.options.setupSession!(cached.context, handle, previousSession)
+                : undefined,
+            },
+          );
+        } catch (error) {
+          logCaughtError("gateway/SessionRouter.SessionRouter.getOrCreateActive:163", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+          if (cached.handle.state !== "active") {
+            this.sessions.delete(context.sessionKey);
+            try { await this.agentFactory.remove(context.sessionKey, "session_reload_failed"); }
+            catch (cleanupError) { logCaughtError("gateway/SessionRouter.SessionRouter.getOrCreateActive:167", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey })); throw new AggregateError([error, cleanupError], "Failed to recreate and remove the closed session.", { cause: error }); }
+          }
+          throw error;
+        }
         if (this.isShutdown) {
           await replacement.handle.dispose("session_router_shutdown");
           await replacement.previousDisposed;
@@ -204,7 +220,7 @@ export class SessionRouter {
     this.pausedProjects.add(projectKey);
     const creating = [...this.creatingSessions].filter(([, context]) => context.projectKey === projectKey).map(([pending]) => pending);
     const draining = [...this.closingSessions].filter(([key]) => this.closingProjects.get(key) === projectKey).map(([, pending]) => pending);
-    await Promise.allSettled([...creating, ...draining]);
+    await Promise.allSettled([...creating, ...draining]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("gateway/SessionRouter.ts.settle:222", result.reason); return results; });
     const keys = [...this.sessions].filter(([, record]) => record.context.projectKey === projectKey).map(([key]) => key);
     await Promise.all([
       ...keys.map(key => this.close(key)),
@@ -282,7 +298,7 @@ export class SessionRouter {
    * This deliberately does not allocate a new session: `/compact` operates on
    * existing durable history and must not manufacture an empty transcript.
    */
-  async compact(sessionKey: string, options: { abortSignal?: AbortSignal; turnId?: string } = {}): Promise<ManualCompactionResult> {
+  async compact(sessionKey: string, options: { abortSignal?: AbortSignal; turnId?: string; execution?: GatewayManualCompactionExecution } = {}): Promise<ManualCompactionResult> {
     if (this.isShutdown) {
       throw new Error("Session router is shut down.");
     }
@@ -409,6 +425,9 @@ export class SessionRouter {
     turnId: string,
     status: AgentStatusMessageInput,
   ): Promise<SessionRouterStatusAppendResult> {
+    // A removed session still owns its writer until exact Handle disposal ends.
+    const closing = this.closingSessions.get(sessionKey);
+    if (closing) await closing;
     const record = this.sessions.get(sessionKey);
     if (!record) return { owner: "not_live", recorded: false };
     record.lastUsedAt = this.nowMs();
@@ -436,15 +455,15 @@ export class SessionRouter {
     // No new getOrCreate() may start after isShutdown. Wait for every
     // publication that began before stop-new so a late factory result cannot
     // publish a live agent after agentFactory.dispose().
-    await Promise.allSettled([...this.pendingSessionCreations]);
+    await Promise.allSettled([...this.pendingSessionCreations]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("gateway/SessionRouter.ts.settle:454", result.reason); return results; });
     const evictions = records.map(([sessionKey, record]) =>
       this.beginEviction(sessionKey, record, "shutdown")
     );
     const providerResults = await Promise.allSettled([
       ...new Set([...this.pendingEvictions, ...evictions]),
       this.agentFactory.dispose(),
-    ]);
-    const registryResults = await Promise.allSettled([this.agents.dispose()]);
+    ]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("gateway/SessionRouter.ts.settle:458", result.reason); return results; });
+    const registryResults = await Promise.allSettled([this.agents.dispose()]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("gateway/SessionRouter.ts.settle:462", result.reason); return results; });
     const errors = [...providerResults, ...registryResults]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
@@ -478,7 +497,8 @@ export class SessionRouter {
       if (now - record.lastUsedAt > this.idleSessionTimeoutMs) {
         this.sessions.delete(sessionKey);
         void this.beginEviction(sessionKey, record, "idle").catch((error) => {
-          console.warn(`[pilotdeck] failed to dispose idle session ${sessionKey}:`, error);
+          logCaughtError("gateway/SessionRouter.SessionRouter.sweepIdle:492", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
+
         });
       }
     }
@@ -501,7 +521,11 @@ export class SessionRouter {
     this.pendingEvictions.add(eviction);
     void eviction.then(
       () => this.finishEviction(sessionKey, eviction),
-      () => this.finishEviction(sessionKey, eviction),
+      (caughtError: unknown) => {
+        logCaughtError("gateway/SessionRouter.SessionRouter.beginEviction:517", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
+        // Failed release cannot authorize another writer or execution owner.
+        this.pendingEvictions.delete(eviction);
+      },
     );
     return eviction;
   }
@@ -534,7 +558,8 @@ function snapshotEvictedSession(sessionKey: string, record: SessionRecord): Sess
   let messageCount: number | undefined;
   try {
     messageCount = record.handle.snapshot().messages.length;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("gateway/SessionRouter.snapshotEvictedSession:549", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
     messageCount = undefined;
   }
   return {

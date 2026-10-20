@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 import path from "node:path";
 import { createNodeFsPort } from "../../execution-world/NodeFsPort.js";
 import type { FsPort } from "../../execution-world/FsPort.js";
@@ -132,7 +133,7 @@ async function staticPrefixIsDirectory(
 
   try {
     return (await fs.stat(path.resolve(cwd, prefix))).kind === "directory";
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.filesystem.ripgrepFiles.staticPrefixIsDirectory.catch135", caughtError, {}, ["ENOENT", "ENOTDIR"]);
     return false;
   }
 }

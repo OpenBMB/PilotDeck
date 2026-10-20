@@ -17,6 +17,7 @@ import { normalizeOpenAISchema } from "./schema.js";
 import { resolveThinkingPlan, throwIfUnsupportedThinkingPlan } from "../../thinking/registry.js";
 import { formatToolResultReferenceText } from "../toolResultReferenceText.js";
 import { hasSpeedMapping, mapSpeedToOpenAIServiceTier } from "../../request/speedMapping.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
 
 export type OpenAIRequestBody = {
   model: string;
@@ -372,7 +373,8 @@ function isGoogleOpenAICompatibleProvider(provider: ProviderConfig | undefined):
     const url = new URL(rawUrl);
     return url.hostname === "generativelanguage.googleapis.com"
       && url.pathname.includes("/openai");
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.openai_request.google_compatibility_url", error);
     return rawUrl.includes("generativelanguage.googleapis.com")
       && rawUrl.includes("/openai");
   }

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { createAgentSessionStateFromReplay, type AgentSession } from "../../agent/session/AgentSession.js";
 import {
   createAgentSessionWithStorageAsync,
@@ -119,6 +120,7 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
       metadata: metadataStore.getSnapshot(),
     };
   } catch (error) {
+    logCaughtError("src/session/resume/resumeAgentSession.ts:121 resumeAgentSession", error, { sessionId: options.sessionId });
     try {
       if (handle) {
         await handle.dispose("agent_resume_rollback");
@@ -126,6 +128,7 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
         await storage.dispose();
       }
     } catch (rollbackError) {
+      logCaughtError("src/session/resume/resumeAgentSession.ts:128 resumeAgentSession", rollbackError, { sessionId: options.sessionId });
       throw new AggregateError(
         [error, rollbackError],
         `Failed to resume and roll back agent session ${options.sessionId}.`,

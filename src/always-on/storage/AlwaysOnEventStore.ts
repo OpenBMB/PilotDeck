@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AlwaysOnPhaseEvent } from "../protocol/types.js";
@@ -16,6 +17,7 @@ export class AlwaysOnEventStore {
     try {
       raw = await readFile(this.paths.eventsFile, "utf-8");
     } catch (err) {
+      logCaughtError("src/always-on/storage/AlwaysOnEventStore.ts:18 AlwaysOnEventStore.readEvents", err, {  }, { expected: (err as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw err;
     }
@@ -25,7 +27,8 @@ export class AlwaysOnEventStore {
     for (const line of lines) {
       try {
         events.push(JSON.parse(line) as AlwaysOnPhaseEvent);
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/storage/AlwaysOnEventStore.ts:28 AlwaysOnEventStore.readEvents", caughtError, {  });
         // skip malformed lines
       }
     }

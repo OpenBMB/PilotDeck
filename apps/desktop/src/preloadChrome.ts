@@ -1,4 +1,5 @@
 import type { IpcRenderer } from 'electron';
+import { logDesktopCatch } from './catchLogging';
 import { MAC_CAPTION_HEIGHT, WINDOWS_CAPTION_HEIGHT, WINDOWS_MENUS, windowPalette } from './windowChrome';
 import { createLinuxCaptionPopup } from './linuxCaptionPopup';
 
@@ -71,7 +72,7 @@ export function installWindowChrome(
           return { id: item.dataset.menu, x: rect.x, y: rect.y, width: rect.width, height: rect.height };
         }) });
         else await ipc.invoke('pilotdeck:show-menu');
-      } catch (error) { console.warn('Could not open application menu', error); }
+      } catch (error) { logDesktopCatch('warn', 'desktop.menu.open', error); }
       finally { if (serial === requestSerial) setActiveMenu(); }
     };
     // Preserve the input selection for native editing actions from the popup.

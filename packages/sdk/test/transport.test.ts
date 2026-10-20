@@ -1986,13 +1986,25 @@ test("persistSession=false removes a terminal SDK-created Gateway session", asyn
   run.close();
 });
 
-test("persistSession=false removes a session after explicit abort", async () => {
+test("persistSession=false abort before initialization does not create a session", async () => {
   AbortableEphemeralSessionWebSocket.deletes = [];
   AbortableEphemeralSessionWebSocket.aborts = [];
   (globalThis as any).WebSocket = AbortableEphemeralSessionWebSocket;
   const run = query({ prompt: "hello", options: { gatewayUrl: "ws://fake", authToken: "token", persistSession: false } });
   await run.abort("user_cancelled");
-  assert.deepEqual(AbortableEphemeralSessionWebSocket.aborts, [{ sessionKey: "s1", reason: "user_cancelled" }]);
+  assert.deepEqual(AbortableEphemeralSessionWebSocket.aborts, []);
+  assert.deepEqual(AbortableEphemeralSessionWebSocket.deletes, []);
+  assert.deepEqual(await run.result(), { status: "aborted", reason: "user_cancelled" });
+});
+
+test("persistSession=false removes a started session after explicit abort", async () => {
+  AbortableEphemeralSessionWebSocket.deletes = [];
+  AbortableEphemeralSessionWebSocket.aborts = [];
+  (globalThis as any).WebSocket = AbortableEphemeralSessionWebSocket;
+  const run = query({ prompt: "hello", options: { gatewayUrl: "ws://fake", authToken: "token", persistSession: false } });
+  await run.next();
+  await run.abort("user_cancelled");
+  assert.deepEqual(AbortableEphemeralSessionWebSocket.aborts, [{ sessionKey: "s1", runId: "r-abort", reason: "user_cancelled" }]);
   assert.deepEqual(AbortableEphemeralSessionWebSocket.deletes, [{ sessionKey: "s1" }]);
   assert.deepEqual(await run.result(), { status: "aborted", reason: "user_cancelled" });
 });

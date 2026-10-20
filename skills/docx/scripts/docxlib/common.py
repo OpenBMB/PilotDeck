@@ -14,6 +14,28 @@ from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 
+
+
+def _log_catch(level: str, operation: str, expected_missing: bool = False) -> None:
+    """Best-effort stderr diagnostic without exception messages or payloads."""
+    try:
+        diagnostic_sys = __import__("sys")
+        error_type, error, _ = diagnostic_sys.exc_info()
+        name = error_type.__name__ if error_type else "unknown"
+        if not name.isascii() or not name.replace("_", "").isalnum() or len(name) > 64:
+            name = "unknown"
+        if expected_missing and isinstance(error, OSError) and error.errno in (2, 20):
+            level = "debug"
+        if name in ("KeyboardInterrupt", "CancelledError"):
+            level = "debug"
+        diagnostic_sys.stderr.write(f"pilotdeck.catch level={level} operation={operation} error={name}\n")
+    except BaseException:
+        try:
+            __import__("sys").stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n")
+        except BaseException:
+            # No reliable stderr remains; this terminal guard must not recurse.
+            pass
+
 MAX_EXPANDED_BYTES = 512 * 1024 * 1024
 MAX_MEMBER_BYTES = 128 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 1_000
@@ -63,8 +85,10 @@ def load_json(path: str | Path) -> Any:
         with Path(path).open("r", encoding="utf-8") as handle:
             return json.load(handle)
     except FileNotFoundError as exc:
+        _log_catch("debug", "docx.scripts.docxlib.common.py.catch65")
         raise DocxSkillError(f"JSON file not found: {path}") from exc
     except json.JSONDecodeError as exc:
+        _log_catch("warn", "docx.scripts.docxlib.common.py.catch67")
         raise DocxSkillError(f"Invalid JSON in {path}: {exc}") from exc
 
 
@@ -181,6 +205,7 @@ def _is_relative_to(path: Path, parent: Path) -> bool:
         path.relative_to(parent)
         return True
     except ValueError:
+        _log_catch("debug", "docx.scripts.docxlib.common.py.catch183")
         return False
 
 
@@ -366,6 +391,7 @@ def validate_docx(path: str | Path) -> dict[str, Any]:
                     try:
                         ET.fromstring(archive.read(name))
                     except ET.ParseError as exc:
+                        _log_catch("warn", "docx.scripts.docxlib.common.py.catch368")
                         errors.append(f"Malformed XML in {name}: {exc}")
 
             if not errors:
@@ -380,6 +406,7 @@ def validate_docx(path: str | Path) -> dict[str, Any]:
                         try:
                             resolved = _resolve_relationship_target(rel_name, target)
                         except DocxSkillError as exc:
+                            _log_catch("warn", "docx.scripts.docxlib.common.py.catch382")
                             errors.append(str(exc))
                             continue
                         if resolved not in names:
@@ -416,6 +443,7 @@ def validate_docx(path: str | Path) -> dict[str, Any]:
             if "docProps/custom.xml" in names:
                 warnings.append("Document contains custom properties")
     except zipfile.BadZipFile as exc:
+        _log_catch("warn", "docx.scripts.docxlib.common.py.catch418")
         raise DocxSkillError(f"Invalid DOCX ZIP package: {docx_path}") from exc
 
     return {
@@ -450,6 +478,7 @@ def digital_signature_parts(path: str | Path) -> list[str]:
                 }
             )
     except zipfile.BadZipFile as exc:
+        _log_catch("warn", "docx.scripts.docxlib.common.py.catch452")
         raise DocxSkillError(
             f"File is not a valid ZIP-based DOCX: {docx_path}"
         ) from exc
@@ -466,6 +495,7 @@ def active_content_parts(path: str | Path) -> list[str]:
                 or name.lower().startswith("word/activex/")
             )
     except zipfile.BadZipFile as exc:
+        _log_catch("warn", "docx.scripts.docxlib.common.py.catch468")
         raise DocxSkillError(
             f"File is not a valid ZIP-based DOCX: {docx_path}"
         ) from exc
@@ -479,6 +509,7 @@ def document_protection_details(path: str | Path) -> dict[str, dict[str, str]]:
                 return {}
             root = ET.fromstring(archive.read("word/settings.xml"))
     except zipfile.BadZipFile as exc:
+        _log_catch("warn", "docx.scripts.docxlib.common.py.catch481")
         raise DocxSkillError(
             f"File is not a valid ZIP-based DOCX: {docx_path}"
         ) from exc

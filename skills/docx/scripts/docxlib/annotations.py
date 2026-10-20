@@ -20,6 +20,28 @@ from .common import (
     unsupported,
     unpacked_copy,
 )
+
+
+def _log_catch(level: str, operation: str, expected_missing: bool = False) -> None:
+    """Best-effort stderr diagnostic without exception messages or payloads."""
+    try:
+        diagnostic_sys = __import__("sys")
+        error_type, error, _ = diagnostic_sys.exc_info()
+        name = error_type.__name__ if error_type else "unknown"
+        if not name.isascii() or not name.replace("_", "").isalnum() or len(name) > 64:
+            name = "unknown"
+        if expected_missing and isinstance(error, OSError) and error.errno in (2, 20):
+            level = "debug"
+        if name in ("KeyboardInterrupt", "CancelledError"):
+            level = "debug"
+        diagnostic_sys.stderr.write(f"pilotdeck.catch level={level} operation={operation} error={name}\n")
+    except BaseException:
+        try:
+            __import__("sys").stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n")
+        except BaseException:
+            # No reliable stderr remains; this terminal guard must not recurse.
+            pass
+
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -76,6 +98,7 @@ def _next_numeric_id(root: etree._Element, xpath: str) -> int:
         try:
             used.append(int(value))
         except (TypeError, ValueError):
+            _log_catch("debug", "docx.scripts.docxlib.annotations.py.catch78")
             continue
     return (max(used) + 1) if used else 0
 
@@ -169,6 +192,7 @@ def _add_comment(
         try:
             existing_ids.append(int(comment.get(_qn(W_NS, "id"))))
         except (TypeError, ValueError):
+            _log_catch("debug", "docx.scripts.docxlib.annotations.py.catch171")
             continue
     comment_id = (max(existing_ids) + 1) if existing_ids else 0
 
@@ -226,6 +250,7 @@ def _next_change_id(document_root: etree._Element) -> int:
         try:
             used.append(int(element.get(_qn(W_NS, "id"))))
         except (TypeError, ValueError):
+            _log_catch("debug", "docx.scripts.docxlib.annotations.py.catch228")
             continue
     return (max(used) + 1) if used else 1
 

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { promises as fs } from 'fs';
 import path from 'path';
@@ -29,6 +30,7 @@ router.get('/config', async (req, res) => {
     const configs = await listMcpConfigFiles(projectPath);
     res.json({ success: true, ...configs });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/mcp.js:31", error);
     res.status(500).json({ error: 'Failed to read MCP config', details: error.message });
   }
 });
@@ -43,6 +45,7 @@ router.get('/config/:scope', async (req, res) => {
     const config = await readMcpConfigFile(scope, projectPath);
     res.json({ success: true, scope, ...config });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/mcp.js:45", error);
     res.status(500).json({ error: 'Failed to read MCP config', details: error.message });
   }
 });
@@ -53,6 +56,7 @@ router.post('/config/validate', async (req, res) => {
     normalizeMcpConfig(JSON.parse(raw));
     res.json({ valid: true, errors: [] });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/mcp.js:55", error);
     res.json({ valid: false, errors: [error.message] });
   }
 });
@@ -77,11 +81,13 @@ router.put('/config/:scope', async (req, res) => {
           })
         : await gateway.reloadConfig?.();
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/mcp.js:79", error);
       reload = { reloaded: false, error: error.message };
     }
 
     res.json({ success: true, scope, reload, ...saved });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/mcp.js:84", error);
     res.status(400).json({ error: 'Failed to save MCP config', details: error.message });
   }
 });
@@ -219,6 +225,7 @@ router.post('/cli/add-json', async (req, res) => {
     try {
       parsedConfig = typeof jsonConfig === 'string' ? JSON.parse(jsonConfig) : jsonConfig;
     } catch (parseError) {
+      logUiServerCatch("ui.ui/server/routes/mcp.js:221", parseError);
       return res.status(400).json({ 
         error: 'Invalid JSON configuration', 
         details: parseError.message 
@@ -608,6 +615,7 @@ function parseClaudeGetOutput(output) {
     
     return server;
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/mcp.js:610", error);
     return { raw_output: output, parse_error: error.message };
   }
 }

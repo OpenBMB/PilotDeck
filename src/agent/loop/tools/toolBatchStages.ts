@@ -17,6 +17,8 @@ import type { RecoveryOutcome } from "../recovery/types.js";
 import type { ModelResponseOutcome } from "../model/streamModelResponse.js";
 import { type ToolExecution, type ToolBatchExecution } from "./toolExecution.js";
 import { appendLoopContext, persistLoopMessage } from "../../runtime/context/loopContext.js";
+import { isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
+import { logLoopCatch } from "../catchLogging.js";
 
 type ToolResponse = Pick<ModelResponseOutcome["assembled"], "finishReason" | "hasRepairedToolCalls">;
 type ToolStageState = {
@@ -34,6 +36,7 @@ export async function* executeToolBatch(
     tools: Pick<ToolExecution, "executeToolsWithEventPump">;
     config: Pick<AgentRuntimeConfig, "cwd" | "permissionMode">;
     now: () => Date;
+    onCompleted?: (results: PilotDeckToolResult[]) => void;
   },
   input: AgentLoopInput, toolCalls: CanonicalToolCall[], assembled: ToolResponse, execution: ToolBatchExecution,
 ): AsyncGenerator<AgentEvent, PilotDeckToolResult[], unknown> {
@@ -47,9 +50,11 @@ export async function* executeToolBatch(
       toolCalls,
       toolContext,
       execution,
+      dependencies.onCompleted,
     );
   } catch (error) {
-    if (isTerminalToolError(error)) throw error;
+    logLoopCatch("agent-loop:tool-batch", error, "warn", { sessionId: input.turn.sessionId, turnId: input.turn.turnId });
+    if (isTerminalToolError(error) || isAgentLoopResultUnknownError(error)) throw error;
     results = toolCalls.map((call) =>
       createMissingToolResult(
         call,
@@ -89,6 +94,7 @@ export async function* commitToolBatch(
   let beforeCommit: RecoveryOutcome;
   try { beforeCommit = yield* recovery.dispatch("beforeToolCommit", frame); }
   catch (error) {
+    logLoopCatch("agent-loop:before-tool-commit", error, "warn", { sessionId: input.turn.sessionId, turnId: input.turn.turnId });
     if (!(error instanceof LoopPluginError)) throw error;
     // 工具已执行；策略异常必须先保存原始结果，不能留下悬空的 tool_call。
     frame.results = toolBatch.results;
@@ -120,6 +126,6 @@ export async function* commitInterruptedToolResults(input: AgentLoopInput, messa
   for (const message of projected) {
     await persistLoopMessage(input, message);
     messages = appendLoopContext(input, messages, [message], "M16.interrupted-pairs");
-    yield { type: "tool_results_projected", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message };
+    yield { type: "tool_results_projected", sessionId: input.turn.sessionId, turnId: input.turn.turnId, message: messages[messages.length - 1] };
   }
 }

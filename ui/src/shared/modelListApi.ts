@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { authenticatedFetch } from '../utils/api';
 import { findCatalogProviderById, type CatalogModel, type CatalogProviderProtocol } from './catalogProviders';
 
@@ -64,7 +65,7 @@ export async function fetchProviderModels({
       providerId,
     }),
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/shared/modelListApi.ts:67", __pilotdeckCaught); return  ({}); });
   if (!res.ok || data?.ok === false) {
     throw new Error(data?.error || 'Failed to fetch model list.');
   }

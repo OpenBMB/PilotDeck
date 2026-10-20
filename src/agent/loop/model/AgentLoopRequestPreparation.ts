@@ -18,7 +18,7 @@ export class AgentLoopRequestPreparation {
   constructor(
     private readonly requests: AgentLoopRequestBuilder,
     private readonly metadata: import("../AgentTurnCapabilities.js").ModelMetadataPort,
-    private readonly modelPort: Pick<ModelInvokerPort, "prepare">,
+    private readonly modelPort: Pick<ModelInvokerPort, "prepare" | "preparedUsageModes">,
     private readonly lifecycle: LifecycleDispatcher,
   ) {}
 
@@ -51,7 +51,10 @@ export class AgentLoopRequestPreparation {
     const snapshot = readLoopContext(input)?.snapshot();
     if (snapshot && modelContext.runtimeCorrelation) modelContext.runtimeCorrelation = { ...modelContext.runtimeCorrelation,
       contextId: snapshot.contextId, contextRevision: snapshot.revision, modelInvocationId: modelContext.invocationId };
-    let prepared = await this.modelPort.prepare({ request, context: modelContext });
+    const usageModes = this.modelPort.preparedUsageModes;
+    let prepared = await this.modelPort.prepare({ request, context: modelContext,
+      ...(usageModes?.length ? { usageModes: [...usageModes] } : {}),
+    });
     const routedProvider = prepared.provider;
     const routedModel = prepared.model;
     prepared = { ...prepared, request: { ...prepared.request, provider: routedProvider, model: routedModel } };

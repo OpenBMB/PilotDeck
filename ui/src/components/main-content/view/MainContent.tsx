@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { createFrameBatcher } from '../../../utils/frameBatcher';
 import React, {
   Suspense,
@@ -85,7 +86,8 @@ function readStoredFilesPanelLayout(): FilesPanelLayout {
     return localStorage.getItem(FILES_PANEL_LAYOUT_STORAGE_KEY) === "horizontal"
       ? "horizontal"
       : "vertical";
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/MainContent.tsx:88", __pilotdeckCaught);
     return "vertical";
   }
 }
@@ -96,7 +98,8 @@ function readStoredFilesPanelOrder(): FilesPanelOrder {
       "assistant-first"
       ? "assistant-first"
       : "explorer-first";
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/MainContent.tsx:99", __pilotdeckCaught);
     return "explorer-first";
   }
 }
@@ -165,7 +168,8 @@ function readStoredFilesAssistantWidth(): number {
           FILES_ASSISTANT_MAX_WIDTH,
         )
       : FILES_ASSISTANT_DEFAULT_WIDTH;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/MainContent.tsx:168", __pilotdeckCaught);
     return FILES_ASSISTANT_DEFAULT_WIDTH;
   }
 }
@@ -176,7 +180,8 @@ function readStoredToolPanelWidth(): number {
     return Number.isFinite(stored) && stored > 0
       ? stored
       : TOOL_PANEL_DEFAULT_WIDTH;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/MainContent.tsx:179", __pilotdeckCaught);
     return TOOL_PANEL_DEFAULT_WIDTH;
   }
 }
@@ -595,7 +600,8 @@ function SplitBody(props: SplitBodyProps) {
         TOOL_PANEL_STORAGE_KEY,
         String(Math.round(toolPanelWidth)),
       );
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/MainContent.tsx:598", __pilotdeckCaught);
       // The panel remains usable when localStorage is unavailable.
     }
   }, [toolPanelWidth, toolPanelResizing]);
@@ -611,7 +617,8 @@ function SplitBody(props: SplitBodyProps) {
         FILES_ASSISTANT_STORAGE_KEY,
         String(Math.round(filesAssistantWidth)),
       );
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/MainContent.tsx:614", __pilotdeckCaught);
       // Resizing remains available when persistent storage is unavailable.
     }
   }, [filesAssistantWidth, filesResizeTarget]);
@@ -620,7 +627,8 @@ function SplitBody(props: SplitBodyProps) {
     try {
       localStorage.setItem(FILES_PANEL_LAYOUT_STORAGE_KEY, filesPanelLayout);
       localStorage.setItem(FILES_PANEL_ORDER_STORAGE_KEY, filesPanelOrder);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content/view/MainContent.tsx:623", __pilotdeckCaught);
       // Layout remains usable when persistent storage is unavailable.
     }
   }, [filesPanelLayout, filesPanelOrder]);

@@ -22,6 +22,7 @@ export type SessionEventStoreState = {
 
 export type SessionEventReadResult = SessionPersistenceReadResult;
 
+/** Same-runtime read/flush/append from a subscriber rejects instead of waiting on itself. */
 export type SessionCommittedEventSubscriber = (
   entry: AgentTranscriptEntry,
 ) => void | Promise<void>;
@@ -41,6 +42,8 @@ export type SessionEventStore = {
   appendRecorded(entry: AgentTranscriptEntry): Promise<void>;
   read(): Promise<SessionEventReadResult>;
   flush(): Promise<void>;
+  /** Release owned persistence after draining; absent for borrowed runtimes. */
+  close?(): Promise<void>;
   subscribe(
     subscriber: SessionCommittedEventSubscriber,
     options?: SessionCommittedEventSubscriptionOptions,

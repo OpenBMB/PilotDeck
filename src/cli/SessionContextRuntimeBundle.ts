@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { AgentEventEmitter } from "../agent/protocol/events.js";
 import type { CanonicalMessage } from "../model/index.js";
 import {
@@ -28,6 +29,9 @@ import {
 import type { LifecycleRuntime } from "../lifecycle/index.js";
 import type { RouterRuntime } from "../router/index.js";
 import type { ToolResultArtifactStorage } from "../session/index.js";
+import { createCompactionModelInvokerAdapter } from "../agent/modules/llm/compactionModelInvokerAdapter.js";
+import { createSessionCompactionModelBinding, type SessionCompactionModelBinding } from "../agent/session/SessionCompactionModelBinding.js";
+import { createSessionMemoryModelCall, type SessionMemoryModelBinding } from "../agent/session/SessionMemoryModelBinding.js";
 
 export type SessionContextRuntimeBundleOptions = {
   sessionKey: string;
@@ -41,7 +45,10 @@ export type SessionContextRuntimeBundleOptions = {
   includeExtensionsWithCustomSystemPrompt?: boolean;
   instructionStorage: InstructionStoragePort;
   toolResultSpill: ToolResultSpillPort;
-  model: Pick<RouterRuntime, "stream">;
+  /** Legacy construction input; summaries require the session binding below. */
+  model?: Pick<RouterRuntime, "stream">;
+  compactionModelBinding?: SessionCompactionModelBinding;
+  memoryModelBinding?: SessionMemoryModelBinding;
   tokenAccounting: TokenAccountingRuntime;
   lifecycle: Pick<LifecycleRuntime, "dispatch">;
   modelProvider: string;
@@ -88,16 +95,9 @@ export class SessionContextRuntimeBundle {
       spillPort: this.options.toolResultSpill,
     });
     const tokenBudget = new TokenBudgetManager();
+    const binding = this.options.compactionModelBinding ?? createSessionCompactionModelBinding();
     const compactionEngine = new CompactionEngine({
-      model: {
-        stream: (request, signal) => this.options.model.stream(request, {
-          sessionId: this.options.sessionKey,
-          turnId: "compact",
-          projectPath: this.options.projectKey,
-          abortSignal: signal,
-          isMainAgent: false,
-        }),
-      },
+      model: createCompactionModelInvokerAdapter(binding.resolveModelPort, binding.consumeAccounting),
       tokenBudget,
       tokenAccounting: this.options.tokenAccounting,
       lifecycle: {
@@ -140,7 +140,17 @@ export class SessionContextRuntimeBundle {
       protectedToolNames: DEFAULT_PROTECTED_TOOL_RESULT_NAMES,
     });
     const overflowRecovery = new ContextOverflowRecovery();
-    const compaction = this.options.compaction ?? createNativeCompactionPort({
+    const selectedCompaction = this.options.compaction;
+    const compaction = selectedCompaction ? {
+      ...selectedCompaction,
+      ...(selectedCompaction.summary ? { summary: compactionEngine } : {}),
+      // A project-owned closure cannot be rebound to this session's selected model.
+      autoCompact: selectedCompaction.autoCompact && !(selectedCompaction.budget && selectedCompaction.policy) ? async () => {
+        throw Object.assign(new Error("Project compaction autoCompact requires a session-bound provider"), {
+          code: "COMPACTION_SESSION_BINDING_UNAVAILABLE",
+        });
+      } : undefined,
+    } : createNativeCompactionPort({
       tokenBudget,
       autoCompactionPolicy,
       compactionEngine,
@@ -174,6 +184,9 @@ export class SessionContextRuntimeBundle {
           runtimeContextSurface: this.options.runtimeContextSurface,
           projectRoot: this.options.projectRoot,
           memoryResolver: this.options.memoryResolver,
+          ...(this.options.memoryResolver && this.options.memoryModelBinding
+            ? { memoryModelCall: createSessionMemoryModelCall(this.options.memoryModelBinding) }
+            : {}),
           memoryRetrievalTimeoutMs: this.options.memoryRetrievalTimeoutMs,
           instructionDiscovery,
           toolResultBudget,
@@ -191,6 +204,7 @@ export class SessionContextRuntimeBundle {
         promptContributions: { registry: promptContributions, owned: true },
       };
     } catch (error) {
+      logCaughtError("cli/SessionContextRuntimeBundle.SessionContextRuntimeBundle.compose:193", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
       promptContributions.dispose();
       throw error;
     }

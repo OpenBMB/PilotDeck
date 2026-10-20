@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -101,6 +102,7 @@ export class GatewayUserDialogJournal {
       }
       return { version: 1, dialogs: parsed.dialogs.map((dialog) => structuredClone(dialog)) };
     } catch (error) {
+      logCaughtError("gateway/user-dialog/GatewayUserDialogJournal.GatewayUserDialogJournal.read:103", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
       if (isMissing(error)) return { version: 1, dialogs: [] };
       throw new Error(`Unable to read Gateway user-dialog journal ${this.path}: ${error instanceof Error ? error.message : String(error)}`);
     }

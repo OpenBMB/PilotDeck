@@ -1,3 +1,4 @@
+import { logCatch } from "../tool/catchLogging.js";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -16,7 +17,7 @@ export async function nextSessionExecutionBinding(root: string, sessionKey: stri
     const previous = Number((await readFile(join(control, "generation"), "utf8")).trim());
     if (!Number.isSafeInteger(previous) || previous < 1) throw new Error("Invalid persisted session generation");
     generation = previous + 1;
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  } catch (error) { logCatch("warn", "sandbox.SessionExecutionStorage.nextSessionExecutionBinding.catch19", error, { sessionKey }, ["ENOENT"]);  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   return {
     sessionKey, sandboxKey, generation, policy,
     storage: {

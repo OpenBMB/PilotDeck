@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   ensureWritableDirectory,
@@ -74,7 +75,7 @@ export function createPlanFileManager(options: {
     try {
       const content = storage.readText(absolutePath);
       return content.trim() || undefined;
-    } catch {
+    } catch (caughtError) { logCatch("warn", "tool.builtin.planFile.readPlanFile.catch77", caughtError, {}, ["ENOENT"]);
       return undefined;
     }
   }

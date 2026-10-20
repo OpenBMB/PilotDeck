@@ -14,7 +14,7 @@ if [ -f "$APPARMOR_PROFILE_DEST" ]; then
   if type apparmor_status >/dev/null 2>&1 && apparmor_status --enabled; then
     if ! type ischroot >/dev/null 2>&1 || ! ischroot; then
       if type apparmor_parser >/dev/null 2>&1; then
-        apparmor_parser --remove "$APPARMOR_PROFILE_DEST" || true
+        apparmor_parser --remove "$APPARMOR_PROFILE_DEST" || { echo 'pilotdeck.catch level=warn operation=desktop.rpm.removeAppArmor' >&2; true; }
       fi
     fi
   fi

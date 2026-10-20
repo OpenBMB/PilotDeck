@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { access, mkdir, readFile, readdir, rmdir, stat, writeFile } from "node:fs/promises";
 import { constants } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ export async function acquireNsjailCgroupLease(root: string, sandboxKey: string,
     await writeFile(join(path, "cgroup.subtree_control"), "+memory +pids");
     if (policy.maxMemoryBytes) await writeFile(join(path, "memory.max"), String(policy.maxMemoryBytes));
     await writeFile(join(path, "pids.max"), String(policy.maxPids ?? 512));
-  } catch (error) {
+  } catch (error) { logCatch("warn", "sandbox.nsjail.NsjailCgroupLease.acquireNsjailCgroupLease.catch31", error);
     await removeCgroup(path);
     throw error;
   }
@@ -37,7 +38,7 @@ export async function acquireNsjailCgroupLease(root: string, sandboxKey: string,
     path,
     async kill() {
       try { await writeFile(join(path, "cgroup.kill"), "1"); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+      catch (error) { logCatch("warn", "sandbox.nsjail.NsjailCgroupLease.kill.catch40", error, {}, ["ENOENT"]);  if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     },
     release() {
       return releasePromise ??= removeCgroup(path);
@@ -54,11 +55,11 @@ export async function nsjailCgroupSessionKey(storageRoot: string, sandboxKey: st
 async function removeCgroup(path: string): Promise<void> {
   let children;
   try { children = await readdir(path, { withFileTypes: true }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+  catch (error) { logCatch("warn", "sandbox.nsjail.NsjailCgroupLease.removeCgroup.catch57", error, {}, ["ENOENT"]);  if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
   for (const child of children) if (child.isDirectory()) await removeCgroup(join(path, child.name));
   for (let attempt = 0; ; attempt++) {
     try { await rmdir(path); return; }
-    catch (error) {
+    catch (error) { logCatch("warn", "sandbox.nsjail.NsjailCgroupLease.removeCgroup.catch61", error, {}, ["ENOENT"]);
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT") return;
       if (code !== "EBUSY" || attempt >= 50) throw error;

@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
@@ -131,7 +132,7 @@ export function createWriteFileTool(options: CreateWriteFileToolOptions = {}): P
 
       try {
         await validateWriteSnapshotFresh(context, resolved.absolutePath, fs);
-      } catch (error) {
+      } catch (error) { logCatch("warn", "tool.builtin.writeFile.validateInput.catch134", error);
         const normalized = error instanceof PilotDeckToolRuntimeError ? error.message : String(error);
         if (normalized === "File has not been read yet. Read it first before writing to it."
           || normalized === "File has changed since the last read. Read it again before writing to it.") {

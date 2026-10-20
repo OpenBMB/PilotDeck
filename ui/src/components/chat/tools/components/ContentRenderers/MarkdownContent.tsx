@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import React from 'react';
 import { Markdown } from '../../../view/subcomponents/Markdown';
 
@@ -12,7 +13,8 @@ function stringifyMarkdown(content: unknown): string {
   if (content === undefined || content === null) return '';
   try {
     return typeof content === 'object' ? JSON.stringify(content, null, 2) : String(content);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/ContentRenderers/MarkdownContent.tsx:15", __pilotdeckCaught);
     return String(content);
   }
 }

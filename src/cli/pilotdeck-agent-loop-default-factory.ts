@@ -1,4 +1,5 @@
 import { parseLoopPluginConfig, parseLoopPluginState } from "../agent/loop/plugins/config.js";
+import { readPreparedUsageModes } from "../agent/modules/transport/sidecarDefaultModuleDispatcher.js";
 import { loadLoopPlugins, type LoopPluginDescriptor } from "../agent/loop/plugins/loader.js";
 import {
   createSidecarPorts,
@@ -27,10 +28,12 @@ import {
   readHostEventModuleMethods,
   readHostLifecycleModuleMethods,
   readHostModelModuleMethods,
+  readHostModelUsageMode,
   readHostPermissionModuleMethods,
   readHostTurnModuleMethods,
 } from "../agent/modules/protocol.js";
 import { AgentLoop } from "../agent/loop/AgentLoop.js";
+import type { AgentLoopSavedSteer } from "../agent/loop/AgentLoopInput.js";
 import { type ModelMetadataPort } from "../agent/loop/AgentTurnCapabilities.js";
 import { createSidecarAgentTurnCapabilities } from "../agent/runtime/createSidecarAgentTurnCapabilities.js";
 import type { AgentRuntimeConfig } from "../agent/runtime/AgentRuntimeConfig.js";
@@ -61,6 +64,7 @@ export type SidecarAgentLoopPayload = {
   agent?: Record<string, unknown>;
   task?: Record<string, unknown>;
   messages?: unknown;
+  savedSteer?: unknown;
   tools?: unknown;
   hostModules?: HostModuleCapabilities;
   interactionCapabilities?: { elicitationAvailable?: boolean };
@@ -91,6 +95,8 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
   const hostModules = asRecord(payload.hostModules);
   const interactionCapabilities = asRecord(payload.interactionCapabilities);
   const modelMethods = readHostModelModuleMethods(asRecord(hostModules?.model)?.methods);
+  const modelUsageMode = readHostModelUsageMode(asRecord(hostModules?.model)?.usageMode);
+  const preparedUsageModes = readPreparedUsageModes(asRecord(hostModules?.model)?.preparedUsageModes);
   const budgetMethods = readHostBudgetModuleMethods(asRecord(hostModules?.budget)?.methods);
   const turnMethods = readHostTurnModuleMethods(asRecord(hostModules?.turn)?.methods);
   const contextMethods = readHostContextModuleMethods(asRecord(hostModules?.context)?.methods);
@@ -101,6 +107,10 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
   const hasOverrideMessages = Object.prototype.hasOwnProperty.call(contextOverride, "messages");
   const sessionId = String(request.sessionId ?? request.operationId);
   const turnId = String(request.turnId ?? request.operationId);
+  const savedSteer = payload.savedSteer === undefined ? undefined : readSavedSteer(payload.savedSteer, sessionId);
+  if (savedSteer?.length && hasOverrideMessages) {
+    throw invalidSavedSteer("Saved Steer recovery requires the original entry mapping; contextOverride.messages replaces it.");
+  }
   const cwd = String(agent.cwd ?? payload.cwd ?? process.cwd());
   const permissionContextInput = asRecord(payload.permissionContext) ?? {};
   const permissionMode = isPermissionMode(permissionContextInput.mode)
@@ -174,6 +184,8 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
     tools,
     binding: moduleBinding,
     modelMethods,
+    ...(modelUsageMode ? { usageMode: modelUsageMode } : {}),
+    preparedUsageModes,
     ...(metadata ? { onPreparedMetadata: metadata.apply } : {}),
     capabilityMethods,
     deserializeTools: readRequiredToolDefinitions,
@@ -217,6 +229,7 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
         ),
         ...(!hasOverrideMessages && payload.messageEntries !== undefined
           ? { messageEntries: readMessageEntries(payload.messages, payload.messageEntries) } : {}),
+        ...(savedSteer === undefined ? {} : { savedSteer }),
       },
       policy: {
         maxTurns: asPositiveInteger(agent.maxTurns ?? payload.maxTurns),
@@ -316,9 +329,17 @@ function createSidecarPlanTodoComposition(
 
 function createSidecarCapabilityComposition(
   callModule: Parameters<typeof createSidecarPorts>[0],
-  options: Parameters<typeof createSidecarPorts>[1],
+  options: NonNullable<Parameters<typeof createSidecarPorts>[1]> & { preparedUsageModes?: readonly import("../model/protocol/canonical.js").CanonicalUsageMode[] },
 ) {
-  return createSidecarPorts(callModule, options);
+  const ports = createSidecarPorts(callModule, options);
+  return { ...ports, model: {
+    ...ports.model,
+    preparedUsageModes: options.preparedUsageModes,
+    prepare: (input: Parameters<typeof ports.model.prepare>[0]) => ports.model.prepare({
+      ...input,
+      usageModes: input.usageModes?.filter(mode => options.preparedUsageModes?.includes(mode)),
+    }),
+  } };
 }
 
 type HostModelMetadataPort = ModelMetadataPort & Readonly<{
@@ -467,6 +488,37 @@ export function readMessageEntries(rawMessages: unknown, rawEntries: unknown): A
       || !Number.isSafeInteger(entry.position) || entry.position < 0)) throw new Error("Invalid initial entry mapping");
     return toCanonicalMessages(message).length ? [entry === null ? null : { entryId: entry.entryId, position: entry.position }] : [];
   });
+}
+
+export function readSavedSteer(value: unknown, sessionId: string): readonly AgentLoopSavedSteer[] {
+  if (!Array.isArray(value)) throw invalidSavedSteer("Saved Steer recovery must be an array.");
+  const requiredText = (text: unknown): text is string => typeof text === "string" && text.trim().length > 0;
+  return Object.freeze(value.map(raw => {
+    const item = asRecord(raw);
+    const message = asRecord(item?.message);
+    const receipt = asRecord(item?.receipt);
+    if (!item || item.sessionId !== sessionId || !requiredText(item.sourceTurnId) || !requiredText(item.itemId)
+      || !message || (message.role !== "user" && message.role !== "assistant") || !Array.isArray(message.content)
+      || !receipt || !requiredText(receipt.receiptId) || !requiredText(receipt.operationId)
+      || !requiredText(receipt.owner) || receipt.confirmation !== "entries"
+      || !Array.isArray(receipt.entries) || receipt.entries.length === 0) {
+      throw invalidSavedSteer("Saved Steer recovery requires a same-session item and confirmed entry receipt.");
+    }
+    const entries = receipt.entries.map(rawEntry => {
+      const entry = asRecord(rawEntry);
+      if (!entry || !requiredText(entry.entryId) || !Number.isSafeInteger(entry.sequence) || (entry.sequence as number) < 0
+        || !requiredText(entry.recordKind)) throw invalidSavedSteer("Saved Steer recovery has an invalid receipt entry.");
+      return Object.freeze({ entryId: entry.entryId, sequence: entry.sequence as number, recordKind: entry.recordKind });
+    });
+    return Object.freeze({ sessionId, sourceTurnId: item.sourceTurnId, itemId: item.itemId,
+      message: structuredClone(message) as CanonicalMessage,
+      receipt: Object.freeze({ receiptId: receipt.receiptId, operationId: receipt.operationId, owner: receipt.owner,
+        confirmation: "entries" as const, entries: Object.freeze(entries) }) });
+  }));
+}
+
+function invalidSavedSteer(message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code: "INVALID_SAVED_STEER_INPUT" });
 }
 
 function toCanonicalMessages(rawMessage: unknown): CanonicalMessage[] {

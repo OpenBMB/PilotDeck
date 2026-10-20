@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { getSubmittedCommand, isModelIndependentCommand } from '../utils/composerCommand';
 import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/uploadedAttachmentPreview';
@@ -526,7 +527,7 @@ export function useChatComposerState({
             previewData,
           });
         }
-      } catch (error) {
+      } catch (error) { logUiCatch("ui/src/components/chat/hooks/useChatComposerState.ts:530", error);
         const wasCancelled = batch.cancelled
           || controller.signal.aborted
           || (error instanceof DOMException && error.name === 'AbortError');
@@ -921,7 +922,8 @@ export function useChatComposerState({
           try {
             const errorData = await response.json();
             errorMessage = errorData?.message || errorData?.error || errorMessage;
-          } catch {
+          } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useChatComposerState.ts:924", __pilotdeckCaught);
             // Ignore JSON parse failures and use fallback message.
           }
           throw new Error(errorMessage);
@@ -1426,7 +1428,8 @@ export function useChatComposerState({
         let previousAttempt = queueAttemptsRef.current.get(attemptKey);
         if (!previousAttempt) {
           try { previousAttempt = JSON.parse(safeLocalStorage.getItem(attemptKey) || 'null'); }
-          catch { /* A stale/corrupt draft receipt must not prevent sending. */ }
+          catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useChatComposerState.ts:1429", __pilotdeckCaught); /* A stale/corrupt draft receipt must not prevent sending. */ }
         }
         if (previousAttempt?.fingerprint === fingerprint && typeof previousAttempt.id === 'string') {
           runId = previousAttempt.id;
@@ -1466,6 +1469,7 @@ export function useChatComposerState({
             },
           }) ?? { ok: false, error: 'Message queue is unavailable.' };
         } catch (error) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useChatComposerState.ts:1468", error);
           result = { ok: false, error: error instanceof Error ? error.message : 'Failed to queue this message.' };
         }
         if (!result.ok) {
@@ -1759,7 +1763,8 @@ export function useChatComposerState({
         }
         try {
           node.setSelectionRange(nextCursor, nextCursor);
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useChatComposerState.ts:1762", __pilotdeckCaught);
           // ignore: textarea may have been unmounted between frames
         }
       });
@@ -1992,7 +1997,7 @@ export function useChatComposerState({
         entry: suggestion.entry,
         toolName: suggestion.toolName,
       });
-      completion.catch(() => undefined);
+      completion.catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/chat/hooks/useChatComposerState.ts:1995", __pilotdeckCaught); return  undefined; });
       return { success: true, pending: true, completion };
     },
     [currentSessionId, pendingViewSessionRef, selectedSession?.id, sendMessage],

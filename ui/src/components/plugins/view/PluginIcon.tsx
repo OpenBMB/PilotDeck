@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useState, useEffect } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 
@@ -29,7 +30,7 @@ export default function PluginIcon({ pluginName, iconFile, className }: Props) {
           setSvg(text);
         }
       })
-      .catch(() => {});
+      .catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/plugins/view/PluginIcon.tsx:21", __pilotdeckCaught); });
   }, [url]);
 
   if (!svg) return <span className={className} />;

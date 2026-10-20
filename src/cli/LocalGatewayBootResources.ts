@@ -13,6 +13,7 @@ type LocalGatewaySubagentRuntime = {
 };
 
 type LocalGatewayRegistry = {
+  stopBackgroundSubagents?(): Promise<void>;
   disposeSessionMcpRuntimes(): Promise<void>;
   disposeProjectRuntimes(): Promise<void>;
 };

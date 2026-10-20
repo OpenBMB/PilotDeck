@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { promises as globalFs } from "node:fs";
 import path from "node:path";
 import { getBackupFileName } from "./backupNaming.js";
@@ -44,6 +45,7 @@ export async function createBackup(
   try {
     stat = await fs.stat(options.filePath);
   } catch (err) {
+    logCaughtError("src/session/filesystem/createBackup.ts:46 createBackup", err, {  }, { expected: isNotFoundError(err) });
     if (isNotFoundError(err)) {
       return {
         backup: { backupFileName: null, version: options.version, backupTime: now() },

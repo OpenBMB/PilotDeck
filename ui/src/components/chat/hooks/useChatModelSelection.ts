@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import { normalizeModelSelection, modelSelectionId, capabilityIncludesValue } from '../../chat-v2/modelCapabilityOptions';
@@ -28,6 +29,7 @@ export function useChatModelSelection({ projectKey = '', sessionId = '' }: { pro
         if (!response.ok) throw new Error(data?.error?.message || 'Failed to restore conversation model.');
         if (!controller.signal.aborted && globalModelSelectionStore.getSessionRevision(sessionId) === revision) setHistory({ key, revision, selection: normalizeModelSelection(data.acceptedSelection) || normalizeModelSelection(data.saved), error: null });
       } catch (error) {
+      logUiCatch("ui.ui/src/components/chat/hooks/useChatModelSelection.ts:30", error);
         if (!controller.signal.aborted && globalModelSelectionStore.getSessionRevision(sessionId) === revision) setHistory({ key, revision, selection: null, error: error instanceof Error ? error.message : String(error) });
       }
     })();

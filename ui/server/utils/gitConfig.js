@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { spawn } from 'child_process';
 
 function spawnAsync(command, args) {
@@ -23,8 +24,8 @@ function spawnAsync(command, args) {
 export async function getSystemGitConfig() {
   try {
     const [nameResult, emailResult] = await Promise.all([
-      spawnAsync('git', ['config', '--global', 'user.name']).catch(() => ({ stdout: '' })),
-      spawnAsync('git', ['config', '--global', 'user.email']).catch(() => ({ stdout: '' }))
+      spawnAsync('git', ['config', '--global', 'user.name']).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/utils/gitConfig.js:26", __pilotdeckCaught); return  ({ stdout: '' }); }),
+      spawnAsync('git', ['config', '--global', 'user.email']).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/utils/gitConfig.js:27", __pilotdeckCaught); return  ({ stdout: '' }); })
     ]);
 
     return {
@@ -32,6 +33,7 @@ export async function getSystemGitConfig() {
       git_email: emailResult.stdout.trim() || null
     };
   } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/gitConfig.js:34", error);
     return { git_name: null, git_email: null };
   }
 }

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 type BootstrapCleanup = {
   name: string;
   dispose: () => void | Promise<void>;
@@ -57,6 +58,7 @@ export class LocalGatewayBootstrapBundle {
     try {
       await cleanup.dispose();
     } catch (error) {
+      logCaughtError("cli/LocalGatewayBootstrapBundle.LocalGatewayBootstrapBundle.runCleanup:59", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(new Error(`Failed to roll back ${cleanup.name}.`, { cause: error }));
     }
   }

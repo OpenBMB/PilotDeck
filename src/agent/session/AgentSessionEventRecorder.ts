@@ -8,6 +8,11 @@ import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptW
 import type { AgentInboxMutationTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
 import type { PreparedModelInvocation } from "../modules/protocol.js";
 import type { ContextMaterialization } from "../../context/protocol/types.js";
+import type { SessionEventDraft } from "../../session/events/SessionEventStore.js";
+import type { ModelInvocationAccounting } from "../../model/protocol/accounting.js";
+import type { ModelInvocationIdentity, ModelInvocationSettlementQuery } from "../../session/events/ModelInvocationSettlement.js";
+import { sameModelInvocationAccounting, validateModelInvocationIdentity } from "../../session/events/ModelInvocationSettlement.js";
+import { snapshotCandidate } from "../../session/metadata/snapshotCandidate.js";
 import type {
   AgentInstructionChange,
   AgentInstructionLayerSnapshot,
@@ -112,6 +117,7 @@ export class AgentSessionEventRecorder {
   private instructionLayers = new Map<string, AgentInstructionLayerSnapshot>();
   private completedTurnId: string | undefined;
   private readonly uuid: () => string;
+  private readonly settlementTails = new Map<string, Promise<void>>();
 
   constructor(
     private readonly transcript: AgentTranscriptWriter,
@@ -119,10 +125,53 @@ export class AgentSessionEventRecorder {
   ) {
     this.uuid = options.uuid ?? randomUUID;
     this.restoreInstructionState(options.restoredEntries ?? []);
+    this.restoreTurnState(options.restoredEntries ?? []);
   }
 
   nextCompactionOperationId(): string {
     return this.uuid();
+  }
+
+  async recordModelInvocationSettlement(
+    identity: ModelInvocationIdentity,
+    accounting: ModelInvocationAccounting,
+  ): Promise<void> {
+    validateModelInvocationIdentity(identity);
+    if (accounting.invocationId !== identity.invocationId) {
+      throw new Error("Model invocation settlement accounting identity does not match the execution identity.");
+    }
+    if (!this.transcript.queryInvocationAccounting) {
+      throw new Error("Model invocation settlement persistence is unavailable for this transcript host.");
+    }
+    const key = JSON.stringify([identity.sessionId, identity.turnId, identity.runId, identity.operationId, identity.invocationId]);
+    const prior = this.settlementTails.get(key) ?? Promise.resolve();
+    const current = prior.then(async () => {
+      const query = await this.queryModelInvocationSettlement(identity);
+      if (query.state === "settled") {
+        if (!sameModelInvocationAccounting(query.accounting, accounting)) {
+          throw new Error(`Model invocation settlement ${identity.invocationId} conflicts with an existing fact.`);
+        }
+        return;
+      }
+      await this.transcript.recordSessionEvent(identity.sessionId, identity.turnId, {
+        type: "model_invocation_settled",
+        schemaVersion: 1,
+        runId: identity.runId,
+        operationId: identity.operationId,
+        invocationId: identity.invocationId,
+        accounting: structuredClone(accounting),
+      });
+    });
+    this.settlementTails.set(key, current);
+    try { await current; }
+    finally {
+      if (this.settlementTails.get(key) === current) this.settlementTails.delete(key);
+    }
+  }
+
+  async queryModelInvocationSettlement(identity: ModelInvocationIdentity): Promise<ModelInvocationSettlementQuery> {
+    if (!this.transcript.queryInvocationAccounting) return { state: "unknown" };
+    return this.transcript.queryInvocationAccounting(identity);
   }
 
   recordSubagentDescriptor(
@@ -293,15 +342,22 @@ export class AgentSessionEventRecorder {
     turnId: string,
     results: readonly PilotDeckToolResult[],
   ): Promise<void> {
-    const step = this.requireOpenStep(turnId);
-    for (const result of results) {
-      await this.transcript.recordSessionEvent(sessionId, turnId, {
-        type: "tool_result",
-        step,
-        result: stripRawFields(result) as PilotDeckToolResult,
-      });
-    }
-    await this.completeStep(sessionId, turnId, "completed");
+    const state = this.requireTurn(turnId);
+    const step = state.openStep ?? state.nextStep - 1;
+    if (step < 1) throw new Error(`Durable turn ${turnId} has no open step.`);
+    const stable = snapshotCandidate(results.map(result => stripRawFields(result) as PilotDeckToolResult));
+    const expectedEntries: SessionEventDraft[] = [
+      ...stable.map(result => ({ type: "tool_result" as const, step, result })),
+      { type: "step_completed", step, outcome: "completed" },
+    ];
+    await commitTranscript(this.transcript, `${turnId}:step:${step}:tool-results`, stable, async recovery => {
+      for (const event of expectedEntries.slice(recovery.nextEntryIndex)) {
+        await this.transcript.recordSessionEvent(sessionId, turnId, event);
+      }
+    }, { sessionId, turnId, expectedEntries });
+    state.openStep = undefined;
+    state.contextRecorded = false;
+    state.modelRequested = false;
   }
 
   recordInboxMutation(
@@ -485,7 +541,9 @@ export class AgentSessionEventRecorder {
         : "completed";
     await this.completeStep(result.sessionId, result.turnId, outcome);
     const receipt = await commitTranscript(this.transcript, `${result.turnId}:result`, result,
-      () => this.transcript.recordTurnResult(result.sessionId, result.turnId, result));
+      () => this.transcript.recordTurnResult(result.sessionId, result.turnId, result), {
+        sessionId: result.sessionId, turnId: result.turnId, expectedEntries: [{ type: "turn_result", result }],
+      });
     RuntimeObservation.current()?.record("commit", "turn.committed", { receipt, resultType: result.type });
     this.turns.delete(result.turnId);
     this.completedTurnId = result.turnId;
@@ -543,6 +601,35 @@ export class AgentSessionEventRecorder {
             content: change.content ?? "",
           });
         }
+      }
+    }
+  }
+
+  private restoreTurnState(entries: readonly AgentTranscriptEntry[]): void {
+    for (const entry of entries) {
+      if (entry.type === "turn_started") {
+        this.turns.set(entry.turnId, { nextStep: 1 });
+        this.completedTurnId = undefined;
+        continue;
+      }
+      const state = this.turns.get(entry.turnId);
+      if (!state) continue;
+      if (entry.type === "step_started") {
+        state.openStep = entry.step;
+        state.nextStep = entry.step + 1;
+        state.contextRecorded = false;
+        state.modelRequested = false;
+      } else if (entry.type === "context_snapshot") {
+        state.contextRecorded = true;
+      } else if (entry.type === "model_request") {
+        state.modelRequested = true;
+      } else if (entry.type === "step_completed") {
+        state.openStep = undefined;
+        state.contextRecorded = false;
+        state.modelRequested = false;
+      } else if (entry.type === "turn_result") {
+        this.turns.delete(entry.turnId);
+        this.completedTurnId = entry.turnId;
       }
     }
   }

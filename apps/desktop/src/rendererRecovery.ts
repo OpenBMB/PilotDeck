@@ -1,3 +1,4 @@
+import { logDesktopCatch } from "./catchLogging";
 import type { BrowserWindow, MessageBoxOptions, MessageBoxReturnValue } from 'electron';
 
 type RecoveryOptions = {
@@ -35,11 +36,11 @@ export function installRendererRecovery(window: BrowserWindow, options: Recovery
   window.webContents.on('render-process-gone', (_event, details) => {
     if (options.isQuitting() || details.reason === 'clean-exit') return;
     options.log('render-process-gone', { reason: details.reason, exitCode: details.exitCode });
-    void recover(true).catch(() => {});
+    void recover(true).catch((caughtError) => { logDesktopCatch("warn", "rendererRecovery.installRendererRecovery.catch38", caughtError); });
   });
   window.on('unresponsive', () => {
     options.log('unresponsive', {});
-    void recover(false).catch(() => {});
+    void recover(false).catch((caughtError) => { logDesktopCatch("warn", "rendererRecovery.installRendererRecovery.catch42", caughtError); });
   });
   // Keep F5 and reload shortcuts available while the native menu is hidden.
   window.webContents.on('before-input-event', (event, input) => {

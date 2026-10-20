@@ -23,6 +23,7 @@ import {
   type ScopedServiceRegistryState,
   type ScopedServiceToken,
 } from "./ScopedServiceRegistry.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type AgentRuntimeScopeServices = {
   router: AgentRouterRuntime;
@@ -192,8 +193,11 @@ export class AgentRuntimeScope {
       this.children.add(childScope);
       return childScope;
     } catch (error) {
+      logLoopCatch("agent-runtime-scope:create-child", error, "error", { scope: options.name });
       for (const lease of leases.reverse()) lease.release();
-      void child.dispose();
+      void child.dispose().catch((cleanupError) => {
+        logLoopCatch("agent-runtime-scope:child-dispose", cleanupError, "warn", { scope: options.name });
+      });
       throw error;
     }
   }
@@ -221,6 +225,7 @@ export class AgentRuntimeScope {
       await this.liveEvents.dispose();
     } catch (error) {
       errors.push(error);
+      logLoopCatch("agent-runtime-scope:live-events-dispose", error, "warn");
     }
 
     const effectResults = await Promise.allSettled(
@@ -236,6 +241,7 @@ export class AgentRuntimeScope {
       await this.registry.dispose();
     } catch (error) {
       errors.push(error);
+      logLoopCatch("agent-runtime-scope:registry-dispose", error, "warn");
     } finally {
       this.parent?.children.delete(this);
     }

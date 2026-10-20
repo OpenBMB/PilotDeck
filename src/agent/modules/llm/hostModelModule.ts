@@ -1,5 +1,5 @@
 import type { ModelExecutionPort, ModelMetadataPort, ModelRequestMaterializationPort } from "../../loop/AgentTurnCapabilities.js";
-import type { PreparedModelInvocation } from "../protocol.js";
+import type { ModelExecutionContext, PreparedModelInvocation } from "../protocol.js";
 import type { CanonicalModelRequest } from "../../../model/index.js";
 
 /** 宿主独占的路由生命周期；不暴露给 sidecar 内核。 */
@@ -20,8 +20,8 @@ export function createHostModelModule(ports: { model: ModelExecutionPort; metada
   const metadata = hasModelMetadata(ports.metadata) ? { metadata: ports.metadata } : {};
   const materialize = ports.routing?.materializeRequest
     ? {
-        materializeRequest: (prepared: PreparedModelInvocation, request: CanonicalModelRequest) =>
-          ports.routing!.materializeRequest!.call(ports.routing, prepared, request),
+        materializeRequest: (prepared: PreparedModelInvocation, request: CanonicalModelRequest, context?: ModelExecutionContext) =>
+          ports.routing!.materializeRequest!.call(ports.routing, prepared, request, context),
       }
     : {};
   if (!ports.routing?.invalidateSticky) {
@@ -46,10 +46,19 @@ export function createHostModelModule(ports: { model: ModelExecutionPort; metada
         return previousTier ? { previousTier } : undefined;
       };
       const execution: ModelExecutionPort = Object.freeze({
+        ...(model.usageMode ? { usageMode: model.usageMode } : {}),
+        ...(model.preparedUsageModes ? { preparedUsageModes: model.preparedUsageModes } : {}),
+        ...(model.queryInvocationAccounting
+          ? { queryInvocationAccounting: model.queryInvocationAccounting.bind(model) }
+          : {}),
+        ...(model.consumeAccounting
+          ? { consumeAccounting: model.consumeAccounting.bind(model) }
+          : {}),
         settleInvocation: model.settleInvocation?.bind(model),
         validateSelection: model.validateSelection?.bind(model),
-        prepare: ({ request, context }) => model.prepare.call(model, {
+        prepare: ({ request, context, usageModes }) => model.prepare.call(model, {
           request,
+          ...(usageModes ? { usageModes } : {}),
           context: {
             ...context,
             ...(routeMetadata()

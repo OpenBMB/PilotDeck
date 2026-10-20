@@ -1,4 +1,5 @@
 import type { ExecutionWorldBundle } from "../tool/execution-world/ExecutionWorldBundle.js";
+import { logCatch } from "../tool/catchLogging.js";
 import type { SandboxedCommand, SandboxPolicy } from "../tool/execution-world/SandboxPort.js";
 
 export type SessionIsolationPolicy = {
@@ -130,7 +131,10 @@ export class SessionExecutionProviderRegistry {
     this.state = "disposed";
     const results = await Promise.allSettled([...this.providers.values()].map((provider) => provider.dispose()));
     this.providers.clear();
-    const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => r.reason);
+    const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => {
+      logCatch("warn", "sandbox.providerRegistry.dispose", r.reason);
+      return r.reason;
+    });
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, "Failed to dispose execution providers.");
   }

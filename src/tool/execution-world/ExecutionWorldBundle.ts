@@ -1,7 +1,10 @@
-import {
-  BackgroundTaskRuntime,
-  type BackgroundTaskCompletionHandler,
-} from "../../task/runtime/BackgroundTaskRuntime.js";
+import { logCatch } from "../catchLogging.js";
+import { BackgroundTaskRuntime } from "../../task/runtime/BackgroundTaskRuntime.js";
+import type { BackgroundTaskPort } from "../../task/runtime/BackgroundTaskPort.js";
+import type {
+  BackgroundTaskCompletionHandler,
+  BackgroundTaskCompletionSubscription,
+} from "../../task/runtime/BackgroundTaskCompletionEvents.js";
 import { JsonFileBackgroundTaskSnapshotStore } from "../../task/storage/BackgroundTaskSnapshotStore.js";
 import { join } from "node:path";
 import {
@@ -44,6 +47,13 @@ export type ExecuteCodeSandbox = {
   resolvePolicy(input: { workspaceRoot: string; executionRoot: string }): SandboxPolicy;
 };
 
+/** Task control and live completion, with disposal reserved for the world owner. */
+export type ExecutionWorldBackgroundTasks = BackgroundTaskPort & {
+  subscribeCompletionEvents(handler: BackgroundTaskCompletionHandler): BackgroundTaskCompletionSubscription;
+  /** Owned by execution-world composition, never by task-control consumers. */
+  dispose(): Promise<void>;
+};
+
 /**
  * One project-scoped execution-world composition. It owns only providers
  * with a project lifetime; per-run workspaces and transports remain owned by
@@ -68,7 +78,7 @@ export type ExecutionWorldBundle = {
   readonly codeRuntime: CodeRuntimePort;
   readonly executionTransport: ExecutionTransportPort;
   readonly executeCodeSandbox: ExecuteCodeSandbox;
-  readonly backgroundTasks: BackgroundTaskRuntime;
+  readonly backgroundTasks: ExecutionWorldBackgroundTasks;
   /** Stop new execution work and drain every project-owned provider. */
   dispose(): Promise<void>;
 };
@@ -98,11 +108,91 @@ export type CreateNodeExecutionWorldBundleOptions = {
 
 /** Compose selected execution providers into one lifecycle owner. */
 export function createExecutionWorldBundle(parts: ExecutionWorldBundleParts): ExecutionWorldBundle {
+  return createExecutionWorldBundleWithOwner(parts, () => disposeOwnedProviders(parts));
+}
+
+/** Internal composition for session overrides that retain their native lifecycle owner. */
+export function createExecutionWorldBundleWithOwner(
+  parts: ExecutionWorldBundleParts,
+  disposeProviders: () => Promise<void>,
+): ExecutionWorldBundle {
   let disposePromise: Promise<void> | undefined;
+  let closed = false;
+  const active = new Set<Promise<unknown>>();
+  const assertActive = () => {
+    if (closed) throw new Error("Execution world is closed; refusing new work.");
+  };
+  const track = <T>(invoke: () => T): Promise<Awaited<T>> => {
+    if (closed) return Promise.reject(new Error("Execution world is closed; refusing new work."));
+    let pending: Promise<Awaited<T>>;
+    try { pending = Promise.resolve(invoke()); }
+    catch (error) { logCatch("warn", "tool.execution-world.ExecutionWorldBundle.track.catch119", error);  return Promise.reject(error); }
+    active.add(pending);
+    void pending.then(() => active.delete(pending), (error) => {
+      logCatch("warn", "tool.executionWorld.settle", error);
+      active.delete(pending);
+    });
+    return pending;
+  };
+  const fence = <T extends object>(port: T, synchronous: readonly string[] = [], cleanup: readonly string[] = []): T => new Proxy(port, {
+    get(target, key) {
+      const value: unknown = Reflect.get(target, key);
+      if (typeof value !== "function") return value;
+      const name = String(key);
+      if (cleanup.includes(name)) return value.bind(target);
+      if (synchronous.includes(name)) return (...args: unknown[]) => {
+        assertActive();
+        return Reflect.apply(value, target, args);
+      };
+      return (...args: unknown[]) => track(() => Reflect.apply(value, target, args));
+    },
+  });
+  const executionWorkspace: ExecutionWorkspacePort = {
+    create: (options) => track(async () => {
+      const workspace = await parts.executionWorkspace.create(options);
+      return fence(workspace, [], ["cleanup"]);
+    }),
+  };
   return {
     ...parts,
+    fs: fence(parts.fs),
+    subprocess: fence(parts.subprocess),
+    shell: fence(parts.shell),
+    detachedShell: fence(parts.detachedShell),
+    attachmentDelivery: fence(parts.attachmentDelivery),
+    planStorage: fence(parts.planStorage, ["ensureDirectory", "readText"]),
+    executionWorkspace,
+    codeRuntime: fence(parts.codeRuntime, [], ["dispose"]),
+    executionTransport: fence(parts.executionTransport, ["create"], ["cleanup"]),
+    executeCodeSandbox: {
+      ...parts.executeCodeSandbox,
+      port: fence(parts.executeCodeSandbox.port),
+      resolvePolicy: (input) => {
+        assertActive();
+        return parts.executeCodeSandbox.resolvePolicy(input);
+      },
+    },
+    backgroundTasks: fence(parts.backgroundTasks,
+      ["list", "get", "getOutput", "subscribeCompletionEvents"],
+      ["dispose", "stop", "killAll", "killForAgent"]),
+    ...(parts.network ? { network: fence(parts.network) } : {}),
+    ...(parts.contextStorage ? { contextStorage: {
+      ...parts.contextStorage,
+      fileHistoryFs: fence(parts.contextStorage.fileHistoryFs),
+      instructionStorage: fence(parts.contextStorage.instructionStorage),
+      toolResultSpill: fence(parts.contextStorage.toolResultSpill),
+    } } : {}),
     dispose: () => {
-      if (!disposePromise) disposePromise = disposeOwnedProviders(parts);
+      closed = true;
+      disposePromise ??= (async () => {
+        // Provider shutdown must unblock task waiters before the call drain can finish.
+        const results = await Promise.allSettled([
+          Promise.allSettled([...active]),
+          Promise.resolve().then(disposeProviders),
+        ]);
+        const failure = results.find((result) => result.status === "rejected");
+        if (failure?.status === "rejected") { logCatch("warn", "tool.executionWorld.dispose", failure.reason); throw failure.reason; }
+      })();
       return disposePromise;
     },
   };
@@ -118,7 +208,10 @@ export function createNodeExecutionWorldBundle(
   const track = <T>(operation: () => Promise<T>): Promise<T> => {
     const pending = operation();
     activeCalls.add(pending);
-    void pending.then(() => activeCalls.delete(pending), () => activeCalls.delete(pending));
+    void pending.then(() => activeCalls.delete(pending), (error) => {
+      logCatch("warn", "tool.nativeExecutionWorld.settle", error);
+      activeCalls.delete(pending);
+    });
     return pending;
   };
   const withSignal = <T extends { signal?: AbortSignal }>(request: T): T => ({
@@ -152,6 +245,7 @@ export function createNodeExecutionWorldBundle(
         resolvePolicy: ({ workspaceRoot }) => ({ mode: sandboxMode, workspaceRoot }),
       });
   const detachedHandles = new Set<Awaited<ReturnType<DetachedShellPort["start"]>>>();
+  let closing = false;
   const detachedShell: DetachedShellPort = {
     start: (request) => track(async () => {
       executionSignal?.throwIfAborted();
@@ -163,7 +257,7 @@ export function createNodeExecutionWorldBundle(
         detachedHandles.delete(handle);
         executionSignal?.removeEventListener("abort", abort);
       });
-      if (executionSignal?.aborted) abort();
+      if (closing || executionSignal?.aborted) abort();
       return handle;
     }),
   };
@@ -222,30 +316,41 @@ export function createNodeExecutionWorldBundle(
       ...(snapshotStore ? { snapshotStore } : {}),
     }),
   });
+  let disposal: Promise<void> | undefined;
   return {
     ...world,
-    async dispose() {
-      for (const handle of detachedHandles) handle.terminate("SIGTERM");
-      const escalation = setTimeout(() => {
-        for (const handle of detachedHandles) handle.terminate("SIGKILL");
-      }, 1_000);
-      escalation.unref();
-      await world.dispose();
-      await Promise.allSettled([...activeCalls]);
-      await Promise.allSettled([...detachedHandles].map((handle) => handle.exit));
-      clearTimeout(escalation);
+    dispose() {
+      if (disposal) return disposal;
+      closing = true;
+      const worldDisposal = world.dispose();
+      disposal = (async () => {
+        for (const handle of detachedHandles) handle.terminate("SIGTERM");
+        const escalation = setInterval(() => {
+          for (const handle of detachedHandles) handle.terminate("SIGKILL");
+        }, 1_000);
+        escalation.unref();
+        try {
+          await worldDisposal;
+        } finally {
+          await Promise.allSettled([...activeCalls]);
+          await Promise.allSettled([...detachedHandles].map((handle) => handle.exit));
+          clearInterval(escalation);
+        }
+      })();
+      return disposal;
     },
   };
 }
 
 async function disposeOwnedProviders(parts: ExecutionWorldBundleParts): Promise<void> {
   const results = await Promise.allSettled([
-    parts.codeRuntime.dispose?.() ?? Promise.resolve(),
-    parts.backgroundTasks.dispose(),
+    Promise.resolve().then(() => parts.codeRuntime.dispose?.()),
+    Promise.resolve().then(() => parts.backgroundTasks.dispose()),
   ]);
   const failures = results
     .filter((result): result is PromiseRejectedResult => result.status === "rejected")
     .map((result) => result.reason);
+  for (const error of failures) logCatch("warn", "tool.execution-world.ExecutionWorldBundle.dispose", error);
   if (failures.length === 1) throw failures[0];
   if (failures.length > 1) {
     throw new AggregateError(failures, "Failed to dispose execution-world providers.");

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import React, { createContext, useContext, useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { LIGHT_APPEARANCE_KEY, normalizeLightAppearance, withoutMissingImage } from '../lib/lightAppearance';
 import { applyLightAppearance, readLightAppearance } from '../lib/appearanceRuntime';
@@ -9,7 +10,8 @@ const normalizeMode = value => ['system', 'light', 'dark'].includes(value) ? val
 const systemDark = () => Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches);
 function initialMode() {
   try { return normalizeMode(window.pilotdeckDesktop?.getAppearance?.()?.themeMode) || normalizeMode(localStorage.getItem('themeMode')) || normalizeMode(localStorage.getItem('theme')) || 'system'; }
-  catch { return 'system'; }
+  catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/contexts/ThemeContext.jsx:12", __pilotdeckCaught); return 'system'; }
 }
 // eslint-disable-next-line react-refresh/only-export-components
 export const useTheme = () => {
@@ -44,9 +46,10 @@ export const ThemeProvider = ({ children }) => {
         else localStorage.setItem(LIGHT_APPEARANCE_KEY, JSON.stringify(next));
         const previousId = saved.current.background.imageId;
         saved.current = next;
-        if (previousId && previousId !== next.background.imageId) void deleteBackgroundImage(previousId).catch(() => {});
+        if (previousId && previousId !== next.background.imageId) void deleteBackgroundImage(previousId).catch((__pilotdeckCaught) => { logUiCatch("ui/src/contexts/ThemeContext.jsx:49", __pilotdeckCaught); });
         return true;
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/contexts/ThemeContext.jsx:49", __pilotdeckCaught);
         if (request === revision.current) {
           current.current = saved.current;
           setLightAppearance(saved.current);
@@ -70,7 +73,8 @@ export const ThemeProvider = ({ children }) => {
       localStorage.setItem('themeMode', themeMode);
       if (themeMode === 'system') localStorage.removeItem('theme');
       else localStorage.setItem('theme', themeMode);
-    } catch { /* The current session remains usable without browser storage. */ }
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/contexts/ThemeContext.jsx:73", __pilotdeckCaught); /* The current session remains usable without browser storage. */ }
   }, [themeMode]);
   useEffect(() => {
     const query = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -88,7 +92,7 @@ export const ThemeProvider = ({ children }) => {
       loaded = url;
       if (cancelled) { if (url.startsWith('blob:')) URL.revokeObjectURL(url); }
       else setImageUrl(url);
-    }).catch(() => { if (!cancelled) setImageMissing(true); });
+    }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/contexts/ThemeContext.jsx:91", __pilotdeckCaught);  if (!cancelled) setImageMissing(true); });
     return () => { cancelled = true; if (loaded?.startsWith('blob:')) URL.revokeObjectURL(loaded); };
   }, [lightAppearance.background.imageId]);
   useEffect(() => {
@@ -98,7 +102,8 @@ export const ThemeProvider = ({ children }) => {
         const next = normalizeLightAppearance(JSON.parse(event.newValue || 'null'));
         current.current = saved.current = next;
         setLightAppearance(next);
-      } catch { /* Ignore malformed external changes. */ }
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/contexts/ThemeContext.jsx:101", __pilotdeckCaught); /* Ignore malformed external changes. */ }
     };
     window.addEventListener('storage', sync);
     return () => window.removeEventListener('storage', sync);

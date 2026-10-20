@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 /**
  * Pure-JS port of `src/cli/proxy.ts` — installs a global undici
  * proxy agent so Node native `fetch()` and `WebSocket` honor
@@ -82,7 +83,8 @@ function applyDirectDispatcher(logRemoval = false) {
         if (logRemoval) {
             console.log('[proxy] Global fetch proxy removed');
         }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/proxy.js:85", __pilotdeckCaught);
         // best effort
     }
 }

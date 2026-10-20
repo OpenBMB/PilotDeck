@@ -1,8 +1,11 @@
+import { logCaughtError } from "./catch-logging.js";
+
 import { createServer, type Server as HttpServer } from "node:http";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { PilotDeckError } from "./types.js";
+import { sdkServerAssemblyRecords } from "./module-assembly.js";
 import type {
   PilotDeckMcpServer,
   PilotDeckMcpServerOptions,
@@ -29,6 +32,7 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
 
   private httpServer?: HttpServer;
   private startPromise?: Promise<StreamableConfig>;
+  private closePromise?: Promise<void>;
   private endpoint?: StreamableConfig;
   private readonly activeCalls = new Set<AbortController>();
   private readonly timeoutMs?: number;
@@ -67,26 +71,41 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
   }
 
   async start(options: PilotDeckMcpServerStartOptions = {}): Promise<StreamableConfig> {
+    if (this.closePromise) await this.closePromise;
     if (!this.startPromise) this.startPromise = this.startInternal(options);
     try {
       return await this.startPromise;
     } catch (error) {
+      logCaughtError("mcp-server.PilotDeckMcpServerImpl.start:76", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       this.startPromise = undefined;
       throw error;
     }
   }
 
-  async close(): Promise<void> {
-    const server = this.httpServer;
-    this.httpServer = undefined;
-    this.endpoint = undefined;
-    this.startPromise = undefined;
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     for (const controller of this.activeCalls) controller.abort();
-    this.activeCalls.clear();
-    await closeHttpServer(server);
+    const starting = this.startPromise;
+    const closing = (async () => {
+      await starting?.catch((caughtError: unknown) => { logCaughtError("mcp-server.PilotDeckMcpServerImpl.close.closing:87", caughtError, "debug", {}); return undefined; });
+      const server = this.httpServer;
+      this.httpServer = undefined;
+      this.endpoint = undefined;
+      this.startPromise = undefined;
+      for (const controller of this.activeCalls) controller.abort();
+      this.activeCalls.clear();
+      await closeHttpServer(server);
+    })();
+    this.closePromise = closing;
+    void closing.then(
+      () => { if (this.closePromise === closing) this.closePromise = undefined; },
+      (caughtError: unknown) => { logCaughtError("mcp-server.PilotDeckMcpServerImpl.close:99", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); if (this.closePromise === closing) this.closePromise = undefined; },
+    );
+    return closing;
   }
 
   private async startInternal(options: PilotDeckMcpServerStartOptions): Promise<StreamableConfig> {
+    sdkServerAssemblyRecords("mcp");
     const path = normalizePath(options.path);
     const host = options.host ?? "127.0.0.1";
     const port = options.port ?? 0;
@@ -102,11 +121,12 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
       const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       const protocol = this.createProtocol();
       response.once("close", () => {
-        void Promise.allSettled([protocol.close(), transport.close()]);
+        void Promise.allSettled([protocol.close(), transport.close()]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/mcp-server.ts.settle:124", result.reason); return results; });
       });
       void protocol.connect(transport)
         .then(() => transport.handleRequest(request, response))
         .catch((cause: unknown) => {
+          logCaughtError("mcp-server.PilotDeckMcpServerImpl.startInternal.httpServer:123", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
           if (response.headersSent) return;
           response.writeHead(500, { "content-type": "application/json" });
           response.end(JSON.stringify({ jsonrpc: "2.0", error: { code: -32603, message: cause instanceof Error ? cause.message : "MCP endpoint failed." }, id: null }));
@@ -125,6 +145,7 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
       this.endpoint = { type: "streamable_http", url, ...(this.timeoutMs !== undefined ? { timeout: this.timeoutMs } : {}) };
       return this.config!;
     } catch (cause) {
+      logCaughtError("mcp-server.PilotDeckMcpServerImpl.startInternal:143", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
       await closeHttpServer(httpServer);
       throw cause instanceof PilotDeckError
         ? cause
@@ -173,6 +194,7 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
             });
         return toMcpResult(result);
       } catch (cause) {
+        logCaughtError("mcp-server.PilotDeckMcpServerImpl.createProtocol:191", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
         return errorResult(cause instanceof Error ? cause.message : String(cause));
       } finally {
         extra.signal.removeEventListener("abort", onAbort);
@@ -211,7 +233,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorFactory: ()
     const timer = setTimeout(() => reject(errorFactory()), timeoutMs);
     promise.then(
       (value) => { clearTimeout(timer); resolve(value); },
-      (error) => { clearTimeout(timer); reject(error); },
+      (error) => { logCaughtError("mcp-server.withTimeout:233", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}); clearTimeout(timer); reject(error); },
     );
   });
 }
@@ -225,7 +247,7 @@ function normalizePath(value: string | undefined): string {
 function normalizePublicEndpoint(value: string): string {
   let url: URL;
   try { url = new URL(value); }
-  catch { throw new PilotDeckError({ code: "validation_error", message: "MCP publicUrl must be an absolute HTTP(S) endpoint URL." }); }
+  catch (caughtError) { logCaughtError("mcp-server.normalizePublicEndpoint:244", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); throw new PilotDeckError({ code: "validation_error", message: "MCP publicUrl must be an absolute HTTP(S) endpoint URL." }); }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new PilotDeckError({ code: "validation_error", message: "MCP publicUrl must use http: or https:." });
   }

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { AlertCircle, ArrowLeft, ChevronRight, Menu, MessageSquare, Settings, X } from 'lucide-react';
@@ -43,7 +44,8 @@ function Prototype() {
   let assembly: Assembly | undefined;
   let error = '';
   try { assembly = assembleFrontend(preset.profile, prototypeModules, preset.choices); }
-  catch (cause) { error = cause instanceof Error ? cause.message : String(cause); }
+  catch (cause) {
+      logUiCatch("ui.ui/src/composition/prototype/main.tsx:46", cause); error = cause instanceof Error ? cause.message : String(cause); }
   return <div className="composition-prototype">
     <div className="prototype-devbar"><strong>组合预览</strong><label>Profile<select aria-label="组合 Profile" value={preset.id} onChange={event => { setPresetId(event.target.value); history.replaceState(null, '', `?profile=${event.target.value}`); }}>{presets.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label><span className="prototype-mock">MOCK DATA</span><button aria-expanded={inspect} onClick={() => setInspect(!inspect)}>装配清单</button></div>
     {inspect && <section className="prototype-inspector" aria-label="装配清单"><p>仅原型数据；不连接 Gateway 或 StaffDeck 服务。</p>{assembly?.selections.map(({ slot, binding, frontend }) => <div key={slot}><code>{slot}</code><span>{binding.implementationId ?? binding.provider}</span><code>{frontend.id}</code></div>)}</section>}

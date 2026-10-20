@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { resolve } from "node:path";
 import type { SessionConfigOverrides } from "../../always-on/runtime/SessionConfigOverrides.js";
 import type { TelemetryClient } from "../../telemetry/index.js";
@@ -104,7 +105,7 @@ export class CronManager implements CronControlPort {
 
   async stop(): Promise<void> {
     this.started = false;
-    await Promise.all([...this.starting.values()].map((pending) => pending.catch(() => undefined)));
+    await Promise.all([...this.starting.values()].map((pending) => pending.catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronManager.ts:107 CronManager.stop", caughtError, {  }, { logger: this.options.logger }); return undefined; })));
     for (const runtime of this.runtimes.values()) {
       await runtime.stop();
     }

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 /** Read-only, sanitized preparation for one G3-G6 seven-slot runtime profile. */
 const SLOTS = Object.freeze(['agentLoop', 'skills', 'tools', 'context', 'modelProvider', 'sop', 'knowledge']);
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -18,7 +19,8 @@ function publicEndpoint(value) {
     const url = new URL(value);
     if (!['http:', 'https:'].includes(url.protocol)) return undefined;
     return `${url.protocol}//${url.host}${url.pathname.replace(/\/+$/, '')}`;
-  } catch { return undefined; }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/staffdeck-runtime-readiness.mjs:21", __pilotdeckCaught); return undefined; }
 }
 
 /**

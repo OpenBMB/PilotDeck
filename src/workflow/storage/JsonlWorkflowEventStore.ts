@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
@@ -46,6 +47,7 @@ export class JsonlWorkflowEventStore implements WorkflowEventStore {
       try {
         await writeFile(this.filePath(event.runId), `${JSON.stringify(committed)}\n`, { encoding: "utf8", flag: "wx" });
       } catch (error) {
+        logCaughtError("src/workflow/storage/JsonlWorkflowEventStore.ts:48 JsonlWorkflowEventStore.create", error, {  });
         if (isAlreadyExists(error)) throw new Error(`Workflow run ${event.runId} already exists.`);
         throw error;
       }
@@ -80,7 +82,7 @@ export class JsonlWorkflowEventStore implements WorkflowEventStore {
   private serialize<T>(runId: string, operation: () => Promise<T>): Promise<T> {
     const previous = this.tails.get(runId) ?? Promise.resolve();
     const result = previous.then(operation);
-    this.tails.set(runId, result.then(() => undefined, () => undefined));
+    this.tails.set(runId, result.then(() => undefined, (caughtError: unknown) => { logCaughtError("src/workflow/storage/JsonlWorkflowEventStore.ts:85 JsonlWorkflowEventStore.serialize rejection continuation", caughtError, { runId: runId }); return undefined; }));
     return result;
   }
 
@@ -89,6 +91,7 @@ export class JsonlWorkflowEventStore implements WorkflowEventStore {
     try {
       source = await readFile(this.filePath(runId), "utf8");
     } catch (error) {
+      logCaughtError("src/workflow/storage/JsonlWorkflowEventStore.ts:91 JsonlWorkflowEventStore.readUnchecked", error, { runId: runId }, { expected: isMissing(error) });
       if (isMissing(error)) return [];
       throw error;
     }
@@ -108,6 +111,7 @@ function parseEvent(line: string, expectedRunId: string, lineNumber: number): Wo
   try {
     value = JSON.parse(line);
   } catch (error) {
+    logCaughtError("src/workflow/storage/JsonlWorkflowEventStore.ts:110 parseEvent", error, {  });
     throw new Error(`Workflow event log for ${expectedRunId} contains invalid JSON at line ${lineNumber}.`, { cause: error });
   }
   if (

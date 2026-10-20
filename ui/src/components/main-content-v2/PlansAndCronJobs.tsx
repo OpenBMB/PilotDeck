@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -182,6 +183,7 @@ export default function PlansAndCronJobs({ onApplyWorkCycle, onOpenPlanDetail, c
       setPlansByProject(newPlansByProject);
       setCyclesByProject(newCyclesByProject);
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/PlansAndCronJobs.tsx:184", caught);
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLoading(false);
@@ -333,12 +335,13 @@ export default function PlansAndCronJobs({ onApplyWorkCycle, onOpenPlanDetail, c
                       } else {
                         const res = await api.applyWorkCycle(projectKey, activeCycle.id);
                         if (!res.ok) {
-                          const body = await res.json().catch(() => ({})) as { error?: string };
+                          const body = await res.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/PlansAndCronJobs.tsx:336", __pilotdeckCaught); return  ({}); }) as { error?: string };
                           throw new Error(body?.error || `HTTP ${res.status}`);
                         }
                       }
                       await refresh();
-                    } catch {
+                    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/PlansAndCronJobs.tsx:341", __pilotdeckCaught);
                       // Visible via refresh.
                     } finally {
                       setCycleBusy(null);
@@ -351,11 +354,12 @@ export default function PlansAndCronJobs({ onApplyWorkCycle, onOpenPlanDetail, c
                     try {
                       const res = await api.archiveWorkCycle(projectKey, activeCycle.id);
                       if (!res.ok) {
-                        const body = await res.json().catch(() => ({})) as { error?: string };
+                        const body = await res.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/PlansAndCronJobs.tsx:354", __pilotdeckCaught); return  ({}); }) as { error?: string };
                         throw new Error(body?.error || `HTTP ${res.status}`);
                       }
                       await refresh();
-                    } catch {
+                    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/PlansAndCronJobs.tsx:358", __pilotdeckCaught);
                       // Visible via refresh.
                     } finally {
                       setCycleBusy(null);
@@ -568,11 +572,12 @@ function ItemRow({
     try {
       const res = await api.executeProjectDiscoveryPlan(item.projectName, plan.id, { source: 'manual' });
       if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { error?: string };
+        const body = await res.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/PlansAndCronJobs.tsx:571", __pilotdeckCaught); return  ({}); }) as { error?: string };
         throw new Error(body?.error || `HTTP ${res.status}`);
       }
       await onRefresh();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/PlansAndCronJobs.tsx:575", __pilotdeckCaught);
       // Visible via refresh.
     } finally {
       setBusy(false);

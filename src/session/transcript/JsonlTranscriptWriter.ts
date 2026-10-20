@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { basename, dirname, join, relative } from "node:path";
 import { attributeCommitDraft, acknowledgeCommitEntry, rejectSkippedCommit } from "../../agent/runtime/context/CommitReceipt.js";
 import type { CanonicalMessage } from "../../model/index.js";
@@ -20,6 +21,8 @@ import {
 } from "./TranscriptEntry.js";
 import type { AgentTranscriptWriter, AgentTranscriptWriterState } from "./TranscriptWriter.js";
 import type { FileArtifact } from "../artifacts/FileArtifact.js";
+import type { ModelInvocationIdentity, ModelInvocationSettlementQuery } from "../events/ModelInvocationSettlement.js";
+import { findModelInvocationSettlements, sameModelInvocationAccounting, validateModelInvocationIdentity, validateModelInvocationSettlementEntry } from "../events/ModelInvocationSettlement.js";
 
 export type SubagentTranscriptHandle = {
   /** UUID v4 of the subagent (matches sidechain filename). */
@@ -93,7 +96,27 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
   async queryCommitEntries(operationId: string): Promise<readonly AgentTranscriptEntry[]> {
     await this.writeTail;
     const history = await this.eventStore.read();
+    if (history.diagnostics.some(diagnostic => diagnostic.severity === "error")) {
+      throw new Error("Cannot confirm commit entries from an incomplete transcript");
+    }
     return history.entries.filter(entry => entry.runtimeCommit?.operationId === operationId);
+  }
+
+  async queryInvocationAccounting(identity: ModelInvocationIdentity): Promise<ModelInvocationSettlementQuery> {
+    validateModelInvocationIdentity(identity);
+    await this.writeTail;
+    const history = await this.eventStore.read();
+    if (history.diagnostics.some(diagnostic => diagnostic.severity === "error")) {
+      throw new Error("Cannot confirm model settlement from an incomplete transcript");
+    }
+    const matches = findModelInvocationSettlements(history.entries, identity);
+    for (const match of matches) validateModelInvocationSettlementEntry(match);
+    const first = matches[0];
+    if (!first) return { state: "unknown" };
+    if (matches.some(match => !sameModelInvocationAccounting(match.accounting, first.accounting))) {
+      throw new Error("Conflicting model invocation settlement facts.");
+    }
+    return { state: "settled", accounting: structuredClone(first.accounting) };
   }
 
   recordSessionEvent(sessionId: string, turnId: string, event: SessionEventDraft): Promise<void> {
@@ -211,8 +234,9 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
 
   async close(): Promise<void> {
     this.closed = true;
-    await this.writeTail.catch(() => undefined);
-    await this.eventStore.flush();
+    await this.writeTail.catch((caughtError: unknown) => { logCaughtError("src/session/transcript/JsonlTranscriptWriter.ts:217 JsonlTranscriptWriter.close", caughtError, {  }); return undefined; });
+    try { await this.eventStore.flush(); }
+    finally { await this.eventStore.close?.(); }
   }
 
   /**
@@ -304,20 +328,21 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
   private append(sessionId: string, turnId: string, event: SessionEventDraft): Promise<void> {
     // Capture before queuing IO. Compaction callers can release or reuse the
     // source message array as soon as this method returns.
-    const stableEvent = structuredClone(attributeCommitDraft(event));
-    return this.enqueueWrite(() => this.eventStore.append(sessionId, turnId, stableEvent).then(entry => { acknowledgeCommitEntry(entry); }));
+    const stableEvent = structuredClone(attributeCommitDraft(this, event, sessionId, turnId));
+    return this.enqueueWrite(() => this.eventStore.append(sessionId, turnId, stableEvent).then(entry => { acknowledgeCommitEntry(this, entry); }));
   }
 
   private enqueueWrite(operation: () => Promise<void>): Promise<void> {
     if (this.closed) {
-      try { rejectSkippedCommit(); return Promise.resolve(); }
-      catch (error) { return Promise.reject(error); }
+      try { rejectSkippedCommit(this); return Promise.resolve(); }
+      catch (error) {
+        logCaughtError("src/session/transcript/JsonlTranscriptWriter.ts:318 JsonlTranscriptWriter.enqueueWrite", error, {  }); return Promise.reject(error); }
     }
     const write = this.writeTail.then(() => {
-      if (this.closed) { rejectSkippedCommit(); return; }
+      if (this.closed) { rejectSkippedCommit(this); return; }
       return operation();
     });
-    this.writeTail = write.then(() => undefined, () => undefined);
+    this.writeTail = write.then(() => undefined, (caughtError: unknown) => { logCaughtError("src/session/transcript/JsonlTranscriptWriter.ts:326 JsonlTranscriptWriter.enqueueWrite rejection continuation", caughtError, {  }); return undefined; });
     return write;
   }
 }

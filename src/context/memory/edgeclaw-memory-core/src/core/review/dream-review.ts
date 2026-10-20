@@ -14,6 +14,8 @@ import type {
 import type { HeartbeatStats } from "../pipeline/heartbeat.js";
 import {
   LlmMemoryExtractor,
+  type MemoryOperationScope,
+  assertMemoryOperationScope,
   type LlmGeneralProjectMetaMergeGroup,
   type LlmDreamCluster,
   type LlmDreamClusterHeaderInput,
@@ -24,6 +26,7 @@ import {
 import { MemoryRepository } from "../storage/sqlite.js";
 import { traceI18n } from "../trace-i18n.js";
 import { hashText, nowIso } from "../utils/id.js";
+import { logMemoryCatch } from "../utils/text.js";
 
 type LoggerLike = {
   info?: (...args: unknown[]) => void;
@@ -541,6 +544,7 @@ export class DreamRewriteRunner {
   }
 
   private async runCategoryDream(input: {
+    scope?: MemoryOperationScope;
     trace: DreamTraceRecord;
     kind: "project" | "feedback";
     entries: MemoryManifestEntry[];
@@ -621,6 +625,7 @@ export class DreamRewriteRunner {
 
     let clusterPlanDebug: DreamTraceStep["promptDebug"];
     const rawPlan = await this.extractor.planDreamClusters({
+      scope: input.scope,
       kind,
       headers,
       debugTrace: (debug) => {
@@ -691,6 +696,7 @@ export class DreamRewriteRunner {
 
       let refineDebug: DreamTraceStep["promptDebug"];
       const refined = await this.extractor.refineDreamCluster({
+        scope: input.scope,
         kind,
         records: clusterRecords.map((record) => toDreamRecordInput(this.repository.getFileMemoryStore(), record)),
         debugTrace: (debug) => {
@@ -800,6 +806,7 @@ export class DreamRewriteRunner {
   private async mergeGeneralProjectMetas(
     trace: DreamTraceRecord,
     workspaceStore: MemoryRepository["getFileMemoryStore"] extends () => infer T ? T : never,
+    scope?: MemoryOperationScope,
   ): Promise<GeneralProjectMergeResult> {
     const metas = sortProjectMetas(workspaceStore.listProjectMetas());
     const result: GeneralProjectMergeResult = {
@@ -819,6 +826,7 @@ export class DreamRewriteRunner {
     if (metas.length >= 2) {
       try {
         const plan = await this.extractor.planGeneralProjectMetaMerges({
+          scope,
           projectMetas: metas.map(toDreamMetaInput),
           debugTrace: (debug) => {
             mergePlanDebug = debug;
@@ -833,9 +841,10 @@ export class DreamRewriteRunner {
         result.droppedWarnings = validated.droppedWarnings;
         acceptedPlannerGroups = validated.acceptedGroups;
       } catch (error) {
+        logMemoryCatch("dream-project-merge", error);
+        if (scope !== undefined) throw error;
         result.planSummary = `Dream skipped General project merge planning because the model request failed: ${error instanceof Error ? error.message : String(error)}`;
         result.droppedWarnings.push(result.planSummary);
-        this.logger?.warn?.(`[clawxmemory] General project meta merge planning failed: ${String(error)}`);
       }
     }
 
@@ -913,6 +922,7 @@ export class DreamRewriteRunner {
   }
 
   private async runProjectMetaReview(input: {
+    scope?: MemoryOperationScope;
     trace: DreamTraceRecord;
     workspaceStore: MemoryRepository["getFileMemoryStore"] extends () => infer T ? T : never;
     projectMeta: ProjectMetaRecord;
@@ -959,6 +969,7 @@ export class DreamRewriteRunner {
     const currentProjectMeta = workspaceStore.getProjectMeta(projectMeta.projectId) ?? projectMeta;
     if (recentProjectRecords.length > 0 || recentFeedbackRecords.length > 0) {
       const metaReview = await this.extractor.reviewDreamProjectMeta({
+        scope: input.scope,
         currentMeta: toDreamMetaInput(currentProjectMeta),
         recentProjectRecords: recentProjectRecords.map((record) => toDreamRecordInput(workspaceStore, record)),
         recentFeedbackRecords: recentFeedbackRecords.map((record) => toDreamRecordInput(workspaceStore, record)),
@@ -1023,7 +1034,8 @@ export class DreamRewriteRunner {
     };
   }
 
-  async run(trigger: DreamTraceRecord["trigger"] = "manual"): Promise<DreamExecutionResult> {
+  async run(trigger: DreamTraceRecord["trigger"] = "manual", scope?: MemoryOperationScope): Promise<DreamExecutionResult> {
+    assertMemoryOperationScope(scope);
     const trace = createDreamTrace(trigger);
     const workspaceStore = this.repository.getFileMemoryStore();
     const globalUserStore = this.repository.getGlobalUserStore();
@@ -1207,7 +1219,7 @@ export class DreamRewriteRunner {
     let deletedProjects = 0;
 
     if (isGeneralMode) {
-      const mergeResult = await this.mergeGeneralProjectMetas(trace, workspaceStore);
+      const mergeResult = await this.mergeGeneralProjectMetas(trace, workspaceStore, scope);
       deletedProjects = mergeResult.deletedProjects;
       const currentProjectMetas = sortProjectMetas(workspaceStore.listProjectMetas());
       for (const currentMeta of currentProjectMetas) {
@@ -1228,6 +1240,7 @@ export class DreamRewriteRunner {
         );
 
         const nextProjectDream = await this.runCategoryDream({
+          scope,
           trace,
           kind: "project",
           entries: currentProjectEntries,
@@ -1235,6 +1248,7 @@ export class DreamRewriteRunner {
           projectMeta: currentMeta,
         });
         const nextFeedbackDream = await this.runCategoryDream({
+          scope,
           trace,
           kind: "feedback",
           entries: currentFeedbackEntries,
@@ -1255,6 +1269,7 @@ export class DreamRewriteRunner {
         };
 
         const metaReview = await this.runProjectMetaReview({
+          scope,
           trace,
           workspaceStore,
           projectMeta: currentMeta,
@@ -1263,6 +1278,7 @@ export class DreamRewriteRunner {
       }
     } else {
       projectDream = await this.runCategoryDream({
+        scope,
         trace,
         kind: "project",
         entries: projectEntries,
@@ -1270,6 +1286,7 @@ export class DreamRewriteRunner {
       });
 
       feedbackDream = await this.runCategoryDream({
+        scope,
         trace,
         kind: "feedback",
         entries: feedbackEntries,
@@ -1277,6 +1294,7 @@ export class DreamRewriteRunner {
       });
 
       const metaReview = await this.runProjectMetaReview({
+        scope,
         trace,
         workspaceStore,
         projectMeta: projectMeta!,
@@ -1295,6 +1313,7 @@ export class DreamRewriteRunner {
     if (selectedUserCandidates.length > 0) {
       try {
         const rewrittenUser = await this.extractor.rewriteUserProfile({
+          scope,
           existingProfile: userSummary,
           candidates: selectedUserCandidates,
           debugTrace: (debug) => {
@@ -1330,8 +1349,9 @@ export class DreamRewriteRunner {
           userRewriteFailureMessage = "Dream skipped user profile rewrite because the model returned no valid rewritten profile.";
         }
       } catch (error) {
+        logMemoryCatch("dream-user-profile", error);
+        if (scope !== undefined) throw error;
         userRewriteFailureMessage = `Dream skipped user profile rewrite because the rewrite request failed: ${error instanceof Error ? error.message : String(error)}`;
-        this.logger?.warn?.(`[clawxmemory] staged dream user-profile rewrite failed: ${String(error)}`);
       }
     }
 

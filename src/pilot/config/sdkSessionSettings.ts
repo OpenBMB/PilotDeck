@@ -9,6 +9,7 @@ import {
   resolvePilotHome,
   type PilotPathEnv,
 } from "../paths.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 
 /**
  * The only settings an SDK session may overlay onto an existing Gateway
@@ -163,6 +164,7 @@ function readSourceSettings(
   try {
     document = parseDocument(readFileSync(path, "utf8"), { prettyErrors: false });
   } catch (error) {
+    logLoopCatch("pilot-sdk-settings:read", error, "warn");
     throw new PilotSdkSessionSettingsError(
       "SDK_SETTING_SOURCE_READ_FAILED",
       `Unable to read ${source} settings source: ${error instanceof Error ? error.message : String(error)}`,

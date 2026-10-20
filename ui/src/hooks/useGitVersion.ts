@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useCallback, useEffect, useState } from 'react';
 import { authenticatedFetch } from '../utils/api';
 
@@ -39,6 +40,7 @@ export function useGitVersion() {
       });
       setError(null);
     } catch (e) {
+      logUiCatch("ui.ui/src/hooks/useGitVersion.ts:41", e);
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
@@ -77,7 +79,8 @@ export function useGitVersion() {
               try {
                 const parsed = JSON.parse(line);
                 lines.push(parsed.message || line);
-              } catch {
+              } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useGitVersion.ts:80", __pilotdeckCaught);
                 lines.push(line);
               }
             }
@@ -87,6 +90,7 @@ export function useGitVersion() {
 
       return { success: true, lines };
     } catch (e) {
+      logUiCatch("ui.ui/src/hooks/useGitVersion.ts:89", e);
       setError(e instanceof Error ? e.message : String(e));
       return { success: false, lines: [] as string[] };
     } finally {

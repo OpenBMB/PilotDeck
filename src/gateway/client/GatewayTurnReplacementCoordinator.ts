@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { DialogGatewayError } from "../dialog/errors.js";
 import type {
   WebFinalizeLastTurnReplacementInput,
@@ -13,6 +14,7 @@ type PendingTurnReplacement = {
   projectKey?: string;
   timeout?: ReturnType<typeof setTimeout>;
   phase: "prepared" | "submitting" | "finalizing";
+  accepted?: boolean;
 };
 
 export type GatewayTurnReplacementStoragePort = {
@@ -33,6 +35,8 @@ export type GatewayTurnReplacementCoordinatorOptions = {
   storage?: GatewayTurnReplacementStoragePort;
   session: GatewayTurnReplacementSessionPort;
   timeoutMs: number;
+  /** Native file transactions require the session writer to close before finalize. */
+  deferFinalizationUntilDrained?: boolean;
   warn?: (message: string, error: unknown) => void;
 };
 
@@ -113,6 +117,7 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
       this.scheduleTimeout(input.sessionKey);
       return result;
     } catch (error) {
+      logCaughtError("gateway/client/GatewayTurnReplacementCoordinator.GatewayTurnReplacementCoordinator.replaceLastTurn:118", error, "warn", () => ({ sessionId: input?.sessionKey }));
       this.clearPending(input.sessionKey);
       if (result) {
         await finalizeLastTurnReplacement({
@@ -120,7 +125,7 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
           projectKey: input.projectKey,
           transactionId: result.transactionId,
           action: "rollback",
-        }).catch(() => undefined);
+        }).catch((caughtError: unknown) => { logCaughtError("gateway/client/GatewayTurnReplacementCoordinator.GatewayTurnReplacementCoordinator.replaceLastTurn:121", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return undefined; });
       }
       throw error;
     } finally {
@@ -143,24 +148,36 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
   releaseSubmitClaim(sessionKey: string, runId: string): void {
     const pending = this.pending.get(sessionKey);
     if (!pending || pending.replacementTurnId !== runId || pending.phase !== "submitting") return;
+    if (pending.accepted) return;
     pending.phase = "prepared";
     this.scheduleTimeout(sessionKey);
   }
 
   async commitAcceptedInput(sessionKey: string, runId: string): Promise<void> {
     const pending = this.pending.get(sessionKey);
+    if (!pending || pending.replacementTurnId !== runId || pending.phase !== "submitting") return;
+    pending.accepted = true;
+    if (this.options.deferFinalizationUntilDrained && this.options.session.hasActiveTurn(sessionKey)) return;
+    await this.completeSubmit(sessionKey, runId);
+  }
+
+  async completeSubmit(sessionKey: string, runId: string): Promise<void> {
+    const pending = this.pending.get(sessionKey);
     const finalizeLastTurnReplacement = this.options.storage?.finalizeLastTurnReplacement;
     if (
       !pending
       || pending.replacementTurnId !== runId
       || pending.phase !== "submitting"
+      || !pending.accepted
       || !finalizeLastTurnReplacement
+      || (this.options.deferFinalizationUntilDrained && this.options.session.hasActiveTurn(sessionKey))
     ) {
       return;
     }
     pending.phase = "finalizing";
     if (pending.timeout) clearTimeout(pending.timeout);
     try {
+      if (this.options.deferFinalizationUntilDrained) await this.options.session.closeSession(sessionKey);
       await finalizeLastTurnReplacement({
         sessionKey,
         projectKey: pending.projectKey,
@@ -168,11 +185,12 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
         action: "commit",
       });
     } catch (error) {
-      // accepted_input is durable. Retaining a stale backup is safer than
-      // blocking the now-live replacement turn.
-      this.warn("[pilotdeck] failed to remove accepted replacement backup:", error);
+      // Durable acceptance cannot roll back; retain the transaction for commit retry.
+      logCaughtError("gateway/client/GatewayTurnReplacementCoordinator.ts:189", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.warn("[pilotdeck] failed to remove accepted replacement backup:", error) });
+      pending.phase = "submitting";
+      return;
     } finally {
-      this.clearPending(sessionKey);
+      if (pending.phase === "finalizing") this.clearPending(sessionKey);
     }
   }
 
@@ -187,7 +205,8 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
         "The replacement transaction is no longer pending.",
       );
     }
-    if (pending.phase !== "prepared") {
+    const retryAcceptedCommit = pending.phase === "submitting" && pending.accepted && input.action === "commit";
+    if (pending.phase !== "prepared" && !retryAcceptedCommit) {
       throw new DialogGatewayError(
         "replace_transaction_pending",
         "The replacement transaction is already being finalized.",
@@ -196,11 +215,11 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
     pending.phase = "finalizing";
     if (pending.timeout) clearTimeout(pending.timeout);
     try {
-      if (input.action === "rollback") {
+      if (input.action === "rollback" || this.options.deferFinalizationUntilDrained) {
         if (this.options.session.hasActiveTurn(input.sessionKey)) {
           throw new DialogGatewayError(
             "replace_transaction_active",
-            "The replacement cannot be rolled back while its turn is active.",
+            "The replacement cannot be finalized while its turn is active.",
           );
         }
         await this.options.session.closeSession(input.sessionKey);
@@ -209,8 +228,9 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
       this.clearPending(input.sessionKey);
       return result;
     } catch (error) {
-      pending.phase = "prepared";
-      this.scheduleTimeout(input.sessionKey);
+      logCaughtError("gateway/client/GatewayTurnReplacementCoordinator.GatewayTurnReplacementCoordinator.finalizeLastTurnReplacement:228", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+      pending.phase = pending.accepted ? "submitting" : "prepared";
+      if (!pending.accepted) this.scheduleTimeout(input.sessionKey);
       throw error;
     }
   }
@@ -287,7 +307,7 @@ export class GatewayTurnReplacementCoordinator implements GatewayTurnReplacement
       this.clearPending(sessionKey);
     } catch (error) {
       pending.phase = "prepared";
-      this.warn("[pilotdeck] failed to roll back expired replacement transaction:", error);
+      logCaughtError("gateway/client/GatewayTurnReplacementCoordinator.ts:310", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.warn("[pilotdeck] failed to roll back expired replacement transaction:", error) });
       this.scheduleTimeout(sessionKey);
     }
   }

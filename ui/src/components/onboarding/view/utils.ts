@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { IS_PLATFORM } from '../../../constants/config';
 import type { CliProvider, ProviderStatusMap } from './types';
 
@@ -24,7 +25,8 @@ export const readErrorMessageFromResponse = async (response: Response, fallback:
   try {
     const payload = (await response.json()) as { error?: string };
     return payload.error || fallback;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/onboarding/view/utils.ts:27", __pilotdeckCaught);
     return fallback;
   }
 };

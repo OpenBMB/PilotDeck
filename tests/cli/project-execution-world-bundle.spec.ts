@@ -96,7 +96,9 @@ test("project execution-world composition enables durable background task recove
     cwd: projectRoot,
     sessionId: "project-session",
   });
-  await firstResources.executionWorld.backgroundTasks.waitFor(task.taskId);
+  const completion = await firstResources.executionWorld.backgroundTasks.wait(task.taskId);
+  assert.equal(completion?.outcome, "completed");
+  assert.equal(completion?.task.status, "completed");
   await first.dispose();
 
   assert.equal(existsSync(join(projectRoot, ".pilotdeck", "background-tasks", "state.json")), true);

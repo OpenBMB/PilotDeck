@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { getPilotProjectConfigFilePath } from "../paths.js";
 import { classifyConfigChanges, diffConfigSnapshots } from "./classifyChanges.js";
 import { loadPilotConfig, resolvePilotConfigPath } from "./loadPilotConfig.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 import {
   PilotConfigError,
   type PilotConfigDiagnostic,
@@ -57,7 +58,7 @@ class DefaultPilotConfigStore implements PilotConfigStore {
     return [...this.currentSnapshot.diagnostics, ...this.lastReloadDiagnostics];
   }
 
-  async reload(_reason = "manual"): Promise<PilotConfigSnapshot> {
+  async reload(reason = "manual"): Promise<PilotConfigSnapshot> {
     if (this.reloading) {
       return this.reloading;
     }
@@ -85,6 +86,7 @@ class DefaultPilotConfigStore implements PilotConfigStore {
         return nextSnapshot;
       })
       .catch((error: unknown) => {
+        logLoopCatch("pilot-config:reload", error, "warn", { reason });
         if (error instanceof PilotConfigError) {
           this.lastReloadDiagnostics = error.diagnostics;
         }
@@ -114,7 +116,8 @@ class DefaultPilotConfigStore implements PilotConfigStore {
         clearTimeout(timer);
       }
       timer = setTimeout(() => {
-        void this.reload("watch").catch(() => {
+        void this.reload("watch").catch((error) => {
+          logLoopCatch("pilot-config:watch-reload", error, "warn");
           // Reload diagnostics are retained on the store; watchers must not crash the runtime.
         });
       }, debounceMs);
@@ -124,7 +127,8 @@ class DefaultPilotConfigStore implements PilotConfigStore {
       const watchedPath = existsSync(path) ? path : dirname(path);
       try {
         watchers.push(watch(watchedPath, scheduleReload));
-      } catch {
+      } catch (error) {
+        logLoopCatch("pilot-config:watch", error, "debug", { path: watchedPath });
         // Watcher support is best effort. Manual reload remains available.
       }
     }
@@ -143,7 +147,8 @@ class DefaultPilotConfigStore implements PilotConfigStore {
     for (const listener of this.listeners) {
       try {
         listener(event);
-      } catch {
+      } catch (error) {
+        logLoopCatch("pilot-config:subscriber", error, "warn");
         // Subscribers cannot block or break snapshot publication.
       }
     }

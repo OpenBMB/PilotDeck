@@ -32,7 +32,17 @@ $RepoChanged = $true
 
 function Write-Ok([string]$Message) { Write-Host "  OK  $Message" -ForegroundColor Green }
 function Write-Step([string]$Message) { Write-Host "  ->  $Message" -ForegroundColor Yellow }
+function Write-Diagnostic([string]$Message) {
+  try { [Console]::Error.WriteLine("[pilotdeck:debug] $Message") }
+  catch { <# stderr is unavailable; do not recurse or change the probe result. #> }
+}
 function Write-Fail([string]$Message) { throw $Message }
+
+function Remove-InstallerPath([string]$Path, [switch]$Directory) {
+  if (-not (Test-Path -LiteralPath $Path)) { return }
+  try { Remove-Item -Recurse:$Directory -Force -LiteralPath $Path -ErrorAction Stop }
+  catch { Write-Step "Could not remove temporary installer path '$Path'; continuing." }
+}
 
 function Test-Command([string]$Name) {
   return [bool](Get-Command $Name -ErrorAction SilentlyContinue)
@@ -51,7 +61,9 @@ function Test-NodeSqlite {
   try {
     $ErrorActionPreference = 'Continue'
     & node -e "import('node:sqlite').then(() => {}, () => process.exit(1))" 1>$null 2>$null
-    return $LASTEXITCODE -eq 0
+    $available = $LASTEXITCODE -eq 0
+    if (-not $available -and $env:PILOTDECK_DEBUG -eq '1') { Write-Diagnostic 'node:sqlite probe failed' }
+    return $available
   } finally {
     $ErrorActionPreference = $previousErrorAction
   }
@@ -170,13 +182,13 @@ function Install-PortableNodeRuntime {
     Write-Step "Downloading portable Node.js $nodeVersion..."
     Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
     $extractRoot = Join-Path ([System.IO.Path]::GetTempPath()) "pilotdeck-node-$nodeVersion"
-    Remove-Item -Recurse -Force -LiteralPath $extractRoot -ErrorAction SilentlyContinue
+    Remove-InstallerPath $extractRoot -Directory
     Expand-Archive -LiteralPath $zipPath -DestinationPath $extractRoot -Force
     $extracted = Join-Path $extractRoot "node-$nodeVersion-win-x64"
-    Remove-Item -Recurse -Force -LiteralPath $nodeDir -ErrorAction SilentlyContinue
+    Remove-InstallerPath $nodeDir -Directory
     Move-Item -LiteralPath $extracted -Destination $nodeDir
-    Remove-Item -Recurse -Force -LiteralPath $extractRoot -ErrorAction SilentlyContinue
-    Remove-Item -Force -LiteralPath $zipPath -ErrorAction SilentlyContinue
+    Remove-InstallerPath $extractRoot -Directory
+    Remove-InstallerPath $zipPath
   }
   $env:Path = "$nodeDir;$env:Path"
 }
@@ -273,13 +285,13 @@ function Install-PortableGit {
   $url = Resolve-MinGitDownload
   Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
   $extractRoot = Join-Path ([System.IO.Path]::GetTempPath()) 'pilotdeck-mingit'
-  Remove-Item -Recurse -Force -LiteralPath $extractRoot -ErrorAction SilentlyContinue
+  Remove-InstallerPath $extractRoot -Directory
   Expand-Archive -LiteralPath $zipPath -DestinationPath $extractRoot -Force
-  Remove-Item -Recurse -Force -LiteralPath $installRoot -ErrorAction SilentlyContinue
+  Remove-InstallerPath $installRoot -Directory
   New-Item -ItemType Directory -Force -Path $installRoot | Out-Null
   Get-ChildItem -LiteralPath $extractRoot -Force | Move-Item -Destination $installRoot
-  Remove-Item -Recurse -Force -LiteralPath $extractRoot -ErrorAction SilentlyContinue
-  Remove-Item -Force -LiteralPath $zipPath -ErrorAction SilentlyContinue
+  Remove-InstallerPath $extractRoot -Directory
+  Remove-InstallerPath $zipPath
   if (-not (Add-PortableGitToPath)) { Write-Fail 'Portable Git install completed but git.exe was not found.' }
 }
 
@@ -318,6 +330,7 @@ function Test-PortFree([int]$Port) {
     $listener.Stop()
     return $true
   } catch {
+    if ($env:PILOTDECK_DEBUG -eq '1') { Write-Diagnostic "port probe failed for $Port; treating it as unavailable" }
     return $false
   }
 }
@@ -376,7 +389,8 @@ function Ensure-LfsAssets {
     & git lfs install --local *> $null
     $process = Start-Process -FilePath 'git' -ArgumentList @('lfs', 'pull') -NoNewWindow -PassThru
     if (-not $process.WaitForExit($LfsTimeoutSeconds * 1000)) {
-      Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+      try { Stop-Process -Id $process.Id -Force -ErrorAction Stop }
+      catch { Write-Step 'Could not stop the timed-out Git LFS process; continuing.' }
       Write-Step "git lfs pull timed out after ${LfsTimeoutSeconds}s; continuing without optional media assets."
       return
     }
@@ -520,7 +534,13 @@ function Test-PortFree([int]`$Port) {
   try {
     `$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, `$Port)
     `$listener.Start(); `$listener.Stop(); return `$true
-  } catch { return `$false }
+  } catch {
+    if (`$env:PILOTDECK_DEBUG -eq '1') {
+      try { [Console]::Error.WriteLine("[pilotdeck:debug] port probe failed for `$Port; treating it as unavailable") }
+      catch { <# stderr is unavailable; preserve the unavailable-port result. #> }
+    }
+    return `$false
+  }
 }
 function Find-FreePort([int]`$BasePort) {
   for (`$offset = 0; `$offset -lt `$MaxPortTries; `$offset++) {

@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 
 import type {
   StaffDeckSopBundle,
@@ -319,9 +320,15 @@ export class SopStateStore {
     const previous = SopStateStore.sessionLocks.get(lockKey) ?? Promise.resolve();
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    const tail = previous.catch(() => undefined).then(() => gate);
+    const tail = previous.catch((error) => {
+      logLoopCatch("sop-state:lock-previous", error, "debug", { sessionId });
+      return undefined;
+    }).then(() => gate);
     SopStateStore.sessionLocks.set(lockKey, tail);
-    await previous.catch(() => undefined);
+    await previous.catch((error) => {
+      logLoopCatch("sop-state:lock-wait", error, "debug", { sessionId });
+      return undefined;
+    });
     try {
       return await operation();
     } finally {
@@ -336,16 +343,22 @@ export class SopStateStore {
     try {
       content = await readFile(path, "utf8");
     } catch (error: unknown) {
-      if (isErrno(error, "ENOENT")) return undefined;
+      if (isErrno(error, "ENOENT")) {
+        logLoopCatch("sop-state:read-missing", error, "debug", { sessionId });
+        return undefined;
+      }
+      logLoopCatch("sop-state:read", error, "warn", { sessionId });
       throw new Error(`Failed to read StaffDeck SOP state for '${sessionId}': ${messageOf(error)}`);
     }
     let parsed: unknown;
     try {
       parsed = JSON.parse(content);
     } catch (error) {
+      logLoopCatch("sop-state:parse", error, "warn", { sessionId });
       throw new Error(`StaffDeck SOP state for '${sessionId}' is invalid JSON: ${messageOf(error)}`);
     }
     if (!isPersistedState(parsed) || parsed.sessionId !== sessionId) {
+      logLoopCatch("sop-state:schema", new Error("invalid persisted SOP schema"), "warn", { sessionId });
       throw new Error(`StaffDeck SOP state for '${sessionId}' has an invalid schema.`);
     }
     return migratePersistedState(parsed);
@@ -359,6 +372,7 @@ export class SopStateStore {
       await writeFile(temporary, `${JSON.stringify(value)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
       await rename(temporary, target);
     } catch (error) {
+      logLoopCatch("sop-state:write", error, "error", { sessionId: value.sessionId });
       throw new Error(`Failed to persist StaffDeck SOP state for '${value.sessionId}': ${messageOf(error)}`);
     }
   }
@@ -430,6 +444,7 @@ function toStatusSnapshot(value: PersistedSopState): StaffDeckSopStatusSnapshot 
   if (value.wait?.kind === "handoff") {
     try { projection = { approval: pinnedApproval(value) }; }
     catch (error) {
+      logLoopCatch("sop-state:approval-status", error, "debug", { sessionId: value.sessionId });
       const failure = error as Error & { code: string };
       projection = { approvalError: { code: failure.code, message: failure.message } };
     }
@@ -449,7 +464,10 @@ function modelContextProjection(value: PersistedSopState): StaffDeckSopModelCont
     : typeof value.state.selected_skill_id === "string" ? value.state.selected_skill_id : undefined;
   let assigneeUserId: string | undefined;
   if (value.wait?.kind === "handoff") {
-    try { assigneeUserId = pinnedApproval(value).assigneeUserId; } catch { /* status exposes the validation error */ }
+    try { assigneeUserId = pinnedApproval(value).assigneeUserId; } catch (error) {
+      logLoopCatch("sop-state:approval-projection", error, "debug", { sessionId: value.sessionId });
+      /* status exposes the validation error */
+    }
   }
   if (!assigneeUserId) {
     const receipts = Object.values(value.resumeRequests).reverse();

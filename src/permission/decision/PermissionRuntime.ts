@@ -1,3 +1,4 @@
+import { logCatch } from "../../tool/catchLogging.js";
 import { isAbsolute, relative, resolve } from "node:path";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../../tool/index.js";
 import { buildPlanModeViolationMessage, buildPlanModeBashViolationMessage } from "../../tool/planModeConstraints.js";
@@ -409,7 +410,7 @@ function summarizeInput(input: unknown): string {
       return String(input);
     }
     return json.length > 500 ? `${json.slice(0, 500)}...` : json;
-  } catch {
+  } catch (caughtError) { logCatch("warn", "permission.decision.PermissionRuntime.summarizeInput.catch412", caughtError);
     return "[unserializable input]";
   }
 }

@@ -9,6 +9,7 @@ import type {
   SessionMetadataValue,
 } from "../transcript/TranscriptEntry.js";
 import { readCompactSnapshot } from "../transcript/CompactSnapshot.js";
+import { validatePublicModelAdmission } from "../transcript/TranscriptEntry.js";
 import {
   checkpointArray,
   checkpointCanonicalMessages,
@@ -299,7 +300,7 @@ const conversationProjection: SessionProjectionDefinition<
 
 const turnSummaryProjection: SessionProjectionDefinition<AgentTurnSummaryProjectionResult> = {
   name: AGENT_TRANSCRIPT_PROJECTION_NAMES.turnSummary,
-  version: 1,
+  version: 2,
   create: () => ({ usage: {}, permissionDenials: [] }),
   reduce(state, entry) {
     if (entry.type !== "turn_result") return state;
@@ -537,6 +538,8 @@ function mergeUsage(first: CanonicalUsage, second: CanonicalUsage): CanonicalUsa
     cacheReadTokens: add(first.cacheReadTokens, second.cacheReadTokens),
     cacheWriteTokens: add(first.cacheWriteTokens, second.cacheWriteTokens),
     totalTokens: add(first.totalTokens, second.totalTokens),
+    ...(first.nativeCost !== undefined || second.nativeCost !== undefined
+      ? { nativeCost: add(first.nativeCost, second.nativeCost) } : {}),
   };
 }
 
@@ -593,6 +596,7 @@ function mergeMetadata(first: SessionMetadataValue, second: SessionMetadataValue
 
 function decodeSessionMetadata(value: unknown): SessionMetadataValue {
   const record = checkpointRecord(value, "session metadata");
+  if (record.publicModelAdmission !== undefined) validatePublicModelAdmission(record.publicModelAdmission);
   for (const key of [
     "title",
     "aiTitle",

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import type { CronConfig } from "../config/parseCronConfig.js";
 import type { CronTask } from "../protocol/types.js";
 import type { CronTaskStorePort } from "./CronProjectStorageProvider.js";
@@ -48,7 +49,7 @@ export class CronScheduler {
       this.timer = undefined;
     }
     if (this.tickInProgress) {
-      await this.tickInProgress.catch(() => undefined);
+      await this.tickInProgress.catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronScheduler.ts:51 CronScheduler.stop", caughtError, {  }, { logger: this.deps.logger }); return undefined; });
     }
   }
 
@@ -74,9 +75,8 @@ export class CronScheduler {
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.tickInProgress = this.tick().catch((error: unknown) => {
-        this.deps.logger?.warn("cron scheduler tick failed", {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logCaughtError("src/cron/runtime/CronScheduler.ts:76 CronScheduler.scheduleNextTick", error, {  }, { logger: this.deps.logger });
+
       }) as Promise<void>;
       void this.tickInProgress.then(() => {
         this.tickInProgress = undefined;
@@ -100,11 +100,8 @@ export class CronScheduler {
       }
       const runId = this.deps.uuid();
       void this.deps.fire.runTask(task, runId).catch((error: unknown) => {
-        this.deps.logger?.warn("cron fire failed", {
-          taskId: task.taskId,
-          runId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logCaughtError("src/cron/runtime/CronScheduler.ts:102 CronScheduler.tick", error, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
+
       });
     }
   }

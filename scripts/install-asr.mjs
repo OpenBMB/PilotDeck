@@ -12,6 +12,16 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from "undici";
+function logScriptCatch(operation, error, level = "warn") {
+  try {
+    let name; let code;
+    try { name = error && typeof error === "object" ? error.name : undefined; } catch { name = undefined; }
+    try { code = error && typeof error === "object" ? error.code : undefined; } catch { code = undefined; }
+    const safeName = typeof name === "string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(name) ? name : typeof error;
+    const safeCode = typeof code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(code) ? code : undefined;
+    process.stderr.write(`[pilotdeck-asr:${level}] ${operation} ${JSON.stringify({ error: { name: safeName, ...(safeCode ? { code: safeCode } : {}) } })}\n`);
+  } catch { try { process.stderr.write("[pilotdeck-asr] catch diagnostic unavailable\n"); } catch { /* Preserve installer semantics. */ } }
+}
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const funasrDir = existsSync(join(ROOT, "dist", "src", "extension", "plugins", "builtin", "funasr", "funasr-runtime.mjs"))
@@ -39,7 +49,7 @@ export function resolveInstallerProxy({ env = process.env, configText } = {}) {
   if (envProxy) return { url: envProxy, noProxy: env.no_proxy || env.NO_PROXY || "", source: "env" };
   let config;
   if (configText) {
-    try { config = parseYaml(configText); } catch { config = undefined; }
+    try { config = parseYaml(configText); } catch (error) { logScriptCatch("asr.proxy-config.parse", error, "debug"); config = undefined; }
   }
   const proxy = config?.proxy;
   const url = typeof proxy === "string" ? proxy : proxy?.url;
@@ -51,7 +61,7 @@ export function resolveInstallerProxy({ env = process.env, configText } = {}) {
 
 function installInstallerProxy() {
   let configText;
-  try { configText = readFileSync(join(pilotHome, "pilotdeck.yaml"), "utf8"); } catch { /* optional */ }
+  try { configText = readFileSync(join(pilotHome, "pilotdeck.yaml"), "utf8"); } catch (error) { logScriptCatch("asr.proxy-config.read", error, "debug"); }
   const proxy = resolveInstallerProxy({ configText });
   const noProxy = [proxy?.noProxy, process.env.no_proxy, process.env.NO_PROXY, "127.0.0.1", "localhost"].filter(Boolean).join(",");
   if (proxy?.url) {
@@ -66,7 +76,7 @@ function log(message) { console.log(`[pilotdeck-asr] ${message}`); }
 function fail(message) { console.error(`[pilotdeck-asr] ${message}`); }
 
 async function isRegularFile(path) {
-  try { return (await stat(path)).isFile(); } catch { return false; }
+  try { return (await stat(path)).isFile(); } catch (error) { logScriptCatch("asr.file-probe", error, "debug"); return false; }
 }
 
 export async function downloadFile(url, destination) {
@@ -89,7 +99,7 @@ export async function downloadFile(url, destination) {
     await rename(part, destination);
     return { bytes };
   } finally {
-    await rm(part, { force: true }).catch(() => undefined);
+    await rm(part, { force: true }).catch((error) => { logScriptCatch("asr.download-cleanup", error, "debug"); });
   }
 }
 
@@ -116,7 +126,8 @@ export async function installRuntime({ platform = process.platform, arch = proce
   }
   const staging = `${target}.staging-${randomUUID()}`;
   const archive = join(cacheRoot, "downloads", asset.file);
-  await rm(staging, { recursive: true, force: true });
+  try { await rm(staging, { recursive: true, force: true }); }
+  catch (error) { logScriptCatch("asr.staging-preclean", error, "warn"); }
   try {
     log(`Downloading ${asset.file} from the fixed FunASR release...`);
     await downloadFile(asset.url, archive);
@@ -136,9 +147,10 @@ export async function installRuntime({ platform = process.platform, arch = proce
     if (!existsSync(target)) await rename(staging, target);
     return target;
   } catch (error) {
+    logScriptCatch("asr.runtime-stage", error, "error");
     throw new Error(`Runtime stage failed (${asset.url}): ${error instanceof Error ? error.message : String(error)}`);
   } finally {
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    await rm(staging, { recursive: true, force: true }).catch((cleanupError) => { logScriptCatch("asr.staging-cleanup", cleanupError, "debug"); });
   }
 }
 
@@ -148,7 +160,7 @@ export async function installModel(model) {
     log(`Model ${model.file} is already installed.`);
     return destination;
   }
-  await rm(destination, { force: true }).catch(() => undefined);
+  await rm(destination, { force: true }).catch((error) => { logScriptCatch("asr.model-preclean", error, "debug"); });
   const errors = [];
   for (const source of modelSources) {
     const url = source.url(model.repo, model.revision, model.file);
@@ -158,8 +170,9 @@ export async function installModel(model) {
       log(`Downloaded ${model.file} (${downloaded.bytes} bytes).`);
       return destination;
     } catch (error) {
+      logScriptCatch("asr.model-source", error, "warn");
       errors.push(`${source.name}: ${error instanceof Error ? error.message : String(error)}`);
-      await rm(destination, { force: true }).catch(() => undefined);
+      await rm(destination, { force: true }).catch((cleanupError) => { logScriptCatch("asr.model-cleanup", cleanupError, "debug"); });
     }
   }
   throw new Error(`Model download failed for ${model.file}. ${errors.join("; ")}`);
@@ -206,6 +219,7 @@ async function main() {
     if (smoke.code !== 0) throw new Error(`MCP smoke failed: ${smoke.stderr.trim() || smoke.stdout.trim()}`);
     log(`FunASR is ready. Runtime and models are cached in ${cacheRoot}.`);
   } catch (error) {
+    logScriptCatch("asr.main", error, "error");
     fail(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }

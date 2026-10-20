@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import type { PilotDeckHostCapabilityPort } from '../pilotdeck-host-capabilities';
 import { staffDeckCopyClient, type ModuleRequestOptions } from '../clients';
 import { isTeamScope, ENTERPRISE_AGENT_STORAGE_KEY } from '../host-contract-helpers';
@@ -11,7 +12,8 @@ export function createCopyContext(configuration: { fixedTarget?: boolean; hostCa
   let targetAgentId = '';
   let targetTenantId = '';
   let visibleAgentIds: Set<string> | undefined;
-  const storedScope = () => { try { return window.localStorage.getItem(AGENT_SCOPE_KEY) || ''; } catch { return ''; } };
+  const storedScope = () => { try { return window.localStorage.getItem(AGENT_SCOPE_KEY) || ''; } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/copy-scope.ts:14", __pilotdeckCaught); return ''; } };
   const readScope = (): string => {
     if (configuration.fixedTarget) return targetAgentId;
     const stored = storedScope();
@@ -45,7 +47,8 @@ export function createCopyContext(configuration: { fixedTarget?: boolean; hostCa
       visibleAgentIds = new Set(agents.filter(agent => !agent.is_overall).map(agent => agent.id));
       const current = storedScope();
       if (!configuration.fixedTarget && !isTeamScope(current) && !agents.some((agent) => agent.id === current && !agent.is_overall)) {
-        try { window.localStorage.setItem(AGENT_SCOPE_KEY, target.id); } catch {}
+        try { window.localStorage.setItem(AGENT_SCOPE_KEY, target.id); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/copy-scope.ts:48", __pilotdeckCaught);}
       }
       return agents;
     },

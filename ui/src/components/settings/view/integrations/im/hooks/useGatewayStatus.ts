@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../../lib/catchLog";
 import { useCallback, useEffect, useState } from "react";
 import { authenticatedFetch } from "../../../../../../utils/api";
 import type { GatewayStatus } from "../types";
@@ -20,7 +21,8 @@ export function useGatewayStatus() {
       const data = await res.json();
       setStatus(data);
       return data;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/integrations/im/hooks/useGatewayStatus.ts:23", __pilotdeckCaught);
       if (showLoading) setStatus(null);
       return null;
     } finally {

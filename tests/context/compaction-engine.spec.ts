@@ -17,6 +17,33 @@ import type {
   CanonicalModelRequest,
 } from "../../src/model/index.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
+import type { ModelExecutionContext } from "../../src/agent/modules/protocol.js";
+
+test("full compaction forwards the original model execution context", async () => {
+  let forwarded: ModelExecutionContext | undefined;
+  const engine = new CompactionEngine({
+    model: {
+      async *stream(_request: CanonicalModelRequest, _signal?: AbortSignal, context?: ModelExecutionContext): AsyncIterable<CanonicalModelEvent> {
+        forwarded = context;
+        yield { type: "text_delta", text: "## Objective\nContinue.\n\n## Current State\nReady.\n\n## Remaining\nNone.\n\n## Files And Artifacts\nNone." };
+        yield { type: "message_end", finishReason: "stop" };
+      },
+    },
+    provider: "local",
+    model_: "local-chat",
+  });
+  const execution: ModelExecutionContext = {
+    sessionId: "session-1",
+    turnId: "turn-1",
+    runId: "run-1",
+    operationId: "operation-1",
+    operationDeadline: new Date(Date.now() + 60_000).toISOString(),
+  };
+
+  await engine.run({ trigger: "auto", messages: compactFixture(), keepTailRatio: 0.2, protectedToolNames: null }, execution);
+
+  assert.deepEqual(forwarded, execution);
+});
 
 test("full compaction can disable protected turn preservation", async () => {
   const summaryRequests: CanonicalModelRequest[] = [];

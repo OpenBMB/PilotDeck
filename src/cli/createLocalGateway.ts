@@ -1,3 +1,6 @@
+import { logCaughtError } from "../composition/catchLogging.js";
+import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.js";
+import { SessionExecutionTracking } from "../sandbox/SessionExecutionTracking.js";
 import { randomUUID } from "node:crypto";
 import {
   readFile as readFileAsync,
@@ -24,6 +27,7 @@ import {
   StaffDeckSopControlPlane,
 } from "../sop/staffdeck/index.js";
 import { createActiveRuntimeModelPorts } from "../composition/activeRuntimeModelPorts.js";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
 import { createActiveRuntimeTextParsingPort } from "../composition/activeRuntimeTextParsing.js";
 import { authenticateNativeStaffDeckAdmission, createNativeApprovalSessionResolver, readNativeInstallationOwner, readNativeSessionAdmission } from "../composition/nativeApprovalSessionResolver.js";
 import {
@@ -119,6 +123,8 @@ import {
   replayTranscriptEntries,
 } from "../session/index.js";
 import { readAgentProjectSessionTranscript } from "../session/storage/ProjectSessionStorage.js";
+import { SessionMetadataStore } from "../session/metadata/SessionMetadataStore.js";
+import type { GatewaySessionMetadataInput } from "../gateway/protocol/types.js";
 import {
   type ExecutionWorldBundle,
   type SandboxMode,
@@ -155,6 +161,8 @@ import {
   resolveAgentLoopDeploymentProfile,
 } from "./AgentLoopDeploymentProfile.js";
 import { GatewaySessionModelBundle } from "./GatewaySessionModelBundle.js";
+import { listModelCatalog } from "../gateway/dialog/modelCatalog.js";
+import { streamModelInvocation, finalizeModelInvocation } from "../agent/modules/llm/modelInvocationStream.js";
 import { GatewaySessionHistoryBundle } from "./GatewaySessionHistoryBundle.js";
 import { nextSessionExecutionBinding, retargetExecutionSnapshot } from "../sandbox/SessionExecutionStorage.js";
 import { GatewayDialogBundle } from "./GatewayDialogBundle.js";
@@ -260,6 +268,8 @@ export type CreateLocalGatewayOptions = {
   sessionExecutionStorageRoot?: string;
   /** Host-only resource limits for each isolated session. */
   sessionIsolationPolicy?: SessionIsolationPolicy;
+  /** Explicit host requirements; omission preserves legacy behavior without isolation certification. */
+  requiredSessionExecutionCapabilities?: readonly string[];
   /** Application-selected MCP runtime provider factory. */
   mcpRuntimeFactory?: McpRuntimeFactory;
   /** Application-selected context I/O providers for each project generation. */
@@ -586,11 +596,18 @@ export type CreateLocalGatewayResult = {
 };
 
 export function createLocalGateway(options: CreateLocalGatewayOptions = {}): CreateLocalGatewayResult {
+  const bootConfig = resolveLocalGatewayBootConfig(options);
+  localGatewayAssemblyRecords({ ...bootConfig, runRegistry: options.runRegistry });
+  options = { ...options, requiredSessionExecutionCapabilities: Object.freeze([...(options.requiredSessionExecutionCapabilities ?? [])]) };
+  const entityStore = new RuntimeEntityStore();
+  const executionTracking = options.sessionExecutionProvider ? new SessionExecutionTracking(entityStore) : undefined;
+  if (executionTracking && options.sessionExecutionProvider) {
+    options = { ...options, sessionExecutionProvider: executionTracking.wrap(options.sessionExecutionProvider) };
+  }
   if (options.nativeArchiveRetentionMs !== undefined
     && (!Number.isSafeInteger(options.nativeArchiveRetentionMs) || options.nativeArchiveRetentionMs <= 0)) {
     throw new TypeError("nativeArchiveRetentionMs must be a positive safe integer.");
   }
-  const bootConfig = resolveLocalGatewayBootConfig(options);
   const {
     env,
     projectRoot,
@@ -744,6 +761,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     sessionExecutionProvider: options.sessionExecutionProvider,
     sessionExecutionStorageRoot: options.sessionExecutionStorageRoot,
     sessionIsolationPolicy: options.sessionIsolationPolicy,
+    requiredSessionExecutionCapabilities: options.requiredSessionExecutionCapabilities,
     mcpRuntimeFactory: options.mcpRuntimeFactory ?? options.__testMcpRuntimeFactory,
     contextStorage: options.contextStorage ?? options.__testContextStorage,
     memoryProviderFactory: options.memoryProviderFactory,
@@ -813,7 +831,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   router = new SessionRouter({
     agents: liveAgents,
     createSession: (ctx) => registry.createSession(ctx),
-    recreateSession: (ctx, session) => registry.recreateSession(ctx, session),
+    recreateSession: (ctx, session, releasePrevious) => registry.recreateSession(ctx, session, releasePrevious),
     listSessions: (input) => registry.listSessions(input),
     idleSessionTimeoutMs:
       (defaultRuntime.snapshot.config.gateway?.idleSessionTimeoutMinutes ?? 30) * 60_000,
@@ -985,7 +1003,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
           // The local filesystem fallback can enforce the configured age here.
           if (storage.toolResultArtifactStorage) return;
           const artifactPath = joinPath(storage.toolResultsDir, input.artifactName);
-          const info = await statAsync(artifactPath).catch(() => undefined);
+          const info = await statAsync(artifactPath).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.nativeArchiveAuthorizer.info:999", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return undefined; });
           if (info && now().getTime() - info.mtimeMs > options.nativeArchiveRetentionMs!) {
             throw new DialogGatewayError(
               "ARCHIVE_ARTIFACT_EXPIRED",
@@ -996,7 +1014,47 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       }
     : undefined;
   let boundServer: { broadcastNotification(name: string, payload?: unknown): void } | undefined;
+  const updateSessionMetadata = async (input: GatewaySessionMetadataInput, field: "title" | "tag") => {
+    const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
+    if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
+    if (router!.hasActiveTurn(input.sessionKey)) {
+      throw new DialogGatewayError("SESSION_BUSY", "Cannot update metadata for an active session.");
+    }
+    await router!.close(input.sessionKey);
+    const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
+    const metadata = new SessionMetadataStore({ transcript: storage.transcript, sessionId: input.sessionKey, now });
+    let updateFailure: { error: unknown } | undefined;
+    try {
+      const history = await storage.restore();
+      metadata.restoreFromReplay(replayTranscriptEntries(history.entries).metadata);
+      if (input.value != null) {
+        if (field === "title") await metadata.saveTitle(String(input.value), "sdk-rename");
+        else await metadata.saveTag(String(input.value), "sdk-tag");
+      } else {
+        await metadata.record(field === "title" ? "sdk-rename" : "sdk-tag", {
+          [field]: undefined, updatedAt: now().toISOString(),
+        });
+      }
+      return { updated: true };
+    } catch (error) {
+      logCaughtError("cli/createLocalGateway.createLocalGateway.updateSessionMetadata:1032", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+      updateFailure = { error };
+      throw error;
+    } finally {
+      const failures: unknown[] = updateFailure ? [updateFailure.error] : [];
+      for (const close of [() => metadata.close(), () => storage.dispose()]) {
+        try { await close(); } catch (error) { logCaughtError("cli/createLocalGateway.createLocalGateway.updateSessionMetadata:1038", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); failures.push(error); }
+      }
+      if (failures.length > (updateFailure ? 1 : 0)) {
+        throw new AggregateError(failures, "Failed to update metadata and dispose session storage.", { cause: failures[0] });
+      }
+    }
+  };
+
   const gateway = new InProcessGateway(router, {
+    deferReplacementFinalizationUntilDrained: true,
+    entitiesQuery: async (query) => entityStore.query(query),
+    ...(executionTracking ? { executionEntitiesQuery: async ({ sessionKey }: { sessionKey: string }) => executionTracking.query(sessionKey) } : {}),
     invocationLogSink,
     storageConfigVersion: invocationStorageConfig?.storageConfigVersion,
     runRegistry,
@@ -1079,11 +1137,11 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       if (!isPathWithinRoot(absolute, root)) {
         throw new DialogGatewayError("PATH_NOT_ALLOWED", "File path is outside the project workspace.");
       }
-      const canonical = await realpath(absolute).catch(() => undefined);
+      const canonical = await realpath(absolute).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.projectFileRead.canonical:1132", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
       if (!canonical || !isPathWithinRoot(canonical, root)) {
         throw new DialogGatewayError("PATH_NOT_ALLOWED", "File path resolves outside the project workspace.");
       }
-      const info = await statAsync(canonical).catch(() => undefined);
+      const info = await statAsync(canonical).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.projectFileRead.info:1136", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
       if (!info?.isFile()) return null;
       const data = await readFileAsync(canonical);
       const maxBytes = Math.max(1, Math.min(input.maxBytes ?? 1_000_000, 10_000_000));
@@ -1091,50 +1149,46 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       return { path: input.path, content: data.subarray(0, maxBytes).toString(encoding), encoding };
     },
     async renameSession(input) {
-      const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
-      if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
-      if (router!.hasActiveTurn(input.sessionKey)) {
-        throw new DialogGatewayError("SESSION_BUSY", "Cannot rename an active session.");
-      }
-      await registry.createPersistentSessionStorage(projectKey, input.sessionKey, now).transcript.recordSessionMetadata(
-        input.sessionKey,
-        "sdk-rename",
-        { title: input.value == null ? undefined : String(input.value), updatedAt: now().toISOString() },
-      );
-      return { updated: true };
+      return updateSessionMetadata(input, "title");
     },
     async tagSession(input) {
-      const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
-      if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
-      if (router!.hasActiveTurn(input.sessionKey)) {
-        throw new DialogGatewayError("SESSION_BUSY", "Cannot tag an active session.");
-      }
-      await registry.createPersistentSessionStorage(projectKey, input.sessionKey, now).transcript.recordSessionMetadata(
-        input.sessionKey,
-        "sdk-tag",
-        { tag: input.value == null ? undefined : String(input.value), updatedAt: now().toISOString() },
-      );
-      return { updated: true };
+      return updateSessionMetadata(input, "tag");
     },
     async deleteSession(input) {
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
       if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
       await router!.close(input.sessionKey);
       const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
-      const transcriptExists = storage.transcriptExists
-        ? await storage.transcriptExists()
-        : await statAsync(storage.transcriptPath).then((info) => info.isFile()).catch(() => false);
-      if (!transcriptExists) throw new DialogGatewayError("SESSION_NOT_FOUND", `Session not found: ${input.sessionKey}`);
-      await options.sessionExecutionProvider?.deleteSessionStorage?.(input.sessionKey);
-      if (storage.deleteSessionTranscripts) await storage.deleteSessionTranscripts();
-      else if (storage.deleteTranscript) await storage.deleteTranscript();
-      else await rmAsync(storage.transcriptPath, { force: false });
-      if (storage.deleteFileHistoryBackups) await storage.deleteFileHistoryBackups();
-      else await rmAsync(storage.fileHistoryDir, { recursive: true, force: true });
-      if (storage.deleteToolResultArtifacts) await storage.deleteToolResultArtifacts();
-      else await rmAsync(storage.toolResultsDir, { recursive: true, force: true });
-      await rmAsync(storage.subagentsDir, { recursive: true, force: true });
-      registry.clearSdkSessionState(input.sessionKey);
+      let deleteFailure: { error: unknown } | undefined;
+      try {
+        const transcriptExists = storage.transcriptExists
+          ? await storage.transcriptExists()
+          : await statAsync(storage.transcriptPath).then((info) => info.isFile()).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.deleteSession.transcriptExists:1158", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return false; });
+        if (!transcriptExists) throw new DialogGatewayError("SESSION_NOT_FOUND", `Session not found: ${input.sessionKey}`);
+        await storage.restore();
+        await options.sessionExecutionProvider?.deleteSessionStorage?.(input.sessionKey);
+        if (storage.deleteSessionTranscripts) await storage.deleteSessionTranscripts();
+        else if (storage.deleteTranscript) await storage.deleteTranscript();
+        else await rmAsync(storage.transcriptPath, { force: false });
+        if (storage.deleteFileHistoryBackups) await storage.deleteFileHistoryBackups();
+        else await rmAsync(storage.fileHistoryDir, { recursive: true, force: true });
+        if (storage.deleteToolResultArtifacts) await storage.deleteToolResultArtifacts();
+        else await rmAsync(storage.toolResultsDir, { recursive: true, force: true });
+        await rmAsync(storage.subagentsDir, { recursive: true, force: true });
+        registry.clearSdkSessionState(input.sessionKey);
+      } catch (error) {
+        logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.deleteSession:1171", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+        deleteFailure = { error };
+        throw error;
+      } finally {
+        try {
+          await storage.dispose();
+        } catch (error) {
+          logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.deleteSession:1177", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+          if (deleteFailure) throw new AggregateError([deleteFailure.error, error], "Failed to delete and dispose session storage.", { cause: deleteFailure.error });
+          throw error;
+        }
+      }
     },
     async exportSessionTranscript(input) {
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
@@ -1142,9 +1196,10 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       if (router!.hasActiveTurn(input.sessionKey)) {
         throw new DialogGatewayError("SESSION_BUSY", "Cannot export a transcript while its session has an active turn.");
       }
-      const transcript = await readAgentProjectSessionTranscript(
-        registry.createPersistentSessionStorage(projectKey, input.sessionKey, now),
-      );
+      const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
+      const transcript = await readAgentProjectSessionTranscript(storage, {
+        replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
+      });
       if (transcript.diagnostics.some((diagnostic) => diagnostic.code === "transcript_missing")) {
         throw new DialogGatewayError("SESSION_NOT_FOUND", `Session not found: ${input.sessionKey}`);
       }
@@ -1201,7 +1256,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
       const stored = storage.toolResultArtifactStorage
         ? await storage.toolResultArtifactStorage.read(input.artifactName)
-        : await readFileAsync(joinPath(storage.toolResultsDir, input.artifactName)).catch(() => undefined);
+        : await readFileAsync(joinPath(storage.toolResultsDir, input.artifactName)).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.nativeArchiveArtifact.stored:1248", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return undefined; });
       if (!stored) throw new DialogGatewayError("ARCHIVE_ARTIFACT_NOT_FOUND", `Archive artifact ${input.artifactName} was not found.`);
       const content = stored.subarray(0, maxBytes);
       return {
@@ -1302,7 +1357,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
       const transcriptExists = storage.transcriptExists
         ? await storage.transcriptExists()
-        : await statAsync(storage.transcriptPath).then((info) => info.isFile()).catch(() => false);
+        : await statAsync(storage.transcriptPath).then((info) => info.isFile()).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.restoreSessionTranscript.transcriptExists:1349", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return false; });
       if (transcriptExists) {
         throw new DialogGatewayError("SESSION_RESTORE_CONFLICT", "A persistent transcript already exists for this session.");
       }
@@ -1338,7 +1393,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         if (storage.replaceTranscript) await storage.replaceTranscript(restoredEntries);
         else await renameAsync(temporaryPath, storage.transcriptPath);
       } catch (error) {
-        await rmAsync(temporaryPath, { force: true }).catch(() => undefined);
+        logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.restoreSessionTranscript:1384", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
+        await rmAsync(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.restoreSessionTranscript:1385", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return undefined; });
         throw error;
       } finally {
         restoringSessionKeys.delete(input.sessionKey);
@@ -1451,7 +1507,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
           attachments.push({ ...attachment, path: imported.path, bytes: imported.size });
         }
         return { attachments, release: lease.release };
-      } catch (error) { await lease.release(); throw error; }
+      } catch (error) { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway:1498", error, "warn", () => ({ sessionId: input?.sessionKey })); await lease.release(); throw error; }
     },
     setSessionCwd: (sessionKey, cwd) => registry.setSessionCwd(sessionKey, cwd),
     readSessionMessages: (input) => sessionHistory.readSessionMessages(input),
@@ -1494,17 +1550,28 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     getPublicApprovals: () => publicApprovals,
     getPublicHostCapabilities: () => {
       const runtime = registry.resolve();
+      const catalog = async () => listModelCatalog({ includeAuto: false }, env, runtime.snapshot.config);
       const modelPorts = createActiveRuntimeModelPorts({
         config: runtime.snapshot.config.model,
         model: runtime.model,
-        catalog: () => sessionModels.modelCatalogList({ includeAuto: false }),
+        catalog,
+        withLease: (signal, run) => registry.withPublicModelRuntime(runtime, signal, run),
+        publicModel: {
+          projectRoot: runtime.projectRoot,
+          operation: streamTimeoutMs => registry.publicModelOperation(runtime, { invocationLogSink, streamTimeoutMs }),
+          stream: (scope, request) => streamModelInvocation({ modelPort: scope.modelPort, context: scope.execution, request }),
+          prepare: async (scope, request) => {
+            const prepared = await scope.modelPort.prepare({ request, context: scope.execution });
+            await finalizeModelInvocation({ modelPort: scope.modelPort, prepared, context: scope.execution });
+          },
+        },
       });
       const textParse = createActiveRuntimeTextParsingPort();
       return createRuntimeHostCapabilityProvider({
         profile: { id: runtime.projectRoot },
         tools: {},
         model: { catalog: async () => {
-          const result = await sessionModels.modelCatalogList({ includeAuto: false });
+          const result = await registry.withPublicModelRuntime(runtime, undefined, catalog);
           return { ...result, items: result.items.map(item => ({ ...item,
             name: item.displayName, enabled: item.available,
             is_default: result.defaultSelection?.provider === item.provider && result.defaultSelection.model === item.model,
@@ -1530,8 +1597,10 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     },
   };
   } catch (error) {
+    logCaughtError("cli/createLocalGateway.createLocalGateway:1576", error, "warn", {});
     void bootResources.rollback().catch((rollbackError) => {
-      console.warn("[pilotdeck] failed to roll back local Gateway bootstrap:", rollbackError);
+      logCaughtError("cli/createLocalGateway.createLocalGateway:1577", rollbackError, () => rollbackError instanceof Error && (rollbackError.name === "AbortError" || rollbackError.name === "SidecarAbortError") ? "debug" : "warn", {});
+
     });
     throw error;
   }
@@ -1582,9 +1651,10 @@ async function readNativeArchiveTranscript(
   now: () => Date,
 ) {
   if (!sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
-  const transcript = await readAgentProjectSessionTranscript(
-    registry.createPersistentSessionStorage(projectKey, sessionKey, now),
-  );
+  const storage = registry.createPersistentSessionStorage(projectKey, sessionKey, now);
+  const transcript = await readAgentProjectSessionTranscript(storage, {
+    replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
+  });
   if (transcript.diagnostics.some((diagnostic) => diagnostic.code === "transcript_missing")) {
     throw new DialogGatewayError("SESSION_NOT_FOUND", `Session not found: ${sessionKey}`);
   }
@@ -1636,7 +1706,8 @@ function stringifyPortableTranscriptValue(value: unknown): string {
   if (typeof value === "string") return value;
   try {
     return JSON.stringify(value, null, 2);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("cli/createLocalGateway.stringifyPortableTranscriptValue:1683", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return String(value);
   }
 }
@@ -1862,7 +1933,7 @@ function normalizeOrganizationProviders(value: unknown): RestrictiveProviderPoli
   assertOrganizationKeys(originRecord, ["allow", "deny"]);
   const normalizeOrigins = (entry: unknown, label: string) => organizationStringArray(entry, label).map((item) => {
     let parsed: URL;
-    try { parsed = new URL(item); } catch { throw organizationPolicyError(`${label} contains an invalid origin.`); }
+    try { parsed = new URL(item); } catch (caughtError) { logCaughtError("cli/createLocalGateway.normalizeOrganizationProviders.normalizeOrigins:1909", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); throw organizationPolicyError(`${label} contains an invalid origin.`); }
     if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password || (parsed.pathname !== "/" && parsed.pathname !== "") || parsed.search || parsed.hash) {
       throw organizationPolicyError(`${label} must contain credential-free HTTP(S) origins.`);
     }
@@ -1924,12 +1995,12 @@ function normalizeOrganizationSettings(value: unknown): RestrictiveSettingsPolic
   }
   const sessionSetting = (key: "sessionDefaults" | "managedSessionSettings" | "enforcedSessionSettings") => {
     if (record[key] === undefined) return undefined;
-    try { validatePilotSdkSessionSettings(record[key]); } catch (error) { throw mapPilotSdkSettingsError(error); }
+    try { validatePilotSdkSessionSettings(record[key]); } catch (error) { logCaughtError("cli/createLocalGateway.normalizeOrganizationSettings.sessionSetting:1971", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}); throw mapPilotSdkSettingsError(error); }
     return structuredClone(record[key] as PilotSdkSessionSettings);
   };
   let sessionDefaultSources: RestrictiveSettingsPolicy["sessionDefaultSources"];
   if (record.sessionDefaultSources !== undefined) {
-    try { validatePilotSdkSettingSources(record.sessionDefaultSources); } catch (error) { throw mapPilotSdkSettingsError(error); }
+    try { validatePilotSdkSettingSources(record.sessionDefaultSources); } catch (error) { logCaughtError("cli/createLocalGateway.normalizeOrganizationSettings:1976", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}); throw mapPilotSdkSettingsError(error); }
     sessionDefaultSources = [...record.sessionDefaultSources as NonNullable<RestrictiveSettingsPolicy["sessionDefaultSources"]>];
   }
   const settings: RestrictiveSettingsPolicy = {
@@ -1997,6 +2068,72 @@ function createDisabledSkillManagementPort(): SkillManagementPort {
     validate: unavailable,
     scan: unavailable,
   });
+}
+
+export function localGatewayAssemblyRecords(options: Pick<CreateLocalGatewayOptions, "runRegistry" | "pilotHome" | "projectRoot">): readonly ModuleAssemblyRecord[] {
+  const methods = ["accept", "append", "get", "events", "markOrphansInterrupted"] as const;
+  const selectedRegistry = options.runRegistry;
+  if (selectedRegistry) {
+    for (const method of methods) {
+      if (typeof selectedRegistry[method] !== "function") throw new TypeError(`Selected RunRegistryPort is missing ${method}.`);
+    }
+  }
+  const scope = { kind: "process" as const, id: JSON.stringify([options.pilotHome ?? "default-home", options.projectRoot ?? process.cwd()]) };
+  const base = {
+    contractVersion: "1", scope, instancePolicy: "parallel" as const,
+    requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
+    owner: "createLocalGateway", observation: {
+      tracking: "incomplete" as const, producer: "InProcessGateway", entities: ["gateway.run"],
+      queryScope: "This local Gateway instance only.",
+      gaps: "No complete entity scope/watermark or cross-process resource-drain certification.",
+    },
+  };
+  return validateModuleAssembly([
+    {
+      ...base, moduleId: "M19", instanceId: "gateway:entity-store", contract: "host.runtime-entity-store",
+      implementationId: "RuntimeEntityStore",
+      provides: [{ port: "entity-observation", version: "1", methods: ["emit", "flush", "query"], capabilities: ["process-local-query"] }],
+      requires: [], state: [{ entity: "runtime.entity", field: "records", kind: "projection", source: "RuntimeRecord copies",
+        revision: "producerId/producerSequence", persistenceOwner: "none; bounded memory only" }],
+      lifecycle: {
+        activate: "Construct bounded memory store before tracking consumers.", ready: "Synchronous construction.",
+        stopAccepting: "Gateway disposal stops its producers; store has no independent admission lifecycle.",
+        drain: "Store emit/query are synchronous; no downstream sink selected here.",
+        dispose: "No external resources; released with the Gateway instance.", rollback: "No external acquisition to roll back.",
+      },
+    },
+    {
+      ...base, moduleId: "M21.c:registry", instanceId: "gateway:run-registry", contract: "host.run-registry",
+      implementationId: selectedRegistry ? "host-selected:RunRegistryPort" : "FileRunRegistry",
+      provides: [{ port: "run-registry", version: "1", methods: [...methods], capabilities: [] }],
+      requires: [], state: [{ entity: "gateway.run", field: "record/events", kind: "projection", source: "Original Gateway event stream",
+        revision: "record.revision/lastSeq", persistenceOwner: selectedRegistry ? "Injected RunRegistryPort owner; durability not inferred" : "FileRunRegistry snapshot" }],
+      lifecycle: {
+        activate: selectedRegistry ? "Borrow selected RunRegistryPort without replacement." : "Construct FileRunRegistry at the original pilotHome path.",
+        ready: "Registry methods await the selected owner's readiness.",
+        stopAccepting: "Gateway stops new submissions before its original turn drains.",
+        drain: "Gateway awaits accepted registry writes in its original producer pump.",
+        dispose: "RunRegistryPort declares no disposer; injected lifetime remains with its owner.",
+        rollback: "No registry operation is retried or undone by composition.",
+      },
+    },
+    {
+      ...base, moduleId: "M21.b", instanceId: "gateway:client", contract: "host.gateway",
+      implementationId: "InProcessGateway",
+      provides: [{ port: "gateway-run-reader", version: "1", methods: ["runGet", "runEvents", "runReattach"], capabilities: ["scoped-run-events", "explicit-gap"] }],
+      requires: [
+        { providerId: "gateway:entity-store", port: "entity-observation", version: "1", methods: ["query"] },
+        { providerId: "gateway:run-registry", port: "run-registry", version: "1", methods: [...methods] },
+      ],
+      state: [{ entity: "gateway.delivery", field: "queues/fences", kind: "ephemeral", source: "Original in-flight Gateway operations",
+        revision: "runId/exact handle", persistenceOwner: "none; business facts remain with Host Transcript" }],
+      lifecycle: {
+        activate: "Construct the original Gateway after selected reader providers.", ready: "Synchronous construction; provider queries await readiness.",
+        stopAccepting: "Original Gateway/router disposal seals new work.", drain: "Await original admissions, pumps and session handles.",
+        dispose: "Original local lifecycle bundle releases owned resources.", rollback: "Original owner releases each acquired resource; declarations allocate none.",
+      },
+    },
+  ]);
 }
 
 function normalizeMcpPermissionSegment(value: string): string {

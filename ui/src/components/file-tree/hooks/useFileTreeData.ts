@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../../utils/api';
 import type { Project } from '../../../types/app';
@@ -57,7 +58,7 @@ export function useFileTreeData(selectedProject: Project | null): UseFileTreeDat
         if (isActive) {
           setFiles(data);
         }
-      } catch (error) {
+      } catch (error) { logUiCatch("ui/src/components/file-tree/hooks/useFileTreeData.ts:60", error);
         if ((error as { name?: string }).name === 'AbortError') {
           return;
         }

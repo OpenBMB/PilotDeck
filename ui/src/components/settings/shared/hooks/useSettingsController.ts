@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useEffect, useState } from "react";
 import { DEFAULT_CODE_EDITOR_SETTINGS } from "../constants";
 import type {
@@ -27,7 +28,7 @@ const parseJson = <T>(value: string | null, fallback: T): T => {
   if (!value) return fallback;
   try {
     return JSON.parse(value) as T;
-  } catch {
+  } catch (__pilotdeckCaught) { logUiCatch("ui/src/components/settings/shared/hooks/useSettingsController.ts:30", __pilotdeckCaught);
     return fallback;
   }
 };

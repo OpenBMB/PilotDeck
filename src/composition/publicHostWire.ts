@@ -1,3 +1,5 @@
+import { logCaughtError } from './catchLogging.js';
+
 const invalid = (message: string) => Object.assign(new Error(message), { status: 502, code: 'PILOTDECK_HOST_RESPONSE_INVALID' });
 
 export function isHostCapabilityStreamBody(value: unknown): boolean {
@@ -8,16 +10,40 @@ export function isHostCapabilityStreamBody(value: unknown): boolean {
 
 /** Frame declared NDJSON objects once; existing SSE/NDJSON bytes stay intact. */
 export async function* encodeHostCapabilityStream(chunks: AsyncIterable<unknown> | Iterable<unknown>, contentType?: string | null) {
-  for await (const chunk of chunks) {
-    if (typeof chunk === 'string' || chunk instanceof Uint8Array) {
-      yield chunk;
-    } else if (contentType?.startsWith('application/x-ndjson') && chunk !== null && typeof chunk === 'object' && !Array.isArray(chunk)) {
-      let json;
-      try { json = JSON.stringify(chunk); } catch { throw invalid('Host event must be JSON serializable.'); }
-      if (typeof json !== 'string') throw invalid('Host event must be JSON serializable.');
-      yield `${json}\n`;
-    } else {
-      throw invalid('Host stream requires bytes, strings, or declared NDJSON events.');
+  const iterator = Symbol.asyncIterator in chunks ? chunks[Symbol.asyncIterator]() : chunks[Symbol.iterator]();
+  let ended = false;
+  let primaryFailure: { error: unknown } | undefined;
+  try {
+    while (true) {
+      const next = await iterator.next();
+      if (next.done) { ended = true; break; }
+      const chunk = next.value;
+      if (typeof chunk === 'string' || chunk instanceof Uint8Array) {
+        yield chunk;
+      } else if (contentType?.startsWith('application/x-ndjson') && chunk !== null && typeof chunk === 'object' && !Array.isArray(chunk)) {
+        let json;
+        try { json = JSON.stringify(chunk); } catch (error) { logCaughtError('host.stream.serialize', error); throw invalid('Host event must be JSON serializable.'); }
+        if (typeof json !== 'string') throw invalid('Host event must be JSON serializable.');
+        yield `${json}\n`;
+      } else {
+        throw invalid('Host stream requires bytes, strings, or declared NDJSON events.');
+      }
+    }
+  } catch (error) {
+    logCaughtError('host.stream.read', error, () => error instanceof Error && error.name === 'AbortError' ? 'debug' : 'warn');
+    primaryFailure = { error };
+    throw error;
+  } finally {
+    if (!ended) {
+      try {
+        // return() may yield from provider cleanup; retain ownership until done.
+        let next = await iterator.return?.();
+        while (next && !next.done) next = await iterator.next();
+      } catch (error) {
+        logCaughtError('host.stream.cleanup', error);
+        if (primaryFailure) throw new AggregateError([primaryFailure.error, error], 'Host stream and cleanup failed.', { cause: primaryFailure.error });
+        throw error;
+      }
     }
   }
 }

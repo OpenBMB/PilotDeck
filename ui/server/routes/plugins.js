@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import path from 'path';
 import http from 'http';
@@ -32,6 +33,7 @@ router.get('/', (req, res) => {
     }));
     res.json({ plugins });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:34", err);
     res.status(500).json({ error: 'Failed to scan plugins', details: err.message });
   }
 });
@@ -49,6 +51,7 @@ router.get('/:name/manifest', (req, res) => {
     }
     res.json(plugin);
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:51", err);
     res.status(500).json({ error: 'Failed to read plugin manifest', details: err.message });
   }
 });
@@ -75,7 +78,8 @@ router.get('/:name/assets/*', (req, res) => {
     if (!stat.isFile()) {
       return res.status(404).json({ error: 'Asset not found' });
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:78", __pilotdeckCaught);
     return res.status(404).json({ error: 'Asset not found' });
   }
 
@@ -132,6 +136,7 @@ router.put('/:name/enable', async (req, res) => {
 
     res.json({ success: true, name: req.params.name, enabled });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:134", err);
     res.status(500).json({ error: 'Failed to update plugin', details: err.message });
   }
 });
@@ -165,6 +170,7 @@ router.post('/install', async (req, res) => {
 
     res.json({ success: true, plugin: manifest });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:167", err);
     res.status(400).json({ error: 'Failed to install plugin', details: err.message });
   }
 });
@@ -199,6 +205,7 @@ router.post('/:name/update', async (req, res) => {
 
     res.json({ success: true, plugin: manifest });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:201", err);
     res.status(400).json({ error: 'Failed to update plugin', details: err.message });
   }
 });
@@ -227,6 +234,7 @@ router.all('/:name/rpc/*', async (req, res) => {
     try {
       port = await startPluginServer(pluginName, pluginDir, plugin.server);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:229", err);
       return res.status(503).json({ error: 'Plugin server failed to start', details: err.message });
     }
   }
@@ -300,6 +308,7 @@ router.delete('/:name', async (req, res) => {
     await uninstallPlugin(pluginName);
     res.json({ success: true, name: pluginName });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/plugins.js:302", err);
     res.status(400).json({ error: 'Failed to uninstall plugin', details: err.message });
   }
 });

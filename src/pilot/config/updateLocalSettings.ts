@@ -6,6 +6,7 @@ import { mkdtemp } from "node:fs/promises";
 import { isMap, parseDocument } from "yaml";
 import { getPilotConfigFilePath, resolvePilotHome, type PilotPathEnv } from "../paths.js";
 import { loadPilotConfig } from "./loadPilotConfig.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 
 /**
  * Deliberately small, non-secret subset of `pilotdeck.yaml` that the public
@@ -67,6 +68,7 @@ export async function updatePilotLocalSettings(
   const env = options.env ?? process.env;
   const configPath = getPilotConfigFilePath(resolvePilotHome(env));
   const original = await readFile(configPath, "utf8").catch((error: unknown) => {
+    logLoopCatch("pilot-settings:read", error, "warn");
     const message = error instanceof Error ? error.message : String(error);
     throw new PilotLocalSettingsError("LOCAL_SETTINGS_READ_FAILED", `Unable to read local settings: ${message}`);
   });
@@ -307,6 +309,7 @@ async function validateCandidateConfig(
       env: { ...env, PILOT_HOME: validationHome },
     });
   } catch (error) {
+    logLoopCatch("pilot-settings:validate", error, "warn");
     if (error instanceof PilotLocalSettingsError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     throw new PilotLocalSettingsError("LOCAL_SETTINGS_INVALID", `localSettings failed PilotDeck validation: ${message}`);
@@ -320,7 +323,8 @@ async function atomicWrite(path: string, content: string): Promise<void> {
   let originalMode: number | undefined;
   try {
     originalMode = (await stat(path)).mode;
-  } catch {
+  } catch (error) {
+    logLoopCatch("pilot-settings:stat", error, "debug");
     // readFile above already gave the caller the useful error; retain the
     // platform default only if the file vanished between read and write.
   }
@@ -328,7 +332,10 @@ async function atomicWrite(path: string, content: string): Promise<void> {
     await writeFile(temporaryPath, content, { encoding: "utf8", flag: "wx", mode: originalMode });
     await rename(temporaryPath, path);
   } catch (error) {
-    await rm(temporaryPath, { force: true }).catch(() => {});
+    logLoopCatch("pilot-settings:atomic-write", error, "warn");
+    await rm(temporaryPath, { force: true }).catch((cleanupError) => {
+      logLoopCatch("pilot-settings:temporary-cleanup", cleanupError, "warn");
+    });
     const message = error instanceof Error ? error.message : String(error);
     throw new PilotLocalSettingsError("LOCAL_SETTINGS_WRITE_FAILED", `Unable to write local settings: ${message}`);
   }

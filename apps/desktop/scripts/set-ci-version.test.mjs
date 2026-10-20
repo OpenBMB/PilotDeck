@@ -10,7 +10,7 @@ test("CI metadata keeps the unified tag, desktop version and source commit align
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "scripts"));
   mkdirSync(join(root, "resources"));
-  for (const script of ["set-ci-version.mjs", "release-version.mjs"]) {
+  for (const script of ["set-ci-version.mjs", "release-version.mjs", "catch-logging.cjs"]) {
     copyFileSync(new URL(`./${script}`, import.meta.url), join(root, "scripts", script));
   }
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "pilotdeck-desktop", version: "0.1.0" }));

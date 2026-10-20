@@ -8,6 +8,7 @@ import type {
   ModuleCallRequest,
   ModuleResponse,
 } from "../protocol.js";
+import { copyHookExecutionIdentity } from "../../../extension/hooks/protocol/input.js";
 
 type LifecycleModuleCall = Omit<ModuleCallRequest, "kind" | "messageId" | "method"> & {
   idempotencyKey?: string;
@@ -37,6 +38,18 @@ export class HostLifecycleRuntime extends LifecycleRuntime {
   }
 
   override async dispatch(input: LifecycleDispatchInput): Promise<LifecycleDispatchResult> {
+    const execution = input.execution
+      ? copyHookExecutionIdentity(input.execution, {
+        sessionId: input.baseInput.sessionId,
+        turnId: input.execution.turnId,
+      })
+      : undefined;
+    if (execution) {
+      if (execution.runId !== this.binding.runId || execution.operationId !== this.binding.operationId
+        || execution.idempotencyKey !== this.binding.idempotencyKey) {
+        throw new TypeError("Hook execution identity does not match the host lifecycle binding.");
+      }
+    }
     const response = await this.callModule({
       ...this.binding,
       requestId: `lifecycle-dispatch-${this.uuid()}`,

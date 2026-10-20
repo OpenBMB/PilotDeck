@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
@@ -92,6 +93,7 @@ class StdioAgentLoopSidecarConnection implements AgentLoopSidecarConnection {
     try {
       encoded = `${JSON.stringify(message)}\n`;
     } catch (error) {
+      logCaughtError("agent/modules/transport/stdioAgentLoopSidecarConnection.StdioAgentLoopSidecarConnection.send:94", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw this.transportError("Sidecar message is not JSON serializable.", error);
     }
     await write(this.child.stdin, encoded, () => this.transportError("Failed to write to sidecar stdin."));
@@ -104,10 +106,12 @@ class StdioAgentLoopSidecarConnection implements AgentLoopSidecarConnection {
         try {
           yield JSON.parse(line);
         } catch (error) {
+          logCaughtError("agent/modules/transport/stdioAgentLoopSidecarConnection.StdioAgentLoopSidecarConnection.receive:106", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
           throw this.transportError("Sidecar stdout contains malformed NDJSON.", error);
         }
       }
     } catch (error) {
+      logCaughtError("agent/modules/transport/stdioAgentLoopSidecarConnection.StdioAgentLoopSidecarConnection.receive:110", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if (error instanceof Error && error.message.includes("Sidecar stdout contains malformed NDJSON.")) {
         throw error;
       }
@@ -204,7 +208,8 @@ async function write(
     stream.once("error", onError);
     try {
       stream.write(value, (error) => finish(error ? onFailure() : undefined));
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("agent/modules/transport/stdioAgentLoopSidecarConnection.write:207", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       finish(onFailure());
     }
   });

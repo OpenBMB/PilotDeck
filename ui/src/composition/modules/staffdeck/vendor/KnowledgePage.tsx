@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { logUiCatch } from "../../../../lib/catchLog";
 import { USER_CONTENT_ATTRIBUTES } from './FormalUserContent';
 import './FormalKnowledgeLayout.css';
 import type { HTMLAttributes, ReactNode } from 'react';
@@ -261,7 +262,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
           return fallback;
         });
       })
-      .catch(() => setModelConfigs([]));
+      .catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:252", __pilotdeckCaught); return  setModelConfigs([]); });
   }, [TENANT_ID, agentId, api, effectiveAgentId, hostCapabilities]);
 
   useEffect(() => {
@@ -328,6 +329,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       }
       setAgentScopeLoaded(true);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:330", error);
       clearKnowledgeViewState();
       notify.error(error instanceof Error ? error.message : '加载员工失败');
       setAgentScopeLoaded(true);
@@ -359,6 +361,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
           setPanelState((state) => ({ ...state, [key]: 'ready' }));
           return rows;
         } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:361", error);
           if (!isCurrentRefresh()) return null;
           const message = error instanceof Error ? error.message : '加载失败，请重试';
           setPanelErrors((errors) => ({ ...errors, [key]: message }));
@@ -398,6 +401,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
         await loadOkfConcepts(fallbackKnowledgeBaseId, false);
       }
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:400", error);
       if (isCurrentRefresh()) notify.error(error instanceof Error ? error.message : '刷新知识库失败');
     } finally {
       if (isCurrentRefresh()) setLoading(false);
@@ -417,6 +421,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       ]);
       setBuckets(rows);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:419", error);
       setBuckets([]);
       notify.error(error instanceof Error ? error.message : '加载内部索引失败');
     }
@@ -437,6 +442,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setOkfConcepts(rows);
       setOkfLintIssues([]);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:439", error);
       setOkfConcepts([]);
       if (hasApiErrorStatus(error, 404)) {
         setOkfLintIssues([]);
@@ -489,6 +495,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       });
       setSearchResult(response);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:491", error);
       notify.error(error instanceof Error ? error.message : '知识检索失败');
     } finally {
       setSearchLoading(false);
@@ -515,6 +522,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
         setImportSourceKnowledgeBases([]);
       }
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:517", error);
       notify.error(error instanceof Error ? error.message : '加载员工失败');
     }
   }
@@ -531,6 +539,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setImportSourceKnowledgeBases(activeRows);
       return activeRows;
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:533", error);
       notify.error(error instanceof Error ? error.message : '加载来源知识库失败');
       return [];
     }
@@ -566,6 +575,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setImportOpen(false);
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:568", error);
       notify.error(error instanceof Error ? error.message : '复制知识库失败');
     } finally {
       setImportLoading(false);
@@ -605,6 +615,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setOkfImportOpen(false);
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:607", error);
       notify.error(error instanceof Error ? error.message : '导入知识库备份包失败');
     } finally {
       setOkfImporting(false);
@@ -631,6 +642,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       window.URL.revokeObjectURL(url);
       notify.success('已导出知识库备份包');
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:633", error);
       notify.error(error instanceof Error ? error.message : '导出知识库备份包失败');
     }
   }
@@ -654,6 +666,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setOkfLintReportOpen(true);
       notify.success(result.issue_count ? `发现 ${result.issue_count} 个待处理建议` : '知识图谱检查通过');
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:656", error);
       notify.error(error instanceof Error ? error.message : '知识图谱检查失败');
     } finally {
       setOkfLoading(false);
@@ -694,6 +707,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       notify.success('已保存知识图谱');
       await loadOkfConcepts(selectedKnowledgeBase.id, false);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:696", error);
       notify.error(error instanceof Error ? error.message : '保存知识图谱失败');
     }
   }
@@ -724,6 +738,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       notify.success('已保存知识库');
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:726", error);
       notify.error(error instanceof Error ? error.message : '保存知识库失败');
     }
   }
@@ -739,6 +754,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       notify.success(active ? '已上线知识库' : '已下线知识库');
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:741", error);
       notify.error(error instanceof Error ? error.message : active ? '上线失败' : '下线失败');
     }
   }
@@ -758,6 +774,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setDeleteKbTarget(null);
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:760", error);
       notify.error(error instanceof Error ? error.message : '删除失败');
     }
   }
@@ -771,6 +788,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setVersionKnowledgeBase(row);
       setKnowledgeBaseVersions(versions);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:773", error);
       notify.error(error instanceof Error ? error.message : '加载版本失败');
     }
   }
@@ -785,6 +803,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       notify.success('已从广场同步');
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:787", error);
       notify.error(error instanceof Error ? error.message : '同步失败');
     }
   }
@@ -799,6 +818,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       notify.success('已发布到广场');
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:801", error);
       notify.error(error instanceof Error ? error.message : '推送失败');
     }
   }
@@ -815,6 +835,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       await openKnowledgeBaseVersions(versionKnowledgeBase);
       await refresh();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:817", error);
       notify.error(error instanceof Error ? error.message : '回滚失败');
     }
   }
@@ -855,6 +876,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       await refresh(effectiveAgentId, next);
       notify.success('已保存并重建知识索引');
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:857", error);
       notify.error(error instanceof Error ? error.message : '保存文档失败');
     } finally {
       setContentSaving(false);
@@ -873,6 +895,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
         Object.fromEntries(chunks.map((chunk) => [chunk.id, { content: chunk.content, summary: chunk.summary || '' }])),
       );
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:875", error);
       notify.error(error instanceof Error ? error.message : '加载引用来源失败');
     }
   }
@@ -897,6 +920,7 @@ export default function KnowledgeManagePage({ currentUser, onLogout }: Knowledge
       setEditingBucket(null);
       if (selectedDocument) await loadBuckets(selectedDocument, false);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:899", error);
       notify.error(error instanceof Error ? error.message : '保存知识内容失败');
     } finally {
       setContentSaving(false);
@@ -1719,7 +1743,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
         }
         setAgentScopeLoaded(true);
       })
-      .catch(() => {
+      .catch((__pilotdeckCaught) => { logUiCatch("ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1731", __pilotdeckCaught);
         if (active) setAgentScopeLoaded(true);
       });
     return () => {
@@ -1758,7 +1782,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
               void loadRecentJobs();
             }
           })
-          .catch(() => undefined);
+          .catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1749", __pilotdeckCaught); return  undefined; });
       });
     }, 1400);
     return () => window.clearInterval(timer);
@@ -1784,6 +1808,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       const rows = await api.get<KnowledgeBaseRead[]>(`/api/enterprise/knowledge-bases?tenant_id=${TENANT_ID}${suffix}`);
       setKnowledgeBases(rows);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1786", error);
       notify.error(error instanceof Error ? error.message : '加载知识库失败');
     }
   }
@@ -1799,7 +1824,8 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
         `/api/enterprise/knowledge/jobs?tenant_id=${TENANT_ID}${suffix}&limit=8`,
       );
       setJobs(Object.fromEntries(rows.map((job) => [job.id, job])));
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1802", __pilotdeckCaught);
       setJobs({});
     }
   }
@@ -1823,6 +1849,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       await refreshKnowledgeBases();
       notify.success('已创建知识库和入库任务');
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1825", error);
       notify.error(error instanceof Error ? error.message : '上传失败');
     }
   }
@@ -1837,6 +1864,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       setJobs((prev) => ({ ...prev, [next.id]: next }));
       notify.success(next.status === 'cancelled' ? '已取消入库任务' : '已发送取消请求');
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1839", error);
       notify.error(error instanceof Error ? error.message : '取消入库任务失败');
     } finally {
       setCancellingJobIds((current) => current.filter((id) => id !== job.id));
@@ -1866,6 +1894,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
           return;
         }
       } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1868", error);
         if (signal.aborted) return;
         if (attempt === 4) notify.warning(error instanceof Error ? error.message : '加载知识发现建议失败');
       }
@@ -1892,6 +1921,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       setPendingDiscoveries((current) => current.filter((entry) => entry.id !== item.id));
       await refreshKnowledgeBases();
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1894", error);
       notify.error(error instanceof Error ? error.message : '确认失败');
     }
   }
@@ -1902,6 +1932,7 @@ export function KnowledgeAddPage({ currentUser }: KnowledgePageProps = {}) {
       notify.success('已拒绝建议');
       setPendingDiscoveries((current) => current.filter((entry) => entry.id !== item.id));
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:1904", error);
       notify.error(error instanceof Error ? error.message : '拒绝失败');
     }
   }
@@ -3427,7 +3458,8 @@ function okfFrontmatterValue(markdown: string, key: string, fallback = '') {
   try {
     const parsed = JSON.parse(raw);
     return typeof parsed === 'string' ? parsed : String(parsed);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/KnowledgePage.tsx:3430", __pilotdeckCaught);
     return raw.replace(/^['"]|['"]$/g, '');
   }
 }

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -262,7 +263,8 @@ export default function RegionSelectionOverlay({
                 const capture = await captureTargetRegion(target, rect);
                 if (captureRequestRef.current !== requestId) return;
                 onCommit(capture);
-              } catch {
+              } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/RegionSelectionOverlay.tsx:265", __pilotdeckCaught);
                 if (captureRequestRef.current !== requestId) return;
                 setError(t('contentReference.regionSelection.captureFailed'));
                 setCapturing(false);

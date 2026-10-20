@@ -1,4 +1,6 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { AgentEventEmitter } from "../agent/protocol/events.js";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
 import { createDeterministicElicitationAnswerer } from "../agent/modules/interaction/index.js";
 import { CommandHookExecutor } from "../extension/hooks/execution/CommandHookExecutor.js";
 import { HttpHookExecutor } from "../extension/hooks/execution/HttpHookExecutor.js";
@@ -58,7 +60,7 @@ export type GatewaySessionInteractionFacade = Readonly<{
   ) => void): () => void;
 }>;
 
-/** The only scope effect owned by this bundle is the permission callback registration. */
+/** Scope owner for interaction registrations and the shared hook lifecycle. */
 export type SessionInteractionScope = {
   own(dispose: () => void | Promise<void>): unknown;
 };
@@ -92,6 +94,7 @@ export type SessionInteractionBundleOptions = {
  * durable interaction audit. Those state owners remain unchanged.
  */
 export class SessionInteractionBundle {
+  readonly moduleAssemblyRecords: readonly ModuleAssemblyRecord[];
   readonly policy: InteractionPolicy;
   readonly deadlinePolicy: InteractionDeadlinePolicy;
   readonly permission: PermissionDecisionPort;
@@ -102,6 +105,7 @@ export class SessionInteractionBundle {
   readonly interactionReconnect?: InteractionReconnectPort;
 
   private readonly hookRuntime: HookRuntime;
+  private readonly hookEventBus: HookExecutionEventBus;
   private readonly configChangeLifecycle?: LifecycleRuntime;
   private readonly fileChangedLifecycle?: LifecycleRuntime;
   private readonly gatewayPermissionCallback?: CallbackHookHandler;
@@ -142,7 +146,12 @@ export class SessionInteractionBundle {
           ],
         }
       : mergedHookSettings;
+    this.moduleAssemblyRecords = validateModuleAssembly(hookAssemblyRecords(options.sessionKey, {
+      configChange: Boolean(sdkConfigChangeHooks?.length),
+      fileChanged: Boolean(sdkFileChangedHooks?.length),
+    }));
     const hookEventBus = new HookExecutionEventBus();
+    this.hookEventBus = hookEventBus;
     const gatewayAsyncHookRegistration = options.gateway?.registerAsyncHook;
     const registerAsyncHook = gatewayAsyncHookRegistration && options.sdkHooks
       ? (registration: {
@@ -207,7 +216,7 @@ export class SessionInteractionBundle {
               changeType: update.previousContent === null ? "created" : "updated",
             },
             matchQuery: update.relativePath,
-          }).catch(() => {});
+          }).catch((caughtError: unknown) => { logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle:204", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: options?.sessionKey }));});
         },
       };
     }
@@ -242,7 +251,7 @@ export class SessionInteractionBundle {
             baseInput: { sessionId: options.sessionKey, transcriptPath: "", cwd: options.projectRoot },
             payload,
             matchQuery: hookEvent,
-          }).catch(() => {});
+          }).catch((caughtError: unknown) => { logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle:248", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: options?.sessionKey }));});
         },
         emitAgentEvent: (_type, payload) => {
           options.eventEmitter?.({
@@ -275,6 +284,34 @@ export class SessionInteractionBundle {
       throw new Error("SessionInteractionBundle is already attached.");
     }
     const disposers: Array<() => void | Promise<void>> = [];
+    let disposal: Promise<void> | undefined;
+    const dispose = (): Promise<void> => {
+      if (disposal) return disposal;
+      const cleanup: Promise<unknown>[] = [];
+      for (const unregister of [...disposers].reverse()) {
+        try {
+          cleanup.push(Promise.resolve(unregister()));
+        } catch (error) {
+          logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach.dispose:293", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
+          cleanup.push(Promise.reject(error));
+        }
+      }
+      for (const lifecycle of [this.lifecycle, this.configChangeLifecycle, this.fileChangedLifecycle]) {
+        if (!lifecycle) continue;
+        try {
+          cleanup.push(Promise.resolve(lifecycle.dispose()));
+        } catch (error) {
+          logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach.dispose:301", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
+          cleanup.push(Promise.reject(error));
+        }
+      }
+      disposal = Promise.allSettled(cleanup).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/SessionInteractionBundle.ts.settle:308", result.reason); return results; }).then((results) => {
+        this.hookEventBus.dispose();
+        const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+        if (failures.length) throw new AggregateError(failures.map((result) => result.reason), "Failed to drain session hooks.");
+      });
+      return disposal;
+    };
     try {
       if (this.gatewayPermissionCallback) {
         const registration = this.hookRuntime.getCallbackExecutor().register(
@@ -294,9 +331,8 @@ export class SessionInteractionBundle {
             },
             payload,
             matchQuery: "ConfigChange",
-          }).catch(() => {});
+          }).catch((caughtError: unknown) => { logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach:322", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));});
         }));
-        disposers.push(() => this.configChangeLifecycle!.dispose());
       }
       if (this.options.gateway?.registerSessionHookHandler) {
         disposers.push(this.options.gateway.registerSessionHookHandler((event, payload) => {
@@ -309,17 +345,68 @@ export class SessionInteractionBundle {
             },
             payload,
             matchQuery: event,
-          }).catch(() => {});
+          }).catch((caughtError: unknown) => { logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach:336", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));});
         }));
       }
-      if (this.fileChangedLifecycle) disposers.push(() => this.fileChangedLifecycle!.dispose());
-      for (const dispose of disposers) scope.own(dispose);
+      scope.own(dispose);
       this.attached = true;
     } catch (error) {
-      for (const dispose of disposers.reverse()) void dispose();
+      logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach:350", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
+      void dispose().catch((cleanupError: unknown) => {
+        logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach:351", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
+
+      });
       throw error;
     }
   }
+}
+
+function hookAssemblyRecords(
+  sessionKey: string,
+  selected: { configChange: boolean; fileChanged: boolean },
+): ModuleAssemblyRecord[] {
+  const busId = "session-hooks:event-bus";
+  const base = {
+    // These versions describe host assembly contracts, not peer negotiation.
+    contractVersion: "1", scope: { kind: "session" as const, id: sessionKey },
+    instancePolicy: "single" as const, requiredCapabilities: [], optionalCapabilities: [],
+    safetyCapabilities: [], alternatives: [], owner: "SessionInteractionBundle",
+    observation: {
+      tracking: "incomplete" as const, producer: "HookExecutionEventBus", entities: ["hook.execution"],
+      queryScope: "session-local subscription", gaps: "Live events only; no durable history or complete query.",
+    },
+  };
+  const records: ModuleAssemblyRecord[] = [{
+    ...base, moduleId: "hook-event-bus", instanceId: busId,
+    contract: "host.hook-event-bus", implementationId: "HookExecutionEventBus",
+    provides: [{ port: "hook-events", version: "1", methods: ["emit", "subscribe"], capabilities: ["shared-events"] }],
+    requires: [],
+    state: [{ entity: "hook.events", field: "subscriptions", kind: "ephemeral", source: "caller subscriptions", revision: "live", persistenceOwner: "none" }],
+    lifecycle: {
+      activate: "Construct before hook runtimes.", ready: "Synchronous construction.",
+      stopAccepting: "Unregister Gateway handlers and callback before runtime drains.",
+      drain: "Await every borrowing HookRuntime through the scope cleanup effect.",
+      dispose: "SessionInteractionBundle disposes bus after all runtime drains settle.",
+      rollback: "Failed scope attachment starts the same cleanup effect.",
+    },
+  }];
+  for (const role of ["main", ...(selected.configChange ? ["config-change"] : []), ...(selected.fileChanged ? ["file-changed"] : [])]) {
+    records.push({
+      ...base, moduleId: `session-hooks:${role}`, instanceId: `session-hooks:${role}`,
+      contract: "host.hook-runtime", implementationId: "HookRuntime",
+      provides: [{ port: "hook-runtime", version: "1", methods: ["run", "dispose"], capabilities: [] }],
+      requires: [{ providerId: busId, port: "hook-events", version: "1", methods: ["emit", "subscribe"] }],
+      state: [{ entity: `hook.runtime:${role}`, field: "inFlight", kind: "ephemeral", source: "admitted hook runs", revision: "runtime-local", persistenceOwner: "none" }],
+      lifecycle: {
+        activate: "Construct with the borrowed shared bus.", ready: "Synchronous HookRuntime construction.",
+        stopAccepting: "dispose seals HookRuntime admission synchronously.",
+        drain: "Await admitted runs and async callbacks before clearing registrations.",
+        dispose: "Release owned hook registries; shared bus remains owned by composition.",
+        rollback: "Scope attachment failure disposes every selected runtime, then the bus.",
+      },
+    });
+  }
+  return records;
 }
 
 function createSdkHookSettings(

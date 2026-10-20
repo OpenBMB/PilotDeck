@@ -5,7 +5,7 @@ import type {
   HookExecutionEventSubscription,
   PilotDeckHookExecutionEventHandler,
 } from "../../extension/hooks/events/HookExecutionEventBus.js";
-import { createHookInput } from "../../extension/hooks/protocol/input.js";
+import { copyHookExecutionIdentity, createHookInput } from "../../extension/hooks/protocol/input.js";
 import type { LifecycleDispatchInput, LifecycleDispatchResult } from "../protocol/payloads.js";
 import { emptyLifecycleDispatchResult } from "../protocol/payloads.js";
 
@@ -38,6 +38,7 @@ export class LifecycleRuntime {
   }
 
   async dispatch(input: LifecycleDispatchInput): Promise<LifecycleDispatchResult> {
+    const execution = copyHookExecutionIdentity(input.execution, input.baseInput);
     const hookInput = createHookInput(input.event, input.baseInput, input.payload);
     const hookResult = await this.hooks.run({
       event: input.event,
@@ -46,6 +47,7 @@ export class LifecycleRuntime {
       cwd: input.baseInput.cwd,
       env: input.env,
       signal: input.signal,
+      ...(execution ? { execution } : {}),
     });
 
     return {

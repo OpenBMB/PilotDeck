@@ -7,6 +7,7 @@ import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import { buildTurnEnvironment } from "../turn/TurnEnvironment.js";
 import type { AgentLoopInput } from "../loop/AgentLoopInput.js";
 import type { AuxiliaryModelPort, InteractionPort, PlanModePort, SubagentPort } from "../loop/AgentTurnCapabilities.js";
+import { copyHookExecutionIdentity } from "../../extension/hooks/protocol/input.js";
 
 export type ToolContextServices = Pick<PilotDeckToolRuntimeContext, "auditRecorder" | "fileHistory" | "fileUpdateNotifier"> & {
   planMode?: PlanModePort;
@@ -35,14 +36,22 @@ export class ToolContextBuilder implements ToolContextPort {
       canPrompt,
       ...(planDirectoryPath ? { planDirectoryPath } : {}),
     };
-    const auxiliaryModel = this.services.auxiliary?.forTurn?.({
-      sessionId: input.turn.sessionId,
-      turnId: input.turn.turnId,
-      projectPath: this.config.cwd,
-    }) ?? this.services.auxiliary;
+    const auxiliaryModel = this.bindAuxiliaryModel(input);
+    const identity = input.execution?.identity;
+    const execution = identity?.runId?.trim() && identity.operationId?.trim()
+      && input.turn.sessionId?.trim() && input.turn.turnId?.trim()
+      ? copyHookExecutionIdentity({
+        sessionId: input.turn.sessionId,
+        turnId: input.turn.turnId,
+        runId: identity.runId,
+        operationId: identity.operationId,
+        ...(identity.idempotencyKey === undefined ? {} : { idempotencyKey: identity.idempotencyKey }),
+      }, input.turn)
+      : undefined;
     return {
       sessionId: input.turn.sessionId,
       turnId: input.turn.turnId,
+      ...(execution ? { execution } : {}),
       // 文件历史按提交分组，同一提交内的编辑和写入可作为一批回退。
       messageId: input.turn.turnId,
       cwd: this.config.cwd,
@@ -112,4 +121,29 @@ export class ToolContextBuilder implements ToolContextPort {
     };
   }
 
+  private bindAuxiliaryModel(input: AgentLoopInput): AuxiliaryModelPort | undefined {
+    const model = this.services.auxiliary;
+    if (!model?.forExecution) {
+      return model?.forTurn?.({ sessionId: input.turn.sessionId, turnId: input.turn.turnId,
+        projectPath: this.config.cwd }) ?? model;
+    }
+    const identity = input.execution?.identity;
+    const { sessionId, turnId } = input.turn;
+    const runId = identity?.runId;
+    const operationId = identity?.operationId;
+    if (typeof sessionId !== "string" || !sessionId.trim() || typeof turnId !== "string" || !turnId.trim()
+      || typeof runId !== "string" || !runId.trim() || typeof operationId !== "string" || !operationId.trim()) {
+      return { stream() { throw new Error("Host auxiliary model requires a trusted execution binding."); } };
+    }
+    return model.forExecution({
+      sessionId, turnId, runId, operationId,
+      idempotencyKey: identity?.idempotencyKey,
+      operationDeadline: identity?.operationDeadline,
+      abortSignal: input.execution?.abortSignal,
+      workspaceId: input.execution?.workspaceId,
+      storageConfigVersion: input.execution?.storageConfigVersion,
+      invocationLogSink: input.host?.invocationLogSink,
+      runtimeCorrelation: input.host?.observation?.correlation,
+    });
+  }
 }

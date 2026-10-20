@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import { readFile } from "node:fs/promises";
 import { resolveGatewayTokenPath } from "../gateway/server/authToken.js";
 import {
@@ -168,6 +169,7 @@ async function runSettingsCommand(argv: string[]): Promise<void> {
     try {
       settings = JSON.parse(raw);
     } catch (error) {
+      logCaughtError("cli/sdkCli.runSettingsCommand:170", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw new Error(`Invalid settings JSON: ${error instanceof Error ? error.message : String(error)}`);
     }
     await updateSettings(connection, settings as Parameters<typeof updateSettings>[1]);
@@ -185,7 +187,7 @@ async function readConnection(argv: string[]): Promise<{ gatewayUrl: string; aut
   const authToken = readValue(argv, "--auth-token")
     ?? process.env.PILOTDECK_SDK_AUTH_TOKEN
     ?? process.env.PILOTDECK_TOKEN
-    ?? (await readFile(resolveGatewayTokenPath(), "utf8").catch(() => "")).trim();
+    ?? (await readFile(resolveGatewayTokenPath(), "utf8").catch((caughtError: unknown) => { logCaughtError("cli/sdkCli.readConnection.authToken:188", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ""; })).trim();
   if (!authToken) throw new Error("Gateway auth token is required. Set PILOTDECK_TOKEN or pass --auth-token.");
   return { gatewayUrl, authToken };
 }

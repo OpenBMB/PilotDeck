@@ -27,6 +27,12 @@ internal static class InstallPayload
     static string cancelFile;
     static int displayedProgress = -1;
 
+    static void LogCatch(string level, string operation, Exception error)
+    {
+        try { Console.Error.WriteLine("pilotdeck.catch level=" + level + " operation=" + operation + " error=" + error.GetType().Name); }
+        catch { /* Console is unavailable; do not recurse or replace the original result. */ }
+    }
+
     static void CheckCancellation()
     {
         if ((cancelFile != null && File.Exists(cancelFile)) || (owner != IntPtr.Zero && !IsWindow(owner)))
@@ -146,7 +152,11 @@ internal static class InstallPayload
             {
                 // Antivirus/indexers can briefly hold a freshly extracted file.
                 // Retry transient filesystem failures, never recursively copy.
-                if (!(error is IOException || error is UnauthorizedAccessException) || clock.Elapsed.TotalSeconds >= timeoutSeconds) throw;
+                if (!(error is IOException || error is UnauthorizedAccessException) || clock.Elapsed.TotalSeconds >= timeoutSeconds)
+                {
+                    LogCatch("warn", "installer.retryFileOperation.exhausted", error);
+                    throw;
+                }
                 Console.WriteLine(Text("Waiting for files to become available: ", "正在等待文件解除占用：") + error.Message);
                 Thread.Sleep(delay);
                 delay = Math.Min(1000, delay * 2);
@@ -190,6 +200,7 @@ internal static class InstallPayload
         }
         catch (Exception failure)
         {
+            LogCatch("warn", "installer.commit", failure);
             // Keep backups if restoration is blocked, so the user can recover.
             try
             {
@@ -200,6 +211,7 @@ internal static class InstallPayload
             }
             catch (Exception rollback)
             {
+                LogCatch("error", "installer.rollback", rollback);
                 throw new IOException("Commit and rollback failed. Recovery files: " + backup, new AggregateException(failure, rollback));
             }
             throw;
@@ -292,8 +304,9 @@ internal static class InstallPayload
             Status(Text("Finalizing installation: update cache and shortcuts...", "正在完成安装：更新缓存和快捷方式……"), 95);
             return 0;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException error)
         {
+            LogCatch("debug", "installer.cancel", error);
             Status(Text("Installation cancelled. Existing installation has not been changed.", "安装已取消，原有安装未被更改。"), null);
             return 1223; // ERROR_CANCELLED
         }
@@ -305,7 +318,7 @@ internal static class InstallPayload
             if (commitOnly && stage != null)
             {
                 try { File.WriteAllText(Path.Combine(stage, "install-error.log"), error.ToString()); }
-                catch { /* Keep the primary installation error. */ }
+                catch (Exception loggingError) { LogCatch("warn", "installer.writeErrorFile", loggingError); }
             }
             Status(Text("Installation failed. See details below.", "安装失败，请查看下方详情。"), null);
             return 1;

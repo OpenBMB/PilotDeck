@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useTranslation } from 'react-i18next';
 import React, { memo, useMemo, useCallback } from 'react';
 import type { Project } from '../../../types/app';
@@ -101,7 +102,8 @@ function toDisplayString(value: unknown, fallback = ''): string {
   if (value === undefined || value === null) return fallback;
   try {
     return typeof value === 'object' ? JSON.stringify(value) : String(value);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/ToolRenderer.tsx:104", __pilotdeckCaught);
     return fallback;
   }
 }
@@ -158,7 +160,8 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
     try {
       const rawData = mode === 'input' ? toolInput : toolResult;
       return typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/ToolRenderer.tsx:161", __pilotdeckCaught);
       return mode === 'input' ? toolInput : toolResult;
     }
   }, [mode, toolInput, toolResult]);

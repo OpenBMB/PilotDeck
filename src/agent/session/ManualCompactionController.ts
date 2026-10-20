@@ -1,16 +1,24 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import type { AgentContextRuntime, AutoCompactResult } from "../../context/index.js";
 import { createDurableContextRuntime } from "../modules/context/durableContextRuntime.js";
+import { isAgentLoopResultUnknownError } from "../modules/transport/operationLedger.js";
 import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
 import type { AgentTurnResult } from "../protocol/result.js";
 import type { AgentSessionEventRecorder } from "./AgentSessionEventRecorder.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import type { AgentControlBoundaryTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
 import type { CompactionResult } from "../../context/compaction/CompactionEngine.js";
+import type { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
+
+type ManualCompactionExecution = Pick<import("../modules/protocol.js").ModelExecutionContext,
+  "runId" | "operationId" | "idempotencyKey" | "operationDeadline" | "workspaceId" | "storageConfigVersion" | "invocationLogSink">;
 
 export type ManualCompactionRequest = {
   abortSignal: AbortSignal;
   turnId?: string;
+  execution?: ManualCompactionExecution;
+  observation?: RuntimeObservation;
 };
 
 export type ManualCompactionResult =
@@ -81,14 +89,25 @@ export class ManualCompactionController {
 
     try {
       throwIfAborted(request.abortSignal);
-      const compact = await this.context.tryAutoCompact({
+      const compactInput = {
         sessionId: this.options.sessionId,
         turnId,
-        trigger: "manual",
+        ...(request.execution ? {
+          execution: {
+            ...request.execution,
+            sessionId: this.options.sessionId,
+            turnId,
+            abortSignal: request.abortSignal,
+          },
+        } : {}),
+        trigger: "manual" as const,
         manualForce: true,
         messages: this.options.messages(),
         abortSignal: request.abortSignal,
-      });
+      };
+      const compact = request.observation
+        ? await request.observation.run(() => this.context!.tryAutoCompact!(compactInput))
+        : await this.context.tryAutoCompact(compactInput);
       throwIfAborted(request.abortSignal);
 
       if (compact.type === "skipped") {
@@ -116,12 +135,15 @@ export class ManualCompactionController {
         usage,
       };
     } catch (error) {
+      logCaughtError("src/agent/session/ManualCompactionController.ts:118 ManualCompactionController.compact", error, { turnId: turnId, sessionId: this.options.sessionId });
+      if (isUnknownExecutionResult(error)) throw error;
       const aborted = request.abortSignal.aborted;
       const message = errorMessage(error);
       // `tryAutoCompact` defers a successful compact lifecycle until its
       // replacement is written. Cancellation can arrive in that small window;
       // close the pending bracket before terminalizing this maintenance turn.
-      await this.options.recorder.failDeferredCompaction(this.options.sessionId, turnId, error).catch(() => {});
+      await this.options.recorder.failDeferredCompaction(this.options.sessionId, turnId, error).catch((caughtError: unknown) => {
+        logCaughtError("src/agent/session/ManualCompactionController.ts:124 ManualCompactionController.compact", caughtError, { turnId: turnId, sessionId: this.options.sessionId });});
       const result = aborted
         ? abortedTurnResult(this.options.sessionId, turnId, startedAt, this.now().toISOString())
         : failedTurnResult(this.options.sessionId, turnId, startedAt, this.now().toISOString(), message);
@@ -139,7 +161,8 @@ export class ManualCompactionController {
   ): Promise<void> {
     if (!this.options.transcript.recordCompactionReplacement) {
       const error = new Error("Transcript writer does not support atomic compaction replacement.");
-      await this.options.recorder.failDeferredCompaction(this.options.sessionId, turnId, error).catch(() => {});
+      await this.options.recorder.failDeferredCompaction(this.options.sessionId, turnId, error).catch((caughtError: unknown) => {
+        logCaughtError("src/agent/session/ManualCompactionController.ts:142 ManualCompactionController.persistReplacement", caughtError, { turnId: turnId, sessionId: this.options.sessionId });});
       throw error;
     }
     const boundary = compactBoundary(compact, result);
@@ -152,7 +175,10 @@ export class ManualCompactionController {
       );
       await this.options.recorder.commitDeferredCompaction(this.options.sessionId, turnId);
     } catch (error) {
-      await this.options.recorder.failDeferredCompaction(this.options.sessionId, turnId, error).catch(() => {});
+      logCaughtError("src/agent/session/ManualCompactionController.ts:154 ManualCompactionController.persistReplacement", error, { turnId: turnId, sessionId: this.options.sessionId });
+      if (isUnknownExecutionResult(error)) throw error;
+      await this.options.recorder.failDeferredCompaction(this.options.sessionId, turnId, error).catch((caughtError: unknown) => {
+        logCaughtError("src/agent/session/ManualCompactionController.ts:155 ManualCompactionController.persistReplacement", caughtError, { turnId: turnId, sessionId: this.options.sessionId });});
       throw error;
     }
   }
@@ -261,6 +287,11 @@ function failedTurnResult(
 function throwIfAborted(signal: AbortSignal): void {
   if (!signal.aborted) return;
   throw signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason ?? "manual compaction aborted"));
+}
+
+function isUnknownExecutionResult(error: unknown): boolean {
+  return isAgentLoopResultUnknownError(error)
+    || Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === "RESULT_UNKNOWN");
 }
 
 function errorMessage(error: unknown): string {

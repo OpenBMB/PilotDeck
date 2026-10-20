@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 import path from "node:path";
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -123,7 +124,7 @@ function isWriteDenied(relativePath: string): boolean {
 function safeRealpath(value: string): string | undefined {
   try {
     return realpathSync(value);
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.filesystem.pathSafety.safeRealpath.catch126", caughtError, {}, ["ENOENT", "ENOTDIR"]);
     return undefined;
   }
 }
@@ -137,7 +138,7 @@ function isManagedImAttachmentFile(realPath: string, context: PilotDeckToolRunti
 function isRegularFile(value: string): boolean {
   try {
     return statSync(value).isFile();
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.builtin.filesystem.pathSafety.isRegularFile.catch140", caughtError, {}, ["ENOENT", "ENOTDIR"]);
     return false;
   }
 }

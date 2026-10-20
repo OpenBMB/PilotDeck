@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import {
   createAgentEventBuffer,
@@ -75,6 +76,8 @@ import {
 } from "./SessionMcpRuntimeBundle.js";
 import { SessionToolCompositionBundle } from "./SessionToolCompositionBundle.js";
 import { SessionContextRuntimeBundle } from "./SessionContextRuntimeBundle.js";
+import { createSessionCompactionModelBinding } from "../agent/session/SessionCompactionModelBinding.js";
+import { createSessionMemoryModelBinding } from "../agent/session/SessionMemoryModelBinding.js";
 import { SessionFileHistoryBundle } from "./SessionFileHistoryBundle.js";
 import { SessionPlanTodoBundle } from "./SessionPlanTodoBundle.js";
 import { SessionGoalBundle } from "./SessionGoalBundle.js";
@@ -475,7 +478,8 @@ export class ProjectSessionRuntimeBundle {
         getModelMaxOutputTokens: (provider, model) => {
           try {
             return runtime.model.getCapabilities(provider, model).maxOutputTokens;
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose.baseDependencies:478", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
             return undefined;
           }
         },
@@ -483,7 +487,8 @@ export class ProjectSessionRuntimeBundle {
           try {
             const caps = runtime.model.getCapabilities(provider, model);
             return { maxContextTokens: caps.maxContextTokens, maxOutputTokens: caps.maxOutputTokens };
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose.baseDependencies:486", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
             return undefined;
           }
         },
@@ -491,7 +496,8 @@ export class ProjectSessionRuntimeBundle {
         getModelSupportsPromptCache: (provider, model) => {
           try {
             return runtime.model.getCapabilities(provider, model).supportsPromptCache;
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose.baseDependencies:494", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
             return undefined;
           }
         },
@@ -512,6 +518,8 @@ export class ProjectSessionRuntimeBundle {
       ) => {
         const agentModel = runtime.snapshot.config.agent.model;
         const caps = runtime.model.getCapabilities(agentModel.provider, agentModel.model);
+        const compactionModelBinding = createSessionCompactionModelBinding();
+        const memoryModelBinding = createSessionMemoryModelBinding();
         const sessionContext = new SessionContextRuntimeBundle({
           sessionKey: context.sessionKey,
           projectKey: context.projectKey,
@@ -525,7 +533,8 @@ export class ProjectSessionRuntimeBundle {
           compaction: runtime.compaction,
           testOnAutomaticCompactionTrigger: this.options.testOnAutomaticCompactionTrigger,
           promptCacheCoordinator: runtime.promptCacheCoordinator,
-          model: runtime.router,
+          compactionModelBinding,
+          memoryModelBinding,
           tokenAccounting: runtime.tokenAccounting,
           lifecycle,
           modelProvider: agentModel.provider,
@@ -564,8 +573,8 @@ export class ProjectSessionRuntimeBundle {
               return new McpRuntime(specs, { clientOptions: { fetch: executionWorld.network?.fetch ?? (async () => { throw new Error("Subagent session network denied"); }) } });
             },
           } : {}),
-          createContext: (definition) => {
-            if (definition.memory !== "disabled" && definition.skills === undefined) return undefined;
+          createContext: (definition, options) => {
+            if (!options?.compactionModelBinding && !options?.memoryModelBinding && definition.memory !== "disabled" && definition.skills === undefined) return undefined;
             return new SessionContextRuntimeBundle({
               sessionKey: context.sessionKey,
               projectKey: context.projectKey,
@@ -585,7 +594,8 @@ export class ProjectSessionRuntimeBundle {
               compaction: runtime.compaction,
               testOnAutomaticCompactionTrigger: this.options.testOnAutomaticCompactionTrigger,
               promptCacheCoordinator: runtime.promptCacheCoordinator,
-              model: runtime.router,
+              compactionModelBinding: options?.compactionModelBinding,
+              memoryModelBinding: options?.memoryModelBinding,
               tokenAccounting: runtime.tokenAccounting,
               lifecycle,
               modelProvider: agentModel.provider,
@@ -651,6 +661,8 @@ export class ProjectSessionRuntimeBundle {
           : undefined;
         return sessionContext.hydrateToolResultReferences(replayTranscriptEntries([...entries]).messages).then(() => ({
           context: sessionContext.context,
+          compactionModelBinding,
+          memoryModelBinding,
           ownedContext: true,
           promptContributions: sessionContext.promptContributions,
           fileHistory,
@@ -714,7 +726,8 @@ export class ProjectSessionRuntimeBundle {
         configureContinuableSubagents,
       };
     } catch (error) {
-      await resources.release().catch(() => undefined);
+      logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose:716", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+      await resources.release().catch((caughtError: unknown) => { logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose:717", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey })); return undefined; });
       throw error;
     }
   }

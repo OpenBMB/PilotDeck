@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { renderAsync } from 'docx-preview';
 import { useTranslation } from 'react-i18next';
@@ -143,7 +144,7 @@ export default function DocxBuiltinPreview({
         setOutline(findOutlineItems(container));
         setRendered(true);
       })
-      .catch((error) => {
+      .catch((error) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/DocxBuiltinPreview.tsx:129", error);
         if (!cancelled) {
           onErrorRef.current(error instanceof Error ? error : new Error(String(error)));
         }

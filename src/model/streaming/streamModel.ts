@@ -10,6 +10,7 @@ import { validateModelRequest } from "../request/validateModelRequest.js";
 import type {
   CanonicalModelEvent,
   CanonicalModelRequest,
+  CanonicalUsageMode,
   ModelConfig,
   ModelProtocol,
   ProviderConfig,
@@ -18,24 +19,34 @@ import { isPrematureStreamCloseMessage, ModelProviderError, parseRetryAfterHeade
 import { createStreamNormalizerState, normalizeStreamEvent } from "./normalizeStreamEvent.js";
 import { createGoogleStreamState, normalizeGoogleStreamEvent } from "../providers/google/stream.js";
 import { normalizeProviderBaseUrl } from "../normalizeProviderBaseUrl.js";
-import { buildProviderChatEndpointCandidates, isExpectedProviderResponseShape } from "../providerEndpoint.js";
+import { buildProviderChatEndpointCandidates } from "../providerEndpoint.js";
 import { StreamingCheckpointManager } from "./StreamingCheckpoint.js";
-import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
+import { isProvenUnsent, unknownModelResult } from "./transportRetrySafety.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
 import { createNativeRetryPolicy, type RetryPolicy } from "../policy/index.js";
 import type { InvocationLogContext, ModelInvocationLogSink } from "../../storage/invocationStorage.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import type { ModelAttemptAccounting } from "../protocol/accounting.js";
+import { markModelCleanupFailure } from "./cleanupErrorSource.js";
+import { logCatch } from "../../telemetry/catchLog.js";
+import { applyCanonicalUsage } from "./usageMode.js";
 
 export type ModelTransport = typeof fetch;
 
 export type ModelRuntimeOptions = {
+  /** Explicit consumer selection; absent keeps legacy usage semantics. */
+  usageMode?: CanonicalUsageMode;
+  /** Host-local registry admission; never a wire or persistent identity. */
+  expectedProviderGeneration?: number;
   fetch?: ModelTransport;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
   streamTimeoutMs?: number;
   onRetryProgress?: (progress: ModelStreamRetryProgress) => void;
   retryPolicy?: RetryPolicy;
+  /** Local execution facts, delivered once after the native call closes. */
+  onTransportAccounting?: (attempts: readonly ModelAttemptAccounting[]) => void;
   /** Gateway-owned raw provider audit; staging is synchronous before send. */
   invocation?: {
     context: InvocationLogContext;
@@ -79,11 +90,20 @@ export async function complete(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ) {
+  const scope = transportAccountingScope(options);
+  try { return (await completeNative(request, config, scope.options)).response; }
+  catch (error) { logCatch(options.signal?.aborted ? "debug" : "error", "model.complete", error, { providerId: request.provider }); scope.failed(error); throw error; }
+  finally { scope.publish(); }
+}
+
+async function completeNative(
+  request: CanonicalModelRequest,
+  config: ModelConfig,
+  options: ModelRuntimeOptions = {},
+) {
   const nonStreamingRequest = { ...request, stream: false };
   const { provider } = validateModelRequest(nonStreamingRequest, config);
-  // `complete()` historically used a linear request retry delay. Streaming
-  // keeps the shared jittered policy because continuation/reconnect retries
-  // intentionally retain that behavior.
+  // Preserve the existing backoff and limit for proven preconnect failures.
   const retryPolicy = options.retryPolicy ?? createNativeRetryPolicy({
     defaultMaxRetries: DEFAULT_REQUEST_MAX_RETRIES,
     defaultJitter: 0,
@@ -101,13 +121,15 @@ export async function complete(
           nonStreamingRequest,
           options,
         );
-        throwIfAborted(options.signal);
         const parsed = parseCompleteResponse(provider, raw);
+        invocation.usage = parsed.usage;
+        throwIfAborted(options.signal);
         finishInvocation(invocation, options, "success", JSON.stringify(raw), undefined, undefined, true);
-        return parsed;
+        return { response: parsed, invocation };
       } catch (error) {
+        logCatch(options.signal?.aborted ? "debug" : "warn", "model.complete.google_attempt", error, { providerId: provider.id });
         finishInvocation(invocation, options, "transport_error", undefined, undefined, error);
-        if (attempt < maxRetries && isRetryableRequestError(error)) {
+        if (attempt < maxRetries && isProvenUnsent(error)) {
           const { delayMs } = retryPolicy.decide({ provider, kind: "request", attempt });
           console.warn(
             `[PilotDeck] complete() retry: ${(error as Error).message} ` +
@@ -116,7 +138,7 @@ export async function complete(
           await delay(delayMs, options.signal);
           continue;
         }
-        throw error;
+        throw terminalTransportError(provider, error);
       }
     }
 
@@ -124,10 +146,11 @@ export async function complete(
     const invocation = beginInvocation(options, provider, nonStreamingRequest.model, false, body, attempt + 1);
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal);
+      response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
     } catch (error) {
+      logCatch(options.signal?.aborted ? "debug" : "warn", "model.complete.request", error, { providerId: provider.id });
       finishInvocation(invocation, options, "transport_error", undefined, undefined, error);
-      if (attempt < maxRetries && isRetryableRequestError(error)) {
+      if (attempt < maxRetries && isProvenUnsent(error)) {
         const { delayMs } = retryPolicy.decide({ provider, kind: "request", attempt });
         console.warn(
           `[PilotDeck] complete() retry: ${(error as Error).message} ` +
@@ -136,15 +159,22 @@ export async function complete(
         await delay(delayMs, options.signal);
         continue;
       }
-      throw error;
+      throw terminalTransportError(provider, error);
     }
 
     if (!response.ok) {
-      const rawText = await response.text();
+      let rawText: string;
+      try {
+        rawText = await response.text();
+      } catch (error) {
+        logCatch(options.signal?.aborted ? "debug" : "warn", "model.complete.error_body", error, { providerId: provider.id });
+        finishInvocation(invocation, options, "transport_error", undefined, response.status, error);
+        throw terminalTransportError(provider, error);
+      }
       const raw = parseRawJson(rawText);
       finishInvocation(invocation, options, "provider_error", rawText, response.status, undefined, false);
       throw new ModelProviderError(
-        normalizeModelError(provider.id, provider.protocol, raw, response.status),
+        terminalHttpError(normalizeModelError(provider.id, provider.protocol, raw, response.status)),
       );
     }
 
@@ -152,11 +182,13 @@ export async function complete(
     try {
       rawText = await readCompleteResponseText(response, options.signal, provider.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
       const parsed = parseCompleteResponse(provider, JSON.parse(rawText));
+      invocation.usage = parsed.usage;
       finishInvocation(invocation, options, "success", rawText, response.status, undefined, true);
-      return parsed;
+      return { response: parsed, invocation };
     } catch (error) {
+      logCatch(options.signal?.aborted ? "debug" : "error", "model.complete.response", error, { providerId: provider.id });
       finishInvocation(invocation, options, error instanceof ModelProviderError ? "provider_error" : "transport_error", rawText, response.status, error, false);
-      throw error;
+      throw terminalTransportError(provider, error);
     }
   }
 
@@ -170,26 +202,46 @@ export async function* streamModel(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ): AsyncIterable<CanonicalModelEvent> {
+  const scope = transportAccountingScope(options);
+  try { yield* streamNative(request, config, scope.options); }
+  catch (error) { logCatch(options.signal?.aborted ? "debug" : "error", "model.stream", error, { providerId: request.provider }); scope.failed(error); throw error; }
+  finally { scope.publish(); }
+}
+
+async function* streamNative(
+  request: CanonicalModelRequest,
+  config: ModelConfig,
+  options: ModelRuntimeOptions = {},
+): AsyncIterable<CanonicalModelEvent> {
   // 内部事件流不等于 provider 的网络流；不支持 streaming 的模型走完整请求。
   const { provider, model } = validateModelRequest({ ...request, stream: false }, config);
   if (request.stream === false || !model.capabilities.supportsStreaming) {
     const completeRequest = { ...request, stream: false };
     throwIfAborted(options.signal);
-    yield {
-      type: "request_started", provider: provider.id, model: request.model,
-      providerBaseUrl: normalizeProviderBaseUrl(provider.url),
-      requestFingerprint: requestFingerprint(completeRequest), metadata: request.metadata,
-    };
-    const response = await complete(completeRequest, config, options);
+    if (!options.usageMode) {
+      yield {
+        type: "request_started", provider: provider.id, model: request.model,
+        providerBaseUrl: normalizeProviderBaseUrl(provider.url),
+        requestFingerprint: requestFingerprint(completeRequest), metadata: request.metadata,
+      };
+    }
+    const { response, invocation } = await completeNative(completeRequest, config, options);
     throwIfAborted(options.signal);
-    yield* modelResponseEvents(response);
+    if (options.usageMode) {
+      yield {
+        type: "request_started", attemptId: invocation.requestId, provider: provider.id, model: request.model,
+        providerBaseUrl: normalizeProviderBaseUrl(provider.url),
+        requestFingerprint: requestFingerprint(completeRequest), metadata: request.metadata,
+      };
+    }
+    yield* negotiatedResponseEvents(response, options, invocation);
     return;
   }
   const streamingRequest = { ...request, stream: true };
   const retryPolicy = options.retryPolicy ?? createNativeRetryPolicy({ defaultMaxRetries: DEFAULT_STREAM_MAX_RETRIES });
   const maxRetries = retryPolicy.decide({ provider, kind: "stream", attempt: 0 }).maxRetries;
 
-  let currentRequest = streamingRequest;
+  const currentRequest = streamingRequest;
   const checkpoint = new StreamingCheckpointManager();
 
   if (provider.protocol === "google") {
@@ -206,16 +258,18 @@ export async function* streamModel(
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
+    const body = buildModelRequest(currentRequest, config);
+    const invocation = beginInvocation(options, provider, currentRequest.model, true, body, attempt + 1);
     yield {
       type: "request_started",
+      ...(options.usageMode ? { attemptId: invocation.requestId } : {}),
       provider: provider.id,
       model: currentRequest.model,
       providerBaseUrl: normalizeProviderBaseUrl(provider.url),
       requestFingerprint: requestFingerprint(currentRequest),
       metadata: currentRequest.metadata,
     };
-    const body = buildModelRequest(currentRequest, config);
-    const invocation = beginInvocation(options, provider, currentRequest.model, true, body, attempt + 1);
+    throwIfAborted(options.signal);
     if (process.env.PILOTDECK_DUMP_REQUEST === "1") {
       const fs = await import("node:fs");
       const os = await import("node:os");
@@ -228,8 +282,9 @@ export async function* streamModel(
     try {
       response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options);
     } catch (error) {
+      logCatch(options.signal?.aborted ? "debug" : "warn", "model.stream.request", error, { providerId: provider.id });
       finishInvocation(invocation, options, "transport_error", undefined, undefined, error);
-      if (attempt < maxRetries && isRetryableStreamError(error)) {
+      if (attempt < maxRetries && isProvenUnsent(error)) {
         const delayMs = retryPolicy.decide({ provider, kind: "stream", attempt }).delayMs;
         emitModelRetryProgress(options, "network_error", attempt, maxRetries, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
@@ -242,11 +297,18 @@ export async function* streamModel(
         };
         return;
       }
-      throw error;
+      throw terminalTransportError(provider, error);
     }
 
     if (!response.ok) {
-      const rawText = await response.text();
+      let rawText: string;
+      try {
+        rawText = await response.text();
+      } catch (error) {
+        logCatch(options.signal?.aborted ? "debug" : "warn", "model.stream.error_body", error, { providerId: provider.id });
+        finishInvocation(invocation, options, "transport_error", undefined, response.status, error);
+        throw terminalTransportError(provider, error);
+      }
       const raw = parseRawJson(rawText);
       finishInvocation(invocation, options, "provider_error", rawText, response.status, undefined, false);
       const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
@@ -256,12 +318,6 @@ export async function* streamModel(
           error.retryAfterMs = headerMs;
         }
       }
-      if (error.retryable && attempt < maxRetries) {
-        const delayMs = retryPolicy.decide({ provider, kind: "stream", attempt, retryAfterMs: error.retryAfterMs }).delayMs;
-        emitModelRetryProgress(options, retryReasonForError(error.code), attempt, maxRetries, delayMs, provider, currentRequest.model);
-        await delay(delayMs, options.signal);
-        continue;
-      }
       if (error.retryable && checkpoint.interruption().phase !== "empty") {
         yield {
           type: "error",
@@ -269,7 +325,7 @@ export async function* streamModel(
         };
         return;
       }
-      yield { type: "error", error };
+      yield { type: "error", error: terminalHttpError(error) };
       return;
     }
 
@@ -277,7 +333,7 @@ export async function* streamModel(
       finishInvocation(invocation, options, "incomplete", undefined, response.status, undefined, false);
       yield {
         type: "error",
-        error: normalizeModelError(provider.id, provider.protocol, new Error("Missing response body.")),
+        error: unknownModelResult(normalizeModelError(provider.id, provider.protocol, new Error("Missing response body."))),
       };
       return;
     }
@@ -302,8 +358,9 @@ export async function* streamModel(
         decodedRawResponse = await readCompleteResponseText(response, options.signal, streamIdleTimeoutMs);
         rawResponseBytes = Buffer.byteLength(decodedRawResponse);
         const parsed = parseCompleteResponse(provider, JSON.parse(decodedRawResponse));
+        invocation.usage = parsed.usage;
         finishInvocation(invocation, options, "success", decodedRawResponse, response.status, undefined, true, rawResponseBytes);
-        yield* modelResponseEvents(parsed);
+        yield* negotiatedResponseEvents(parsed, options, invocation);
         return;
       }
       for await (const sseEvent of readServerSentEvents(response.body, options.signal, streamIdleTimeoutMs, (chunk) => {
@@ -316,7 +373,9 @@ export async function* streamModel(
           sawCompletionSentinel = true;
           continue;
         }
-        for (const event of normalizeStreamEvent(provider.protocol, sseEvent.data, state)) {
+        const normalized = normalizeStreamEvent(provider.protocol, sseEvent.data, state)
+          .map(event => annotateUsageEvent(event, options, invocation));
+        for (const event of normalized) {
           if (event.type === "message_end") {
             sawCompletionSentinel = true;
           }
@@ -335,31 +394,7 @@ export async function* streamModel(
       streamCompleted = true;
       finishInvocation(invocation, options, "success", getRawResponse(), response.status, undefined, true, rawResponseBytes);
     } catch (error) {
-      if (
-        attempt < maxRetries &&
-        isRetryableStreamError(error) &&
-        checkpoint.canContinueText()
-      ) {
-        finishInvocation(invocation, options, "incomplete", getRawResponse(), response.status, error, false, rawResponseBytes);
-        currentRequest = buildLiteLLMContinuationRequest(currentRequest, checkpoint.get().partialText);
-        const delayMs = retryPolicy.decide({ provider, kind: "stream", attempt, retryAfterMs: retryAfterMsForError(error) }).delayMs;
-        emitModelRetryProgress(options, "continuation", attempt, maxRetries, delayMs, provider, currentRequest.model);
-        await delay(delayMs, options.signal);
-        continue;
-      }
-
-      if (
-        isRetryableStreamError(error) &&
-        attempt < maxRetries &&
-        checkpoint.interruption().phase === "empty"
-      ) {
-        finishInvocation(invocation, options, "incomplete", getRawResponse(), response.status, error, false, rawResponseBytes);
-        const delayMs = retryPolicy.decide({ provider, kind: "stream", attempt, retryAfterMs: retryAfterMsForError(error) }).delayMs;
-        emitModelRetryProgress(options, retryReasonForThrownError(error), attempt, maxRetries, delayMs, provider, currentRequest.model);
-        await delay(delayMs, options.signal);
-        continue;
-      }
-
+      logCatch(options.signal?.aborted ? "debug" : "warn", "model.stream.events", error, { providerId: provider.id });
       if (isRetryableStreamError(error)) {
         finishInvocation(invocation, options, "incomplete", getRawResponse(), response.status, error, false, rawResponseBytes);
         yield {
@@ -369,7 +404,9 @@ export async function* streamModel(
         return;
       }
       finishInvocation(invocation, options, "transport_error", getRawResponse(), response.status, error, false, rawResponseBytes);
-      throw error;
+      throw terminalTransportError(provider, error);
+    } finally {
+      finishInvocation(invocation, options, "incomplete", getRawResponse(), response.status, undefined, false, rawResponseBytes);
     }
 
     if (streamCompleted) {
@@ -384,12 +421,15 @@ async function sendGoogleCompleteRequest(
   options: ModelRuntimeOptions,
 ): Promise<unknown> {
   try {
+    throwIfAborted(options.signal);
     const body = withGoogleAbortSignal(buildModelRequest(request, {
       providers: { [provider.id]: provider },
     }) as Record<string, unknown>, options.signal);
     const client = (options.googleClientFactory ?? createGoogleClient)(provider);
+    markTransportSend(options);
     return await client.models.generateContent(body as unknown as GoogleRequestBody);
   } catch (error) {
+    logCatch(options.signal?.aborted ? "debug" : "warn", "model.google.complete", error, { providerId: provider.id });
     throwIfGoogleAbort(error, options.signal);
     throw toProviderError(provider, error);
   }
@@ -407,23 +447,31 @@ async function* streamGoogleProviderRequest(params: {
 
   for (let attempt = 0; attempt <= params.maxRetries; attempt++) {
     throwIfAborted(params.options.signal);
-    yield {
-      type: "request_started",
-      provider: params.provider.id,
-      model: currentRequest.model,
-      providerBaseUrl: normalizeProviderBaseUrl(params.provider.url),
-      requestFingerprint: requestFingerprint(currentRequest),
-      metadata: currentRequest.metadata,
-    };
     const streamAbort = new AbortController();
     const detachAbort = params.options.signal ? forwardAbort(params.options.signal, streamAbort) : undefined;
     let invocation: InvocationAttempt | undefined;
     let rawResponse = "";
+    let stream: AsyncGenerator<import("@google/genai").GenerateContentResponse> | undefined;
+    let pendingStream: Promise<AsyncGenerator<import("@google/genai").GenerateContentResponse>> | undefined;
+    let streamDrained = false;
+    let sawTerminalEvent = false;
+    let failed = false;
+    let primaryError: unknown;
     try {
       const body = withGoogleAbortSignal(buildModelRequest(currentRequest, {
         providers: { [params.provider.id]: params.provider },
       }) as Record<string, unknown>, streamAbort.signal);
       invocation = beginInvocation(params.options, params.provider, currentRequest.model, true, body, attempt + 1);
+      yield {
+        type: "request_started",
+        ...(params.options.usageMode ? { attemptId: invocation.requestId } : {}),
+        provider: params.provider.id,
+        model: currentRequest.model,
+        providerBaseUrl: normalizeProviderBaseUrl(params.provider.url),
+        requestFingerprint: requestFingerprint(currentRequest),
+        metadata: currentRequest.metadata,
+      };
+      throwIfAborted(params.options.signal);
       if (process.env.PILOTDECK_DUMP_REQUEST === "1") {
         const fs = await import("node:fs");
         const os = await import("node:os");
@@ -442,30 +490,36 @@ async function* streamGoogleProviderRequest(params: {
       });
       const streamIdleTimeoutMs = resolveStreamIdleTimeout(params.provider, params.options);
       const abortForIdleTimeout = (error: StreamIdleTimeoutError) => streamAbort.abort(error);
-      const stream = await withIdleTimeout(
-        () => client.models.generateContentStream(body as unknown as GoogleRequestBody),
+      throwIfAborted(params.options.signal);
+      markTransportSend(params.options);
+      pendingStream = client.models.generateContentStream(body as unknown as GoogleRequestBody);
+      stream = await withIdleTimeout(
+        () => pendingStream!,
         streamIdleTimeoutMs,
         params.options.signal,
         abortForIdleTimeout,
       );
+      const activeStream = stream;
       const state = createGoogleStreamState();
-      let sawTerminalEvent = false;
       const streamGuard = createStreamGuard(params.provider);
 
       while (true) {
         const { value: chunk, done } = await withIdleTimeout(
-          () => stream.next(),
+          () => activeStream.next(),
           streamIdleTimeoutMs,
           params.options.signal,
           abortForIdleTimeout,
         );
         if (done) {
+          streamDrained = true;
           break;
         }
         rawResponse += JSON.stringify(chunk);
+        const normalized = normalizeGoogleStreamEvent(chunk, state)
+          .map(event => invocation ? annotateUsageEvent(event, params.options, invocation) : event);
         throwIfAborted(params.options.signal);
         streamGuard.checkDuration();
-        for (const event of normalizeGoogleStreamEvent(chunk, state)) {
+        for (const event of normalized) {
           const terminalEvent = event.type === "message_end" || event.type === "error";
           if (terminalEvent) {
             sawTerminalEvent = true;
@@ -477,7 +531,6 @@ async function* streamGoogleProviderRequest(params: {
           params.checkpoint.onEvent(event);
           yield event;
           if (terminalEvent) {
-            void stream.return(undefined).catch(() => undefined);
             finishInvocation(invocation, params.options, "success", rawResponse, undefined, undefined, event.type === "message_end");
             return;
           }
@@ -491,26 +544,17 @@ async function* streamGoogleProviderRequest(params: {
       finishInvocation(invocation, params.options, "success", rawResponse, undefined, undefined, true);
       return;
     } catch (error) {
+      logCatch(params.options.signal?.aborted ? "debug" : "warn", "model.google.stream", error, { providerId: params.provider.id });
+      failed = true;
+      primaryError = params.options.signal?.aborted ? createAbortError(params.options.signal.reason) : error;
       throwIfGoogleAbort(error, params.options.signal);
       const providerError = toProviderError(params.provider, error);
       finishInvocation(invocation, params.options, "incomplete", rawResponse, undefined, error, false);
       const retryable = isRetryableGoogleStreamError(providerError, error);
       if (
+        isProvenUnsent(error) &&
         attempt < params.maxRetries &&
-        retryable &&
-        params.checkpoint.canContinueText()
-      ) {
-        currentRequest = buildLiteLLMContinuationRequest(currentRequest, params.checkpoint.get().partialText);
-        const delayMs = params.retryPolicy.decide({ provider: params.provider, kind: "stream", attempt }).delayMs;
-        emitModelRetryProgress(params.options, "continuation", attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
-        await delay(delayMs, params.options.signal);
-        continue;
-      }
-
-      if (
-        retryable &&
-        attempt < params.maxRetries &&
-        params.checkpoint.interruption().phase === "empty"
+        rawResponse.length === 0
       ) {
         const delayMs = params.retryPolicy.decide({ provider: params.provider, kind: "stream", attempt }).delayMs;
         emitModelRetryProgress(params.options, "network_error", attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
@@ -520,13 +564,40 @@ async function* streamGoogleProviderRequest(params: {
 
       yield {
         type: "error",
-        error: retryable
-          ? streamInterruptionError(params.provider, providerError, params.checkpoint)
-          : providerError.error,
+        error: rawResponse.length === 0 && isProvenUnsent(error) ? { ...providerError.error, retryable: false }
+          : retryable ? streamInterruptionError(params.provider, providerError, params.checkpoint)
+            : unknownModelResult(providerError.error),
       };
       return;
     } finally {
-      detachAbort?.();
+      try {
+        if (!stream && pendingStream) {
+          // SDK initialization can resolve after the idle watchdog rejects.
+          // Keep ownership until the late iterator has also been closed.
+          streamAbort.abort();
+          try { stream = await pendingStream; } catch (error) { logCatch("debug", "model.google.stream.late_initialization", error, { providerId: params.provider.id }); }
+        }
+        if (stream && !streamDrained) {
+          streamAbort.abort();
+          let next = await stream.return(undefined);
+          while (!next.done) {
+            for (const rawEvent of normalizeGoogleStreamEvent(next.value, createGoogleStreamState())) {
+              if (invocation) annotateUsageEvent(rawEvent, params.options, invocation);
+            }
+            next = await stream.next();
+          }
+        }
+      } catch (error) {
+        logCatch("error", "model.google.stream.cleanup", error, { providerId: params.provider.id });
+        if (failed && error !== primaryError) {
+          throw new AggregateError([primaryError, error], "Google stream reading and cleanup failed.", { cause: primaryError });
+        }
+        throw error;
+      } finally {
+        finishInvocation(invocation, params.options, sawTerminalEvent ? "success" : "incomplete",
+          rawResponse, undefined, undefined, sawTerminalEvent);
+        detachAbort?.();
+      }
     }
   }
 }
@@ -570,9 +641,25 @@ function streamInterruptionError(
 ): import("../protocol/errors.js").CanonicalModelError {
   const providerError = toProviderError(provider, error).error;
   return {
-    ...providerError,
+    ...unknownModelResult(providerError),
     streamInterruption: checkpoint.interruption(),
   };
+}
+
+function terminalTransportError(provider: ProviderConfig, error: unknown): ModelProviderError {
+  if (isAbortError(error)) throw error;
+  if (error instanceof AggregateError) throw error;
+  if (!(error instanceof ModelProviderError) && !isRetryableStreamError(error) && !(error instanceof SyntaxError)) throw error;
+  const normalized = toProviderError(provider, error).error;
+  return new ModelProviderError(isProvenUnsent(error)
+    ? { ...normalized, retryable: false }
+    : unknownModelResult(normalized));
+}
+
+function terminalHttpError(error: import("../protocol/errors.js").CanonicalModelError) {
+  return error.status !== undefined && error.status >= 500
+    || error.status === 408
+    ? unknownModelResult(error) : { ...error, retryable: false };
 }
 
 function extractStatus(error: unknown): number | undefined {
@@ -592,28 +679,6 @@ function extractStatus(error: unknown): number | undefined {
     }
   }
   return undefined;
-}
-
-function isRetryableRequestError(error: unknown): boolean {
-  if (isAbortError(error)) return false;
-  if (error instanceof ModelProviderError) {
-    return error.error.retryable || isPrematureStreamCloseMessage(error.error.message);
-  }
-  if (error instanceof Error) {
-    const msg = error.message.toLowerCase();
-    return (
-      msg.includes("network") ||
-      msg.includes("econnreset") ||
-      msg.includes("socket hang up") ||
-      msg.includes("fetch failed") ||
-      msg.includes("timeout") ||
-      msg.includes("etimedout") ||
-      msg.includes("epipe") ||
-      msg.includes("econnrefused") ||
-      isPrematureStreamCloseMessage(error.message)
-    );
-  }
-  return false;
 }
 
 function isRetryableStreamError(error: unknown): boolean {
@@ -652,21 +717,6 @@ function isRetryableStreamError(error: unknown): boolean {
   return false;
 }
 
-
-function retryAfterMsForError(error: unknown): number | undefined {
-  return error instanceof ModelProviderError ? error.error.retryAfterMs : undefined;
-}
-
-function retryReasonForThrownError(error: unknown): ModelStreamRetryProgress["reason"] {
-  if (error instanceof ModelProviderError) {
-    return retryReasonForError(error.error.code);
-  }
-  return "network_error";
-}
-
-function retryReasonForError(code: string): ModelStreamRetryProgress["reason"] {
-  return code === "server_error" ? "server_error" : "network_error";
-}
 
 function emitModelRetryProgress(
   options: ModelRuntimeOptions,
@@ -770,14 +820,25 @@ async function sendProviderRequest(
   const finalBody = sanitizeProviderBody({ ...(body as Record<string, unknown>), ...provider.extraBody });
 
   try {
+    throwIfAborted(signal);
     const fetchOptions: RequestInit = {
       method: "POST",
       headers: buildProviderHeaders(provider, finalBody),
       body: JSON.stringify(finalBody),
       signal: controller.signal,
     };
-    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs);
+    const endpoint = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url })[0]!;
+    // Endpoint probing is also a POST resend; a response-shape mismatch is
+    // not evidence that the first endpoint did not execute the request.
+    markTransportSend(options);
+    return await networkFetch(endpoint, fetchOptions, {
+      signal: controller.signal,
+      fetchImpl: transport === fetch ? undefined : transport,
+      timeoutMs: effectiveTimeoutMs,
+      retry: { maxRetries: 0 },
+    });
   } catch (error) {
+    logCatch(signal?.aborted ? "debug" : "warn", "model.provider.request", error, { providerId: provider.id });
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
     }
@@ -799,50 +860,6 @@ function forwardAbort(source: AbortSignal, target: AbortController): () => void 
   const onAbort = () => target.abort(source.reason);
   source.addEventListener("abort", onAbort, { once: true });
   return () => source.removeEventListener("abort", onAbort);
-}
-
-async function sendWithEndpointFallback(
-  provider: ProviderConfig,
-  stream: boolean,
-  transport: ModelTransport,
-  fetchOptions: RequestInit,
-  timeoutMs: number,
-): Promise<Response> {
-  const endpoints = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url });
-  let lastResponse: Response | undefined;
-  for (const endpoint of endpoints) {
-    const response = await networkFetch(endpoint, fetchOptions, {
-      signal: fetchOptions.signal instanceof AbortSignal ? fetchOptions.signal : undefined,
-      fetchImpl: transport === fetch ? undefined : transport,
-      timeoutMs,
-      retry: { maxRetries: 0, retryOnPost: true },
-    });
-    if (await shouldUseEndpointResponse(provider, response, stream, endpoints.length)) {
-      return response;
-    }
-    lastResponse = response;
-  }
-  return lastResponse as Response;
-}
-
-function isEndpointFallbackStatus(status: number): boolean {
-  return status === 400 || status === 404 || status === 405;
-}
-
-async function shouldUseEndpointResponse(
-  provider: ProviderConfig,
-  response: Response,
-  stream: boolean,
-  endpointCount: number,
-): Promise<boolean> {
-  if (!response.ok) return endpointCount === 1 || !isEndpointFallbackStatus(response.status);
-  if (stream || endpointCount === 1) return true;
-  try {
-    const body = await response.clone().json();
-    return isExpectedProviderResponseShape(provider.protocol, body);
-  } catch {
-    return false;
-  }
 }
 
 export function buildProviderHeaders(provider: ProviderConfig, body?: unknown): HeadersInit {
@@ -889,7 +906,8 @@ function appendAnthropicBeta(headers: Record<string, string>, beta: string): voi
 function parseRawJson(text: string): unknown {
   try {
     return JSON.parse(text);
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.response.parse_raw_json", error);
     return text;
   }
 }
@@ -904,7 +922,75 @@ type InvocationAttempt = {
   model: string;
   stream: boolean;
   finished: boolean;
+  outcome?: string;
+  error?: unknown;
+  usage?: import("../protocol/canonical.js").CanonicalUsage;
 };
+
+const transportAccounting = Symbol("nativeTransportAccounting");
+type TransportState = { current?: InvocationAttempt; sent: InvocationAttempt[]; failed: boolean };
+type AccountingOptions = ModelRuntimeOptions & { [transportAccounting]?: TransportState };
+
+function transportAccountingScope(options: ModelRuntimeOptions) {
+  const state: TransportState = { sent: [], failed: false };
+  let primaryError: unknown;
+  return {
+    options: { ...options, [transportAccounting]: state } as AccountingOptions,
+    failed(error: unknown) { state.failed = true; primaryError = error; },
+    publish() {
+      const attempts: ModelAttemptAccounting[] = state.sent.map((attempt, index) => {
+        const usage = attempt.usage && Object.values(attempt.usage).some(value =>
+          typeof value === "number" && Number.isFinite(value) && value >= 0) ? attempt.usage : undefined;
+        const cost = usage?.nativeCost;
+        const knownCost = typeof cost === "number" && Number.isFinite(cost) && cost >= 0;
+        return { attemptId: attempt.requestId, provider: attempt.provider.id, model: attempt.model,
+          status: attempt.outcome === "aborted" ? "cancelled"
+            : attempt.outcome === "success" && !(state.failed && index === state.sent.length - 1) ? "completed"
+            : attempt.outcome === "incomplete" && !attempt.error && !state.failed ? "cancelled" : "failed",
+          usage, usageSource: usage ? "provider" : "unknown",
+          costUsd: knownCost ? cost : undefined, costSource: knownCost ? "provider_reported" : "unknown" };
+      });
+      try { options.onTransportAccounting?.(structuredClone(attempts)); }
+      catch (error) {
+        logCatch("error", "model.transport_accounting.callback", error);
+        if (state.failed) throw new AggregateError([primaryError, error], "Model execution and accounting delivery failed.", { cause: primaryError });
+        throw error;
+      }
+    },
+  };
+}
+
+function markTransportSend(options?: ModelRuntimeOptions): void {
+  throwIfAborted(options?.signal);
+  const state = (options as AccountingOptions | undefined)?.[transportAccounting];
+  if (state?.current) state.sent.push(state.current);
+}
+
+function annotateUsageEvent(
+  event: CanonicalModelEvent,
+  options: ModelRuntimeOptions,
+  invocation: InvocationAttempt,
+): CanonicalModelEvent {
+  if (event.type !== "usage") return event;
+  invocation.usage = options.usageMode
+    ? applyCanonicalUsage(invocation.usage, event.usage, options.usageMode)
+    : event.usage;
+  if (!options.usageMode) return event;
+  return { ...event, usageMode: options.usageMode, attemptId: invocation.requestId };
+}
+
+function* negotiatedResponseEvents(
+  response: Parameters<typeof modelResponseEvents>[0],
+  options: ModelRuntimeOptions,
+  invocation: InvocationAttempt,
+): Iterable<CanonicalModelEvent> {
+  // Complete-response usage is already stored once on the original attempt.
+  for (const event of modelResponseEvents(response)) {
+    yield options.usageMode && event.type === "usage"
+      ? { ...event, usageMode: options.usageMode, attemptId: invocation.requestId }
+      : event;
+  }
+}
 
 function beginInvocation(
   options: ModelRuntimeOptions,
@@ -913,9 +999,8 @@ function beginInvocation(
   stream: boolean,
   body: unknown,
   attempt: number,
-): InvocationAttempt | undefined {
+): InvocationAttempt {
   const invocation = options.invocation;
-  if (!invocation) return undefined;
   const requestBody = JSON.stringify(provider.extraBody ? { ...(body as Record<string, unknown>), ...provider.extraBody } : body);
   const startedAt = new Date().toISOString();
   const state: InvocationAttempt = {
@@ -929,6 +1014,9 @@ function beginInvocation(
     stream,
     finished: false,
   };
+  const accounting = (options as AccountingOptions)[transportAccounting];
+  if (accounting) accounting.current = state;
+  if (!invocation) return state;
   // This call is deliberately synchronous: a storage failure must prevent
   // the provider request from being sent.
   invocation.sink.stage({
@@ -964,13 +1052,16 @@ function finishInvocation(
   responseComplete = false,
   responseBytes?: number,
 ): void {
-  if (!state || !options.invocation || state.finished) return;
+  if (!state || state.finished) return;
   state.finished = true;
   const normalizedOutcome = options.signal?.aborted
     ? "aborted"
     : error instanceof StreamIdleTimeoutError
       ? "timeout"
       : outcome;
+  state.outcome = normalizedOutcome;
+  state.error = error;
+  if (!options.invocation) return;
   const record = {
     ...options.invocation.context,
     requestLogId: state.requestLogId,
@@ -994,11 +1085,11 @@ function finishInvocation(
     // The provider outcome is already fixed, but losing its audit terminal is
     // operationally significant. Report only correlation fields, never bodies.
     const context = options.invocation?.context;
-    console.error(
-      `[PilotDeck] failed to persist model invocation audit run=${context?.runId ?? "unknown"} ` +
-      `turn=${context?.turnId ?? "unknown"} requestLogId=${record.requestLogId} attempt=${record.attempt}`,
-      appendError instanceof Error ? appendError.message : appendError,
-    );
+    logCatch("error", "model.invocation_audit.append", appendError, {
+      sessionId: context?.sessionId,
+      runId: context?.runId,
+      invocationId: context?.logicalCallId,
+    });
   });
 }
 
@@ -1046,15 +1137,15 @@ async function* readServerSentEvents(
   const decoder = new TextDecoder();
   let buffer = "";
   const effectiveIdleMs = idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
-  const cancelReader = () => {
-    reader.cancel(signal?.reason).catch(() => undefined);
+  let cancellation: Promise<void> | undefined;
+  let failed = false;
+  let primaryError: unknown;
+  const cancelReader = (): Promise<void> => cancellation ??= reader.cancel(signal?.reason);
+  const onAbort = () => {
+    void cancelReader().catch((error) => { logCatch("debug", "model.sse.cancel", error); return undefined; });
   };
 
-  if (signal?.aborted) {
-    cancelReader();
-    throw createAbortError(signal.reason);
-  }
-  signal?.addEventListener("abort", cancelReader, { once: true });
+  signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
     while (true) {
@@ -1083,9 +1174,24 @@ async function* readServerSentEvents(
         yield event;
       }
     }
+  } catch (error) {
+    logCatch(signal?.aborted ? "debug" : "warn", "model.sse.read", error);
+    failed = true;
+    primaryError = error;
+    throw error;
   } finally {
-    signal?.removeEventListener("abort", cancelReader);
-    await reader.cancel().catch(() => undefined);
+    signal?.removeEventListener("abort", onAbort);
+    try {
+      await cancelReader();
+    } catch (error) {
+      logCatch("error", "model.sse.cleanup", error);
+      if (failed && error !== primaryError) {
+        throw new AggregateError([primaryError, error], "Model stream reading and cleanup failed.", { cause: primaryError });
+      }
+      throw error;
+    } finally {
+      reader.releaseLock();
+    }
   }
 }
 
@@ -1115,6 +1221,8 @@ async function readCompleteResponseText(response: Response, signal: AbortSignal 
   const decoder = new TextDecoder();
   const deadline = Date.now() + timeoutMs;
   let text = "";
+  let failed = false;
+  let primaryError: unknown;
   try {
     while (true) {
       throwIfAborted(signal);
@@ -1125,9 +1233,26 @@ async function readCompleteResponseText(response: Response, signal: AbortSignal 
       if (done) return text + decoder.decode();
       text += decoder.decode(value, { stream: true });
     }
+  } catch (error) {
+    logCatch(signal?.aborted ? "debug" : "warn", "model.complete_body.read", error);
+    failed = true;
+    primaryError = error;
+    throw error;
   } finally {
-    void reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    try {
+      await reader.cancel();
+    } catch (error) {
+      logCatch("error", "model.complete_body.cleanup", error);
+      if (failed) {
+        const cleanupError = markModelCleanupFailure(error);
+        const aggregate = new AggregateError([primaryError, cleanupError], "Model response reading and cleanup failed.", { cause: primaryError });
+        markModelCleanupFailure(aggregate);
+        throw aggregate;
+      }
+      throw markModelCleanupFailure(error);
+    } finally {
+      reader.releaseLock();
+    }
   }
 }
 
@@ -1178,6 +1303,7 @@ function withIdleTimeout<T>(
         }
       },
       (err) => {
+        logCatch(signal?.aborted ? "debug" : "warn", "model.stream.idle_operation_rejection", err);
         if (!settled) {
           settled = true;
           clearTimeout(timer);

@@ -14,11 +14,12 @@ export class InMemorySessionEventStore extends SessionRuntime {
   }
 
   get entries() {
-    return this.provider.entries;
+    return this.includeRestoredEntries(this.provider.entries);
   }
 
   override async read() {
     await this.flush();
-    return this.provider.load();
+    const history = await this.provider.load();
+    return { ...history, entries: this.includeRestoredEntries(history.entries) };
   }
 }

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 import {
   extractProjectDirectory,
   getProjectCronJobsOverview,
@@ -402,6 +403,7 @@ export async function executeAlwaysOnSlashCommand(args = [], context = {}) {
 
     return buildResponse(buildUsageMarkdown());
   } catch (error) {
+      logUiServerCatch("ui.ui/server/always-on-slash.js:404", error);
     const message =
       error instanceof Error && error.message.trim().length > 0
         ? error.message

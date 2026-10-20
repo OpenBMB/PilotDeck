@@ -1,3 +1,4 @@
+import { logCatch } from "../../catchLogging.js";
 /**
  * URL hygiene helpers for `web_fetch` (mirrors §5.2 W1, W2, W3, W7).
  */
@@ -15,7 +16,7 @@ export function validateURL(url: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(url);
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.builtin.web.urlValidation.validateURL.catch18", caughtError);
     return false;
   }
 
@@ -57,7 +58,7 @@ export function isPermittedRedirect(originalUrl: string, redirectUrl: string): b
   try {
     original = new URL(originalUrl);
     redirect = new URL(redirectUrl);
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.builtin.web.urlValidation.isPermittedRedirect.catch60", caughtError);
     return false;
   }
   if (redirect.protocol !== original.protocol) return false;

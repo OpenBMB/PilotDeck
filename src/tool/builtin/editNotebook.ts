@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
@@ -170,7 +171,7 @@ export function createEditNotebookTool(
 
       try {
         await validateWriteSnapshotFresh(context, resolved.absolutePath, fs);
-      } catch (error) {
+      } catch (error) { logCatch("warn", "tool.builtin.editNotebook.validateInput.catch173", error);
         const normalized = error instanceof PilotDeckToolRuntimeError ? error.message : String(error);
         if (
           normalized === "File has not been read yet. Read it first before writing to it."
@@ -344,7 +345,7 @@ export function createEditNotebookTool(
 }
 
 async function readNotebookJson(filePath: string, fs: Pick<FsPort, "readFile">): Promise<string> {
-  const raw = await fs.readFile(filePath, { encoding: "utf8" }).catch((error: unknown) => {
+  const raw = await fs.readFile(filePath, { encoding: "utf8" }).catch((error: unknown) => { logCatch("warn", "tool.builtin.editNotebook.raw.catch347", error);
     if (isNodeError(error) && error.code === "ENOENT") {
       throw new PilotDeckToolRuntimeError("file_not_found", `File ${filePath} does not exist.`);
     }
@@ -359,7 +360,7 @@ async function readNotebookJson(filePath: string, fs: Pick<FsPort, "readFile">):
 function parseNotebook(raw: string): NotebookContent {
   try {
     return JSON.parse(raw) as NotebookContent;
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.editNotebook.parseNotebook.catch362", error);
     throw new PilotDeckToolRuntimeError(
       "invalid_tool_input",
       "Notebook is not valid JSON.",

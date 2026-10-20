@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -22,6 +23,7 @@ export class WorkCycleStore {
     try {
       raw = await readFile(this.paths.cycleIndexFile, "utf-8");
     } catch (error) {
+      logCaughtError("src/always-on/storage/WorkCycleStore.ts:24 WorkCycleStore.readIndex", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return cloneIndex(DEFAULT_INDEX);
       }
@@ -37,7 +39,8 @@ export class WorkCycleStore {
       ) {
         return parsed as WorkCycleIndex;
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/storage/WorkCycleStore.ts:40 WorkCycleStore.readIndex", caughtError, {  });
       // fall through
     }
     return cloneIndex(DEFAULT_INDEX);
@@ -110,7 +113,8 @@ export class WorkCycleStore {
     try {
       const raw = await readFile(this.paths.stateFile, "utf-8");
       state = JSON.parse(raw) as AlwaysOnDiscoveryState;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/storage/WorkCycleStore.ts:113 WorkCycleStore.migrateFromLegacy", caughtError, {  });
       return undefined;
     }
 
@@ -133,7 +137,8 @@ export class WorkCycleStore {
       planIds = planIndex.plans
         .filter((p) => p.workspace?.cwd === ws.cwd)
         .map((p) => p.id);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/storage/WorkCycleStore.ts:136 WorkCycleStore.migrateFromLegacy", caughtError, {  });
       // no plans or unreadable — fine
     }
 
@@ -160,7 +165,8 @@ export class WorkCycleStore {
       stateObj.activeWorkCycleId = cycleId;
       delete stateObj.currentWorkspace;
       await writeFile(this.paths.stateFile, JSON.stringify(stateObj, null, 2), "utf-8");
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/storage/WorkCycleStore.ts:163 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
       // best effort
     }
 
@@ -176,7 +182,8 @@ export class WorkCycleStore {
           }
         }
         await writeFile(this.paths.planIndexFile, JSON.stringify(planIndex, null, 2), "utf-8");
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/storage/WorkCycleStore.ts:179 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
         // best effort
       }
     }

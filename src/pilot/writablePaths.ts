@@ -2,6 +2,7 @@ import { closeSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join, normalize, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { resolveProjectStorageId } from "./paths.js";
+import { logLoopCatch } from "../agent/loop/catchLogging.js";
 
 const WINDOWS_RUNTIME_RE = /[\\/]resources[\\/]runtime$/i;
 const FALLBACK_ERROR_CODES = new Set(["EPERM", "EACCES", "EROFS"]);
@@ -24,8 +25,10 @@ export function ensureWritableDirectory(input: EnsureWritableDirectoryInput): En
     return { dir: preferredDir, usedFallback: false };
   } catch (error) {
     if (!isFallbackDirectoryError(error)) {
+      logLoopCatch("pilot:writable-directory", error, "warn");
       throw error;
     }
+    logLoopCatch("pilot:writable-directory-fallback", error, "debug", { purpose: input.purpose });
   }
 
   const fallbackDir = resolve(input.fallbackDir);

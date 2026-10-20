@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useState, useEffect, useCallback } from 'react';
 
 const CACHE_KEY = 'PILOTDECK_GITHUB_STARS';
@@ -14,7 +15,8 @@ export const useGitHubStars = (owner: string, repo: string) => {
   const [isDismissed, setIsDismissed] = useState(() => {
     try {
       return localStorage.getItem(DISMISS_KEY) === 'true';
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useGitHubStars.ts:17", __pilotdeckCaught);
       return false;
     }
   });
@@ -32,7 +34,8 @@ export const useGitHubStars = (owner: string, repo: string) => {
           return;
         }
       }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useGitHubStars.ts:35", __pilotdeckCaught);
       // ignore
     }
 
@@ -46,11 +49,13 @@ export const useGitHubStars = (owner: string, repo: string) => {
           setStarCount(count);
           try {
             localStorage.setItem(CACHE_KEY, JSON.stringify({ count, timestamp: Date.now() }));
-          } catch {
+          } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useGitHubStars.ts:49", __pilotdeckCaught);
             // ignore
           }
         }
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useGitHubStars.ts:53", __pilotdeckCaught);
         // silent fail
       }
     };
@@ -62,7 +67,8 @@ export const useGitHubStars = (owner: string, repo: string) => {
     setIsDismissed(true);
     try {
       localStorage.setItem(DISMISS_KEY, 'true');
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useGitHubStars.ts:65", __pilotdeckCaught);
       // ignore
     }
   }, []);

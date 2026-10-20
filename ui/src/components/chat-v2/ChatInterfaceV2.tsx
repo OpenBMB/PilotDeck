@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import ErrorBoundary from '../main-content/view/ErrorBoundary';
 import { useContext } from 'react';
 import { SessionViewReadyContext } from '../app-shell/useSessionIndicators';
@@ -172,7 +173,7 @@ function ChatInterfaceV2({
   }, []);
 
   const selectPermissionMode = useCallback((mode: PermissionMode) => {
-    void setPermissionModeRaw(mode).catch(() => {});
+    void setPermissionModeRaw(mode).catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/chat-v2/ChatInterfaceV2.tsx:176", __pilotdeckCaught); });
   }, [setPermissionModeRaw]);
 
   const effectivePermissionMode =
@@ -490,7 +491,8 @@ function ChatInterfaceV2({
       let result: { newSessionId?: string; prefillText?: string; runMode?: string; mode?: string; error?: string } = {};
       try {
         result = await response.json();
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/ChatInterfaceV2.tsx:493", __pilotdeckCaught);
         result = {};
       }
       if (!response.ok) {
@@ -505,7 +507,8 @@ function ChatInterfaceV2({
       if (typeof window.refreshProjects === 'function') {
         try {
           await window.refreshProjects();
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/ChatInterfaceV2.tsx:508", __pilotdeckCaught);
           // Keep the fork usable even if the sidebar refresh races/fails.
         }
       }
@@ -536,6 +539,7 @@ function ChatInterfaceV2({
         }),
       );
     } catch (error) {
+      logUiCatch("ui.ui/src/components/chat-v2/ChatInterfaceV2.tsx:538", error);
       const messageText = error instanceof Error ? error.message : String(error);
       addToast('error', messageText || t('fork.failed', { defaultValue: 'Fork failed.' }));
     } finally {

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import {
   createAgentSessionWithStorageAsync,
@@ -124,8 +125,10 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
 
   async createSession(context: GatewaySessionContext) {
     const prepared = await this.prepare(context);
+    let storage: Awaited<ReturnType<ProjectSessionFactoryOptions<Runtime>["createStorage"]>> | undefined;
+    let storageTransferred = false;
     try {
-      const storage = await this.options.createStorage({
+      storage = await this.options.createStorage({
         runtime: prepared.runtime,
         sessionKey: context.sessionKey,
         now: this.options.now,
@@ -138,7 +141,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
           if (admission) await storage.transcript.recordSessionMetadata(context.sessionKey, 'host-admission', { staffDeckAdmission: admission });
         }
       }
-      const resumed = await resumeAgentSession({
+      const resumeOptions: Parameters<typeof resumeAgentSession>[0] = {
         sessionId: context.sessionKey,
         config: prepared.agentConfig,
         dependencies: prepared.baseDependencies,
@@ -155,28 +158,48 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         collectFileArtifacts: this.options.shouldCollectFileArtifacts(prepared.runtime),
         agentLoopFactory: this.options.agentLoopFactory,
         __agentLoopFactory: this.options.testAgentLoopFactory,
-      });
+      };
+      storageTransferred = true;
+      const resumed = await resumeAgentSession(resumeOptions);
       return resumed.handle;
     } catch (error) {
-      await this.releasePreparedResources(prepared).catch(() => undefined);
+      logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.createSession:164", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+      const failures = [error];
+      if (!storageTransferred) {
+        try {
+          await storage?.dispose();
+        } catch (cleanupError) {
+          logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.createSession:169", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+          failures.push(cleanupError);
+        }
+      }
+      try {
+        await this.releasePreparedResources(prepared);
+      } catch (cleanupError) {
+        logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.createSession:175", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+        failures.push(cleanupError);
+      }
+      if (failures.length > 1) {
+        throw new AggregateError(failures, `Failed to create and roll back agent session ${context.sessionKey}.`, { cause: error });
+      }
       throw error;
     }
   }
 
-  async recreateSession(context: GatewaySessionContext, previousSession: AgentSession) {
-    const prepared = await this.prepare(context);
+  async recreateSession(context: GatewaySessionContext, previousSession: AgentSession, releasePrevious?: () => Promise<void>) {
+    let prepared: PreparedProjectSessionRuntime<Runtime> | undefined;
     let storage: Awaited<ReturnType<ProjectSessionFactoryOptions<Runtime>["createStorage"]>> | undefined;
     try {
       const previous = previousSession.snapshotForRuntimeReload();
+      if (!releasePrevious) throw new Error("Session runtime reload requires the previous Handle release callback.");
+      await releasePrevious();
+      prepared = await this.prepare(context);
       storage = await this.options.createStorage({
         runtime: prepared.runtime,
         sessionKey: context.sessionKey,
         now: this.options.now,
       });
       const readResult = await storage.restore();
-      if (previous.transcriptWriterState) {
-        storage.events.restoreState(previous.transcriptWriterState);
-      }
       const extensionDependencies = await prepared.extendDependencies(storage, readResult.entries);
       const { handle } = await createAgentSessionWithStorageAsync({
         sessionId: context.sessionKey,
@@ -186,7 +209,6 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         transcript: storage.transcript,
         initialState: previous.state,
         seedState: previous.fileState,
-        initialMetadata: previous.metadata,
         restoredEntries: readResult.entries,
         ownedToolRegistry: true,
         __configure: this.composeDisposer(prepared, prepared.configureContinuableSubagents),
@@ -202,13 +224,25 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       });
       return handle;
     } catch (error) {
-      await this.releasePreparedResources(prepared).catch(() => undefined);
+      logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.recreateSession:221", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+      const failures: unknown[] = [error];
+      try {
+        if (prepared) await this.releasePreparedResources(prepared);
+      } catch (cleanupError) {
+        logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.recreateSession:225", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+        failures.push(cleanupError);
+      }
       try {
         await storage?.dispose();
       } catch (rollbackError) {
+        logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.recreateSession:230", rollbackError, () => rollbackError instanceof Error && (rollbackError.name === "AbortError" || rollbackError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+        failures.push(rollbackError);
+      }
+      if (failures.length > 1) {
         throw new AggregateError(
-          [error, rollbackError],
+          failures,
           `Failed to recreate and roll back agent session ${context.sessionKey}.`,
+          { cause: error },
         );
       }
       throw error;
@@ -298,7 +332,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       try {
         const unregister = this.options.registerSessionExecution(context.sessionKey, prepared.sessionExecution);
         prepared.resources.add("session execution lookup", async () => { unregister(); });
-      } catch (error) { await prepared.resources.release(); throw error; }
+      } catch (error) { logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.prepare:327", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey })); await prepared.resources.release(); throw error; }
     }
     return { runtime, ...prepared };
   }
@@ -336,13 +370,15 @@ function mergeSessionDependencies(
     Pick<
       AgentRuntimeDependencies,
       "context" | "promptContributions" | "fileHistory" | "fileUpdateNotifier" | "subagentTranscript" | "elicitation" | "userDialog" | "eventEmitter" | "drainEvents" | "planFileManager" | "planTodoManager" | "goalManager"
-      | "ownedElicitation" | "interactionReconnect" | "subagentComposition"
+      | "ownedElicitation" | "interactionReconnect" | "subagentComposition" | "compactionModelBinding" | "memoryModelBinding"
     >
   >,
 ): CreateAgentSessionOptions["dependencies"] {
   return {
     ...base,
     ...(extension.context ? { context: extension.context } : {}),
+    ...(extension.compactionModelBinding ? { compactionModelBinding: extension.compactionModelBinding } : {}),
+    ...(extension.memoryModelBinding ? { memoryModelBinding: extension.memoryModelBinding } : {}),
     ...(extension.promptContributions ? { promptContributions: extension.promptContributions } : {}),
     ...(extension.fileHistory ? { fileHistory: extension.fileHistory } : {}),
     ...(extension.fileUpdateNotifier ? { fileUpdateNotifier: extension.fileUpdateNotifier } : {}),

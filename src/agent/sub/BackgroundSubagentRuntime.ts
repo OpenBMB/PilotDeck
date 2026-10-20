@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { logCaughtError } from "../../composition/catchLogging.js";
 import type { PilotDeckBackgroundTaskStatus } from "../../task/protocol/types.js";
 
 /**
@@ -41,8 +42,10 @@ type RuntimeEntry = {
 
 export class BackgroundSubagentRuntime {
   private readonly entries = new Map<string, RuntimeEntry>();
+  private shutdownPromise?: Promise<void>;
 
   start(input: StartBackgroundSubagentInput): BackgroundSubagentTask {
+    if (this.shutdownPromise) throw new Error("Background subagent runtime is shut down.");
     const task: BackgroundSubagentTask = {
       taskId: randomUUID(),
       kind: input.kind ?? "background",
@@ -68,6 +71,13 @@ export class BackgroundSubagentRuntime {
         if (!controller.signal.aborted) task.status = "completed";
       })
       .catch((error) => {
+        const cancelled = controller.signal.aborted || task.status === "cancelled";
+        logCaughtError(
+          cancelled ? "background-subagent.cancelled" : "background-subagent.run",
+          error,
+          cancelled ? "debug" : "warn",
+          { sessionId: task.sessionId, parentTurnId: task.parentTurnId, taskId: task.taskId },
+        );
         if (task.status !== "cancelled") {
           task.status = controller.signal.aborted ? "cancelled" : "failed";
           task.error = error instanceof Error ? error.message : String(error);
@@ -116,7 +126,13 @@ export class BackgroundSubagentRuntime {
     return stopped;
   }
 
-  shutdown(): void {
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    // Close admission before abort listeners can attempt to launch another task.
+    let finish!: () => void;
+    this.shutdownPromise = new Promise<void>((resolve) => { finish = resolve; });
     for (const taskId of this.entries.keys()) this.stop(taskId);
+    void Promise.all([...this.entries.values()].map((entry) => entry.done)).then(finish);
+    return this.shutdownPromise;
   }
 }

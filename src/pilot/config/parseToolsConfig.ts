@@ -8,6 +8,7 @@ import type {
   PilotWebSearchCustomMethod,
   PilotWebSearchProvider,
 } from "./types.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 
 /**
  * Parse the optional `tools` section of `pilotdeck.yaml`.
@@ -149,7 +150,8 @@ function parseWebSearch(
         const parsed = new URL(endpoint);
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("unsupported protocol");
         result.endpoint = endpoint;
-      } catch {
+      } catch (error) {
+        logLoopCatch("pilot-tools:web-search-endpoint", error, "debug");
         diagnostics.push({
           code: "TOOLS_WEB_SEARCH_ENDPOINT_INVALID",
           severity: "fatal",

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { getModelConfigurationState } from '../services/modelConfigurationState.js';
 import { getAcceptedModelSelection, recordAcceptedModelSelection, getPilotDeckGateway } from '../pilotdeck-bridge.js';
@@ -16,7 +17,8 @@ router.get('/', async (req, res) => {
       provider: optionalString(req.query.provider),
       includeAuto: req.query.includeAuto === undefined ? undefined : String(req.query.includeAuto) !== 'false',
     }));
-  } catch (error) { return sendError(res, error, req.id); }
+  } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/models.js:19", error); return sendError(res, error, req.id); }
 });
 
 export function createSessionModelHandlers() {
@@ -31,7 +33,8 @@ export function createSessionModelHandlers() {
         // `saved` is execution history for legacy sessions; acceptedSelection is
         // the composer's last successful send, which can still be queued.
         return res.json({...result, acceptedSelection: getAcceptedModelSelection(result.projectKey, result.sessionKey)});
-      } catch (error) { return sendError(res, error, req.id); }
+      } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/models.js:34", error); return sendError(res, error, req.id); }
     },
     async set(req, res) {
       try {
@@ -42,7 +45,8 @@ export function createSessionModelHandlers() {
         });
         recordAcceptedModelSelection(result.projectKey, result.sessionKey, req.body?.selection, 'explicit-model-setting');
         return res.json(result);
-      } catch (error) { return sendError(res, error, req.id); }
+      } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/models.js:45", error); return sendError(res, error, req.id); }
     },
     async clear(req, res) {
       try {
@@ -53,7 +57,8 @@ export function createSessionModelHandlers() {
         });
         recordAcceptedModelSelection(stringParam(req.query.projectKey), stringParam(req.query.sessionKey), null, 'explicit-model-clear');
         return res.status(204).end();
-      } catch (error) { return sendError(res, error, req.id); }
+      } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/models.js:56", error); return sendError(res, error, req.id); }
     },
   };
 }

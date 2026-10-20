@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { authenticatedFetch } from '../utils/api';
 import type { TokenBucket } from './useRouterSettings';
@@ -93,10 +94,11 @@ export function useRoutingDashboard() {
         setData(await res.json());
         setError(null);
       } else {
-        const body = await res.json().catch(() => ({}));
+        const body = await res.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/hooks/useRoutingDashboard.ts:96", __pilotdeckCaught); return  ({}); });
         setError(body.error || `HTTP ${res.status}`);
       }
     } catch (err: any) {
+      logUiCatch("ui.ui/src/hooks/useRoutingDashboard.ts:99", err);
       setError(err.message || 'Failed to fetch dashboard');
     } finally {
       hasFetchedRef.current = true;

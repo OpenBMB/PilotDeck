@@ -9,6 +9,7 @@ const {
   rmSync,
 } = require("node:fs");
 const { execFileSync } = require("node:child_process");
+const logCatch = require("./catch-logging.cjs");
 const { dirname, join, resolve } = require("node:path");
 
 function getResourcesDir(context) {
@@ -39,7 +40,8 @@ function materializeSymlinks(root) {
           dereference: true,
         });
         count += 1;
-      } catch {
+      } catch (error) {
+        logCatch("warn", "desktop.afterPack.materializeSymlink", error);
         rmSync(path, { recursive: true, force: true });
         count += 1;
       }
@@ -89,7 +91,8 @@ function hasDiscoverableMacSigningIdentity() {
       stdio: ["ignore", "pipe", "ignore"],
     });
     return /(Developer ID Application|Mac Developer):/.test(output);
-  } catch {
+  } catch (error) {
+    logCatch("debug", "desktop.afterPack.signingIdentityProbe", error);
     return false;
   }
 }

@@ -4,6 +4,7 @@ import type {
   MemoryResolver,
   MemoryRetrieveInput,
 } from "./MemoryResolver.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type MemoryAttachmentBuilderResult = {
   attachments: CanonicalMessage[];
@@ -19,7 +20,8 @@ export type MemoryAttachmentBuilderInput = MemoryRetrieveInput & {
  *   - PromptAssembler input (Phase 6): turn-start memory section
  *   - CompactionEngine.buildPostCompactMessages: post-compact reinjection
  *
- * Failure is non-fatal; diagnostics surface upstream.
+ * Legacy failures become diagnostics. Native model failures retain the original
+ * error after invocation finalization so preparation cannot outlive its call.
  */
 export class MemoryAttachmentBuilder {
   constructor(private readonly resolver: MemoryResolver) {}
@@ -34,11 +36,30 @@ export class MemoryAttachmentBuilder {
     const timer = timeoutMs && timeoutMs > 0
       ? setTimeout(() => controller.abort(new Error(`Memory retrieval timed out after ${timeoutMs}ms.`)), timeoutMs)
       : undefined;
+    // A native memory call owns a model invocation. Once cancelled, its resolver
+    // must finish stream drain, settlement, and accounting delivery before this
+    // preparation step can complete. Legacy resolvers retain the old race-based
+    // compatibility behavior because they may not observe the signal.
+    const nativeRetrieval = input.modelCall !== undefined;
     try {
-      const result = await Promise.race([
-        this.resolver.retrieve({ ...input, signal: controller.signal }),
-        waitForAbort(controller.signal),
-      ]);
+      const retrieval = this.resolver.retrieve({ ...input, signal: controller.signal });
+      const result = nativeRetrieval
+        ? await retrieval
+        : await Promise.race([retrieval, waitForAbort(controller.signal)]);
+      if (controller.signal.aborted) {
+        return {
+          attachments: [],
+          diagnostics: input.signal?.aborted
+            ? []
+            : [{
+                code: "memory_provider_error",
+                severity: "warning",
+                message: timeoutMs && timeoutMs > 0
+                  ? `MemoryResolver.retrieve timed out after ${timeoutMs}ms.`
+                  : "MemoryResolver.retrieve was aborted.",
+              }],
+        };
+      }
       if (!result.systemContext || result.systemContext.trim().length === 0) {
         return { attachments: [], diagnostics: result.diagnostics ?? [] };
       }
@@ -55,6 +76,8 @@ export class MemoryAttachmentBuilder {
       ];
       return { attachments, diagnostics: result.diagnostics ?? [] };
     } catch (error) {
+      logCaughtError("context.memory_attachment.retrieve", error, { sessionId: input.sessionId }, { expected: input.signal?.aborted === true });
+      if (nativeRetrieval) throw error;
       if (controller.signal.aborted) {
         if (input.signal?.aborted) {
           return { attachments: [], diagnostics: [] };

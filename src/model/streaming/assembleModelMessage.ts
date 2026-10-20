@@ -7,8 +7,10 @@ import type {
   CanonicalThinkingBlock,
   CanonicalToolCall,
   CanonicalUsage,
+  CanonicalUsageMode,
 } from "../protocol/canonical.js";
 import type { CanonicalModelError } from "../protocol/errors.js";
+import { aggregateCanonicalUsage, applyCanonicalUsage } from "./usageMode.js";
 
 export type ModelMessageAssemblerState = {
   responseId?: string;
@@ -19,6 +21,7 @@ export type ModelMessageAssemblerState = {
   thinkingReasoningContentBuffer: string;
   thinkingSignature?: string;
   usage: CanonicalUsage;
+  usageByAttempt: Map<string, CanonicalUsage>;
   finishReason?: CanonicalFinishReason;
   hasMessageEnd: boolean;
   error?: CanonicalModelError;
@@ -44,6 +47,7 @@ export function createModelMessageAssemblerState(responseId?: string): ModelMess
     thinkingBuffer: "",
     thinkingReasoningContentBuffer: "",
     usage: {},
+    usageByAttempt: new Map(),
     hasMessageEnd: false,
     toolCalls: [],
   };
@@ -97,7 +101,13 @@ export function applyModelEventToAssembler(
       state.hasMessageEnd = true;
       return;
     case "usage":
-      state.usage = mergeUsage(state.usage, event.usage);
+      if (event.usageMode && event.attemptId) {
+        state.usageByAttempt.set(event.attemptId,
+          applyCanonicalUsage(state.usageByAttempt.get(event.attemptId), event.usage, event.usageMode));
+        state.usage = aggregateCanonicalUsage(state.usageByAttempt.values()) ?? {};
+      } else {
+        state.usage = mergeUsage(state.usage, event.usage);
+      }
       return;
     case "error":
       flushTextBuffers(state);

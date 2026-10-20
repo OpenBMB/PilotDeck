@@ -26,6 +26,7 @@ import {
   type SubagentContinuationHost,
 } from "./SubagentContinuationManager.js";
 import { createSubagentRuntimeComposition } from "./SubagentRuntimeComposition.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type SubagentParentBinding = {
   parent: AgentHandle;
@@ -225,11 +226,13 @@ export class SubagentSessionHost implements SubagentContinuationHost {
               await configured?.();
             } catch (error) {
               errors.push(error);
+              logLoopCatch("subagent-session-host:configured-dispose", error, "warn", { sessionId: input.childSessionId });
             }
             try {
               await composition.dispose();
             } catch (error) {
               errors.push(error);
+              logLoopCatch("subagent-session-host:composition-dispose", error, "warn", { sessionId: input.childSessionId });
             }
             if (errors.length > 0) {
               throw new AggregateError(errors, "Failed to dispose continuable child configuration.");
@@ -241,19 +244,23 @@ export class SubagentSessionHost implements SubagentContinuationHost {
       throwIfAborted(input.abortSignal, "materialize continuable subagent");
       return handle;
     } catch (error) {
+      logLoopCatch("subagent-session-host:create", error, "warn", { sessionId: input.childSessionId });
       if (handle) {
         await handle.dispose("continuable_subagent_host_rollback").catch((cleanupError) => {
+          logLoopCatch("subagent-session-host:handle-rollback", cleanupError, "warn", { sessionId: input.childSessionId });
           this.options.onCleanupError?.(cleanupError);
         });
       }
       try {
         await composition.dispose();
       } catch (cleanupError) {
+        logLoopCatch("subagent-session-host:composition-rollback", cleanupError, "warn", { sessionId: input.childSessionId });
         this.options.onCleanupError?.(cleanupError);
       }
       try {
         await storage.dispose();
       } catch (cleanupError) {
+        logLoopCatch("subagent-session-host:storage-rollback", cleanupError, "warn", { sessionId: input.childSessionId });
         this.options.onCleanupError?.(cleanupError);
       }
       throw error;

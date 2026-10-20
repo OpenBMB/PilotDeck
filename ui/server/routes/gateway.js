@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
@@ -47,7 +48,8 @@ async function notifyGatewayReload() {
   try {
     const gw = await getPilotDeckGateway();
     if (gw?.reloadConfig) await gw.reloadConfig();
-  } catch { /* gateway unreachable */ }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:50", __pilotdeckCaught); /* gateway unreachable */ }
 }
 
 function loadChannelRuntimeStatus() {
@@ -55,7 +57,8 @@ function loadChannelRuntimeStatus() {
     if (!existsSync(CHANNEL_RUNTIME_STATUS)) return {};
     const parsed = JSON.parse(readFileSync(CHANNEL_RUNTIME_STATUS, 'utf-8'));
     return parsed?.channels && typeof parsed.channels === 'object' ? parsed.channels : {};
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:58", __pilotdeckCaught);
     return {};
   }
 }
@@ -65,7 +68,8 @@ function loadWeixinCredentials() {
     if (!existsSync(WEIXIN_CREDS)) return null;
     const raw = JSON.parse(readFileSync(WEIXIN_CREDS, 'utf-8'));
     return raw.accountId ? { accountId: raw.accountId } : null;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:68", __pilotdeckCaught);
     return null;
   }
 }
@@ -139,7 +143,8 @@ async function fetchJson(url) {
     throw new Error(`HTTP ${resp.status}: ${text.slice(0, 200)}`);
   }
   try { return JSON.parse(text); }
-  catch { throw new Error(`Non-JSON response from ${url}: ${text.slice(0, 200)}`); }
+  catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:142", __pilotdeckCaught); throw new Error(`Non-JSON response from ${url}: ${text.slice(0, 200)}`); }
 }
 
 // ─── Status ──────────────────────────────────────────────────────────────────
@@ -182,6 +187,7 @@ router.get('/status', (_req, res) => {
       },
     });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:184", error);
     res.status(500).json({ error: error.message });
   }
 });
@@ -213,6 +219,7 @@ router.post('/feishu/test', async (req, res) => {
     }
     return res.json({ ok: false, error: `code=${json.code} msg=${json.msg || 'unknown'}` });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:215", err);
     clearTimeout(timer);
     if (err.name === 'AbortError') {
       return res.json({ ok: false, error: '连接超时 (10s)' });
@@ -235,7 +242,8 @@ async function postRegistration(domain, body) {
   });
   const text = await resp.text();
   try { return JSON.parse(text); }
-  catch { throw new Error(`Non-JSON response from ${url}: ${text.slice(0, 200)}`); }
+  catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:238", __pilotdeckCaught); throw new Error(`Non-JSON response from ${url}: ${text.slice(0, 200)}`); }
 }
 
 router.post('/feishu/qr-begin', async (req, res) => {
@@ -277,6 +285,7 @@ router.post('/feishu/qr-begin', async (req, res) => {
       expireIn: beginRes.expire_in || 600,
     });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:279", err);
     res.json({ ok: false, error: err.message });
   }
 });
@@ -345,6 +354,7 @@ router.get('/feishu/qr-poll', async (req, res) => {
     // Still pending
     res.json({ pending: true });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:347", err);
     if (err?.code === 'CONFIG_BUSY') {
       return res.json({ pending: true, retryable: true, code: err.code });
     }
@@ -382,6 +392,7 @@ router.post('/feishu/save', async (req, res) => {
 
     res.json({ ok: true, message: '飞书配置已保存，重启后生效' });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:384", error);
     res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
@@ -396,6 +407,7 @@ router.post('/feishu/disable', async (_req, res) => {
 
     res.json({ ok: true });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:398", error);
     res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
@@ -433,6 +445,7 @@ router.post('/weixin/qr-begin', async (_req, res) => {
 
     res.json({ ok: true, requestedAt: result.requestedAt || requestedAt });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:435", error);
     res.status(error.statusCode || 200).json({
       ...configWriteErrorBody(error),
       requestedAt,
@@ -452,6 +465,7 @@ router.get('/weixin/qr', (_req, res) => {
       runtime: runtime ?? null,
     });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:454", error);
     res.json({ ok: false, error: error.message || '读取微信通道运行时状态失败' });
   }
 });
@@ -485,6 +499,7 @@ router.post('/weixin/disable', async (_req, res) => {
 
     res.json({ ok: true });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:487", error);
     res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
@@ -514,6 +529,7 @@ router.post('/wecom/qr-begin', async (req, res) => {
       expireIn: Math.floor(WECOM_QR_TIMEOUT_MS / 1000),
     });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:516", error);
     res.json({ ok: false, error: error.message });
   }
 });
@@ -558,6 +574,7 @@ router.get('/wecom/qr-poll', async (req, res) => {
 
     res.json({ ok: true, botId: maskValue(botId) });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:560", error);
     if (error?.code === 'CONFIG_BUSY') {
       return res.json({ pending: true, retryable: true, code: error.code });
     }
@@ -609,6 +626,7 @@ router.post('/wecom/save', async (req, res) => {
     });
     res.json({ ok: true, message: 'WeCom config saved' });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:611", error);
     res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
@@ -622,6 +640,7 @@ router.post('/wecom/disable', async (_req, res) => {
     });
     res.json({ ok: true });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/gateway.js:624", error);
     res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });

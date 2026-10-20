@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
 import { constants as fsConstants, promises as fs } from 'fs';
@@ -118,7 +119,8 @@ function canonicalEndpoint(value) {
     const parsed = new URL(candidate);
     if (!['http:', 'https:'].includes(parsed.protocol)) return '';
     return trimTrailingSlashes(parsed.toString());
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:121", __pilotdeckCaught);
     return '';
   }
 }
@@ -185,7 +187,8 @@ function resolveProvider(body, { allowPresetEndpointOverride = false } = {}) {
       const url = new URL(requestedEndpoint);
       if (!['http:', 'https:'].includes(url.protocol)) return null;
       return { providerId, ...preset, endpoint: trimTrailingSlashes(url.toString()), custom: false };
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:188", __pilotdeckCaught);
       return null;
     }
   }
@@ -195,14 +198,16 @@ function resolveProvider(body, { allowPresetEndpointOverride = false } = {}) {
     const url = new URL(endpoint);
     if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(providerId) || providerId === 'custom' || !PROTOCOLS.has(protocol) || !['http:', 'https:'].includes(url.protocol)) return null;
     return { providerId, protocol, endpoint: trimTrailingSlashes(url.toString()), custom: true };
-  } catch { return null; }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:198", __pilotdeckCaught); return null; }
 }
 function parseCloneUrl(value) {
   try {
     const parsed = new URL(value);
     if (!['http:', 'https:', 'ssh:'].includes(parsed.protocol)) return null;
     return { url: value, path: parsed.pathname };
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:205", __pilotdeckCaught);
     const scpLike = /^(?:[\w.-]+@)?[\w.-]+:([^\s]+)$/.exec(value);
     return scpLike ? { url: value, path: scpLike[1] } : null;
   }
@@ -299,6 +304,7 @@ export function prepareConnectionTest(body, userId, allowPresetEndpointOverride 
             protocol: provider.protocol, baseUrl: provider.endpoint, apiKey, model: modelId, signal, retryPolicy: retry,
           });
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:301", error);
           if (signal.aborted) throw error;
           textProbe = { ok: false, code: 'ENDPOINT_UNREACHABLE', error: error?.message || 'Connection failed.' };
         }
@@ -319,6 +325,7 @@ export function prepareConnectionTest(body, userId, allowPresetEndpointOverride 
             retryPolicy: retry,
           });
         } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:321", error);
           if (signal.aborted) throw error;
           imageProbe = { ok: false, imageUnsupported: false, error: error?.message || 'Image capability could not be determined.' };
         }
@@ -334,6 +341,7 @@ export function prepareConnectionTest(body, userId, allowPresetEndpointOverride 
       tests.set(record.id, record);
       return publicResult(record);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:336", error);
       if (signal.aborted) throw signal.reason;
       const message = error?.message || 'Unable to test the model connection.';
       const completed = new Set(results.map((model) => model.modelId));
@@ -355,12 +363,14 @@ export async function modelConnectionTestsHandler(req, res) {
   let run;
   try { run = prepareConnectionTest(req.body || {}, req.user.id, req.allowPresetEndpointOverride === true); }
   catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:357", error);
     if (error.status === 429) res.setHeader('Retry-After', '1');
     return apiError(res, error.status || 500, error.code === 'TEST_BUSY' ? 'RATE_LIMITED' : error.code, error.message);
   }
   const requestAbort = abortOnDisconnect(req, res);
   try { res.json(await run(requestAbort.signal)); }
-  catch (error) { if (!requestAbort.signal.aborted) apiError(res, 500, 'TEST_FAILED', error.message); }
+  catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:363", error); if (!requestAbort.signal.aborted) apiError(res, 500, 'TEST_FAILED', error.message); }
   finally { requestAbort.cleanup(); }
 }
 
@@ -403,7 +413,8 @@ export function applyImageCapabilities(record, body) {
 export function imageCapabilitiesHandler(req, res) {
   const record = getTest(req, res); if (!record) return;
   try { return res.json(applyImageCapabilities(record, req.body)); }
-  catch (error) { return apiError(res, error.status || 500, error.code, error.message); }
+  catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:406", error); return apiError(res, error.status || 500, error.code, error.message); }
 }
 
 router.post('/model-connection-tests', modelTestRateLimiter, modelConnectionTestsHandler);
@@ -489,6 +500,7 @@ router.put('/model-configuration', async (req, res) => {
     tests.delete(record.id);
     return res.json({ configurationId: outcome.configurationId, savedAt: outcome.savedAt });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:491", error);
     if (['CONFIG_CONFLICT', 'CONFIG_BUSY', 'INVALID_CONFIG_YAML'].includes(error?.code)) {
       return apiError(res, error.statusCode || 409, error.code, error.message);
     }
@@ -531,6 +543,7 @@ router.post('/workspaces', async (req, res) => {
       if ((await fs.readdir(workspacePath)).length > 0) return apiError(res, 409, 'WORKSPACE_CONFLICT', 'New workspace path must be empty.');
       await fs.access(workspacePath, fsConstants.W_OK);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:533", error);
       if (error?.code !== 'ENOENT') throw error;
       await fs.mkdir(workspacePath, { recursive: true });
     }
@@ -545,13 +558,15 @@ router.post('/workspaces', async (req, res) => {
       const repoName = path.basename(cloneUrl.path.replace(/\/$/, '').replace(/\.git$/, '')) || 'repository';
       projectPath = path.join(workspacePath, repoName);
       try {
-        try { await fs.access(projectPath); return apiError(res, 409, 'WORKSPACE_CONFLICT', 'Clone destination already exists.'); } catch { /* expected */ }
+        try { await fs.access(projectPath); return apiError(res, 409, 'WORKSPACE_CONFLICT', 'Clone destination already exists.'); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:548", __pilotdeckCaught); /* expected */ }
         const lockPath = `${projectPath}.pilotdeck-clone.lock`;
         let lockHandle;
         try {
           lockHandle = await fs.open(lockPath, 'wx');
           await lockHandle.close();
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:554", __pilotdeckCaught);
           return apiError(res, 409, 'WORKSPACE_CONFLICT', 'A clone is already in progress for this destination.');
         }
         const stagingPath = path.join(workspacePath, `.${repoName}.pilotdeck-clone-${randomUUID()}`);
@@ -560,14 +575,17 @@ router.post('/workspaces', async (req, res) => {
           requestAbort.signal.throwIfAborted();
           await fs.rename(stagingPath, projectPath);
         } catch (error) {
-          try { await fs.rm(stagingPath, { recursive: true, force: true }); } catch { /* Staging path is owned by this request. */ }
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:562", error);
+          try { await fs.rm(stagingPath, { recursive: true, force: true }); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:563", __pilotdeckCaught); /* Staging path is owned by this request. */ }
           if (requestAbort.signal.aborted) return;
           if (error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') {
             return apiError(res, 409, 'WORKSPACE_CONFLICT', 'Clone destination already exists.');
           }
           return apiError(res, 409, 'GIT_CLONE_FAILED', error?.code === 'GIT_CLONE_TIMEOUT' ? 'Repository clone timed out.' : 'Unable to clone the repository.');
         } finally {
-          try { await fs.unlink(lockPath); } catch { /* Do not mask the clone result if lock cleanup fails. */ }
+          try { await fs.unlink(lockPath); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:570", __pilotdeckCaught); /* Do not mask the clone result if lock cleanup fails. */ }
         }
       } finally {
         requestAbort.cleanup();
@@ -577,6 +595,7 @@ router.post('/workspaces', async (req, res) => {
     const project = await addProjectManually(projectPath);
     return res.status(201).json({ id: project.name, type, path: projectPath, status: 'ready' });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/onboarding.js:579", error);
     if (['EACCES', 'EPERM', 'EROFS'].includes(error?.code)) return apiError(res, 400, 'PATH_NOT_WRITABLE', 'Workspace path is not writable.');
     if (error?.code === 'ENOENT') return apiError(res, 400, 'PATH_NOT_FOUND', 'Workspace path does not exist.');
     return apiError(res, 409, 'WORKSPACE_CONFLICT', error?.message || 'Unable to create workspace.');

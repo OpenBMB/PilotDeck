@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { ProjectMemoryMaintenancePort } from "./ProjectMemoryMaintenanceController.js";
 import { isRunPolicyOnlyChange } from "../pilot/config/classifyChanges.js";
 
@@ -159,7 +160,7 @@ export class GatewayRuntimeRefreshBundle {
       router?.markAllDirty("config_changed");
       this.boundServer?.broadcastNotification("config_changed", { changedPaths, changeClasses });
     }, (error) => {
-      this.warn("[pilotdeck] Config runtime refresh rejected; keeping previous runtimes:", error);
+      logCaughtError("cli/GatewayRuntimeRefreshBundle.ts:162", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.warn("[pilotdeck] Config runtime refresh rejected; keeping previous runtimes:", error) });
     });
   }
 }

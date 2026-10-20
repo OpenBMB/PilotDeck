@@ -1,5 +1,7 @@
 import { canonicalMessagesToMemoryMessages, type MemoryCaptureTurnInput, type MemoryResolver, type MemoryRetrieveInput, type MemoryRetrieveResult, type ContextMemoryMessage } from "./MemoryResolver.js";
 import type { TelemetryClient } from "../../telemetry/index.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import type { MemoryModelCall, MemoryModelExecution } from "./MemoryResolver.js";
 
 type EdgeClawCaseTraceRecord = {
   sessionKey: string;
@@ -44,6 +46,8 @@ export type EdgeClawMemoryServiceLike = {
       workspaceHint?: string;
       retrievalMode?: "auto" | "explicit";
       signal?: AbortSignal;
+      modelCall?: MemoryModelCall;
+      modelExecution?: MemoryModelExecution;
     },
   ): Promise<EdgeClawRetrieveContextResult>;
   captureTurn(
@@ -88,6 +92,15 @@ export class EdgeClawMemoryProvider implements MemoryResolver {
       outcome: "success",
       sessionId: input.sessionId,
     });
+    if (input.modelCallRequired && (!input.modelCall || !input.modelExecution?.runId || !input.modelExecution.operationId)) {
+      return {
+        diagnostics: [{
+          code: "memory_model_unavailable",
+          severity: "warning",
+          message: "Memory model execution is unavailable for this turn.",
+        }],
+      };
+    }
     try {
       const recentMessages = canonicalMessagesToMemoryMessages(input.recentMessages);
       const result = await this.options.service.retrieveContext(input.query, {
@@ -95,6 +108,8 @@ export class EdgeClawMemoryProvider implements MemoryResolver {
         workspaceHint: input.projectRoot,
         retrievalMode: this.options.retrievalMode ?? "auto",
         signal: input.signal,
+        modelCall: input.modelCall,
+        modelExecution: input.modelExecution,
       });
       this.pendingRetrievals.set(input.sessionId, {
         query: input.query,
@@ -141,6 +156,7 @@ export class EdgeClawMemoryProvider implements MemoryResolver {
         metadata: { trace: result.trace, debug: result.debug },
       };
     } catch (error) {
+      logCaughtError("context.memory.retrieve", error, { sessionId: input.sessionId }, { expected: input.signal?.aborted === true });
       this.options.telemetry?.trackError(error, {
         module: "memory",
         ownerModule: "memory",
@@ -150,6 +166,7 @@ export class EdgeClawMemoryProvider implements MemoryResolver {
         errorCategory: "loop_error",
         sessionId: input.sessionId,
       });
+      if (input.modelCall) throw error;
       return {
         diagnostics: [
           {
@@ -190,7 +207,8 @@ export class EdgeClawMemoryProvider implements MemoryResolver {
         outcome: "success",
         sessionId: input.sessionId,
       });
-    } catch {
+    } catch (error) {
+      logCaughtError("context.memory.capture", error, { sessionId: input.sessionId }, { expected: false });
       this.options.telemetry?.trackFeatureLoopStage({
         module: "memory",
         ownerModule: "memory",
@@ -230,8 +248,9 @@ export class EdgeClawMemoryProvider implements MemoryResolver {
         toolEvents: [],
         assistantReply: extractLastAssistantText(normalizedMessages),
       });
-    } catch {
+    } catch (error) {
       // Trace persistence is observational and must not break memory capture.
+      logCaughtError("context.memory.trace_persistence", error, { sessionId: input.sessionId }, { expected: false });
     }
   }
 }

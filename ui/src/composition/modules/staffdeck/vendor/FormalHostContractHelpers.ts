@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 // Source helper extraction from StaffDeck 01fb898ecd7c0bf2b5a6991577f2f5a7e79bedb1.
 // Adopted from adapter 3fa7b145; native adapters and shared Hosts re-export this source.
 
@@ -194,7 +195,8 @@ export async function copyTextToClipboard(text: string): Promise<void> {
     try {
       await clipboard.writeText(text);
       return;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/FormalHostContractHelpers.ts:197", __pilotdeckCaught);
       // Some desktop webviews expose Clipboard API but reject it due to permissions.
     }
   }

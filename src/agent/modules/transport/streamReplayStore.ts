@@ -155,6 +155,10 @@ export class SidecarStreamReplayStore {
     this.streams.delete(streamId);
   }
 
+  clear(): void {
+    this.streams.clear();
+  }
+
   private trim(stream: StreamRecord): void {
     while (stream.events.length > this.maxEventsPerStream || stream.bytes > this.maxBytesPerStream) {
       const dropped = stream.events.shift();

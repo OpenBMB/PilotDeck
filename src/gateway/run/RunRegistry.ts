@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -43,6 +44,15 @@ type Snapshot = { schemaVersion: 1; records: RunRegistryRecord[]; events: Record
 const FILE_LOCK_TIMEOUT_MS = 30_000;
 const FILE_LOCK_STALE_MS = 60_000;
 
+function validCompletion(event: Extract<GatewayEvent, { type: "turn_completed" }>): boolean {
+  if (Object.prototype.hasOwnProperty.call(event, "resultType")
+    && !["success", "error", "aborted", "max_turns"].includes(event.resultType as string)) return false;
+  if (!Object.prototype.hasOwnProperty.call(event, "errors")) return true;
+  return Array.isArray(event.errors) && event.errors.every(error => error !== null && typeof error === "object"
+    && typeof error.code === "string" && typeof error.message === "string"
+    && (error.userHint === undefined || typeof error.userHint === "string"));
+}
+
 /**
  * Durable registry backed by an atomically replaced snapshot.
  *
@@ -76,6 +86,7 @@ export class FileRunRegistry implements RunRegistryPort {
       process.kill(ownerPid, 0);
       return true;
     } catch (error) {
+      logCaughtError("gateway/run/RunRegistry.FileRunRegistry.ownerIsAlive:78", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       return (error as NodeJS.ErrnoException).code !== "ESRCH";
     }
   }
@@ -85,6 +96,7 @@ export class FileRunRegistry implements RunRegistryPort {
       await stat(this.path);
       return true;
     } catch (error) {
+      logCaughtError("gateway/run/RunRegistry.FileRunRegistry.snapshotExists:87", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw error;
     }
@@ -101,6 +113,7 @@ export class FileRunRegistry implements RunRegistryPort {
       for (const record of snapshot.records) this.records.set(this.key(record), record);
       for (const [key, events] of Object.entries(snapshot.events)) this.eventMap.set(key, events);
     } catch (error) {
+      logCaughtError("gateway/run/RunRegistry.FileRunRegistry.refreshFromDisk:103", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       this.records.clear();
       this.eventMap.clear();
@@ -116,11 +129,12 @@ export class FileRunRegistry implements RunRegistryPort {
         await handle.writeFile(JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() }), "utf8");
         return handle;
       } catch (error) {
+        logCaughtError("gateway/run/RunRegistry.FileRunRegistry.acquireFileLock:118", error, () => (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
         try {
           const lockStat = await stat(this.lockPath);
           if (Date.now() - lockStat.mtimeMs > FILE_LOCK_STALE_MS) {
-            const lockContents = await readFile(this.lockPath, "utf8").catch(() => "");
+            const lockContents = await readFile(this.lockPath, "utf8").catch((caughtError: unknown) => { logCaughtError("gateway/run/RunRegistry.FileRunRegistry.acquireFileLock.lockContents:123", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ""; });
             const ownerPid = Number.parseInt(/"pid"\s*:\s*(\d+)/u.exec(lockContents)?.[1] ?? "", 10);
             let ownerAlive = false;
             if (Number.isInteger(ownerPid) && ownerPid > 0) {
@@ -128,15 +142,17 @@ export class FileRunRegistry implements RunRegistryPort {
                 process.kill(ownerPid, 0);
                 ownerAlive = true;
               } catch (probeError) {
+                logCaughtError("gateway/run/RunRegistry.FileRunRegistry.acquireFileLock:130", probeError, () => (probeError as { code?: string } | null)?.code === "ENOENT" || (probeError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
                 ownerAlive = (probeError as NodeJS.ErrnoException).code !== "ESRCH";
               }
             }
             if (!ownerAlive) {
-              await unlink(this.lockPath).catch(() => undefined);
+              await unlink(this.lockPath).catch((caughtError: unknown) => { logCaughtError("gateway/run/RunRegistry.FileRunRegistry.acquireFileLock:135", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
               continue;
             }
           }
         } catch (statError) {
+          logCaughtError("gateway/run/RunRegistry.FileRunRegistry.acquireFileLock:139", statError, () => (statError as { code?: string } | null)?.code === "ENOENT" || (statError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
           if ((statError as NodeJS.ErrnoException).code !== "ENOENT") throw statError;
         }
         if (Date.now() >= deadline) throw new Error(`Timed out acquiring run registry lock: ${this.lockPath}`);
@@ -150,8 +166,8 @@ export class FileRunRegistry implements RunRegistryPort {
     try {
       return await operation();
     } finally {
-      await handle.close().catch(() => undefined);
-      await unlink(this.lockPath).catch(() => undefined);
+      await handle.close().catch((caughtError: unknown) => { logCaughtError("gateway/run/RunRegistry.FileRunRegistry.withFileLock:153", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
+      await unlink(this.lockPath).catch((caughtError: unknown) => { logCaughtError("gateway/run/RunRegistry.FileRunRegistry.withFileLock:154", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
     }
   }
 
@@ -175,6 +191,7 @@ export class FileRunRegistry implements RunRegistryPort {
         if (changed) await this.persist();
       });
     } catch (error) {
+      logCaughtError("gateway/run/RunRegistry.FileRunRegistry.initialize:177", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT" || code === "EINVAL") return;
       throw error;
@@ -239,7 +256,9 @@ export class FileRunRegistry implements RunRegistryPort {
       const key = this.key(input);
       const record = this.records.get(key);
       if (!record) throw new RunRegistryError("not_found", `Run ${input.runId} is not registered.`);
-      if (record.state === "completed" || record.state === "aborted" || record.state === "interrupted") {
+      const confirmedFailure = record.state === "failed" && record.result?.type === "turn_completed"
+        && record.result.resultType !== undefined && validCompletion(record.result);
+      if (record.state === "completed" || record.state === "aborted" || record.state === "interrupted" || confirmedFailure) {
         throw new RunRegistryError("terminal", `Run ${input.runId} is already terminal (${record.state}).`);
       }
       const actualKey = this.key(record);
@@ -251,7 +270,16 @@ export class FileRunRegistry implements RunRegistryPort {
       record.revision += 1;
       record.updatedAt = new Date().toISOString();
       if (input.event.type === "turn_completed") {
-        record.state = input.event.finishReason === "aborted_streaming" ? "aborted" : "completed";
+        const resultType = input.event.resultType;
+        if (!validCompletion(input.event) || (input.event.runId !== undefined && input.event.runId !== input.runId)) {
+          record.state = "interrupted";
+        } else if (resultType === "aborted" || (resultType === undefined && input.event.finishReason === "aborted_streaming")) {
+          record.state = "aborted";
+        } else if (resultType === "error" || resultType === "max_turns") {
+          record.state = "failed";
+        } else {
+          record.state = "completed";
+        }
         record.result = structuredClone(input.event);
       } else if (input.event.type === "error") {
         record.state = input.event.code === "result_unknown" ? "interrupted" : "failed";
@@ -300,6 +328,7 @@ export class FileRunRegistry implements RunRegistryPort {
         if (changed) await this.persist();
       });
     } catch (error) {
+      logCaughtError("gateway/run/RunRegistry.FileRunRegistry.markOrphansInterrupted:302", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Startup recovery is observational. If a temporary home disappears
       // during Gateway teardown, there is no live registry left to recover.
       const code = (error as NodeJS.ErrnoException).code;

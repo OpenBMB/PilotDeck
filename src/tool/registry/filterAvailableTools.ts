@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type {
   PilotDeckToolAvailability,
   PilotDeckToolAvailabilityContext,
@@ -66,11 +67,11 @@ async function resolveToolAvailability(
   if (!promise) {
     promise = Promise.resolve()
       .then(() => check(context))
-      .catch((error): PilotDeckToolAvailability => ({
+      .catch((error): PilotDeckToolAvailability => { logCatch("warn", "tool.registry.filterAvailableTools.resolveToolAvailability.catch67", error); return ({
         ok: false,
         code: "failed_check",
         reason: error instanceof Error ? error.message : String(error),
-      }));
+      }); });
     cache.set(check, promise);
   }
 

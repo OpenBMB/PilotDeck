@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { IS_PLATFORM } from '../constants/config';
 
 /** Shared transport for chat and workspace uploads; completion awaits the HTTP response. */
@@ -34,7 +35,8 @@ export function postFormDataWithProgress({
       const token = xhr.getResponseHeader('X-Refreshed-Token');
       if (token) localStorage.setItem('auth-token', token);
       let body: Record<string, any> = {};
-      try { body = JSON.parse(xhr.responseText || '{}'); } catch { /* HTTP status still identifies failure. */ }
+      try { body = JSON.parse(xhr.responseText || '{}'); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/utils/uploadFormData.ts:37", __pilotdeckCaught); /* HTTP status still identifies failure. */ }
       resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, body });
     };
     xhr.onerror = () => { cleanup(); reject(Object.assign(new Error('Upload failed. Check your connection and retry.'), { code: 'UPLOAD_NETWORK_ERROR' })); };
@@ -44,6 +46,7 @@ export function postFormDataWithProgress({
     const token = localStorage.getItem('auth-token');
     if (!IS_PLATFORM && token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
     signal.addEventListener('abort', abort, { once: true });
-    try { xhr.send(formData); } catch (error) { cleanup(); reject(error); }
+    try { xhr.send(formData); } catch (error) {
+      logUiCatch("ui.ui/src/utils/uploadFormData.ts:47", error); cleanup(); reject(error); }
   });
 }

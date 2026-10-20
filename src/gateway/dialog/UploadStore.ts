@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { link, mkdir, open, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
@@ -60,7 +61,7 @@ export class UploadStore implements UploadLifecyclePort {
 
   async create(projectKey: string, files: UploadManifestEntry[], idempotencyKey?: string): Promise<UploadRecord> {
     const root = await this.options.resolveProject(projectKey);
-    const canonicalRoot = await realpath(root).catch(() => { throw new DialogGatewayError("PROJECT_NOT_FOUND", `Unknown projectKey: ${projectKey}`); });
+    const canonicalRoot = await realpath(root).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.create.canonicalRoot:63", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); throw new DialogGatewayError("PROJECT_NOT_FOUND", `Unknown projectKey: ${projectKey}`); });
     return this.serializeProjectCreate(canonicalRoot, () => this.createAt(canonicalRoot, files, idempotencyKey));
   }
 
@@ -113,7 +114,7 @@ export class UploadStore implements UploadLifecyclePort {
   async get(uploadId: string): Promise<UploadRecord> {
     assertUploadId(uploadId);
     for (const project of await this.options.listProjects()) {
-      const canonical = await realpath(project).catch(() => undefined);
+      const canonical = await realpath(project).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.get.canonical:116", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
       if (!canonical) continue;
       const record = await this.readAt(canonical, uploadId);
       if (record) return this.expireIfNeeded(record);
@@ -143,7 +144,7 @@ export class UploadStore implements UploadLifecyclePort {
       lastProgressFlushAt = Date.now();
       void this.mutate(record, (next) => {
         next.uploadedBytes = Math.min(next.totalBytes, next.uploadedBytes + delta);
-      }).then((updated) => { record = updated; }).catch(() => undefined);
+      }).then((updated) => { record = updated; }).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.writePart.flushProgress:144", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
     };
     const meter = new Transform({
       transform: (chunk: Buffer, _encoding, callback) => {
@@ -181,6 +182,7 @@ export class UploadStore implements UploadLifecyclePort {
       });
       return attachment;
     } catch (error) {
+      logCaughtError("gateway/dialog/UploadStore.UploadStore.writePart:183", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       await this.fail(uploadId, error instanceof DialogGatewayError ? error.code : "UPLOAD_STREAM_INTERRUPTED", error instanceof Error ? error.message : String(error));
       throw error;
     }
@@ -229,7 +231,7 @@ export class UploadStore implements UploadLifecyclePort {
   async cleanupExpired(): Promise<number> {
     let count = 0;
     for (const project of await this.options.listProjects()) {
-      const canonical = await realpath(project).catch(() => undefined);
+      const canonical = await realpath(project).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.cleanupExpired.canonical:232", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
       if (!canonical) continue;
       for (const record of await this.listInProject(canonical)) {
         if (Date.parse(record.expiresAt) > this.now().getTime()) continue;
@@ -269,6 +271,7 @@ export class UploadStore implements UploadLifecyclePort {
         await link(attachment.path, join(leaseDir, attachment.attachmentId));
       }
     } catch (error) {
+      logCaughtError("gateway/dialog/UploadStore.UploadStore.acquireAttachmentLease:271", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       await rm(leaseDir, { recursive: true, force: true });
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         throw new DialogGatewayError(
@@ -306,7 +309,7 @@ export class UploadStore implements UploadLifecyclePort {
     const attachments = (record.attachments ?? []).filter((item) => !wanted || wanted.has(item.attachmentId));
     if (wanted && attachments.length !== wanted.size) throw new DialogGatewayError("ATTACHMENT_NOT_FOUND", "Unknown attachmentId.");
     for (const attachment of attachments) {
-      const info = await stat(attachment.path).catch(() => undefined);
+      const info = await stat(attachment.path).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.getVerifiedAttachments.info:309", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
       if (!info || info.size !== attachment.bytes || await sha256File(attachment.path) !== attachment.sha256) {
         throw new DialogGatewayError("ATTACHMENT_TAMPERED", `Attachment integrity check failed: ${attachment.attachmentId}`);
       }
@@ -353,16 +356,18 @@ export class UploadStore implements UploadLifecyclePort {
     try {
       await rename(temp, path);
     } catch (error) {
+      logCaughtError("gateway/dialog/UploadStore.UploadStore.write:355", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EPERM" && code !== "EEXIST" && code !== "EACCES") {
-        await rm(temp, { force: true }).catch(() => undefined);
+        await rm(temp, { force: true }).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.write:358", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
         throw error;
       }
-      await rm(path, { force: true }).catch(() => undefined);
+      await rm(path, { force: true }).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.write:361", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
       try {
         await rename(temp, path);
       } catch (retryError) {
-        await rm(temp, { force: true }).catch(() => undefined);
+        logCaughtError("gateway/dialog/UploadStore.UploadStore.write:364", retryError, () => retryError instanceof Error && (retryError.name === "AbortError" || retryError.name === "SidecarAbortError") ? "debug" : "warn", {});
+        await rm(temp, { force: true }).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.write:365", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
         throw retryError;
       }
     }
@@ -387,11 +392,11 @@ export class UploadStore implements UploadLifecyclePort {
       }
       return record;
     }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
+    catch (error) { logCaughtError("gateway/dialog/UploadStore.UploadStore.readAt:390", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
   }
   private async listInProject(projectKey: string): Promise<UploadRecord[]> {
     const base = join(projectKey, ".tmp", "chat-uploads");
-    const ids = await readdir(base).catch(() => []);
+    const ids = await readdir(base).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.listInProject.ids:394", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; });
     return (await Promise.all(ids.filter(isSafeUploadId).map((id) => this.readAt(projectKey, id)))).filter((item): item is UploadRecord => Boolean(item));
   }
   private async findIdempotent(projectKey: string, hash: string): Promise<UploadRecord | undefined> {
@@ -413,17 +418,17 @@ export class UploadStore implements UploadLifecyclePort {
   }
   private async cleanupExpiredLeases(projectKey: string): Promise<void> {
     const root = this.leaseRoot(projectKey);
-    const uploadIds = await readdir(root).catch(() => []);
+    const uploadIds = await readdir(root).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.cleanupExpiredLeases.uploadIds:416", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; });
     for (const uploadId of uploadIds.filter(isSafeUploadId)) {
       const leasesRoot = join(root, uploadId);
-      const leaseIds = await readdir(leasesRoot).catch(() => []);
+      const leaseIds = await readdir(leasesRoot).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.cleanupExpiredLeases.leaseIds:419", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; });
       for (const leaseId of leaseIds.filter(isSafeUploadId)) {
         const leaseDir = join(leasesRoot, leaseId);
         const metadata = await this.readLeaseExpiry(leaseDir);
         if (metadata && Date.parse(metadata.expiresAt) > this.now().getTime()) continue;
         await rm(leaseDir, { recursive: true, force: true });
       }
-      if ((await readdir(leasesRoot).catch(() => [])).length === 0) {
+      if ((await readdir(leasesRoot).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/UploadStore.UploadStore.cleanupExpiredLeases:426", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; })).length === 0) {
         await rm(leasesRoot, { recursive: true, force: true });
       }
     }
@@ -432,7 +437,8 @@ export class UploadStore implements UploadLifecyclePort {
     try {
       const raw = JSON.parse(await readFile(this.leaseMetadataPath(leaseDir), "utf8")) as { expiresAt?: unknown };
       return typeof raw.expiresAt === "string" ? { expiresAt: raw.expiresAt } : undefined;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("gateway/dialog/UploadStore.UploadStore.readLeaseExpiry:435", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return undefined;
     }
   }

@@ -50,6 +50,26 @@ test("failed or missing persistence never applies a message", async () => {
   assert.throws(() => commit.confirm("one", () => {}), /without persist_steer/);
 });
 
+test("host projection and persistence enrichment cannot alter the Steer replay input", async () => {
+  let saves = 0;
+  const commit = new HostSteerCommit({
+    persistSteerMessage: (_itemId, value) => {
+      saves++;
+      value.metadata = { ...value.metadata, queueItemId: "saved-one" };
+      return value;
+    },
+  }, value => {
+    value.metadata = { queueItemId: "one" };
+    return value;
+  });
+  const source = message();
+  const saved = await commit.persist("one", source);
+  assert.equal(saved.metadata?.queueItemId, "saved-one");
+  assert.equal(await commit.persist("one", structuredClone(source)), saved);
+  assert.equal(saves, 1);
+  await assert.rejects(commit.persist("one", saved), /conflict/);
+});
+
 test("turn proxy returns the host canonical message and rejects malformed receipts", async () => {
   let malformed = false;
   const host = createHostTurnCallbacks(async call => {

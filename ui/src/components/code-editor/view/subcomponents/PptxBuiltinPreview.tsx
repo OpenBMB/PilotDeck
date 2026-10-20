@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   PptxViewer,
@@ -162,7 +163,7 @@ export default function PptxBuiltinPreview({
         setSlideCount(nextViewer.slideCount);
         setCurrentSlide(nextViewer.currentSlideIndex);
       })
-      .catch((error) => {
+      .catch((error) => { logUiCatch("ui/src/components/code-editor/view/subcomponents/PptxBuiltinPreview.tsx:137", error);
         if (!cancelled && !controller.signal.aborted) {
           onError(error instanceof Error ? error : new Error(String(error)));
         }

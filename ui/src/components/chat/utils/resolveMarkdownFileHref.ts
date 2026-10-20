@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 /** File extensions we treat as openable project files when linked from markdown. */
 const OPENABLE_FILE_EXTENSION = /\.[a-z0-9]{1,10}$/i;
 
@@ -10,7 +11,8 @@ const looksLikeProjectFilePath = (path: string): boolean => {
 const decodePath = (value: string): string => {
   try {
     return decodeURIComponent(value);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/resolveMarkdownFileHref.ts:13", __pilotdeckCaught);
     return value;
   }
 };
@@ -77,7 +79,8 @@ export function resolveMarkdownFileHref(
         return `//${url.hostname}${pathname}`;
       }
       return pathname || null;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/resolveMarkdownFileHref.ts:80", __pilotdeckCaught);
       return null;
     }
   }
@@ -104,7 +107,8 @@ export function resolveMarkdownFileHref(
 
     const pathname = decodePath(url.pathname);
     return resolveProjectPathFromPathname(pathname);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/resolveMarkdownFileHref.ts:107", __pilotdeckCaught);
     return null;
   }
 }

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { basename, dirname, join, relative } from "node:path";
 import { readdir, readFile, stat } from "node:fs/promises";
 
@@ -81,7 +82,8 @@ async function collectMarkdownFiles(directory: string): Promise<string[]> {
   let entries: string[];
   try {
     entries = await readdir(directory);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:84", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     return output;
   }
 
@@ -90,7 +92,8 @@ async function collectMarkdownFiles(directory: string): Promise<string[]> {
     let entryStat;
     try {
       entryStat = await stat(fullPath);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:93", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       continue;
     }
     if (entryStat.isDirectory()) {

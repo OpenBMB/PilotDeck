@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { spawn } from 'child_process';
 import path from 'path';
 import { scanPlugins, getPluginsConfig, getPluginDir } from './plugin-loader.js';
@@ -71,7 +72,8 @@ export function startPluginServer(name, pluginDir, serverEntry) {
             console.log(`[Plugins] Server started for "${name}" on port ${msg.port}`);
             resolve(msg.port);
           }
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/plugin-process-manager.js:74", __pilotdeckCaught);
           // Not JSON yet, keep buffering
         }
       }

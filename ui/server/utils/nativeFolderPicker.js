@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { execFile } from 'child_process';
 import { readFileSync, writeFileSync } from 'fs';
 import os from 'os';
@@ -45,6 +46,7 @@ const runDialog = async (execFileAsync, command, args) => {
     });
     return normalizePickedPath(stdout);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/nativeFolderPicker.js:47", error);
     if (isCancelExit(error)) {
       return null;
     }
@@ -82,6 +84,7 @@ const pickLinuxFolder = async (execFileAsync) => {
     try {
       return await runDialog(execFileAsync, command, args);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/utils/nativeFolderPicker.js:84", error);
       lastError = error;
       if (error?.code === 'ENOENT') {
         continue;

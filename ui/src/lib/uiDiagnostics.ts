@@ -1,3 +1,4 @@
+import { logUiCatch } from "./catchLog";
 const STORAGE_KEY = 'pilotdeck:ui-diagnostics';
 const LIMIT = 20;
 
@@ -10,7 +11,8 @@ export function recordUiDiagnostic(event: string, metrics: Diagnostic['metrics']
     const saved: unknown = JSON.parse(sessionStorage.getItem(STORAGE_KEY) || '[]');
     const entries = Array.isArray(saved) ? saved.slice(-(LIMIT - 1)) : [];
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify([...entries, item]));
-  } catch { /* Diagnostics must never break recovery. */ }
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/lib/uiDiagnostics.ts:13", __pilotdeckCaught); /* Diagnostics must never break recovery. */ }
 }
 
 export function reloadUi() {

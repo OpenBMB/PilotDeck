@@ -146,6 +146,39 @@ test("permission hook denies when no active gateway sink exists", async () => {
   });
 });
 
+test("permission hook cancellation after consuming allow cannot remember or authorize it", async () => {
+  const bus = new GatewayPermissionBus();
+  const controller = new AbortController();
+  const permissionRules: import("../../src/permission/protocol/types.js").PermissionRule[] = [];
+  const hook = createGatewayPermissionHook({
+    sessionKey: "session-1", bus, emit: () => true, permissionRules, uuid: () => "request-1",
+  });
+  const pending = hook({ hookInput: hookInput(), signal: controller.signal });
+  const answer = bus.consume("session-1", "request-1")!;
+  answer.resolve({ requestId: "request-1", decision: "allow", remember: true });
+  controller.abort();
+  const output = await pending;
+  assert.deepEqual((output as { specific?: { decision?: unknown } }).specific?.decision, {
+    behavior: "deny", message: "Permission prompt cancelled.",
+  });
+  assert.deepEqual(permissionRules, []);
+  assert.equal(bus.pendingCount("session-1"), 0);
+  assert.equal(bus.consume("session-1", "request-1"), undefined);
+});
+
+test("disposed permission bus denies pending once and seals registration", () => {
+  const bus = new GatewayPermissionBus();
+  let decisions = 0;
+  const entry = { requestId: "request-1", toolCallId: "call-1", toolName: "write_file", resolve: () => { decisions += 1; }, reject() {} };
+  const registration = bus.register("session-1", entry);
+  bus.dispose();
+  bus.dispose();
+  assert.equal(decisions, 1);
+  assert.equal(registration.active, false);
+  assert.throws(() => bus.register("session-1", entry), /disposed/);
+  assert.equal(bus.pendingCount("session-1"), 0);
+});
+
 test("permission bus closes session teardown as deny without leaving a pending promise", async () => {
   const bus = new GatewayPermissionBus();
   let resolved: unknown;

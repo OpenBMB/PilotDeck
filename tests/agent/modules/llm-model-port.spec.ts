@@ -21,7 +21,7 @@ const context = {
   runId: "run-1",
   operationId: "operation-1",
   idempotencyKey: "stable-1",
-  operationDeadline: "2026-09-09T00:00:30.000Z",
+  operationDeadline: new Date(Date.now() + 60_000).toISOString(),
   metadata: { source: "test" },
   abortSignal: new AbortController().signal,
 };

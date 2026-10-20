@@ -9,6 +9,9 @@ import { AgentRuntimeScope } from "../scope/AgentRuntimeScope.js";
 import { createOneShotSubagentPort } from "./OneShotSubagentPort.js";
 import { applySystemPromptFilters } from "./contextInheritance.js";
 import { buildSubagentSystemPrompt, type SubagentDefinition } from "./builtinSubagentTypes.js";
+import { createSessionCompactionModelBinding } from "../session/SessionCompactionModelBinding.js";
+import { createSessionMemoryModelBinding } from "../session/SessionMemoryModelBinding.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type SubagentRuntimeCompositionOptions = {
   definition: SubagentDefinition;
@@ -50,7 +53,24 @@ export function createSubagentRuntimeComposition(
   });
   const parentScope = parentDependencies.scope ?? ownedParentScope!;
   const inherited = parentScope.services;
-  const contextOverride = parentDependencies.subagentComposition?.createContext?.(options.definition);
+  const compactionModelBinding = createSessionCompactionModelBinding();
+  const memoryModelBinding = createSessionMemoryModelBinding();
+  let contextOverride: AgentRuntimeDependencies["context"];
+  try {
+    contextOverride = parentDependencies.subagentComposition?.createContext?.(options.definition, {
+      compactionModelBinding,
+      memoryModelBinding,
+    });
+  } catch (error) {
+    logCaughtError("SubagentRuntimeComposition.createContext", error, { sessionId: options.parentSessionId });
+    compactionModelBinding.dispose();
+    memoryModelBinding.dispose();
+    if (ownedParentScope) void ownedParentScope.dispose().catch((caughtError: unknown) => {
+      logCaughtError("src/agent/sub/SubagentRuntimeComposition.ts:62 parentScope.dispose", caughtError, { sessionId: options.parentSessionId });
+      return undefined;
+    });
+    throw error;
+  }
   const childDepth = (options.parentConfig.subagentDepth ?? 0) + 1;
   const maxSubagentDepth = options.parentConfig.maxSubagentDepth ?? 1;
   const registry = parentDependencies.tools.registry.createScopedView(
@@ -93,8 +113,14 @@ export function createSubagentRuntimeComposition(
       blockedServices: ["elicitation"],
     });
   } catch (error) {
+    logCaughtError("SubagentRuntimeComposition.createChild", error, { sessionId: options.parentSessionId });
     registry.dispose();
-    if (ownedParentScope) void ownedParentScope.dispose().catch(() => undefined);
+    compactionModelBinding.dispose();
+    memoryModelBinding.dispose();
+    if (ownedParentScope) void ownedParentScope.dispose().catch((caughtError: unknown) => {
+      logCaughtError("src/agent/sub/SubagentRuntimeComposition.ts:109 parentScope.dispose", caughtError, { sessionId: options.parentSessionId });
+      return undefined;
+    });
     throw error;
   }
   const services = childScope.services;
@@ -110,6 +136,8 @@ export function createSubagentRuntimeComposition(
       registry: services.toolRegistry,
     },
     context: services.context,
+    compactionModelBinding,
+    memoryModelBinding,
     lifecycle: services.lifecycle,
     elicitation: services.elicitation,
     now: parentDependencies.now,
@@ -133,22 +161,33 @@ export function createSubagentRuntimeComposition(
     config,
     dependencies,
   });
+  let disposePromise: Promise<void> | undefined;
   return {
     config,
     dependencies,
     scope: childScope,
-    dispose: async () => {
+    dispose: () => disposePromise ??= (async () => {
+      const memoryErrors: unknown[] = [];
+      try { await memoryModelBinding.dispose(); }
+      catch (error) {
+        logCaughtError("SubagentRuntimeComposition.dispose memory calls", error, { sessionId: options.parentSessionId });
+        memoryErrors.push(error);
+      }
       const results = await Promise.allSettled([
         childScope.dispose(),
         ownedParentScope?.dispose() ?? Promise.resolve(),
       ]);
-      const errors = results
+      compactionModelBinding.dispose();
+      const errors = [...memoryErrors, ...results
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-        .map((result) => result.reason);
+        .map((result) => {
+          logCaughtError("src/agent/sub/SubagentRuntimeComposition.ts:161 runtime disposal", result.reason, {});
+          return result.reason;
+        })];
       if (errors.length > 0) {
         throw new AggregateError(errors, "Failed to dispose subagent runtime scope.");
       }
-    },
+    })(),
   };
 }
 

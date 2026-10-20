@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { desktopUpdates, type DesktopUpdateState } from "../../../../utils/desktopUpdates";
@@ -54,7 +55,8 @@ export default function DesktopAboutSections({ versionInfo, checkingVersion, onC
           setStatusFailed(false);
           if (!busyStates.has(status.state)) return;
         }
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/about/DesktopAboutSections.tsx:57", __pilotdeckCaught);
         if (!active) return;
         if (revision === command.current.revision && !command.current.pending) setStatusFailed(true);
       }
@@ -78,7 +80,8 @@ export default function DesktopAboutSections({ versionInfo, checkingVersion, onC
         setUpdate(await commands[action]());
       }
       setStatusFailed(false);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/about/DesktopAboutSections.tsx:81", __pilotdeckCaught);
       // IPC may disconnect while quitting. Recover the main process state rather
       // than starting a second installation or marking it successful ourselves.
       setUpdate(null);

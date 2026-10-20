@@ -1,9 +1,11 @@
+import { logUiCatch } from "../../lib/catchLog";
 import type { ApiErrorPayload } from './types';
 
 export async function parseJsonSafely<T>(response: Response): Promise<T | null> {
   try {
     return (await response.json()) as T;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/auth/utils.ts:6", __pilotdeckCaught);
     return null;
   }
 }

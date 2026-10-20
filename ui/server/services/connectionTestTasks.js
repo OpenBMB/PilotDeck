@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { randomUUID } from 'node:crypto';
 
 const BUSY = new Set(['testing', 'savingTest', 'manual', 'cancelling']);
@@ -40,6 +41,7 @@ export function createConnectionTestTasks({ prepare, persist, getRecord, applyIm
       await persist(userId, task.result.testId);
       update(task, { status: 'success' });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/connectionTestTasks.js:42", error);
       update(task, { status: error.code === 'TEST_EXPIRED' ? 'error' : 'saveError', message: error.message, code: error.code || 'TEST_SAVE_FAILED' });
     }
   };
@@ -65,6 +67,7 @@ export function createConnectionTestTasks({ prepare, persist, getRecord, applyIm
           else if (result.manualInputRequired) update(task, { status: 'manual' });
           else update(task, { status: 'error', message: result.error?.message || 'Connection failed.', code: result.error?.code || 'TEST_FAILED' });
         } catch (error) {
+      logUiServerCatch("ui.ui/server/services/connectionTestTasks.js:67", error);
           if (!task.controller.signal.aborted) update(task, { status: 'error', message: error.message, code: error.code || 'TEST_FAILED' });
         } finally {
           if (task.controller.signal.aborted) update(task, { status: 'cancelled', message: '', code: '' });

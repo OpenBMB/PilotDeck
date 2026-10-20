@@ -16,7 +16,32 @@ export type ModelInvocationAccounting = {
   coverage: "attempts" | "single_attempt_estimate";
   attempts: ModelAttemptAccounting[];
   knownCostUsd: number;
+  /** Missing means completeness is unknown; knownCostUsd remains a known subtotal. */
+  completeness?: {
+    unknownUsageCount: number;
+    unknownCostCount: number;
+    legacyUnknownCount: number;
+  };
 };
+
+export type ModelInvocationIdentity = Readonly<{
+  sessionId: string;
+  turnId: string;
+  runId: string;
+  operationId: string;
+  invocationId: string;
+}>;
+
+export type ModelInvocationAccountingQueryResult =
+  | { state: "settled"; accounting: ModelInvocationAccounting }
+  | { state: "unknown" };
+
+/** The original host settlement owner; queries never invoke the model. */
+export type ModelInvocationSettlementPort = {
+  record(identity: ModelInvocationIdentity, accounting: ModelInvocationAccounting): Promise<void>;
+  query(identity: ModelInvocationIdentity): Promise<ModelInvocationAccountingQueryResult>;
+};
+
 export function invocationAccounting(invocationId: string, attempts: ModelAttemptAccounting[], coverage: ModelInvocationAccounting["coverage"] = "attempts"): ModelInvocationAccounting {
   return structuredClone({ invocationId, coverage, attempts, knownCostUsd: attempts.reduce((sum, a) => sum + (a.costUsd ?? 0), 0) });
 }

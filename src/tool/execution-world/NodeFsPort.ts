@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { createReadStream } from "node:fs";
 import type { Stats } from "node:fs";
 import { mkdir, readdir, readFile as nodeReadFile, stat as nodeStat, writeFile } from "node:fs/promises";
@@ -40,7 +41,7 @@ export function createNodeFsPort(): FsPort {
     readFileInRange,
     async writeText(filePath, content, options = {}) {
       throwIfAborted(options.signal);
-      const existing = await nodeStat(filePath).catch((error: unknown) => {
+      const existing = await nodeStat(filePath).catch((error: unknown) => { logCatch(isNodeError(error) && error.code === "ENOENT" ? "debug" : "warn", "tool.execution-world.NodeFsPort.existing.catch43", error);
         if (isNodeError(error) && error.code === "ENOENT") return undefined;
         throw error;
       });
@@ -69,7 +70,7 @@ async function readFileInRange(
   signal?: AbortSignal,
 ) {
   throwIfAborted(signal);
-  const fileStat = await nodeStat(filePath).catch((error: unknown) => {
+  const fileStat = await nodeStat(filePath).catch((error: unknown) => { logCatch("warn", "tool.execution-world.NodeFsPort.fileStat.catch72", error);
     if (isNodeError(error) && error.code === "ENOENT") {
       throw new PilotDeckToolRuntimeError("file_not_found", `File ${filePath} does not exist.`);
     }
@@ -83,7 +84,7 @@ async function readFileInRange(
     return readFileLineRange(filePath, fileStat, startLine, limit, signal);
   }
 
-  const buffer = await nodeReadFile(filePath, { signal }).catch((error: unknown) => {
+  const buffer = await nodeReadFile(filePath, { signal }).catch((error: unknown) => { logCatch("warn", "tool.execution-world.NodeFsPort.buffer.catch86", error);
     if (signal?.aborted) throw abortedReadError();
     throw error;
   });
@@ -159,7 +160,7 @@ async function readFileLineRange(
       }
       totalLines += 1;
     }
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.execution-world.NodeFsPort.readFileLineRange.catch162", error);
     if (!sawNul && !aborted) throw error;
   } finally {
     signal?.removeEventListener("abort", onAbort);

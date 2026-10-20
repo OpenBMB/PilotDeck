@@ -1,3 +1,4 @@
+import { logDesktopCatch } from "./catchLogging";
 import { installRendererRecovery } from "./rendererRecovery";
 import { commandEnabled, emptyMenuState, normalizeMenuState, type DesktopCommand } from "./desktopCommands";
 import { isRendererEditingShortcut, windowChromeOptions, windowPalette, WINDOWS_CAPTION_HEIGHT } from "./windowChrome";
@@ -215,7 +216,7 @@ class RuntimeManager {
   async stop(): Promise<void> {
     const failures: unknown[] = [];
     this.stopping = true;
-    await this.gatewayStopPromise?.catch(() => undefined);
+    await this.gatewayStopPromise?.catch((caughtError) => { logDesktopCatch("warn", "main.stop.catch218", caughtError); return undefined; });
     for (const proc of [...this.processes].reverse()) {
       this.expectedExits.add(proc.child);
       await killProcessTree(proc.child).then(() => {
@@ -223,7 +224,7 @@ class RuntimeManager {
         if (index >= 0) this.processes.splice(index, 1);
       }).catch((error) => {
         failures.push(error);
-        this.log(`Failed to stop ${proc.name}: ${String(error)}`);
+        logDesktopCatch("warn", "main.stopManagedProcess", error, line => this.log(line));
       });
     }
     if (failures.length) throw new Error("Failed to stop desktop runtime; process records retained for recovery");
@@ -408,16 +409,19 @@ class RuntimeManager {
         logPath: this.logPath,
       });
     } catch (error) {
-      if (gateway && this.gatewayProcess !== gateway) return;
+      if (gateway && this.gatewayProcess !== gateway) {
+        logDesktopCatch("debug", "main.launchGateway.superseded", error);
+        return;
+      }
       if (gateway && this.gatewayProcess === gateway) {
         this.expectedExits.add(gateway);
         try {
           await this.stopManagedProcess(gateway);
           this.gatewayProcess = null;
-        } catch (stopError) { error = stopError; }
+        } catch (stopError) { logDesktopCatch("warn", "main.launchGateway.catch417", stopError);  error = stopError; }
       }
       const detail = error instanceof Error ? error.message : String(error);
-      this.log(`Gateway failed to start: ${detail}`);
+      logDesktopCatch("warn", "main.launchGateway", error, line => this.log(line));
       this.setGatewayState({ state: "error", error: detail });
       publishRuntimeStatus({
         phase: "error",
@@ -446,7 +450,7 @@ class RuntimeManager {
 
   private reportGatewayError(error: unknown): void {
     const detail = error instanceof Error ? error.message : String(error);
-    this.log(`Gateway operation failed: ${detail}`);
+    logDesktopCatch("warn", "main.gatewayOperation", error, line => this.log(line));
     this.setGatewayState({ state: "error", error: detail });
   }
 
@@ -494,15 +498,18 @@ async function ensureRuntime(): Promise<RuntimeInfo> {
   const nodeBinary = resolveNodeBinary();
   const candidate = new RuntimeManager(runtimeRoot, nodeBinary);
   runtime = candidate;
-  const pending = candidate.start().catch(async (error) => {
-    await candidate.stop().catch(() => undefined);
+  const pending = candidate.start().catch(async (error) => { logDesktopCatch("warn", "main.pending.catch497", error);
+    await candidate.stop().catch((caughtError) => { logDesktopCatch("warn", "main.pending.catch498", caughtError); return undefined; });
     throw error;
   });
   runtimeStartPromise = pending;
   const clearPending = () => {
     if (runtimeStartPromise === pending) runtimeStartPromise = null;
   };
-  void pending.then(clearPending, clearPending);
+  void pending.then(clearPending, error => {
+    logDesktopCatch("debug", "main.clearRuntimeStart", error);
+    clearPending();
+  });
   return pending;
 }
 
@@ -584,7 +591,7 @@ async function createOrShowWindow(): Promise<void> {
     showDialog: (options) => dialog.showMessageBox(recoveryWindow, options),
     log: (event, details) => {
       const line = `${new Date().toISOString()} [renderer] ${event} ${JSON.stringify(details)}\n`;
-      void fs.promises.appendFile(path.join(app.getPath("logs"), "renderer.log"), line).catch(() => {});
+      void fs.promises.appendFile(path.join(app.getPath("logs"), "renderer.log"), line).catch((caughtError) => { logDesktopCatch("warn", "main.log.catch587", caughtError); });
     },
   });
 
@@ -636,7 +643,7 @@ function shouldOpenInSystemBrowser(rawUrl: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
-  } catch {
+  } catch (caughtError) { logDesktopCatch("debug", "main.shouldOpenInSystemBrowser.catch639", caughtError);
     return false;
   }
 
@@ -670,7 +677,7 @@ async function startRuntimeAndLoad(): Promise<void> {
   try {
     const info = await ensureRuntime();
     await loadRuntimeUrl(info);
-  } catch (error) {
+  } catch (error) { logDesktopCatch("warn", "main.startRuntimeAndLoad.catch673", error);
     const detail = error instanceof Error ? error.stack ?? error.message : String(error);
     publishRuntimeStatus({
       phase: "error",
@@ -691,7 +698,7 @@ async function restoreMainWindow(): Promise<void> {
 async function retryRuntime(): Promise<void> {
   if (isQuitting) return;
   const currentRuntime = runtime;
-  await runtimeStartPromise?.catch(() => undefined);
+  await runtimeStartPromise?.catch((caughtError) => { logDesktopCatch("warn", "main.retryRuntime.catch694", caughtError); return undefined; });
   if (currentRuntime) await currentRuntime.stop();
   if (isQuitting) return;
   runtime = null;
@@ -789,7 +796,7 @@ function hasBundledPlaywrightBrowser(runtimeRoot: string): boolean {
   let entries: string[];
   try {
     entries = fs.readdirSync(browsersRoot);
-  } catch {
+  } catch (caughtError) { logDesktopCatch("debug", "main.hasBundledPlaywrightBrowser.catch792", caughtError);
     return false;
   }
   return entries.some((entry) => {
@@ -836,7 +843,7 @@ function readBuildMetadata(): BuildMetadata {
     : path.resolve(__dirname, "..", "resources", "build-metadata.json");
   try {
     return JSON.parse(fs.readFileSync(metadataPath, "utf8")) as BuildMetadata;
-  } catch {
+  } catch (caughtError) { logDesktopCatch("warn", "main.readBuildMetadata.catch839", caughtError);
     return {};
   }
 }
@@ -853,9 +860,13 @@ function ensurePilotHome(log: (message: string) => void): { pilotHome: string } 
 function findFreePort(preferred: number): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
-    server.once("error", () => {
+    server.once("error", error => {
+      logDesktopCatch((error as NodeJS.ErrnoException).code === "EADDRINUSE" ? "debug" : "warn", "main.findFreePort.preferred", error);
       const fallback = 20000 + Math.floor(Math.random() * 40000);
-      findFreePort(fallback).then(resolve, reject);
+      findFreePort(fallback).then(resolve, error => {
+        logDesktopCatch("warn", "main.findFreePort.fallback", error);
+        reject(error);
+      });
     });
     server.once("listening", () => {
       const address = server.address();
@@ -876,7 +887,7 @@ function waitForPort(port: number, host: string, timeoutMs: number): Promise<voi
         socket.end();
         resolve();
       });
-      socket.once("error", () => {
+      socket.once("error", (caughtError) => { logDesktopCatch("debug", "apps.desktop.src.main.error886", caughtError);
         socket.destroy();
         if (Date.now() - startedAt > timeoutMs) {
           reject(new Error(`Timed out waiting for ${host}:${port}`));
@@ -913,7 +924,7 @@ function waitForPortOrProcessExit(
     child.once("managed-exit", onExit);
     waitForPort(port, host, timeoutMs)
       .then(() => finish(resolve))
-      .catch((error) => finish(() => reject(error)));
+      .catch((error) => { logDesktopCatch("warn", "main.waitForPortOrProcessExit.catch914", error); return finish(() => reject(error)); });
   });
 }
 
@@ -953,7 +964,7 @@ function getUpdateController() {
     compareVersions: releases.compareVersions,
     prepareToInstall: async () => {
       isQuitting = true;
-      await runtimeStartPromise?.catch(() => undefined);
+      await runtimeStartPromise?.catch((caughtError) => { logDesktopCatch("warn", "main.prepareToInstall.catch956", caughtError); return undefined; });
       const currentRuntime = runtime;
       await currentRuntime?.stop();
       runtime = null;
@@ -991,14 +1002,14 @@ function readAppearance(): DesktopAppearance {
   const locale = app.isReady() ? app.getLocale() : 'en';
   try {
     return normalizeAppearance(JSON.parse(fs.readFileSync(path.join(app.getPath("userData"), "appearance.json"), "utf8")), locale);
-  } catch { return normalizeAppearance(null, locale); }
+  } catch (caughtError) { logDesktopCatch("warn", "main.readAppearance.catch994", caughtError);  return normalizeAppearance(null, locale); }
 }
 
 ipcMain.on("pilotdeck:get-appearance", (event) => {
   try {
     requireUpdateSender(event);
     event.returnValue = readAppearance();
-  } catch {
+  } catch (caughtError) { logDesktopCatch("warn", "main.catch1001", caughtError);
     event.returnValue = null;
   }
 });
@@ -1034,13 +1045,13 @@ function desktopMenuTemplate() {
         if (action === "version") {
           clipboard.writeText(desktopAboutInformation(desktopAboutContext()).versionInformation);
         } else if (action === "about") {
-          if (mainWindow && !mainWindow.isDestroyed()) void showDesktopAbout(mainWindow).catch(error => console.error("Desktop about dialog failed", error));
+          if (mainWindow && !mainWindow.isDestroyed()) void showDesktopAbout(mainWindow).catch(error => logDesktopCatch("error", "desktop.about", error));
         } else {
           const operation = action === "docs"
             ? shell.openExternal("https://pilotdeck.openbmb.cn/pilotdeck.github.io/docs/introduction")
             : action === "issues" ? shell.openExternal("https://github.com/OpenBMB/PilotDeck/issues")
               : shell.openPath(runtime?.getLogPath() || app.getPath("logs"));
-          void operation.catch(error => console.error("Desktop help action failed", error));
+          void operation.catch(error => logDesktopCatch("error", "desktop.help", error));
         }
       },
     });
@@ -1070,7 +1081,7 @@ function activateLinuxMenuRole(role: string, owner: BrowserWindow): void {
     case "reload": contents.reload(); break;
     case "close": owner.close(); break;
     case "quit": void lifecycle.requestQuit(); break;
-    case "about": void showDesktopAbout(owner).catch(error => console.error("Desktop about dialog failed", error)); break;
+    case "about": void showDesktopAbout(owner).catch(error => logDesktopCatch("error", "desktop.about", error)); break;
   }
 }
 
@@ -1117,7 +1128,7 @@ ipcMain.on("pilotdeck:get-window-state", event => {
     requireCaptionSender(event);
     const dark = nativeTheme.shouldUseDarkColors;
     event.returnValue = { dark, fullscreen: mainWindow!.isFullScreen(), palette: windowPalette(dark, process.platform, readAppearance().lightAppearance) };
-  } catch { event.returnValue = { dark: false, fullscreen: false }; }
+  } catch (caughtError) { logDesktopCatch("warn", "main.catch1120", caughtError);  event.returnValue = { dark: false, fullscreen: false }; }
 });
 ipcMain.handle("pilotdeck:menu-state", (event, state: unknown) => {
   requireUpdateSender(event);
@@ -1221,13 +1232,13 @@ const lifecycle = createDesktopLifecycle({
   isChinese: () => readAppearance().language === "zh-CN",
   showDialog: (owner, options) => dialog.showMessageBox(owner, options),
   stopRuntime: async () => {
-    await runtimeStartPromise?.catch(() => undefined);
+    await runtimeStartPromise?.catch((caughtError) => { logDesktopCatch("warn", "main.stopRuntime.catch1224", caughtError); return undefined; });
     await runtime?.stop();
     runtime = null;
     runtimeStartPromise = null;
   },
   quit: () => app.quit(),
-  reportError: error => console.error("PilotDeck lifecycle operation failed", error),
+  reportError: error => logDesktopCatch("error", "desktop.lifecycle", error),
   reportStopError: error => dialog.showErrorBox(startupText("PilotDeck could not stop", readAppearance().language), String(error)),
 });
 
@@ -1236,7 +1247,7 @@ if (!ownsInstance) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    void restoreMainWindow().catch(error => console.error("Could not restore PilotDeck", error));
+    void restoreMainWindow().catch(error => logDesktopCatch("error", "desktop.restore", error));
   });
   app.whenReady()
     .then(async () => {
@@ -1266,7 +1277,7 @@ if (!ownsInstance) {
           isChinese: () => readAppearance().language === "zh-CN",
           open: lifecycle.open,
           requestQuit: lifecycle.requestQuit,
-          reportError: error => console.error("PilotDeck tray operation failed", error),
+          reportError: error => logDesktopCatch("error", "desktop.tray", error),
         });
       }
       if (process.platform === "darwin") {
@@ -1279,9 +1290,9 @@ if (!ownsInstance) {
       await createOrShowWindow();
     })
     .then(startRuntimeAndLoad)
-    .catch(async (error) => {
+    .catch(async (error) => { logDesktopCatch("warn", "main.catch1241", error);
       const detail = error instanceof Error ? error.stack ?? error.message : String(error);
-      await runtime?.stop().catch(() => undefined);
+      await runtime?.stop().catch((caughtError) => { logDesktopCatch("warn", "main.catch1284", caughtError); return undefined; });
       publishRuntimeStatus({
         phase: "error",
         message: "PilotDeck failed to start.",

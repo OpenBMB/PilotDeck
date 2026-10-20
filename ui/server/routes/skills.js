@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 /**
  * Skills HTTP shim — translates the existing `/api/skills/*` REST
  * contract that `ui/src/components/main-content-v2/SkillsV2.tsx` was
@@ -240,6 +241,7 @@ router.post('/list', async (req, res) => {
       nextCursor: data.nextCursor,
     });
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:242", e);
     sendGatewayError(res, e);
   }
 });
@@ -256,6 +258,7 @@ router.post('/read', async (req, res) => {
     });
     res.json(result);
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:258", e);
     sendGatewayError(res, e);
   }
 });
@@ -276,6 +279,7 @@ router.post('/write', async (req, res) => {
     });
     res.json(result);
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:278", e);
     sendGatewayError(res, e);
   }
 });
@@ -296,6 +300,7 @@ router.post('/create', async (req, res) => {
     });
     res.json(result);
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:298", e);
     sendGatewayError(res, e);
   }
 });
@@ -312,6 +317,7 @@ router.post('/delete', async (req, res) => {
     });
     res.json(result);
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:314", e);
     sendGatewayError(res, e);
   }
 });
@@ -325,6 +331,7 @@ router.post('/validate', async (req, res) => {
     );
     res.json(result);
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:327", e);
     sendGatewayError(res, e);
   }
 });
@@ -344,6 +351,7 @@ router.post('/import', async (req, res) => {
     });
     res.json(result);
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:346", e);
     sendGatewayError(res, e);
   }
 });
@@ -354,6 +362,7 @@ router.post('/scan', async (req, res) => {
     const result = await callGateway('skillScan', { parentPath });
     res.json(result);
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:356", e);
     sendGatewayError(res, e);
   }
 });
@@ -373,7 +382,8 @@ router.post('/import-upload', upload.array('files', 500), async (req, res) => {
     let paths;
     try {
       paths = JSON.parse(pathsJson || '[]');
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:376", __pilotdeckCaught);
       return res
         .status(400)
         .json({ error: '`paths` must be a JSON array of relative paths matching the file order.' });
@@ -431,7 +441,8 @@ router.post('/import-upload', upload.array('files', 500), async (req, res) => {
     try {
       await fs.access(targetDir);
       exists = true;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:434", __pilotdeckCaught);
       /* missing → fine */
     }
     if (exists) {
@@ -468,7 +479,8 @@ router.post('/import-upload', upload.array('files', 500), async (req, res) => {
       });
       const bucket = resolved.wantProject ? list.project : list.user;
       skillSummary = bucket.find((s) => s.slug === inferredSlug) ?? null;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:471", __pilotdeckCaught);
       /* best-effort; the file is on disk regardless */
     }
 
@@ -482,10 +494,12 @@ router.post('/import-upload', upload.array('files', 500), async (req, res) => {
       validation,
     });
   } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:484", e);
     if (stagingDir) {
       try {
         await fs.rm(stagingDir, { recursive: true, force: true });
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:488", __pilotdeckCaught);
         /* best-effort */
       }
     }
@@ -515,6 +529,7 @@ router.post('/clawhub/search', async (req, res) => {
       const r = await execFileAsync('clawhub', args, { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
       stdout = r.stdout || '';
     } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:517", e);
       if (e.code === 'ENOENT') {
         return res
           .status(503)
@@ -586,6 +601,7 @@ router.post('/clawhub/install', async (req, res) => {
       stdout = r.stdout || '';
       stderr = r.stderr || '';
     } catch (e) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:588", e);
       if (e.code === 'ENOENT') {
         return res
           .status(503)
@@ -608,7 +624,8 @@ router.post('/clawhub/install', async (req, res) => {
       });
       const bucket = resolved.wantProject ? list.project : list.user;
       skill = bucket.find((s) => s.slug === slug) ?? null;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/skills.js:611", __pilotdeckCaught);
       /* not installed */
     }
 

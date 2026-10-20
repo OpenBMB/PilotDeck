@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type { ExtensionResolver } from "../context/extension/ExtensionResolver.js";
 import type { ExecutionWorldBundle } from "../tool/execution-world/ExecutionWorldBundle.js";
 import {
@@ -63,6 +64,7 @@ export class SessionToolCompositionBundle {
         unavailable: [...availability.unavailable, ...extension.unavailable],
       };
     } catch (error) {
+      logCaughtError("cli/SessionToolCompositionBundle.SessionToolCompositionBundle.compose:65", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       finalRegistry?.dispose();
       working?.dispose();
       throw error;

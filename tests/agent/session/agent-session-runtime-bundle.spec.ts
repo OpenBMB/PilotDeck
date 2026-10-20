@@ -311,3 +311,109 @@ test("the session runtime bundle rebinds inherited durable context and audit to 
     await resources.dispose();
   }
 });
+
+function settlementRouter() {
+  return {
+    async decide() {
+      return {
+        provider: "test",
+        model: "test",
+        scenarioType: "explicit" as const,
+        isSubagent: false,
+        orchestrating: false,
+        resolvedFrom: "explicit" as const,
+        mutations: {},
+      };
+    },
+    async *execute(_decision: unknown, _request: unknown, context: {
+      logicalCallId: string;
+      onAttemptAccounting?: (accounting: {
+        attemptId: string;
+        provider: string;
+        model: string;
+        status: "completed";
+        usage: { inputTokens: number; outputTokens: number; totalTokens: number };
+        usageSource: "provider";
+        costUsd: number;
+        costSource: "provider_reported";
+      }) => void;
+      onAccountingCoverage?: (coverage: "attempts") => void;
+    }) {
+      context.onAttemptAccounting?.({
+        attemptId: `${context.logicalCallId}:attempt`,
+        provider: "test",
+        model: "test",
+        status: "completed",
+        usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+        usageSource: "provider",
+        costUsd: 0.01,
+        costSource: "provider_reported",
+      });
+      context.onAccountingCoverage?.("attempts");
+      yield { type: "message_end" as const, finishReason: "stop" as const };
+    },
+  };
+}
+
+test("legacy transcript host settles successfully without appending a new settlement fact", async () => {
+  const transcript = new InMemoryTranscriptWriter();
+  const legacyTranscript = Object.create(transcript) as InMemoryTranscriptWriter;
+  Object.defineProperty(legacyTranscript, "queryInvocationAccounting", { value: undefined });
+  const resources = new AgentSessionRuntimeBundle({
+    sessionId: "legacy-settlement-host",
+    config,
+    transcript: legacyTranscript,
+    dependencies: { router: settlementRouter() as never, tools: { registry } },
+  }).compose();
+  const context = {
+    sessionId: "legacy-settlement-host",
+    turnId: "turn-1",
+    runId: "run-1",
+    operationId: "operation-1",
+    invocationId: "invocation-1",
+  };
+  try {
+    await resources.eventRecorder.startTurn(context.sessionId, context.turnId);
+    const model = resources.dependencies.ports!.model!;
+    const prepared = await model.prepare({ request: { provider: "test", model: "test", messages: [] }, context });
+    for await (const _event of model.stream({ prepared, context })) {
+      // Drain the durable wrapper so accounting finalization runs.
+    }
+    const settled = await model.settleInvocation!({ prepared, context });
+    assert.equal(settled?.invocationId, context.invocationId);
+    assert.equal(transcript.entries.filter(entry => entry.type === "model_invocation_settled").length, 0);
+  } finally {
+    await resources.dispose();
+  }
+});
+
+test("native transcript host records one settlement fact through the shared owner", async () => {
+  const transcript = new InMemoryTranscriptWriter();
+  const resources = new AgentSessionRuntimeBundle({
+    sessionId: "native-settlement-host",
+    config,
+    transcript,
+    dependencies: { router: settlementRouter() as never, tools: { registry } },
+  }).compose();
+  const context = {
+    sessionId: "native-settlement-host",
+    turnId: "turn-1",
+    runId: "run-1",
+    operationId: "operation-1",
+    invocationId: "invocation-1",
+  };
+  try {
+    await resources.eventRecorder.startTurn(context.sessionId, context.turnId);
+    const model = resources.dependencies.ports!.model!;
+    const prepared = await model.prepare({ request: { provider: "test", model: "test", messages: [] }, context });
+    for await (const _event of model.stream({ prepared, context })) {
+      // Drain the durable wrapper so native settlement is persisted.
+    }
+    const settled = await model.settleInvocation!({ prepared, context });
+    assert.equal(settled?.invocationId, context.invocationId);
+    assert.equal(transcript.entries.filter(entry => entry.type === "model_invocation_settled").length, 1);
+    assert.equal((await transcript.queryInvocationAccounting(context)).state, "settled");
+  } finally {
+    await resources.dispose();
+  }
+});

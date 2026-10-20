@@ -21,6 +21,7 @@ import { parseModulesConfig } from "./parseModulesConfig.js";
 import { parseRunPolicyConfig } from "./parseRunPolicyConfig.js";
 import { parseRouterConfig } from "../../router/config/parseRouterConfig.js";
 import { redactConfig } from "./redact.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 import {
   PilotConfigError,
   type PilotAgentConfig,
@@ -230,6 +231,7 @@ function readYamlSource(
   try {
     content = readFileSync(path, "utf8");
   } catch (error) {
+    logLoopCatch("pilot-config:read-yaml", error, "warn", { path, kind });
     diagnostics.push({
       code: "CONFIG_READ_FAILED",
       severity: "fatal",
@@ -282,6 +284,7 @@ function readYamlSource(
     }
     return parsed;
   } catch (error) {
+    logLoopCatch("pilot-config:parse-yaml", error, "warn", { path, kind });
     diagnostics.push({
       code: "CONFIG_YAML_INVALID",
       severity: "fatal",
@@ -713,6 +716,7 @@ function parseModel(
       }),
     });
   } catch (error) {
+    logLoopCatch("pilot-config:load", error, "error");
     if (error instanceof ModelConfigError) {
       diagnostics.push({
         code: `MODEL_${error.code.toUpperCase()}`,

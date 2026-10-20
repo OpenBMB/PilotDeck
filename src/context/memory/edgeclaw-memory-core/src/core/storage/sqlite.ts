@@ -40,6 +40,7 @@ import {
   parseExternalRecordId,
 } from "../general-projects.js";
 import { hashText, nowIso } from "../utils/id.js";
+import { logMemoryCatch } from "../utils/text.js";
 
 interface SqlStatement {
   all(...params: unknown[]): unknown[];
@@ -133,7 +134,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function parseJson<T>(raw: string, fallback: T): T {
   try {
     return JSON.parse(raw) as T;
-  } catch {
+  } catch (error) {
+    logMemoryCatch("sqlite-json", error);
     return fallback;
   }
 }
@@ -437,9 +439,11 @@ function robustRenameSync(src: string, dst: string): void {
   } catch (error: unknown) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "EPERM" || code === "EACCES") {
+      logMemoryCatch("sqlite-rename-copy-fallback", error);
       cpSync(src, dst, { recursive: true });
       rmSync(src, { recursive: true, force: true });
     } else {
+      logMemoryCatch("sqlite-rename", error);
       throw error;
     }
   }
@@ -488,6 +492,7 @@ function sameDreamRuntimeState(
 }
 
 export class MemoryRepository {
+  private closed = false;
   private readonly dbPath: string;
   private readonly db: SqlDatabase;
   private readonly workspaceDir: string;
@@ -590,8 +595,10 @@ export class MemoryRepository {
   }
 
   close(): void {
+    if (this.closed) return;
     this.externalWorkspaceCache.clear();
     this.db.close();
+    this.closed = true;
   }
 
   getFileMemoryStore(): FileMemoryStore {
@@ -623,7 +630,8 @@ export class MemoryRepository {
       } finally {
         db.close();
       }
-    } catch {
+    } catch (error) {
+      logMemoryCatch("sqlite-close", error);
       return null;
     }
   }
@@ -1272,6 +1280,7 @@ export class MemoryRepository {
       }
       robustRenameSync(stagedRoot, liveRoot);
     } catch (error) {
+      logMemoryCatch("sqlite-directory-swap", error);
       if (existsSync(stagedRoot)) {
         rmSync(stagedRoot, { recursive: true, force: true });
       }
@@ -1283,7 +1292,8 @@ export class MemoryRepository {
     if (movedLiveRoot && existsSync(backupRoot)) {
       try {
         rmSync(backupRoot, { recursive: true, force: true });
-      } catch {
+      } catch (error) {
+        logMemoryCatch("sqlite-backup-cleanup", error);
         // Best-effort cleanup; the live directory has already been swapped in.
       }
     }
@@ -1303,6 +1313,7 @@ export class MemoryRepository {
       );
       return stagedSnapshotRoot;
     } catch (error) {
+      logMemoryCatch("sqlite-snapshot-stage", error);
       rmSync(stagedSnapshotRoot, { recursive: true, force: true });
       throw error;
     }
@@ -1380,7 +1391,8 @@ export class MemoryRepository {
         dispose: () => {
           try {
             stageRepository?.close();
-          } catch {
+          } catch (error) {
+            logMemoryCatch("sqlite-stage-close", error);
             // ignore close failures during temp-stage cleanup
           }
           rmSync(stagedWorkspaceRoot, { recursive: true, force: true });
@@ -1389,9 +1401,11 @@ export class MemoryRepository {
         },
       };
     } catch (error) {
+      logMemoryCatch("sqlite-stage-create", error);
       try {
         stageRepository?.close();
-      } catch {
+      } catch (error) {
+        logMemoryCatch("sqlite-stage-close-after-failure", error);
         // ignore close failures during temp-stage cleanup
       }
       rmSync(stagedWorkspaceRoot, { recursive: true, force: true });
@@ -1408,6 +1422,7 @@ export class MemoryRepository {
       workspaceSwapped = true;
       this.replaceDirectoryWithStaged(this.globalUserMemory.getRootDir(), stage.stagedGlobalRoot);
     } catch (error) {
+      logMemoryCatch("sqlite-live-root-swap", error);
       if (workspaceSwapped) {
         const restoreStage = this.createStagedRepositoryFromSnapshot(fallbackSnapshot, "restore");
         try {
@@ -1568,6 +1583,7 @@ export class MemoryRepository {
         ignoredGlobalFileCount: globalFiles.length,
       };
     } catch (error) {
+      logMemoryCatch("sqlite-import-stage", error);
       rmSync(stagedWorkspaceRoot, { recursive: true, force: true });
       rmSync(stagedGlobalRoot, { recursive: true, force: true });
       throw error;

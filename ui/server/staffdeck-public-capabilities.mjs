@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 /** Public protocol helpers only. The host owns authentication, PEP and operation authorization. */
 import { bindBrowserKnowledgeSearchModel } from './public-knowledge-model-selection.mjs';
 export class PublicCapabilityError extends Error {
@@ -472,7 +473,8 @@ export async function* decodePreviewJobEvents(chunks, options = {}) {
     try {
       const payload = JSON.parse(event.data);
       if (Number.isSafeInteger(payload?.seq) && payload.seq > 0) sequence = payload.seq;
-    } catch { /* Preserve the actual data and event name even when not JSON. */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/staffdeck-public-capabilities.mjs:475", __pilotdeckCaught); /* Preserve the actual data and event name even when not JSON. */ }
     yield sequence === undefined ? event : { ...event, sequence };
   }
 }

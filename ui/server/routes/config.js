@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { WEB_SEARCH_ENDPOINTS, isWebSearchProvider, isSerpApiEngine } from "../../../src/pilot/config/webSearchProviders.js";
 import { additionalSearchRequest, additionalSearchResults, isAdditionalSearchProvider, redactSearchError } from "../../../src/tool/builtin/additionalWebSearch.js";
 import express from 'express';
@@ -63,7 +64,8 @@ async function notifyGatewayConfigReload() {
   try {
     const gw = await getPilotDeckGateway();
     if (gw?.reloadConfig) await gw.reloadConfig();
-  } catch { /* gateway unreachable — self-watch will pick up the change */ }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:66", __pilotdeckCaught); /* gateway unreachable — self-watch will pick up the change */ }
 }
 
 const router = express.Router();
@@ -84,7 +86,8 @@ function canonicalProviderEndpoint(value) {
     const parsed = new URL(candidate);
     if (!['http:', 'https:'].includes(parsed.protocol)) return '';
     return parsed.toString().replace(/\/+$/, '');
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:87", __pilotdeckCaught);
     return '';
   }
 }
@@ -122,7 +125,8 @@ function resolveProviderRequestApiKey({
     try {
       const record = readPilotDeckConfigFile();
       savedProvider = record.config?.model?.providers?.[normalizedProviderId] ?? null;
-    } catch { /* Fall through to the catalog environment fallback. */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:125", __pilotdeckCaught); /* Fall through to the catalog environment fallback. */ }
   }
 
   if (requested === MASKED_SECRET) {
@@ -232,7 +236,8 @@ function normalizeWebSearchEndpoint(provider, endpoint) {
   if (!effective) return '';
   try {
     return new URL(effective).toString();
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:235", __pilotdeckCaught);
     return effective;
   }
 }
@@ -535,7 +540,8 @@ router.get('/connection-test-tasks', (req, res) => {
 
 const taskAction = (action) => (req, res) => {
   try { res.status(202).json({ task: action(req), tasks: connectionTasks.list(req.user.id) }); }
-  catch (error) { res.status(error.status || 500).json({ code: error.code || 'TEST_FAILED', message: error.message, tasks: connectionTasks.list(req.user.id) }); }
+  catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:538", error); res.status(error.status || 500).json({ code: error.code || 'TEST_FAILED', message: error.message, tasks: connectionTasks.list(req.user.id) }); }
 };
 router.post('/connection-test-tasks', modelTestRateLimiter, taskAction((req) => {
   const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
@@ -635,7 +641,8 @@ async function fetchWithEndpointFallback(urls, options, isExpectedOkBody = null)
 function isExpectedModelsJsonBody(protocol, responseText) {
   try {
     return isExpectedProviderModelsResponseShape(protocol, responseText ? JSON.parse(responseText) : {});
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:638", __pilotdeckCaught);
     return false;
   }
 }
@@ -645,6 +652,7 @@ router.get('/', (_req, res) => {
     const record = readPilotDeckConfigFile();
     res.json(serializePilotDeckConfigResponse(record));
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:647", error);
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
 });
@@ -656,6 +664,7 @@ router.post('/validate', (req, res) => {
     const validation = validatePilotDeckConfig(config);
     res.status(validation.valid ? 200 : 400).json(validation);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:658", error);
     res.status(400).json({ valid: false, errors: [error instanceof Error ? error.message : String(error)], warnings: [] });
   }
 });
@@ -675,6 +684,7 @@ router.get('/model-references', (req, res) => {
     }
     return res.json({ providerId, ...(modelId ? { modelId } : {}), references: findModelReferences(record.config, { providerId, modelId }) });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:677", error);
     return res.status(500).json({ code: 'CONFIG_READ_FAILED', message: error instanceof Error ? error.message : String(error) });
   }
 });
@@ -756,6 +766,7 @@ router.post('/model-removal', async (req, res) => {
       broadcastConfigEvent({ source: 'ui-save', ...response, timestamp: new Date().toISOString() });
       return res.json({ ...response, removal: publicRemovalPlan(plan, revision) });
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:758", error);
       if (['CONFIG_CONFLICT', 'CONFIG_BUSY', 'INVALID_CONFIG_YAML'].includes(error?.code)) {
         return res.status(error.statusCode || 409).json({ code: error.code, message: error.message, error: error.message });
       }
@@ -793,6 +804,7 @@ router.get('/office-preview/status', async (req, res) => {
       ],
     });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:795", error);
     res.status(500).json({
       error: error instanceof Error ? error.message : 'Failed to read Office preview status',
       code: 'OFFICE_PREVIEW_STATUS_FAILED',
@@ -842,6 +854,7 @@ router.put('/', async (req, res) => {
       try {
         parsed = parseYaml(rawString);
       } catch (parseErr) {
+      logUiServerCatch("ui.ui/server/routes/config.js:844", parseErr);
         return res.status(400).json({
           error: `Invalid YAML: ${parseErr instanceof Error ? parseErr.message : String(parseErr)}`,
         });
@@ -995,6 +1008,7 @@ router.put('/', async (req, res) => {
     broadcastConfigEvent({ source: 'ui-save', ...response, timestamp: new Date().toISOString() });
     res.json(response);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:997", error);
       if (['CONFIG_CONFLICT', 'CONFIG_BUSY', 'INVALID_CONFIG_YAML'].includes(error?.code)) {
         return res.status(error.statusCode || 409).json({
           error: error.message,
@@ -1038,6 +1052,7 @@ router.post('/reload', async (_req, res) => {
     broadcastConfigEvent({ source: 'ui-reload', ...response, timestamp: new Date().toISOString() });
     res.json(response);
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1040", error);
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
 });
@@ -1089,6 +1104,7 @@ router.get('/provider', (_req, res) => {
       },
     });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1091", error);
     res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
   }
 });
@@ -1151,19 +1167,22 @@ router.post('/models', async (req, res) => {
       let body = {};
       try {
         body = responseText ? JSON.parse(responseText) : {};
-      } catch { /* Use the upstream response text below. */ }
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1154", __pilotdeckCaught); /* Use the upstream response text below. */ }
       const message = body?.error?.message || body?.message || responseText || `HTTP ${response.status}`;
       return res.status(response.status).json({ ok: false, error: message });
     }
     let body;
     try {
       body = responseText ? JSON.parse(responseText) : {};
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1161", __pilotdeckCaught);
       return res.status(502).json({ ok: false, error: `Expected JSON from ${url}, but received non-JSON content.` });
     }
 
     res.json({ ok: true, models: parseModelListResponse(body) });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1166", error);
     clearTimeout(timer);
     const message = isNetworkTimeout(error)
       ? 'Model list request timed out after 10s.'
@@ -1335,7 +1354,8 @@ router.post('/test-web-search', async (req, res) => {
           error: 'Enter the Web Search API key again after changing the provider, endpoint, or authentication settings.',
         });
       }
-    } catch { /* fall through to validation below */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1338", __pilotdeckCaught); /* fall through to validation below */ }
   }
   if (!trimmedKey && !(selectedProvider === 'custom' && customAuth === 'none')) {
     return res.status(400).json({ ok: false, error: 'API key is required.' });
@@ -1434,7 +1454,8 @@ router.post('/test-web-search', async (req, res) => {
           }),
         };
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1437", __pilotdeckCaught);
     return res.status(400).json({ ok: false, error: `Invalid endpoint URL: ${effectiveEndpoint}` });
   }
 
@@ -1461,7 +1482,8 @@ router.post('/test-web-search', async (req, res) => {
     let raw = null;
     try {
       raw = await response.json();
-    } catch { /* not JSON */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1464", __pilotdeckCaught); /* not JSON */ }
 
     if (isAdditionalSearchProvider(selectedProvider)) {
       if (!response.ok) throw new Error(`API error (${response.status}): ${JSON.stringify(raw)}`);
@@ -1492,6 +1514,7 @@ router.post('/test-web-search', async (req, res) => {
     const organicCount = Array.isArray(organic) ? organic.length : 0;
     return res.json({ ok: true, latencyMs, organicCount });
   } catch (err) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1494", err);
     clearTimeout(timer);
     if (isNetworkTimeout(err)) {
       return res.json({ ok: false, error: `Connection timed out after ${timeout / 1000}s.` });
@@ -1513,7 +1536,8 @@ router.post('/open', async (_req, res) => {
     await fsPromises.mkdir(path.dirname(configPath), { recursive: true });
     try {
       await fsPromises.access(configPath);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1516", __pilotdeckCaught);
       await writePilotDeckConfig(buildDefaultPilotDeckConfig(), {
         expectedRevision: configRevision(''),
         onWriteCommitted: suppressNextWatchEvent,
@@ -1534,6 +1558,7 @@ router.post('/open', async (_req, res) => {
     child.unref();
     res.json({ success: true, path: configPath });
   } catch (error) {
+      logUiServerCatch("ui.ui/server/routes/config.js:1536", error);
     res.json({ success: false, path: configPath, error: error instanceof Error ? error.message : String(error) });
   }
 });

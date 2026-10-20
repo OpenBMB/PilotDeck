@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { CronResultDelivery } from "../../../cron/index.js";
@@ -103,7 +104,8 @@ export class WhatsAppChannel implements ChannelAdapter {
       void this.pollOnce();
       this.logger?.info?.(`whatsapp: connected, polling ${this.bridgeUrl}/messages`);
     } catch (e) {
-      this.logger?.error?.(`whatsapp: start failed: ${e}`);
+      logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.start:105", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       await this.cleanupChild();
       return { stop: async () => undefined };
     }
@@ -127,7 +129,8 @@ export class WhatsAppChannel implements ChannelAdapter {
       const u = new URL(url);
       const p = Number(u.port);
       return Number.isFinite(p) && p > 0 ? p : null;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.extractPort:130", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return null;
     }
   }
@@ -144,7 +147,8 @@ export class WhatsAppChannel implements ChannelAdapter {
           signal: AbortSignal.timeout(3000),
         });
         if (res.ok || res.status === 404) return true;
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.waitForBridgeReady:147", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         // bridge still starting
       }
       await new Promise((r) => setTimeout(r, 400));
@@ -168,8 +172,9 @@ export class WhatsAppChannel implements ChannelAdapter {
         void this.dispatch(m);
       }
     } catch (e) {
+      logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.pollOnce:170", e, () => e instanceof Error && e.name === "AbortError" ? "debug" : "error", {}, this.logger);
       if ((e as Error).name === "AbortError") return;
-      this.logger?.error?.(`whatsapp: poll error: ${e}`);
+
     }
   }
 
@@ -203,7 +208,8 @@ export class WhatsAppChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(msg.chatId, msg.text, this.gateway);
         if (confirmation) await this.sendReply(msg.chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`whatsapp: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.dispatch:205", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -229,8 +235,9 @@ export class WhatsAppChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.dispatch:231", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(msg.chatId, answerToken);
-        this.logger?.error?.(`whatsapp: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -279,7 +286,8 @@ export class WhatsAppChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`whatsapp: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.processMessage:281", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -301,14 +309,15 @@ export class WhatsAppChannel implements ChannelAdapter {
         signal: AbortSignal.timeout(60_000),
       });
       if (!res.ok) {
-        const raw: any = await res.json().catch(() => ({}));
+        const raw: any = await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.sendReply.raw:304", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); });
         const err = raw?.error ?? res.statusText;
         this.logger?.error?.(`whatsapp: send HTTP ${res.status}: ${err}`);
         return false;
       }
       return true;
     } catch (e) {
-      this.logger?.error?.(`whatsapp: send failed: ${e}`);
+      logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.sendReply:310", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }
@@ -323,7 +332,8 @@ export class WhatsAppChannel implements ChannelAdapter {
         const t = setTimeout(() => {
           try {
             proc.kill("SIGKILL");
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.cleanupChild.t:326", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
             // ignore
           }
           resolve();
@@ -333,7 +343,8 @@ export class WhatsAppChannel implements ChannelAdapter {
           resolve();
         });
       });
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.cleanupChild:336", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // ignore
     }
   }

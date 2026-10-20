@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import type { CatalogProvider } from '../../../shared/catalogProviders';
 import { MASKED_SECRET, PLACEHOLDER_API_KEY } from './constants';
 
@@ -35,7 +36,8 @@ export function providerIdFromEndpoint(url: string) {
     const host = new URL(url.trim()).hostname.toLowerCase();
     const slug = host.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
     if (slug && slug !== 'custom') return slug.slice(0, 64);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/onboarding/view/llmSetupUtils.ts:38", __pilotdeckCaught);
     /* ignore invalid URL */
   }
   return 'custom-provider';

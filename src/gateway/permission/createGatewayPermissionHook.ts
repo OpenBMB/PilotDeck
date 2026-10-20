@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type { CallbackHookHandler } from "../../extension/hooks/execution/CallbackHookExecutor.js";
 import type { PilotDeckHookSyncOutput } from "../../extension/hooks/protocol/output.js";
@@ -156,6 +157,7 @@ export function createGatewayPermissionHook(
           settle({ requestId, decision: "deny", reason: "Permission prompt could not be delivered to the Web UI." });
         }
       } catch (error) {
+        logCaughtError("gateway/permission/createGatewayPermissionHook.createGatewayPermissionHook.decision:158", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: requestId, sessionId: options?.sessionKey }));
         settle({
           requestId,
           decision: "deny",
@@ -167,6 +169,8 @@ export function createGatewayPermissionHook(
       if (timer !== undefined) clearTimeout(timer);
       registration?.dispose();
     });
+
+    if (signal?.aborted) return deny("Permission prompt cancelled.");
 
     if (decision.decision === "allow" && decision.remember) {
       // Mutate the live array shared with PermissionContext.rules.allow

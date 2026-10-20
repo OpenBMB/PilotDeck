@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type { ExtensionResolver } from "../../context/extension/ExtensionResolver.js";
 import type { PilotDeckToolAvailability, PilotDeckToolAvailabilityContext, PilotDeckToolDefinition } from "../protocol/types.js";
 import {
@@ -34,7 +35,7 @@ export function registerExtensionToolContributions(
       registrations.push(registry.register(contribution.tool));
     }
     return registrations;
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.registry.registerExtensionToolContributions.registerExtensionToolContributions.catch37", error);
     for (const registration of registrations.reverse()) registration.dispose();
     throw error;
   }
@@ -80,7 +81,7 @@ export async function registerAvailableExtensionToolContributions(
   const registrations: ToolRegistration[] = [];
   try {
     for (const contribution of available) registrations.push(registry.register(contribution.tool));
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.registry.registerExtensionToolContributions.registerAvailableExtensionToolContributions.catch83", error);
     for (const registration of registrations.reverse()) registration.dispose();
     throw error;
   }
@@ -124,11 +125,11 @@ async function resolveAvailability(
   if (!pending) {
     pending = Promise.resolve()
       .then(() => tool.checkAvailability!(context))
-      .catch((error): PilotDeckToolAvailability => ({
+      .catch((error): PilotDeckToolAvailability => { logCatch("warn", "tool.registry.registerExtensionToolContributions.resolveAvailability.catch125", error); return ({
         ok: false,
         code: "failed_check",
         reason: error instanceof Error ? error.message : String(error),
-      }));
+      }); });
     checks.set(tool.checkAvailability, pending);
   }
   return pending;

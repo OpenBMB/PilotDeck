@@ -1,0 +1,2421 @@
+{
+  "directory": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/pilotdeck-e-cancel-drain-78OGWS",
+  "counter": 1,
+  "returnedResults": 1,
+  "modelCalls": 2,
+  "rejectedNewWork": 3,
+  "inputs": [
+    {
+      "turnId": "long",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "LONG"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "turnId": "recover",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "LONG"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_call",
+              "id": "command",
+              "name": "bash",
+              "input": {
+                "command": "fixture"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "tool:command",
+                "order": 0,
+                "revision": 2
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "toolCallId": "command",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Tool completed with no output."
+                }
+              ],
+              "isError": true,
+              "raw": {
+                "type": "error",
+                "toolCallId": "command",
+                "toolName": "bash",
+                "error": {
+                  "code": "tool_execution_failed",
+                  "message": "original tool cancelled after side effect"
+                },
+                "content": [],
+                "startedAt": "now",
+                "completedAt": "now"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "result:command",
+                "previousId": "tool:command",
+                "order": 1,
+                "revision": 4
+              }
+            }
+          ]
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "text",
+              "text": "RECOVER"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "calls": [
+    {
+      "module": "turn",
+      "operation": "drain_steer"
+    },
+    {
+      "module": "capability",
+      "operation": "list_tools"
+    },
+    {
+      "module": "context",
+      "operation": "prepare_for_model"
+    },
+    {
+      "module": "event",
+      "operation": "emit"
+    },
+    {
+      "module": "model",
+      "operation": "prepare"
+    },
+    {
+      "module": "model",
+      "operation": "stream_next"
+    },
+    {
+      "module": "model",
+      "operation": "stream_next"
+    },
+    {
+      "module": "model",
+      "operation": "stream_next"
+    },
+    {
+      "module": "model",
+      "operation": "settle_invocation"
+    },
+    {
+      "module": "turn",
+      "operation": "persist_message"
+    },
+    {
+      "module": "capability",
+      "operation": "execute_batch"
+    },
+    {
+      "module": "turn",
+      "operation": "persist_message"
+    },
+    {
+      "module": "turn",
+      "operation": "drain_steer"
+    },
+    {
+      "module": "capability",
+      "operation": "list_tools"
+    },
+    {
+      "module": "context",
+      "operation": "prepare_for_model"
+    },
+    {
+      "module": "event",
+      "operation": "emit"
+    },
+    {
+      "module": "model",
+      "operation": "prepare"
+    },
+    {
+      "module": "model",
+      "operation": "stream_next"
+    },
+    {
+      "module": "model",
+      "operation": "stream_next"
+    },
+    {
+      "module": "model",
+      "operation": "stream_next"
+    },
+    {
+      "module": "model",
+      "operation": "settle_invocation"
+    },
+    {
+      "module": "turn",
+      "operation": "persist_message"
+    },
+    {
+      "module": "turn",
+      "operation": "drain_or_close_steer"
+    }
+  ],
+  "beforeCancel": {
+    "entries": [
+      {
+        "type": "turn_started",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 1,
+        "createdAt": "2026-10-20T04:45:46.787Z",
+        "entryId": "11914a3e-68a5-4094-a607-a69854b439a8",
+        "parentEntryId": null
+      },
+      {
+        "type": "accepted_input",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "LONG"
+              }
+            ]
+          }
+        ],
+        "runtimeCommit": {
+          "receiptId": "ea2c56b5-7c2f-42a2-b25e-78a2a8672d9e",
+          "operationId": "long:accepted-input",
+          "owner": "transcript",
+          "input": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "LONG"
+                }
+              ]
+            }
+          ]
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 2,
+        "createdAt": "2026-10-20T04:45:46.803Z",
+        "entryId": "d577aa5b-bbf2-4aeb-88d6-f02992fe2708",
+        "parentEntryId": "11914a3e-68a5-4094-a607-a69854b439a8"
+      },
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "firstPrompt": "LONG",
+          "lastPrompt": "LONG",
+          "updatedAt": "2026-10-20T04:45:46.807Z"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 3,
+        "createdAt": "2026-10-20T04:45:46.807Z",
+        "entryId": "80b10925-38d7-4145-9629-7f2e475efb54",
+        "parentEntryId": "d577aa5b-bbf2-4aeb-88d6-f02992fe2708"
+      },
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 4,
+        "createdAt": "2026-10-20T04:45:46.817Z",
+        "entryId": "4cf491da-031c-44f4-9856-d646dd64956f",
+        "parentEntryId": "80b10925-38d7-4145-9629-7f2e475efb54"
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "streamId": "stream-xlvab2ukyrp",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 5,
+        "createdAt": "2026-10-20T04:45:46.824Z",
+        "entryId": "e156b12b-5479-4b3b-8d2a-15c9779299de",
+        "parentEntryId": "4cf491da-031c-44f4-9856-d646dd64956f"
+      },
+      {
+        "type": "step_started",
+        "step": 1,
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 6,
+        "createdAt": "2026-10-20T04:45:46.835Z",
+        "entryId": "854afa54-8b0a-4461-bc64-32004ff8c05b",
+        "parentEntryId": "e156b12b-5479-4b3b-8d2a-15c9779299de"
+      },
+      {
+        "type": "model_request",
+        "step": 1,
+        "request": {
+          "provider": "p",
+          "model": "m",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "LONG"
+                }
+              ]
+            }
+          ],
+          "tools": [],
+          "stream": true
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 7,
+        "createdAt": "2026-10-20T04:45:46.837Z",
+        "entryId": "f936c34c-b1a4-44a7-abe9-342bfbf0dd99",
+        "parentEntryId": "854afa54-8b0a-4461-bc64-32004ff8c05b"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "tool_call_end",
+          "toolCall": {
+            "id": "command",
+            "name": "bash",
+            "input": {
+              "command": "fixture"
+            }
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 8,
+        "createdAt": "2026-10-20T04:45:46.838Z",
+        "entryId": "555df444-c576-4e1c-b2fa-0c8339ca29f3",
+        "parentEntryId": "f936c34c-b1a4-44a7-abe9-342bfbf0dd99"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "message_end",
+          "finishReason": "tool_call"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 9,
+        "createdAt": "2026-10-20T04:45:46.839Z",
+        "entryId": "fad23265-479f-4ccb-9df4-254f0ba074ec",
+        "parentEntryId": "555df444-c576-4e1c-b2fa-0c8339ca29f3"
+      },
+      {
+        "type": "assistant_message",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_call",
+              "id": "command",
+              "name": "bash",
+              "input": {
+                "command": "fixture"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "tool:command",
+                "order": 0,
+                "revision": 2
+              }
+            }
+          ]
+        },
+        "runtimeCommit": {
+          "receiptId": "305ad962-09e3-4373-9c0d-f97ac5904fd2",
+          "operationId": "abffb109-5d1e-49be-a069-80fab6f3d62b",
+          "owner": "transcript",
+          "input": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ]
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 10,
+        "createdAt": "2026-10-20T04:45:47.290Z",
+        "entryId": "8893100f-6a9c-42a0-a106-ce4df2fbf5d4",
+        "parentEntryId": "fad23265-479f-4ccb-9df4-254f0ba074ec"
+      },
+      {
+        "type": "tool_call",
+        "step": 1,
+        "call": {
+          "id": "command",
+          "name": "bash",
+          "input": {
+            "command": "fixture"
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 11,
+        "createdAt": "2026-10-20T04:45:47.293Z",
+        "entryId": "cad0c79b-4d90-42bd-82aa-ee9e138cbdff",
+        "parentEntryId": "8893100f-6a9c-42a0-a106-ce4df2fbf5d4"
+      }
+    ],
+    "diagnostics": []
+  },
+  "afterCancel": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "LONG"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_call",
+          "id": "command",
+          "name": "bash",
+          "input": {
+            "command": "fixture"
+          },
+          "timeline": {
+            "version": 1,
+            "turnId": "long",
+            "id": "tool:command",
+            "order": 0,
+            "revision": 2
+          }
+        }
+      ],
+      "metadata": {
+        "moduleId": "pilotdeck-agent-loop"
+      }
+    },
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "tool_result",
+          "toolCallId": "command",
+          "isError": true,
+          "content": [
+            {
+              "type": "text",
+              "text": "Tool completed with no output."
+            }
+          ],
+          "raw": {
+            "type": "error",
+            "toolCallId": "command",
+            "toolName": "bash",
+            "error": {
+              "code": "tool_execution_failed",
+              "message": "original tool cancelled after side effect"
+            },
+            "content": [],
+            "startedAt": "now",
+            "completedAt": "now"
+          },
+          "timeline": {
+            "version": 1,
+            "turnId": "long",
+            "id": "result:command",
+            "previousId": "tool:command",
+            "order": 1,
+            "revision": 4
+          }
+        }
+      ],
+      "metadata": {
+        "moduleId": "pilotdeck-agent-loop"
+      }
+    }
+  ],
+  "cancelledTranscript": {
+    "entries": [
+      {
+        "type": "turn_started",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 1,
+        "createdAt": "2026-10-20T04:45:46.787Z",
+        "entryId": "11914a3e-68a5-4094-a607-a69854b439a8",
+        "parentEntryId": null
+      },
+      {
+        "type": "accepted_input",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "LONG"
+              }
+            ]
+          }
+        ],
+        "runtimeCommit": {
+          "receiptId": "ea2c56b5-7c2f-42a2-b25e-78a2a8672d9e",
+          "operationId": "long:accepted-input",
+          "owner": "transcript",
+          "input": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "LONG"
+                }
+              ]
+            }
+          ]
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 2,
+        "createdAt": "2026-10-20T04:45:46.803Z",
+        "entryId": "d577aa5b-bbf2-4aeb-88d6-f02992fe2708",
+        "parentEntryId": "11914a3e-68a5-4094-a607-a69854b439a8"
+      },
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "firstPrompt": "LONG",
+          "lastPrompt": "LONG",
+          "updatedAt": "2026-10-20T04:45:46.807Z"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 3,
+        "createdAt": "2026-10-20T04:45:46.807Z",
+        "entryId": "80b10925-38d7-4145-9629-7f2e475efb54",
+        "parentEntryId": "d577aa5b-bbf2-4aeb-88d6-f02992fe2708"
+      },
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 4,
+        "createdAt": "2026-10-20T04:45:46.817Z",
+        "entryId": "4cf491da-031c-44f4-9856-d646dd64956f",
+        "parentEntryId": "80b10925-38d7-4145-9629-7f2e475efb54"
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "streamId": "stream-xlvab2ukyrp",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 5,
+        "createdAt": "2026-10-20T04:45:46.824Z",
+        "entryId": "e156b12b-5479-4b3b-8d2a-15c9779299de",
+        "parentEntryId": "4cf491da-031c-44f4-9856-d646dd64956f"
+      },
+      {
+        "type": "step_started",
+        "step": 1,
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 6,
+        "createdAt": "2026-10-20T04:45:46.835Z",
+        "entryId": "854afa54-8b0a-4461-bc64-32004ff8c05b",
+        "parentEntryId": "e156b12b-5479-4b3b-8d2a-15c9779299de"
+      },
+      {
+        "type": "model_request",
+        "step": 1,
+        "request": {
+          "provider": "p",
+          "model": "m",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "LONG"
+                }
+              ]
+            }
+          ],
+          "tools": [],
+          "stream": true
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 7,
+        "createdAt": "2026-10-20T04:45:46.837Z",
+        "entryId": "f936c34c-b1a4-44a7-abe9-342bfbf0dd99",
+        "parentEntryId": "854afa54-8b0a-4461-bc64-32004ff8c05b"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "tool_call_end",
+          "toolCall": {
+            "id": "command",
+            "name": "bash",
+            "input": {
+              "command": "fixture"
+            }
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 8,
+        "createdAt": "2026-10-20T04:45:46.838Z",
+        "entryId": "555df444-c576-4e1c-b2fa-0c8339ca29f3",
+        "parentEntryId": "f936c34c-b1a4-44a7-abe9-342bfbf0dd99"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "message_end",
+          "finishReason": "tool_call"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 9,
+        "createdAt": "2026-10-20T04:45:46.839Z",
+        "entryId": "fad23265-479f-4ccb-9df4-254f0ba074ec",
+        "parentEntryId": "555df444-c576-4e1c-b2fa-0c8339ca29f3"
+      },
+      {
+        "type": "assistant_message",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_call",
+              "id": "command",
+              "name": "bash",
+              "input": {
+                "command": "fixture"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "tool:command",
+                "order": 0,
+                "revision": 2
+              }
+            }
+          ]
+        },
+        "runtimeCommit": {
+          "receiptId": "305ad962-09e3-4373-9c0d-f97ac5904fd2",
+          "operationId": "abffb109-5d1e-49be-a069-80fab6f3d62b",
+          "owner": "transcript",
+          "input": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ]
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 10,
+        "createdAt": "2026-10-20T04:45:47.290Z",
+        "entryId": "8893100f-6a9c-42a0-a106-ce4df2fbf5d4",
+        "parentEntryId": "fad23265-479f-4ccb-9df4-254f0ba074ec"
+      },
+      {
+        "type": "tool_call",
+        "step": 1,
+        "call": {
+          "id": "command",
+          "name": "bash",
+          "input": {
+            "command": "fixture"
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 11,
+        "createdAt": "2026-10-20T04:45:47.293Z",
+        "entryId": "cad0c79b-4d90-42bd-82aa-ee9e138cbdff",
+        "parentEntryId": "8893100f-6a9c-42a0-a106-ce4df2fbf5d4"
+      },
+      {
+        "type": "tool_result_message",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "toolCallId": "command",
+              "isError": true,
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Tool completed with no output."
+                }
+              ],
+              "raw": {
+                "type": "error",
+                "toolCallId": "command",
+                "toolName": "bash",
+                "error": {
+                  "code": "tool_execution_failed",
+                  "message": "original tool cancelled after side effect"
+                },
+                "content": [],
+                "startedAt": "now",
+                "completedAt": "now"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "result:command",
+                "previousId": "tool:command",
+                "order": 1,
+                "revision": 4
+              }
+            }
+          ]
+        },
+        "runtimeCommit": {
+          "receiptId": "2dc45885-508e-4a74-95e1-0d342617111e",
+          "operationId": "e68cec88-fb96-4c44-9daf-94c531f3b5a2",
+          "owner": "transcript",
+          "input": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "toolCallId": "command",
+                "isError": true,
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Tool completed with no output."
+                  }
+                ],
+                "raw": {
+                  "type": "error",
+                  "toolCallId": "command",
+                  "toolName": "bash",
+                  "error": {
+                    "code": "tool_execution_failed",
+                    "message": "original tool cancelled after side effect"
+                  },
+                  "content": [],
+                  "startedAt": "now",
+                  "completedAt": "now"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "result:command",
+                  "previousId": "tool:command",
+                  "order": 1,
+                  "revision": 4
+                }
+              }
+            ]
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 12,
+        "createdAt": "2026-10-20T04:45:47.298Z",
+        "entryId": "b641a8af-4d29-46fe-8486-c90bb4ebec79",
+        "parentEntryId": "cad0c79b-4d90-42bd-82aa-ee9e138cbdff"
+      },
+      {
+        "type": "agent_status_message",
+        "event": "turn_aborted",
+        "kind": "status",
+        "text": "This turn was aborted before completion.",
+        "detail": {
+          "message": "This turn was aborted before completion.",
+          "messageI18n": {
+            "key": "chat:agentStatus.turnAborted.message"
+          },
+          "code": "turn_aborted",
+          "visible": true,
+          "userHint": "Retry when you are ready to continue. If this was unexpected, check whether you clicked Stop, switched sessions during a run, or lost the gateway connection.",
+          "userHintI18n": {
+            "key": "chat:agentStatus.turnAborted.hint"
+          },
+          "scope": "turn",
+          "source": "agent",
+          "reason": "original fixture cancellation"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 13,
+        "createdAt": "2026-10-20T04:45:47.301Z",
+        "entryId": "60ce4520-b179-4d0d-9c01-202b4b70e610",
+        "parentEntryId": "b641a8af-4d29-46fe-8486-c90bb4ebec79"
+      },
+      {
+        "type": "agent_loop_operation_terminal",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "streamId": "stream-xlvab2ukyrp",
+        "lastAppliedSequence": 8,
+        "outcome": "cancelled",
+        "result": {
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T04:45:46.820Z",
+          "type": "aborted",
+          "stopReason": "aborted_streaming",
+          "finalMessage": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          "sessionId": "s",
+          "turnId": "long",
+          "completedAt": "2026-10-20T04:45:47.300Z"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "LONG"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "toolCallId": "command",
+                "isError": true,
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Tool completed with no output."
+                  }
+                ],
+                "raw": {
+                  "type": "error",
+                  "toolCallId": "command",
+                  "toolName": "bash",
+                  "error": {
+                    "code": "tool_execution_failed",
+                    "message": "original tool cancelled after side effect"
+                  },
+                  "content": [],
+                  "startedAt": "now",
+                  "completedAt": "now"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "result:command",
+                  "previousId": "tool:command",
+                  "order": 1,
+                  "revision": 4
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          }
+        ],
+        "seedState": {
+          "allowedReadFiles": [],
+          "readFileState": {},
+          "writeSnapshots": {}
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 14,
+        "createdAt": "2026-10-20T04:45:47.303Z",
+        "entryId": "b2b8b4c8-6461-4ab6-a1a1-39026e1637e3",
+        "parentEntryId": "60ce4520-b179-4d0d-9c01-202b4b70e610"
+      },
+      {
+        "type": "step_completed",
+        "step": 1,
+        "outcome": "aborted",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 15,
+        "createdAt": "2026-10-20T04:45:47.304Z",
+        "entryId": "40399f8a-6b64-4383-abaf-e1925e28878f",
+        "parentEntryId": "b2b8b4c8-6461-4ab6-a1a1-39026e1637e3"
+      },
+      {
+        "type": "turn_result",
+        "result": {
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T04:45:46.820Z",
+          "type": "aborted",
+          "stopReason": "aborted_streaming",
+          "finalMessage": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          "sessionId": "s",
+          "turnId": "long",
+          "completedAt": "2026-10-20T04:45:47.300Z"
+        },
+        "runtimeCommit": {
+          "receiptId": "3d5ce7de-fc11-4351-a634-5896d449d77f",
+          "operationId": "long:result",
+          "owner": "transcript",
+          "input": {
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 1,
+            "startedAt": "2026-10-20T04:45:46.820Z",
+            "type": "aborted",
+            "stopReason": "aborted_streaming",
+            "finalMessage": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_call",
+                  "id": "command",
+                  "name": "bash",
+                  "input": {
+                    "command": "fixture"
+                  },
+                  "timeline": {
+                    "version": 1,
+                    "turnId": "long",
+                    "id": "tool:command",
+                    "order": 0,
+                    "revision": 2
+                  }
+                }
+              ],
+              "metadata": {
+                "moduleId": "pilotdeck-agent-loop"
+              }
+            },
+            "sessionId": "s",
+            "turnId": "long",
+            "completedAt": "2026-10-20T04:45:47.300Z"
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 16,
+        "createdAt": "2026-10-20T04:45:47.306Z",
+        "entryId": "073694cd-6ee7-4325-9095-4a1041cc87c6",
+        "parentEntryId": "40399f8a-6b64-4383-abaf-e1925e28878f"
+      },
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "firstPrompt": "LONG",
+          "lastPrompt": "LONG",
+          "updatedAt": "2026-10-20T04:45:47.306Z",
+          "isSnapshot": true
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 17,
+        "createdAt": "2026-10-20T04:45:47.307Z",
+        "entryId": "9e72a1d1-a79c-429f-9f74-67a6dcaae772",
+        "parentEntryId": "073694cd-6ee7-4325-9095-4a1041cc87c6"
+      }
+    ],
+    "diagnostics": []
+  },
+  "coldReplay": {
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "LONG"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_call",
+            "id": "command",
+            "name": "bash",
+            "input": {
+              "command": "fixture"
+            },
+            "timeline": {
+              "version": 1,
+              "turnId": "long",
+              "id": "tool:command",
+              "order": 0,
+              "revision": 2
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "toolCallId": "command",
+            "isError": true,
+            "content": [
+              {
+                "type": "text",
+                "text": "Tool completed with no output."
+              }
+            ],
+            "raw": {
+              "type": "error",
+              "toolCallId": "command",
+              "toolName": "bash",
+              "error": {
+                "code": "tool_execution_failed",
+                "message": "original tool cancelled after side effect"
+              },
+              "content": [],
+              "startedAt": "now",
+              "completedAt": "now"
+            },
+            "timeline": {
+              "version": 1,
+              "turnId": "long",
+              "id": "result:command",
+              "previousId": "tool:command",
+              "order": 1,
+              "revision": 4
+            }
+          }
+        ]
+      }
+    ],
+    "usage": {},
+    "permissionDenials": [],
+    "events": [
+      {
+        "type": "input_accepted",
+        "sessionId": "s",
+        "turnId": "long",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "LONG"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "assistant_message",
+        "sessionId": "s",
+        "turnId": "long",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_call",
+              "id": "command",
+              "name": "bash",
+              "input": {
+                "command": "fixture"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "tool:command",
+                "order": 0,
+                "revision": 2
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "tool_results_projected",
+        "sessionId": "s",
+        "turnId": "long",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "toolCallId": "command",
+              "isError": true,
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Tool completed with no output."
+                }
+              ],
+              "raw": {
+                "type": "error",
+                "toolCallId": "command",
+                "toolName": "bash",
+                "error": {
+                  "code": "tool_execution_failed",
+                  "message": "original tool cancelled after side effect"
+                },
+                "content": [],
+                "startedAt": "now",
+                "completedAt": "now"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "result:command",
+                "previousId": "tool:command",
+                "order": 1,
+                "revision": 4
+              }
+            }
+          ]
+        }
+      },
+      {
+        "type": "turn_completed",
+        "sessionId": "s",
+        "turnId": "long",
+        "result": {
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T04:45:46.820Z",
+          "type": "aborted",
+          "stopReason": "aborted_streaming",
+          "finalMessage": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          "sessionId": "s",
+          "turnId": "long",
+          "completedAt": "2026-10-20T04:45:47.300Z"
+        }
+      }
+    ],
+    "metadata": {
+      "firstPrompt": "LONG",
+      "lastPrompt": "LONG",
+      "updatedAt": "2026-10-20T04:45:47.306Z",
+      "isSnapshot": true
+    },
+    "diagnostics": []
+  },
+  "afterRecovery": {
+    "entries": [
+      {
+        "type": "turn_started",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 1,
+        "createdAt": "2026-10-20T04:45:46.787Z",
+        "entryId": "11914a3e-68a5-4094-a607-a69854b439a8",
+        "parentEntryId": null
+      },
+      {
+        "type": "accepted_input",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "LONG"
+              }
+            ]
+          }
+        ],
+        "runtimeCommit": {
+          "receiptId": "ea2c56b5-7c2f-42a2-b25e-78a2a8672d9e",
+          "operationId": "long:accepted-input",
+          "owner": "transcript",
+          "input": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "LONG"
+                }
+              ]
+            }
+          ]
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 2,
+        "createdAt": "2026-10-20T04:45:46.803Z",
+        "entryId": "d577aa5b-bbf2-4aeb-88d6-f02992fe2708",
+        "parentEntryId": "11914a3e-68a5-4094-a607-a69854b439a8"
+      },
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "firstPrompt": "LONG",
+          "lastPrompt": "LONG",
+          "updatedAt": "2026-10-20T04:45:46.807Z"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 3,
+        "createdAt": "2026-10-20T04:45:46.807Z",
+        "entryId": "80b10925-38d7-4145-9629-7f2e475efb54",
+        "parentEntryId": "d577aa5b-bbf2-4aeb-88d6-f02992fe2708"
+      },
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 4,
+        "createdAt": "2026-10-20T04:45:46.817Z",
+        "entryId": "4cf491da-031c-44f4-9856-d646dd64956f",
+        "parentEntryId": "80b10925-38d7-4145-9629-7f2e475efb54"
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "streamId": "stream-xlvab2ukyrp",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 5,
+        "createdAt": "2026-10-20T04:45:46.824Z",
+        "entryId": "e156b12b-5479-4b3b-8d2a-15c9779299de",
+        "parentEntryId": "4cf491da-031c-44f4-9856-d646dd64956f"
+      },
+      {
+        "type": "step_started",
+        "step": 1,
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 6,
+        "createdAt": "2026-10-20T04:45:46.835Z",
+        "entryId": "854afa54-8b0a-4461-bc64-32004ff8c05b",
+        "parentEntryId": "e156b12b-5479-4b3b-8d2a-15c9779299de"
+      },
+      {
+        "type": "model_request",
+        "step": 1,
+        "request": {
+          "provider": "p",
+          "model": "m",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "LONG"
+                }
+              ]
+            }
+          ],
+          "tools": [],
+          "stream": true
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 7,
+        "createdAt": "2026-10-20T04:45:46.837Z",
+        "entryId": "f936c34c-b1a4-44a7-abe9-342bfbf0dd99",
+        "parentEntryId": "854afa54-8b0a-4461-bc64-32004ff8c05b"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "tool_call_end",
+          "toolCall": {
+            "id": "command",
+            "name": "bash",
+            "input": {
+              "command": "fixture"
+            }
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 8,
+        "createdAt": "2026-10-20T04:45:46.838Z",
+        "entryId": "555df444-c576-4e1c-b2fa-0c8339ca29f3",
+        "parentEntryId": "f936c34c-b1a4-44a7-abe9-342bfbf0dd99"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "message_end",
+          "finishReason": "tool_call"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 9,
+        "createdAt": "2026-10-20T04:45:46.839Z",
+        "entryId": "fad23265-479f-4ccb-9df4-254f0ba074ec",
+        "parentEntryId": "555df444-c576-4e1c-b2fa-0c8339ca29f3"
+      },
+      {
+        "type": "assistant_message",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "tool_call",
+              "id": "command",
+              "name": "bash",
+              "input": {
+                "command": "fixture"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "tool:command",
+                "order": 0,
+                "revision": 2
+              }
+            }
+          ]
+        },
+        "runtimeCommit": {
+          "receiptId": "305ad962-09e3-4373-9c0d-f97ac5904fd2",
+          "operationId": "abffb109-5d1e-49be-a069-80fab6f3d62b",
+          "owner": "transcript",
+          "input": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ]
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 10,
+        "createdAt": "2026-10-20T04:45:47.290Z",
+        "entryId": "8893100f-6a9c-42a0-a106-ce4df2fbf5d4",
+        "parentEntryId": "fad23265-479f-4ccb-9df4-254f0ba074ec"
+      },
+      {
+        "type": "tool_call",
+        "step": 1,
+        "call": {
+          "id": "command",
+          "name": "bash",
+          "input": {
+            "command": "fixture"
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 11,
+        "createdAt": "2026-10-20T04:45:47.293Z",
+        "entryId": "cad0c79b-4d90-42bd-82aa-ee9e138cbdff",
+        "parentEntryId": "8893100f-6a9c-42a0-a106-ce4df2fbf5d4"
+      },
+      {
+        "type": "tool_result_message",
+        "message": {
+          "role": "user",
+          "content": [
+            {
+              "type": "tool_result",
+              "toolCallId": "command",
+              "isError": true,
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Tool completed with no output."
+                }
+              ],
+              "raw": {
+                "type": "error",
+                "toolCallId": "command",
+                "toolName": "bash",
+                "error": {
+                  "code": "tool_execution_failed",
+                  "message": "original tool cancelled after side effect"
+                },
+                "content": [],
+                "startedAt": "now",
+                "completedAt": "now"
+              },
+              "timeline": {
+                "version": 1,
+                "turnId": "long",
+                "id": "result:command",
+                "previousId": "tool:command",
+                "order": 1,
+                "revision": 4
+              }
+            }
+          ]
+        },
+        "runtimeCommit": {
+          "receiptId": "2dc45885-508e-4a74-95e1-0d342617111e",
+          "operationId": "e68cec88-fb96-4c44-9daf-94c531f3b5a2",
+          "owner": "transcript",
+          "input": {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "toolCallId": "command",
+                "isError": true,
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Tool completed with no output."
+                  }
+                ],
+                "raw": {
+                  "type": "error",
+                  "toolCallId": "command",
+                  "toolName": "bash",
+                  "error": {
+                    "code": "tool_execution_failed",
+                    "message": "original tool cancelled after side effect"
+                  },
+                  "content": [],
+                  "startedAt": "now",
+                  "completedAt": "now"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "result:command",
+                  "previousId": "tool:command",
+                  "order": 1,
+                  "revision": 4
+                }
+              }
+            ]
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 12,
+        "createdAt": "2026-10-20T04:45:47.298Z",
+        "entryId": "b641a8af-4d29-46fe-8486-c90bb4ebec79",
+        "parentEntryId": "cad0c79b-4d90-42bd-82aa-ee9e138cbdff"
+      },
+      {
+        "type": "agent_status_message",
+        "event": "turn_aborted",
+        "kind": "status",
+        "text": "This turn was aborted before completion.",
+        "detail": {
+          "message": "This turn was aborted before completion.",
+          "messageI18n": {
+            "key": "chat:agentStatus.turnAborted.message"
+          },
+          "code": "turn_aborted",
+          "visible": true,
+          "userHint": "Retry when you are ready to continue. If this was unexpected, check whether you clicked Stop, switched sessions during a run, or lost the gateway connection.",
+          "userHintI18n": {
+            "key": "chat:agentStatus.turnAborted.hint"
+          },
+          "scope": "turn",
+          "source": "agent",
+          "reason": "original fixture cancellation"
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 13,
+        "createdAt": "2026-10-20T04:45:47.301Z",
+        "entryId": "60ce4520-b179-4d0d-9c01-202b4b70e610",
+        "parentEntryId": "b641a8af-4d29-46fe-8486-c90bb4ebec79"
+      },
+      {
+        "type": "agent_loop_operation_terminal",
+        "runId": "long-run",
+        "operationId": "long-op",
+        "requestId": "request-b152ac14-9020-49aa-b22a-c6d667c194ab",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-7fmd52dzoc6"
+        },
+        "streamId": "stream-xlvab2ukyrp",
+        "lastAppliedSequence": 8,
+        "outcome": "cancelled",
+        "result": {
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T04:45:46.820Z",
+          "type": "aborted",
+          "stopReason": "aborted_streaming",
+          "finalMessage": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          "sessionId": "s",
+          "turnId": "long",
+          "completedAt": "2026-10-20T04:45:47.300Z"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "LONG"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "toolCallId": "command",
+                "isError": true,
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Tool completed with no output."
+                  }
+                ],
+                "raw": {
+                  "type": "error",
+                  "toolCallId": "command",
+                  "toolName": "bash",
+                  "error": {
+                    "code": "tool_execution_failed",
+                    "message": "original tool cancelled after side effect"
+                  },
+                  "content": [],
+                  "startedAt": "now",
+                  "completedAt": "now"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "result:command",
+                  "previousId": "tool:command",
+                  "order": 1,
+                  "revision": 4
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          }
+        ],
+        "seedState": {
+          "allowedReadFiles": [],
+          "readFileState": {},
+          "writeSnapshots": {}
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 14,
+        "createdAt": "2026-10-20T04:45:47.303Z",
+        "entryId": "b2b8b4c8-6461-4ab6-a1a1-39026e1637e3",
+        "parentEntryId": "60ce4520-b179-4d0d-9c01-202b4b70e610"
+      },
+      {
+        "type": "step_completed",
+        "step": 1,
+        "outcome": "aborted",
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 15,
+        "createdAt": "2026-10-20T04:45:47.304Z",
+        "entryId": "40399f8a-6b64-4383-abaf-e1925e28878f",
+        "parentEntryId": "b2b8b4c8-6461-4ab6-a1a1-39026e1637e3"
+      },
+      {
+        "type": "turn_result",
+        "result": {
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T04:45:46.820Z",
+          "type": "aborted",
+          "stopReason": "aborted_streaming",
+          "finalMessage": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "long",
+                  "id": "tool:command",
+                  "order": 0,
+                  "revision": 2
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          "sessionId": "s",
+          "turnId": "long",
+          "completedAt": "2026-10-20T04:45:47.300Z"
+        },
+        "runtimeCommit": {
+          "receiptId": "3d5ce7de-fc11-4351-a634-5896d449d77f",
+          "operationId": "long:result",
+          "owner": "transcript",
+          "input": {
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 1,
+            "startedAt": "2026-10-20T04:45:46.820Z",
+            "type": "aborted",
+            "stopReason": "aborted_streaming",
+            "finalMessage": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_call",
+                  "id": "command",
+                  "name": "bash",
+                  "input": {
+                    "command": "fixture"
+                  },
+                  "timeline": {
+                    "version": 1,
+                    "turnId": "long",
+                    "id": "tool:command",
+                    "order": 0,
+                    "revision": 2
+                  }
+                }
+              ],
+              "metadata": {
+                "moduleId": "pilotdeck-agent-loop"
+              }
+            },
+            "sessionId": "s",
+            "turnId": "long",
+            "completedAt": "2026-10-20T04:45:47.300Z"
+          }
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 16,
+        "createdAt": "2026-10-20T04:45:47.306Z",
+        "entryId": "073694cd-6ee7-4325-9095-4a1041cc87c6",
+        "parentEntryId": "40399f8a-6b64-4383-abaf-e1925e28878f"
+      },
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "firstPrompt": "LONG",
+          "lastPrompt": "LONG",
+          "updatedAt": "2026-10-20T04:45:47.306Z",
+          "isSnapshot": true
+        },
+        "sessionId": "s",
+        "turnId": "long",
+        "sequence": 17,
+        "createdAt": "2026-10-20T04:45:47.307Z",
+        "entryId": "9e72a1d1-a79c-429f-9f74-67a6dcaae772",
+        "parentEntryId": "073694cd-6ee7-4325-9095-4a1041cc87c6"
+      },
+      {
+        "type": "turn_started",
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 18,
+        "createdAt": "2026-10-20T04:45:47.310Z",
+        "entryId": "ec1875a7-dba3-4c19-abe5-fc8d4d0659f2",
+        "parentEntryId": "9e72a1d1-a79c-429f-9f74-67a6dcaae772"
+      },
+      {
+        "type": "accepted_input",
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "RECOVER"
+              }
+            ]
+          }
+        ],
+        "runtimeCommit": {
+          "receiptId": "d30f338e-dff2-429c-98c9-ab8e887c5ad0",
+          "operationId": "recover:accepted-input",
+          "owner": "transcript",
+          "input": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RECOVER"
+                }
+              ]
+            }
+          ]
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 19,
+        "createdAt": "2026-10-20T04:45:47.312Z",
+        "entryId": "e5866f98-b085-40f4-b949-48811f358df0",
+        "parentEntryId": "ec1875a7-dba3-4c19-abe5-fc8d4d0659f2"
+      },
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "firstPrompt": "RECOVER",
+          "lastPrompt": "RECOVER",
+          "updatedAt": "2026-10-20T04:45:47.313Z"
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 20,
+        "createdAt": "2026-10-20T04:45:47.313Z",
+        "entryId": "8147de2a-6ff2-4f5d-8f63-da60443bd7d7",
+        "parentEntryId": "e5866f98-b085-40f4-b949-48811f358df0"
+      },
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "recover-run",
+        "operationId": "recover-op",
+        "requestId": "request-3c744dee-62f5-48d8-ab1f-22459d5c54e8",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-dupatbboun9"
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 21,
+        "createdAt": "2026-10-20T04:45:47.318Z",
+        "entryId": "69325ef6-863d-419a-b555-eddef7ae0443",
+        "parentEntryId": "8147de2a-6ff2-4f5d-8f63-da60443bd7d7"
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "recover-run",
+        "operationId": "recover-op",
+        "requestId": "request-3c744dee-62f5-48d8-ab1f-22459d5c54e8",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-dupatbboun9"
+        },
+        "streamId": "stream-18gyvm62wzpi",
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 22,
+        "createdAt": "2026-10-20T04:45:47.322Z",
+        "entryId": "08d43217-b1ab-4f39-b31a-0ab9d04a0469",
+        "parentEntryId": "69325ef6-863d-419a-b555-eddef7ae0443"
+      },
+      {
+        "type": "step_started",
+        "step": 1,
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 23,
+        "createdAt": "2026-10-20T04:45:47.324Z",
+        "entryId": "4954a910-014e-4975-ad76-81187335a51d",
+        "parentEntryId": "08d43217-b1ab-4f39-b31a-0ab9d04a0469"
+      },
+      {
+        "type": "model_request",
+        "step": 1,
+        "request": {
+          "provider": "p",
+          "model": "m",
+          "messages": [
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "LONG"
+                }
+              ]
+            },
+            {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_call",
+                  "id": "command",
+                  "name": "bash",
+                  "input": {
+                    "command": "fixture"
+                  },
+                  "timeline": {
+                    "version": 1,
+                    "turnId": "long",
+                    "id": "tool:command",
+                    "order": 0,
+                    "revision": 2
+                  }
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "toolCallId": "command",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Tool completed with no output."
+                    }
+                  ],
+                  "isError": true,
+                  "raw": {
+                    "type": "error",
+                    "toolCallId": "command",
+                    "toolName": "bash",
+                    "error": {
+                      "code": "tool_execution_failed",
+                      "message": "original tool cancelled after side effect"
+                    },
+                    "content": [],
+                    "startedAt": "now",
+                    "completedAt": "now"
+                  },
+                  "timeline": {
+                    "version": 1,
+                    "turnId": "long",
+                    "id": "result:command",
+                    "previousId": "tool:command",
+                    "order": 1,
+                    "revision": 4
+                  }
+                }
+              ]
+            },
+            {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "RECOVER"
+                }
+              ]
+            }
+          ],
+          "tools": [],
+          "stream": true
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 24,
+        "createdAt": "2026-10-20T04:45:47.324Z",
+        "entryId": "9345e413-523c-410b-9756-62ab875e0bd9",
+        "parentEntryId": "4954a910-014e-4975-ad76-81187335a51d"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "text_delta",
+          "text": "recovered"
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 25,
+        "createdAt": "2026-10-20T04:45:47.325Z",
+        "entryId": "99f6634c-1921-4cbf-b14a-dc74352b9bf4",
+        "parentEntryId": "9345e413-523c-410b-9756-62ab875e0bd9"
+      },
+      {
+        "type": "model_stream_event",
+        "step": 1,
+        "event": {
+          "type": "message_end",
+          "finishReason": "stop"
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 26,
+        "createdAt": "2026-10-20T04:45:47.325Z",
+        "entryId": "cf1a2b1f-d3ff-49e3-b1da-867c03b1116e",
+        "parentEntryId": "99f6634c-1921-4cbf-b14a-dc74352b9bf4"
+      },
+      {
+        "type": "assistant_message",
+        "message": {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "text",
+              "text": "recovered",
+              "blockId": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+              "timeline": {
+                "version": 1,
+                "turnId": "recover",
+                "id": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                "order": 0,
+                "revision": 4
+              }
+            }
+          ]
+        },
+        "runtimeCommit": {
+          "receiptId": "65e386b2-fbb9-42f4-b3bf-42a142e144c4",
+          "operationId": "5948feac-e9ee-4fcd-8b85-4226b58978a5",
+          "owner": "transcript",
+          "input": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "recovered",
+                "blockId": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                "timeline": {
+                  "version": 1,
+                  "turnId": "recover",
+                  "id": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                  "order": 0,
+                  "revision": 4
+                }
+              }
+            ]
+          }
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 27,
+        "createdAt": "2026-10-20T04:45:47.329Z",
+        "entryId": "28720ed6-5ac2-4fb4-91c2-eb10ab226aaf",
+        "parentEntryId": "cf1a2b1f-d3ff-49e3-b1da-867c03b1116e"
+      },
+      {
+        "type": "agent_loop_operation_terminal",
+        "runId": "recover-run",
+        "operationId": "recover-op",
+        "requestId": "request-3c744dee-62f5-48d8-ab1f-22459d5c54e8",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-rqihjqdewt",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-rqihjqdewt-6u0v15pil49-dupatbboun9"
+        },
+        "streamId": "stream-18gyvm62wzpi",
+        "lastAppliedSequence": 6,
+        "outcome": "completed",
+        "result": {
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T04:45:47.320Z",
+          "type": "success",
+          "stopReason": "completed",
+          "finalMessage": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "recovered",
+                "blockId": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                "timeline": {
+                  "version": 1,
+                  "turnId": "recover",
+                  "id": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                  "order": 0,
+                  "revision": 4
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          "sessionId": "s",
+          "turnId": "recover",
+          "completedAt": "2026-10-20T04:45:47.331Z"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "LONG"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "tool_call",
+                "id": "command",
+                "name": "bash",
+                "input": {
+                  "command": "fixture"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "recover",
+                  "id": "tool:command",
+                  "previousId": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                  "order": 1,
+                  "revision": 5
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "tool_result",
+                "toolCallId": "command",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Tool completed with no output."
+                  }
+                ],
+                "isError": true,
+                "raw": {
+                  "type": "error",
+                  "toolCallId": "command",
+                  "toolName": "bash",
+                  "error": {
+                    "code": "tool_execution_failed",
+                    "message": "original tool cancelled after side effect"
+                  },
+                  "content": [],
+                  "startedAt": "now",
+                  "completedAt": "now"
+                },
+                "timeline": {
+                  "version": 1,
+                  "turnId": "recover",
+                  "id": "result:command",
+                  "previousId": "tool:command",
+                  "order": 2,
+                  "revision": 6
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "RECOVER"
+              }
+            ]
+          },
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "recovered",
+                "blockId": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                "timeline": {
+                  "version": 1,
+                  "turnId": "recover",
+                  "id": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                  "order": 0,
+                  "revision": 4
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          }
+        ],
+        "seedState": {
+          "allowedReadFiles": [],
+          "readFileState": {},
+          "writeSnapshots": {}
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 28,
+        "createdAt": "2026-10-20T04:45:47.332Z",
+        "entryId": "4dee10b7-1bdc-4df7-9ec2-857d3cd6e990",
+        "parentEntryId": "28720ed6-5ac2-4fb4-91c2-eb10ab226aaf"
+      },
+      {
+        "type": "step_completed",
+        "step": 1,
+        "outcome": "completed",
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 29,
+        "createdAt": "2026-10-20T04:45:47.332Z",
+        "entryId": "39d3ed1c-d0f5-4177-abdd-99ed188cfd41",
+        "parentEntryId": "4dee10b7-1bdc-4df7-9ec2-857d3cd6e990"
+      },
+      {
+        "type": "turn_result",
+        "result": {
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 1,
+          "startedAt": "2026-10-20T04:45:47.320Z",
+          "type": "success",
+          "stopReason": "completed",
+          "finalMessage": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "recovered",
+                "blockId": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                "timeline": {
+                  "version": 1,
+                  "turnId": "recover",
+                  "id": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                  "order": 0,
+                  "revision": 4
+                }
+              }
+            ],
+            "metadata": {
+              "moduleId": "pilotdeck-agent-loop"
+            }
+          },
+          "sessionId": "s",
+          "turnId": "recover",
+          "completedAt": "2026-10-20T04:45:47.331Z"
+        },
+        "runtimeCommit": {
+          "receiptId": "76db50d2-ed75-438e-9df7-0c550caf708e",
+          "operationId": "recover:result",
+          "owner": "transcript",
+          "input": {
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 1,
+            "startedAt": "2026-10-20T04:45:47.320Z",
+            "type": "success",
+            "stopReason": "completed",
+            "finalMessage": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "recovered",
+                  "blockId": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                  "timeline": {
+                    "version": 1,
+                    "turnId": "recover",
+                    "id": "161455a9-2fde-493d-a37d-593153b87e9e:text:0",
+                    "order": 0,
+                    "revision": 4
+                  }
+                }
+              ],
+              "metadata": {
+                "moduleId": "pilotdeck-agent-loop"
+              }
+            },
+            "sessionId": "s",
+            "turnId": "recover",
+            "completedAt": "2026-10-20T04:45:47.331Z"
+          }
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 30,
+        "createdAt": "2026-10-20T04:45:47.333Z",
+        "entryId": "b0ba8b3d-69fb-4a4c-84f9-cc1e237c3f2b",
+        "parentEntryId": "39d3ed1c-d0f5-4177-abdd-99ed188cfd41"
+      },
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "firstPrompt": "RECOVER",
+          "lastPrompt": "RECOVER",
+          "updatedAt": "2026-10-20T04:45:47.333Z",
+          "isSnapshot": true
+        },
+        "sessionId": "s",
+        "turnId": "recover",
+        "sequence": 31,
+        "createdAt": "2026-10-20T04:45:47.333Z",
+        "entryId": "e22513be-b37c-4e8c-a24a-e739438b4784",
+        "parentEntryId": "b0ba8b3d-69fb-4a4c-84f9-cc1e237c3f2b"
+      }
+    ],
+    "diagnostics": []
+  }
+}

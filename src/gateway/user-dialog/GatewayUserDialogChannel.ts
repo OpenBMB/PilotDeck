@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type {
   PilotDeckUserDialogChannel,
@@ -172,6 +173,7 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
           pending?.resolve({ type: "cancelled", reason });
           emit({ type: "user_dialog_cancelled", requestId, dialogKind, reason });
         } catch (error) {
+          logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request.cancel:174", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
           clearAbort();
           reject(error);
         }
@@ -215,7 +217,7 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
             },
             onSettled: () => {
               stopPolling();
-              void settle().catch(() => {});
+              void settle().catch((caughtError: unknown) => { logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request:218", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });});
             },
           });
           registered = true;
@@ -241,6 +243,7 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
                   ? { type: "answered", value: answer.result.value }
                   : { type: "cancelled", ...(answer.result.reason ? { reason: answer.result.reason } : {}) });
               } catch (error) {
+                logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request.poll:243", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
                 // A temporary host-store read failure must not abort a native
                 // waiting tool. The next poll may observe a healthy store.
                 void error;
@@ -253,6 +256,7 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
           }
           if (request.signal?.aborted) cancel("aborted");
         } catch (error) {
+          logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request:255", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
           if (settled) return;
           settled = true;
           clearAbort();

@@ -1,3 +1,5 @@
+import { logCatch } from "../../tool/catchLogging.js";
+
 /**
  * Owns per-session MCP runtime registrations without treating a session key
  * as the runtime identity. During dirty recreation an old and replacement
@@ -74,6 +76,7 @@ export class SessionMcpRuntimeRegistry {
       const failures = results
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .map((result) => result.reason);
+      for (const error of failures) logCatch("warn", "mcp.runtime.SessionMcpRuntimeRegistry.dispose", error);
       if (failures.length === 1) throw failures[0];
       if (failures.length > 1) {
         throw new AggregateError(failures, "Failed to dispose per-session MCP runtimes.");

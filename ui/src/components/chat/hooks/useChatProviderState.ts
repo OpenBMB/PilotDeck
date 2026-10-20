@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useState } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import { useWebSocket } from '../../../contexts/WebSocketContext';
@@ -183,7 +184,7 @@ export function useChatProviderState({ selectedProject, selectedSession }: UseCh
   }, [subscribe]);
 
   const cyclePermissionMode = useCallback(() => {
-    void permissionState.setPermissionMode(permissionState.permissionMode === 'default' ? 'bypassPermissions' : 'default').catch(() => {});
+    void permissionState.setPermissionMode(permissionState.permissionMode === 'default' ? 'bypassPermissions' : 'default').catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/chat/hooks/useChatProviderState.ts:186", __pilotdeckCaught); });
   }, [permissionState.permissionMode, permissionState.setPermissionMode]);
 
 

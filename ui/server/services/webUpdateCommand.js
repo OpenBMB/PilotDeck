@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { existsSync, realpathSync } from 'node:fs';
@@ -49,6 +50,7 @@ export async function createCommandClient({ projectRoot = ROOT, env = process.en
     const health = await fetchImpl(`${base}/health`, { signal: AbortSignal.timeout(3000), redirect: 'error' });
     if (!health.ok) throw failure('runtimeUnavailable', 'The configured Web port is not healthy. Check SERVER_PORT.');
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateCommand.js:51", error);
     if (error.cause?.code !== 'ECONNREFUSED') throw error;
     const service = offline();
     return { check: () => service.check(), apply: (target, output) => service.apply(target, output), restart: null };
@@ -60,7 +62,7 @@ export async function createCommandClient({ projectRoot = ROOT, env = process.en
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: AbortSignal.timeout(timeoutMs), redirect: 'error',
     });
     if (!response.ok) {
-      const detail = await response.json().catch(() => ({}));
+      const detail = await response.json().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/webUpdateCommand.js:63", __pilotdeckCaught); return  ({}); });
       throw failure(detail.reason || 'runtimeUnavailable', detail.message || detail.error || `Web update request failed (${response.status}). Use settings or check SERVER_PORT.`);
     }
     return response;
@@ -90,6 +92,7 @@ export async function createCommandClient({ projectRoot = ROOT, env = process.en
           }
         }
       } catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateCommand.js:92", error);
         if (error.reason) throw error;
         output('Update connection interrupted; recovering the server task status...');
       }
@@ -124,7 +127,8 @@ export async function runWebUpdateCommand({ checkOnly = false, restart = false, 
   await client.apply(status.latest, output);
   if (restart) {
     try { await client.restart(); }
-    catch (error) { throw failure('restartFailed', `Update prepared, but restart was not confirmed: ${error.message} Restart manually; do not repeat the update.`); }
+    catch (error) {
+      logUiServerCatch("ui.ui/server/services/webUpdateCommand.js:127", error); throw failure('restartFailed', `Update prepared, but restart was not confirmed: ${error.message} Restart manually; do not repeat the update.`); }
     output('Update prepared; the running Web service accepted the restart request.');
   } else output('Update prepared. Restart PilotDeck manually to load the new version.');
   return 0;

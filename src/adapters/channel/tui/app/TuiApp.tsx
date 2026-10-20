@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../../composition/catchLogging.js";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdout } from "ink";
 import { readFile } from "node:fs/promises";
@@ -67,7 +68,7 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
     void props.gateway
       .listSessions({ projectKey: props.projectKey, limit: 8 })
       .then((result) => setState((current) => ({ ...current, sessions: result.sessions })))
-      .catch(() => undefined);
+      .catch((caughtError: unknown) => { logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp:67", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
   }, [props.gateway, props.projectKey]);
 
   const handleInputChange = useCallback((next: string) => {
@@ -103,7 +104,8 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
           sidebarCollapsed: smartCollapse,
         };
       });
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.openSidebar:106", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // if fetch fails, use cached sessions
       const groups = groupSessions(state.sessions, state.sidebarGroupBy);
       setState((current) => {
@@ -163,7 +165,8 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
           ...c,
           messages: tuiMessages.length > 0 ? tuiMessages : [{ role: "system", text: `Session: ${summary || sessionKey}` }],
         }));
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.switchToSession:166", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
         setState((c) => ({
           ...c,
           messages: [{ role: "system", text: `Switched to session: ${summary || sessionKey}` }],
@@ -180,7 +183,8 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
       if (msg.resultPath) {
         try {
           text = await readFile(msg.resultPath, "utf-8");
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.openToolOutput:183", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
           // fallback to what we have
         }
       }
@@ -245,6 +249,7 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
           return;
         }
       } catch (error) {
+        logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.handleSubmit:247", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         setState((c) => ({
           ...c,
           messages: [...c.messages, { role: "error", text: `Command failed: ${error instanceof Error ? error.message : String(error)}` }],
@@ -278,6 +283,7 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
           });
         }
       } catch (error) {
+        logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.handleSubmit:280", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         setState((current) => ({
           ...current,
           isRunning: false,

@@ -5,6 +5,9 @@
 // The activate handler below purges every cache whose name doesn't match,
 // so existing PWAs pick up the new visuals on the next page load.
 const CACHE_NAME = 'pilotdeck-v2';
+function logWorkerCatch(operation) {
+  try { console.debug('[PilotDeck UI] catch', { operation }); } catch { /* No recursive logging in a worker. */ }
+}
 const urlsToCache = [
   '/manifest.json'
 ];
@@ -32,11 +35,11 @@ self.addEventListener('fetch', event => {
   // Navigation requests (HTML) — always go to network, no caching
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match('/manifest.json').then(() =>
+      fetch(event.request).catch(() => { logWorkerCatch('service_worker.navigation'); return caches.match('/manifest.json').then(() =>
         new Response('<h1>Offline</h1><p>Please check your connection.</p>', {
           headers: { 'Content-Type': 'text/html' }
         })
-      ))
+      ); })
     );
     return;
   }
@@ -52,7 +55,7 @@ self.addEventListener('fetch', event => {
           caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
         }
         return response;
-      }).catch(() => caches.match(event.request))
+      }).catch(() => { logWorkerCatch('service_worker.asset'); return caches.match(event.request); })
     );
     return;
   }
@@ -74,7 +77,7 @@ self.addEventListener('fetch', event => {
 
   // Everything else — network-first
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request).catch(() => { logWorkerCatch('service_worker.fetch'); return caches.match(event.request); })
   );
 });
 
@@ -100,6 +103,7 @@ self.addEventListener('push', event => {
   try {
     payload = event.data.json();
   } catch {
+    logWorkerCatch('service_worker.push_payload');
     payload = { title: 'PilotDeck', body: event.data.text() };
   }
 

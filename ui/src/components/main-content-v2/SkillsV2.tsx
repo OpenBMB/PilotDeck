@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useConfirm } from '../ui/ConfirmDialog';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -96,7 +97,7 @@ async function api<T>(url: string, body: unknown): Promise<T> {
     method: 'POST',
     body: JSON.stringify(body ?? {}),
   });
-  const data = await r.json().catch(() => ({}));
+  const data = await r.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:99", __pilotdeckCaught); return  ({}); });
   if (!r.ok) {
     const message = (data as { error?: string; message?: string }).error ||
       (data as { message?: string }).message || `Request failed (${r.status})`;
@@ -152,6 +153,7 @@ export default function SkillsV2({ selectedProject, projects, compact = false }:
         return prev === cwd ? null : prev;
       });
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:154", e);
       flashToast({ kind: 'error', text: (e as Error).message });
     } finally {
       setLoading(false);
@@ -197,7 +199,7 @@ export default function SkillsV2({ selectedProject, projects, compact = false }:
         setEditorContent(data.content);
         setOriginalContent(data.content);
       })
-      .catch((e) => {
+      .catch((e) => { logUiCatch("ui/src/components/main-content-v2/SkillsV2.tsx:193", e);
         if (cancelled) return;
         flashToast({ kind: 'error', text: (e as Error).message });
         setEditorContent('');
@@ -238,6 +240,7 @@ export default function SkillsV2({ selectedProject, projects, compact = false }:
       });
       flashToast({ kind: 'success', text: t('skillsTab.savedSuccess', { defaultValue: 'Saved' }) });
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:240", e);
       flashToast({ kind: 'error', text: (e as Error).message });
     } finally {
       setSaving(false);
@@ -259,6 +262,7 @@ export default function SkillsV2({ selectedProject, projects, compact = false }:
       await refresh();
       flashToast({ kind: 'success', text: t('skillsTab.deletedSuccess', { defaultValue: 'Deleted' }) });
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:261", e);
       flashToast({ kind: 'error', text: (e as Error).message });
     }
   }, [activeSkill, effectiveProjectPath, refresh, flashToast, t, confirm]);
@@ -282,6 +286,7 @@ export default function SkillsV2({ selectedProject, projects, compact = false }:
         text: t('skillsTab.overrideCreated', { defaultValue: 'Created user override for "{{name}}"', name: result.skill?.name || activeSkill.name }) as string,
       });
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:284", e);
       flashToast({ kind: 'error', text: (e as Error).message });
     }
   }, [activeSkill, flashToast, refresh, t]);
@@ -521,6 +526,7 @@ function SkillsList({
       await refresh();
       flashToast({ kind: 'success', text: t('skillsTab.uninstallSuccess', { defaultValue: 'Uninstalled "{{name}}"', name: skill.name }) as string });
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:523", e);
       flashToast({ kind: 'error', text: (e as Error).message });
     }
   }, [effectiveProjectPath, selectedSkill, refresh, flashToast, setActiveSlug, setActiveScope, t, confirm]);
@@ -554,6 +560,7 @@ function SkillsList({
         }) as string,
       });
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:556", e);
       flashToast({ kind: 'error', text: (e as Error).message });
     }
   }, [effectiveProjectPath, selectedSkill, refresh, flashToast, setActiveScope, t]);
@@ -1187,6 +1194,7 @@ function InstallFromClawHub({
         const data = await api<{ results: SearchResult[] }>('/api/skills/clawhub/search', { query });
         setResults(data.results);
       } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1189", e);
         setErrorText((e as Error).message);
         setResults([]);
       } finally {
@@ -1223,6 +1231,7 @@ function InstallFromClawHub({
       }
       setErrorText(r.stderr || r.stdout || `Install failed (exit ${r.exitCode})`);
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1225", e);
       setErrorText((e as Error).message);
     } finally {
       setInstalling(null);
@@ -1429,6 +1438,7 @@ function ImportFromFolder({
         const r = await api<ValidationResult>('/api/skills/validate', body);
         setValidation(r);
       } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1431", e);
         setValidation(null);
         setErrorText((e as Error).message);
       } finally {
@@ -1571,6 +1581,7 @@ function ImportFromFolder({
       setBatchImporting(false);
       setPicked(null);
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1573", e);
       setErrorText((e as Error).message);
     } finally {
       setScanning(false);
@@ -1651,13 +1662,14 @@ function ImportFromFolder({
             body: formData,
           });
           if (!r.ok) {
-            const data = await r.json().catch(() => ({}));
+            const data = await r.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1654", __pilotdeckCaught); return  ({}); });
             throw new Error((data as { error?: string }).error || `Upload failed (${r.status})`);
           }
         }
         results.set(candidate.folderName, { folderName: candidate.folderName, status: 'success' });
         successCount++;
       } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1660", e);
         results.set(candidate.folderName, {
           folderName: candidate.folderName,
           status: 'error',
@@ -1707,7 +1719,7 @@ function ImportFromFolder({
           method: 'POST',
           body: formData,
         });
-        const data = await r.json().catch(() => ({} as Record<string, unknown>));
+        const data = await r.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1710", __pilotdeckCaught); return  ({} as Record<string, unknown>); });
         if (!r.ok) {
           if (data.validation) setValidation(data.validation as ValidationResult);
           throw new Error((data as { error?: string }).error || `Upload failed (${r.status})`);
@@ -1736,6 +1748,7 @@ function ImportFromFolder({
         onImported({ slug: r.slug, name: r.skill?.name || r.slug, scope: r.scope });
       }
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:1738", e);
       const msg = (e as Error).message;
       if (/already exists/i.test(msg) && !force) {
         setErrorText(msg + ' ' + t('skillsTab.importEnableForce', { defaultValue: 'Enable "Overwrite" to replace it.' }));
@@ -2246,6 +2259,7 @@ function CreateFromScratch({
       );
       onCreated({ slug: r.slug, name: r.skill?.name || r.slug, scope: r.scope });
     } catch (e) {
+      logUiCatch("ui.ui/src/components/main-content-v2/SkillsV2.tsx:2248", e);
       setErrorText((e as Error).message);
     } finally {
       setCreating(false);

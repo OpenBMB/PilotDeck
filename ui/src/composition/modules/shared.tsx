@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { parse, stringify } from 'yaml';
 import type { SurfaceProps } from '../contracts';
@@ -30,7 +31,8 @@ export function ProfileTextSetting({
     try {
       const value = parse(raw);
       return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, any> : {};
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/shared.tsx:33", __pilotdeckCaught);
       return null;
     }
   }, [raw]);

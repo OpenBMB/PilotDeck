@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 /**
  * Replace the latest transcript turn and acknowledge success only after the
  * edited accepted_input is durable. Frames emitted before that point stay
@@ -92,7 +93,7 @@ export async function regenerateLastMessageTransaction({
         );
         replacementRolledBack = true;
         throw new Error('The edited message was not persisted, so the original turn was restored.');
-    } catch (error) {
+    } catch (error) { logUiServerCatch("ui/server/services/regenerateLastMessage.js:95", error);
         if (replacementResult && !replacementInputAccepted && !replacementRolledBack) {
             try {
                 await finalizeLastTurnReplacement(

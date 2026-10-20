@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { appendFile, copyFile, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -85,6 +86,7 @@ export class CronTaskStore {
     try {
       raw = await readFile(this.paths.runHistoryFile, "utf-8");
     } catch (error) {
+      logCaughtError("src/cron/storage/CronTaskStore.ts:87 CronTaskStore.listRuns", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return [];
       }
@@ -97,7 +99,8 @@ export class CronTaskStore {
         try {
           const parsed = JSON.parse(line);
           return normalizeRun(parsed) ? [normalizeRun(parsed)!] : [];
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("src/cron/storage/CronTaskStore.ts:100 CronTaskStore.listRuns.records", caughtError, {  });
           return [];
         }
       });
@@ -115,6 +118,7 @@ export class CronTaskStore {
     try {
       raw = await readFile(this.paths.tasksFile, "utf-8");
     } catch (error) {
+      logCaughtError("src/cron/storage/CronTaskStore.ts:117 CronTaskStore.readTaskFile", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         return { schemaVersion: 1, tasks: [] };
       }
@@ -130,7 +134,8 @@ export class CronTaskStore {
         schemaVersion: 1,
         tasks: parsed.tasks.flatMap((task) => (normalizeTask(task) ? [normalizeTask(task)!] : [])),
       };
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/cron/storage/CronTaskStore.ts:133 CronTaskStore.readTaskFile", caughtError, {  });
       return { schemaVersion: 1, tasks: [] };
     }
   }
@@ -143,6 +148,7 @@ export class CronTaskStore {
       try {
         await rename(tempPath, this.paths.tasksFile);
       } catch (err: unknown) {
+        logCaughtError("src/cron/storage/CronTaskStore.ts:145 CronTaskStore.writeTaskFile", err, {  });
         const code = (err as NodeJS.ErrnoException).code;
         if (code === "EPERM" || code === "EACCES") {
           await copyFile(tempPath, this.paths.tasksFile);
@@ -151,7 +157,8 @@ export class CronTaskStore {
         }
       }
     } finally {
-      await unlink(tempPath).catch(() => {});
+      await unlink(tempPath).catch((caughtError: unknown) => {
+        logCaughtError("src/cron/storage/CronTaskStore.ts:154 CronTaskStore.writeTaskFile", caughtError, {  });});
     }
   }
 
@@ -159,9 +166,9 @@ export class CronTaskStore {
     const key = this.paths.tasksFile;
     const previous = taskFileMutationTails.get(key) ?? Promise.resolve();
     const operation = previous
-      .catch(() => undefined)
+      .catch((caughtError: unknown) => { logCaughtError("src/cron/storage/CronTaskStore.ts:161 CronTaskStore.mutateTaskFile.operation", caughtError, {  }); return undefined; })
       .then(async () => mutation(await this.readTaskFile()));
-    const tail = operation.then(() => undefined, () => undefined);
+    const tail = operation.then(() => undefined, (caughtError: unknown) => { logCaughtError("src/cron/storage/CronTaskStore.ts:171 CronTaskStore.mutateTaskFile.tail rejection continuation", caughtError, {  }); return undefined; });
     taskFileMutationTails.set(key, tail);
     try {
       return await operation;

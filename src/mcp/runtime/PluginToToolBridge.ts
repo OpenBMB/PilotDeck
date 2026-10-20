@@ -21,6 +21,7 @@ import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 
 import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
+import { logCatch } from "../../tool/catchLogging.js";
 import type {
   PilotDeckToolDefinition,
   PilotDeckToolExecutionOutput,
@@ -96,6 +97,7 @@ function buildToolDefinition(
           },
         };
       } catch (err) {
+        logCatch("warn", "mcp.tool.call_failed", err, { serverId: spec.serverId, toolName: spec.toolName });
         if (err instanceof PilotDeckToolRuntimeError) throw err;
         const e = err as { code?: string; message?: string };
         if (e.code === "mcp_call_timeout") {
@@ -200,7 +202,7 @@ function extractFileImages(text: string, cwd: string): PilotDeckToolResultConten
         : ext === "webp" ? "image/webp"
         : "image/png";
       results.push({ type: "image", mimeType, data: data.toString("base64") });
-    } catch {
+    } catch (caughtError) { logCatch("warn", "mcp.runtime.PluginToToolBridge.extractFileImages.catch205", caughtError);
       // File not readable — skip silently; the text link remains as-is.
     }
   }

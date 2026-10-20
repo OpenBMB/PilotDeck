@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { parseThinkingSettings } from '../../../../../../../src/model/thinking/settings.js';
 import { useEffect, useRef, useState } from "react";
 import { useConnectionTestTasks, isTestTaskBusy } from "../hooks/useConnectionTestTasks";
@@ -334,7 +335,8 @@ export default function ProviderCard({
     try {
       const url = new URL(modelListUrl);
       return url.protocol === "http:" || url.protocol === "https:";
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/components/ProviderCard.tsx:337", __pilotdeckCaught);
       return false;
     }
   })();
@@ -368,6 +370,7 @@ export default function ProviderCard({
       setApiModels(models);
       setApiModelsStatus("idle");
     } catch (error) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/components/ProviderCard.tsx:370", error);
       setApiModels(fallbackModels);
       setApiModelsStatus("error");
       setApiModelsError(error instanceof Error ? error.message : String(error));
@@ -627,7 +630,8 @@ export default function ProviderCard({
       {modelSettingsId && <ModelSettingsModal
         key={modelSettingsId}
         modelId={modelSettingsId}
-        initial={{ maxOutputTokens: tokenValue(modelSettingsId, 'maxOutputTokens'), maxContextTokens: tokenValue(modelSettingsId, 'maxContextTokens'), supportsImage: modelSupportsImage(modelSettingsId), thinking: (() => { try { return parseThinkingSettings(asModelRecord(draftProvider.models?.[modelSettingsId]).thinking, protocol); } catch { return undefined; } })() }}
+        initial={{ maxOutputTokens: tokenValue(modelSettingsId, 'maxOutputTokens'), maxContextTokens: tokenValue(modelSettingsId, 'maxContextTokens'), supportsImage: modelSupportsImage(modelSettingsId), thinking: (() => { try { return parseThinkingSettings(asModelRecord(draftProvider.models?.[modelSettingsId]).thinking, protocol); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/components/ProviderCard.tsx:630", __pilotdeckCaught); return undefined; } })() }}
         protocol={protocol}
         task={task}
         applyTestResult={!task || (!task.acknowledged && !handledTests.current.has(task.id))}

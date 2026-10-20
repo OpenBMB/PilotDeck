@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import type {
   WorkflowDefinition,
   WorkflowEvent,
@@ -145,6 +146,7 @@ export class WorkflowRun implements WorkflowRunHandle {
         this.execution = this.executeLoop();
         await this.execution;
       } catch (error) {
+        logCaughtError("src/workflow/runtime/WorkflowRun.ts:147 WorkflowRun.start.start", error, { runId: this.options.runId });
         this.markUnknownAfterPersistenceFailure(error);
         throw error;
       }
@@ -152,7 +154,7 @@ export class WorkflowRun implements WorkflowRunHandle {
     this.startPromise = start;
     void start.finally(() => {
       if (this.startPromise === start) this.startPromise = undefined;
-    }).catch(() => undefined);
+    }).catch((caughtError: unknown) => { logCaughtError("src/workflow/runtime/WorkflowRun.ts:153 WorkflowRun.start", caughtError, { runId: this.options.runId }); return undefined; });
     return start;
   }
 
@@ -190,6 +192,7 @@ export class WorkflowRun implements WorkflowRunHandle {
         if (this.execution) return;
         await this.settle("cancelled");
       } catch (error) {
+        logCaughtError("src/workflow/runtime/WorkflowRun.ts:192 WorkflowRun.cancel", error, { runId: this.options.runId });
         this.markUnknownAfterPersistenceFailure(error);
         throw error;
       }
@@ -221,6 +224,7 @@ export class WorkflowRun implements WorkflowRunHandle {
       try {
         result = await this.options.adapter.execute(next, this.executionContext());
       } catch (error) {
+        logCaughtError("src/workflow/runtime/WorkflowRun.ts:223 WorkflowRun.executeLoop", error, { runId: this.options.runId });
         result = { outcome: "failed" as const, code: "WORKFLOW_STEP_ERROR", message: error instanceof Error ? error.message : String(error) };
       }
       if (this.deadlineRequested) {
@@ -259,6 +263,7 @@ export class WorkflowRun implements WorkflowRunHandle {
       }
     }
     } catch (error) {
+      logCaughtError("src/workflow/runtime/WorkflowRun.ts:261 WorkflowRun.executeLoop", error, { runId: this.options.runId });
       this.markUnknownAfterPersistenceFailure(error);
       throw error;
     }
@@ -307,7 +312,7 @@ export class WorkflowRun implements WorkflowRunHandle {
       this.notify(committed);
     });
     // Preserve event ordering while allowing a caller to observe an append failure.
-    this.eventTail = append.catch(() => undefined);
+    this.eventTail = append.catch((caughtError: unknown) => { logCaughtError("src/workflow/runtime/WorkflowRun.ts:310 WorkflowRun.append", caughtError, { runId: this.options.runId }); return undefined; });
     return append;
   }
 
@@ -315,8 +320,9 @@ export class WorkflowRun implements WorkflowRunHandle {
     const observer = this.options.eventObserver;
     if (!observer) return;
     try {
-      void Promise.resolve(observer(structuredClone(event))).catch(() => undefined);
-    } catch {
+      void Promise.resolve(observer(structuredClone(event))).catch((caughtError: unknown) => { logCaughtError("src/workflow/runtime/WorkflowRun.ts:318 WorkflowRun.notify", caughtError, { runId: this.options.runId }); return undefined; });
+    } catch (caughtError) {
+      logCaughtError("src/workflow/runtime/WorkflowRun.ts:319 WorkflowRun.notify", caughtError, { runId: this.options.runId });
       // Observers are live projections and must never affect durable state.
     }
   }

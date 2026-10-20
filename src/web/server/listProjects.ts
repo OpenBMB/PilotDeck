@@ -7,6 +7,7 @@
  * include the session count via `listProjectSessions`.
  */
 
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, basename } from "node:path";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
@@ -29,7 +30,8 @@ export async function listWebProjects(
   let projectIds: string[] = [];
   try {
     projectIds = await readdir(projectsDir);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("web/server/listProjects.listWebProjects:32", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     projectIds = [];
   }
 
@@ -39,7 +41,8 @@ export async function listWebProjects(
     try {
       const s = await stat(dir);
       isDir = s.isDirectory();
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("web/server/listProjects.listWebProjects:42", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       isDir = false;
     }
     if (!isDir) continue;
@@ -67,7 +70,7 @@ export async function listRegisteredWebProjects(
   options: ListWebProjectsOptions,
 ): Promise<Array<{ projectKey: string }>> {
   const projectsDir = resolve(options.pilotHome, "projects");
-  const entries = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+  const entries = await readdir(projectsDir, { withFileTypes: true }).catch((caughtError: unknown) => { logCaughtError("web/server/listProjects.listRegisteredWebProjects.entries:70", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; });
   const projects: Array<{ projectKey: string }> = [];
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
@@ -85,7 +88,7 @@ export function createRegisteredWebProjectResolver(options: ListWebProjectsOptio
     const requested = resolve(projectKey);
     const directId = createProjectId(requested);
     const matches = async (id: string): Promise<boolean> => {
-      if (!(await stat(resolve(projectsDir, id)).catch(() => undefined))?.isDirectory()) return false;
+      if (!(await stat(resolve(projectsDir, id)).catch((caughtError: unknown) => { logCaughtError("web/server/listProjects.createRegisteredWebProjectResolver.matches:88", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; }))?.isDirectory()) return false;
       const registered = await resolveProjectPathFromId(projectsDir, id);
       return registered !== null && resolve(registered) === requested;
     };
@@ -96,7 +99,7 @@ export function createRegisteredWebProjectResolver(options: ListWebProjectsOptio
     locations.delete(requested);
     // Legacy/collision-resistant directories may use a different ID. Only
     // inspect registration markers; session counts and titles are irrelevant.
-    const entries = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(projectsDir, { withFileTypes: true }).catch((caughtError: unknown) => { logCaughtError("web/server/listProjects.createRegisteredWebProjectResolver.entries:99", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; });
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name === directId || entry.name === cachedId) continue;
       if (await matches(entry.name)) {
@@ -132,19 +135,22 @@ async function resolveProjectStorageDir(
           return candidate;
         }
         if (!marker) legacyCandidate = candidate;
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("web/server/listProjects.resolveProjectStorageDir:135", caughtError, "debug", {});
         // Legacy project directories may not have a marker.
         legacyCandidate = candidate;
       }
     }
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("web/server/listProjects.resolveProjectStorageDir:140", caughtError, "debug", {});
     // Fall through to .cwd marker lookup for collision-resistant IDs.
   }
 
   let entries;
   try {
     entries = await readdir(projectsDir, { withFileTypes: true });
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("web/server/listProjects.resolveProjectStorageDir:147", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     return undefined;
   }
   for (const entry of entries) {
@@ -154,7 +160,8 @@ async function resolveProjectStorageDir(
       if (marker && resolve(marker) === resolve(projectRoot)) {
         return resolve(projectsDir, entry.name);
       }
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("web/server/listProjects.resolveProjectStorageDir:157", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Ignore missing or unreadable markers.
     }
   }
@@ -173,7 +180,8 @@ async function summarizeProject(
     try {
       const storageStats = await stat(projectStorageDir);
       createdAt = storageStats.birthtimeMs || storageStats.ctimeMs;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("web/server/listProjects.summarizeProject:176", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
       createdAt = undefined;
     }
   }
@@ -183,7 +191,8 @@ async function summarizeProject(
       : await listProjectSessions({ projectRoot, pilotHome: options.pilotHome });
     sessionCount = sessions.length;
     lastActivity = sessions[0]?.lastModified;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("web/server/listProjects.summarizeProject:186", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     sessionCount = 0;
   }
   return {
@@ -207,7 +216,8 @@ async function resolveProjectPathFromId(projectsDir: string, projectId: string):
     if (markerStat.isDirectory()) {
       return marker;
     }
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("web/server/listProjects.resolveProjectPathFromId:210", caughtError, "debug", {});
     // No marker (or stale marker) — fall back to legacy id decoding.
   }
   return tryDecodeProjectId(projectId);
@@ -245,7 +255,8 @@ async function tryDecodeProjectId(id: string): Promise<string | null> {
         if (stats.isDirectory()) {
           return candidate;
         }
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("web/server/listProjects.tryDecodeProjectId:248", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
         // ignore — try next candidate
       }
     }

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 /**
  * `FileHistoryStore` — implements C4 (§6.4 of the deferred-feature guide).
  *
@@ -187,6 +188,7 @@ export class FileHistoryStore {
           const stat = await this.fs.stat(absPath);
           currentMtime = stat.mtimeMs;
         } catch (err) {
+          logCaughtError("src/session/filesystem/FileHistoryStore.ts:189 FileHistoryStore.makeSnapshot", err, {  }, { expected: isNotFoundError(err) });
           if (!isNotFoundError(err)) throw err;
           currentMtime = null;
         }
@@ -406,7 +408,8 @@ export class FileHistoryStore {
     try {
       const stat = await this.fs.stat(filePath);
       this.mtimeCache.set(filePath, stat.mtimeMs);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/session/filesystem/FileHistoryStore.ts:409 FileHistoryStore.cacheMtime", caughtError, {  });
       this.mtimeCache.set(filePath, null);
     }
   }
@@ -462,19 +465,22 @@ export class FileHistoryStore {
             await this.fs.unlink(path.join(this.options.backupDir, backup.backupFileName));
           }
         } catch (err) {
-          if (!isNotFoundError(err)) {
-            this.options.warn?.(`file-history: failed to evict ${backup.backupFileName}: ${(err as Error).message}`);
-          }
+          const warn = this.options.warn;
+          logCaughtError("src/session/filesystem/FileHistoryStore.ts:464 FileHistoryStore.evictIfNeeded", err, {}, {
+            ...(!isNotFoundError(err) && warn ? {
+              logger: { warn: (message, data) => warn(`${message} ${JSON.stringify(data)}`) },
+            } : {}),
+          });
         }
       }
     }
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.mutex.then(task, task);
+    const next = this.mutex.then(task, (caughtError: unknown) => { logCaughtError("src/session/filesystem/FileHistoryStore.ts:478 FileHistoryStore.run.next rejection continuation", caughtError, {  }); return task(); });
     this.mutex = next.then(
       () => undefined,
-      () => undefined,
+      (caughtError: unknown) => { logCaughtError("src/session/filesystem/FileHistoryStore.ts:479 FileHistoryStore.run rejection continuation", caughtError, {  }); return undefined; },
     );
     return next;
   }
@@ -504,6 +510,7 @@ async function readExpectedFileState(filePath: string, fs: FileHistoryFsPort): P
       ...(process.platform !== "win32" ? { mode: stat.mode & 0o777 } : {}),
     };
   } catch (error) {
+    logCaughtError("src/session/filesystem/FileHistoryStore.ts:506 readExpectedFileState", error, {  }, { expected: isNotFoundError(error) });
     if (isNotFoundError(error)) return { exists: false };
     throw error;
   }
@@ -522,6 +529,7 @@ async function safeReadText(p: string, fs: FileHistoryFsPort): Promise<string | 
   try {
     return await fs.readFile(p, "utf-8");
   } catch (err) {
+    logCaughtError("src/session/filesystem/FileHistoryStore.ts:524 safeReadText", err, {  }, { expected: isNotFoundError(err) });
     if (isNotFoundError(err)) return null;
     return null;
   }

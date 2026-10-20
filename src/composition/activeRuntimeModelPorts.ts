@@ -1,9 +1,32 @@
 /** Bind the public model callback to the already selected project generation. */
 import type { ModelRuntime } from "../model/ModelRuntime.js";
-import type { CanonicalMessage, CanonicalModelRequest, ModelConfig } from "../model/protocol/canonical.js";
+import type { CanonicalMessage, CanonicalModelEvent, CanonicalModelRequest, ModelConfig } from "../model/protocol/canonical.js";
 import { ModelRequestError } from "../model/protocol/errors.js";
 import { validateModelRequest } from "../model/request/validateModelRequest.js";
 import type { ModelCatalogListResult } from "../gateway/protocol/types.js";
+import type { ModelExecutionContext, ModelInvokerPort } from "../agent/modules/protocol.js";
+import type { PublicHostPrincipal } from "./nativeHostCapabilityProvider.js";
+import { logCaughtError } from "./catchLogging.js";
+import { snapshotCanonicalModelRequest } from "../model/index.js";
+
+export type PublicModelAdmission = Readonly<{
+  projectRoot: string;
+  profileId: string;
+  requestId: string;
+  operation: "model_prepare" | "model_stream";
+  principal: Pick<PublicHostPrincipal, "pilotDeckUserId" | "tenantId" | "actorUserId" | "agentId">;
+  signal?: AbortSignal;
+}>;
+
+export type PublicModelOperationScope = Readonly<{
+  execution: ModelExecutionContext;
+  modelPort: ModelInvokerPort;
+}>;
+
+export type WithPublicModelOperation = <T>(
+  input: PublicModelAdmission,
+  run: (scope: PublicModelOperationScope) => Promise<T>,
+) => Promise<T>;
 
 type Input = {
   requestId?: unknown;
@@ -11,7 +34,76 @@ type Input = {
   request?: unknown;
   budget?: unknown;
   signal?: AbortSignal;
+  principal?: PublicHostPrincipal;
+  profileId?: string;
 };
+
+/** A single-consumer body whose return interrupts a pending next before awaiting cleanup. */
+function lazyPublicModelBody(
+  run: (signal: AbortSignal, emit: (event: CanonicalModelEvent) => Promise<boolean>, cancel: () => void) => Promise<void>,
+  parent?: AbortSignal,
+  correlation: Readonly<Record<string, string>> = {},
+): AsyncIterableIterator<CanonicalModelEvent> {
+  const controller = new AbortController();
+  const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+  let stopped = false, ended = false;
+  let pending: Promise<void> | undefined;
+  let event: CanonicalModelEvent | undefined;
+  let consumed: (() => void) | undefined;
+  let changed: (() => void) | undefined;
+  let tail = Promise.resolve();
+  const wake = () => { changed?.(); changed = undefined; };
+  const start = () => {
+    signal.addEventListener("abort", stop, { once: true });
+    pending ??= (async () => {
+      try {
+        await run(signal, async value => {
+          if (stopped) return false;
+          event = value;
+          const acknowledgement = new Promise<void>(resolve => { consumed = resolve; });
+          wake();
+          await acknowledgement;
+          return !stopped;
+        }, stop);
+      } finally { ended = true; signal.removeEventListener("abort", stop); wake(); }
+    })();
+    void pending.catch(error => logCaughtError("host.publicModel.body", error, signal.aborted ? "debug" : "warn", correlation));
+  };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    controller.abort();
+    event = undefined;
+    consumed?.(); consumed = undefined;
+    wake();
+  };
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    next() {
+      const next = tail.then(async (): Promise<IteratorResult<CanonicalModelEvent>> => {
+        consumed?.(); consumed = undefined;
+        if (!stopped) signal.throwIfAborted();
+        if (!stopped) start();
+        while (!event && !ended && pending) await new Promise<void>(resolve => { changed = resolve; });
+        if (event && !stopped) { const value = event; event = undefined; return { done: false, value }; }
+        await pending;
+        return { done: true, value: undefined };
+      });
+      tail = next.then(() => undefined, error => { logCaughtError("host.publicModel.next", error, signal.aborted ? "debug" : "warn", correlation); });
+      return next;
+    },
+    async return() { stop(); signal.removeEventListener("abort", stop); await pending; return { done: true, value: undefined }; },
+    async throw(error) {
+      stop(); signal.removeEventListener("abort", stop);
+      try { await pending; }
+      catch (cleanupError) {
+        logCaughtError("host.publicModel.throwCleanup", cleanupError, "warn", correlation);
+        if (cleanupError !== error) throw new AggregateError([error, cleanupError], "Public model body and cleanup failed.", { cause: error });
+      }
+      throw error;
+    },
+  };
+}
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -85,7 +177,15 @@ export function createActiveRuntimeModelPorts(runtime: {
   config: ModelConfig;
   model: ModelRuntime;
   catalog: () => Promise<ModelCatalogListResult>;
+  withLease?: <T>(signal: AbortSignal | undefined, run: (signal: AbortSignal) => Promise<T>) => Promise<T>;
+  publicModel?: {
+    projectRoot: string;
+    operation: (timeoutMs?: number) => WithPublicModelOperation;
+    stream: (scope: PublicModelOperationScope, request: CanonicalModelRequest, timeoutMs?: number) => AsyncIterable<CanonicalModelEvent>;
+    prepare: (scope: PublicModelOperationScope, request: CanonicalModelRequest) => Promise<void>;
+  };
 }) {
+  const withLease = runtime.withLease ?? (async (_signal, run) => run(_signal ?? new AbortController().signal));
   async function prepare(input: Input) {
     const request = object(input.request);
     const budget = input.budget === undefined ? {} : object(input.budget);
@@ -134,18 +234,43 @@ export function createActiveRuntimeModelPorts(runtime: {
     return {
       requestId: input.requestId,
       selection: { requestedModelId: requested, selectedModelId: selected.model, providerId: selected.provider },
-      request: canonical,
+      request: snapshotCanonicalModelRequest(canonical),
       timeoutMs,
     };
   }
   return {
     prepare: async (input: Input) => {
-      const prepared = await prepare(input);
+      const prepared = await withLease(input.signal, async signal => {
+        if (!runtime.publicModel) return prepare(input);
+        const admission = publicAdmission(input, runtime.publicModel.projectRoot, "model_prepare", signal);
+        return runtime.publicModel.operation()(admission, async scope => {
+          const validated = await prepare(input);
+          await runtime.publicModel!.prepare(scope, validated.request);
+          return validated;
+        });
+      });
       const { timeoutMs: _timeoutMs, ...body } = prepared;
       return body;
     },
     stream: async (input: Input) => {
-      const prepared = await prepare(input);
+      const prepared = await withLease(input.signal, () => prepare(input));
+      const publicModel = runtime.publicModel;
+      const admission = publicModel ? publicAdmission(input, publicModel.projectRoot, "model_stream",
+        input.signal ?? new AbortController().signal) : undefined;
+      const body = publicModel ? lazyPublicModelBody(async (signal, emit, cancel) => {
+        await withLease(signal, async leasedSignal => {
+          leasedSignal.addEventListener("abort", cancel, { once: true });
+          try {
+            leasedSignal.throwIfAborted();
+            await publicModel.operation(prepared.timeoutMs)({ ...admission!, signal: leasedSignal }, async scope => {
+              for await (const event of publicModel.stream(scope, { ...prepared.request, stream: true }, prepared.timeoutMs)) {
+                if (!await emit(event)) break;
+              }
+            });
+          } finally { leasedSignal.removeEventListener("abort", cancel); }
+        });
+      }, input.signal, { requestId: prepared.requestId, profileId: admission!.profileId }) : runtime.model.stream({ ...prepared.request, stream: true },
+        { signal: input.signal, ...(prepared.timeoutMs ? { streamTimeoutMs: prepared.timeoutMs } : {}) });
       return {
         status: 200,
         headers: {
@@ -153,9 +278,18 @@ export function createActiveRuntimeModelPorts(runtime: {
           "x-pilotdeck-model-id": prepared.selection.selectedModelId,
           "x-pilotdeck-provider-id": prepared.selection.providerId,
         },
-        body: runtime.model.stream({ ...prepared.request, stream: true },
-          { signal: input.signal, ...(prepared.timeoutMs ? { streamTimeoutMs: prepared.timeoutMs } : {}) }),
+        body,
       };
     },
   };
+}
+
+function publicAdmission(input: Input, projectRoot: string, operation: PublicModelAdmission["operation"], signal: AbortSignal): PublicModelAdmission {
+  if (typeof input.requestId !== "string" || !input.requestId.trim()) throw new ModelRequestError("invalid_request", "requestId is required");
+  if (!input.principal || !input.profileId) {
+    throw new ModelRequestError("public_model_scope_required", "Public model operation requires its host profile, request and principal.");
+  }
+  const { pilotDeckUserId, tenantId, actorUserId, agentId } = input.principal;
+  return { projectRoot, profileId: input.profileId, requestId: input.requestId, operation, signal,
+    principal: { pilotDeckUserId, tenantId, actorUserId, ...(agentId !== undefined ? { agentId } : {}) } };
 }

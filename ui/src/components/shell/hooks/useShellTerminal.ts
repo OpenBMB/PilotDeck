@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject, RefObject } from 'react';
 import { FitAddon } from '@xterm/addon-fit';
@@ -186,7 +187,7 @@ export function useShellTerminal({
                 data: text,
               });
             })
-            .catch(() => {});
+            .catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/shell/hooks/useShellTerminal.ts:181", __pilotdeckCaught); });
         }
 
         return false;

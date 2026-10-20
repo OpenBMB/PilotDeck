@@ -107,8 +107,8 @@ case "${1:-}" in
   validate|render|compare|deliver|convert-legacy)
     ensure_runtime
     export PPTX_RUNTIME_ROOT="$RUNTIME_CACHE"
-    export PPTX_SKILL_SOFFICE="$(find_soffice || true)"
-    export PPTX_SKILL_PDF_RENDERER="$(find_pdf_renderer || true)"
+    export PPTX_SKILL_SOFFICE="$(find_soffice || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.pptx.scripts.pptx.sh.fallback110' >&2 || :; true; })"
+    export PPTX_SKILL_PDF_RENDERER="$(find_pdf_renderer || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.pptx.scripts.pptx.sh.fallback111' >&2 || :; true; })"
     exec "$(find_node)" "$SCRIPT_DIR/pptx_cli.mjs" "$@"
     ;;
   *)

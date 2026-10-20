@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
@@ -123,6 +124,7 @@ export function useWorkspaceUpload(projectName: string | undefined, onFilesSaved
           : t('fileTree.uploadStatus.partial', { failed: failedFiles.length, saved: savedNames.length })) : undefined });
       if (savedNames.length) onFilesSaved?.();
     } catch (error) {
+      logUiCatch("ui.ui/src/components/main-content-v2/useWorkspaceUpload.ts:125", error);
       if (!current()) return;
       if (controller.signal.aborted) {
         update({ stage: 'cancelled' });

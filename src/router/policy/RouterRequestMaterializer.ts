@@ -2,6 +2,7 @@ import type { CanonicalModelRequest } from "../../model/index.js";
 import type { RouterModelInvocationPort } from "../provider/RouterModelInvocationPort.js";
 import type { RouterDecision } from "../protocol/decision.js";
 import { stripSubagentTagFromMessages } from "../scenario/subagentDetector.js";
+import { logCatch } from "../../telemetry/catchLog.js";
 
 /** DSH-style Definition for applying a routing decision to a canonical request. */
 export type RouterRequestMaterializer = {
@@ -53,7 +54,8 @@ export function clampMaxOutputTokensToModelCap(
     if (Number.isFinite(cap) && cap > 0 && requested > cap) {
       return { ...request, maxOutputTokens: cap };
     }
-  } catch {
+  } catch (error) {
+    logCatch("debug", "router.materialize.model_capabilities", error, { providerId: request.provider, modelId: request.model });
     // Unknown provider/model — let validateModelRequest surface the real error.
   }
   return request;

@@ -82,6 +82,7 @@ export {
   type AssembledAssistantMessage,
   type ModelMessageAssemblerState,
 } from "./streaming/assembleModelMessage.js";
+export { applyCanonicalUsage, aggregateCanonicalUsage } from "./streaming/usageMode.js";
 export { normalizeModelError } from "./errors/normalizeModelError.js";
 
 export type {

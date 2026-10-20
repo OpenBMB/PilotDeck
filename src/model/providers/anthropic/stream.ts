@@ -3,6 +3,7 @@ import type { CanonicalModelEvent, CanonicalToolCall } from "../../protocol/cano
 import { ModelProviderError, parseRetryAfterFromMessage } from "../../protocol/errors.js";
 import { normalizeAnthropicFinishReason } from "../../response/normalizeFinishReason.js";
 import { normalizeAnthropicUsage } from "../../response/normalizeUsage.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
 
 type FailedToolCall = {
   index: number;
@@ -32,7 +33,12 @@ export function normalizeAnthropicStreamEvent(
 
   switch (event.type) {
     case "message_start":
-      return [{ type: "message_start", role: "assistant", raw }];
+      return [
+        { type: "message_start", role: "assistant", raw },
+        ...(normalizeAnthropicUsage(asRecord(event.message)?.usage)
+          ? [{ type: "usage" as const, usage: normalizeAnthropicUsage(asRecord(event.message)?.usage)!, raw }]
+          : []),
+      ];
     case "content_block_start":
       return contentBlockStartEvents(asRecord(event.content_block), readNumber(event.index), state, raw);
     case "content_block_delta":
@@ -169,7 +175,8 @@ function contentBlockStopEvents(
   let wasRepaired = false;
   try {
     input = rawInput.length > 0 ? JSON.parse(rawInput) : {};
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.anthropic_stream.parse_tool_json", error);
     try {
       const repaired = jsonrepair(rawInput);
       input = JSON.parse(repaired);
@@ -177,7 +184,8 @@ function contentBlockStopEvents(
       console.warn(
         `[anthropic-stream] repaired invalid JSON for tool "${toolCall.name ?? "?"}" (buf_len=${rawInput.length})`,
       );
-    } catch {
+    } catch (error) {
+      logCatch("warn", "model.anthropic_stream.repair_tool_json", error);
       // Defer the error — finishReason is not yet known (content_block_stop
       // arrives before message_delta). flushFailedToolCalls() will emit the
       // correct error code once message_delta delivers the stop_reason.

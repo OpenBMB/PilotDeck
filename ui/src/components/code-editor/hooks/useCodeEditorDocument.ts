@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../../utils/api';
@@ -86,7 +87,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
         const nextContent = data.content ?? '';
         setContent(nextContent);
         setSavedContent(nextContent);
-      } catch (error) {
+      } catch (error) { logUiCatch("ui/src/components/code-editor/hooks/useCodeEditorDocument.ts:89", error);
         if (cancelled) return;
         const message = getErrorMessage(error);
         console.error('Error loading file:', error);

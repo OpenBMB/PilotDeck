@@ -4,6 +4,7 @@ export type SessionTitleInput = {
   sessionId: string;
   turnId: string;
   signal: AbortSignal;
+  execution?: Pick<import("../../agent/modules/protocol.js").ModelExecutionContext, "runId" | "operationId" | "idempotencyKey" | "operationDeadline">;
   /** Durable transcript sequence(s) represented by this title input. */
   messageSequences?: readonly number[];
   /** Optional model selected for the active conversation. */

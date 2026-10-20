@@ -1,3 +1,4 @@
+import { logDesktopCatch } from "./catchLogging";
 import type { BrowserWindow, Menu, MenuItemConstructorOptions, Point } from 'electron';
 import { WINDOWS_CAPTION_HEIGHT, WINDOWS_MENUS } from './windowChrome';
 
@@ -97,7 +98,7 @@ export class WindowsCaptionMenu {
           else this.finish();
         },
       });
-    } catch (error) { this.finish(); throw error; }
+    } catch (error) { logDesktopCatch("warn", "windowsCaptionMenu.openPending.catch100", error);  this.finish(); throw error; }
   }
 
   private trackHover(): void {

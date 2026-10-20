@@ -12,6 +12,7 @@ import { flattenToolResultBlockText } from "../../model/index.js";
 import type { ToolResultArtifactStorage } from "../../session/artifacts/ToolResultArtifactStorage.js";
 import { countTokens } from "./tokenizer.js";
 import { createNodeToolResultSpillPort, type ToolResultSpillPort } from "./ToolResultSpillPort.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 /** Default model-visible text cap for inline tool results. */
 export const DEFAULT_MAX_RESULT_SIZE_TOKENS = 10_000;
@@ -285,6 +286,7 @@ export class ToolResultBudget {
           return relative(workspaceRoot, aliasPath);
         }
       } catch (error) {
+        logCaughtError("context.tool_result.alias_copy", error, { sourcePath, destinationPath: aliasPath }, { expected: true });
         if (isFileExistsError(error)) {
           continue;
         }

@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 /**
  * PilotDeck bridge — the only chat-execution entry point in `ui/server/`.
  *
@@ -206,7 +207,8 @@ async function readGatewayToken() {
         const raw = await fsPromises.readFile(GATEWAY_TOKEN_PATH, 'utf8');
         const trimmed = raw.trim();
         return trimmed || null;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:209", __pilotdeckCaught);
         return null;
     }
 }
@@ -228,6 +230,7 @@ async function connectWithRetry() {
                 );
                 return gateway;
             } catch (error) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:230", error);
                 lastError = error;
             }
         }
@@ -436,7 +439,7 @@ function scheduleActiveTurnReplayPolling(state, gateway, writer, provider) {
                 provider,
                 state.activeTurnReplayRequestIds ?? new Set(),
             );
-        } catch (error) {
+        } catch (error) { logUiServerCatch("ui/server/pilotdeck-bridge.js:442", error);
             if (isGatewayUnavailableError(error)) {
                 resetGatewayConnection(gateway);
                 return;
@@ -543,6 +546,11 @@ async function reconnectActiveInteractionsAfterGatewayReconnect(gateway) {
             state.interactionReconnectPromise = work;
             return work;
         }));
+        results.forEach((result, index) => {
+            if (result.status === 'rejected') {
+                logUiServerCatch('ui.server.bridge.reconnect_interaction', result.reason, { sessionId: candidates[index]?.sessionKey });
+            }
+        });
         if (results.every((result) => result.status === 'fulfilled')) {
             disconnectedInteractionBinding = null;
         }
@@ -589,6 +597,7 @@ export async function withPilotDeckGatewayReadRetry(operation) {
     try {
         return await operation(gateway);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:591", error);
         if (!isGatewayUnavailableError(error)) throw error;
         resetGatewayConnection(gateway);
         gateway = await ensureGateway();
@@ -651,7 +660,7 @@ function loadQueueState(state) {
             state.queuePauseReason = 'restart_recovery';
         }
         state.queueRevision = Number.isFinite(parsed.revision) ? parsed.revision : state.queueRevision;
-    } catch (error) {
+    } catch (error) { logUiServerCatch("ui/server/pilotdeck-bridge.js:658", error);
         if (error?.code !== 'ENOENT') {
             console.warn('[pilotdeck-bridge] failed to restore queued inputs:', error?.message || error);
         }
@@ -814,7 +823,8 @@ function persistQueueState(state, strict = false) {
         console.warn('[pilotdeck-bridge] failed to persist queued inputs:', error?.message || error);
         if (strict) throw error;
     } finally {
-        if (tempPath) { try { fs.rmSync(tempPath, {force: true}); } catch { /* Preserve the write error. */ } }
+        if (tempPath) { try { fs.rmSync(tempPath, {force: true}); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:817", __pilotdeckCaught); /* Preserve the write error. */ } }
     }
 }
 
@@ -924,7 +934,8 @@ export function recordAcceptedModelSelection(projectKey, sessionKey, selection, 
     if (selection === null) state.lastAcceptedModelSelection = undefined;
     else captureAcceptedModel(state, selection, requestId);
     try { persistQueueState(state, true); }
-    catch (error) { state.lastAcceptedModelSelection = previous; throw error; }
+    catch (error) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:927", error); state.lastAcceptedModelSelection = previous; throw error; }
 }
 
 function ensureSessionState(sessionKey, projectKey, channelKey) {
@@ -1846,7 +1857,8 @@ function tryParseJson(value) {
     if (typeof value !== 'string' || !value) return undefined;
     try {
         return JSON.parse(value);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:1849", __pilotdeckCaught);
         return value;
     }
 }
@@ -2119,6 +2131,7 @@ export async function runChatViaGateway(
             sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider);
         }
     } catch (error) {
+        logUiServerCatch('ui.server.bridge.run_chat', error, { sessionId: sessionKey, runId });
         turnFinishReason = 'gateway_bridge_error';
         const rawMessage = error instanceof Error ? error.message : String(error);
         const gatewayUnavailable = !gw || isGatewayUnavailableError(error);
@@ -2151,10 +2164,6 @@ export async function runChatViaGateway(
                 userHint: 'The Web bridge failed while streaming this turn. Retry this message; if it repeats, check the UI server and gateway logs.',
             });
 
-        console.error(
-            '[pilotdeck-bridge] runChatViaGateway threw:',
-            error instanceof Error ? (error.stack || error.message) : error,
-        );
         if (gw) {
             await recordGatewayStatusMessage(gw, {
                 sessionKey,
@@ -2448,6 +2457,7 @@ export async function enqueueInputViaGateway(sessionId, item, writer, provider =
     state.queueRevision += 1;
     try { persistQueueState(state, true); }
     catch (error) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:2450", error);
         state.acceptedInputIds.delete(item.id);
         state.inputQueue = state.inputQueue.filter(entry => entry.id !== item.id);
         state.lastAcceptedModelSelection = previousSelection;
@@ -2521,6 +2531,7 @@ export async function deleteQueuedInputViaGateway(sessionId, itemId, writer) {
                 };
             }
         } catch (error) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:2523", error);
             return { ok: false, error: error instanceof Error ? error.message : String(error) };
         }
     }
@@ -2637,6 +2648,7 @@ export async function steerQueuedInputViaGateway(sessionId, itemId, writer, prov
         }
         return { ok: true, state: inputQueueSnapshot(state) };
     } catch (error) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:2639", error);
         resetSteeringItemForRun(state, itemId, targetRunId, writer);
         return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -2921,18 +2933,21 @@ function _buildSessionProjectIndex() {
             try {
                 const realPath = fs.readFileSync(cwdFile, 'utf-8').trim();
                 if (realPath) dirToPath.set(d.name, realPath);
-            } catch { /* no .cwd — will use fallback below */ }
+            } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:2924", __pilotdeckCaught); /* no .cwd — will use fallback below */ }
 
             const chatsDir = path.join(projectsDir, d.name, 'chats');
             let files;
-            try { files = fs.readdirSync(chatsDir); } catch { continue; }
+            try { files = fs.readdirSync(chatsDir); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:2928", __pilotdeckCaught); continue; }
             for (const f of files) {
                 if (!f.endsWith('.jsonl')) continue;
                 const sessionId = f.slice(0, -6);
                 sessionIndex.set(sessionId, d.name);
             }
         }
-    } catch { /* projects dir may not exist yet */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:2935", __pilotdeckCaught); /* projects dir may not exist yet */ }
     return { sessionIndex, dirToPath };
 }
 
@@ -2995,7 +3010,7 @@ function loadPersistedStatsFromDisk() {
                 records: projRecords.slice(-1000),
             });
         }
-    } catch (err) {
+    } catch (err) { logUiServerCatch("ui/server/pilotdeck-bridge.js:3011", err);
         if (err?.code !== 'ENOENT') {
             console.warn('[router-dashboard] failed to load router stats:', err?.message || err);
         }
@@ -3011,7 +3026,8 @@ function _loadRecordsFromJsonl(filePath) {
         try {
             const rec = JSON.parse(line);
             if (rec?.sessionId && rec?.startedAt) records.push(rec);
-        } catch { /* skip malformed */ }
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3014", __pilotdeckCaught); /* skip malformed */ }
     }
     return records;
 }
@@ -3086,7 +3102,8 @@ function _readFirstPrompt(sessionId, projectKey) {
                 if (!candidates.includes(p)) candidates.push(p);
             }
         }
-    } catch { /* ignore */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3089", __pilotdeckCaught); /* ignore */ }
 
     for (const filePath of candidates) {
         try {
@@ -3109,7 +3126,8 @@ function _readFirstPrompt(sessionId, projectKey) {
             } finally {
                 fs.closeSync(fd);
             }
-        } catch { /* file not found or parse error — try next */ }
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3112", __pilotdeckCaught); /* file not found or parse error — try next */ }
     }
     return null;
 }
@@ -3155,11 +3173,13 @@ function _getTranscriptMtime(sessionId, projectKey) {
                 if (!candidates.includes(p)) candidates.push(p);
             }
         }
-    } catch { /* ignore */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3158", __pilotdeckCaught); /* ignore */ }
     for (const filePath of candidates) {
         try {
             return fs.statSync(filePath).mtimeMs;
-        } catch { /* next */ }
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3162", __pilotdeckCaught); /* next */ }
     }
     return null;
 }
@@ -3188,7 +3208,8 @@ function _readUserQueriesFromTranscript(sessionId, projectKey, limit) {
                 if (!candidates.includes(p)) candidates.push(p);
             }
         }
-    } catch { /* ignore */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3191", __pilotdeckCaught); /* ignore */ }
 
     for (const filePath of candidates) {
         try {
@@ -3207,10 +3228,12 @@ function _readUserQueriesFromTranscript(sessionId, projectKey, limit) {
                     if (trimmed.length < 2) continue;
                     queries.push(trimmed.length > 120 ? trimmed.slice(0, 117) + '…' : trimmed);
                     if (queries.length >= limit) break;
-                } catch { /* skip malformed lines */ }
+                } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3210", __pilotdeckCaught); /* skip malformed lines */ }
             }
             if (queries.length > 0) return queries;
-        } catch { /* file not found — try next */ }
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3213", __pilotdeckCaught); /* file not found — try next */ }
     }
     return [];
 }
@@ -3267,7 +3290,8 @@ function _readToolSequenceFromTranscript(sessionId, projectKey) {
                 if (!candidates.includes(p)) candidates.push(p);
             }
         }
-    } catch { /* ignore */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3270", __pilotdeckCaught); /* ignore */ }
 
     for (const filePath of candidates) {
         try {
@@ -3293,10 +3317,12 @@ function _readToolSequenceFromTranscript(sessionId, projectKey) {
                             currentTurn.tools.push(toolNames);
                         }
                     }
-                } catch { /* skip */ }
+                } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3296", __pilotdeckCaught); /* skip */ }
             }
             if (turns.length > 0) return turns;
-        } catch { /* file not found */ }
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3299", __pilotdeckCaught); /* file not found */ }
     }
     return [];
 }
@@ -3355,7 +3381,8 @@ function _readSubagentPromptsFromTranscript(sessionId, projectKey) {
                 if (!candidates.includes(p)) candidates.push(p);
             }
         }
-    } catch { /* ignore */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3358", __pilotdeckCaught); /* ignore */ }
 
     const promptsByTurn = new Map();
     for (const filePath of candidates) {
@@ -3373,10 +3400,12 @@ function _readSubagentPromptsFromTranscript(sessionId, projectKey) {
                         list.push(preview);
                         promptsByTurn.set(entry.turnId, list);
                     }
-                } catch { /* skip */ }
+                } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3376", __pilotdeckCaught); /* skip */ }
             }
             if (promptsByTurn.size > 0) return promptsByTurn;
-        } catch { /* file not found */ }
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3379", __pilotdeckCaught); /* file not found */ }
     }
     return promptsByTurn;
 }

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useEffect, useMemo, useState } from 'react';
 import { assembleFrontend, resolveFrontendChoices } from './assemble';
 import { generatedFrontendModules, generatedFrontendProfile } from './generated/frontend-modules';
@@ -76,7 +77,7 @@ export async function readRuntimeCapabilities(
   endpoint = '/api/modules/runtime',
 ): Promise<RuntimeCapabilities> {
   const response = await fetchImpl(endpoint, { headers: { accept: 'application/json' } });
-  const body = await response.json().catch(() => undefined);
+  const body = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/composition/runtime.ts:79", __pilotdeckCaught); return  undefined; });
   if (!response.ok || !isRecord(body)) {
     throw new Error(`Runtime module capabilities are unavailable (HTTP ${response.status}).`);
   }
@@ -182,6 +183,7 @@ export function resolveModuleCompositionState(
           : null,
     };
   } catch (cause) {
+      logUiCatch("ui.ui/src/composition/runtime.ts:184", cause);
     return { assembly: null, profile, loading: false, error: cause instanceof Error ? cause.message : String(cause), runtime, runtimeWarning: null };
   }
 }
@@ -195,7 +197,7 @@ export function useModuleComposition(): ModuleCompositionState {
     let cancelled = false;
     void readRuntimeCapabilities()
       .then((next) => { if (!cancelled) { setRuntime(next); setError(null); } })
-      .catch((cause) => { if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)); });
+      .catch((cause) => { logUiCatch("ui/src/composition/runtime.ts:198", cause);  if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause)); });
     const refresh = () => setRefreshKey((current) => current + 1);
     window.addEventListener('pilotdeck:module-runtime-changed', refresh);
     return () => {

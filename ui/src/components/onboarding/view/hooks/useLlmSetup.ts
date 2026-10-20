@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { authenticatedFetch } from '../../../../utils/api';
@@ -16,7 +17,8 @@ const IDLE_MODEL_TEST: ModelTestState = { status: 'idle', message: '', testId: '
 function validEndpoint(value: string) {
   try {
     return ['http:', 'https:'].includes(new URL(value).protocol);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:19", __pilotdeckCaught);
     return false;
   }
 }
@@ -127,7 +129,8 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
             setModelIds(existingModel ? [existingModel] : []);
           }
         }
-      } catch { /* no existing config */ }
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:130", __pilotdeckCaught); /* no existing config */ }
     })();
   }, []);
 
@@ -150,7 +153,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
         setApiModels(models.length > 0 ? models : catalogModels);
         setModelListStatus('idle');
       })
-      .catch(() => {
+      .catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/onboarding/view/hooks/useLlmSetup.ts:150", __pilotdeckCaught);
         if (controller.signal.aborted) return;
         setApiModels(catalogModels);
         setModelListStatus('idle');
@@ -176,7 +179,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
         setApiModels(!hasUsableApiKey(key) && models.length === 0 ? selectedProvider.models : models);
         setModelListStatus('idle');
       })
-      .catch((error) => {
+      .catch((error) => { logUiCatch("ui/src/components/onboarding/view/hooks/useLlmSetup.ts:176", error);
         if (controller.signal.aborted) return;
         if (
           selectedProvider.models.length > 0
@@ -212,6 +215,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
       setApiModels(nextModels);
       setModelListStatus('idle');
     } catch (error) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:214", error);
       setModelListStatus('error');
       setModelListMessage(error instanceof Error ? error.message : String(error));
     }
@@ -339,6 +343,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
       }
       patchModelTest(trimmed, { status: 'success', message: '', testId: data.testId });
     } catch (err) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:341", err);
       if (controller.signal.aborted || generation !== testGenerationRef.current) return;
       patchModelTest(trimmed, { status: 'error', message: err instanceof Error ? err.message : 'Connection failed.', testId: '' });
     } finally {
@@ -376,6 +381,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
       setManualModelIds([]);
       patchModelTest(modelId, { status: 'success', message: '', testId });
     } catch (err) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:378", err);
       if (generation !== testGenerationRef.current) return;
       patchModelTest(modelId, {
         status: 'error',
@@ -427,7 +433,8 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
           const data = await res.json();
           if (data.raw) existingConfig = parseYaml(data.raw) || {};
         }
-      } catch { /* start fresh */ }
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:430", __pilotdeckCaught); /* start fresh */ }
 
       if (!providerId) throw new Error('Provider ID is required.');
       if (!modelId) throw new Error('At least one model ID is required.');
@@ -510,7 +517,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
       let saveRes = await saveConfig(remainingBindings);
       let saveError: { code?: string; error?: string; testId?: string } | null = null;
       while (!saveRes.ok && remainingBindings.length) {
-        saveError = await saveRes.json().catch(() => ({}));
+        saveError = await saveRes.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:513", __pilotdeckCaught); return  ({}); });
         if (!saveError?.code || !['TEST_EXPIRED', 'TEST_NOT_FOUND', 'TEST_NOT_PASSED', 'CONFIGURATION_MISMATCH'].includes(saveError.code)) break;
         const invalidTestId = saveError.testId;
         if (!invalidTestId || !remainingBindings.some((binding) => binding.testId === invalidTestId)) break;
@@ -523,12 +530,13 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
       }
 
       if (!saveRes.ok) {
-        const err = saveError ?? await saveRes.json().catch(() => ({}));
+        const err = saveError ?? await saveRes.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:526", __pilotdeckCaught); return  ({}); });
         throw new Error(err.error || 'Failed to save configuration');
       }
 
       await onSaved?.();
     } catch (err) {
+      logUiCatch("ui.ui/src/components/onboarding/view/hooks/useLlmSetup.ts:531", err);
       setTestMessage(err instanceof Error ? err.message : 'Failed to save.');
       throw err;
     } finally {

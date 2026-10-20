@@ -1,5 +1,6 @@
 import type { AgentEvent, AgentEventEmitter } from "../../protocol/events.js";
 import type { ModuleCallRequest, ModuleResponse } from "../protocol.js";
+import { logLoopCatch } from "../../loop/catchLogging.js";
 
 type EventModuleCall = Omit<ModuleCallRequest, "kind" | "messageId" | "method"> & {
   idempotencyKey?: string;
@@ -46,7 +47,9 @@ export function createHostAgentEventBridge(
         })
         // Native AgentEventEmitter has no error channel. Preserve terminal
         // semantics while still serializing later events after a failure.
-        .catch(() => undefined);
+        .catch((error) => {
+          logLoopCatch("host-agent-event:delivery", error, "warn", binding);
+        });
     },
     flush: () => tail,
   };

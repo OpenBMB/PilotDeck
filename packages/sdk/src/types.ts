@@ -695,6 +695,8 @@ export type PilotDeckInvocationAccounting = {
   invocationId: string;
   coverage: "attempts" | "single_attempt_estimate";
   knownCostUsd: number;
+  /** Missing means completeness is unknown, even when knownCostUsd is zero. */
+  completeness?: { unknownUsageCount: number; unknownCostCount: number; legacyUnknownCount: number };
   attempts: Array<{
     attemptId: string;
     provider: string;
@@ -1134,10 +1136,13 @@ export type PilotDeckSubagentMessage = PilotDeckMessage & {
 };
 export type PilotDeckResultMessage = PilotDeckMessage & { type: "result"; status: PilotDeckResult["status"] };
 
+export type PilotDeckResultType = "success" | "error" | "aborted" | "max_turns";
+export type PilotDeckResultError = { code: string; message: string; details?: unknown; userHint?: string };
+
 export type PilotDeckResult =
-  | { status: "completed"; output?: unknown; usage?: Record<string, unknown>; artifacts?: unknown[]; finishReason?: string }
-  | { status: "failed"; error: PilotDeckError; usage?: Record<string, unknown> }
-  | { status: "aborted"; reason?: string; usage?: Record<string, unknown> }
+  | { status: "completed"; output?: unknown; usage?: Record<string, unknown>; artifacts?: unknown[]; finishReason?: string; resultType?: PilotDeckResultType; errors?: PilotDeckResultError[] }
+  | { status: "failed"; error: PilotDeckError; usage?: Record<string, unknown>; finishReason?: string; resultType?: PilotDeckResultType; errors?: PilotDeckResultError[] }
+  | { status: "aborted"; reason?: string; usage?: Record<string, unknown>; finishReason?: string; resultType?: PilotDeckResultType; errors?: PilotDeckResultError[] }
   | { status: "result_unknown"; recovery?: { sessionId?: string; runId?: string } };
 
 export type PilotDeckErrorCode =
@@ -1275,8 +1280,13 @@ export type PilotDeckUsage = Record<string, unknown> & {
   perProvider?: Record<string, number>;
   perRole?: Record<string, number>;
   /** Request count by cost provenance; estimates must not be treated as provider invoices. */
-  costSources?: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown", number>>;
+  costSources?: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown" | "unknown", number>>;
+  /** Missing means completeness is unknown; numeric amounts are known subtotals. */
+  completeness?: { unknownUsageCount: number; unknownCostCount: number; legacyUnknownCount: number };
   scope?: "session" | "project";
+  sessionId?: string;
+  /** Missing means availability was not declared by the server. */
+  availability?: "available" | "unavailable";
 };
 export type PilotDeckModelUsageRole = {
   totalRequests: number;
@@ -1287,7 +1297,9 @@ export type PilotDeckModelUsageRole = {
   totalTokens: number;
   totalCost: number;
   /** Request count by cost provenance for this model or role aggregate. */
-  costSources: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown", number>>;
+  costSources: Partial<Record<"provider_reported" | "configured_price" | "built_in_estimate" | "fallback_estimate" | "legacy_unknown" | "unknown", number>>;
+  /** Missing means completeness is unknown; totalCost is a known subtotal. */
+  completeness?: { unknownUsageCount: number; unknownCostCount: number; legacyUnknownCount: number };
 };
 export type PilotDeckModelUsage = PilotDeckModelUsageRole & {
   provider: string;
@@ -1297,6 +1309,8 @@ export type PilotDeckModelUsage = PilotDeckModelUsageRole & {
 export type PilotDeckModelUsageSnapshot = {
   scope: "session" | "project";
   sessionId?: string;
+  /** Empty models with unavailable does not mean known zero usage. */
+  availability?: "available" | "unavailable";
   models: PilotDeckModelUsage[];
 };
 export type PilotDeckAccountInfo = Record<string, unknown> & { email?: string; organization?: string };

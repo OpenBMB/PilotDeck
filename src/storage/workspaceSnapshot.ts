@@ -1,3 +1,4 @@
+import { logCaughtError } from "../session/diagnostics/catchLog.js";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import {
@@ -123,7 +124,7 @@ export function createWorkspaceSnapshotProvider(config: WorkspaceSnapshotConfig)
         if (!output.startsWith(`${destination}${sep}`) && output !== destination) throw new Error("Snapshot path escapes target workspace.");
         await mkdir(dirname(output), { recursive: true });
         if (entry.entryType === "symlink" && typeof entry.linkTarget === "string") {
-          await rm(output, { force: true }).catch(() => undefined);
+          await rm(output, { force: true }).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:126 createWorkspaceSnapshotProvider.restore", caughtError, {  }); return undefined; });
           await symlink(entry.linkTarget, output);
         } else if (entry.entryType === "file" && typeof entry.objectKey === "string") {
           const source = resolve(config.snapshotRoot, entry.objectKey);
@@ -136,10 +137,10 @@ export function createWorkspaceSnapshotProvider(config: WorkspaceSnapshotConfig)
 }
 
 async function walkSnapshotManifests(root: string, visit: (path: string, manifest: Record<string, unknown>) => Promise<void>): Promise<void> {
-  const names = await readdir(root).catch(() => [] as string[]);
+  const names = await readdir(root).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:139 walkSnapshotManifests.names", caughtError, {  }); return [] as string[]; });
   for (const name of names) {
     const path = join(root, name);
-    const info = await lstat(path).catch(() => undefined);
+    const info = await lstat(path).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:142 walkSnapshotManifests.info", caughtError, {  }); return undefined; });
     if (!info) continue;
     if (info.isDirectory()) await walkSnapshotManifests(path, visit);
     else if (name === "manifest.json") {
@@ -258,10 +259,11 @@ export class ContentAddressedWorkspaceSnapshotRecorder implements WorkspaceSnaps
       await rm(temporaryDir, { recursive: true, force: true });
       return { snapshotId, phase, state: "committed", manifestPath };
     } catch (error) {
+      logCaughtError("src/storage/workspaceSnapshot.ts:260 ContentAddressedWorkspaceSnapshotRecorder.captureOnce", error, { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId });
       const message = error instanceof Error ? error.message : String(error);
-      await unlink(manifestPath).catch(() => undefined);
-      await unlink(committedPath).catch(() => undefined);
-      await rm(temporaryDir, { recursive: true, force: true }).catch(() => undefined);
+      await unlink(manifestPath).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:262 ContentAddressedWorkspaceSnapshotRecorder.captureOnce", caughtError, { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId }); return undefined; });
+      await unlink(committedPath).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:263 ContentAddressedWorkspaceSnapshotRecorder.captureOnce", caughtError, { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId }); return undefined; });
+      await rm(temporaryDir, { recursive: true, force: true }).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:264 ContentAddressedWorkspaceSnapshotRecorder.captureOnce", caughtError, { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId }); return undefined; });
       await mkdir(partition, { recursive: true });
       await atomicMarker(failureMarkerPath, JSON.stringify({
         snapshotId,
@@ -346,12 +348,14 @@ export class ContentAddressedWorkspaceSnapshotRecorder implements WorkspaceSnaps
       try {
         await rename(temporary, objectPath);
       } catch (error) {
+        logCaughtError("src/storage/workspaceSnapshot.ts:348 ContentAddressedWorkspaceSnapshotRecorder.storeFile", error, {  });
         if (!await exists(objectPath)) throw error;
-        await unlink(temporary).catch(() => undefined);
+        await unlink(temporary).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:350 ContentAddressedWorkspaceSnapshotRecorder.storeFile", caughtError, {  }); return undefined; });
       }
       return { digest, size, objectKey };
     } catch (error) {
-      await unlink(temporary).catch(() => undefined);
+      logCaughtError("src/storage/workspaceSnapshot.ts:353 ContentAddressedWorkspaceSnapshotRecorder.storeFile", error, {  });
+      await unlink(temporary).catch((caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:354 ContentAddressedWorkspaceSnapshotRecorder.storeFile", caughtError, {  }); return undefined; });
       throw error;
     }
   }
@@ -367,13 +371,14 @@ async function readFailureMessage(path: string): Promise<string | undefined> {
   try {
     const value = JSON.parse(await readFile(path, "utf8")) as { error?: unknown };
     return typeof value.error === "string" ? value.error : undefined;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/storage/workspaceSnapshot.ts:370 readFailureMessage", caughtError, {  });
     return undefined;
   }
 }
 
 async function exists(path: string): Promise<boolean> {
-  return access(path).then(() => true, () => false);
+  return access(path).then(() => true, (caughtError: unknown) => { logCaughtError("src/storage/workspaceSnapshot.ts:381 exists rejection continuation", caughtError, {  }); return false; });
 }
 
 function safePart(value: string): string {

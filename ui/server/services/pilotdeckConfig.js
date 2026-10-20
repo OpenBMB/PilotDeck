@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { parseThinkingSettings } from '../../../src/model/thinking/settings.js';
 import fs from 'fs';
 import fsPromises from 'fs/promises';
@@ -61,8 +62,11 @@ const DEFAULT_CONFIG_WRITE_ATTEMPTS = 3;
 // Serialize every read-modify-write caller against the same local YAML file.
 // The callback must read the config inside this critical section.
 export function withPilotDeckConfigWrite(operation) {
-  const run = configWriteQueue.then(operation, operation);
-  configWriteQueue = run.catch(() => undefined);
+  const run = configWriteQueue.then(operation, error => {
+    logUiServerCatch('ui.config.previous-write', error);
+    return operation(error);
+  });
+  configWriteQueue = run.catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:65", __pilotdeckCaught); return  undefined; });
   return run;
 }
 
@@ -294,7 +298,8 @@ function validateProvider(id, provider, errors) {
     try {
       const parsedUrl = new URL(providerUrl);
       if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Unsupported URL scheme');
-    } catch { errors.push(`model.providers.${id}.url must be a valid HTTP or HTTPS URL`); }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:297", __pilotdeckCaught); errors.push(`model.providers.${id}.url must be a valid HTTP or HTTPS URL`); }
   }
   if (!allowsMissingApiKey(id) && !resolveConfiguredProviderApiKey(id, provider)) {
     errors.push(`model.providers.${id}.apiKey is required`);
@@ -311,7 +316,8 @@ function validateProvider(id, provider, errors) {
       }
       if (isRecord(model)) {
         try { parseThinkingSettings(model.thinking, protocol); }
-        catch (error) { errors.push(`model.providers.${id}.models.${modelId}: ${error.message}`); }
+        catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:314", error); errors.push(`model.providers.${id}.models.${modelId}: ${error.message}`); }
       }
     }
   }
@@ -785,6 +791,7 @@ export function readPilotDeckConfigFile() {
   try {
     parsed = parseYaml(raw) || {};
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:787", error);
     return {
       exists: true,
       configPath,
@@ -915,8 +922,9 @@ async function resolveConfigWritePath(configPath) {
     try {
       stat = await fsPromises.lstat(current);
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:917", error);
       if (error?.code !== 'ENOENT') throw error;
-      const resolvedDir = await fsPromises.realpath(path.dirname(current)).catch((dirError) => {
+      const resolvedDir = await fsPromises.realpath(path.dirname(current)).catch((dirError) => { logUiServerCatch("ui/server/services/pilotdeckConfig.js:924", dirError);
         if (dirError?.code === 'ENOENT') return path.dirname(current);
         throw dirError;
       });
@@ -943,6 +951,7 @@ async function atomicWritePilotDeckYaml(raw, {
   try {
     mode = (await fsPromises.stat(writePath)).mode & 0o777;
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:945", error);
     if (error?.code !== 'ENOENT') throw error;
   }
 
@@ -970,6 +979,7 @@ async function atomicWritePilotDeckYaml(raw, {
     try {
       currentRaw = fs.readFileSync(writePath, 'utf8');
     } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:972", error);
       if (error?.code === 'ENOENT') currentRaw = '';
       else throw error;
     }
@@ -987,12 +997,13 @@ async function atomicWritePilotDeckYaml(raw, {
     try {
       const dirHandle = await fsPromises.open(configDir, 'r');
       try { await dirHandle.sync(); } finally { await dirHandle.close(); }
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:990", __pilotdeckCaught);
       // Directory fsync is not supported on every platform/filesystem.
     }
   } finally {
-    if (handle) await handle.close().catch(() => undefined);
-    await fsPromises.unlink(tempPath).catch(error => {
+    if (handle) await handle.close().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:994", __pilotdeckCaught); return  undefined; });
+    await fsPromises.unlink(tempPath).catch(error => { logUiServerCatch("ui/server/services/pilotdeckConfig.js:1003", error);
       if (error?.code !== 'ENOENT') throw error;
     });
   }
@@ -1034,6 +1045,7 @@ export async function updatePilotDeckConfig(
       try {
         parseYaml(raw);
       } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:1036", error);
         throw configFileError(
           'INVALID_CONFIG_YAML',
           `Config update produced invalid YAML: ${error instanceof Error ? error.message : String(error)}`,
@@ -1055,6 +1067,7 @@ export async function updatePilotDeckConfig(
           config: saved.config,
         };
       } catch (error) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:1057", error);
         if (error?.code !== 'CONFIG_CONFLICT' || attempt === maxAttempts - 1) throw error;
         lastConflict = error;
       }
@@ -1247,7 +1260,8 @@ export async function writePilotDeckConfig(config, {
     try {
       const diskRecord = readPilotDeckConfigFile();
       if (!diskRecord.parseError) previous = diskRecord.config;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:1250", __pilotdeckCaught);
       // A missing/unreadable previous config is not a migration candidate.
     }
   }

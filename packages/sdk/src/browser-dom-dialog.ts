@@ -1,3 +1,4 @@
+import { logCaughtError } from "./catch-logging.js";
 import * as Ajv2020Module from "ajv/dist/2020.js";
 import * as AjvFormatsModule from "ajv-formats";
 import type { ValidateFunction } from "ajv/dist/2020.js";
@@ -175,6 +176,7 @@ export function renderDomBrowserUserDialog(
         }
         finish(answered(value));
       } catch (cause) {
+        logCaughtError("browser-dom-dialog.renderDomBrowserUserDialog.onSubmit:177", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: request?.requestId }));
         showError(cause instanceof Error ? cause.message : "The dialog answer is invalid.");
       }
     };
@@ -215,7 +217,8 @@ function getDomFormValidator(schema: PilotDeckUserDialogFormSchema): ValidateFun
     const validator = ajv.compile(schema);
     formValidators.set(schema, validator);
     return validator;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("browser-dom-dialog.getDomFormValidator:218", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     // Gateway can legitimately support a form extension the package does not
     // compile. Skipping local validation preserves the server's authority.
     formValidators.set(schema, null);
@@ -911,7 +914,8 @@ function appendJsonField(
     if (input.value.trim() === "" && !context.required && initialValue === undefined) return OMITTED;
     try {
       return JSON.parse(input.value) as unknown;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("browser-dom-dialog.appendJsonField:914", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw new Error(`${label} must contain valid JSON.`);
     }
   };

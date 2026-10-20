@@ -1,3 +1,4 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import { open, stat } from "node:fs/promises";
 
 export const SESSION_LITE_READ_BYTES = 65_536;
@@ -41,7 +42,8 @@ export async function readSessionLite(path: string): Promise<SessionLiteFile | n
     } finally {
       await handle.close();
     }
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/storage/SessionLiteReader.ts:44 readSessionLite", caughtError, {  });
     return null;
   }
 }

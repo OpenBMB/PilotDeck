@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -176,8 +177,8 @@ export class WeixinChannel implements ChannelAdapter {
         this.loopAbort.abort();
         this.clearLoginRecoveryTimer();
         this.saveCursor();
-        try { await this.pollPromise; } catch { /* ignore */ }
-        try { await this.loginRecoveryPromise; } catch { /* ignore */ }
+        try { await this.pollPromise; } catch (caughtError) { logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.start:179", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* ignore */ }
+        try { await this.loginRecoveryPromise; } catch (caughtError) { logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.start:180", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* ignore */ }
         this.pollPromise = null;
         this.loginPromise = null;
         this.loginRecoveryPromise = null;
@@ -324,11 +325,12 @@ export class WeixinChannel implements ChannelAdapter {
       this.logger?.info?.(`weixin: login successful, accountId=${result.accountId}`);
       this.startPollingWithCredentials(creds);
     } catch (e) {
+      logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.runQrLogin:326", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
       if (this.isStaleGeneration(generation)) return;
       const message = formatWeixinError(e);
       this.currentLoginQrUrl = undefined;
-      this.logger?.error?.(`weixin: QR login failed: ${e}`);
-      console.error(`[weixin] 登录失败: ${e}`);
+
+
       this.reportStatus("failed", "weixin: QR login failed", { error: message });
       this.startLoginRecoveryWatcher();
     }
@@ -388,11 +390,10 @@ export class WeixinChannel implements ChannelAdapter {
 
         this.saveCursor();
       } catch (e) {
+        logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.pollLoop:390", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (this.loopAbort.signal.aborted) break;
         this.consecutivePollErrors++;
-        this.logger?.error?.(
-          `weixin: poll error #${this.consecutivePollErrors}: ${formatWeixinError(e)}`,
-        );
+
         await this.notifyConnectionLost();
         this.rebuildClientAfterPollError(e);
         await this.sleep(POLL_RETRY_DELAY_MS);
@@ -425,7 +426,8 @@ export class WeixinChannel implements ChannelAdapter {
         sessionKey: activeRun?.sessionKey ?? previousSessionKey,
         ...(activeRun?.runId ? { runId: activeRun.runId } : {}),
       }).catch((error: unknown) => {
-        this.logger?.warn?.(`weixin: abort previous session on /new failed: ${formatWeixinError(error)}`);
+        logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.dispatchMessage:424", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
       });
       if (!mapped.message) {
         await this.sendReply(fromUser, "已创建新会话。");
@@ -438,7 +440,8 @@ export class WeixinChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(fromUser, text, this.gateway);
         if (confirmation) await this.sendReply(fromUser, confirmation);
       } catch (e) {
-        this.logger?.error?.(`weixin: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.dispatchMessage:440", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -472,8 +475,9 @@ export class WeixinChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.dispatchMessage:474", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(fromUser, answerToken);
-        this.logger?.error?.(`weixin: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -618,6 +622,7 @@ export class WeixinChannel implements ChannelAdapter {
           diagnostics.push("微信视频附件暂未接入内容理解，已跳过。");
         }
       } catch (error) {
+        logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.extractIncomingMessage:620", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId });
         diagnostics.push(`微信附件处理失败：${formatWeixinError(error)}`);
       }
     }
@@ -685,7 +690,8 @@ export class WeixinChannel implements ChannelAdapter {
     let timeoutNotice: Promise<void> | undefined;
     const notifyTimedOut = (): Promise<void> => {
       timeoutNotice ??= liveReply.markTimedOut().catch((error: unknown) => {
-        this.logger?.warn?.(`weixin: mark timeout failed: ${formatWeixinError(error)}`);
+        logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.processMessage.notifyTimedOut:687", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey }, this.logger);
+
       });
       return timeoutNotice;
     };
@@ -697,7 +703,8 @@ export class WeixinChannel implements ChannelAdapter {
           void notifyTimedOut()
             .then(() => this.gateway?.abortTurn({ sessionKey, ...(activeRunId ? { runId: activeRunId } : {}), reason: "system:timeout" }))
             .catch((error: unknown) => {
-              this.logger?.warn?.(`weixin: abort timeout turn failed: ${formatWeixinError(error)}`);
+              logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.processMessage.watchdog:697", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey }, this.logger);
+
             });
         }, turnTimeoutMs)
       : undefined;
@@ -751,7 +758,8 @@ export class WeixinChannel implements ChannelAdapter {
         await liveReply.handleEvent(event);
       }
     } catch (e) {
-      this.logger?.error?.(`weixin: submitTurn error: ${formatWeixinError(e)}`);
+      logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.processMessage:753", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       await liveReply.handleEvent({
         type: "agent_status",
         event: "channel_submit_failed",
@@ -814,7 +822,8 @@ export class WeixinChannel implements ChannelAdapter {
       this.logger?.info?.(`weixin: sent reply to ${userId}`);
       return true;
     } catch (e) {
-      this.logger?.error?.(`weixin: sendText failed: ${formatWeixinError(e)}`);
+      logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.sendReply:816", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       if (options.queueOnFailure) this.queuePendingReply(userId, text);
       return false;
     }
@@ -884,7 +893,8 @@ export class WeixinChannel implements ChannelAdapter {
     try {
       await this.client.sendTyping(userId, contextToken);
     } catch (e) {
-      this.logger?.warn?.(`weixin: sendTyping failed: ${formatWeixinError(e)}`);
+      logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.sendTypingIfPossible:886", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
     }
   }
 
@@ -982,7 +992,8 @@ export class WeixinChannel implements ChannelAdapter {
       const data = JSON.parse(raw) as Partial<SavedCredentials>;
       if (!data.baseUrl || !data.botToken || !data.accountId) return null;
       return data as SavedCredentials;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.loadCredentials:985", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return null;
     }
   }
@@ -993,7 +1004,8 @@ export class WeixinChannel implements ChannelAdapter {
       mkdirSync(dir, { recursive: true });
       writeFileSync(this.credentialsPath, JSON.stringify(creds, null, 2), "utf-8");
     } catch (e) {
-      this.logger?.error?.(`weixin: failed to save credentials: ${e}`);
+      logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.saveCredentials:995", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
     }
   }
 
@@ -1094,7 +1106,8 @@ function formatElapsed(elapsedMs: number): string {
 function guessMimeTypeFromUrl(url: string, fallback?: string): string | undefined {
   try {
     return guessMimeTypeFromName(new URL(url).pathname) ?? fallback;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/weixin/WeixinChannel.guessMimeTypeFromUrl:1097", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return fallback;
   }
 }
@@ -1212,7 +1225,8 @@ function summarizeWeixinDecryptCandidates(buffer: Buffer, mediaOwner: unknown): 
 function safeBase64DecodedLength(value: string): number | undefined {
   try {
     return Buffer.from(value, "base64").length;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/weixin/WeixinChannel.safeBase64DecodedLength:1215", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return undefined;
   }
 }
@@ -1257,7 +1271,8 @@ function tryDecryptWeixinMedia(buffer: Buffer, key: Buffer): Buffer[] {
     decipher.setAutoPadding(false);
     const padded = Buffer.concat([decipher.update(buffer), decipher.final()]);
     outputs.push(stripPkcs7Padding(padded) ?? padded);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("adapters/channel/weixin/WeixinChannel.tryDecryptWeixinMedia:1260", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     // Wrong key or malformed ciphertext.
   }
   return outputs;

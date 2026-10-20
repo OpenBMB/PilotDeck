@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { readFile, writeFile, mkdir, rename, unlink } from "node:fs/promises";
 import { resolve, dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -31,7 +32,8 @@ export class ChannelStatePersistence {
     try {
       const raw = await readFile(filePath, "utf8");
       return JSON.parse(raw) as T;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/protocol/ChannelStatePersistence.ChannelStatePersistence.load:34", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return undefined;
     }
   }
@@ -45,9 +47,8 @@ export class ChannelStatePersistence {
       setTimeout(() => {
         this.pending.delete(channelKey);
         void this.ensureWrite(channelKey).catch((err: unknown) => {
-          console.warn(
-            `[channels] failed to persist ${channelKey} state: ${err instanceof Error ? err.message : String(err)}`,
-          );
+          logCaughtError("adapters/channel/protocol/ChannelStatePersistence.ChannelStatePersistence.save:47", err, () => err instanceof Error && (err.name === "AbortError" || err.name === "SidecarAbortError") ? "debug" : "warn", {});
+
         });
       }, this.debounceMs),
     );
@@ -95,7 +96,8 @@ export class ChannelStatePersistence {
       await writeFile(tmpPath, JSON.stringify(state, null, 2), "utf8");
       await rename(tmpPath, filePath);
     } catch (err) {
-      await unlink(tmpPath).catch(() => {});
+      logCaughtError("adapters/channel/protocol/ChannelStatePersistence.ChannelStatePersistence.writeToDisk:97", err, () => err instanceof Error && (err.name === "AbortError" || err.name === "SidecarAbortError") ? "debug" : "warn", {});
+      await unlink(tmpPath).catch((caughtError: unknown) => { logCaughtError("adapters/channel/protocol/ChannelStatePersistence.ChannelStatePersistence.writeToDisk:98", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});});
       throw err;
     }
   }

@@ -711,6 +711,23 @@ const SETTINGS_FIELD_CONFIG = {
 
 /* ── Utilities ── */
 
+function logUiCatch(operation, error) {
+  try {
+    const value = error && (typeof error === "object" || typeof error === "function") ? error : undefined;
+    let rawName;
+    let rawCode;
+    try { rawName = value?.name; } catch { rawName = undefined; }
+    try { rawCode = value?.code; } catch { rawCode = undefined; }
+    const details = { thrownType: typeof error };
+    if (typeof rawName === "string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(rawName)) details.name = rawName;
+    if (typeof rawCode === "string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(rawCode)) details.code = rawCode;
+    console.warn(`[edgeclaw-memory-ui:${operation}]`, details);
+  } catch {
+    try { console.warn("edgeclaw-memory-ui logging failed"); }
+    catch { /* Diagnostic failure must not interfere with the UI fallback. */ }
+  }
+}
+
 function normalizeSettingsUnit(value) {
   return value === "minutes" ? "minutes" : "hours";
 }
@@ -720,7 +737,8 @@ function readSettingsUnitPreference(fieldKey) {
   if (!config) return "hours";
   try {
     return normalizeSettingsUnit(window.localStorage.getItem(config.storageKey) || config.defaultUnit || "hours");
-  } catch {
+  } catch (error) {
+    logUiCatch("settings-unit-read", error);
     return normalizeSettingsUnit(config.defaultUnit || "hours");
   }
 }
@@ -730,7 +748,8 @@ function writeSettingsUnitPreference(fieldKey, unit) {
   if (!config) return;
   try {
     window.localStorage.setItem(config.storageKey, normalizeSettingsUnit(unit));
-  } catch {
+  } catch (error) {
+    logUiCatch("settings-unit-write", error);
     // Best effort only; the UI still works without persisted unit preferences.
   }
 }
@@ -919,7 +938,7 @@ function withProjectPath(url) {
 
 function parseJsonText(raw) {
   if (!raw) return null;
-  try { return JSON.parse(raw); } catch { return null; }
+  try { return JSON.parse(raw); } catch (error) { logUiCatch("json-parse", error); return null; }
 }
 
 function looksLikeHtmlDocument(raw) {
@@ -1643,7 +1662,7 @@ async function loadRecallDetail(caseId) {
 
     const steps = r.retrieval?.trace?.steps || [];
     renderTimeline(recallStepsEl, steps);
-  } catch (err) { setStatus(err instanceof Error ? err.message : String(err), "error"); }
+  } catch (err) { logUiCatch("recall-detail", err); setStatus(err instanceof Error ? err.message : String(err), "error"); }
 }
 
 /* ── Index / Dream Trace Rendering ── */
@@ -1687,7 +1706,7 @@ async function loadIndexDetail(traceId) {
       "tl-summary",
       t("trace.sourceLabel", formatTraceTrigger(r.trigger), formatTraceDisplayStatus(r), t("trace.index.explanation")),
     ));
-  } catch (err) { setStatus(err instanceof Error ? err.message : String(err), "error"); }
+  } catch (err) { logUiCatch("index-detail", err); setStatus(err instanceof Error ? err.message : String(err), "error"); }
 }
 
 async function loadDreamDetail(traceId) {
@@ -1701,7 +1720,7 @@ async function loadDreamDetail(traceId) {
       "tl-summary",
       t("trace.sourceLabel", formatTraceTrigger(r.trigger), formatTraceDisplayStatus(r), t("trace.dream.explanation")),
     ));
-  } catch (err) { setStatus(err instanceof Error ? err.message : String(err), "error"); }
+  } catch (err) { logUiCatch("dream-detail", err); setStatus(err instanceof Error ? err.message : String(err), "error"); }
 }
 
 /* ── Data Loading ── */
@@ -1757,7 +1776,7 @@ async function loadDashboard() {
   if (!state.projectPath) { setStatus(t("error.missingProjectPath"), "error"); return; }
   setStatus(t("status.refreshing"));
   try { await Promise.all([loadOverview(), loadSettings(), loadWorkspace(), loadUserSummary(), loadCaseTraces(), loadTraces()]); setStatus(DEFAULT_ACTIVITY); }
-  catch (err) { setStatus(err instanceof Error ? err.message : String(err), "error"); }
+  catch (err) { logUiCatch("dashboard-load", err); setStatus(err instanceof Error ? err.message : String(err), "error"); }
 }
 
 /* ── Actions ── */
@@ -1775,6 +1794,7 @@ async function runAction(label, path, body = {}, options = {}) {
     }
     return r;
   } catch (err) {
+    logUiCatch("action", err);
     setStatus(err instanceof Error ? err.message : String(err), "error");
     throw err;
   } finally {
@@ -1816,6 +1836,7 @@ async function exportBundle(urls, downloadName, successKey) {
         exportedText = await fetchBundleText(candidates[index]);
         break;
       } catch (error) {
+        logUiCatch("bundle-export-candidate", error);
         lastError = error;
         if (index === candidates.length - 1 || !isRecoverableLegacyRouteError(error)) {
           throw error;
@@ -1834,6 +1855,7 @@ async function exportBundle(urls, downloadName, successKey) {
     URL.revokeObjectURL(href);
     setStatus(t(successKey));
   } catch (err) {
+    logUiCatch("bundle-export", err);
     setStatus(err instanceof Error ? err.message : String(err), "error");
   }
 }
@@ -1851,6 +1873,7 @@ async function importBundle(file, urls, confirmKey, successKey) {
         response = await postJsonExpectJson(candidates[index], payload);
         break;
       } catch (error) {
+        logUiCatch("bundle-import-candidate", error);
         lastError = error;
         if (index === candidates.length - 1 || !isRecoverableLegacyRouteError(error)) {
           throw error;
@@ -1863,6 +1886,7 @@ async function importBundle(file, urls, confirmKey, successKey) {
     setStatus(buildImportStatusMessage(successKey, response));
     await loadDashboard();
   } catch (err) {
+    logUiCatch("bundle-import", err);
     setStatus(err instanceof Error ? err.message : String(err), "error");
   }
 }
@@ -1904,7 +1928,8 @@ async function rollbackLastDream() {
       { maintenance: true },
     );
     setStatus(t("status.lastDreamRolledBack"));
-  } catch {
+  } catch (error) {
+    logUiCatch("rollback-last-dream", error);
     // runAction already surfaced the error
   }
 }
@@ -1946,6 +1971,7 @@ async function saveProjectMetaFromEditor() {
     setStatus(t("status.projectMetaUpdated"));
     await loadDashboard();
   } catch (err) {
+    logUiCatch("project-meta-save", err);
     showEditorError(err instanceof Error ? err.message : String(err));
   } finally {
     editorSaveBtn.disabled = false;
@@ -1977,6 +2003,7 @@ async function saveMemoryEntryFromEditor(session) {
     await loadWorkspace();
     if (state.memoryDetailOpen) await openMemoryDetail(session.record.relativePath);
   } catch (err) {
+    logUiCatch("memory-entry-save", err);
     showEditorError(err instanceof Error ? err.message : String(err));
   } finally {
     editorSaveBtn.disabled = false;
@@ -2006,7 +2033,7 @@ async function saveSettings() {
     setStatus(t("status.settingsSaved"));
     await loadSettings();
     syncSettingsInputsFromState();
-  } catch (err) { setStatus(err instanceof Error ? err.message : String(err), "error"); }
+  } catch (err) { logUiCatch("settings-save", err); setStatus(err instanceof Error ? err.message : String(err), "error"); }
 }
 
 /* ── Event Bindings ── */

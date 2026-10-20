@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import { createPublishRuntimeObserver, type PublishRuntimeObserver } from './publish-runtime-observer';
@@ -20,7 +21,7 @@ export function PublishRuntimeProvider({ children }: { children: ReactNode }) {
         if (!response.ok) throw new Error('Runtime metadata unavailable');
         const body = await response.json();
         if (!controller.signal.aborted) observer.acceptBootstrap(body);
-      }).catch(() => { if (!controller.signal.aborted) observer.fail(); });
+      }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/composition/modules/staffdeck/publish-runtime-context.tsx:18", __pilotdeckCaught);  if (!controller.signal.aborted) observer.fail(); });
     return () => { controller.abort(); observer.dispose(); };
   }, [observer]);
   return <Context.Provider value={observer}>{children}</Context.Provider>;

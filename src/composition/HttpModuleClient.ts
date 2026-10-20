@@ -5,6 +5,7 @@ import {
   type ModuleResponse,
 } from "../agent/modules/protocol.js";
 import type { ExternalModuleBinding } from "./types.js";
+import { logCaughtError } from "./catchLogging.js";
 
 export type ModuleCallInput = Omit<ModuleCallRequest, "kind" | "messageId" | "method"> & {
   recordFailure?: boolean;
@@ -62,6 +63,7 @@ export class HttpModuleClient {
 
   async manifest(): Promise<ModuleManifest> {
     this.manifestPromise ??= this.loadManifest().catch((error) => {
+      logCaughtError("module.manifest.load", error);
       this.manifestPromise = undefined;
       throw error;
     });
@@ -113,13 +115,17 @@ export class HttpModuleClient {
         ...init,
         signal: controller.signal,
       });
-      const value = await response.json().catch(() => undefined);
+      const value = await response.json().catch((error: unknown) => {
+        logCaughtError("module.response.parse", error);
+        return undefined;
+      });
       if (!response.ok && !(acceptStructuredError && isModuleResponse(value) && value.ok === false)) {
         throw new Error(`Module HTTP request failed with status ${response.status}.`);
       }
       if (value === undefined) throw protocolError("Module HTTP response must contain JSON.");
       return value;
     } catch (error) {
+      logCaughtError("module.http.request", error, () => !timedOut && (callerSignal?.aborted || controller.signal.aborted) ? "debug" : "warn");
       if (timedOut) {
         throw transportError("MODULE_TIMEOUT", `Module HTTP request exceeded ${this.binding.timeoutMs ?? 10_000}ms.`);
       }

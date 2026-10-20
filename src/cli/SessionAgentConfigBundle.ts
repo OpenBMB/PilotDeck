@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import { withLoopPlugin } from "../agent/loop/plugins/config.js";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import type { AgentRuntimeConfig } from "../agent/index.js";
@@ -65,7 +66,8 @@ export class SessionAgentConfigBundle {
     let modelMultimodal: MultimodalConstraints | undefined;
     try {
       modelMultimodal = runtime.model.getMultimodal(requestedModel.provider, requestedModel.model);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("cli/SessionAgentConfigBundle.SessionAgentConfigBundle.compose:68", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Model or provider not found: retain the text-only compatibility path.
     }
 
@@ -75,7 +77,8 @@ export class SessionAgentConfigBundle {
       const caps = runtime.model.getCapabilities(requestedModel.provider, requestedModel.model);
       maxContextTokens = sdk?.settings?.agent?.maxContextTokens ?? agent.maxContextTokens ?? caps.maxContextTokens;
       maxOutputTokens = caps.maxOutputTokens;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("cli/SessionAgentConfigBundle.SessionAgentConfigBundle.compose:78", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       maxContextTokens = sdk?.settings?.agent?.maxContextTokens ?? agent.maxContextTokens;
     }
     maxOutputTokens = readPositiveIntegerEnv(this.options.env.PILOTDECK_MAX_OUTPUT_TOKENS)
@@ -97,7 +100,8 @@ export class SessionAgentConfigBundle {
           subagentModel.provider,
           subagentModel.model,
         );
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("cli/SessionAgentConfigBundle.SessionAgentConfigBundle.compose:100", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         // Keep the explicit subagent model when the provider is unavailable.
       }
       let subagentMaxContextTokens: number | undefined;
@@ -106,7 +110,8 @@ export class SessionAgentConfigBundle {
         const caps = runtime.model.getCapabilities(subagentModel.provider, subagentModel.model);
         subagentMaxContextTokens = caps.maxContextTokens;
         subagentMaxOutputTokens = caps.maxOutputTokens;
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("cli/SessionAgentConfigBundle.SessionAgentConfigBundle.compose:109", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         // Keep the override even when optional capability metadata is absent.
       }
       subagentRuntimeModel = {

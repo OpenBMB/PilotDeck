@@ -17,6 +17,7 @@ import type {
   ToolAuthorizationPort,
 } from "../protocol.js";
 import type { ModelRequestMaterializationPort } from "../../loop/AgentTurnCapabilities.js";
+import type { CanonicalUsageMode } from "../../../model/protocol/canonical.js";
 
 export type SidecarExecutionPorts = Readonly<{
   model: ModelInvokerPort;
@@ -29,6 +30,8 @@ export type SidecarModuleCall = Omit<ModuleCallRequest, "kind" | "messageId" | "
   idempotencyKey?: string;
   /** Internal aggregation hint; it is not serialized into Module Protocol. */
   recordFailure?: boolean;
+  /** Host-local cancellation; it is not serialized into Module Protocol. */
+  abortSignal?: AbortSignal;
 };
 
 export type SidecarModuleCallClient = (request: SidecarModuleCall) => Promise<ModuleResponse>;
@@ -50,6 +53,7 @@ export function createSidecarPorts(
     binding?: SidecarModuleBinding;
     uuid?: () => string;
     modelMethods?: readonly HostModelModuleMethod[];
+    usageMode?: CanonicalUsageMode;
     onPreparedMetadata?: (metadata: unknown, prepared: PreparedModelInvocation) => void;
     capabilityMethods?: readonly HostCapabilityModuleMethod[];
     onAbort?: (reason: string) => void;
@@ -74,6 +78,7 @@ export function createSidecarPorts(
   const model = createHostModelInvokerPort(callModule, {
       uuid,
       methods: options.modelMethods,
+      usageMode: options.usageMode,
       onPreparedMetadata: options.onPreparedMetadata,
     });
   return {

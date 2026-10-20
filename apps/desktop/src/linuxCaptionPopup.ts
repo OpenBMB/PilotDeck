@@ -1,4 +1,5 @@
 import type { IpcRenderer } from 'electron';
+import { logDesktopCatch } from './catchLogging';
 import type { LinuxCaptionEntry } from './linuxCaptionMenu';
 import { WINDOWS_MENUS } from './windowChrome';
 
@@ -73,7 +74,7 @@ export function createLinuxCaptionPopup(
     setActiveMenu(id);
     let entries: LinuxCaptionEntry[];
     try { entries = await ipc.invoke('pilotdeck:linux-menu-items', id) as LinuxCaptionEntry[]; }
-    catch (error) { console.warn('Could not read application menu', error); close(); return; }
+    catch (error) { logDesktopCatch('warn', 'desktop.menu.read', error); close(); return; }
     if (request !== serial || activeId !== id) return;
     panel.replaceChildren();
     const activate = (entry: LinuxCaptionEntry) => {
@@ -81,7 +82,7 @@ export function createLinuxCaptionPopup(
       close();
       if (focus?.isConnected && focus !== document.body && focus !== captionHost) focus.focus({ preventScroll: true });
       void ipc.invoke('pilotdeck:linux-menu-activate', { id, index: entry.index })
-        .catch(error => console.warn('Could not run application menu action', error));
+        .catch(error => logDesktopCatch('warn', 'desktop.menu.activate', error));
     };
     for (const entry of entries) {
       if (entry.type === 'separator') {

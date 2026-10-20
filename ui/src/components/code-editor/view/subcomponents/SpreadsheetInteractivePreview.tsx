@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LocaleType,
@@ -485,6 +486,7 @@ export default function SpreadsheetInteractivePreview({
         runtimeRef.current = runtime;
         setRuntimeReady(true);
       } catch (error) {
+      logUiCatch("ui.ui/src/components/code-editor/view/subcomponents/SpreadsheetInteractivePreview.tsx:487", error);
         onErrorRef.current(error instanceof Error ? error : new Error(String(error)));
       }
     }, 0);

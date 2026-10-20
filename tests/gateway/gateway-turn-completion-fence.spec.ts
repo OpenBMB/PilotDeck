@@ -155,3 +155,39 @@ test("a buffered late terminal cannot enter a newer Gateway run", async () => {
   assert.equal(fence.isCurrent("web:late", newer!), true);
   fence.complete("web:late", newer!);
 });
+
+for (const failureMode of ["sync", "async"] as const) {
+  test(`E-04 ${failureMode} post-turn failure preserves completion and releases workspace`, async () => {
+    const observations: string[] = [];
+    const session = {
+      async *submit(_input: unknown, options: AgentSubmitOptions = {}) {
+        const record = options.observation!.record.bind(options.observation);
+        options.observation!.record = (...args) => { observations.push(args[1]); record(...args); };
+        const turnId = options.turnId!;
+        yield { type: "turn_completed", sessionId: "session", turnId, result: {
+          type: "success", sessionId: "session", turnId, stopReason: "completed", usage: {},
+          permissionDenials: [], turns: 1, startedAt: "now", completedAt: "now",
+        } } as const;
+      },
+    } as unknown as AgentSession;
+    const router = { beginTurn: () => true, endTurn() {}, getOrCreate: async () => session } as unknown as SessionRouter;
+    const gateway = new InProcessGateway(router, {
+      workspaceId: "same-workspace",
+      afterTurnCompleted: () => {
+        if (failureMode === "sync") throw new Error("post-turn failed");
+        return Promise.reject(new Error("post-turn failed"));
+      },
+    });
+    for (const sessionKey of ["first", "second"]) {
+      const events: GatewayEvent[] = [];
+      for await (const event of gateway.submitTurn({ sessionKey, channelKey: "test", message: "hello", runId: sessionKey })) {
+        events.push(event);
+      }
+      assert.equal(events.filter((event) => event.type === "turn_completed").length, 1);
+      assert.equal(events.some((event) => event.type === "error"), false);
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(observations.filter((name) => name === "delivery.drained").length, 2);
+    assert.equal(observations.filter((name) => name === "producer.ended").length, 2);
+  });
+}

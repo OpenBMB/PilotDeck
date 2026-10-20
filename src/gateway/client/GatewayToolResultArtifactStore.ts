@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -53,7 +54,8 @@ export class GatewayToolResultArtifactStore implements GatewayToolResultArtifact
     try {
       await this.createDirectory(dir);
       await this.writeText(path, text);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("gateway/client/GatewayToolResultArtifactStore.GatewayToolResultArtifactStore.write:56", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Host preview artifacts are advisory and must not alter tool completion.
     }
   }

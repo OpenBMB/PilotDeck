@@ -1,4 +1,5 @@
 // @ts-nocheck
+import { logUiCatch } from "../../../../lib/catchLog";
 import { USER_CONTENT_ATTRIBUTES, USER_CONTENT_TITLE_ATTRIBUTES } from './FormalUserContent';
 import {
   ApiOutlined, ArrowLeftOutlined, BranchesOutlined, CheckCircleOutlined,
@@ -734,7 +735,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
         setHydratedCacheKey(cacheKey);
         setCacheReady(true);
       })
-      .catch((error) => {
+      .catch((error) => { logUiCatch("ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:711", error);
         notify.error(error instanceof Error ? error.message : '加载技能失败');
         setHydratedCacheKey(cacheKey);
         setCacheReady(true);
@@ -803,7 +804,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
       (item) => handleResumedJobEvent(activeJob, item),
       controller.signal,
     )
-      .catch((error) => {
+      .catch((error) => { logUiCatch("ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:802", error);
         if (controller.signal.aborted) return;
         updateMessage(activeJob.assistantId, '生成连接已断开，后端任务仍可继续。', { thinking: 'done' });
         notify.error(error instanceof Error ? error.message : '恢复生成失败');
@@ -836,6 +837,11 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
       ),
       api.get<SkillRead[]>(`/api/enterprise/skills?tenant_id=${TENANT_ID}${agentQuery}`),
     ]);
+    for (const [catalog, result] of [
+      ['tools', toolResult], ['skills', skillResult], ['knowledge', knowledgeResult], ['sop', sopResult],
+    ] as const) {
+      if (result.status === 'rejected') logUiCatch(`ui.staffdeck.capability_catalog.${catalog}`, result.reason);
+    }
     if (requestId !== capabilityCatalogRequestRef.current) return;
     if (toolResult.status === 'fulfilled') setTools(toolResult.value);
     if (skillResult.status === 'fulfilled') setGeneralSkills(skillResult.value);
@@ -863,7 +869,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
         `/api/auth/users?tenant_id=${TENANT_ID}&include_channel=true`,
       )
       .then(setTenantUsers)
-      .catch(() => setTenantUsers([]));
+      .catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:861", __pilotdeckCaught); return  setTenantUsers([]); });
   }, []);
 
   useEffect(() => {
@@ -881,7 +887,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
           return fallback;
         });
       })
-      .catch(() => setModelConfigs([]));
+      .catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:870", __pilotdeckCaught); return  setModelConfigs([]); });
   }, []);
 
   useEffect(() => {
@@ -1053,6 +1059,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
         controller.signal,
       );
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1055", error);
       if (controller.signal.aborted && !manualStopRef.current) return;
       appendThinkingDetail(assistantId, '生成失败，已保留当前草稿');
       applyDistillFailure(assistantId, error, 'distill');
@@ -1182,6 +1189,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
         controller.signal,
       );
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1184", error);
       if (controller.signal.aborted && !manualStopRef.current) return;
       appendThinkingDetail(assistantId, '改写失败，已保留当前草稿');
       applyDistillFailure(assistantId, error, 'rewrite');
@@ -1235,6 +1243,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
         try {
           savedSkill = await api.post<SkillRead>(`/api/enterprise/skills${agentOnlyQuery}`, { tenant_id: TENANT_ID, content: finalDraft, status: 'published' });
         } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1237", error);
           if (!permitsNativeConflictRecovery?.(error)) throw error;
           finalDraft = {
             ...cloneSkill(finalDraft),
@@ -1269,6 +1278,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
         notify.success(renamedSkillId ? `SOP ID 已存在，已另存为 ${renamedSkillId}` : 'SOP 已保存');
       }
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1271", error);
       notify.error(error instanceof Error ? error.message : '保存失败');
     }
   }
@@ -1427,6 +1437,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
         ),
       );
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1429", error);
       if (controller.signal.aborted) return;
       setAttachments((current) =>
         current.map((item) =>
@@ -1574,6 +1585,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
       }
       return result;
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1576", error);
       const result: ToolProbeResponse = {
         success: false,
         inferred_output_schema: {},
@@ -1653,6 +1665,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
           createdTool = await api.post<ToolRead>(`/api/enterprise/tools${agentQuery ? `?${agentQuery.slice(1)}` : ''}`, payload);
           createdNewTool = true;
         } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1655", error);
           if (!permitsNativeConflictRecovery?.(error)) throw error;
           createdTool = toolReadFromSuggestion(suggestion, activeDraft?.skill_id, TENANT_ID);
         }
@@ -1697,6 +1710,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
       }
       notify.success(`已确认 ${acceptedSuggestions.length} 个工具，当前草稿已局部更新`);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1699", error);
       notify.error(error instanceof Error ? error.message : '新增工具或更新 SOP 失败');
     }
   }
@@ -1883,7 +1897,8 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
     try {
       await copyTextToClipboard(text);
       notify.success('错误详情已复制');
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:1886", __pilotdeckCaught);
       notify.error('复制错误详情失败');
     }
   }
@@ -2026,7 +2041,8 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
     try {
       await navigator.clipboard.writeText(text);
       notify.success('已复制');
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:2029", __pilotdeckCaught);
       notify.error('复制失败');
     }
   }
@@ -2096,6 +2112,7 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
       }
       await rewriteSelectedTarget(outgoingText, confirmedDraft, undefined, undefined, nextMessages);
     } catch (error) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:2098", error);
       notify.error(error instanceof Error ? error.message : '回退失败');
     }
   }
@@ -2108,7 +2125,8 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
     for (const operation of toolOps) {
       try {
         await api.delete(`/api/enterprise/tools/${encodeURIComponent(String(operation.toolId))}?tenant_id=${TENANT_ID}${agentQuery}`);
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:2111", __pilotdeckCaught);
         // Tool may already have been removed. Local state is restored from the snapshot below.
       }
     }
@@ -2127,14 +2145,16 @@ export default function DistillPage({ active = true, searchParamsOverride, curre
             await api.delete(
               `/api/enterprise/skills/${encodeURIComponent(skillId)}/versions/${encodeURIComponent(operation.version)}?tenant_id=${TENANT_ID}${agentQuery}`,
             );
-          } catch {
+          } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:2130", __pilotdeckCaught);
             // A saved version may be shared with current state or already removed. The active draft has been restored.
           }
         }
       } else {
         try {
           await api.delete(`/api/enterprise/skills/${encodeURIComponent(skillId)}?tenant_id=${TENANT_ID}${agentQuery}`);
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:2137", __pilotdeckCaught);
           // If the skill was not persisted, there is nothing else to roll back.
         }
       }
@@ -7273,7 +7293,8 @@ function parseCompleteStreamSkill(streamText: string): SkillCard | null {
       terminal_node_ids: asStringList(draft.terminal_node_ids),
       interruption_policy: isRecord(draft.interruption_policy) ? stringRecord(draft.interruption_policy) : {},
     };
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7276", __pilotdeckCaught);
     return null;
   }
 }
@@ -7318,7 +7339,8 @@ function parseNodeFragment(fragment: string, index: number): Record<string, unkn
   try {
     const parsed = JSON.parse(fragment) as unknown;
     if (isRecord(parsed)) return normalizeNodePreview(parsed, index);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7321", __pilotdeckCaught);
     // Partial object: fall through to field extraction.
   }
   const nodeId = extractJsonStringField(fragment, 'node_id') || '';
@@ -7426,7 +7448,8 @@ function extractJsonStringArrayField(source: string, field: string): string[] | 
     try {
       const parsed = JSON.parse(arrayText) as unknown;
       return asStringList(parsed);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7429", __pilotdeckCaught);
       return extractQuotedJsonStrings(arrayText);
     }
   }
@@ -7534,7 +7557,8 @@ function extractQuotedJsonStrings(source: string): string[] {
 function decodeJsonString(value: string): string {
   try {
     return JSON.parse(`"${value}"`) as string;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7537", __pilotdeckCaught);
     return value;
   }
 }
@@ -7555,7 +7579,8 @@ function parseJsonObject(value: string): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(value);
     return isRecord(parsed) ? parsed : null;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7558", __pilotdeckCaught);
     return null;
   }
 }
@@ -7871,7 +7896,8 @@ function readDistillCache(key: string): DistillCacheSnapshot | null {
           }
         : null,
     };
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7874", __pilotdeckCaught);
     window.sessionStorage.removeItem(key);
     return null;
   }
@@ -7887,7 +7913,8 @@ function createDistillWorkspaceId(): string {
 function writeDistillCache(key: string, snapshot: DistillCacheSnapshot): void {
   try {
     window.sessionStorage.setItem(key, JSON.stringify(snapshot));
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7890", __pilotdeckCaught);
     // Cache is best-effort. Large uploaded documents can exceed browser quota.
   }
 }
@@ -7895,7 +7922,8 @@ function writeDistillCache(key: string, snapshot: DistillCacheSnapshot): void {
 function removeDistillCache(key: string): void {
   try {
     window.sessionStorage.removeItem(key);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/vendor/DistillPage.tsx:7898", __pilotdeckCaught);
     // Cache cleanup is best-effort.
   }
 }

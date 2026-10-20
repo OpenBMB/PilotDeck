@@ -17,6 +17,10 @@ import { commitLoopSteer } from "../../runtime/context/loopContext.js";
 import { appendLoopContext, replaceLoopContext, persistLoopMessage, readLoopContext, commitContextCompaction } from "../../runtime/context/loopContext.js";
 import { RuntimeObservation, observeGenerator } from "../../runtime/observation/RuntimeObservation.js";
 import { LifecycleUnitEvents, type InternalLifecycleUnit, type LifecycleUnitDescriptor, type LifecycleUnitEvent, type LifecycleUnitEventHandler } from "./lifecycleUnits.js";
+import { isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
+import { bindPolicyCapabilities, isPolicyHandler } from "./builtin/policyPlugin.js";
+import { logLoopCatch } from "../catchLogging.js";
+import { bindHostLifecycleCall } from "./builtin/hostLifecycleBinding.js";
 
 interface ResolvedUnit {
   descriptor: LifecycleUnitDescriptor;
@@ -27,6 +31,9 @@ interface ResolvedUnit {
 export class LoopPluginRuntime {
   private readonly entries: Array<{ id: string; plugin?: LoopPluginInstance }> = [];
   private signal?: AbortSignal;
+  private initializationStarted = false;
+  private initialized = false;
+  private dispatching = false;
   private disposed = false;
   private finished = false;
   private retries = 0;
@@ -34,6 +41,8 @@ export class LoopPluginRuntime {
   private readonly units = new Map<LoopStage, ResolvedUnit[]>();
   private readonly unitEvents = new LifecycleUnitEvents();
   private runId = "";
+  private boundInput?: AgentLoopInput;
+  private boundTurn?: { sessionId: string; turnId: string; execution: AgentLoopInput["execution"] };
   constructor(private readonly dependencies: {
     now(): Date;
     emitStatus(status: AgentStatusMessage): Promise<AgentEvent>;
@@ -45,27 +54,52 @@ export class LoopPluginRuntime {
     private readonly iteration?: { read(): number; advance(): void }) {}
 
   async initialize(input: AgentLoopInput, runId?: string): Promise<void> {
+    if (this.disposed || this.finished) throw new LoopPluginError("AgentLoop plugin runtime is closed");
+    if (this.initializationStarted) throw new LoopPluginError("AgentLoop plugin runtime can only initialize once");
+    this.initializationStarted = true;
+    this.boundInput = input;
+    this.boundTurn = { ...identity({ input, messages: [] }), execution: input.execution };
     this.units.clear();
     this.runId = input.execution?.identity?.runId ?? runId ?? randomUUID();
     this.signal = input.execution?.abortSignal;
     const ids = [...this.definitions.map(definition => definition.id), ...(this.dependencies.internalUnits ?? []).map(unit => unit.id)];
     if (new Set(ids).size !== ids.length) throw new LoopPluginError("Duplicate lifecycle unit or plugin identity");
     for (const definition of this.definitions) {
+      if (this.disposed || this.finished) throw new LoopPluginError("AgentLoop plugin runtime is closed");
       if (this.signal?.aborted) return;
       if (definition.apiVersion !== 2) throw new LoopPluginError(`AgentLoop plugin ${definition.id} requires apiVersion 2`);
       const entry: { id: string; plugin?: LoopPluginInstance } = { id: definition.id };
       this.entries.push(entry);
       try {
+        let released = false;
+        const releaseLateInstance = (plugin: LoopPluginInstance) => {
+          if (released) return;
+          released = true;
+          void bounded(Promise.resolve().then(() => plugin?.dispose?.()), undefined, 1000).catch(error => {
+            logLoopCatch("agent-loop:plugin-late-dispose", error, "warn", { pluginId: entry.id });
+          });
+        };
         const creation = Promise.resolve(definition.create(Object.freeze({
           options: freeze(structuredClone(this.dependencies.options.find(p => p.id === entry.id)?.options ?? {})),
           signal: this.signal, state: this.restored[entry.id] && freeze(structuredClone(this.restored[entry.id])), services: this.dependencies.services,
-        })));
-        creation.then(plugin => {
-          if (!entry.plugin && (this.disposed || this.signal?.aborted)) void bounded(Promise.resolve().then(() => plugin.dispose?.()), undefined, 1000).catch(error => this.warn(entry.id, "late dispose", error));
-        }, () => {});
-        entry.plugin = await abortable(creation, this.signal);
-        if (!entry.plugin || typeof entry.plugin !== "object") throw new Error("create must return a plugin instance");
-      } catch (cause) { throw new LoopPluginError(`AgentLoop plugin ${entry.id} failed during create`, { cause }); }
+        }))).then(plugin => {
+          if (this.disposed || this.finished || this.signal?.aborted) {
+            releaseLateInstance(plugin);
+            throw new LoopPluginError("AgentLoop plugin runtime closed during create");
+          }
+          return plugin;
+        });
+        const plugin = await abortable(creation, this.signal);
+        if (this.disposed || this.finished || this.signal?.aborted) {
+          releaseLateInstance(plugin);
+          throw new LoopPluginError("AgentLoop plugin runtime closed during create");
+        }
+        if (!plugin || typeof plugin !== "object") throw new Error("create must return a plugin instance");
+        entry.plugin = plugin;
+      } catch (cause) {
+        logLoopCatch("agent-loop:plugin-create", cause, "error", { pluginId: entry.id });
+        throw new LoopPluginError(`AgentLoop plugin ${entry.id} failed during create`, { cause });
+      }
     }
     const resolved = new Map<LoopStage, ResolvedUnit[]>();
     const stages = new Set<LoopStage>([
@@ -77,7 +111,10 @@ export class LoopPluginRuntime {
       const candidates: Array<{ id: string; plugin?: LoopPluginInstance }> = [...this.entries,
         ...internal.map(unit => ({ id: unit.id, plugin: { order: { [stage]: { before: [...unit.before], after: [...unit.after ?? []] } } } }))];
       let ordered: typeof candidates;
-      try { ordered = orderPlugins(candidates, stage); } catch (cause) { throw new LoopPluginError(String(cause), { cause }); }
+      try { ordered = orderPlugins(candidates, stage); } catch (cause) {
+        logLoopCatch("agent-loop:plugin-order", cause, "error", { stage });
+        throw new LoopPluginError(String(cause), { cause });
+      }
       const units: ResolvedUnit[] = [];
       for (const entry of ordered) {
         const unit = internal.find(candidate => candidate.id === entry.id);
@@ -94,6 +131,7 @@ export class LoopPluginRuntime {
     const unitIds = [...resolved.values()].flatMap(units => units.map(unit => unit.descriptor.id));
     if (new Set(unitIds).size !== unitIds.length) throw new LoopPluginError("Duplicate resolved lifecycle unit identity");
     for (const [stage, units] of resolved) this.units.set(stage, units);
+    this.initialized = true;
   }
 
   describeUnits(): LifecycleUnitDescriptor[] {
@@ -103,12 +141,20 @@ export class LoopPluginRuntime {
   subscribeUnitEvents(handler: LifecycleUnitEventHandler): () => void { return this.unitEvents.subscribe(handler); }
 
   async *dispatch(stage: LoopStage, frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
+    if (this.disposed || this.finished) throw new LoopPluginError("AgentLoop plugin runtime is closed");
+    if (!this.initialized) throw new LoopPluginError("AgentLoop plugin runtime is not initialized");
+    if (frame.input !== this.boundInput || frame.input.turn.sessionId !== this.boundTurn?.sessionId
+      || frame.input.turn.turnId !== this.boundTurn.turnId || frame.input.execution !== this.boundTurn.execution) {
+      throw new LoopPluginError("AgentLoop plugin runtime cannot reuse a different turn binding");
+    }
+    if (this.dispatching) throw new LoopPluginError("AgentLoop plugin runtime cannot dispatch concurrently");
+    this.dispatching = true;
     const units = this.units.get(stage) ?? [];
     let skipReason: "retry" | "stop" | "failed" | "cancelled" | undefined;
     try {
       for (const unit of units) {
         const invocation = { ...identity(frame), runId: this.runId, unitId: unit.descriptor.id, stage, invocationId: randomUUID() };
-        if (skipReason || this.signal?.aborted) {
+        if (skipReason || this.signal?.aborted || this.disposed || this.finished) {
           this.unitEvents.emit({ ...invocation, type: "skipped", durationMs: 0, reason: skipReason ?? "cancelled" });
           continue;
         }
@@ -134,6 +180,7 @@ export class LoopPluginRuntime {
             return outcome;
           }
         } catch (error) {
+          logLoopCatch("agent-loop:plugin-dispatch", error, "error", { ...identity(frame), stage, unitId: unit.descriptor.id });
           end(this.signal?.aborted && !unit.internal
             ? { ...invocation, type: "cancelled", durationMs: performance.now() - startedAt }
             : { ...invocation, type: "failed", durationMs: performance.now() - startedAt, error: error instanceof Error ? error.message : String(error) });
@@ -149,7 +196,10 @@ export class LoopPluginRuntime {
         }
       }
       return proceed(frame);
-    } finally { this.dependencies.sync?.(frame); }
+    } finally {
+      this.dispatching = false;
+      this.dependencies.sync?.(frame);
+    }
   }
 
   private async *executeInternal(unit: InternalLifecycleUnit, frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
@@ -172,47 +222,80 @@ export class LoopPluginRuntime {
         if (next.value.type === "committedSteer") {
           frame.messages = appendLoopContext(frame.input, frame.messages, [next.value.message], unit.id);
           this.dependencies.sync?.(frame);
+          frame.input.host?.steer?.onSteerApplied?.(next.value.itemId, next.value.message);
           yield { type: "steer_applied", ...identity(frame), itemId: next.value.itemId, message: next.value.message };
         } else {
           yield* this.applyEffect(unit.stage, frame, structuredClone(next.value));
           this.dependencies.sync?.(frame);
         }
       }
-    } finally { await stream.return({}); }
+    } finally {
+      let next = await stream.return({});
+      while (!next.done) next = await stream.next();
+    }
   }
 
   private async *executePlugin(entry: { id: string; plugin?: LoopPluginInstance }, stage: LoopStage, frame: PolicyFrame): AsyncGenerator<AgentEvent, RecoveryOutcome, unknown> {
     const hook = entry.plugin!.hooks![stage]!;
     let action: LoopAction;
     let stream: AsyncGenerator<LoopEffect, LoopAction, unknown> | undefined;
+    let releaseHostCall: (() => void) | undefined;
+    let expectedRevision: number | undefined;
     try {
-      const returned = await abortable(Promise.resolve(hook(freeze(snapshot(frame)))), this.signal);
+      const view = freeze(snapshot(frame));
+      expectedRevision = view.context?.revision;
+      if (isPolicyHandler(hook)) bindPolicyCapabilities(view, frame);
+      releaseHostCall = bindHostLifecycleCall(hook, stage, view, frame.input, this);
+      const returned = await abortable(Promise.resolve(hook(view)), this.signal);
       if (returned && Symbol.asyncIterator in returned) {
         stream = returned as AsyncGenerator<LoopEffect, LoopAction, unknown>;
+        let feedback: ReturnType<typeof snapshot> | undefined;
         while (true) {
-          const next = await abortable(stream.next(), this.signal);
-          if (this.signal?.aborted) return proceed(frame);
+          const next = await abortable(stream.next(feedback), this.signal);
+          if (this.signal?.aborted || this.disposed || this.finished) return proceed(frame);
           if (next.done) { action = next.value; stream = undefined; break; }
-          yield* this.applyEffect(stage, frame, structuredClone(next.value));
+          const beforeRevision = readLoopContext(frame.input)?.snapshot().revision;
+          yield* this.applyEffect(stage, frame, structuredClone(next.value), expectedRevision);
           this.dependencies.sync?.(frame);
-          if (this.signal?.aborted) return proceed(frame);
+          feedback = freeze(snapshot(frame));
+          if (["appendContext", "replaceContext", "commitMessage", "compact", "compactResult"].includes(next.value.type)
+            && beforeRevision === expectedRevision && feedback.context?.revision !== beforeRevision) expectedRevision = feedback.context?.revision;
+          if (this.signal?.aborted || this.disposed || this.finished) return proceed(frame);
         }
       } else action = returned as LoopAction;
     } catch (cause) {
-      if (isFatalCompactionError(cause) || cause instanceof LoopPersistenceError) throw cause;
+      logLoopCatch("agent-loop:plugin-execute", cause, "error", { ...identity(frame), stage, pluginId: entry.id });
+      if (isAgentLoopResultUnknownError(cause) || isFatalCompactionError(cause) || cause instanceof LoopPersistenceError) throw cause;
       throw new LoopPluginError(`AgentLoop plugin ${entry.id} failed at ${stage}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
     } finally {
-      if (stream) void bounded(stream.return({}), undefined, 1000).catch(error => this.warn(entry.id, "generator cleanup", error));
+      releaseHostCall?.();
+      if (stream) {
+        const pending = stream;
+        const cleanup = (async () => {
+          let next = await pending.return({});
+          while (!next.done) next = await pending.next();
+        })();
+        if (isPolicyHandler(hook)) await cleanup;
+        else await bounded(cleanup, undefined, 1000).catch(error => {
+          logLoopCatch("agent-loop:plugin-generator-cleanup", error, "warn", { pluginId: entry.id, stage });
+          RuntimeObservation.current()?.record("diagnostic", "plugin.cleanup-incomplete", { pluginId: entry.id,
+            error: error instanceof Error ? error.message : String(error), drained: false });
+        });
+      }
     }
-    if (this.signal?.aborted) return proceed(frame);
+    if (this.signal?.aborted || this.disposed || this.finished) return proceed(frame);
     if (!action || typeof action !== "object" || (action.effects !== undefined && !Array.isArray(action.effects))) throw new LoopPluginError(`Invalid action from ${entry.id} at ${stage}`);
     const decision = action.decision;
     if (decision && !["proceed", "retry", "stop"].includes(decision.type)) throw new LoopPluginError(`Invalid decision from ${entry.id}`);
     if (["afterMessageCommit", "beforeModel", "afterModel", "requestConsumed"].includes(stage) && decision && decision.type !== "proceed") throw new LoopPluginError(`Control decisions are not allowed at ${stage}`);
     for (const effect of action.effects ?? []) {
-      yield* this.applyEffect(stage, frame, structuredClone(effect));
+      const beforeRevision = readLoopContext(frame.input)?.snapshot().revision;
+      yield* this.applyEffect(stage, frame, structuredClone(effect), expectedRevision);
       this.dependencies.sync?.(frame);
-      if (this.signal?.aborted) return proceed(frame);
+      const afterRevision = readLoopContext(frame.input)?.snapshot().revision;
+      if (["appendContext", "replaceContext", "commitMessage", "compact", "compactResult"].includes(effect.type)
+        && beforeRevision === expectedRevision && afterRevision !== beforeRevision) expectedRevision = afterRevision;
+      if (this.signal?.aborted || this.disposed || this.finished) return proceed(frame);
     }
     if (decision?.type === "stop") {
       const stopped = this.stageStop(stage, frame, decision.reason, decision.error !== false);
@@ -231,9 +314,13 @@ export class LoopPluginRuntime {
     }
     return proceed(frame);
   }
-  private async *applyEffect(stage: LoopStage, frame: PolicyFrame, effect: LoopEffect): AsyncGenerator<AgentEvent, void, unknown> {
+  private async *applyEffect(stage: LoopStage, frame: PolicyFrame, effect: LoopEffect, expectedRevision?: number): AsyncGenerator<AgentEvent, void, unknown> {
     if (stage === "afterMessageCommit" && !["status", "event"].includes(effect.type)) throw new LoopPluginError(`State effects are not allowed at ${stage}`);
     if (stage === "beforeToolCommit" && !["status", "event", "toolResults"].includes(effect.type)) throw new LoopPluginError(`Context effects are not allowed at ${stage}`);
+    if ((effect.type === "compact" || effect.type === "compactResult") && expectedRevision !== undefined
+      && readLoopContext(frame.input)?.snapshot().revision !== expectedRevision) {
+      throw new LoopPluginError("Compaction candidate Context revision is stale");
+    }
     switch (effect.type) {
       case "appendContext":
         validateToolProjection([...frame.messages, ...effect.messages]);
@@ -247,28 +334,37 @@ export class LoopPluginRuntime {
       case "commitMessage":
         validateToolProjection([...frame.messages, effect.message]);
         try { await persistLoopMessage(frame.input, effect.message); }
-        catch (cause) { throw new LoopPersistenceError(cause instanceof Error ? cause.message : String(cause), { cause }); }
+        catch (cause) {
+          logLoopCatch("agent-loop:plugin-commit-message", cause, "error", { ...identity(frame), stage });
+          if (isAgentLoopResultUnknownError(cause)) throw cause;
+          throw new LoopPersistenceError(cause instanceof Error ? cause.message : String(cause), { cause });
+        }
         frame.messages = appendLoopContext(frame.input, frame.messages, [effect.message], this.activeActor());
-        if (effect.message.role === "assistant") frame.finalMessage = effect.message;
+        const saved = frame.messages[frame.messages.length - 1];
+        if (saved.role === "assistant") frame.finalMessage = saved;
         this.dependencies.sync?.(frame);
-        if (effect.message.role === "assistant") yield { type: "assistant_message", ...identity(frame), message: effect.message };
+        if (saved.role === "assistant") yield { type: "assistant_message", ...identity(frame), message: saved };
         break;
       case "compactResult":
         if (!["beforeRequest", "requestRouted", "modelError"].includes(stage)) throw new LoopPluginError(`compactResult is not allowed at ${stage}`);
         assertPaired(effect.compact.messages);
         frame.messages = await commitContextCompaction(frame.input, effect.compact.messages,
-          operationId => persistCompactSnapshot(frame.input, effect.compact, operationId), this.activeActor());
+          (operationId, messages) => persistCompactSnapshot(frame.input, { ...effect.compact, messages }, operationId), this.activeActor());
         this.dependencies.sync?.(frame); break;
       case "compact":
         if (!["beforeRequest", "requestRouted", "modelError"].includes(stage)) throw new LoopPluginError(`compact is not allowed at ${stage}`);
         assertPaired(effect.messages);
-        try { frame.messages = await commitContextCompaction(frame.input, effect.messages, async operationId => {
-          const payload = { boundary: effect.boundary, messages: effect.messages };
+        try { frame.messages = await commitContextCompaction(frame.input, effect.messages, async (operationId, messages) => {
+          const payload = { boundary: structuredClone(effect.boundary), messages };
           if (frame.input.host?.persistence?.commitCompaction) return frame.input.host.persistence.commitCompaction(payload, operationId);
           await frame.input.host?.persistence?.onCompactPersisted?.(payload);
         }, this.activeActor()); }
-        catch (cause) { throw new LoopPersistenceError(cause instanceof Error ? cause.message : String(cause), { cause }); }
-        if (frame.request) frame.request = { ...frame.request, messages: structuredClone(effect.messages) };
+        catch (cause) {
+          logLoopCatch("agent-loop:plugin-commit-compaction", cause, "error", { ...identity(frame), stage });
+          if (isAgentLoopResultUnknownError(cause)) throw cause;
+          throw new LoopPersistenceError(cause instanceof Error ? cause.message : String(cause), { cause });
+        }
+        if (frame.request) frame.request = { ...frame.request, messages: structuredClone(frame.messages) };
         this.dependencies.sync?.(frame); break;
       case "request":
         if (!["requestBuilt", "requestRouted", "instructionsLoaded"].includes(stage)) throw new LoopPluginError(`request is not allowed at ${stage}`);
@@ -307,14 +403,18 @@ export class LoopPluginRuntime {
     for (const entry of this.entries) {
       if (this.signal?.aborted) return;
       try { await bounded(Promise.resolve().then(() => entry.plugin?.observe?.(freeze(structuredClone(event)))), this.signal, Math.max(0, deadline - Date.now())); }
-      catch (error) { if (!this.signal?.aborted) this.warn(entry.id, "observe", error); }
+      catch (error) {
+        logLoopCatch("agent-loop:plugin-observe", error, this.signal?.aborted ? "debug" : "warn", { pluginId: entry.id });
+      }
     }
   }
   async finish(result: import("../../protocol/result.js").AgentTurnResult | undefined): Promise<void> {
     if (this.finished) return; this.finished = true; this.teardownDeadline = Date.now() + 1000;
     for (const entry of [...this.entries].reverse()) try {
       await bounded(Promise.resolve().then(() => entry.plugin?.finish?.(result && freeze(structuredClone(result)))), undefined, Math.max(0, this.teardownDeadline - Date.now()));
-    } catch (error) { this.warn(entry.id, "finish", error); }
+    } catch (error) {
+      logLoopCatch("agent-loop:plugin-finish", error, "warn", { pluginId: entry.id });
+    }
   }
   snapshot(): LoopPluginState {
     const state: LoopPluginState = {};
@@ -328,9 +428,10 @@ export class LoopPluginRuntime {
     if (this.disposed) return; this.disposed = true; this.teardownDeadline ??= Date.now() + 1000;
     for (const entry of [...this.entries].reverse()) try {
       await bounded(Promise.resolve().then(() => entry.plugin?.dispose?.()), undefined, Math.max(0, this.teardownDeadline - Date.now()));
-    } catch (error) { this.warn(entry.id, "dispose", error); }
+    } catch (error) {
+      logLoopCatch("agent-loop:plugin-dispose", error, "warn", { pluginId: entry.id });
+    }
   }
-  private warn(id: string, phase: string, error: unknown) { console.warn(`[agent-loop:${id}:${phase}]`, error); }
 }
 function identity(frame: PolicyFrame) { return { sessionId: frame.input.turn.sessionId, turnId: frame.input.turn.turnId }; }
 function snapshot(frame: PolicyFrame): LoopSnapshot {
@@ -347,11 +448,17 @@ export class LoopPluginError extends Error {}
 class LoopPersistenceError extends Error {}
 function assertPaired(messages: readonly CanonicalMessage[]) {
   try { validateCompletedToolProjection(messages); }
-  catch (cause) { throw new LoopPluginError(cause instanceof Error ? cause.message : String(cause)); }
+  catch (cause) {
+    logLoopCatch("agent-loop:plugin-pair-validation", cause, "error");
+    throw new LoopPluginError(cause instanceof Error ? cause.message : String(cause));
+  }
 }
 async function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
-  if (signal.aborted) { void promise.catch(() => {}); throw new LoopPluginError("AgentLoop plugin cancelled"); }
+  if (signal.aborted) {
+    void promise.catch((error) => logLoopCatch("agent-loop:plugin-cancelled-promise", error, "debug"));
+    throw new LoopPluginError("AgentLoop plugin cancelled");
+  }
   let abort!: () => void;
   const cancelled = new Promise<never>((_, reject) => { abort = () => reject(new LoopPluginError("AgentLoop plugin cancelled")); signal.addEventListener("abort", abort, { once: true }); });
   try { return await Promise.race([promise, cancelled]); } finally { signal.removeEventListener("abort", abort); }

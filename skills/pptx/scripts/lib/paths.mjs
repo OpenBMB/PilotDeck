@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { logCatch } from './catchLogging.mjs';
 import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -66,7 +67,10 @@ export async function fileSha256(filePath) {
 }
 
 export async function pathExists(filePath) {
-  return fs.stat(filePath).then((stat) => stat.isFile()).catch(() => false);
+  return fs.stat(filePath).then((stat) => stat.isFile()).catch((error) => {
+    logCatch('warn', 'pptx.paths.stat', error, ['ENOENT', 'ENOTDIR']);
+    return false;
+  });
 }
 
 export async function writeJson(filePath, value) {

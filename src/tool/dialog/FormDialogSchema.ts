@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { createRequire } from "node:module";
 import type { ValidateFunction } from "ajv/dist/2020.js";
 
@@ -155,7 +156,7 @@ export function acceptsFormDialogAnswer(schema: FormDialogSchema, value: unknown
     if (!isPlainRecord(value)) return false;
     try {
       return getDraft202012Validator(schema)(value) === true;
-    } catch {
+    } catch (caughtError) { logCatch("debug", "tool.dialog.FormDialogSchema.acceptsFormDialogAnswer.catch158", caughtError);
       // A schema is compiled before a request reaches the dialog bus. Keep a
       // fail-closed fallback in case a caller constructs an invalid object at
       // runtime instead of using the validated tool input.
@@ -175,7 +176,7 @@ function validateDraft202012FormSchema(value: Record<string, unknown>): FormDial
   }
   try {
     getDraft202012Validator(value as FormDialogSchema);
-  } catch (error) {
+  } catch (error) { logCatch("debug", "tool.dialog.FormDialogSchema.validateDraft202012FormSchema.catch178", error);
     return {
       ok: false,
       message: `schema must be a valid local Draft 2020-12 JSON Schema: ${formatSchemaCompileError(error)}`,
@@ -260,7 +261,7 @@ function validateSchemaNode(value: unknown, path: string, depth: number, state: 
   }
   if (typeof value.pattern === "string") {
     if (value.pattern.length > MAX_FORM_PATTERN_LENGTH) return `${path}.pattern must not exceed ${MAX_FORM_PATTERN_LENGTH} characters.`;
-    try { new RegExp(value.pattern); } catch { return `${path}.pattern must be a valid JavaScript regular expression.`; }
+    try { new RegExp(value.pattern); } catch (caughtError) { logCatch("debug", "tool.dialog.FormDialogSchema.validateSchemaNode.catch263", caughtError);  return `${path}.pattern must be a valid JavaScript regular expression.`; }
   }
   for (const key of ["default", "const"] as const) {
     if (value[key] !== undefined && !isJsonValue(value[key])) return `${path}.${key} must be JSON-serializable.`;
@@ -416,7 +417,7 @@ function validateSchemaPattern(pattern: string, path: string): string | undefine
   if (pattern.length > MAX_FORM_PATTERN_LENGTH) return `${path} patterns must not exceed ${MAX_FORM_PATTERN_LENGTH} characters.`;
   try {
     new RegExp(pattern);
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.dialog.FormDialogSchema.validateSchemaPattern.catch419", caughtError);
     return `${path}.${pattern} must be a valid JavaScript regular expression.`;
   }
   return undefined;
@@ -643,7 +644,7 @@ function matchesStringFormat(value: string, format: FormDialogStringFormat): boo
       if (/\s/u.test(value)) return false;
       try {
         return new URL(value).protocol.length > 1;
-      } catch {
+      } catch (caughtError) { logCatch("debug", "tool.dialog.FormDialogSchema.matchesStringFormat.catch646", caughtError);
         return false;
       }
     }

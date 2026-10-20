@@ -8,6 +8,7 @@ import type {
   TelemetryDeploymentMode,
   TelemetryRuntimeContext,
 } from "./types.js";
+import { logCatch } from "./catchLog.js";
 
 type ResolveRuntimeContextInput = {
   env?: Record<string, string | undefined>;
@@ -80,7 +81,8 @@ function looksLikeDocker(env: Record<string, string | undefined>): boolean {
   try {
     const cgroup = readFileSync("/proc/1/cgroup", "utf8");
     return /(docker|containerd|kubepods|podman)/i.test(cgroup);
-  } catch {
+  } catch (error) {
+    logCatch("debug", "telemetry.context.detect_container", error);
     return false;
   }
 }
@@ -99,7 +101,8 @@ function looksLikeSourceCheckout(): boolean {
       timeout: 1500,
     }).trim();
     return result === "true";
-  } catch {
+  } catch (error) {
+    logCatch("debug", "telemetry.context.detect_source_checkout", error);
     return false;
   }
 }
@@ -127,7 +130,8 @@ function resolveAppVersion(env: Record<string, string | undefined>): string {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as { version?: string };
       if (parsed.version) return parsed.version;
     }
-  } catch {
+  } catch (error) {
+    logCatch("debug", "telemetry.context.read_version", error);
     // noop
   }
   return "0.0.0";
@@ -145,7 +149,8 @@ function resolveAppCommitHash(env: Record<string, string | undefined>): string {
       timeout: 1500,
     }).trim();
     return sha || "unknown";
-  } catch {
+  } catch (error) {
+    logCatch("debug", "telemetry.context.read_commit", error);
     return "unknown";
   }
 }

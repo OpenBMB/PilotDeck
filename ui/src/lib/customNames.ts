@@ -1,3 +1,4 @@
+import { logUiCatch } from "./catchLog";
 import { useEffect, useState } from 'react';
 import type { Project, ProjectSession } from '../types/app';
 import { stripDocumentSelectionPromptBlock } from '../types/documentSelection';
@@ -28,7 +29,8 @@ function readMap(key: string): NameMap {
     if (!raw) return {};
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? (parsed as NameMap) : {};
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/lib/customNames.ts:31", __pilotdeckCaught);
     return {};
   }
 }

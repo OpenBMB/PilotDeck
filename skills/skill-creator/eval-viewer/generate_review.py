@@ -27,6 +27,26 @@ from functools import partial
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
+def _log_catch(level: str, operation: str, expected_missing: bool = False) -> None:
+    """Best-effort stderr diagnostic without exception messages or payloads."""
+    try:
+        diagnostic_sys = __import__("sys")
+        error_type, error, _ = diagnostic_sys.exc_info()
+        name = error_type.__name__ if error_type else "unknown"
+        if not name.isascii() or not name.replace("_", "").isalnum() or len(name) > 64:
+            name = "unknown"
+        if expected_missing and isinstance(error, OSError) and error.errno in (2, 20):
+            level = "debug"
+        if name in ("KeyboardInterrupt", "CancelledError"):
+            level = "debug"
+        diagnostic_sys.stderr.write(f"pilotdeck.catch level={level} operation={operation} error={name}\n")
+    except BaseException:
+        try:
+            __import__("sys").stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n")
+        except BaseException:
+            # No reliable stderr remains; this terminal guard must not recurse.
+            pass
+
 # Files to exclude from output listings
 METADATA_FILES = {"transcript.md", "user_notes.md", "metrics.json"}
 
@@ -95,6 +115,7 @@ def build_run(root: Path, run_dir: Path) -> dict | None:
                 prompt = metadata.get("prompt", "")
                 eval_id = metadata.get("eval_id")
             except (json.JSONDecodeError, OSError):
+                _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch97", expected_missing=True)
                 pass
             if prompt:
                 break
@@ -109,6 +130,7 @@ def build_run(root: Path, run_dir: Path) -> dict | None:
                     if match:
                         prompt = match.group(1).strip()
                 except OSError:
+                    _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch111", expected_missing=True)
                     pass
                 if prompt:
                     break
@@ -133,6 +155,7 @@ def build_run(root: Path, run_dir: Path) -> dict | None:
             try:
                 grading = json.loads(candidate.read_text())
             except (json.JSONDecodeError, OSError):
+                _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch135", expected_missing=True)
                 pass
             if grading:
                 break
@@ -155,6 +178,7 @@ def embed_file(path: Path) -> dict:
         try:
             content = path.read_text(errors="replace")
         except OSError:
+            _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch157")
             content = "(Error reading file)"
         return {
             "name": path.name,
@@ -166,6 +190,7 @@ def embed_file(path: Path) -> dict:
             raw = path.read_bytes()
             b64 = base64.b64encode(raw).decode("ascii")
         except OSError:
+            _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch168")
             return {"name": path.name, "type": "error", "content": "(Error reading file)"}
         return {
             "name": path.name,
@@ -178,6 +203,7 @@ def embed_file(path: Path) -> dict:
             raw = path.read_bytes()
             b64 = base64.b64encode(raw).decode("ascii")
         except OSError:
+            _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch180")
             return {"name": path.name, "type": "error", "content": "(Error reading file)"}
         return {
             "name": path.name,
@@ -189,6 +215,7 @@ def embed_file(path: Path) -> dict:
             raw = path.read_bytes()
             b64 = base64.b64encode(raw).decode("ascii")
         except OSError:
+            _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch191")
             return {"name": path.name, "type": "error", "content": "(Error reading file)"}
         return {
             "name": path.name,
@@ -201,6 +228,7 @@ def embed_file(path: Path) -> dict:
             raw = path.read_bytes()
             b64 = base64.b64encode(raw).decode("ascii")
         except OSError:
+            _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch203")
             return {"name": path.name, "type": "error", "content": "(Error reading file)"}
         return {
             "name": path.name,
@@ -229,6 +257,7 @@ def load_previous_iteration(workspace: Path) -> dict[str, dict]:
                 if r.get("feedback", "").strip()
             }
         except (json.JSONDecodeError, OSError, KeyError):
+            _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch231", expected_missing=True)
             pass
 
     # Load runs (to get outputs)
@@ -297,10 +326,12 @@ def _kill_port(port: int) -> None:
                 try:
                     os.kill(int(pid_str.strip()), signal.SIGTERM)
                 except (ProcessLookupError, ValueError):
+                    _log_catch("debug", "skill-creator.eval-viewer.generate_review.py.catch299")
                     pass
         if result.stdout.strip():
             time.sleep(0.5)
     except subprocess.TimeoutExpired:
+        _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch303")
         pass
     except FileNotFoundError:
         print("Note: lsof not found, cannot check if port is in use", file=sys.stderr)
@@ -338,6 +369,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 try:
                     benchmark = json.loads(self.benchmark_path.read_text())
                 except (json.JSONDecodeError, OSError):
+                    _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch340", expected_missing=True)
                     pass
             html = generate_html(runs, self.skill_name, self.previous, benchmark)
             content = html.encode("utf-8")
@@ -370,6 +402,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 resp = b'{"ok":true}'
                 self.send_response(200)
             except (json.JSONDecodeError, OSError, ValueError) as e:
+                _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch372")
                 resp = json.dumps({"error": str(e)}).encode()
                 self.send_response(500)
             self.send_header("Content-Type", "application/json")
@@ -426,6 +459,7 @@ def main() -> None:
         try:
             benchmark = json.loads(benchmark_path.read_text())
         except (json.JSONDecodeError, OSError):
+            _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch428", expected_missing=True)
             pass
 
     if args.static:
@@ -443,6 +477,7 @@ def main() -> None:
         server = HTTPServer(("127.0.0.1", port), handler)
     except OSError:
         # Port still in use after kill attempt — find a free one
+        _log_catch("warn", "skill-creator.eval-viewer.generate_review.py.catch444")
         server = HTTPServer(("127.0.0.1", 0), handler)
         port = server.server_address[1]
 
@@ -463,6 +498,7 @@ def main() -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        _log_catch("debug", "skill-creator.eval-viewer.generate_review.py.catch465")
         print("\nStopped.")
         server.server_close()
 

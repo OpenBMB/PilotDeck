@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { IS_PLATFORM, DISABLE_LOCAL_AUTH } from '../../../constants/config';
 import { api } from '../../../utils/api';
@@ -151,6 +152,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       }
       await checkRuntimeStatus();
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/auth/context/AuthContext.tsx:153", caughtError);
       setGatewayRuntime({
         state: 'error',
         error: caughtError instanceof Error ? caughtError.message : 'Failed to restart Gateway',

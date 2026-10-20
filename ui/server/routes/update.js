@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -95,6 +96,7 @@ export function createRestartHandler({
       res.status(202).json(createAcceptedBody(req, 'direct'));
       setTimeoutImpl(() => exit(0), 500);
     } catch (caughtError) {
+      logUiServerCatch("ui.ui/server/routes/update.js:97", caughtError);
       const message = normalizeUpdateRuntimeError(caughtError);
       error(`[update] Restart failed: ${message}`);
       res.status(500).json({

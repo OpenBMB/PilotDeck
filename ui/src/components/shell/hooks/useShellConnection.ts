@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
 import type { FitAddon } from '@xterm/addon-fit';
@@ -190,7 +191,8 @@ export function useShellConnection({
           setIsConnecting(false);
           connectingRef.current = false;
         };
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/shell/hooks/useShellConnection.ts:193", __pilotdeckCaught);
         setIsConnected(false);
         setIsConnecting(false);
         connectingRef.current = false;

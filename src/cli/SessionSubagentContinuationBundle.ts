@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type {
   AgentRuntimeConfig,
   AgentRuntimeDependencies,
@@ -75,6 +76,7 @@ export class SessionSubagentContinuationBundle {
         unbindParent();
       };
     } catch (error) {
+      logCaughtError("cli/SessionSubagentContinuationBundle.SessionSubagentContinuationBundle.attach:77", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       removeDescendantDrain();
       unbindParent();
       throw error;

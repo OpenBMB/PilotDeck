@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -82,7 +83,7 @@ function probeSeatbelt(executable: string): boolean {
       [...seatbeltProfileArgs({ mode: "read-only", workspaceRoot: "/" }), "--", "/usr/bin/true"],
       { stdio: "ignore", timeout: 5_000 },
     ).status === 0;
-  } catch {
+  } catch (caughtError) { logCatch("debug", "tool.execution-world.NodeSandboxPort.probeSeatbelt.catch85", caughtError);
     return false;
   }
 }
@@ -101,7 +102,7 @@ function canonicalPath(value: string): string {
   const absolute = resolve(value);
   try {
     return realpathSync.native(absolute);
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.execution-world.NodeSandboxPort.canonicalPath.catch104", caughtError, {}, ["ENOENT", "ENOTDIR"]);
     return absolute;
   }
 }

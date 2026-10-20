@@ -1,6 +1,7 @@
 // Build-only tools. No additional runtime, download or PowerShell compilation is
 // required on the user's machine. Keep the upstream upgrade/uninstall lifecycle.
 const fs = require('node:fs');
+const logCatch = require('./catch-logging.cjs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { createRequire } = require('node:module');
@@ -74,4 +75,4 @@ async function prepareWindowsInstaller(desktopRoot = path.resolve(__dirname, '..
 }
 
 module.exports = { prepareWindowsInstaller, replaceOnce };
-if (require.main === module) prepareWindowsInstaller().catch(error => { console.error(error); process.exitCode = 1; });
+if (require.main === module) prepareWindowsInstaller().catch(error => { logCatch('error', 'desktop.prepareInstaller', error); process.exitCode = 1; });

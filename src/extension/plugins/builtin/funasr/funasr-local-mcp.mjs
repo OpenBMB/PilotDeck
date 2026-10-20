@@ -11,6 +11,18 @@ const projectRootArg = args["project-root"];
 const runtimeRoot = args["runtime-root"];
 const installCommand = args["install-command"] || "npm run install:asr";
 
+function logCaughtError(operation, error, level = "warn") {
+  try {
+    const name = error instanceof Error ? error.name : typeof error;
+    const code = typeof error?.code === "string" && /^[A-Za-z0-9_.:-]{1,80}$/.test(error.code) ? error.code : undefined;
+    console.warn(`[funasr:${level}] ${operation}`, { error: { name, ...(code ? { code } : {}) } });
+  } catch {
+    // Standalone stdio diagnostics must never recurse or replace an RPC outcome.
+    try { process.stderr.write("[funasr] catch diagnostic unavailable\n"); }
+    catch { /* No reliable diagnostic output remains. */ }
+  }
+}
+
 function parseArgs(values) {
   const out = {};
   for (let i = 0; i < values.length; i += 1) {
@@ -58,7 +70,8 @@ async function resolveProjectAudio(audioPath) {
   let audio;
   try {
     audio = await realpath(requested);
-  } catch {
+  } catch (error) {
+    logCaughtError("audio.resolve", error);
     throw new Error(`audio file does not exist or is inaccessible: ${audioPath}`);
   }
   const rel = relative(projectRoot, audio);
@@ -83,12 +96,14 @@ async function runTranscription(input) {
   try {
     audio = await resolveProjectAudio(input?.audio_path);
   } catch (error) {
+    logCaughtError("audio.validate", error);
     return toolError(error instanceof Error ? error.message : String(error));
   }
   let paths;
   try {
     paths = runtimePaths(runtimeRoot);
   } catch (error) {
+    logCaughtError("runtime.resolve", error);
     return toolError(error instanceof Error ? error.message : String(error));
   }
   if (!paths.binary || !(await fileExists(paths.model)) || !(await fileExists(paths.vad))) {
@@ -112,7 +127,7 @@ async function runTranscription(input) {
 }
 
 async function fileExists(path) {
-  try { return (await stat(path)).isFile(); } catch { return false; }
+  try { return (await stat(path)).isFile(); } catch (error) { logCaughtError("runtime.file.probe", error, "debug"); return false; }
 }
 
 function run(command, commandArgs) {
@@ -153,7 +168,7 @@ function srtTimeToSeconds(value) {
 const reader = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 reader.on("line", async (line) => {
   let request;
-  try { request = JSON.parse(line); } catch { return; }
+  try { request = JSON.parse(line); } catch (error) { logCaughtError("rpc.parse", error); return; }
   if (!request || request.jsonrpc !== "2.0" || !request.method) return;
   try {
     if (request.method === "initialize") {
@@ -173,6 +188,7 @@ reader.on("line", async (line) => {
       rpcError(request.id, -32601, `Method not found: ${request.method}`);
     }
   } catch (error) {
+    logCaughtError("rpc.dispatch", error);
     if (request.id !== undefined) rpcError(request.id, -32603, error instanceof Error ? error.message : String(error));
   }
 });

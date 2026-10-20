@@ -1,3 +1,4 @@
+import { logCaughtError } from "../session/diagnostics/catchLog.js";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -109,10 +110,12 @@ export class JsonlInvocationLogSink implements ModelInvocationLogSink {
         }
       }
     } catch (error) {
+      logCaughtError("src/storage/legalDataStorage.ts:111 JsonlInvocationLogSink.stage", error, { sessionId: record.sessionId, turnId: record.turnId, runId: record.runId, requestId: record.requestId });
       if (fileDescriptor !== undefined) closeSync(fileDescriptor);
       try {
         unlinkSync(temporaryPath);
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/storage/legalDataStorage.ts:115 JsonlInvocationLogSink.stage", caughtError, { sessionId: record.sessionId, turnId: record.turnId, runId: record.runId, requestId: record.requestId });
         // The temporary file may not have been created or may already be renamed.
       }
       throw error;
@@ -125,14 +128,14 @@ export class JsonlInvocationLogSink implements ModelInvocationLogSink {
       const path = this.pathFor(record);
       await mkdir(dirname(path), { recursive: true });
       await appendFile(path, `${JSON.stringify(record)}\n`, "utf8");
-      await unlink(join(dirname(path), ".pending", `${safePart(record.requestLogId)}.json`)).catch(() => undefined);
+      await unlink(join(dirname(path), ".pending", `${safePart(record.requestLogId)}.json`)).catch((caughtError: unknown) => { logCaughtError("src/storage/legalDataStorage.ts:128 JsonlInvocationLogSink.append", caughtError, { sessionId: record.sessionId, turnId: record.turnId, runId: record.runId, requestId: record.requestId }); return undefined; });
       this.appended.add(record.requestLogId);
     });
   }
 
   private enqueue(operation: () => Promise<void>): Promise<void> {
     const next = this.writeTail.then(operation);
-    this.writeTail = next.catch(() => undefined);
+    this.writeTail = next.catch((caughtError: unknown) => { logCaughtError("src/storage/legalDataStorage.ts:135 JsonlInvocationLogSink.enqueue", caughtError, {  }); return undefined; });
     return next;
   }
 
@@ -276,9 +279,10 @@ export class ContentAddressedWorkspaceSnapshotRecorder implements WorkspaceSnaps
       this.completed.set(key, result);
       return result;
     } catch (error) {
+      logCaughtError("src/storage/legalDataStorage.ts:278 ContentAddressedWorkspaceSnapshotRecorder.captureOnce", error, { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId });
       const message = error instanceof Error ? error.message : String(error);
-      await unlink(manifestPath).catch(() => undefined);
-      await unlink(join(partition, "_COMMITTED")).catch(() => undefined);
+      await unlink(manifestPath).catch((caughtError: unknown) => { logCaughtError("src/storage/legalDataStorage.ts:280 ContentAddressedWorkspaceSnapshotRecorder.captureOnce", caughtError, { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId }); return undefined; });
+      await unlink(join(partition, "_COMMITTED")).catch((caughtError: unknown) => { logCaughtError("src/storage/legalDataStorage.ts:281 ContentAddressedWorkspaceSnapshotRecorder.captureOnce", caughtError, { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId }); return undefined; });
       const failureMarkerPath = await this.writeFailureMarker(partition, {
         snapshotId,
         workspaceId: input.workspaceId,
@@ -318,8 +322,9 @@ export class ContentAddressedWorkspaceSnapshotRecorder implements WorkspaceSnaps
       await writeFile(temporary, JSON.stringify(marker, null, 2), "utf8");
       await rename(temporary, markerPath);
       return markerPath;
-    } catch {
-      await unlink(temporary).catch(() => undefined);
+    } catch (caughtError) {
+      logCaughtError("src/storage/legalDataStorage.ts:321 ContentAddressedWorkspaceSnapshotRecorder.writeFailureMarker", caughtError, {  });
+      await unlink(temporary).catch((caughtError: unknown) => { logCaughtError("src/storage/legalDataStorage.ts:322 ContentAddressedWorkspaceSnapshotRecorder.writeFailureMarker", caughtError, {  }); return undefined; });
       return undefined;
     }
   }
@@ -390,10 +395,12 @@ async function storeContentAddressedFile(
       }
       await unlink(temporary);
     } catch (error) {
+      logCaughtError("src/storage/legalDataStorage.ts:392 storeContentAddressedFile", error, {  });
       if (isMissingFileError(error)) {
         try {
           await rename(temporary, objectPath);
         } catch (renameError) {
+          logCaughtError("src/storage/legalDataStorage.ts:396 storeContentAddressedFile", renameError, {  });
           try {
             const raced = await lstat(objectPath);
             if (!raced.isFile() || raced.size !== size || await md5File(objectPath) !== digest) {
@@ -401,6 +408,7 @@ async function storeContentAddressedFile(
             }
             await unlink(temporary);
           } catch (verificationError) {
+            logCaughtError("src/storage/legalDataStorage.ts:403 storeContentAddressedFile", verificationError, {  });
             throw isMissingFileError(verificationError) ? renameError : verificationError;
           }
         }
@@ -410,7 +418,8 @@ async function storeContentAddressedFile(
     }
     return { digest, size, objectKey };
   } catch (error) {
-    await unlink(temporary).catch(() => undefined);
+    logCaughtError("src/storage/legalDataStorage.ts:412 storeContentAddressedFile", error, {  });
+    await unlink(temporary).catch((caughtError: unknown) => { logCaughtError("src/storage/legalDataStorage.ts:413 storeContentAddressedFile", caughtError, {  }); return undefined; });
     throw error;
   }
 }

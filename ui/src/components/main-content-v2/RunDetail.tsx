@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -131,7 +132,7 @@ export default function RunDetail(props: RunDetailProps) {
           });
         }
       })
-      .catch(() => {})
+      .catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/main-content-v2/RunDetail.tsx:117", __pilotdeckCaught); })
       .finally(() => {
         if (!cancelled) setLoadingPlan(false);
       });
@@ -149,7 +150,7 @@ export default function RunDetail(props: RunDetailProps) {
         if (cancelled) return;
         setReportMarkdown((data.content || '').trim());
       })
-      .catch(() => {})
+      .catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/main-content-v2/RunDetail.tsx:145", __pilotdeckCaught); })
       .finally(() => {
         if (!cancelled) setLoadingReport(false);
       });

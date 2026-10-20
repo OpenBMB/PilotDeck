@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import ReactDOM from 'react-dom';
@@ -69,7 +70,8 @@ function getSimpleCronSchedule(draft: RecurringScheduleDraft): SimpleCronSchedul
 function buildSimpleExpression(draft: RecurringScheduleDraft): string {
   try {
     return buildSimpleCronExpression(getSimpleCronSchedule(draft));
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:72", __pilotdeckCaught);
     return '';
   }
 }
@@ -141,7 +143,8 @@ type ProjectGroup = {
 function getBrowserTimezone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:144", __pilotdeckCaught);
     return 'UTC';
   }
 }
@@ -150,7 +153,8 @@ function isValidTimezone(timezone: string): boolean {
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: timezone }).format();
     return true;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:153", __pilotdeckCaught);
     return false;
   }
 }
@@ -187,7 +191,8 @@ function readDateTimeInTimezone(date: Date, timezone: string): ZonedDateTimePart
       minute: Number.parseInt(values.minute, 10),
     };
     return Object.values(result).every(Number.isInteger) ? result : undefined;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:190", __pilotdeckCaught);
     return undefined;
   }
 }
@@ -444,6 +449,7 @@ export default function CronV2() {
       setProjects(Array.isArray(projectsPayload) ? projectsPayload : []);
       setJobs(Array.isArray(jobsPayload.jobs) ? jobsPayload.jobs : []);
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:446", caught);
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLoading(false);
@@ -924,7 +930,7 @@ function CronCreateView({
         ? await api.cronUpdate(editingJob.id, { ...payload, expectedRevision: editingJob.revision })
         : await api.cronCreate(payload);
       if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string; code?: string };
+        const body = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:927", __pilotdeckCaught); return  ({}); }) as { error?: string; code?: string };
         if (editingJob) {
           const conflictMarker = `${body.code || ''} ${body.error || ''}`.toLowerCase();
           if (response.status === 409 && conflictMarker.includes('running')) {
@@ -944,6 +950,7 @@ function CronCreateView({
       }
       await onCompleted();
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:946", caught);
       setFormError(editingJob
         ? t('cron.edit.errors.saveFailed', { defaultValue: 'Failed to save cron task changes.' })
         : caught instanceof Error ? caught.message : String(caught));
@@ -1363,11 +1370,12 @@ function CronJobRow({
         ? await api.cronRunNow(job.id)
         : await api.cronStop(job.id);
       if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string };
+        const body = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:1366", __pilotdeckCaught); return  ({}); }) as { error?: string };
         throw new Error(body?.error || `HTTP ${response.status}`);
       }
       await onRefresh();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:1370", __pilotdeckCaught);
       // The next refresh or global toast surface carries the visible error.
     } finally {
       setBusy(false);
@@ -1393,12 +1401,13 @@ function CronJobRow({
     try {
       const response = await api.cronDelete(job.id);
       if (!response.ok) {
-        const body = await response.json().catch(() => ({})) as { error?: string };
+        const body = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:1396", __pilotdeckCaught); return  ({}); }) as { error?: string };
         throw new Error(body?.error || `HTTP ${response.status}`);
       }
       setDeleteDialogOpen(false);
       await onRefresh();
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/CronV2.tsx:1401", caught);
       setDeleteError(caught instanceof Error
         ? caught.message
         : t('cron.deleteConfirm.failed', { defaultValue: 'Failed to delete cron task.' }));

@@ -22,6 +22,12 @@ export class JsonlSessionEventStore extends SessionRuntime {
 
   override async read() {
     await this.flush();
-    return this.provider.load();
+    const history = await this.provider.load();
+    return { ...history, entries: this.includeRestoredEntries(history.entries) };
+  }
+
+  async close(): Promise<void> {
+    try { await this.flush(); }
+    finally { await this.provider.close(); }
   }
 }

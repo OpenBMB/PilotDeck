@@ -64,3 +64,25 @@ test("delivery returns failed and remaining messages once after a partial batch"
   assert.deepEqual(await delivery.close(), []);
   assert.deepEqual(records, ["insert:one", "insert:two", "insert:three", "claim:one", "persist:one", "claim:two", "discard:two", "discard:three"]);
 });
+
+test("delivery preserves the original replay input when persistence adds metadata", async () => {
+  let saves = 0;
+  let claims = 0;
+  const delivery = new TurnSteerDelivery("session", "turn", {
+    open() {},
+    drain: async () => [],
+    drainOrClose: async () => ({ messages: [], closed: false }),
+    claim: async () => { claims++; },
+    ack: () => true,
+    close: async () => [],
+  }, value => {
+    saves++;
+    value.metadata = { queueItemId: "saved-one" };
+  }, () => {});
+  const source: CanonicalMessage = { role: "user", content: [{ type: "text", text: "steer" }] };
+  const saved = await delivery.host.commitSteerMessage!("one", source);
+  assert.equal(saved.message.metadata?.queueItemId, "saved-one");
+  assert.equal(await delivery.host.commitSteerMessage!("one", structuredClone(source)), saved);
+  assert.deepEqual([claims, saves], [1, 1]);
+  await assert.rejects(delivery.host.commitSteerMessage!("one", saved.message), /conflict/);
+});

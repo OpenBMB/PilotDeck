@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { logLoopCatch } from "../../loop/catchLogging.js";
 import type { AgentSessionEventRecorder } from "../../session/AgentSessionEventRecorder.js";
 import type {
   PilotDeckElicitationAnswer,
@@ -48,10 +49,13 @@ export function createDurableElicitationChannel(
         });
         return answer;
       } catch (error) {
+        logLoopCatch("elicitation:ask-user", error, "warn", { sessionId, turnId, operationId });
         await Promise.resolve(recorder.recordQuestionFailed(sessionId, turnId, {
           operationId,
           error: error instanceof Error ? error.message : String(error),
-        })).catch(() => {});
+        })).catch((receiptError) => {
+          logLoopCatch("elicitation:failure-receipt", receiptError, "warn", { sessionId, turnId, operationId });
+        });
         throw error;
       }
     },

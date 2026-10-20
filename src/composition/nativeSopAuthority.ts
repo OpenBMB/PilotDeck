@@ -1,4 +1,5 @@
 import type { PublicHostPrincipal } from "./nativeHostCapabilityProvider.js";
+import { logCaughtError } from "./catchLogging.js";
 import type { SessionMetadataValue } from "../session/transcript/TranscriptEntry.js";
 import { authorityError, type SopAuthorityContext } from "./sopCapabilityAuthority.js";
 
@@ -25,7 +26,15 @@ export function createNativeSopAuthorityReader(options: {
     try {
       return { ...context, admission, ...await options.readState(context) };
     } catch (error) {
-      const code = (error as { code?: unknown })?.code;
+      let code: unknown;
+      try { code = (error as { code?: unknown })?.code; }
+      catch {
+        logCaughtError("sop.authority.readState", error, "warn", { sessionId: input.sessionKey, requestId: input.requestId });
+        throw error;
+      }
+      logCaughtError("sop.authority.readState", error,
+        () => code === "SOP_REVISION_CONFLICT" || code === "SOP_AUTHORITY_STATE_INACTIVE" ? "debug" : "warn",
+        { sessionId: input.sessionKey, requestId: input.requestId });
       // These owner-read refusals are expected public outcomes, not upstream failures.
       if (code === "SOP_REVISION_CONFLICT" || code === "SOP_AUTHORITY_STATE_INACTIVE") throw authorityError(code);
       throw error;

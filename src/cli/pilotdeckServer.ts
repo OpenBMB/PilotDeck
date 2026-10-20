@@ -1,3 +1,5 @@
+import { logCaughtError } from "../composition/catchLogging.js";
+
 import type { ChannelAdapter, ChannelHandle } from "../adapters/index.js";
 import type { PublicHostProviderResolver } from "../composition/publicHostHttpTransport.js";
 import type { PublicApprovalBridge } from "../composition/publicApprovalBridge.js";
@@ -129,6 +131,7 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
     try {
       await handle.stop(reason);
     } catch (error) {
+      logCaughtError("cli/pilotdeckServer.startPilotDeckServer.stopRunningChannel:131", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if (!runningHandles.has(channelKey) && channel) {
         runningHandles.set(channelKey, handle);
         runningChannels.set(channelKey, channel);
@@ -163,6 +166,7 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
     try {
       await startAndTrack(channel);
     } catch (error) {
+      logCaughtError("cli/pilotdeckServer.startPilotDeckServer.replaceChannel:165", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       const message = error instanceof Error ? error.message : String(error);
       reportChannelStatus(channel.channelKey, {
         state: "failed",
@@ -172,8 +176,9 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
       if (previousChannel) {
         try {
           await startAndTrack(previousChannel);
-          consoleLogger.warn(`[adapters] channel ${channel.channelKey} replacement failed; restored previous adapter`);
+
         } catch (restoreError) {
+          logCaughtError("cli/pilotdeckServer.startPilotDeckServer.replaceChannel:176", restoreError, () => restoreError instanceof Error && (restoreError.name === "AbortError" || restoreError.name === "SidecarAbortError") ? "debug" : "warn", {});
           const restoreMessage = restoreError instanceof Error ? restoreError.message : String(restoreError);
           reportChannelStatus(channel.channelKey, {
             state: "failed",
@@ -189,10 +194,13 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
 
   function enqueueChannelOperation<T>(channelKey: GatewayChannelKey, operation: () => Promise<T>): Promise<T> {
     const previous = channelOperations.get(channelKey) ?? Promise.resolve();
-    const current = previous.then(operation, operation);
+    const current = previous.then(operation, (error: unknown) => {
+      logCaughtError("cli.channel.previousOperation", error, "debug");
+      return operation();
+    });
     const settled = current.then(
       () => undefined,
-      () => undefined,
+      (caughtError: unknown) => { logCaughtError("cli/pilotdeckServer.startPilotDeckServer.enqueueChannelOperation.settled:197", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; },
     );
     channelOperations.set(channelKey, settled);
     void settled.finally(() => {
@@ -238,11 +246,12 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
     closePromise = (async () => {
       const stopResults = await Promise.allSettled(
         [...runningHandles.keys()].map((channelKey) => stopRunningChannel(channelKey as GatewayChannelKey, "server-shutdown")),
-      );
+      ).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/pilotdeckServer.ts.settle:247", result.reason); return results; });
       let closeError: unknown;
       try {
         await closeGatewayServer();
       } catch (error) {
+        logCaughtError("cli/pilotdeckServer.startPilotDeckServer.closeServer:245", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         closeError = error;
       }
       const stopErrors = stopResults
@@ -276,8 +285,9 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
     const start = enqueueChannelOperation(channel.channelKey, () => replaceChannel(channel))
       .then(() => consoleLogger.info(`[adapters] channel ${channel.channelKey} startup task completed`))
       .catch((e: unknown) => {
+        logCaughtError("cli/pilotdeckServer.startPilotDeckServer.startChannelInBackground.start:276", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {});
         const message = e instanceof Error ? e.message : String(e);
-        consoleLogger.error(`[adapters] channel ${channel.channelKey} start failed: ${message}`);
+
       })
       .finally(() => {
         channelStarts.delete(channel.channelKey);
@@ -322,11 +332,8 @@ function createSafeChannelStatusReporter(
     try {
       reporter(channelKey, update);
     } catch (error) {
-      logger.warn(
-        `[adapters] failed to write runtime status for ${channelKey}: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
+      logCaughtError("cli/pilotdeckServer.createSafeChannelStatusReporter:324", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, logger);
+
     }
   };
 }

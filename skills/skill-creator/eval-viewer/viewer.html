@@ -645,6 +645,21 @@
   <div class="toast" id="toast"></div>
 
   <script>
+    function logCatch(level, operation, error) {
+      try {
+        const name = error && typeof error === "object" ? error.name : undefined;
+        const safeName = typeof name === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(name) ? name : typeof error;
+        const method = level === "debug" || name === "AbortError" ? "debug" : "warn";
+        console[method]("pilotdeck.catch", { operation, error: safeName });
+      } catch {
+        try {
+          console.warn("pilotdeck.catch level=warn operation=logging.unavailable");
+        } catch {
+          // No reliable console remains; this terminal guard must not recurse.
+        }
+      }
+    }
+
     // ---- Embedded data (injected by generate_review.py) ----
     /*__EMBEDDED_DATA__*/
 
@@ -668,7 +683,9 @@
           if (data.reviews) {
             for (const r of data.reviews) feedbackMap[r.run_id] = r.feedback;
           }
-        } catch { /* first run, no feedback yet */ }
+        } catch (error) {
+          logCatch("debug", "skillReview.loadFeedback", error);
+        }
       }
 
       document.getElementById("skill-name").textContent = EMBEDDED_DATA.skill_name;
@@ -850,6 +867,7 @@
           container.appendChild(wrapper);
         }
       } catch (err) {
+        logCatch("warn", "skillReview.renderSpreadsheet", err);
         container.textContent = "Error rendering spreadsheet: " + err.message;
       }
     }
@@ -1015,7 +1033,8 @@
         body: JSON.stringify({ reviews, status: "in_progress" }),
       }).then(() => {
         document.getElementById("feedback-status").textContent = "Saved";
-      }).catch(() => {
+      }).catch((error) => {
+        logCatch("debug", "skillReview.autoSave", error);
         // Static mode or server unavailable — no-op on auto-save,
         // feedback will be downloaded on final submit
         document.getElementById("feedback-status").textContent = "Will download on submit";
@@ -1047,7 +1066,8 @@
         body: payload,
       }).then(() => {
         document.getElementById("done-overlay").classList.add("visible");
-      }).catch(() => {
+      }).catch((error) => {
+        logCatch("debug", "skillReview.submitDownloadFallback", error);
         // Server not available (static mode) — download as file
         const blob = new Blob([payload], { type: "application/json" });
         const url = URL.createObjectURL(blob);

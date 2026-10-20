@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { moduleApiError } from './clients';
 
 // The integration owner supplies a facade over the already-authorized module
@@ -33,6 +34,7 @@ export function createPublicCapabilityAdapter({ client, decodeEvents }: {
 }) {
   const call = async (operation: string, input: Record<string, unknown>, signal?: AbortSignal) => {
     try { return await client.call(operation, input, { signal }); } catch (cause) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/public-capability-adapter.ts:35", cause);
       const error = cause as { status?: unknown; code?: unknown; body?: unknown; message?: unknown };
       if (!Number.isInteger(error?.status)) throw cause;
       const adapted = moduleApiError(error.status as number, typeof error.body === 'string' ? error.body : '', typeof error.message === 'string' ? error.message : '');

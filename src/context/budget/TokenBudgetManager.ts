@@ -5,6 +5,7 @@ import {
 } from "../../model/index.js";
 import { countTokens } from "./tokenizer.js";
 import { effectiveInputContextTokens } from "./effectiveContext.js";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type TokenWarningState = "ok" | "warning" | "blocking";
 
@@ -262,7 +263,8 @@ function safeJsonStringify(value: unknown): string {
   if (value === undefined || value === null) return "";
   try {
     return JSON.stringify(value) ?? "";
-  } catch {
+  } catch (error) {
+    logCaughtError("context.token_budget.stringify", error, {}, { expected: true });
     return "";
   }
 }

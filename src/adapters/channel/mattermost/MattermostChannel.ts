@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
 import { MattermostSessionMapper } from "./MattermostSessionMapper.js";
@@ -10,7 +11,8 @@ try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const wsMod = require("ws");
   WebSocketImpl = wsMod.WebSocket ?? wsMod;
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/mattermost/MattermostChannel.callback:13", caughtError, () => typeof globalThis.WebSocket === "function" ? "debug" : "warn", {});
   WebSocketImpl = (globalThis as any).WebSocket;
 }
 
@@ -69,7 +71,8 @@ export class MattermostChannel implements ChannelAdapter {
       const me = (await this.rest("GET", "/users/me")) as { id?: string };
       this.botUserId = me.id ?? null;
     } catch (e) {
-      this.logger?.error?.(`mattermost: token check failed: ${e}`);
+      logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.start:71", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -89,7 +92,7 @@ export class MattermostChannel implements ChannelAdapter {
           this.reconnectTimer = null;
         }
         if (this.ws) {
-          try { this.ws.close(); } catch { /* best effort */ }
+          try { this.ws.close(); } catch (caughtError) { logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.start:92", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
           this.ws = null;
         }
         this.botUserId = null;
@@ -123,7 +126,8 @@ export class MattermostChannel implements ChannelAdapter {
         ws.on("close", onClose);
       }
     } catch (e) {
-      this.logger?.error?.(`mattermost: ws connect failed: ${e}`);
+      logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.openWebSocket:125", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
     }
   }
 
@@ -131,7 +135,8 @@ export class MattermostChannel implements ChannelAdapter {
     let msg: Record<string, unknown>;
     try {
       msg = JSON.parse(raw) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.onWsMessage:134", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return;
     }
 
@@ -143,7 +148,8 @@ export class MattermostChannel implements ChannelAdapter {
     let post: Record<string, unknown>;
     try {
       post = JSON.parse(dataStr) as Record<string, unknown>;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.onWsMessage:146", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return;
     }
 
@@ -167,7 +173,8 @@ export class MattermostChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
         if (confirmation) await this.sendReply({ channelId, rootId }, confirmation);
       } catch (e) {
-        this.logger?.error?.(`mattermost: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.onWsMessage:169", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -193,8 +200,9 @@ export class MattermostChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.onWsMessage:195", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`mattermost: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -251,7 +259,8 @@ export class MattermostChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`mattermost: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.processMessage:253", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -279,7 +288,8 @@ export class MattermostChannel implements ChannelAdapter {
           root_id: ctx.rootId || undefined,
         });
       } catch (e) {
-        this.logger?.error?.(`mattermost: post failed: ${e}`);
+        logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.sendReply:281", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         delivered = false;
       }
     }
@@ -302,7 +312,8 @@ export class MattermostChannel implements ChannelAdapter {
     if (!text) return {};
     try {
       return JSON.parse(text) as unknown;
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.rest:305", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return text;
     }
   }

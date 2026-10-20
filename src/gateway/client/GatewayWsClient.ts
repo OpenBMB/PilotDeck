@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type { GatewayEvent } from "../protocol/types.js";
 import type { GatewayWsClientName, WsEventFrame, WsGatewayMethod, WsHelloOk, WsNotificationFrame, WsResponseFrame } from "../protocol/frames.js";
@@ -75,7 +76,8 @@ export class GatewayWsClient {
     if (this.disconnectError) {
       try {
         handler(this.disconnectError);
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("gateway/client/GatewayWsClient.GatewayWsClient.onDisconnect:78", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         // Disconnect observers must not crash the WebSocket client.
       }
       return;
@@ -100,7 +102,8 @@ export class GatewayWsClient {
       for (const handler of this.disconnectHandlers.splice(0)) {
         try {
           handler(error);
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("gateway/client/GatewayWsClient.GatewayWsClient.connect:103", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
           // Disconnect observers must not crash the WebSocket client.
         }
       }
@@ -186,7 +189,7 @@ export class GatewayWsClient {
       for (const handler of this.notificationHandlers) {
         try {
           handler(frame.name, frame.payload);
-        } catch { /* notification handlers must not crash the client */ }
+        } catch (caughtError) { logCaughtError("gateway/client/GatewayWsClient.GatewayWsClient.handleMessage:189", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* notification handlers must not crash the client */ }
       }
       return;
     }

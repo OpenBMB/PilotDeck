@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 /**
  * Application-owned shutdown composition for a local Gateway process.
  *
@@ -11,6 +12,7 @@ export type LocalGatewayLifecycleBundleOptions = {
   subagentProviders: { dispose(): Promise<void> };
   router?: { shutdown(): Promise<void> };
   registry: {
+    stopBackgroundSubagents?(): Promise<void>;
     disposeSessionMcpRuntimes(): Promise<void>;
     disposeProjectRuntimes(): Promise<void>;
   };
@@ -46,10 +48,15 @@ export class LocalGatewayLifecycleBundle {
       "[pilotdeck] failed to dispose local Gateway:",
       () => this.options.gateway.dispose?.("local_gateway_disposed"),
     );
+    const backgroundDrain = this.disposeStep(
+      "[pilotdeck] failed to stop background subagents:",
+      () => this.options.registry.stopBackgroundSubagents?.(),
+    );
     await this.disposeStep(
       "[pilotdeck] failed to dispose continuable subagents:",
       () => this.options.subagentManager.dispose("local_gateway_disposed"),
     );
+    await backgroundDrain;
     await this.disposeStep(
       "[pilotdeck] failed to dispose subagent providers:",
       () => this.options.subagentProviders.dispose(),
@@ -83,7 +90,7 @@ export class LocalGatewayLifecycleBundle {
     try {
       await dispose();
     } catch (error) {
-      this.options.warn(message, error);
+      logCaughtError("cli/LocalGatewayLifecycleBundle.ts:92", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.options.warn(message, error) });
     }
   }
 }

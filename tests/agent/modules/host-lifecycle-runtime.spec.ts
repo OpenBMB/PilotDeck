@@ -73,3 +73,19 @@ test("host lifecycle consumer rejects malformed host dispatch results", async ()
     /invalid dispatch result/,
   );
 });
+
+test("host lifecycle consumer forwards a matching trusted execution envelope", async () => {
+  let request: Record<string, unknown> | undefined;
+  const runtime = createHostLifecycleRuntime(async input => {
+    request = input as unknown as Record<string, unknown>;
+    return { kind: "response", messageId: "response", inReplyTo: "call", ok: true,
+      payload: { result: { effects: [], messages: [], events: [], blockingErrors: [], nonBlockingErrors: [] } } };
+  }, { runId: "run-1", operationId: "operation-1", idempotencyKey: "parent-key" }, () => "1");
+  await runtime.dispatch({ event: "PreModelRequest", baseInput: { sessionId: "session", transcriptPath: "", cwd: "/workspace" },
+    execution: { sessionId: "session", turnId: "turn", runId: "run-1", operationId: "operation-1", idempotencyKey: "parent-key" } });
+  assert.equal(request?.runId, "run-1");
+  assert.equal(request?.operationId, "operation-1");
+  assert.equal(request?.idempotencyKey, "parent-key");
+  await assert.rejects(runtime.dispatch({ event: "PreModelRequest", baseInput: { sessionId: "session", transcriptPath: "", cwd: "/workspace" },
+    execution: { sessionId: "session", turnId: "turn", runId: "run-1", operationId: "other-operation" } }), /does not match/);
+});

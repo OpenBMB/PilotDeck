@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./utils/catchLog.js";
 /** Debounce file events without losing changes that arrive during a scan. */
 export function createProjectUpdateScheduler({ scan, publish, onError, debounceMs = 300 }) {
     let timer = null;
@@ -14,6 +15,7 @@ export function createProjectUpdateScheduler({ scan, publish, onError, debounceM
             const snapshot = await scan();
             if (!disposed) publish(snapshot, change);
         } catch (error) {
+      logUiServerCatch("ui.ui/server/projectUpdateScheduler.js:16", error);
             if (!disposed) onError(error);
         } finally {
             running = false;

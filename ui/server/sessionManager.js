@@ -1,6 +1,7 @@
 import { promises as fs } from 'fs';
 import path from 'path';
 import os from 'os';
+import { logUiServerCatch } from './utils/catchLog.js';
 
 class SessionManager {
   constructor() {
@@ -20,7 +21,7 @@ class SessionManager {
     try {
       await fs.mkdir(this.sessionsDir, { recursive: true });
     } catch (error) {
-      // console.error('Error creating sessions directory:', error);
+      logUiServerCatch('ui.ui/server/sessionManager.js:initSessionsDir', error);
     }
   }
 
@@ -151,7 +152,7 @@ class SessionManager {
       const filePath = this._safeFilePath(sessionId);
       await fs.writeFile(filePath, JSON.stringify(session, null, 2));
     } catch (error) {
-      // console.error('Error saving session:', error);
+      logUiServerCatch('ui.ui/server/sessionManager.js:saveSession', error);
     }
   }
 
@@ -176,7 +177,7 @@ class SessionManager {
 
             this.sessions.set(session.id, session);
           } catch (error) {
-            // console.error(`Error loading session ${file}:`, error);
+            logUiServerCatch('ui.ui/server/sessionManager.js:loadSession', error);
           }
         }
       }
@@ -187,7 +188,7 @@ class SessionManager {
         if (oldestKey) this.sessions.delete(oldestKey);
       }
     } catch (error) {
-      // console.error('Error loading sessions:', error);
+      logUiServerCatch('ui.ui/server/sessionManager.js:loadSessions', error);
     }
   }
 
@@ -199,7 +200,7 @@ class SessionManager {
       const filePath = this._safeFilePath(sessionId);
       await fs.unlink(filePath);
     } catch (error) {
-      // console.error('Error deleting session file:', error);
+      logUiServerCatch('ui.ui/server/sessionManager.js:deleteSession', error);
     }
   }
 

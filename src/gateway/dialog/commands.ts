@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { readFile, readdir } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -102,13 +103,13 @@ function toExtensionCommands(
 async function scanMarkdown(root: string, namespace: string, type: string): Promise<CommandListItem[]> {
   const output: CommandListItem[] = [];
   async function walk(dir: string): Promise<void> {
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const entries = await readdir(dir, { withFileTypes: true }).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/commands.scanMarkdown.walk.entries:105", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) await walk(path);
       else if (entry.isFile() && entry.name.endsWith(".md")) {
-        const source = await readFile(path, "utf8").catch(() => "");
+        const source = await readFile(path, "utf8").catch((caughtError: unknown) => { logCaughtError("gateway/dialog/commands.scanMarkdown.walk.source:111", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ""; });
         const metadata = frontmatter(source);
         const rel = relative(root, path).split(sep).join("/");
         output.push({
@@ -122,12 +123,12 @@ async function scanMarkdown(root: string, namespace: string, type: string): Prom
   await walk(root); return output;
 }
 async function scanSkills(root: string, namespace: string): Promise<CommandListItem[]> {
-  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const entries = await readdir(root, { withFileTypes: true }).catch((caughtError: unknown) => { logCaughtError("gateway/dialog/commands.scanSkills.entries:125", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return []; });
   const output: CommandListItem[] = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue;
     const path = join(root, entry.name, "SKILL.md");
-    const source = await readFile(path, "utf8").catch(() => undefined); if (!source) continue;
+    const source = await readFile(path, "utf8").catch((caughtError: unknown) => { logCaughtError("gateway/dialog/commands.scanSkills.source:130", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; }); if (!source) continue;
     const metadata = frontmatter(source);
     output.push({ name: `/${entry.name}`, namespace, type: "skill", path, relativePath: `${entry.name}/SKILL.md`, description: typeof metadata.description === "string" ? metadata.description : firstContentLine(source), metadata });
   }
@@ -135,7 +136,7 @@ async function scanSkills(root: string, namespace: string): Promise<CommandListI
 }
 function frontmatter(source: string): Record<string, unknown> {
   const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(source); if (!match) return {};
-  try { const parsed = parseYaml(match[1]); return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {}; } catch { return {}; }
+  try { const parsed = parseYaml(match[1]); return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {}; } catch (caughtError) { logCaughtError("gateway/dialog/commands.frontmatter:138", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return {}; }
 }
 function firstContentLine(source: string): string { return source.replace(/^---[\s\S]*?---\s*/, "").split(/\r?\n/).find((line) => line.trim())?.replace(/^#+\s*/, "").trim() ?? ""; }
 function dedupe(items: CommandListItem[]): CommandListItem[] { const seen = new Set<string>(); return items.filter((item) => !seen.has(item.name) && Boolean(seen.add(item.name))); }
@@ -146,4 +147,4 @@ function commandMatches(item: CommandListItem, query: string): MatchRange[] {
 }
 function match(field: string, value: string, query: string): MatchRange[] { const lower = value.toLocaleLowerCase(); const result: MatchRange[] = []; let from = 0; while (from <= lower.length - query.length) { const start = lower.indexOf(query, from); if (start < 0) break; result.push({ field, start, end: start + query.length }); from = start + Math.max(1, query.length); } return result; }
 function cleanMatches<T extends CommandListItem & { matches: MatchRange[] }>(item: T): CommandListItem { const { matches, ...rest } = item; return matches.length ? { ...rest, matches } : rest; }
-function decodeCursor(value: string | undefined, signature: string): number { if (!value) return 0; try { const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")); if (!Number.isInteger(parsed.offset) || parsed.offset < 0 || parsed.signature !== signature) throw new Error(); return parsed.offset; } catch { throw new DialogGatewayError("INVALID_CURSOR", "cursor is invalid or does not match the query."); } }
+function decodeCursor(value: string | undefined, signature: string): number { if (!value) return 0; try { const parsed = JSON.parse(Buffer.from(value, "base64url").toString("utf8")); if (!Number.isInteger(parsed.offset) || parsed.offset < 0 || parsed.signature !== signature) throw new Error(); return parsed.offset; } catch (caughtError) { logCaughtError("gateway/dialog/commands.decodeCursor:149", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); throw new DialogGatewayError("INVALID_CURSOR", "cursor is invalid or does not match the query."); } }

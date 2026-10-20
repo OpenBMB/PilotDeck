@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { parseDocument } from "yaml";
 
 import type { StaffDeckSopBundle } from "./types.js";
+import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 
 /** Loads a deployment-owned SOP definition bundle before a session starts. */
 export function loadStaffDeckSopDefinitions(path: string): StaffDeckSopBundle {
@@ -13,6 +14,7 @@ export function loadStaffDeckSopDefinitions(path: string): StaffDeckSopBundle {
   try {
     source = readFileSync(path, "utf8");
   } catch (error) {
+    logLoopCatch("staffdeck-sop:definitions-read", error, "warn", { path });
     throw new Error(`Failed to read StaffDeck SOP definitions at ${path}: ${messageOf(error)}`);
   }
 

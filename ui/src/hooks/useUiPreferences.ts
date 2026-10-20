@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useEffect, useReducer, useRef } from 'react';
 
 type UiPreferences = {
@@ -72,7 +73,8 @@ const readLegacyPreference = (key: UiPreferenceKey, fallback: boolean): boolean 
     // Supports values written by both JSON.stringify and plain strings.
     const parsed = JSON.parse(raw);
     return parseBoolean(parsed, fallback);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useUiPreferences.ts:75", __pilotdeckCaught);
     return fallback;
   }
 };
@@ -96,7 +98,8 @@ const readInitialPreferences = (storageKey: string): UiPreferences => {
         }, { ...DEFAULTS });
       }
     }
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useUiPreferences.ts:99", __pilotdeckCaught);
     // Fall back to legacy keys when unified key is missing or invalid.
   }
 
@@ -192,7 +195,8 @@ export function useUiPreferences(storageKey = 'uiPreferences') {
       try {
         const parsed = JSON.parse(event.newValue);
         applyExternalUpdate(parsed);
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useUiPreferences.ts:195", __pilotdeckCaught);
         // Ignore malformed storage updates.
       }
     };

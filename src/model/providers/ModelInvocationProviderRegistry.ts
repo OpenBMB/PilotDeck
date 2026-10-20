@@ -7,11 +7,14 @@ import type {
   ModelConfig,
   ModelProtocol,
   ProviderConfig,
+  CanonicalUsageMode,
 } from "../protocol/canonical.js";
 import type { ModelCapabilities } from "../protocol/capabilities.js";
 import { ModelConfigError, ModelRequestError } from "../protocol/errors.js";
 import type { MultimodalConstraints } from "../protocol/multimodal.js";
 import { complete, streamModel, type ModelRuntimeOptions } from "../streaming/streamModel.js";
+import { logCatch } from "../../telemetry/catchLog.js";
+import { copySupportedUsageModes, NATIVE_SUPPORTED_USAGE_MODES } from "../streaming/usageMode.js";
 
 /**
  * DSH-style LLM provider Definition for one configured provider route.
@@ -28,6 +31,7 @@ export type ModelInvocationProvider = {
   getMultimodal(modelId: string): MultimodalConstraints;
   getProviderProtocol(): ModelProtocol;
   getProviderBaseUrl(): string | undefined;
+  getSupportedUsageModes?(): readonly CanonicalUsageMode[] | undefined;
   dispose?(): void | Promise<void>;
 };
 
@@ -73,6 +77,7 @@ type ProviderEntry = {
  */
 export class ModelInvocationProviderRegistry {
   private readonly entries = new Map<string, ProviderEntry>();
+  private readonly retiringEntries = new Set<ProviderEntry>();
   private nextGeneration = 1;
   private disposed = false;
   private disposePromise?: Promise<void>;
@@ -101,7 +106,10 @@ export class ModelInvocationProviderRegistry {
     const retired = previous ? this.retire(previous) : undefined;
     // Replacement is intentionally non-blocking. Keep a rejection observed
     // until the composition owner explicitly awaits `retired`.
-    void retired?.catch(() => undefined);
+    void retired?.catch((error) => {
+      logCatch("warn", "model.provider_registry.retired_drain", error, { providerId: provider.providerId });
+      return undefined;
+    });
     return { registration: this.registration(replacement), ...(retired ? { retired } : {}) };
   }
 
@@ -138,18 +146,56 @@ export class ModelInvocationProviderRegistry {
 
   stream(request: CanonicalModelRequest, options?: ModelRuntimeOptions): AsyncIterable<CanonicalModelEvent> {
     const lease = this.acquire(request.provider);
-    return (async function* () {
+    try {
+      this.assertUsageAdmission(lease, options);
+    } catch (error) {
+      lease.release();
+      logCatch("debug", "model.provider_registry.usage_admission", error, { providerId: request.provider });
+      throw error;
+    }
+    let started = false;
+    const release = () => {
+      options?.signal?.removeEventListener("abort", onAbort);
+      lease.release();
+    };
+    const onAbort = () => {
+      if (!started) release();
+    };
+    const iterator = (async function* () {
       try {
         yield* lease.provider.stream(request, options);
       } finally {
-        lease.release();
+        release();
       }
     })();
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options?.signal?.aborted) onAbort();
+    const leasedIterator = {
+      [Symbol.asyncIterator]() { return this; },
+      async next() {
+        if (!started && options?.signal?.aborted) {
+          release();
+          options.signal.throwIfAborted();
+        }
+        started = true;
+        return iterator.next();
+      },
+      async return() {
+        if (!started) release();
+        return iterator.return();
+      },
+      async throw(error: unknown) {
+        if (!started) release();
+        return iterator.throw(error);
+      },
+    } satisfies AsyncIterableIterator<CanonicalModelEvent>;
+    return leasedIterator;
   }
 
   async complete(request: CanonicalModelRequest, options?: ModelRuntimeOptions): Promise<CanonicalModelResponse> {
     const lease = this.acquire(request.provider);
     try {
+      this.assertUsageAdmission(lease, options);
       return await lease.provider.complete(request, options);
     } finally {
       lease.release();
@@ -181,6 +227,22 @@ export class ModelInvocationProviderRegistry {
     return entry?.state === "active" ? entry.generation : undefined;
   }
 
+  getSupportedUsageModes(providerId: string, expectedGeneration?: number): readonly CanonicalUsageMode[] | undefined {
+    const entry = this.entries.get(providerId);
+    if (!entry || entry.state !== "active" || (expectedGeneration !== undefined && entry.generation !== expectedGeneration)) return undefined;
+    const modes = copySupportedUsageModes(entry.provider.getSupportedUsageModes?.());
+    return this.entries.get(providerId) === entry && entry.state === "active" ? modes : undefined;
+  }
+
+  private assertUsageAdmission(lease: ModelInvocationProviderLease, options?: ModelRuntimeOptions): void {
+    if (options?.expectedProviderGeneration !== undefined && lease.generation !== options.expectedProviderGeneration) {
+      throw new ModelRequestError("prepared_provider_replaced", "The selected model provider generation is no longer active.");
+    }
+    if (options?.usageMode && !copySupportedUsageModes(lease.provider.getSupportedUsageModes?.())?.includes(options.usageMode)) {
+      throw new ModelRequestError("model_usage_mode_unsupported", "The leased model provider does not declare the selected usage mode.");
+    }
+  }
+
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
@@ -189,7 +251,7 @@ export class ModelInvocationProviderRegistry {
   }
 
   private async finishDispose(): Promise<void> {
-    const entries = [...this.entries.values()];
+    const entries = [...new Set([...this.entries.values(), ...this.retiringEntries])];
     this.entries.clear();
     const results = await Promise.allSettled(entries.map((entry) => this.retire(entry)));
     const failures = results
@@ -233,10 +295,15 @@ export class ModelInvocationProviderRegistry {
   private retire(entry: ProviderEntry): Promise<void> {
     if (entry.disposePromise) return entry.disposePromise;
     entry.state = "retiring";
+    this.retiringEntries.add(entry);
     entry.disposePromise = (async () => {
       try {
         await this.whenDrained(entry);
         await entry.provider.dispose?.();
+        this.retiringEntries.delete(entry);
+      } catch (error) {
+        logCatch("warn", "model.provider_registry.dispose", error, { providerId: entry.provider.providerId });
+        throw error;
       } finally {
         entry.state = "disposed";
       }
@@ -285,6 +352,7 @@ export function createNativeModelInvocationProvider(
   };
   return {
     providerId: provider.id,
+    getSupportedUsageModes: () => NATIVE_SUPPORTED_USAGE_MODES,
     stream: (request, callOptions) => streamModel(request, config, { ...options, ...callOptions }),
     complete: (request, callOptions) => complete(request, config, { ...options, ...callOptions }),
     getCapabilities: (modelId) => getModel(modelId).capabilities,
@@ -308,6 +376,8 @@ export function createModelRuntimeFromProviderRegistry(
     getMultimodal: (providerId, modelId) => registry.getMultimodal(providerId, modelId),
     getProviderProtocol: (providerId) => registry.getProviderProtocol(providerId),
     getProviderBaseUrl: (providerId) => registry.getProviderBaseUrl(providerId),
+    getProviderGeneration: (providerId) => registry.getProviderGeneration(providerId),
+    getSupportedUsageModes: (providerId, expectedGeneration) => registry.getSupportedUsageModes(providerId, expectedGeneration),
   };
 }
 

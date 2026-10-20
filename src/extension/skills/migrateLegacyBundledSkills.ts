@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -108,6 +109,7 @@ export function migrateLegacyBundledSkillCopies(
           matched: matchesCurrent ? "current" : "legacy",
         });
       } catch (error) {
+        logCaughtError("extension/skills/migrateLegacyBundledSkills.migrateLegacyBundledSkillCopies:110", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         report.failures.push({
           slug,
           sourcePath,
@@ -125,6 +127,7 @@ export function migrateLegacyBundledSkillCopies(
       mkdirSync(pilotHome, { recursive: true });
       writeFileSync(completionMarker, "completed\n", "utf8");
     } catch (error) {
+      logCaughtError("extension/skills/migrateLegacyBundledSkills.migrateLegacyBundledSkillCopies:127", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       report.failures.push({
         slug: "__migration__",
         sourcePath: completionMarker,
@@ -141,7 +144,8 @@ function hasBundledSkills(root: string): boolean {
     return readdirSync(root, { withFileTypes: true }).some(
       (entry) => entry.isDirectory() && existsSync(join(root, entry.name, "SKILL.md")),
     );
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/skills/migrateLegacyBundledSkills.hasBundledSkills:144", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return false;
   }
 }

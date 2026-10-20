@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { AlwaysOnError } from "../protocol/errors.js";
 import type { WorkspaceHandle } from "../protocol/types.js";
 import type { WorkspaceProvider, WorkspacePrepareInput } from "./WorkspaceProvider.js";
@@ -25,7 +26,8 @@ export class WorkspaceProviderRegistry {
         if (await provider.isApplicable(projectRoot)) {
           return provider;
         }
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/always-on/workspace/WorkspaceProviderRegistry.ts:28 WorkspaceProviderRegistry.resolve", caughtError, {  });
         // ignore: try the next provider.
       }
     }

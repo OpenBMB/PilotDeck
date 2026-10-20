@@ -32,6 +32,15 @@ export class ObservationBuffer implements RuntimeObservationSink {
     }
   }
 
+  async deliver(record: RuntimeRecord): Promise<void> {
+    if (this.records.length >= this.capacity) {
+      throw Object.assign(new Error("Observation buffer capacity exceeded."), {
+        code: "OBSERVATION_BUFFER_CAPACITY_EXCEEDED",
+      });
+    }
+    this.records.push(structuredClone(record));
+  }
+
   snapshot(): { records: RuntimeRecord[]; gaps: ObservationGap[]; historyLost: boolean } {
     return structuredClone({ records: this.records, gaps: this.gaps, historyLost: this.historyLost });
   }

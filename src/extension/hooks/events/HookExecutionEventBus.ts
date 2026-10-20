@@ -1,4 +1,5 @@
 import type { PilotDeckHookEvent } from "../protocol/events.js";
+import { logCaughtError } from "../../../composition/catchLogging.js";
 
 export type PilotDeckHookExecutionEvent =
   | {
@@ -59,9 +60,11 @@ export class HookExecutionEventBus {
       try {
         subscription.handle(event);
       } catch (error) {
+        logCaughtError("hook.event.subscriber", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: event.sessionId });
         try {
           this.options.onSubscriberError?.(error, event);
-        } catch {
+        } catch (diagnosticError) {
+          logCaughtError("hook.event.diagnosticObserver", diagnosticError, () => diagnosticError instanceof Error && (diagnosticError.name === "AbortError" || diagnosticError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: event.sessionId });
           // A diagnostic observer is never part of hook execution semantics.
         }
       }

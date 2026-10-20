@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 import { useState, useEffect } from 'react';
 import { version } from '../../package.json';
 import { ReleaseInfo } from '../types/sharedTypes';
@@ -37,7 +38,8 @@ export const useVersionCheck = (owner: string, repo: string) => {
         if (data.installMode === 'npm' || data.installMode === 'git') {
           setInstallMode(data.installMode);
         }
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/hooks/useVersionCheck.ts:40", __pilotdeckCaught);
         // Default to git on error
       }
     };

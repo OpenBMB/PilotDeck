@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import type { WorkspaceType } from '../types';
 
 const SSH_PREFIXES = ['git@', 'ssh://'];
@@ -16,7 +17,8 @@ export const shouldShowGithubAuthentication = (
   try {
     const parsed = new URL(githubUrl.trim());
     return parsed.protocol === 'https:' && parsed.hostname.toLowerCase() === 'github.com';
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/project-creation-wizard/utils/pathUtils.ts:19", __pilotdeckCaught);
     return false;
   }
 };

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import type { ChatMessage } from '../chat/types/types';
 import { getToolConfig, shouldHideToolResult } from '../chat/tools/configs/toolConfigs';
 
@@ -42,7 +43,8 @@ function parseToolPayload(value: unknown): unknown {
   if (!trimmed) return value;
   try {
     return JSON.parse(trimmed);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/chatHistorySearchUtils.ts:45", __pilotdeckCaught);
     return value;
   }
 }
@@ -55,7 +57,8 @@ function callToolDisplayGetter<T>(
   if (typeof getter !== 'function') return undefined;
   try {
     return getter(value, helpers);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat-v2/chatHistorySearchUtils.ts:58", __pilotdeckCaught);
     return undefined;
   }
 }

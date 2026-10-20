@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { useTranslation } from 'react-i18next';
 import React from 'react';
 
@@ -18,7 +19,8 @@ function stringifyTaskContent(content: unknown): string {
   if (content === undefined || content === null) return '';
   try {
     return typeof content === 'object' ? JSON.stringify(content, null, 2) : String(content);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/ContentRenderers/TaskListContent.tsx:21", __pilotdeckCaught);
     return String(content);
   }
 }

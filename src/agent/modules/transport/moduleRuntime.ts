@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import {
   MODULE_PROTOCOL_VERSION,
   validateModuleMessage,
@@ -18,15 +19,18 @@ type OperationRecord = {
   streamSequences: Map<string, number>;
 };
 
+type RetiredOperationIdentity = Pick<ModuleOperationSnapshot, "runId" | "operationId" | "requestIds">;
+
 /** Host-owned operation state and stream de-duplication for direct adapters. */
 export class ModuleOperationHost {
-  private readonly operations = new Map<string, OperationRecord>();
+  private readonly operations = new Map<string, OperationRecord | RetiredOperationIdentity>();
 
   constructor(private readonly now: () => Date = () => new Date()) {}
 
   accept(request: Pick<ModuleExecuteRequest, "runId" | "operationId" | "requestId">): ModuleOperationSnapshot {
     const existing = this.operations.get(request.operationId);
     if (existing) {
+      if (!("snapshot" in existing)) throw new Error("OPERATION_EXPIRED");
       if (existing.snapshot.runId !== request.runId) throw new Error("OPERATION_RUN_MISMATCH");
       if (!existing.snapshot.requestIds.includes(request.requestId)) existing.snapshot.requestIds.push(request.requestId);
       existing.snapshot.state = existing.snapshot.state === "pending" ? "running" : existing.snapshot.state;
@@ -107,12 +111,37 @@ export class ModuleOperationHost {
 
   status(operationId: string): ModuleOperationSnapshot | undefined {
     const record = this.operations.get(operationId);
-    return record ? cloneSnapshot(record.snapshot) : undefined;
+    return record && "snapshot" in record ? cloneSnapshot(record.snapshot) : undefined;
+  }
+
+  get size(): number { return this.operations.size; }
+
+  retiredIdentity(operationId: string): RetiredOperationIdentity | undefined {
+    const record = this.operations.get(operationId);
+    return record && !("snapshot" in record) ? { ...record, requestIds: [...record.requestIds] } : undefined;
+  }
+
+  hasRetiredRequest(requestId: string): boolean {
+    for (const record of this.operations.values()) {
+      if (!("snapshot" in record) && record.requestIds.includes(requestId)) return true;
+    }
+    return false;
+  }
+
+  retire(operationId: string): void {
+    const record = this.require(operationId);
+    if (!record.snapshot.outcome) throw new Error(`OPERATION_NOT_TERMINAL:${operationId}`);
+    const { runId, requestIds } = record.snapshot;
+    this.operations.set(operationId, { operationId, runId, requestIds: [...requestIds] });
+  }
+
+  clear(): void {
+    this.operations.clear();
   }
 
   private require(operationId: string): OperationRecord {
     const record = this.operations.get(operationId);
-    if (!record) throw new Error(`UNKNOWN_OPERATION:${operationId}`);
+    if (!record || !("snapshot" in record)) throw new Error(`UNKNOWN_OPERATION:${operationId}`);
     return record;
   }
 }
@@ -234,6 +263,7 @@ export class InProcessModuleAdapter {
           payload,
         };
       } catch (error) {
+        logCaughtError("agent/modules/transport/moduleRuntime.InProcessModuleAdapter.execute:264", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: request?.sessionId, turnId: request?.turnId, runId: request?.runId, operationId: request?.operationId, requestId: request?.requestId, messageId: request?.messageId }));
         this.host.recordFinal(request.operationId, request.requestId, "failed");
         yield {
           kind: "response",
@@ -310,6 +340,7 @@ export class InProcessModuleAdapter {
         yield event;
       }
     } catch (error) {
+      logCaughtError("agent/modules/transport/moduleRuntime.InProcessModuleAdapter.execute:340", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: request?.sessionId, turnId: request?.turnId, runId: request?.runId, operationId: request?.operationId, requestId: request?.requestId, messageId: request?.messageId }));
       this.host.recordFinal(request.operationId, request.requestId, "failed");
       yield {
         kind: "error",
@@ -325,7 +356,8 @@ export class InProcessModuleAdapter {
     let snapshot: ModuleOperationSnapshot;
     try {
       snapshot = this.host.requestCancel(request.operationId);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("agent/modules/transport/moduleRuntime.InProcessModuleAdapter.cancel:356", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: request?.runId, operationId: request?.operationId, requestId: request?.requestId, messageId: request?.messageId }));
       return {
         kind: "response",
         messageId: this.nextId("cancel"),

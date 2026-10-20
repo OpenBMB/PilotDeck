@@ -1,5 +1,7 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
 import type { AgentTranscriptWriter } from "../transcript/TranscriptWriter.js";
 import type { SessionMetadataValue } from "../transcript/TranscriptEntry.js";
+import { snapshotCandidate } from "./snapshotCandidate.js";
 
 export type SessionMetadataStoreOptions = {
   transcript: AgentTranscriptWriter;
@@ -10,6 +12,8 @@ export type SessionMetadataStoreOptions = {
 export class SessionMetadataStore {
   private readonly now: () => Date;
   private metadata: SessionMetadataValue = {};
+  private writeTail: Promise<void> = Promise.resolve();
+  private closed = false;
 
   constructor(private readonly options: SessionMetadataStoreOptions) {
     this.now = options.now ?? (() => new Date());
@@ -28,22 +32,19 @@ export class SessionMetadataStore {
     turnId = "metadata",
     provenance: Pick<SessionMetadataValue, "titleProviderId" | "titleModel" | "titleMessageSequences"> = {},
   ): Promise<void> {
-    if (this.metadata.title) {
-      // A custom title is the durable user pin. Keep its source semantics
-      // intact even if a previously-started provider finishes late.
-      await this.record(turnId, {
-        aiTitle,
-        ...provenance,
-        updatedAt: this.now().toISOString(),
+    const candidate = snapshotCandidate({ aiTitle, ...provenance, updatedAt: this.now().toISOString() });
+    await this.enqueue(async () => {
+      if (this.metadata.title) {
+        // A custom title is the durable user pin. Keep its source semantics
+        // intact even if a previously-started provider finishes late.
+        await this.persist(turnId, candidate);
+        return;
+      }
+      await this.persist(turnId, {
+        ...candidate,
+        titleSource: candidate.titleProviderId ? "provider" : "fallback",
+        titleSourceTurnId: turnId,
       });
-      return;
-    }
-    await this.record(turnId, {
-      aiTitle,
-      titleSource: provenance.titleProviderId ? "provider" : "fallback",
-      titleSourceTurnId: turnId,
-      ...provenance,
-      updatedAt: this.now().toISOString(),
     });
   }
 
@@ -68,7 +69,7 @@ export class SessionMetadataStore {
    * the replayed metadata.
    */
   restoreFromReplay(metadata: SessionMetadataValue): void {
-    this.metadata = mergeMetadata(this.metadata, metadata);
+    this.metadata = mergeMetadata(this.metadata, snapshotCandidate(metadata));
   }
 
   /**
@@ -78,27 +79,46 @@ export class SessionMetadataStore {
    * entire file. Legacy calls this `reAppendSessionMetadata()`.
    */
   async reappendTail(turnId = "metadata-reappend"): Promise<void> {
-    const snapshot = this.getSnapshot();
-    const hasValues = Object.values(snapshot).some((value) => value !== undefined);
-    if (!hasValues) {
-      return;
-    }
-    if (!this.options.transcript.recordSessionMetadata) {
-      return;
-    }
-    await this.options.transcript.recordSessionMetadata(
-      this.options.sessionId,
-      turnId,
-      { ...snapshot, isSnapshot: true, updatedAt: this.now().toISOString() },
-    );
+    await this.enqueue(async () => {
+      const snapshot = this.getSnapshot();
+      const hasValues = Object.values(snapshot).some((value) => value !== undefined);
+      if (!hasValues) {
+        return;
+      }
+      if (!this.options.transcript.recordSessionMetadata) {
+        return;
+      }
+      await this.options.transcript.recordSessionMetadata(
+        this.options.sessionId,
+        turnId,
+        { ...snapshot, isSnapshot: true, updatedAt: this.now().toISOString() },
+      );
+    });
   }
 
   async record(turnId: string, metadata: SessionMetadataValue): Promise<void> {
+    const candidate = snapshotCandidate(metadata);
+    await this.enqueue(() => this.persist(turnId, candidate));
+  }
+
+  private async persist(turnId: string, candidate: SessionMetadataValue): Promise<void> {
     if (!this.options.transcript.recordSessionMetadata) {
       throw new Error("Transcript writer does not support session metadata entries.");
     }
-    await this.options.transcript.recordSessionMetadata(this.options.sessionId, turnId, metadata);
-    this.metadata = mergeMetadata(this.metadata, metadata);
+    await this.options.transcript.recordSessionMetadata(this.options.sessionId, turnId, candidate);
+    this.metadata = mergeMetadata(this.metadata, candidate);
+  }
+
+  private enqueue(operation: () => Promise<void>): Promise<void> {
+    if (this.closed) return Promise.reject(new Error("Session metadata store is closed"));
+    const write = this.writeTail.then(operation);
+    this.writeTail = write.catch((caughtError: unknown) => { logCaughtError("src/session/metadata/SessionMetadataStore.ts:114 SessionMetadataStore.enqueue", caughtError, { sessionId: this.options.sessionId }); return undefined; });
+    return write;
+  }
+
+  close(): Promise<void> {
+    this.closed = true;
+    return this.writeTail;
   }
 }
 
@@ -112,10 +132,6 @@ export function mergeMetadata(first: SessionMetadataValue, second: SessionMetada
 }
 
 function cloneMetadata(metadata: SessionMetadataValue): SessionMetadataValue {
-  return {
-    ...metadata,
-    linkedPullRequest: metadata.linkedPullRequest ? { ...metadata.linkedPullRequest } : undefined,
-    ...(metadata.titleModel ? { titleModel: { ...metadata.titleModel } } : {}),
-    ...(metadata.titleMessageSequences ? { titleMessageSequences: [...metadata.titleMessageSequences] } : {}),
-  };
+  const snapshot = structuredClone(metadata);
+  return { ...snapshot, linkedPullRequest: snapshot.linkedPullRequest };
 }

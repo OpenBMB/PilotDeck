@@ -1,5 +1,7 @@
 import type { AgentSteerMessage, AgentSteerResult, AgentCancelSteerResult } from "../protocol/steer.js";
 import type { InboxMutationDraft } from "./AgentSessionEventRecorder.js";
+import { isDeepStrictEqual } from "node:util";
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 
 export type SteerMailboxOptions = {
   recordMutation?: (turnId: string, mutation: InboxMutationDraft) => void | Promise<void>;
@@ -15,6 +17,7 @@ export class SteerMailbox {
   private open = false;
   private readonly pending: PendingSteer[] = [];
   private readonly seenItemIds = new Set<string>();
+  private readonly inputs = new Map<string, AgentSteerMessage>();
   private readonly cancelledItemIds = new Set<string>();
   private mutationTail: Promise<void> = Promise.resolve();
 
@@ -25,21 +28,26 @@ export class SteerMailbox {
     this.open = true;
     this.pending.splice(0);
     this.seenItemIds.clear();
+    this.inputs.clear();
     this.cancelledItemIds.clear();
   }
 
   enqueue(turnId: string, input: AgentSteerMessage): Promise<AgentSteerResult> {
+    input = structuredClone(input);
     return this.serialize(async () => {
       const rejected = this.validateActiveTurn(turnId);
       if (rejected) return { accepted: false, reason: rejected };
       if (this.cancelledItemIds.has(input.itemId)) return { accepted: false, reason: "cancelled" };
-      if (this.seenItemIds.has(input.itemId)) return { accepted: true };
+      if (this.seenItemIds.has(input.itemId)) {
+        if (!isDeepStrictEqual(this.inputs.get(input.itemId), input)) throw new Error("Steer item payload conflict");
+        return { accepted: true };
+      }
 
       await this.record(turnId, {
         mutation: "insert",
         itemId: input.itemId,
-        message: input.message,
-        ...(input.allowedReadFiles ? { allowedReadFiles: input.allowedReadFiles } : {}),
+        message: structuredClone(input.message),
+        ...(input.allowedReadFiles ? { allowedReadFiles: [...input.allowedReadFiles] } : {}),
       });
 
       if (!this.open || this.turnId !== turnId) {
@@ -52,6 +60,7 @@ export class SteerMailbox {
       }
 
       this.seenItemIds.add(input.itemId);
+      this.inputs.set(input.itemId, structuredClone(input));
       this.pending.push({ ...input, state: "pending" });
       return { accepted: true };
     });
@@ -142,6 +151,7 @@ export class SteerMailbox {
     this.turnId = undefined;
     const remaining = this.pending.splice(0).map(toSteerMessage);
     this.seenItemIds.clear();
+    this.inputs.clear();
     this.cancelledItemIds.clear();
     return remaining;
   }
@@ -176,16 +186,19 @@ export class SteerMailbox {
     const result = this.mutationTail.then(operation);
     this.mutationTail = result.then(
       () => undefined,
-      () => undefined,
+      (error) => {
+        logCaughtError("agent.session.steer_mailbox.mutation_tail", error, { turnId: this.turnId }, { expected: false });
+        return undefined;
+      },
     );
     return result;
   }
 }
 
 function toSteerMessage(entry: PendingSteer): AgentSteerMessage {
-  return {
+  return structuredClone({
     itemId: entry.itemId,
     message: entry.message,
     ...(entry.allowedReadFiles ? { allowedReadFiles: entry.allowedReadFiles } : {}),
-  };
+  });
 }

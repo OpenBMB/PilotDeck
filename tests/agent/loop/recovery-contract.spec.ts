@@ -421,6 +421,17 @@ test("natural completion reads the clock after the finish status callback", asyn
   assert.deepEqual(f.order.slice(-3), ["status", "capture:false", "turn_completed"]);
 });
 
+test("assistant event, Context and final result retain the saved timeline", async () => {
+  const f = fixture({ response: () => done });
+  const run = await f.run();
+  const event = run.events.find(event => event.type === "assistant_message");
+  assert.ok(event?.type === "assistant_message");
+  assert.ok(f.durable[0].content[0].timeline);
+  assert.deepEqual(event.message, f.durable[0]);
+  assert.deepEqual(run.messages.at(-1), f.durable[0]);
+  assert.deepEqual(run.result.finalMessage, f.durable[0]);
+});
+
 test("recovery stages consume replacement windows and the latest final message", async t => {
   const first: CanonicalMessage = { role: "user", content: [{ type: "text", text: "first replacement" }] };
   const second: CanonicalMessage = { role: "assistant", content: [{ type: "text", text: "second replacement" }] };

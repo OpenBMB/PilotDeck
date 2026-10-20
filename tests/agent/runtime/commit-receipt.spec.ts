@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 const message: CanonicalMessage = { role: "user", content: [{ type: "text", text: "saved" }] };
+const descriptor = { sessionId: "s", turnId: "t", expectedEntries: [{ type: "durable_message" as const, message }] };
 
 test("concurrent owner commits return exact entry receipts and replay never saves twice", async () => {
   const writer = new InMemoryTranscriptWriter();
@@ -20,7 +21,7 @@ test("concurrent owner commits return exact entry receipts and replay never save
   const save = (id: string) => commitTranscript(writer, id, message, async () => {
     saves++;
     await writer.recordDurableMessage("s", "t", message);
-  });
+  }, descriptor);
   const [first, second] = await Promise.all([save("one"), save("two")]);
   assert.deepEqual(first.entries.map(entry => entry.sequence), [1]);
   assert.deepEqual(second.entries.map(entry => entry.sequence), [2]);
@@ -28,7 +29,7 @@ test("concurrent owner commits return exact entry receipts and replay never save
   assert.equal(writer.entries[1].runtimeCommit?.operationId, "two");
   assert.deepEqual(await save("one"), first);
   assert.equal(saves, 2);
-  await assert.rejects(commitTranscript(writer, "one", { changed: true }, async () => { saves++; }), /conflict/);
+  await assert.rejects(commitTranscript(writer, "one", { changed: true }, async () => { saves++; }, descriptor), /conflict/);
   assert.equal(saves, 2);
 });
 
@@ -54,9 +55,9 @@ test("reentrant owner submission shares one operation and receipts are deeply im
   let saves = 0;
   const receipt = await commitTranscript(writer, "reentrant", message, async () => {
     saves++;
-    replay = commitTranscript(writer, "reentrant", message, () => { saves++; });
+    replay = commitTranscript(writer, "reentrant", message, () => { saves++; }, descriptor);
     await writer.recordDurableMessage("s", "t", message);
-  });
+  }, descriptor);
   assert.equal(await replay, receipt);
   assert.equal(saves, 1);
   assert.ok(Object.isFrozen(receipt.entries));
@@ -74,14 +75,14 @@ test("reopened owner restores exact receipt from its durable operation fact", as
   t.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "transcript.jsonl");
   const original = new JsonlTranscriptWriter({ path });
-  const receipt = await commitTranscript(original, "saved", message, () => original.recordDurableMessage("s", "t", message));
+  const receipt = await commitTranscript(original, "saved", message, () => original.recordDurableMessage("s", "t", message), descriptor);
   await original.close();
   const reopened = new JsonlTranscriptWriter({ path });
   let saves = 0;
-  const recovered = await commitTranscript(reopened, "saved", message, () => { saves++; });
+  const recovered = await commitTranscript(reopened, "saved", message, () => { saves++; }, descriptor);
   assert.deepEqual(recovered, receipt);
   assert.equal(saves, 0);
-  await assert.rejects(commitTranscript(reopened, "saved", { changed: true }, () => { saves++; }), /conflict/);
+  await assert.rejects(commitTranscript(reopened, "saved", { changed: true }, () => { saves++; }, descriptor), /conflict/);
   assert.equal(saves, 0);
   await reopened.close();
   await assert.rejects(commitTranscript(reopened, "new", message, () => reopened.recordDurableMessage("s", "t", message)), /closed/);

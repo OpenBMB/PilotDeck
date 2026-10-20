@@ -37,6 +37,7 @@ RESET='\033[0m'
 ok() { printf "  ${GREEN}✓${RESET} %s\n" "$1"; }
 warn() { printf "  ${YELLOW}→${RESET} %s\n" "$1"; }
 fail() { printf "  ${RED}✗${RESET} %s\n" "$1"; exit 1; }
+diagnostic() { if [[ "${PILOTDECK_DEBUG:-0}" == "1" ]]; then printf "[pilotdeck:debug] %s\n" "$1" >&2 || :; fi; }
 
 # Localized string picker: L "<english>" "<chinese>" prints one based on PD_LANG.
 # Any ${vars} are expanded by the caller before L runs, so interpolation works
@@ -188,7 +189,10 @@ write_pilotdeck_config() {
   local pid="$1" protocol="$2" url="$3" api_key="$4" model="$5"
   mkdir -p "$(dirname "$CONFIG_FILE")"
   if [[ -f "$CONFIG_FILE" ]]; then
-    cp "$CONFIG_FILE" "${CONFIG_FILE}.bak.$(date +%Y%m%d-%H%M%S)" 2>/dev/null || true
+    local backup_path="${CONFIG_FILE}.bak.$(date +%Y%m%d-%H%M%S)"
+    if ! cp "$CONFIG_FILE" "$backup_path" 2>/dev/null; then
+      printf "[pilotdeck:warn] config backup failed; continuing with the existing config\n" >&2
+    fi
   fi
   cat > "$CONFIG_FILE" <<YAML
 schemaVersion: 1
@@ -346,9 +350,9 @@ expected_node_arch() {
 
 node_arch_matches_host() {
   local expected actual
-  expected="$(expected_node_arch 2>/dev/null || true)"
+  expected="$(expected_node_arch 2>/dev/null || diagnostic "host Node architecture is not mapped")"
   [[ -n "$expected" ]] || return 0
-  actual="$(node -p "process.arch" 2>/dev/null || true)"
+  actual="$(node -p "process.arch" 2>/dev/null || diagnostic "Node architecture probe failed")"
   [[ "$actual" == "$expected" ]]
 }
 
@@ -373,7 +377,7 @@ node_tarball_platform() {
 load_direct_node_runtime() {
   local platform
   local node_dir
-  platform="$(node_tarball_platform 2>/dev/null || true)"
+  platform="$(node_tarball_platform 2>/dev/null || diagnostic "direct Node platform is not mapped")"
   [[ -n "$platform" ]] || return 0
   node_dir="$NODE_DIRECT_INSTALL_ROOT/node-v${NODE_FALLBACK_VERSION}-${platform}"
   if [[ -x "$node_dir/bin/node" ]]; then
@@ -384,7 +388,9 @@ load_direct_node_runtime() {
 }
 
 node_supports_sqlite() {
-  node -e "import('node:sqlite').then(() => {}, () => process.exit(1))" >/dev/null 2>&1
+  if node -e "import('node:sqlite').then(() => {}, () => process.exit(1))" >/dev/null 2>&1; then return 0; fi
+  diagnostic "node:sqlite probe failed"
+  return 1
 }
 
 load_node_managers() {
@@ -481,7 +487,7 @@ ensure_node_runtime() {
   fi
 
   install_node_runtime
-  node_version="$(node --version 2>/dev/null || true)"
+  node_version="$(node --version 2>/dev/null || diagnostic "Node version probe failed")"
   if [[ -z "$node_version" ]] || ! version_at_least "$node_version" "$MIN_NODE_VERSION" || [[ "$(node_major "$node_version")" != "$MAX_NODE_MAJOR" ]] || ! node_supports_sqlite || ! node_arch_matches_host; then
     fail "$(L "Node.js >=${MIN_NODE_VERSION} and <23 with node:sqlite and matching CPU architecture is required. Current: ${node_version:-not found}, arch $(node -p "process.arch" 2>/dev/null || printf unknown), host $(uname -m)." "需要带 node:sqlite、且匹配当前 CPU 架构的 Node.js >=${MIN_NODE_VERSION} 且 <23。当前:${node_version:-未找到}, 架构 $(node -p "process.arch" 2>/dev/null || printf unknown), 主机 $(uname -m)。")"
   fi
@@ -757,7 +763,9 @@ ensure_native_build_tools() {
       if ! macos_has_usable_xcode_tools; then
         if command -v xcode-select >/dev/null 2>&1; then
           warn "$(L "Opening Xcode Command Line Tools installer prompt..." "正在打开 Xcode Command Line Tools 安装提示...")"
-          xcode-select --install >/dev/null 2>&1 || true
+          if ! xcode-select --install >/dev/null 2>&1; then
+            printf "[pilotdeck:warn] could not open the Xcode Command Line Tools installer prompt\n" >&2
+          fi
         fi
         fail "$(L "macOS native npm builds require a complete Xcode Command Line Tools installation. Run: xcode-select --install. If it is already installed but broken, reinstall it or run: sudo xcode-select --reset" "macOS 原生 npm 编译需要完整的 Xcode Command Line Tools。请运行:xcode-select --install。如果已安装但状态异常,请重新安装或运行:sudo xcode-select --reset")"
       fi
@@ -879,7 +887,7 @@ clone_repo() {
 }
 
 repo_remote_url() {
-  git -C "$1" remote get-url origin 2>/dev/null || true
+  git -C "$1" remote get-url origin 2>/dev/null || diagnostic "repository origin probe failed"
 }
 
 repo_has_changes() {
@@ -1223,6 +1231,7 @@ NODE_DIST_MIRROR="${PILOTDECK_NODE_DIST_MIRROR:-https://nodejs.org/dist}"
 
 fail() { printf "pilotdeck: %s\n" "$1" >&2; exit 1; }
 warn() { printf "pilotdeck: %s\n" "$1" >&2; }
+diagnostic() { if [[ "${PILOTDECK_DEBUG:-0}" == "1" ]]; then printf "[pilotdeck:debug] %s\n" "$1" >&2 || :; fi; }
 
 version_at_least() {
   local version="${1#v}"
@@ -1279,16 +1288,16 @@ expected_node_arch() {
 
 node_arch_matches_host() {
   local expected actual
-  expected="$(expected_node_arch 2>/dev/null || true)"
+  expected="$(expected_node_arch 2>/dev/null || diagnostic "host Node architecture is not mapped")"
   [[ -n "$expected" ]] || return 0
-  actual="$(node -p "process.arch" 2>/dev/null || true)"
+  actual="$(node -p "process.arch" 2>/dev/null || diagnostic "Node architecture probe failed")"
   [[ "$actual" == "$expected" ]]
 }
 
 load_direct_node_runtime() {
   local platform
   local node_dir
-  platform="$(node_tarball_platform 2>/dev/null || true)"
+  platform="$(node_tarball_platform 2>/dev/null || diagnostic "direct Node platform is not mapped")"
   [[ -n "$platform" ]] || return 0
   node_dir="$NODE_DIRECT_INSTALL_ROOT/node-v${NODE_FALLBACK_VERSION}-${platform}"
   if [[ -x "$node_dir/bin/node" ]]; then
@@ -1316,9 +1325,9 @@ use_supported_node_runtime() {
   load_node_managers
   load_direct_node_runtime
   if command -v fnm >/dev/null 2>&1; then
-    fnm use "$NODE_INSTALL_VERSION" >/dev/null 2>&1 || true
+    if ! fnm use "$NODE_INSTALL_VERSION" >/dev/null 2>&1; then diagnostic "fnm could not select Node.js $NODE_INSTALL_VERSION; continuing with the current runtime"; fi
   elif command -v nvm >/dev/null 2>&1; then
-    nvm use "$NODE_INSTALL_VERSION" >/dev/null 2>&1 || true
+    if ! nvm use "$NODE_INSTALL_VERSION" >/dev/null 2>&1; then diagnostic "nvm could not select Node.js $NODE_INSTALL_VERSION; continuing with the current runtime"; fi
   fi
 }
 
@@ -1330,7 +1339,7 @@ ensure_node_runtime() {
   if ! version_at_least "$node_version" "$MIN_NODE_VERSION" || [[ "$(node_major "$node_version")" != "$MAX_NODE_MAJOR" ]]; then
     fail "Node.js >=${MIN_NODE_VERSION} and <23 is required because PilotDeck uses node:sqlite and native packages are tested on Node.js 22. Current: ${node_version}. Re-run install.sh or switch Node with fnm/nvm."
   fi
-  if ! node -e "import('node:sqlite').then(() => {}, () => process.exit(1))" >/dev/null 2>&1; then
+  if ! node_supports_sqlite; then
     fail "Current Node.js (${node_version}) does not provide node:sqlite. Re-run install.sh or switch to Node.js 22.13+."
   fi
   if ! node_arch_matches_host; then

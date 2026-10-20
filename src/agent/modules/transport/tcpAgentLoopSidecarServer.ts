@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createServer, type Server, type Socket } from "node:net";
 
 import { AgentLoopSidecarServer } from "./agentLoopSidecarServer.js";
@@ -23,10 +24,12 @@ export type TcpAgentLoopSidecarAddress = {
 export class AgentLoopSidecarTcpServer {
   private server: Server | undefined;
   private readonly sockets = new Set<Socket>();
+  private closing?: Promise<void>;
 
   constructor(private readonly sidecar: AgentLoopSidecarServer) {}
 
   async listen(options: TcpAgentLoopSidecarListenOptions): Promise<TcpAgentLoopSidecarAddress> {
+    if (this.closing) throw new Error("AgentLoop sidecar TCP server is closed.");
     if (this.server) throw new Error("AgentLoop sidecar TCP server is already listening.");
     const host = (options.host ?? "127.0.0.1").trim();
     if (!host) throw new Error("sidecar TCP host must not be empty.");
@@ -53,21 +56,26 @@ export class AgentLoopSidecarTcpServer {
       if (!address || typeof address === "string") throw new Error("AgentLoop sidecar TCP server did not bind a TCP address.");
       return { host: address.address, port: address.port };
     } catch (error) {
+      logCaughtError("agent/modules/transport/tcpAgentLoopSidecarServer.AgentLoopSidecarTcpServer.listen:57", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       this.server = undefined;
       server.close();
       throw error;
     }
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
     const server = this.server;
     this.server = undefined;
     for (const socket of this.sockets) socket.destroy();
     this.sockets.clear();
-    if (!server) return;
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve());
+    this.closing = Promise.resolve().then(async () => {
+      await this.sidecar.close();
+      if (server) await new Promise<void>((resolve, reject) => {
+        server.close((error) => error ? reject(error) : resolve());
+      });
     });
+    return this.closing;
   }
 
   private accept(socket: Socket): void {
@@ -75,6 +83,7 @@ export class AgentLoopSidecarTcpServer {
     socket.setNoDelay(true);
     socket.once("close", () => this.sockets.delete(socket));
     void this.sidecar.serve(socket, socket).catch((error: unknown) => {
+      logCaughtError("agent/modules/transport/tcpAgentLoopSidecarServer.AgentLoopSidecarTcpServer.accept:83", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if (!socket.destroyed) socket.destroy(error instanceof Error ? error : new Error(String(error)));
     });
   }

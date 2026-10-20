@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 /** One exact session's retain on an application-owned runtime resource. */
 export type GatewaySessionResourceRelease = () => Promise<void>;
 
@@ -34,6 +35,7 @@ export class GatewaySessionResourceLeaseBundle {
       try {
         await lease.release();
       } catch (error) {
+        logCaughtError("cli/GatewaySessionResourceLeaseBundle.GatewaySessionResourceLeaseBundle.releaseAll:36", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         failures.push(new Error(`Failed to release ${lease.name}.`, { cause: error }));
       }
     }

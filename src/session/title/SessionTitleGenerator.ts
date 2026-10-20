@@ -1,6 +1,11 @@
+import { logCaughtError } from "../diagnostics/catchLog.js";
+import { isModelCleanupFailure } from "../../model/streaming/cleanupErrorSource.js";
 import type { ModelRuntime } from "../../model/index.js";
+import type { CanonicalModelRequest } from "../../model/index.js";
 import type { PilotAgentModelSelection } from "../../pilot/config/types.js";
 import type { SessionTitlePort, SessionTitleInput } from "./SessionTitlePort.js";
+import type { ModelInvokerPort } from "../../agent/modules/protocol.js";
+import { completeAuxiliaryModelRequest, type AuxiliaryModelExecution } from "./auxiliaryModelCompletion.js";
 
 export const SESSION_TITLE_MAX_INPUT_CHARS = 1200;
 export const SESSION_TITLE_MAX_OUTPUT_CHARS = 80;
@@ -33,6 +38,7 @@ export type SessionTitleGeneratorInput = SessionTitleInput & {
   signal: AbortSignal;
   /** Use the model selected for this turn when it differs from the agent default. */
   model?: Pick<PilotAgentModelSelection, "provider" | "model">;
+  execution?: AuxiliaryModelExecution;
 };
 
 export type SessionTitleGenerator = (input: SessionTitleGeneratorInput) => Promise<string | null>;
@@ -43,7 +49,10 @@ export type CreateSessionTitleGeneratorOptions = {
   timeoutMs?: number;
   /** Locale used when the user's input language cannot be determined. */
   systemLanguage?: string;
+  modelPort?: Pick<ModelInvokerPort, "prepare" | "stream" | "settleInvocation">;
 };
+
+const nativeOptions = new WeakMap<SessionTitlePort, CreateSessionTitleGeneratorOptions>();
 
 export function createSessionTitleGenerator(
   options: CreateSessionTitleGeneratorOptions,
@@ -57,10 +66,10 @@ export function createNativeSessionTitleProvider(
 ): SessionTitlePort {
   const timeoutMs = options.timeoutMs ?? SESSION_TITLE_TIMEOUT_MS;
   const systemLanguage = options.systemLanguage ?? resolveSystemLanguage();
-  return {
+  const provider: SessionTitlePort = {
     providerId: "native-llm",
     modelProvenance: { provider: options.agentModel.provider, model: options.agentModel.model },
-    generate: async ({ text, sessionId, turnId, signal, model }) => {
+    generate: async ({ text, sessionId, turnId, signal, model, execution }) => {
     const prompt = normalizeSessionTitleInput(text);
     if (!prompt) {
       return null;
@@ -71,8 +80,7 @@ export function createNativeSessionTitleProvider(
     const selectedModel = model ?? options.agentModel;
 
     try {
-      const response = await options.modelRuntime.complete(
-        {
+      const request: CanonicalModelRequest = {
           provider: selectedModel.provider,
           model: selectedModel.model,
           systemPrompt: `${SESSION_TITLE_SYSTEM_PROMPT}\n\nSystem language: ${systemLanguage}`,
@@ -88,17 +96,39 @@ export function createNativeSessionTitleProvider(
             sessionId,
             turnId,
           },
-        },
-        { signal: combinedSignal },
-      );
+        };
+      const response = options.modelPort
+        ? await completeAuxiliaryModelRequest({
+            modelPort: options.modelPort,
+            request,
+            sessionId,
+            turnId,
+            execution,
+            signal: combinedSignal,
+          })
+        : await options.modelRuntime.complete(request, { signal: combinedSignal });
+      if (!response) return null;
 
       return parseGeneratedTitle(response.content);
     } catch (error) {
-      logSessionTitleFailure("provider_error", error);
+      const cleanupFailed = isModelCleanupFailure(error);
+      logCaughtError("src/session/title/SessionTitleGenerator.ts:96 createNativeSessionTitleProvider", error, { sessionId, turnId }, { expected: combinedSignal.aborted && !cleanupFailed });
+      if (combinedSignal.aborted || cleanupFailed) throw error;
+
       return null;
     }
     },
   };
+  nativeOptions.set(provider, options);
+  return provider;
+}
+
+export function bindNativeSessionTitleProvider(
+  provider: SessionTitlePort,
+  modelPort: Pick<ModelInvokerPort, "prepare" | "stream" | "settleInvocation">,
+): SessionTitlePort {
+  const options = nativeOptions.get(provider);
+  return options ? createNativeSessionTitleProvider({ ...options, modelPort }) : provider;
 }
 
 /** Resolve the host locale for the rare case where an input has no detectable language. */
@@ -127,7 +157,8 @@ function normalizeLocale(value: string | undefined): string | null {
   }
   try {
     return Intl.getCanonicalLocales(locale)[0] ?? null;
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("src/session/title/SessionTitleGenerator.ts:131 normalizeLocale", caughtError, {  }, { expected: true });
     return null;
   }
 }
@@ -162,7 +193,8 @@ function parseGeneratedTitle(content: Awaited<ReturnType<ModelRuntime["complete"
   try {
     parsed = JSON.parse(stripJsonFence(text));
   } catch (error) {
-    logSessionTitleFailure("invalid_json", error);
+    logCaughtError("src/session/title/SessionTitleGenerator.ts:165 parseGeneratedTitle", error, {  });
+
     return null;
   }
 

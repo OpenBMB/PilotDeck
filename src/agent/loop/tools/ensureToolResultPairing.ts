@@ -14,21 +14,23 @@ export function ensureToolResultPairing(
   message = "Tool execution did not produce a result.",
   recoveryContext?: MissingToolResultRecoveryContext,
 ): PilotDeckToolResult[] {
-  const resultsByCallId = new Map<string, PilotDeckToolResult[]>();
+  const callIds = new Set<string>();
+  for (const call of calls) {
+    if (callIds.has(call.id)) throw new Error(`Duplicate tool call identity: ${call.id}`);
+    callIds.add(call.id);
+  }
+  const resultsByCallId = new Map<string, PilotDeckToolResult>();
   for (const result of results) {
-    const queue = resultsByCallId.get(result.toolCallId);
-    if (queue) {
-      queue.push(result);
-    } else {
-      resultsByCallId.set(result.toolCallId, [result]);
-    }
+    if (!callIds.has(result.toolCallId)) throw new Error(`Orphan tool result: ${result.toolCallId}`);
+    if (resultsByCallId.has(result.toolCallId)) throw new Error(`Duplicate tool result: ${result.toolCallId}`);
+    resultsByCallId.set(result.toolCallId, result);
   }
 
   const paired: PilotDeckToolResult[] = [];
 
   for (const call of calls) {
     paired.push(
-      resultsByCallId.get(call.id)?.shift()
+      resultsByCallId.get(call.id)
         ?? createMissingToolResult(call, now, message, recoveryContext),
     );
   }

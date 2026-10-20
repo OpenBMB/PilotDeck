@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { logCaughtError } from "../composition/catchLogging.js";
 import { resolve } from "node:path";
 import { connectRemoteGatewayIfAvailable, type Gateway, type GatewayEvent, type GatewaySubmitTurnInput } from "../gateway/index.js";
 import { CliChannel, TuiChannel } from "../adapters/index.js";
@@ -97,7 +98,8 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
             }
           })
           .catch((error: unknown) => {
-            console.warn(`[cron] result delivery failed ${error instanceof Error ? error.message : String(error)}`);
+            logCaughtError("cli/pilotdeck.main.automation:93", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+
           });
       },
       sessionCatalog,
@@ -158,9 +160,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         reloadChain = reloadChain
           .then(() => handleAdapterHotReload(event.nextSnapshot.config))
           .catch((err) =>
-            console.warn(
-              `[pilotdeck] adapter hot-reload failed: ${err instanceof Error ? err.message : String(err)}`,
-            ),
+            { logCaughtError("cli/pilotdeck.main:158", err, () => err instanceof Error && (err.name === "AbortError" || err.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; },
           );
       }
 
@@ -169,9 +169,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       reloadChain = reloadChain
         .then(() => handleSubsystemReload(aoChanged, cronChanged, event.nextSnapshot.config))
         .catch((err) =>
-          console.warn(
-            `[pilotdeck] subsystem reload failed: ${err instanceof Error ? err.message : String(err)}`,
-          ),
+          { logCaughtError("cli/pilotdeck.main:169", err, () => err instanceof Error && (err.name === "AbortError" || err.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; },
         );
     });
 
@@ -338,6 +336,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         probe: { url: probeUrl },
       }).start({ gateway: local });
     } catch (error) {
+      logCaughtError("cli/pilotdeck.main:340", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       await new TuiChannel({
         projectKey: process.cwd(),
         cwd: process.cwd(),
@@ -358,7 +357,8 @@ async function handleUpdateCommand(argv: string[]): Promise<void> {
     const result = await runUpdateProcess(argv, { output: chunk => process.stdout.write(chunk) });
     if (result.code !== 0 && result.code !== 2) process.exitCode = 1;
   } catch (error) {
-    console.error(`Update failed: ${error instanceof Error ? error.message : String(error)}`);
+    logCaughtError("cli/pilotdeck.handleUpdateCommand:360", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", {});
+
     process.exitCode = 1;
   }
 }
@@ -628,6 +628,7 @@ function createFallbackGateway(): Gateway {
 }
 
 main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
+  logCaughtError("cli/pilotdeck.callback:630", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", {});
+
   process.exitCode = 1;
 });

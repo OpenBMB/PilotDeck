@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import fsPromises from 'fs/promises';
 import path from 'path';
 import { isVirtualProjectPath, resolvePilotHome } from '../utils/pilotPaths.js';
@@ -70,6 +71,7 @@ export async function readMcpConfigFile(scope, projectPath) {
       config: parsed,
     };
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/mcpConfig.js:72", error);
     if (error?.code === 'ENOENT') {
       return {
         exists: false,

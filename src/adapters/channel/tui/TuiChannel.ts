@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { spawn } from "node:child_process";
 import type { Gateway } from "../../../gateway/index.js";
 import { connectRemoteGatewayIfAvailable, type ProbeGatewayServerOptions } from "../../../gateway/index.js";
@@ -45,7 +46,7 @@ export class TuiChannel implements ChannelAdapter {
         try {
           const child = spawn(pager, [path], { stdio: "inherit" });
           await new Promise<void>((resolve) => child.on("exit", () => resolve()));
-        } catch { /* pager failed, continue */ }
+        } catch (caughtError) { logCaughtError("adapters/channel/tui/TuiChannel.TuiChannel.start.appProps:48", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey })); /* pager failed, continue */ }
         this.instance = render(React.createElement(TuiApp, appProps));
       },
     };

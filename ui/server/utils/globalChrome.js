@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { join } from 'path';
 import { homedir } from 'os';
 import { createConnection } from 'net';
@@ -39,7 +40,8 @@ function writeLock() {
     const dir = getUserDataDir();
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(getLockFilePath(), JSON.stringify({ pid: process.pid, ts: Date.now() }));
-  } catch { /* ignore */ }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:42", __pilotdeckCaught); /* ignore */ }
 }
 
 function removeLock() {
@@ -51,7 +53,8 @@ function removeLock() {
     if (pid === process.pid) {
       fs.unlinkSync(lockPath);
     }
-  } catch { /* ignore */ }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:54", __pilotdeckCaught); /* ignore */ }
 }
 
 function findChromePath() {
@@ -110,7 +113,8 @@ export async function isCDPHealthy() {
     });
     clearTimeout(timer);
     return res.ok;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:113", __pilotdeckCaught);
     return false;
   }
 }
@@ -120,7 +124,8 @@ function cleanSingletonLocks(dir) {
     const p = join(dir, name);
     try {
       if (fs.existsSync(p)) fs.unlinkSync(p);
-    } catch { /* ignore */ }
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:123", __pilotdeckCaught); /* ignore */ }
   }
 }
 
@@ -174,7 +179,8 @@ async function killCDPPort() {
       const raw = execSync(`lsof -ti :${CDP_PORT} 2>/dev/null`, { encoding: 'utf8' }).trim();
       if (raw) pidList = raw.split('\n').map(Number).filter(Boolean);
     }
-  } catch { /* ignore */ }
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:177", __pilotdeckCaught); /* ignore */ }
 
   if (pidList.length === 0) {
     chromeProcess = null;
@@ -185,11 +191,13 @@ async function killCDPPort() {
 
   if (process.platform === 'win32') {
     for (const pid of pidList) {
-      try { execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore', windowsHide: true }); } catch { /* ignore */ }
+      try { execSync(`taskkill /F /T /PID ${pid}`, { stdio: 'ignore', windowsHide: true }); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:188", __pilotdeckCaught); /* ignore */ }
     }
   } else {
     for (const pid of pidList) {
-      try { process.kill(pid, 'SIGTERM'); } catch { /* ignore */ }
+      try { process.kill(pid, 'SIGTERM'); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:192", __pilotdeckCaught); /* ignore */ }
     }
   }
 
@@ -205,7 +213,8 @@ async function killCDPPort() {
   if (process.platform !== 'win32') {
     console.warn(`[BROWSER ${_ts()}] killCDPPort: SIGTERM timeout, sending SIGKILL to pids=${JSON.stringify(pidList)}`);
     for (const pid of pidList) {
-      try { process.kill(pid, 'SIGKILL'); } catch { /* ignore */ }
+      try { process.kill(pid, 'SIGKILL'); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:208", __pilotdeckCaught); /* ignore */ }
     }
   }
   await new Promise((r) => setTimeout(r, 300));
@@ -302,7 +311,8 @@ export function shutdownGlobalChrome() {
   stopChromeHealthCheck();
   if (chromeProcess) {
     console.warn(`[BROWSER ${_ts()}] shutdownGlobalChrome: sending SIGTERM to pid=${chromeProcess.pid}`);
-    try { chromeProcess.kill('SIGTERM'); } catch { /* ignore */ }
+    try { chromeProcess.kill('SIGTERM'); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:305", __pilotdeckCaught); /* ignore */ }
     chromeProcess = null;
   }
   removeLock();
@@ -329,7 +339,8 @@ async function getChromeMajorFromCDP() {
     const data = await res.json();
     const match = data.Browser?.match(/Chrome\/(\d+)/);
     return match ? parseInt(match[1], 10) : 0;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/globalChrome.js:332", __pilotdeckCaught);
     return 0;
   }
 }

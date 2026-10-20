@@ -11,6 +11,10 @@ import {
   type ActiveSubagentStatus,
 } from "../../stream/subagentStatus.js";
 import type { ToolResultObserver } from "../AgentTurnCapabilities.js";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
+import { isTerminalToolError } from "../../status/agentLoopStatus.js";
+import { isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
+import { logLoopCatch } from "../catchLogging.js";
 
 /** 单批执行身份和控制信息，不包含消息、策略或宿主服务。 */
 export type ToolBatchExecution = Pick<AgentExecutionContext, "sessionId" | "turnId" | "runId" | "operationDeadline" | "abortSignal">;
@@ -30,6 +34,7 @@ export class ToolExecution {
     toolCalls: CanonicalToolCall[],
     context: PilotDeckToolRuntimeContext,
     input: ToolBatchExecution,
+    onCompleted?: (results: PilotDeckToolResult[]) => void,
   ): AsyncGenerator<AgentEvent, PilotDeckToolResult[], unknown> {
     const activeSubagents = new Map<string, ActiveSubagentStatus>();
     let results: PilotDeckToolResult[] | undefined;
@@ -40,30 +45,48 @@ export class ToolExecution {
       .then((value) => {
         results = value;
       }, (err) => {
+        logLoopCatch("agent-loop:tool-execution-rejected", err, rejectionLogLevel(input), {
+          sessionId: input.sessionId, turnId: input.turnId, runId: input.runId,
+        });
         error = err;
       })
       .finally(() => {
         settled = true;
       });
 
-    while (!settled) {
-      await waitForEventPump(execution);
-      yield* this.drainToolEventBufferForSubagentStatus(input, activeSubagents);
-      if (!settled) {
-        yield* emitSubagentHeartbeats(input, activeSubagents, this.now);
+    try {
+      while (!settled) {
+        await waitForEventPump(execution);
+        yield* this.drainToolEventBufferForSubagentStatus(input, activeSubagents);
+        if (!settled) {
+          yield* emitSubagentHeartbeats(input, activeSubagents, this.now);
+        }
       }
-    }
 
-    // 完成与最后一条进度事件可能同时到达；先排空尾部事件，再处理错误或通知结果观察者。
-    yield* this.drainToolEventBufferForSubagentStatus(input, activeSubagents);
-    if (error) throw error;
-    const completed = results ?? [];
-    await this.observer?.onToolResults({
-      sessionId: input.sessionId,
-      turnId: input.turnId,
-      results: completed,
-    });
-    return completed;
+      // 完成与最后一条进度事件可能同时到达；先排空尾部事件，再处理错误或通知结果观察者。
+      yield* this.drainToolEventBufferForSubagentStatus(input, activeSubagents);
+      if (error) throw error;
+      const completed = results ?? [];
+      try {
+        await this.observer?.onToolResults({
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          results: structuredClone(completed),
+        });
+      } catch (failure) {
+        logLoopCatch("agent-loop:tool-execution", failure, "warn", { sessionId: input.sessionId, turnId: input.turnId, runId: input.runId });
+        if (isAgentLoopResultUnknownError(failure)) throw failure;
+        RuntimeObservation.current()?.record("diagnostic", "tool.result-observer.failed", {
+          error: failure instanceof Error ? failure.message : String(failure),
+        });
+      }
+      return completed;
+    } finally {
+      // Closing the event stream does not cancel or drain an already started tool.
+      await execution;
+      if (isTerminalToolError(error) || isAgentLoopResultUnknownError(error)) throw error;
+      if (results) onCompleted?.(results);
+    }
   }
 
   /** 转发原始工具事件，同时维护活跃子代理集合并生成相应的状态事件。 */
@@ -79,6 +102,15 @@ export class ToolExecution {
         yield statusEvent;
       }
     }
+  }
+}
+
+function rejectionLogLevel(input: ToolBatchExecution): "debug" | "warn" {
+  try {
+    return input.abortSignal?.aborted ? "debug" : "warn";
+  } catch {
+    // Diagnostic selection must not change the execution result.
+    return "warn";
   }
 }
 

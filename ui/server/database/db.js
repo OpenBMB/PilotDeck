@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
@@ -176,6 +177,7 @@ const userDb = {
       const row = db.prepare('SELECT COUNT(*) as count FROM users').get();
       return row.count > 0;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:178", err);
       throw err;
     }
   },
@@ -187,6 +189,7 @@ const userDb = {
       const result = stmt.run(username, passwordHash);
       return { id: result.lastInsertRowid, username };
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:189", err);
       throw err;
     }
   },
@@ -197,6 +200,7 @@ const userDb = {
       const row = db.prepare('SELECT * FROM users WHERE username = ? AND is_active = 1').get(username);
       return row;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:199", err);
       throw err;
     }
   },
@@ -216,6 +220,7 @@ const userDb = {
       const row = db.prepare('SELECT id, username, created_at, last_login FROM users WHERE id = ? AND is_active = 1').get(userId);
       return row;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:218", err);
       throw err;
     }
   },
@@ -225,6 +230,7 @@ const userDb = {
       const row = db.prepare('SELECT id, username, created_at, last_login FROM users WHERE is_active = 1 LIMIT 1').get();
       return row;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:227", err);
       throw err;
     }
   },
@@ -234,6 +240,7 @@ const userDb = {
       const stmt = db.prepare('UPDATE users SET git_name = ?, git_email = ? WHERE id = ?');
       stmt.run(gitName, gitEmail, userId);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:236", err);
       throw err;
     }
   },
@@ -243,6 +250,7 @@ const userDb = {
       const row = db.prepare('SELECT git_name, git_email FROM users WHERE id = ?').get(userId);
       return row;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:245", err);
       throw err;
     }
   },
@@ -252,6 +260,7 @@ const userDb = {
       const stmt = db.prepare('UPDATE users SET has_completed_onboarding = 1 WHERE id = ?');
       stmt.run(userId);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:254", err);
       throw err;
     }
   },
@@ -261,6 +270,7 @@ const userDb = {
       const row = db.prepare('SELECT has_completed_onboarding FROM users WHERE id = ?').get(userId);
       return row?.has_completed_onboarding === 1;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:263", err);
       throw err;
     }
   }
@@ -281,6 +291,7 @@ const apiKeysDb = {
       const result = stmt.run(userId, keyName, apiKey);
       return { id: result.lastInsertRowid, keyName, apiKey };
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:283", err);
       throw err;
     }
   },
@@ -291,6 +302,7 @@ const apiKeysDb = {
       const rows = db.prepare('SELECT id, key_name, api_key, created_at, last_used, is_active FROM api_keys WHERE user_id = ? ORDER BY created_at DESC').all(userId);
       return rows;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:293", err);
       throw err;
     }
   },
@@ -312,6 +324,7 @@ const apiKeysDb = {
 
       return row;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:314", err);
       throw err;
     }
   },
@@ -323,6 +336,7 @@ const apiKeysDb = {
       const result = stmt.run(apiKeyId, userId);
       return result.changes > 0;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:325", err);
       throw err;
     }
   },
@@ -334,6 +348,7 @@ const apiKeysDb = {
       const result = stmt.run(isActive ? 1 : 0, apiKeyId, userId);
       return result.changes > 0;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:336", err);
       throw err;
     }
   }
@@ -348,6 +363,7 @@ const credentialsDb = {
       const result = stmt.run(userId, credentialName, credentialType, credentialValue, description);
       return { id: result.lastInsertRowid, credentialName, credentialType };
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:350", err);
       throw err;
     }
   },
@@ -368,6 +384,7 @@ const credentialsDb = {
       const rows = db.prepare(query).all(...params);
       return rows;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:370", err);
       throw err;
     }
   },
@@ -378,6 +395,7 @@ const credentialsDb = {
       const row = db.prepare('SELECT credential_value FROM user_credentials WHERE user_id = ? AND credential_type = ? AND is_active = 1 ORDER BY created_at DESC LIMIT 1').get(userId, credentialType);
       return row?.credential_value || null;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:380", err);
       throw err;
     }
   },
@@ -389,6 +407,7 @@ const credentialsDb = {
       const result = stmt.run(credentialId, userId);
       return result.changes > 0;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:391", err);
       throw err;
     }
   },
@@ -400,6 +419,7 @@ const credentialsDb = {
       const result = stmt.run(isActive ? 1 : 0, credentialId, userId);
       return result.changes > 0;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:402", err);
       throw err;
     }
   }
@@ -448,11 +468,13 @@ const notificationPreferencesDb = {
       let parsed;
       try {
         parsed = JSON.parse(row.preferences_json);
-      } catch {
+      } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/database/db.js:451", __pilotdeckCaught);
         parsed = DEFAULT_NOTIFICATION_PREFERENCES;
       }
       return normalizeNotificationPreferences(parsed);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:455", err);
       throw err;
     }
   },
@@ -469,6 +491,7 @@ const notificationPreferencesDb = {
       ).run(userId, JSON.stringify(normalized));
       return normalized;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:471", err);
       throw err;
     }
   }
@@ -486,6 +509,7 @@ const pushSubscriptionsDb = {
            keys_auth = excluded.keys_auth`
       ).run(userId, endpoint, keysP256dh, keysAuth);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:488", err);
       throw err;
     }
   },
@@ -494,6 +518,7 @@ const pushSubscriptionsDb = {
     try {
       return db.prepare('SELECT endpoint, keys_p256dh, keys_auth FROM push_subscriptions WHERE user_id = ?').all(userId);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:496", err);
       throw err;
     }
   },
@@ -502,6 +527,7 @@ const pushSubscriptionsDb = {
     try {
       db.prepare('DELETE FROM push_subscriptions WHERE endpoint = ?').run(endpoint);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:504", err);
       throw err;
     }
   },
@@ -510,6 +536,7 @@ const pushSubscriptionsDb = {
     try {
       db.prepare('DELETE FROM push_subscriptions WHERE user_id = ?').run(userId);
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:512", err);
       throw err;
     }
   }
@@ -576,6 +603,7 @@ const appConfigDb = {
       const row = db.prepare('SELECT value FROM app_config WHERE key = ?').get(key);
       return row?.value || null;
     } catch (err) {
+      logUiServerCatch("ui.ui/server/database/db.js:578", err);
       return null;
     }
   },

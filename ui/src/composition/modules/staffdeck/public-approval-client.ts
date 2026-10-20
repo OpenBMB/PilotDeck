@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { authenticatedFetch } from '../../../utils/api';
 import { moduleApiError } from './clients';
 
@@ -33,7 +34,8 @@ async function json<T>(path: string, init: RequestInit): Promise<T> {
   const raw = await response.text();
   init.signal?.throwIfAborted();
   if (!response.ok) throw moduleApiError(response.status, raw, response.statusText);
-  try { return JSON.parse(raw) as T; } catch { throw new Error('Approval response is not valid JSON.'); }
+  try { return JSON.parse(raw) as T; } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/composition/modules/staffdeck/public-approval-client.ts:36", __pilotdeckCaught); throw new Error('Approval response is not valid JSON.'); }
 }
 
 /** Uses the existing PD authenticated SOP route and an independent normal approver login. */

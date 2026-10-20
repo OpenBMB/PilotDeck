@@ -1,6 +1,16 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
+function logScriptCatch(operation, error) {
+  try {
+    let name; let code;
+    try { name = error && typeof error === 'object' ? error.name : undefined; } catch { name = undefined; }
+    try { code = error && typeof error === 'object' ? error.code : undefined; } catch { code = undefined; }
+    const safeName = typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(name) ? name : typeof error;
+    const safeCode = typeof code === 'string' && /^[A-Za-z0-9_.:-]{1,80}$/.test(code) ? code : undefined;
+    process.stderr.write(`[pilotdeck-script:error] ${operation} ${JSON.stringify({ error: { name: safeName, ...(safeCode ? { code: safeCode } : {}) } })}\n`);
+  } catch { try { process.stderr.write('[pilotdeck-script] catch diagnostic unavailable\n'); } catch { /* Preserve binding semantics. */ } }
+}
 
 const required = (condition, code) => {
   if (!condition) throw Object.assign(new Error(code), { code });
@@ -41,7 +51,7 @@ export function prepareStaffDeckBindings(input, { now = Date.now() } = {}) {
   const endpoint = `${origin.origin}/api/v1`;
   required(text(input.pilotDeckGatewayUrl) && text(input.pilotDeckGatewayTokenPath), 'PILOTDECK_GATEWAY_BINDING_REQUIRED');
   let gateway;
-  try { gateway = new URL(input.pilotDeckGatewayUrl); } catch { required(false, 'PILOTDECK_GATEWAY_URL_INVALID'); }
+  try { gateway = new URL(input.pilotDeckGatewayUrl); } catch (error) { logScriptCatch('staffdeck-bindings.gateway-url', error); required(false, 'PILOTDECK_GATEWAY_URL_INVALID'); }
   required(['http:', 'https:', 'ws:', 'wss:'].includes(gateway.protocol) && gateway.hostname
     && !gateway.username && !gateway.password && !gateway.search && !gateway.hash
     && (gateway.pathname === '/' || gateway.pathname === '/ws')

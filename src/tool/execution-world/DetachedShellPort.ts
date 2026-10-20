@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { resolveDefaultCommandShell } from "../../runtime/commandShell.js";
 
@@ -58,14 +59,14 @@ export function createNodeDetachedExecutableStarter(
         stdio: ["ignore", "pipe", "pipe"],
         detached: true,
       });
-    } catch (error) {
+    } catch (error) { logCatch("warn", "tool.execution-world.DetachedShellPort.createNodeDetachedExecutableStarter.catch61", error);
       throw error;
     }
 
     child.unref();
     child.stdout?.on("data", (chunk: Buffer | string) => request.onStdout?.(chunk));
     child.stderr?.on("data", (chunk: Buffer | string) => request.onStderr?.(chunk));
-    child.on("error", (error) => request.onError?.(error));
+    child.on("error", (error) => { logCatch("warn", "tool.execution-world.DetachedShellPort.error69", error); return request.onError?.(error); });
     const exit = new Promise<DetachedShellExit>((resolve) => {
       child.on("exit", (exitCode, exitSignal) => resolve({ exitCode, exitSignal }));
     });
@@ -97,14 +98,14 @@ export function createNodeDetachedShellPort(
           windowsHide: process.platform === "win32",
           windowsVerbatimArguments: shell.windowsVerbatimArguments,
         });
-      } catch (error) {
+      } catch (error) { logCatch("warn", "tool.execution-world.DetachedShellPort.start.catch100", error);
         throw error;
       }
 
       child.unref();
       child.stdout?.on("data", (chunk: Buffer | string) => request.onStdout?.(chunk));
       child.stderr?.on("data", (chunk: Buffer | string) => request.onStderr?.(chunk));
-      child.on("error", (error) => request.onError?.(error));
+      child.on("error", (error) => { logCatch("warn", "tool.execution-world.DetachedShellPort.error108", error); return request.onError?.(error); });
       let exited = false;
       const exit = new Promise<DetachedShellExit>((resolve) => {
         child.on("exit", (exitCode, exitSignal) => {
@@ -132,16 +133,17 @@ function terminateDetachedChild(child: ChildProcess, signal: NodeJS.Signals): vo
         stdio: "ignore",
         windowsHide: true,
       });
-      killer.once("error", () => {
+      killer.once("error", (error) => {
+        logCatch("warn", "tool.detachedShell.taskkillStart", error);
         try {
           child.kill(signal);
-        } catch {
+        } catch (caughtError) { logCatch("warn", "tool.execution-world.DetachedShellPort.terminateDetachedChild.catch138", caughtError);
           // Best effort after taskkill startup failure.
         }
       });
       killer.unref();
       return;
-    } catch {
+    } catch (caughtError) { logCatch("warn", "tool.execution-world.DetachedShellPort.terminateDetachedChild.catch144", caughtError);
       // Fall back to the process handle below.
     }
   }
@@ -150,13 +152,13 @@ function terminateDetachedChild(child: ChildProcess, signal: NodeJS.Signals): vo
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch {
+    } catch (caughtError) { logCatch("warn", "tool.execution-world.DetachedShellPort.terminateDetachedChild.catch153", caughtError);
       // Fall back to the process handle when no detached group remains.
     }
   }
   try {
     child.kill(signal);
-  } catch {
+  } catch (caughtError) { logCatch("warn", "tool.execution-world.DetachedShellPort.terminateDetachedChild.catch159", caughtError, {}, ["ESRCH"]);
     // The process may have exited between status observation and kill.
   }
 }

@@ -1,3 +1,4 @@
+import { logCatch } from "../catchLogging.js";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { NodeShellCommandRunner, type PilotDeckCommandRunner } from "./bash/commandRunner.js";
@@ -139,7 +140,7 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
                 metadata: { stream, chunk, byteCount: Buffer.byteLength(chunk, "utf8") },
                 createdAt: (context.now?.() ?? new Date()).toISOString(),
               });
-            } catch {
+            } catch (caughtError) { logCatch("warn", "tool.builtin.bash.emitProgress.catch142", caughtError);
               // Progress sinks are fire-and-forget; never crash the tool.
             }
           }

@@ -1,0 +1,126 @@
+{
+  "boundary": "independent worker normal close then native owner restore and new localhost TCP server; no crash or remote provider",
+  "original": {
+    "phase": "write",
+    "state": "incomplete",
+    "pid": 27255,
+    "transcriptPath": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-process-owner-recovery-R5ILTj/projects/var-folders-xd-mml9c6fj2g95x40hgf_n6lrr0000gn-T-E-process-owner-recovery-R5ILTj/chats/s.jsonl",
+    "entries": [
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 1,
+        "createdAt": "2026-10-20T07:07:39.637Z",
+        "entryId": "bc81690f-db0f-4fd4-b08b-b6b209765256",
+        "parentEntryId": null
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "streamId": "original-stream",
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 2,
+        "createdAt": "2026-10-20T07:07:39.639Z",
+        "entryId": "86c73cc3-a6f1-4b94-8abf-b9215a995a86",
+        "parentEntryId": "bc81690f-db0f-4fd4-b08b-b6b209765256"
+      }
+    ],
+    "exitCode": 0,
+    "signalCode": null
+  },
+  "successor": {
+    "phase": "recover",
+    "state": "incomplete",
+    "pid": 27256,
+    "address": {
+      "host": "127.0.0.1",
+      "port": 65401
+    },
+    "lookups": [
+      {
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "request-successor-27256-4",
+        "sessionId": "s",
+        "turnId": "t",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-364kp033j8v",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-364kp033j8v-7rtq0gea0n-yjbdk0vax8l"
+        }
+      },
+      {
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "request-successor-27256-8",
+        "sessionId": "s",
+        "turnId": "t",
+        "binding": {
+          "moduleInstanceId": "pilotdeck-agent-loop-instance-364kp033j8v",
+          "connectionGeneration": "pilotdeck-agent-loop-instance-364kp033j8v-7rtq0gea0n-e2loe6wzn8f"
+        }
+      }
+    ],
+    "methods": [
+      "hello",
+      "capabilities",
+      "hello",
+      "capabilities"
+    ],
+    "starts": 0,
+    "executions": 0,
+    "modelSends": 0,
+    "terminals": [],
+    "entries": [
+      {
+        "type": "agent_loop_operation_started",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 1,
+        "createdAt": "2026-10-20T07:07:39.637Z",
+        "entryId": "bc81690f-db0f-4fd4-b08b-b6b209765256",
+        "parentEntryId": null
+      },
+      {
+        "type": "agent_loop_operation_accepted",
+        "runId": "r",
+        "operationId": "o",
+        "requestId": "original-request",
+        "binding": {
+          "moduleInstanceId": "original-server",
+          "connectionGeneration": "original-generation"
+        },
+        "streamId": "original-stream",
+        "sessionId": "s",
+        "turnId": "t",
+        "sequence": 2,
+        "createdAt": "2026-10-20T07:07:39.639Z",
+        "entryId": "86c73cc3-a6f1-4b94-8abf-b9215a995a86",
+        "parentEntryId": "bc81690f-db0f-4fd4-b08b-b6b209765256"
+      }
+    ],
+    "exitCode": 0,
+    "signalCode": null
+  }
+}

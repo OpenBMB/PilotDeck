@@ -1,3 +1,5 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
+
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -287,6 +289,8 @@ export type InProcessGatewayOptions = {
   ) => Promise<WebFinalizeLastTurnReplacementResult>;
   /** Roll back a prepared edit that never reaches durable input acceptance. */
   replacementTransactionTimeoutMs?: number;
+  /** Native replacement transactions finalize after the active session writer drains. */
+  deferReplacementFinalizationUntilDrained?: boolean;
   recordAgentStatusMessage?: (input: GatewayRecordAgentStatusMessageInput) => Promise<{ recorded: boolean }>;
   /**
    * Web Phase 3 — pluggable project enumerator + describer.
@@ -441,6 +445,8 @@ export type InProcessGatewayOptions = {
   permissionGrants?: GatewaySessionPermissionGrantPort;
   /** Provider-neutral owner of live session permission mode transitions. */
   permissionModes?: GatewaySessionPermissionModePort;
+  entitiesQuery?: (input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery) => Promise<import("../../agent/runtime/observation/EntityTracking.js").EntityHistory>;
+  executionEntitiesQuery?: (input: { sessionKey: string }) => Promise<import("../../sandbox/SessionExecutionTracking.js").ExecutionEntityHistory>;
   snapshotList?: (input: import("../protocol/types.js").GatewaySnapshotListInput) => Promise<import("../protocol/types.js").GatewaySnapshotListResult>;
   snapshotGet?: (input: import("../protocol/types.js").GatewaySnapshotGetInput) => Promise<import("../protocol/types.js").GatewaySnapshotGetResult>;
   snapshotRestore?: (input: import("../protocol/types.js").GatewaySnapshotRestoreInput) => Promise<import("../protocol/types.js").GatewaySnapshotRestoreResult>;
@@ -505,7 +511,7 @@ async function settlesWithin(promise: Promise<unknown>, timeoutMs: number): Prom
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      promise.then(() => true, () => true),
+      promise.then(() => true, (caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.settlesWithin:513", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return true; }),
       new Promise<false>((resolve) => {
         timer = setTimeout(() => resolve(false), timeoutMs);
       }),
@@ -592,6 +598,7 @@ export class InProcessGateway implements Gateway {
           closeSession: (sessionKey) => this.router.close(sessionKey),
         },
         timeoutMs: options.replacementTransactionTimeoutMs ?? DEFAULT_REPLACEMENT_TRANSACTION_TIMEOUT_MS,
+        deferFinalizationUntilDrained: options.deferReplacementFinalizationUntilDrained,
       });
     this.interactionCoordinator = options.interactionCoordinator
       ?? new GatewayInteractionCoordinator({
@@ -627,6 +634,7 @@ export class InProcessGateway implements Gateway {
     try {
       return await this.options.resumeSop(input);
     } catch (error) {
+      logCaughtError("gateway/client/InProcessGateway.InProcessGateway.resumeSop:634", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, requestId: input?.requestId }));
       if (error instanceof DialogGatewayError) throw error;
       const code = typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string"
         ? (error as { code: string }).code
@@ -862,6 +870,7 @@ export class InProcessGateway implements Gateway {
           return { context: { ...context, source: decision.source }, authorizedPrincipal: decision.principal };
         }));
       } catch (error) {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:869", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, runId: input?.runId }));
         yield {
           type: "error",
           runId: input.runId,
@@ -900,6 +909,7 @@ export class InProcessGateway implements Gateway {
           return;
         }
       } catch (error) {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:907", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
         const isConflict = error instanceof RunRegistryError && error.code === "conflict";
         yield {
           type: "error",
@@ -924,7 +934,8 @@ export class InProcessGateway implements Gateway {
           event,
         });
       } catch (error) {
-        console.warn("[pilotdeck] failed to persist preflight terminal event:", error);
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.persistPreflightEvent:931", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
+
         return {
           type: "error",
           runId,
@@ -1011,6 +1022,7 @@ export class InProcessGateway implements Gateway {
       try {
         validateSdkSessionConfig(input.sdkSessionConfig);
       } catch (error) {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1018", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
         releasePreflight();
         yield await persistPreflightEvent({
           type: "error",
@@ -1082,6 +1094,7 @@ export class InProcessGateway implements Gateway {
         }
         if (configUpdate.changed) this.router.markSessionDirty(input.sessionKey, "sdk_session_config_changed");
       } catch (error) {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1089", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
         if (turnCompletion?.signal.aborted) {
           releasePreflight();
           yield await persistPreflightEvent({ type: "turn_completed", runId, usage: {}, finishReason: "aborted_streaming" });
@@ -1105,6 +1118,7 @@ export class InProcessGateway implements Gateway {
       try {
         this.options.assertSdkModelAllowed(input.sessionKey, explicitModel, input.projectKey);
       } catch (error) {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1112", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
         releasePreflight();
         yield await persistPreflightEvent({
           type: "error",
@@ -1127,6 +1141,7 @@ export class InProcessGateway implements Gateway {
         return;
       }
     } catch (error) {
+      logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1134", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
       releasePreflight();
       yield await persistPreflightEvent({
         type: "error",
@@ -1163,8 +1178,9 @@ export class InProcessGateway implements Gateway {
       }).then(() => {
         queue.enqueue(event);
       }).catch((error) => {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.enqueueGatewayEvent.write:1163", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
         registryPersistenceFailure ??= error;
-        console.warn("[pilotdeck] failed to persist run registry event:", error);
+
         if (!registryFailurePublished) {
           registryFailurePublished = true;
           queue.enqueue({
@@ -1220,6 +1236,7 @@ export class InProcessGateway implements Gateway {
     let postFailureKind: WorkspaceSnapshotFailureKind | undefined;
     let postFailureReason: string | undefined;
     let workspaceStable = true;
+    let statusPersistenceFailure: AggregateError | undefined;
 
     const capturePostAgentSnapshot = async (): Promise<void> => {
       if (!this.options.snapshotRecorder || !workspaceId || !sessionWorkspaceDir
@@ -1246,10 +1263,8 @@ export class InProcessGateway implements Gateway {
           );
         }
       } catch (error) {
-        console.error(
-          `[pilotdeck] post_agent workspace snapshot threw session=${input.sessionKey} run=${runId}:`,
-          error,
-        );
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.capturePostAgentSnapshot:1253", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", () => ({ runId: runId, sessionId: input?.sessionKey }));
+
       }
     };
 
@@ -1274,7 +1289,8 @@ export class InProcessGateway implements Gateway {
         if (this.options.refreshConfigBeforeTurn) {
           try {
             await this.options.refreshConfigBeforeTurn();
-          } catch {
+          } catch (caughtError) {
+            logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1282", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
             // Keep streaming on the previous snapshot rather than failing a
             // turn over a transient yaml read error.
           }
@@ -1309,7 +1325,8 @@ export class InProcessGateway implements Gateway {
               } finally {
                 try {
                   session.abort(`run_policy:${built.code}`);
-                } catch {
+                } catch (caughtError) {
+                  logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump.trip.settlement:1317", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
                   // The existing AgentSession terminal path remains authoritative.
                 }
               }
@@ -1335,7 +1352,8 @@ export class InProcessGateway implements Gateway {
             this.interactionCoordinator.rejectPendingTurn(input.sessionKey, "turn_timeout");
             try {
               session.abort(`timeout:${runId}`);
-            } catch {
+            } catch (caughtError) {
+              logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump.settleTimeout:1343", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
               // Persistence and publication below still settle the timed-out
               // operation when an injected session cannot abort cleanly.
             }
@@ -1355,7 +1373,8 @@ export class InProcessGateway implements Gateway {
               this.turnEventCoordinator.record(input.sessionKey, statusEvent);
               enqueueGatewayEvent(statusEvent);
             } catch (error) {
-              console.warn("[pilotdeck] failed to persist gateway timeout status:", error);
+              logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump.settleTimeout:1362", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
+
             }
             const gatewayEvent: GatewayEvent = {
               type: "error",
@@ -1367,11 +1386,13 @@ export class InProcessGateway implements Gateway {
             };
             this.turnEventCoordinator.record(input.sessionKey, gatewayEvent);
             enqueueGatewayEvent(gatewayEvent);
+            await Promise.all(pendingRunRegistryWrites);
             queue.close();
           };
           timeoutHandle = setTimeout(() => {
             timeoutSettlement = settleTimeout().catch((error) => {
-              console.warn("[pilotdeck] failed to settle gateway timeout:", error);
+              logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1379", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
+
               queue.close();
             });
           }, input.timeoutMs);
@@ -1616,7 +1637,7 @@ export class InProcessGateway implements Gateway {
                   text: "context_budget",
                 detail: { ...gatewayEvent },
               },
-              }).catch(() => {});
+              }).catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1615", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));});
             }
             if (gatewayEvent.type === "turn_completed") {
               deferredTerminalEvents.push(gatewayEvent);
@@ -1632,6 +1653,7 @@ export class InProcessGateway implements Gateway {
           }
         }
       } catch (error) {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1640", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
         const hostConfirmed = deferredTerminalEvents.length > 0;
         if (!hostConfirmed) turnSucceeded = false;
         if (!timedOut) {
@@ -1673,12 +1695,18 @@ export class InProcessGateway implements Gateway {
             : organizationPolicyDenied
               ? "The Gateway host policy denied this configuration. Select an allowed model or contact the Gateway administrator."
             : "PilotDeck failed before the agent turn could finish. Retry this message; if it repeats, check the gateway logs.";
-          await emitGatewayFailureStatus(createGatewayFailureStatus({
-            event: code,
-            code,
-            message,
-            userHint,
-          }));
+          try {
+            await emitGatewayFailureStatus(createGatewayFailureStatus({
+              event: code,
+              code,
+              message,
+              userHint,
+            }));
+          } catch (statusError) {
+            logCaughtError("gateway/client/InProcessGateway.failureStatus", statusError, "warn", { sessionId: input.sessionKey, runId });
+            statusPersistenceFailure = new AggregateError([error, statusError],
+              "Gateway failed and could not persist its failure status.", { cause: error });
+          }
           // A delivery diagnostic must not terminalize RunRegistry before the
           // buffered, already committed host result reaches it.
           if (!hostConfirmed) {
@@ -1703,11 +1731,12 @@ export class InProcessGateway implements Gateway {
           try {
             await uploadedAttachmentLease.release();
           } catch (error) {
-            console.warn("[pilotdeck] failed to release uploaded attachment lease:", error);
+            logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1711", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
+
           }
         }
         if (timedOut && timeoutSettlement) await timeoutSettlement;
-        if (guardTripSettlement) await guardTripSettlement.catch(() => undefined);
+        if (guardTripSettlement) await guardTripSettlement.catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1716", caughtError, "debug", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
         if (this.activeFailureGuards.get(input.sessionKey)?.runId === runId) {
           this.activeFailureGuards.delete(input.sessionKey);
         }
@@ -1735,6 +1764,7 @@ export class InProcessGateway implements Gateway {
       // registry writes too, so callers can safely reattach immediately
       // after submitTurn returns without racing terminal persistence.
       await Promise.all(pendingRunRegistryWrites);
+      if (statusPersistenceFailure) throw statusPersistenceFailure;
       if (registryPersistenceFailure && !registryFailurePublished) {
         yield {
           type: "error",
@@ -1767,12 +1797,15 @@ export class InProcessGateway implements Gateway {
           }
           await capturePostAgentSnapshot();
         }
-        void this.router.close(input.sessionKey).catch(() => undefined);
-        void pump.catch(() => undefined);
+        const closingSession = this.router.close(input.sessionKey);
+        void Promise.all([closingSession, pump]).then(
+          () => this.turnReplacementCoordinator.completeSubmit?.(input.sessionKey, runId),
+        ).catch((error) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1777", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
       } else {
         // Defensive — make sure the pump promise is settled before we resolve.
-        await pump.catch(() => undefined);
+        await pump.catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1782", caughtError, "debug", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
         await capturePostAgentSnapshot();
+        await this.turnReplacementCoordinator.completeSubmit?.(input.sessionKey, runId);
       }
       if (this.activeFailureGuards.get(input.sessionKey)?.runId === runId) {
         this.activeFailureGuards.delete(input.sessionKey);
@@ -1783,15 +1816,24 @@ export class InProcessGateway implements Gateway {
       // decide whether another turn may be admitted.
       this.turnCompletionFence.complete(input.sessionKey, activeTurnCompletion);
       this.turnReplacementCoordinator.releaseSubmitClaim(input.sessionKey, runId);
-      this.options.afterTurnCompleted?.({
-        sessionKey: input.sessionKey,
-        projectKey: input.projectKey,
-        runId,
-      });
       releaseWorkspace();
       observation.record("lifecycle", pumpFinished ? "delivery.drained" : "delivery.detached", {
         timedOut, registryPersistenceFailed: !!registryPersistenceFailure });
       releaseObservation();
+      try {
+        const maintenance = this.options.afterTurnCompleted?.({
+          sessionKey: input.sessionKey,
+          projectKey: input.projectKey,
+          runId,
+        });
+        void Promise.resolve(maintenance).catch((error) => {
+          logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1805", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
+
+        });
+      } catch (error) {
+        logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1808", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
+
+      }
     }
   }
 
@@ -2020,7 +2062,8 @@ export class InProcessGateway implements Gateway {
     try {
       await this.recordAgentStatusMessage(input);
     } catch (error) {
-      console.warn("[pilotdeck] failed to record gateway status message:", error);
+      logCaughtError("gateway/client/InProcessGateway.InProcessGateway.recordGatewayStatusMessage:2038", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, turnId: input?.turnId }));
+      throw error;
     }
   }
 
@@ -2047,6 +2090,8 @@ export class InProcessGateway implements Gateway {
       ...(this.options.memoryList && this.options.memoryWipe ? ["memory_list" as const, "memory_wipe" as const] : []),
       ...(this.options.managerSessions ? ["manager_sessions" as const] : []),
       ...(this.options.managerBrowsers ? ["manager_browsers" as const] : []),
+      ...(this.options.entitiesQuery ? ["entities_query" as const] : []),
+      ...(this.options.executionEntitiesQuery ? ["execution_entities_query" as const] : []),
       ...(this.options.snapshotList && this.options.snapshotGet && this.options.snapshotRestore
         ? ["snapshot_list" as const, "snapshot_get" as const, "snapshot_restore" as const]
         : []),
@@ -2153,7 +2198,12 @@ export class InProcessGateway implements Gateway {
     if (!this.options.renameSession) {
       throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "rename_session is unavailable.");
     }
-    return this.options.renameSession(input);
+    this.turnReplacementCoordinator.reserveTranscriptWrite(input.sessionKey, "rename the session");
+    try {
+      return await this.options.renameSession(input);
+    } finally {
+      this.turnReplacementCoordinator.releaseTranscriptWrite(input.sessionKey);
+    }
   }
 
   async tagSession(
@@ -2162,7 +2212,12 @@ export class InProcessGateway implements Gateway {
     if (!this.options.tagSession) {
       throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "tag_session is unavailable.");
     }
-    return this.options.tagSession(input);
+    this.turnReplacementCoordinator.reserveTranscriptWrite(input.sessionKey, "tag the session");
+    try {
+      return await this.options.tagSession(input);
+    } finally {
+      this.turnReplacementCoordinator.releaseTranscriptWrite(input.sessionKey);
+    }
   }
 
   async deleteSession(input: { sessionKey: string; projectKey?: string }): Promise<void> {
@@ -2201,12 +2256,12 @@ export class InProcessGateway implements Gateway {
     const projects = await this.listProjects();
     const projectRoot = projects.projects.find((project) => resolve(project.projectKey) === resolve(input.projectKey))?.projectKey;
     if (!projectRoot) throw new DialogGatewayError("PROJECT_NOT_FOUND", `Unknown projectKey: ${input.projectKey}`);
-    const root = await realpath(projectRoot).catch(() => { throw new DialogGatewayError("PROJECT_NOT_FOUND", `Project does not exist: ${input.projectKey}`); });
+    const root = await realpath(projectRoot).catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.projectFileRead.root:2232", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); throw new DialogGatewayError("PROJECT_NOT_FOUND", `Project does not exist: ${input.projectKey}`); });
     const absolute = resolve(root, input.path);
     if (!isPathWithinRoot(absolute, root)) throw new DialogGatewayError("PATH_NOT_ALLOWED", "File path is outside the project workspace.");
-    const canonical = await realpath(absolute).catch(() => undefined);
+    const canonical = await realpath(absolute).catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.projectFileRead.canonical:2235", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
     if (!canonical || !isPathWithinRoot(canonical, root)) throw new DialogGatewayError("PATH_NOT_ALLOWED", "File path resolves outside the project workspace.");
-    const info = await stat(canonical).catch(() => undefined);
+    const info = await stat(canonical).catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.projectFileRead.info:2237", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {}); return undefined; });
     if (!info?.isFile()) return null;
     const maxBytes = Math.max(1, Math.min(input.maxBytes ?? 1_000_000, 10_000_000));
     const buffer = await readFile(canonical);
@@ -2477,10 +2532,25 @@ export class InProcessGateway implements Gateway {
     }
     const record = await this.options.runRegistry.get(input);
     if (!record) throw new DialogGatewayError("RUN_NOT_FOUND", `Run ${input.runId} is not registered.`);
-    if (input.afterSeq !== undefined && input.afterSeq > record.lastSeq) {
+    const afterSeq = input.afterSeq ?? 0;
+    if (!Number.isSafeInteger(record.lastSeq) || record.lastSeq < 0 || afterSeq > record.lastSeq) {
       return { events: [], nextSeq: record.lastSeq, gap: true };
     }
-    const events = await this.options.runRegistry.events(input);
+    if (afterSeq === record.lastSeq) return { events: [] };
+    const events = await this.options.runRegistry.events({
+      ...input,
+      limit: Math.min(input.limit ?? 500, record.lastSeq - afterSeq),
+    });
+    let sequence = afterSeq;
+    for (const entry of events) {
+      if (!entry || !Number.isSafeInteger(entry.seq) || entry.seq !== sequence + 1 || entry.seq > record.lastSeq) {
+        return { events: [], nextSeq: afterSeq, gap: true };
+      }
+      sequence = entry.seq;
+    }
+    if (events.length === 0 && afterSeq < record.lastSeq) {
+      return { events: [], nextSeq: afterSeq, gap: true };
+    }
     return {
       events: events as import("../protocol/types.js").GatewayRunEventsResult["events"],
       ...(events.length > 0 ? { nextSeq: events.at(-1)!.seq } : {}),
@@ -2531,6 +2601,7 @@ export class InProcessGateway implements Gateway {
     try {
       await authorizer.authorize(input);
     } catch (error) {
+      logCaughtError("gateway/client/InProcessGateway.InProcessGateway.authorizeNativeArchive:2576", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
       if (error instanceof DialogGatewayError) throw error;
       throw new DialogGatewayError(
         "ARCHIVE_UNAUTHORIZED",
@@ -2745,6 +2816,20 @@ export class InProcessGateway implements Gateway {
     if (!this.options.memoryWipe) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Gateway memory provider is unavailable.");
     return this.options.memoryWipe(input);
   }
+  async entitiesQuery(input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery) {
+    if (!input || typeof input.sessionId !== "string" || !input.sessionId.trim()) {
+      throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionId is required.");
+    }
+    if (!this.options.entitiesQuery) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Entity query is unavailable.");
+    return this.options.entitiesQuery(input);
+  }
+  async executionEntitiesQuery(input: { sessionKey: string }) {
+    if (!input || typeof input.sessionKey !== "string" || !input.sessionKey.trim()) {
+      throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
+    }
+    if (!this.options.executionEntitiesQuery) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Execution entity tracking is unavailable.");
+    return this.options.executionEntitiesQuery(input);
+  }
   async snapshotList(input: import("../protocol/types.js").GatewaySnapshotListInput): Promise<import("../protocol/types.js").GatewaySnapshotListResult> {
     requireManagementProjectKey(input.projectKey);
     requireOptionalManagementSessionKey(input.sessionKey);
@@ -2814,7 +2899,16 @@ export class InProcessGateway implements Gateway {
         "fork_session is not configured. Wire `forkSession` via createLocalGateway.",
       );
     }
-    return this.options.forkSession(input);
+    this.turnReplacementCoordinator.reserveTranscriptWrite(input.sessionKey, "fork the session");
+    try {
+      if (this.router.hasActiveTurn(input.sessionKey)) {
+        throw new DialogGatewayError("SESSION_BUSY", "Cannot fork a session while its turn is active.");
+      }
+      await this.router.close(input.sessionKey);
+      return await this.options.forkSession(input);
+    } finally {
+      this.turnReplacementCoordinator.releaseTranscriptWrite(input.sessionKey);
+    }
   }
 
   async replaceLastTurn(input: WebReplaceLastTurnInput): Promise<WebReplaceLastTurnResult> {
@@ -3387,7 +3481,8 @@ function validateSdkSessionConfig(config: GatewaySessionSdkConfig): void {
     let url: URL;
     try {
       url = new URL(config.hooks.url);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("gateway/client/InProcessGateway.validateSdkSessionConfig:3456", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw new DialogGatewayError("INVALID_SDK_SESSION_CONFIG", "hooks.url must be an absolute HTTP(S) URL.");
     }
     if (url.protocol !== "http:" && url.protocol !== "https:") {

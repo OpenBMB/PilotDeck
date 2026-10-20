@@ -8,6 +8,8 @@ import { createTcpAgentLoopSidecarConnectionFactory } from "./tcpAgentLoopSideca
 import type { AgentLoopRuntimeFactory } from "../../runtime/AgentLoopRuntimeFactory.js";
 import type { AgentLoopSidecarTransportObserver } from "./sidecarTransportObserver.js";
 import { isExternalAgentLoopBinding, type CoreModuleBinding } from "../../../composition/index.js";
+import { validateExternalContract } from "../../../composition/registry.js";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../../../composition/moduleAssembly.js";
 
 export type AgentLoopDeploymentTransport = "stdio" | "tcp";
 
@@ -82,6 +84,7 @@ export function createAgentLoopDeploymentFactory(
   profile: AgentLoopDeploymentProfile,
   options: AgentLoopDeploymentFactoryOptions = {},
 ): AgentLoopRuntimeFactory {
+  agentLoopDeploymentAssemblyRecords(profile, options);
   if (profile.transport === "tcp") {
     return createAgentLoopSidecarRuntimeFactory({
       connect: createTcpAgentLoopSidecarConnectionFactory({
@@ -104,11 +107,48 @@ export function createAgentLoopDeploymentFactory(
   });
 }
 
+export function agentLoopDeploymentAssemblyRecords(
+  profile: AgentLoopDeploymentProfile,
+  options: AgentLoopDeploymentFactoryOptions = {},
+): readonly ModuleAssemblyRecord[] {
+  return validateModuleAssembly([{
+    moduleId: "agent-loop-deployment", instanceId: "selected-loop-factory",
+    contract: "host.agent-loop-deployment-factory", contractVersion: "1",
+    implementationId: options.expectedModuleId ?? `host-selected-${profile.transport}-entry`,
+    scope: { kind: "process", id: `process:${process.pid}` }, instancePolicy: "parallel",
+    provides: [{ port: "agent-loop-factory", version: "1", methods: ["create"], capabilities: ["sidecar-only"] }],
+    requires: [], requiredCapabilities: [], safetyCapabilities: [], alternatives: [],
+    optionalCapabilities: [{ providerId: "transport-observer", port: "observation", capability: "observe", defaultBehavior: "No transport observer; business execution unchanged." }],
+    owner: "host deployment composition",
+    state: [{ entity: "agent-loop.deployment", field: "selection", kind: "ephemeral", source: "host profile and binding", revision: "factory selection", persistenceOwner: "host configuration owner" }],
+    lifecycle: {
+      activate: "Create connection and runner factories without opening a transport.",
+      ready: "Runner opens transport and performs API v2 handshake per turn.",
+      stopAccepting: "Session/TurnRunner stops turn admission; factory has no independent service.",
+      drain: "Turn iterator finally closes protocol/connection and awaits dispatcher/extension cleanup.",
+      dispose: "Per-turn stdio child or TCP connection belongs to the transport; remote TCP server is borrowed.",
+      rollback: "Failed connect/handshake follows the same runner finally cleanup; no host fallback.",
+    },
+    observation: {
+      tracking: "incomplete", producer: "SidecarTurnProtocol", entities: ["module.transport"],
+      queryScope: "Host run/operation identity with session-scoped ledger when supplied.",
+      gaps: "Observer is optional/live; host selection does not prove peer identity, durable replay or remote drain.",
+    },
+  }]);
+}
+
 /** Resolve a per-runtime YAML binding without changing the legacy environment fallback. */
 export function createAgentLoopBindingFactory(
   binding: CoreModuleBinding | undefined,
   options: AgentLoopDeploymentFactoryOptions = {},
 ): AgentLoopRuntimeFactory | undefined {
+  if (binding?.enabled && "implementationId" in binding) {
+    if (!binding.implementationId.trim()) throw new Error("modules.agentLoop.implementationId must not be empty.");
+    const error = validateExternalContract({
+      slot: "agentLoop", contract: binding.contract, transport: binding.transport, methods: binding.methods,
+    });
+    if (error) throw new Error(error);
+  }
   if (!isExternalAgentLoopBinding(binding)) return undefined;
   const bindingOptions = { ...options, expectedModuleId: binding.implementationId };
   if (binding.transport === "module-tcp-v2") {

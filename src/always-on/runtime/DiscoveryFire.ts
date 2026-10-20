@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { existsSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -238,7 +239,7 @@ export class DiscoveryFire {
         timestamp: this.deps.now().toISOString(),
         ...eventExtra,
       })
-      .catch(() => undefined);
+      .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:231 DiscoveryFire.emitEvent", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
   }
 
   static deriveDiscoverySessionKey(projectKey: string, runId: string): string {
@@ -325,7 +326,7 @@ export class DiscoveryFire {
       this.deps.sessionOverrides.delete(sessionKey);
       await this.deps.gateway
         .closeSession({ sessionKey, reason: "always-on/done" })
-        .catch(() => undefined);
+        .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:326 DiscoveryFire.runApplyPhase", caughtError, { sessionKey: sessionKey, runId: input.runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
   }
 
@@ -384,6 +385,7 @@ export class DiscoveryFire {
         this.assertWorkspaceCwdSafe(workspace);
       }
     } catch (error) {
+      logCaughtError("src/always-on/runtime/DiscoveryFire.ts:386 DiscoveryFire.rerunPlan", error, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger });
       const finishedAt = this.deps.now();
       const code = error instanceof AlwaysOnError ? error.code : "workspace_prepare_failed";
       const message = error instanceof Error ? error.message : String(error);
@@ -440,7 +442,7 @@ export class DiscoveryFire {
     } finally {
       this.deps.runContexts.unregister(executionSessionKey);
       this.deps.sessionOverrides.delete(executionSessionKey);
-      await this.deps.gateway.closeSession({ sessionKey: executionSessionKey, reason: "always-on/done" }).catch(() => undefined);
+      await this.deps.gateway.closeSession({ sessionKey: executionSessionKey, reason: "always-on/done" }).catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:443 DiscoveryFire.rerunPlan", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
 
     if (executionError) {
@@ -488,7 +490,7 @@ export class DiscoveryFire {
     } finally {
       this.deps.runContexts.unregister(reportSessionKey);
       this.deps.sessionOverrides.delete(reportSessionKey);
-      await this.deps.gateway.closeSession({ sessionKey: reportSessionKey, reason: "always-on/done" }).catch(() => undefined);
+      await this.deps.gateway.closeSession({ sessionKey: reportSessionKey, reason: "always-on/done" }).catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:491 DiscoveryFire.rerunPlan", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
 
     const finishedAt = this.deps.now();
@@ -620,7 +622,7 @@ export class DiscoveryFire {
       this.deps.sessionOverrides.delete(discoverySessionKey);
       await this.deps.gateway
         .closeSession({ sessionKey: discoverySessionKey, reason: "always-on/done" })
-        .catch(() => undefined);
+        .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:621 DiscoveryFire.run", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
 
     const discoveryError = pickFirstError(discoveryEvents);
@@ -678,6 +680,7 @@ export class DiscoveryFire {
         this.assertWorkspaceCwdSafe(workspace);
       }
     } catch (error) {
+      logCaughtError("src/always-on/runtime/DiscoveryFire.ts:680 DiscoveryFire.run", error, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger });
       const finishedAt = this.deps.now();
       const code = error instanceof AlwaysOnError ? error.code : "workspace_prepare_failed";
       const message = error instanceof Error ? error.message : String(error);
@@ -764,7 +767,7 @@ export class DiscoveryFire {
       this.deps.sessionOverrides.delete(executionSessionKey);
       await this.deps.gateway
         .closeSession({ sessionKey: executionSessionKey, reason: "always-on/done" })
-        .catch(() => undefined);
+        .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:765 DiscoveryFire.run", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
 
     if (executionError) {
@@ -860,7 +863,7 @@ export class DiscoveryFire {
       this.deps.sessionOverrides.delete(reportSessionKey);
       await this.deps.gateway
         .closeSession({ sessionKey: reportSessionKey, reason: "always-on/done" })
-        .catch(() => undefined);
+        .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:861 DiscoveryFire.run", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
 
     const finishedAt = this.deps.now();
@@ -1014,7 +1017,7 @@ export class DiscoveryFire {
       this.deps.sessionOverrides.delete(workspaceSessionKey);
       await this.deps.gateway
         .closeSession({ sessionKey: workspaceSessionKey, reason: "always-on/done" })
-        .catch(() => undefined);
+        .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:1015 DiscoveryFire.runWorkspacePhase", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
     }
 
     const cycleId = this.deps.uuid();
@@ -1090,7 +1093,7 @@ export class DiscoveryFire {
       if (input.persistEvents) {
         await this.deps.reportStore
           .appendRunEvent(input.runId, event as unknown as Record<string, unknown>)
-          .catch(() => undefined);
+          .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:1091 DiscoveryFire.drainTurn", caughtError, { sessionKey: input.sessionKey, runId: input.runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
       }
     }
     return events;
@@ -1151,6 +1154,7 @@ export async function acquireDiscoveryLock(
     await writeFile(paths.discoveryLockFile, JSON.stringify(payload, null, 2), { flag: "wx" });
     return true;
   } catch (error) {
+    logCaughtError("src/always-on/runtime/DiscoveryFire.ts:1153 acquireDiscoveryLock", error, {  });
     if ((error as NodeJS.ErrnoException).code === "EEXIST") {
       return false;
     }
@@ -1159,7 +1163,7 @@ export async function acquireDiscoveryLock(
 }
 
 export async function releaseDiscoveryLock(paths: AlwaysOnPaths): Promise<void> {
-  await unlink(paths.discoveryLockFile).catch(() => undefined);
+  await unlink(paths.discoveryLockFile).catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:1162 releaseDiscoveryLock", caughtError, {  }); return undefined; });
 }
 
 function pickFirstError(events: GatewayEvent[]): { code?: string; message: string } | undefined {

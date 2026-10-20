@@ -178,7 +178,7 @@ test("writer stores one immutable snapshot record and fsyncs it before resolving
   assert.deepEqual(replayTranscriptEntries((await readTranscript(path)).entries).messages, snapshotMessages);
 });
 
-test("every truncated snapshot prefix retains context and allows new writes after restart", async (t) => {
+test("truncated snapshot prefixes retain context but invalid history refuses new writes", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "compact-crash-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const path = join(dir, "transcript.jsonl");
@@ -193,16 +193,25 @@ test("every truncated snapshot prefix retains context and allows new writes afte
     const writer = new JsonlTranscriptWriter({ path });
     const last = before.entries.at(-1)!;
     writer.restoreState(last.sequence, last.entryId ?? null);
+    if (before.diagnostics.some(item => item.severity === "error")) {
+      const original = await readFile(path);
+      await assert.rejects(writer.recordAcceptedInput(base.sessionId, "next", oldMessages), /invalid session transcript/);
+      await writer.close();
+      assert.deepEqual(await readFile(path), original, `invalid prefix retained ${cut}`);
+      continue;
+    }
     await writer.recordAcceptedInput(base.sessionId, "next", oldMessages);
     const after = await readTranscript(path);
     assert.deepEqual(replayTranscriptEntries(after.entries).messages, [...expected, ...oldMessages], `append after cut ${cut}`);
     assert.equal(after.entries.at(-1)!.sequence, last.sequence + 1);
+    await writer.close();
     // Starting a second writer must not repeatedly change or corrupt the tail.
     const next = new JsonlTranscriptWriter({ path });
     next.restoreState(last.sequence + 1, after.entries.at(-1)!.entryId ?? null);
     await next.recordAcceptedInput(base.sessionId, "again", oldMessages);
     assert.deepEqual(replayTranscriptEntries((await readTranscript(path)).entries).messages,
       [...expected, ...oldMessages, ...oldMessages]);
+    await next.close();
   }
 });
 

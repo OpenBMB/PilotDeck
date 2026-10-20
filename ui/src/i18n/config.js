@@ -1,3 +1,4 @@
+import { logUiCatch } from "../lib/catchLog";
 /**
  * i18n Configuration
  *
@@ -55,7 +56,8 @@ const getSavedLanguage = () => {
       return saved;
     }
     return 'en';
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/i18n/config.js:58", __pilotdeckCaught);
     return 'en';
   }
 };
@@ -136,7 +138,8 @@ function syncAlwaysOnLanguage(lng) {
       const raw = typeof data?.raw === 'string' ? data.raw : '';
       if (!raw) return;
       let parsed;
-      try { parsed = parseYaml(raw); } catch { return; }
+      try { parsed = parseYaml(raw); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/i18n/config.js:139", __pilotdeckCaught); return; }
       if (!parsed || typeof parsed !== 'object') return;
       if (!parsed.alwaysOn || typeof parsed.alwaysOn !== 'object') return;
       if (parsed.alwaysOn.language === alwaysOnLang) return;
@@ -147,7 +150,7 @@ function syncAlwaysOnLanguage(lng) {
         body: JSON.stringify({ raw: updated }),
       });
     })
-    .catch(() => {});
+    .catch((__pilotdeckCaught) => { logUiCatch("ui/src/i18n/config.js:135", __pilotdeckCaught); });
 }
 
 export default i18n;

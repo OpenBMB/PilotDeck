@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { logCatch } from './catchLogging.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -92,7 +93,7 @@ export async function convertLegacyPpt(inputPath, outputPath, options = {}) {
       if (await fileSha256(temporary) !== structure.sha256) throw new Error('The staged conversion does not match the converted candidate');
       await fs.rename(temporary, output);
     } finally {
-      await fs.rm(temporary, { force: true }).catch(() => {});
+      await fs.rm(temporary, { force: true }).catch((error) => { logCatch('warn', 'pptx.convert.cleanup', error); });
     }
     if (await fileSha256(output) !== structure.sha256) throw new Error('The conversion output does not match the converted candidate');
     return {

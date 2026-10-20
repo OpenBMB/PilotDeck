@@ -29,6 +29,7 @@ import type { PlanTodoPort } from "../../plan-todo/runtime/PlanTodoPort.js";
 import type { GoalPort } from "../../goal/protocol/types.js";
 import type {
   ModelInvokerPort,
+  ModelExecutionContext,
   PreparedModelInvocation,
   ToolAuthorizationPort,
   ToolPort,
@@ -46,6 +47,7 @@ export type ModelRequestMaterializationPort = Readonly<{
   materializePreparedRequest?(
     prepared: PreparedModelInvocation,
     request: CanonicalModelRequest,
+    context?: ModelExecutionContext,
   ): CanonicalModelRequest | Promise<CanonicalModelRequest>;
 }>;
 
@@ -78,8 +80,15 @@ export type ModelBudgetPort = Readonly<{
 }>;
 
 /** Secondary model client for tools and subagent helpers. */
+export type AuxiliaryModelOwnerFactory = (parent: ModelExecutionContext) => {
+  readonly modelPort: ModelInvokerPort;
+  dispose(): void | Promise<void>;
+};
+
 export type AuxiliaryModelPort = Readonly<{
   stream(request: CanonicalModelRequest, signal?: AbortSignal): AsyncIterable<CanonicalModelEvent>;
+  /** Host-local binding to the admitted parent operation. */
+  forExecution?(parent: ModelExecutionContext): AuxiliaryModelPort;
   /** Optional composition-time turn binding for legacy providers. */
   forTurn?(context: { sessionId: string; turnId: string; projectPath?: string }): AuxiliaryModelPort;
 }>;

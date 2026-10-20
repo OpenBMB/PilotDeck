@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
+import logCatch from "./catch-logging.cjs";
 import { appendFileSync } from "node:fs";
 import { buildDateVersion, buildReleaseTag, formatReleaseDate, parseRevision } from "./release-version.mjs";
 
@@ -11,7 +12,7 @@ const published = tags.flatMap(tag => {
   if (!match) return [];
   const date = `${match[1]}-${match[2]}-${match[3]}`;
   const revision = match[4] ? Number(match[4]) - 1 : 0;
-  try { buildDateVersion(date, revision); return [{ tag, date, revision }]; } catch { return []; }
+  try { buildDateVersion(date, revision); return [{ tag, date, revision }]; } catch (error) { logCatch("debug", "desktop.detectRelease.tagProbe", error); return []; }
 }).sort((a, b) => b.date.localeCompare(a.date) || b.revision - a.revision);
 const latestTag = published[0]?.tag;
 const sourceSha = git("rev-parse", "HEAD");

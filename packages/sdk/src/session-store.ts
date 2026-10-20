@@ -1,3 +1,5 @@
+import { logCaughtError } from "./catch-logging.js";
+
 import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -140,6 +142,7 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
     try {
       value = await adapter.read(structuredClone(normalized));
     } catch (cause) {
+      logCaughtError("session-store.createSessionStoreFromAdapter.readSnapshot:142", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: normalized?.sessionId }));
       throw new SessionStoreError("SESSION_STORE_INVALID", "SessionStore persistence adapter failed to read a snapshot.", { cause });
     }
     if (value === null) return null;
@@ -152,8 +155,8 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
   const serialized = async <T>(key: SessionKey, task: () => Promise<T>): Promise<T> => {
     const composite = keyOf(normalizeSessionKey(key));
     const previous = writes.get(composite) ?? Promise.resolve();
-    const result = previous.catch(() => undefined).then(task);
-    const tail = result.then(() => undefined, () => undefined);
+    const result = previous.catch((caughtError: unknown) => { logCaughtError("session-store.createSessionStoreFromAdapter.serialized.result:155", caughtError, "debug", () => ({ sessionId: key?.sessionId })); return undefined; }).then(task);
+    const tail = result.then(() => undefined, (caughtError: unknown) => { logCaughtError("session-store.createSessionStoreFromAdapter.serialized.tail:158", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: key?.sessionId })); return undefined; });
     writes.set(composite, tail);
     void tail.finally(() => {
       if (writes.get(composite) === tail) writes.delete(composite);
@@ -181,6 +184,7 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
         try {
           await adapter.write(structuredClone(snapshot));
         } catch (cause) {
+          logCaughtError("session-store.createSessionStoreFromAdapter.store:183", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: normalized?.sessionId }));
           throw new SessionStoreError("SESSION_STORE_INVALID", "SessionStore persistence adapter failed to write a snapshot.", { cause });
         }
       });
@@ -196,6 +200,7 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
       try {
         sessions = await adapter.listSessions!(projectKey);
       } catch (cause) {
+        logCaughtError("session-store.createSessionStoreFromAdapter:198", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", {});
         throw new SessionStoreError("SESSION_STORE_INVALID", "SessionStore persistence adapter failed to list sessions.", { cause });
       }
       if (!Array.isArray(sessions) || sessions.some((session) => !session
@@ -222,6 +227,7 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
       try {
         subkeys = await adapter.listSubkeys!({ projectKey: normalized.projectKey, sessionId: normalized.sessionId });
       } catch (cause) {
+        logCaughtError("session-store.createSessionStoreFromAdapter:224", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: normalized?.sessionId }));
         throw new SessionStoreError("SESSION_STORE_INVALID", "SessionStore persistence adapter failed to list subkeys.", { cause });
       }
       if (!Array.isArray(subkeys) || subkeys.some((subpath) => typeof subpath !== "string" || !subpath.trim())) {
@@ -236,6 +242,7 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
       try {
         await adapter.delete!(structuredClone(normalized));
       } catch (cause) {
+        logCaughtError("session-store.createSessionStoreFromAdapter:238", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: normalized?.sessionId }));
         throw new SessionStoreError("SESSION_STORE_INVALID", "SessionStore persistence adapter failed to delete a snapshot.", { cause });
       }
     };
@@ -324,6 +331,7 @@ export class FileSessionStore implements SessionStore {
     const path = this.pathFor(key);
     await this.serialized(path, async () => {
       await unlink(path).catch((error: unknown) => {
+        logCaughtError("session-store.FileSessionStore.delete:326", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", () => ({ sessionId: key?.sessionId }));
         if (isNotFound(error)) return;
         throw error;
       });
@@ -378,6 +386,7 @@ export class FileSessionStore implements SessionStore {
     try {
       raw = await readFile(path, "utf8");
     } catch (error) {
+      logCaughtError("session-store.FileSessionStore.readSnapshotAtPath:380", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
       if (isNotFound(error)) return null;
       throw new SessionStoreError("SESSION_STORE_INVALID", `Unable to read SessionStore mirror at ${path}.`, { cause: error });
     }
@@ -385,6 +394,7 @@ export class FileSessionStore implements SessionStore {
     try {
       parsed = JSON.parse(raw);
     } catch (error) {
+      logCaughtError("session-store.FileSessionStore.readSnapshotAtPath:387", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw new SessionStoreError("SESSION_STORE_INVALID", `SessionStore mirror at ${path} is not valid JSON.`, { cause: error });
     }
     const snapshot = validateSnapshot(parsed);
@@ -401,7 +411,8 @@ export class FileSessionStore implements SessionStore {
       await writeFile(temporaryPath, `${JSON.stringify(snapshot)}\n`, "utf8");
       await rename(temporaryPath, path);
     } catch (error) {
-      await rm(temporaryPath, { force: true }).catch(() => {});
+      logCaughtError("session-store.FileSessionStore.writeSnapshotAtPath:403", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+      await rm(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("session-store.FileSessionStore.writeSnapshotAtPath:404", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});});
       throw new SessionStoreError("SESSION_STORE_INVALID", `Unable to write SessionStore mirror at ${path}.`, { cause: error });
     }
   }
@@ -426,8 +437,8 @@ export class FileSessionStore implements SessionStore {
 
   private async serialized<T>(path: string, task: () => Promise<T>): Promise<T> {
     const previous = this.writes.get(path) ?? Promise.resolve();
-    const result = previous.catch(() => undefined).then(task);
-    const tail = result.then(() => undefined, () => undefined);
+    const result = previous.catch((caughtError: unknown) => { logCaughtError("session-store.FileSessionStore.serialized.result:429", caughtError, "debug", {}); return undefined; }).then(task);
+    const tail = result.then(() => undefined, (caughtError: unknown) => { logCaughtError("session-store.FileSessionStore.serialized.tail:440", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
     this.writes.set(path, tail);
     void tail.finally(() => {
       if (this.writes.get(path) === tail) this.writes.delete(path);
@@ -582,6 +593,7 @@ async function listDirectories(path: string): Promise<string[]> {
     const entries = await readdir(path, { withFileTypes: true });
     return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
   } catch (error) {
+    logCaughtError("session-store.listDirectories:584", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     if (isNotFound(error)) return [];
     throw new SessionStoreError("SESSION_STORE_INVALID", `Unable to list SessionStore directory ${path}.`, { cause: error });
   }
@@ -592,6 +604,7 @@ async function listFiles(path: string): Promise<string[]> {
     const entries = await readdir(path, { withFileTypes: true });
     return entries.filter((entry) => entry.isFile()).map((entry) => entry.name);
   } catch (error) {
+    logCaughtError("session-store.listFiles:594", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
     if (isNotFound(error)) return [];
     throw new SessionStoreError("SESSION_STORE_INVALID", `Unable to list SessionStore directory ${path}.`, { cause: error });
   }

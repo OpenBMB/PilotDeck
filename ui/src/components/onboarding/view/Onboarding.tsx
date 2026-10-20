@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 import { useCallback, useRef, useState } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import { ONBOARDING_STEP_IDS, type OnboardingStepId } from './constants';
@@ -45,7 +46,8 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
     try {
       await llm.handleSave();
       goNext();
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/onboarding/view/Onboarding.tsx:48", __pilotdeckCaught);
       /* error is surfaced by the connection form */
     }
   }, [goNext, llm]);
@@ -59,11 +61,12 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
       await workspace.createWorkspace();
       const response = await authenticatedFetch('/api/user/complete-onboarding', { method: 'POST' });
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
+        const data = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/onboarding/view/Onboarding.tsx:62", __pilotdeckCaught); return  ({}); });
         throw new Error(data.error || 'Failed to complete onboarding');
       }
       await onComplete?.();
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/onboarding/view/Onboarding.tsx:66", caughtError);
       setCompleteError(caughtError instanceof Error ? caughtError.message : 'Failed to complete onboarding');
     } finally {
       finishingRef.current = false;
@@ -76,11 +79,12 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
     try {
       const response = await authenticatedFetch('/api/user/complete-onboarding', { method: 'POST' });
       if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
+        const data = await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/onboarding/view/Onboarding.tsx:79", __pilotdeckCaught); return  ({}); });
         throw new Error(data.error || 'Failed to complete onboarding');
       }
       await onComplete?.();
     } catch (caughtError) {
+      logUiCatch("ui.ui/src/components/onboarding/view/Onboarding.tsx:83", caughtError);
       setCompleteError(caughtError instanceof Error ? caughtError.message : 'Failed to complete onboarding');
     }
   }, [onComplete]);

@@ -20,7 +20,7 @@ export type GatewayTurnEventCoordinatorOptions = {
  */
 export class GatewayTurnEventCoordinator implements GatewayTurnEventCoordinatorPort {
   private readonly replayStore: GatewayTurnReplayStorePort;
-  private readonly sinks = new Map<string, (event: GatewayEvent) => void>();
+  private readonly sinks = new Map<string, { runId: string; emit(event: GatewayEvent): void }>();
 
   constructor(options: GatewayTurnEventCoordinatorOptions = {}) {
     this.replayStore = options.replayStore ?? new GatewayTurnReplayStore();
@@ -28,7 +28,7 @@ export class GatewayTurnEventCoordinator implements GatewayTurnEventCoordinatorP
 
   start(sessionKey: string, runId: string, sink: (event: GatewayEvent) => void): void {
     this.replayStore.start(sessionKey, runId);
-    this.sinks.set(sessionKey, sink);
+    this.sinks.set(sessionKey, { runId, emit: sink });
   }
 
   record(sessionKey: string, event: GatewayEvent): void {
@@ -40,12 +40,12 @@ export class GatewayTurnEventCoordinator implements GatewayTurnEventCoordinatorP
     if (!sink) return false;
     const eventWithRunId = this.replayStore.withRunId(sessionKey, event);
     this.replayStore.record(sessionKey, eventWithRunId);
-    sink(eventWithRunId);
+    sink.emit(eventWithRunId);
     return true;
   }
 
   retainTerminal(sessionKey: string, runId: string): void {
-    this.sinks.delete(sessionKey);
+    if (this.sinks.get(sessionKey)?.runId === runId) this.sinks.delete(sessionKey);
     this.replayStore.retainTerminal(sessionKey, runId);
   }
 

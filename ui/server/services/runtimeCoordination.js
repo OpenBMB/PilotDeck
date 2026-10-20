@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { getModelConfigurationState } from './modelConfigurationState.js';
 
 const CONFIGURATION_MESSAGE = 'pilotdeck:configuration-state';
@@ -29,7 +30,8 @@ export function createRuntimeCoordination({
     try {
       processLike.send(message);
       return true;
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/runtimeCoordination.js:32", __pilotdeckCaught);
       return false;
     }
   };

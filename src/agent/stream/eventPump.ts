@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { AgentTurnCapabilities } from "../loop/AgentTurnCapabilities.js";
 import type { AgentEvent } from "../protocol/events.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 const TOOL_EVENT_PUMP_INTERVAL_MS = 500;
 
@@ -18,16 +19,23 @@ export class AgentEventPump {
     let settled = false;
     const completion = operation.then(
       value => ({ ok: true as const, value }),
-      error => ({ ok: false as const, error }),
+      error => {
+        logLoopCatch("agent-event-pump:compaction", error, "warn");
+        return { ok: false as const, error };
+      },
     ).finally(() => { settled = true; });
-    while (!settled) {
+    try {
+      while (!settled) {
+        yield* this.drainEventBuffer();
+        await waitForEventPump(completion);
+      }
       yield* this.drainEventBuffer();
-      await waitForEventPump(completion);
+      const result = await completion;
+      if (!result.ok) throw result.error;
+      return result.value;
+    } finally {
+      await completion;
     }
-    yield* this.drainEventBuffer();
-    const result = await completion;
-    if (!result.ok) throw result.error;
-    return result.value;
   }
 
   /** 取走能力模块积累的事件，由外层 run 统一补时间线后交给消费者。 */

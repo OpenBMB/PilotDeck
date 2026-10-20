@@ -8,6 +8,7 @@ import type {
 import { ModelProviderError } from "../../protocol/errors.js";
 import { normalizeOpenAIFinishReason } from "../../response/normalizeFinishReason.js";
 import { normalizeOpenAIUsage } from "../../response/normalizeUsage.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
 
 type OpenAIResponseToolCallIdState = {
   baseId: string;
@@ -87,12 +88,14 @@ function toCanonicalToolCall(
   let input: unknown;
   try {
     input = JSON.parse(rawArguments);
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.openai_response.parse_tool_json", error);
     try {
       const repaired = jsonrepair(rawArguments);
       input = JSON.parse(repaired);
       console.warn(`[openai-response] repaired invalid JSON for tool call (len=${rawArguments.length})`);
-    } catch {
+    } catch (error) {
+      logCatch("warn", "model.openai_response.repair_tool_json", error);
       throw new ModelProviderError({
         provider,
         protocol: "openai",

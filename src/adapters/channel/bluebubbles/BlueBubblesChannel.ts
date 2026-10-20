@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import { URL } from "node:url";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
@@ -125,8 +126,9 @@ export class BlueBubblesChannel implements ChannelAdapter {
       }
       if (maxTs > this.lastTimestamp) this.lastTimestamp = maxTs;
     } catch (e) {
+      logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.pollMessages:127", e, () => e instanceof Error && e.name === "AbortError" ? "debug" : "error", {}, this.logger);
       if ((e as Error).name === "AbortError") return;
-      this.logger?.error?.(`bluebubbles: poll error: ${e}`);
+
     }
   }
 
@@ -146,7 +148,8 @@ export class BlueBubblesChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatGuid, text, this.gateway);
         if (confirmation) await this.sendReply(chatGuid, confirmation);
       } catch (e) {
-        this.logger?.error?.(`bluebubbles: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.dispatchPayload:148", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -172,8 +175,9 @@ export class BlueBubblesChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.dispatchPayload:174", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatGuid, answerToken);
-        this.logger?.error?.(`bluebubbles: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -222,7 +226,8 @@ export class BlueBubblesChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`bluebubbles: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.processMessage:224", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -256,14 +261,15 @@ export class BlueBubblesChannel implements ChannelAdapter {
         signal: AbortSignal.timeout(120_000),
       });
       if (!res.ok) {
-        const raw: any = await res.json().catch(() => ({}));
+        const raw: any = await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.sendReply.raw:259", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); });
         const err = raw?.message ?? raw?.error ?? res.statusText;
         this.logger?.error?.(`bluebubbles: send HTTP ${res.status}: ${err}`);
         return false;
       }
       return true;
     } catch (e) {
-      this.logger?.error?.(`bluebubbles: send failed: ${e}`);
+      logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.sendReply:265", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
   }

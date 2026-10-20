@@ -58,7 +58,7 @@ list_sessions() {
   fi
 
   if [[ -n "$query" ]]; then
-    sessions="$(printf '%s\n' "$sessions" | grep -i -- "$query" || true)"
+    sessions="$(printf '%s\n' "$sessions" | grep -i -- "$query" || { printf '%s\n' 'pilotdeck.catch level=debug operation=skills.tmux.scripts.find-sessions.sh.fallback61' >&2 || :; true; })"
   fi
 
   if [[ -z "$sessions" ]]; then

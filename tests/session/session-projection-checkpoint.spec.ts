@@ -227,11 +227,13 @@ test("project storage restores checkpoint plus tail and rejects damaged cache wi
     type: "session_metadata",
     metadata: { title: "Second" },
   });
+  await storage.dispose();
 
   const restored = createAgentProjectSessionStorage(options);
   const readResult = await restored.restore();
   assert.equal(readResult.entries.length, 2);
   assert.equal(projectedTitle(restored.projections), "Second");
+  await restored.dispose();
 
   const checkpoint = JSON.parse(
     await readFile(storage.projectionCheckpointPath, "utf8"),
@@ -247,6 +249,7 @@ test("project storage restores checkpoint plus tail and rejects damaged cache wi
   const anchorFallback = createAgentProjectSessionStorage(options);
   await anchorFallback.restore();
   assert.equal(projectedTitle(anchorFallback.projections), "Second");
+  await anchorFallback.dispose();
 
   const future = structuredClone(checkpoint);
   future.asOfSequence = 99;
@@ -260,11 +263,13 @@ test("project storage restores checkpoint plus tail and rejects damaged cache wi
   const futureFallback = createAgentProjectSessionStorage(options);
   await futureFallback.restore();
   assert.equal(projectedTitle(futureFallback.projections), "Second");
+  await futureFallback.dispose();
 
   await writeFile(storage.projectionCheckpointPath, "{broken", "utf8");
   const corruptFallback = createAgentProjectSessionStorage(options);
   await corruptFallback.restore();
   assert.equal(projectedTitle(corruptFallback.projections), "Second");
+  await corruptFallback.dispose();
 
   await unlink(storage.projectionCheckpointPath);
   const missingFallback = createAgentProjectSessionStorage(options);

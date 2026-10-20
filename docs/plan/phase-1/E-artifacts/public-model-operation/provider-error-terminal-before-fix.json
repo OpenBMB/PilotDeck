@@ -1,0 +1,259 @@
+{
+  "boundary": "default native root; fixture fetch; actual public timeout budget where applicable",
+  "stored": {
+    "entries": [
+      {
+        "type": "session_metadata",
+        "metadata": {
+          "publicModelAdmission": {
+            "version": 1,
+            "projectKey": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-LhrQZU",
+            "profileId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-LhrQZU",
+            "requestId": "same-client-request",
+            "operation": "model_stream",
+            "principal": {
+              "pilotDeckUserId": "pilot",
+              "tenantId": "tenant",
+              "actorUserId": "actor"
+            }
+          }
+        },
+        "runtimeCommit": {
+          "receiptId": "1473ba9c-363d-4c49-bb5e-58423c23bb1d",
+          "operationId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc:public-metadata",
+          "owner": "transcript",
+          "input": {
+            "publicModelAdmission": {
+              "version": 1,
+              "projectKey": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-LhrQZU",
+              "profileId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-LhrQZU",
+              "requestId": "same-client-request",
+              "operation": "model_stream",
+              "principal": {
+                "pilotDeckUserId": "pilot",
+                "tenantId": "tenant",
+                "actorUserId": "actor"
+              }
+            }
+          }
+        },
+        "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+        "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+        "sequence": 1,
+        "createdAt": "2026-10-20T06:52:32.210Z",
+        "entryId": "6c773d84-6e60-4bed-b34a-f20b34085a28",
+        "parentEntryId": null
+      },
+      {
+        "type": "turn_started",
+        "runtimeCommit": {
+          "receiptId": "b8a62c65-dea4-4990-866e-f21f740ddc7d",
+          "operationId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc:public-start",
+          "owner": "transcript",
+          "input": {
+            "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+            "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+            "runId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+            "operationId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+            "invocationId": "61f93e10-c858-4365-8a09-fce7019d83d9"
+          }
+        },
+        "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+        "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+        "sequence": 2,
+        "createdAt": "2026-10-20T06:52:32.212Z",
+        "entryId": "db4689f3-3177-43cc-b39d-d82bd5e9e2f5",
+        "parentEntryId": "6c773d84-6e60-4bed-b34a-f20b34085a28"
+      },
+      {
+        "type": "model_invocation_settled",
+        "schemaVersion": 1,
+        "runId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+        "operationId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+        "invocationId": "61f93e10-c858-4365-8a09-fce7019d83d9",
+        "accounting": {
+          "invocationId": "61f93e10-c858-4365-8a09-fce7019d83d9",
+          "coverage": "attempts",
+          "attempts": [
+            {
+              "attemptId": "0cd84c88-eca9-4cac-a37d-af230507e39d",
+              "provider": "p",
+              "model": "selected",
+              "status": "failed",
+              "usageSource": "unknown",
+              "costSource": "unknown"
+            }
+          ],
+          "knownCostUsd": 0,
+          "completeness": {
+            "unknownUsageCount": 1,
+            "unknownCostCount": 1,
+            "legacyUnknownCount": 0
+          }
+        },
+        "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+        "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+        "sequence": 3,
+        "createdAt": "2026-10-20T06:52:32.237Z",
+        "entryId": "23a4a630-47ad-48b0-b7c3-92a65ab433ce",
+        "parentEntryId": "db4689f3-3177-43cc-b39d-d82bd5e9e2f5"
+      },
+      {
+        "type": "turn_result",
+        "result": {
+          "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+          "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+          "type": "aborted",
+          "stopReason": "aborted_streaming",
+          "usage": {},
+          "permissionDenials": [],
+          "turns": 0,
+          "startedAt": "2026-10-20T06:52:32.206Z",
+          "completedAt": "2026-10-20T06:52:32.239Z"
+        },
+        "runtimeCommit": {
+          "receiptId": "8b83cf34-91f0-42bd-b82a-2e349b897aa6",
+          "operationId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc:result",
+          "owner": "transcript",
+          "input": {
+            "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+            "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+            "type": "aborted",
+            "stopReason": "aborted_streaming",
+            "usage": {},
+            "permissionDenials": [],
+            "turns": 0,
+            "startedAt": "2026-10-20T06:52:32.206Z",
+            "completedAt": "2026-10-20T06:52:32.239Z"
+          }
+        },
+        "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+        "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+        "sequence": 4,
+        "createdAt": "2026-10-20T06:52:32.239Z",
+        "entryId": "be4ab3a5-5155-4e56-b6c1-01d33ed41a90",
+        "parentEntryId": "23a4a630-47ad-48b0-b7c3-92a65ab433ce"
+      }
+    ],
+    "diagnostics": []
+  },
+  "audit": [
+    {
+      "workspaceId": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-LhrQZU",
+      "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+      "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+      "runId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+      "logicalCallId": "61f93e10-c858-4365-8a09-fce7019d83d9",
+      "caller": "public_model",
+      "purpose": "model_stream",
+      "storageConfigVersion": "env",
+      "requestLogId": "c145aab2-33be-4880-8720-3d7742a4f87a",
+      "requestId": "0cd84c88-eca9-4cac-a37d-af230507e39d",
+      "attempt": 1,
+      "provider": "p",
+      "protocol": "openai",
+      "model": "selected",
+      "stream": false,
+      "requestBody": "{\"model\":\"selected\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"max_tokens\":32768,\"stream\":false}",
+      "responseBody": "{\"error\":{\"type\":\"authentication_error\",\"code\":\"invalid_api_key\",\"message\":\"original provider rejected fixture credential\"}}",
+      "requestBytes": 101,
+      "responseBytes": 124,
+      "httpStatus": 401,
+      "outcome": "provider_error",
+      "responseComplete": false,
+      "startedAt": "2026-10-20T06:52:32.215Z",
+      "completedAt": "2026-10-20T06:52:32.232Z"
+    }
+  ],
+  "completions": [
+    {
+      "type": "record",
+      "mode": "correlation",
+      "record": {
+        "schemaVersion": 1,
+        "eventId": "1614e421-dd11-4b06-b72f-e60c1c890a5a",
+        "producerId": "runtime-19946-1c95d62d-1633-4acd-8dc0-4afa299ee4ac-6dcfd399-1132-46e7-95e3-0d6a93fa1c46",
+        "producerSequence": 7,
+        "timestamp": "2026-10-20T06:52:32.238Z",
+        "kind": "request",
+        "name": "model.public.completed",
+        "correlation": {
+          "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+          "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+          "runId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+          "operationId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+          "invocationId": "61f93e10-c858-4365-8a09-fce7019d83d9",
+          "abortSignal": {},
+          "requestId": "same-client-request",
+          "traceId": "6e4dc944-521a-4392-ae89-04a7b1c9bc75",
+          "spanId": "b0e9a790-5a00-4188-9e45-034280769a0a",
+          "modelInvocationId": "61f93e10-c858-4365-8a09-fce7019d83d9",
+          "logicalCallId": "61f93e10-c858-4365-8a09-fce7019d83d9"
+        },
+        "data": {
+          "delivery": "process_local",
+          "durability": "unconfirmed",
+          "accounting": {
+            "invocationId": "61f93e10-c858-4365-8a09-fce7019d83d9",
+            "coverage": "attempts",
+            "attempts": [
+              {
+                "attemptId": "0cd84c88-eca9-4cac-a37d-af230507e39d",
+                "provider": "p",
+                "model": "selected",
+                "status": "failed",
+                "usageSource": "unknown",
+                "costSource": "unknown"
+              }
+            ],
+            "knownCostUsd": 0,
+            "completeness": {
+              "unknownUsageCount": 1,
+              "unknownCostCount": 1,
+              "legacyUnknownCount": 0
+            }
+          }
+        }
+      }
+    }
+  ],
+  "rows": [
+    {
+      "sessionId": "e5b70943-ec4e-4e50-9156-60424faa5605",
+      "turnId": "e49c16d9-1ab7-4c0a-9e05-dafe687246dc",
+      "projectPath": "/var/folders/xd/mml9c6fj2g95x40hgf_n6lrr0000gn/T/E-public-operation-LhrQZU",
+      "invocationId": "61f93e10-c858-4365-8a09-fce7019d83d9",
+      "attemptId": "0cd84c88-eca9-4cac-a37d-af230507e39d",
+      "status": "failed",
+      "usageSource": "unknown",
+      "usage": {},
+      "costSource": "unknown",
+      "provider": "p",
+      "model": "selected",
+      "caller": "public_model",
+      "purpose": "model_stream",
+      "role": "main",
+      "scenarioType": "explicit",
+      "resolvedFrom": "explicit",
+      "startedAt": "2026-10-20T06:52:32.235Z",
+      "endedAt": "2026-10-20T06:52:32.235Z"
+    }
+  ],
+  "events": [],
+  "error": {
+    "provider": "p",
+    "protocol": "openai",
+    "code": "invalid_api_key",
+    "status": 401,
+    "message": "original provider rejected fixture credential",
+    "retryable": false,
+    "raw": {
+      "error": {
+        "type": "authentication_error",
+        "code": "invalid_api_key",
+        "message": "original provider rejected fixture credential"
+      }
+    }
+  },
+  "sends": 1
+}

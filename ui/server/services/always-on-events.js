@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import { readdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { resolvePilotHome, resolveProjectStorageId } from '../utils/pilotPaths.js';
@@ -15,7 +16,8 @@ async function readProjectEvents(projectDir) {
     let raw;
     try {
         raw = await readFile(eventsFile, 'utf-8');
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/always-on-events.js:18", __pilotdeckCaught);
         return [];
     }
     const events = [];
@@ -23,7 +25,8 @@ async function readProjectEvents(projectDir) {
         if (!line) continue;
         try {
             events.push(JSON.parse(line));
-        } catch {
+        } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/always-on-events.js:26", __pilotdeckCaught);
             // skip malformed
         }
     }
@@ -61,11 +64,12 @@ export async function getAlwaysOnDashboardEvents(opts = {}) {
     let projectDirs;
     try {
         projectDirs = await readdir(projectsDir, { withFileTypes: true });
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/services/always-on-events.js:64", __pilotdeckCaught);
         return { events: [] };
     }
 
-    const lookup = await buildProjectLookup(pilotHome).catch(() => new Map());
+    const lookup = await buildProjectLookup(pilotHome).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/always-on-events.js:68", __pilotdeckCaught); return  new Map(); });
 
     const allEvents = [];
     for (const entry of projectDirs) {

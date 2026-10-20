@@ -13,6 +13,7 @@ import type {
 } from "../protocol/canonical.js";
 import { mergeCapabilities, type ModelCapabilities } from "../protocol/capabilities.js";
 import { ModelConfigError } from "../protocol/errors.js";
+import { logCatch } from "../../telemetry/catchLog.js";
 import {
   DEFAULT_MULTIMODAL_CONSTRAINTS,
   isInputModality,
@@ -60,6 +61,7 @@ export function parseModelConfig(
     try {
       providers[providerId] = parseProvider(providerId, rawProvider, options.env);
     } catch (error) {
+      logCatch("warn", "model.config.parse_provider", error);
       if (!options.onInvalidProvider || !(error instanceof ModelConfigError)) throw error;
       options.onInvalidProvider(providerId, error);
     }
@@ -221,7 +223,7 @@ function parseModelDefinition(
 
   let thinking;
   try { thinking = parseThinkingSettings(model.thinking, protocol); }
-  catch (error) { throw new ModelConfigError("invalid_config_value", error instanceof Error ? error.message : String(error), { providerId, modelId }); }
+  catch (error) { logCatch("warn", "model.config.parse_thinking", error, { providerId, modelId }); throw new ModelConfigError("invalid_config_value", error instanceof Error ? error.message : String(error), { providerId, modelId }); }
 
   return {
     thinking,
@@ -438,7 +440,8 @@ function assertValidUrl(value: string, providerId: string): void {
   try {
     const url = new URL(value);
     if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("Unsupported URL scheme");
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.config.parse_optional_value", error);
     throw new ModelConfigError("invalid_url", `Provider ${providerId} url is invalid.`, {
       providerId,
       url: value,

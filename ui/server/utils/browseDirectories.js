@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "./catchLog.js";
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -8,7 +9,8 @@ export async function browseDirectories(directory, showHidden = false) {
     const target = path.join(directory, entry.name);
     let isDirectory = entry.isDirectory();
     if (entry.isSymbolicLink()) {
-      try { isDirectory = (await stat(target)).isDirectory(); } catch { return null; }
+      try { isDirectory = (await stat(target)).isDirectory(); } catch (__pilotdeckCaught) {
+      logUiServerCatch("ui.ui/server/utils/browseDirectories.js:11", __pilotdeckCaught); return null; }
     }
     return isDirectory ? { name: entry.name, path: target, type: 'directory' } : null;
   }));

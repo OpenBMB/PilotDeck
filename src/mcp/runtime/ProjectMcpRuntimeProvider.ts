@@ -6,6 +6,7 @@ import type { McpRuntimeFactory, McpRuntimePort } from "./McpRuntimePort.js";
 import { createMcpToolDefinitionsFromRuntime } from "./PluginToToolBridge.js";
 import { parsePluginMcpServers } from "./parsePluginMcpServers.js";
 import { patchProjectScopedMcpSpec } from "./projectMcpSpec.js";
+import { logCatch } from "../../tool/catchLogging.js";
 
 export type ProjectMcpRuntimeProviderState = "active" | "draining" | "disposed";
 
@@ -99,7 +100,9 @@ export class ProjectMcpRuntimeProvider {
     try {
       await entry.ready;
     } catch (error) {
+      logCatch("warn", "mcp.runtime.acquire_start_failed", error, { projectRoot: this.options.projectRoot, signature });
       await this.releaseEntry(entry).catch((releaseError) => {
+        logCatch("error", "mcp.runtime.acquire_cleanup_failed", releaseError, { projectRoot: this.options.projectRoot, signature });
         this.options.onDiagnostic?.("Failed to clean up unavailable MCP runtime", releaseError);
       });
       this.options.onDiagnostic?.("MCP runtime startup partial-failed", error);
@@ -150,7 +153,7 @@ export class ProjectMcpRuntimeProvider {
   private stopEntry(entry: SharedRuntimeEntry): Promise<void> {
     if (entry.stopPromise) return entry.stopPromise;
     entry.stopPromise = (async () => {
-      await entry.ready.catch(() => undefined);
+      await entry.ready.catch((caughtError) => { logCatch("warn", "mcp.runtime.ProjectMcpRuntimeProvider.stopEntry.catch156", caughtError); return undefined; });
       try {
         await entry.runtime.stop();
       } finally {
@@ -169,6 +172,7 @@ export class ProjectMcpRuntimeProvider {
     const failures = results
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
+    for (const error of failures) logCatch("warn", "mcp.runtime.ProjectMcpRuntimeProvider.dispose", error);
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
       throw new AggregateError(failures, "Failed to dispose project MCP runtime provider.");

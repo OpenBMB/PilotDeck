@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 /**
  * Discovery context aggregation.
  *
@@ -80,8 +81,8 @@ export async function buildDiscoveryContext(deps: DiscoveryContextDeps) {
 
   const [workspaceSignals, cronOverview, sessionResult] = await Promise.all([
     collectWorkspaceSignals(projectRoot),
-    deps.getProjectCronJobsOverview(projectName).catch(() => ({ jobs: [] as CronJobOverview[] })),
-    deps.getSessions(projectName, Number.MAX_SAFE_INTEGER, 0).catch(() => ({ sessions: [] as SessionRecord[] })),
+    deps.getProjectCronJobsOverview(projectName).catch((caughtError: unknown) => { logCaughtError("src/always-on/web/DiscoveryPlanContext.ts:83 buildDiscoveryContext", caughtError, {  }); return ({ jobs: [] as CronJobOverview[] }); }),
+    deps.getSessions(projectName, Number.MAX_SAFE_INTEGER, 0).catch((caughtError: unknown) => { logCaughtError("src/always-on/web/DiscoveryPlanContext.ts:84 buildDiscoveryContext", caughtError, {  }); return ({ sessions: [] as SessionRecord[] }); }),
   ]);
 
   const recentChats = Array.isArray(sessionResult?.sessions)
@@ -164,6 +165,7 @@ async function walkDirectory(rootDir: string, visit: (path: string) => Promise<v
   try {
     entries = await fs.readdir(rootDir, { withFileTypes: true });
   } catch (error) {
+    logCaughtError("src/always-on/web/DiscoveryPlanContext.ts:166 walkDirectory", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
     throw error;
   }
@@ -194,7 +196,8 @@ async function collectMemorySignals(projectName: string) {
     try {
       const stats = await fs.stat(entryPath);
       candidates.push({ entryPath, modifiedAt: stats.mtime.toISOString() });
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("src/always-on/web/DiscoveryPlanContext.ts:197 collectMemorySignals", caughtError, {  });
       // transient file
     }
   });
@@ -206,7 +209,7 @@ async function collectMemorySignals(projectName: string) {
   const selected = candidates.slice(0, MAX_ITEMS);
   return Promise.all(
     selected.map(async (candidate) => {
-      const raw = await fs.readFile(candidate.entryPath, "utf8").catch(() => "");
+      const raw = await fs.readFile(candidate.entryPath, "utf8").catch((caughtError: unknown) => { logCaughtError("src/always-on/web/DiscoveryPlanContext.ts:209 collectMemorySignals.raw", caughtError, {  }); return ""; });
       return {
         path: relative(projectStoreDir, candidate.entryPath).replace(/\\/g, "/"),
         modifiedAt: candidate.modifiedAt,

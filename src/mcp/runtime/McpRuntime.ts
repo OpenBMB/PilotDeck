@@ -9,6 +9,7 @@
  */
 
 import { McpClient, McpClientError, type McpClientOptions } from "../client/McpClient.js";
+import { logCatch } from "../../tool/catchLogging.js";
 import type {
   PilotDeckMcpClientStatusEntry,
   PilotDeckMcpServerInstructions,
@@ -64,6 +65,7 @@ export class McpRuntime implements McpRuntimePort {
               await client.start();
               results.push({ serverId: client.spec.id, status: client.getStatus() });
             } catch (err) {
+              logCatch("warn", "mcp.runtime.server_start_failed", err, { serverId: client.spec.id });
               results.push({
                 serverId: client.spec.id,
                 status: "error",
@@ -118,7 +120,7 @@ export class McpRuntime implements McpRuntimePort {
       try {
         const tools = await client.listTools();
         out.push(...tools);
-      } catch {
+      } catch (caughtError) { logCatch("warn", "mcp.runtime.McpRuntime.listAllTools.catch123", caughtError);
         // skip — `start()` already recorded the error
       }
     }

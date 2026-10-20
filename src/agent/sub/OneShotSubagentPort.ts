@@ -10,6 +10,7 @@ import { SubAgentSession } from "./SubAgentSession.js";
 import type { SidechainTranscriptWriter } from "./SubagentProvider.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type OneShotSubagentPortOptions = {
   config: AgentRuntimeConfig;
@@ -249,6 +250,11 @@ function createSubagentForkApi(
             : {}),
         };
       } catch (error) {
+        logLoopCatch("one-shot-subagent:run", error, "error", {
+          sessionId: options.sessionId,
+          turnId: options.turnId,
+          subagentId,
+        });
         const timedOut = abort.timedOut();
         const aborted = Boolean(abortSignal?.aborted && !timedOut);
         let failure: unknown = timedOut
@@ -257,6 +263,7 @@ function createSubagentForkApi(
         try {
           await disposeSidechain();
         } catch (disposeError) {
+          logLoopCatch("one-shot-subagent:sidechain-dispose", disposeError, "warn", { sessionId: options.sessionId, turnId: options.turnId, subagentId });
           failure = new AggregateError(
             [failure, disposeError],
             "Subagent failed and its sidechain storage could not be disposed.",
@@ -278,6 +285,7 @@ function createSubagentForkApi(
               errored: true,
             });
           } catch (completionError) {
+            logLoopCatch("one-shot-subagent:completion-record", completionError, "warn", { sessionId: options.sessionId, turnId: options.turnId, subagentId });
             failure = new AggregateError(
               [failure, completionError],
               "Subagent failed and its parent completion could not be recorded.",
@@ -293,6 +301,7 @@ function createSubagentForkApi(
             });
             lifecycleStopped = true;
           } catch (lifecycleError) {
+            logLoopCatch("one-shot-subagent:stop-lifecycle", lifecycleError, "warn", { sessionId: options.sessionId, turnId: options.turnId, subagentId });
             failure = new AggregateError(
               [failure, lifecycleError],
               "Subagent failed and its stop lifecycle hook could not be dispatched.",
@@ -313,6 +322,7 @@ function createSubagentForkApi(
             });
             completedEventEmitted = true;
           } catch (eventError) {
+            logLoopCatch("one-shot-subagent:completion-event", eventError, "warn", { sessionId: options.sessionId, turnId: options.turnId, subagentId });
             failure = new AggregateError(
               [failure, eventError],
               "Subagent failed and its completion event could not be emitted.",
@@ -338,6 +348,7 @@ function createSubagentForkApi(
               },
             });
           } catch (observerError) {
+            logLoopCatch("one-shot-subagent:observer", observerError, "warn", { sessionId: options.sessionId, turnId: options.turnId, subagentId });
             failure = new AggregateError(
               [failure, observerError],
               "Subagent failed and its observer could not be launched.",
@@ -424,6 +435,11 @@ async function launchObserverSubagent(input: {
           durationMs: (input.options.dependencies.now?.() ?? new Date()).getTime() - startedAt,
         });
       } catch (error) {
+        logLoopCatch("one-shot-subagent:observer-run", error, "warn", {
+          sessionId: input.options.sessionId,
+          turnId: input.options.turnId,
+          subagentId: observerSubagentId,
+        });
         input.options.dependencies.eventEmitter?.({
           type: "observer_report",
           sessionId: input.options.sessionId,

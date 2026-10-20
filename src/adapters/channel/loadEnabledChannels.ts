@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import type { ChannelAdapter } from "./protocol/ChannelAdapter.js";
 import type { PilotAdaptersConfig, PilotPlatformAdapterConfig } from "../../pilot/config/types.js";
 
@@ -132,7 +133,8 @@ export async function loadEnabledChannels(
     try {
       channels.push(await loader(cfg, options));
     } catch (e) {
-      console.error(`[adapters] Failed to load channel "${key}": ${e}`);
+      logCaughtError("adapters/channel/loadEnabledChannels.loadEnabledChannels:134", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {});
+
     }
   }
 

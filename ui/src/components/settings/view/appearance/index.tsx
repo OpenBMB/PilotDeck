@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, Image as ImageIcon } from 'lucide-react';
@@ -38,7 +39,7 @@ export default function AppearanceSettings() {
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hardwareActive, setHardwareActive] = useState<boolean | null>(null);
-  useEffect(() => { let active = true; window.pilotdeckDesktop?.getAppearanceCapabilities?.().then(result => { if (active) setHardwareActive(result.hardwareAcceleration); }).catch(() => {}); return () => { active = false; }; }, []);
+  useEffect(() => { let active = true; window.pilotdeckDesktop?.getAppearanceCapabilities?.().then(result => { if (active) setHardwareActive(result.hardwareAcceleration); }).catch((__pilotdeckCaught) => { logUiCatch("ui/src/components/settings/view/appearance/index.tsx:42", __pilotdeckCaught); }); return () => { active = false; }; }, []);
   const fileInput = useRef<HTMLInputElement>(null);
   const accentControl = useRef<ColorControlHandle>(null);
   const palette = selectedPalette(value);
@@ -58,6 +59,7 @@ export default function AppearanceSettings() {
       const committed = await updateLightAppearance(current => ({ ...current, background: { ...current.background, type: 'image', imageId: id } }));
       if (!committed) { await deleteBackgroundImage(id); setError('saveFailed'); }
     } catch (cause) {
+      logUiCatch("ui.ui/src/components/settings/view/appearance/index.tsx:60", cause);
       setError(cause instanceof Error && cause.message === 'invalidImage' ? 'invalidImage' : 'imageSaveFailed');
     } finally { setUploading(false); if (fileInput.current) fileInput.current.value = ''; }
   };

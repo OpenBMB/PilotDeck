@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { resolvePluginDirectories } from "../discovery/PluginDirectoryResolver.js";
 import {
   discoverPluginPaths,
@@ -265,7 +266,7 @@ export class PluginRuntime {
     this.disposalRequested = true;
     const pendingRefresh = this.refreshPromise;
     this.disposalPromise = (async () => {
-      await pendingRefresh?.catch(() => undefined);
+      await pendingRefresh?.catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.dispose:268", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
       await this.registry.dispose();
     })();
     return this.disposalPromise;
@@ -413,7 +414,8 @@ export class PluginRuntime {
             source: loaded.source,
           });
         }
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.reloadOutputStyles:416", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         // A malformed style is omitted from the new registry; unrelated
         // plugin contributions remain available and are not reloaded.
       }
@@ -508,7 +510,7 @@ export class PluginRuntime {
       ]),
       Promise.all(
         (this.options.builtinPlugins ?? []).map((plugin) =>
-          loadPluginFromPath(plugin.path, "builtin").catch(() => plugin),
+          loadPluginFromPath(plugin.path, "builtin").catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.performRefreshWithReport:511", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return plugin; }),
         ),
       ),
     ]);
@@ -561,7 +563,7 @@ export class PluginRuntime {
       // A session retaining this generation observes disposal failure during
       // its own release. New sessions must select the published generation
       // instead of waiting for an unrelated active session to finish.
-      void retirement.catch(() => undefined);
+      void retirement.catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.performRefreshWithReport:564", caughtError, "debug", {}); return undefined; });
     }
     this.outputStyleRegistry.clear();
     for (const plugin of plugins) {
@@ -593,7 +595,8 @@ async function loadPluginAttempt(candidate: DiscoveredPluginPath): Promise<Plugi
       kind: "plugin",
       plugin: await loadPluginFromPath(candidate.path, candidate.source),
     };
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/plugins/runtime/PluginRuntime.loadPluginAttempt:596", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return { candidate, kind: "plugin" };
   }
 }
@@ -605,7 +608,8 @@ async function loadSkillAttempt(candidate: DiscoveredPluginPath): Promise<Plugin
       kind: "skill",
       plugin: await loadSkillFromPath(candidate.path, candidate.source),
     };
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("extension/plugins/runtime/PluginRuntime.loadSkillAttempt:608", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     return { candidate, kind: "skill" };
   }
 }

@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import type { PilotDeckConfig } from "../types";
 
@@ -8,7 +9,8 @@ export function safeParseYaml(text: string): PilotDeckConfig | null {
       return value as PilotDeckConfig;
     }
     return null;
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/settings/view/modelPool/utils/configYaml.ts:11", __pilotdeckCaught);
     return null;
   }
 }

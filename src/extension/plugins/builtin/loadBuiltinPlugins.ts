@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -19,7 +20,8 @@ export function loadBuiltinPlugins(): PilotDeckLoadedPlugin[] {
       const manifestPath = resolve(pluginPath, "plugin.json");
       try {
         statSync(manifestPath);
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("extension/plugins/builtin/loadBuiltinPlugins.loadBuiltinPlugins:22", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         continue;
       }
       const raw = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -32,6 +34,6 @@ export function loadBuiltinPlugins(): PilotDeckLoadedPlugin[] {
         mcpServers: manifest.mcpServers,
       });
     }
-  } catch { /* builtin dir scan failed — fine, no builtins */ }
+  } catch (caughtError) { logCaughtError("extension/plugins/builtin/loadBuiltinPlugins.loadBuiltinPlugins:35", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* builtin dir scan failed — fine, no builtins */ }
   return _cache;
 }

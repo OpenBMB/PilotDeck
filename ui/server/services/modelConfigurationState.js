@@ -1,3 +1,4 @@
+import { logUiServerCatch } from "../utils/catchLog.js";
 import fs from 'fs';
 import { parseModelConfig } from '../../../src/model/config/parseModelConfig.js';
 import { loadPilotConfig } from '../../../src/pilot/config/loadPilotConfig.js';
@@ -47,6 +48,7 @@ function gatewayValidationErrors(record, env) {
     loadPilotConfig({ configPath: record.configPath, env });
     return [];
   } catch (error) {
+      logUiServerCatch("ui.ui/server/services/modelConfigurationState.js:49", error);
     if (Array.isArray(error?.diagnostics) && error.diagnostics.length > 0) {
       return error.diagnostics
         .filter((diagnostic) => diagnostic?.severity === 'fatal')
@@ -144,7 +146,8 @@ export function evaluateModelConfigurationState(record, options = {}) {
       env,
       onInvalidProvider: (id, error) => { providerErrors[id] = error.message; },
     });
-  } catch (error) { return invalidConfiguration(record, [error.message]); }
+  } catch (error) {
+      logUiServerCatch("ui.ui/server/services/modelConfigurationState.js:147", error); return invalidConfiguration(record, [error.message]); }
   if (!parsedModel.providers[selected.providerId]) {
     return invalidConfiguration(record, [providerErrors[selected.providerId] || 'Selected provider is unavailable.']);
   }

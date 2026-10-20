@@ -18,6 +18,28 @@ from PIL import Image, ImageDraw
 from pypdf import PdfReader, PdfWriter
 
 
+
+
+def _log_catch(level: str, operation: str, expected_missing: bool = False) -> None:
+    """Best-effort stderr diagnostic without exception messages or payloads."""
+    try:
+        diagnostic_sys = __import__("sys")
+        error_type, error, _ = diagnostic_sys.exc_info()
+        name = error_type.__name__ if error_type else "unknown"
+        if not name.isascii() or not name.replace("_", "").isalnum() or len(name) > 64:
+            name = "unknown"
+        if expected_missing and isinstance(error, OSError) and error.errno in (2, 20):
+            level = "debug"
+        if name in ("KeyboardInterrupt", "CancelledError"):
+            level = "debug"
+        diagnostic_sys.stderr.write(f"pilotdeck.catch level={level} operation={operation} error={name}\n")
+    except BaseException:
+        try:
+            __import__("sys").stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n")
+        except BaseException:
+            # No reliable stderr remains; this terminal guard must not recurse.
+            pass
+
 SKILL_ROOT = Path(os.environ.get("PDF_SKILL_ROOT", Path(__file__).resolve().parents[1]))
 PDFINFO = os.environ.get("PDF_SKILL_PDFINFO", "pdfinfo")
 PDFTOPPM = os.environ.get("PDF_SKILL_PDFTOPPM", "pdftoppm")
@@ -59,6 +81,7 @@ def same_path(first: Path, second: Path) -> bool:
     try:
         return first.samefile(second)
     except FileNotFoundError:
+        _log_catch("debug", "pdf.scripts.pdf_cli.py.catch61")
         return first == second
 
 
@@ -95,6 +118,7 @@ def safe_pdf_value(value: Any) -> Any:
     try:
         return str(value)
     except Exception:
+        _log_catch("warn", "pdf.scripts.pdf_cli.py.catch97")
         return repr(value)
 
 
@@ -115,6 +139,7 @@ def form_summary(reader: PdfReader) -> dict[str, Any]:
     try:
         fields = reader.get_fields() or {}
     except Exception as exc:
+        _log_catch("warn", "pdf.scripts.pdf_cli.py.catch117")
         return {"count": 0, "error": str(exc), "fields": []}
     rows = []
     for name, field in fields.items():
@@ -209,6 +234,7 @@ def audit_document(input_path: Path) -> dict[str, Any]:
     try:
         info = pdfinfo_data(input_path)
     except Exception as exc:
+        _log_catch("warn", "pdf.scripts.pdf_cli.py.catch211")
         info = {"error": str(exc)}
         hard_failures.append(str(exc))
 
@@ -241,6 +267,7 @@ def audit_document(input_path: Path) -> dict[str, Any]:
                     }
                 )
     except Exception as exc:
+        _log_catch("warn", "pdf.scripts.pdf_cli.py.catch243")
         hard_failures.append(f"PDF parsing failed: {exc}")
 
     sizes = {(page["widthPoints"], page["heightPoints"]) for page in pages}
@@ -727,6 +754,7 @@ def main() -> int:
     try:
         return int(args.handler(args))
     except (PdfToolError, json.JSONDecodeError, ValueError, OSError) as exc:
+        _log_catch("warn", "pdf.scripts.pdf_cli.py.catch729")
         emit({"status": "error", "error": str(exc)})
         return 2
 

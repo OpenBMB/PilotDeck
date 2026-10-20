@@ -1,4 +1,5 @@
 import { extname, isAbsolute, relative, resolve } from "node:path";
+import { logCatch } from "../../tool/catchLogging.js";
 import type { LspProvider, LspQueryRequest, LspQueryResult, LspService as LspServicePort, LspSessionExecution } from "../protocol/types.js";
 import { LspError } from "../protocol/errors.js";
 
@@ -59,7 +60,10 @@ export class LspService implements LspServicePort {
     this.providers.clear();
     this.extensions.clear();
     const results = await Promise.allSettled(providers.map((provider) => provider.dispose?.()));
-    const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason);
+    const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => {
+      logCatch("warn", "lsp.service.dispose", result.reason);
+      return result.reason;
+    });
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, "Failed to dispose LSP providers.");
   }

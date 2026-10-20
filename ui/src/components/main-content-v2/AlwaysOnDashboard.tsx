@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../lib/catchLog";
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -206,12 +207,13 @@ export default function AlwaysOnDashboard({ onOpenExecutionSession, compact = fa
     try {
       const response = await api.alwaysOnDashboardEvents(EVENT_LIMIT);
       if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { error?: string };
+        const body = (await response.json().catch((__pilotdeckCaught) =>{ logUiCatch("ui.ui/src/components/main-content-v2/AlwaysOnDashboard.tsx:209", __pilotdeckCaught); return  ({}); })) as { error?: string };
         throw new Error(body?.error || `HTTP ${response.status}`);
       }
       const payload = (await response.json()) as AlwaysOnDashboardEventsResponse;
       setEvents(Array.isArray(payload.events) ? payload.events : []);
     } catch (caught) {
+      logUiCatch("ui.ui/src/components/main-content-v2/AlwaysOnDashboard.tsx:214", caught);
       setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLoading(false);

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../diagnostics/catchLog.js";
 import type { SessionCommittedEventSubscription, SessionEventStore } from "../../events/SessionEventStore.js";
 import type { AgentTranscriptEntry } from "../../transcript/TranscriptEntry.js";
 import { SessionProjectionDriver } from "../SessionProjectionDriver.js";
@@ -46,9 +47,11 @@ export class SessionProjectionCheckpointBinding {
     if (!this.activeValue) return;
     const write = this.writeTail.then(() => this.captureAndSave());
     this.writeTail = write.catch((error) => {
+      logCaughtError("src/session/projection/checkpoint/SessionProjectionCheckpointBinding.ts:48 SessionProjectionCheckpointBinding.schedule", error, { sessionId: this.options.sessionId });
       try {
         this.options.onError?.(error);
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("src/session/projection/checkpoint/SessionProjectionCheckpointBinding.ts:51 SessionProjectionCheckpointBinding.schedule", caughtError, { sessionId: this.options.sessionId });
         // Cache diagnostics must not make a disposable projection cache authoritative.
       }
     });

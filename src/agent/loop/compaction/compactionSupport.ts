@@ -5,6 +5,8 @@ import type { AgentControlBoundaryTranscriptEntry } from "../../../session/trans
 import type { AgentLoopInput } from "../AgentLoopInput.js";
 import { type AgentTurnContextPort } from "../AgentTurnCapabilities.js";
 import type { CommitReceipt } from "../../runtime/context/CommitReceipt.js";
+import { isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
+import { logLoopCatch } from "../catchLogging.js";
 
 /**
  * 将压缩边界与替换消息交给宿主一起保存，并标记快照身份。
@@ -47,27 +49,29 @@ export async function persistCompactSnapshot(
     },
   };
   try {
+    markCompactReplacementMessages(compact.messages, compact.result.compactionId);
     const candidate = {
       boundary,
-      messages: markCompactReplacementMessages(compact.messages, compact.result.compactionId),
+      messages: compact.messages,
     };
     if (operationId && input.host?.persistence?.commitCompaction) return await input.host.persistence.commitCompaction(candidate, operationId);
     await input.host?.persistence?.onCompactPersisted?.(candidate);
   } catch (error) {
+    logLoopCatch("agent-loop:compaction-persist", error, "error", { sessionId: input.turn.sessionId, turnId: input.turn.turnId, operationId });
+    if (isAgentLoopResultUnknownError(error)) throw error;
     throw new CompactionPersistenceError(error);
   }
 }
 
 /** 标记消息所属的压缩快照，供宿主区分历史追加消息与上下文替换消息。 */
-function markCompactReplacementMessages(messages: CanonicalMessage[], compactionId: string): CanonicalMessage[] {
-  return messages.map((message) => ({
-    ...message,
-    metadata: {
+function markCompactReplacementMessages(messages: CanonicalMessage[], compactionId: string): void {
+  for (const message of messages) {
+    message.metadata = {
       ...(message.metadata ?? {}),
       compactReplacement: true,
       compactSnapshotId: compactionId,
-    },
-  }));
+    };
+  }
 }
 
 function compactionSummarySucceeded(result: CompactionResult): boolean {
@@ -86,10 +90,7 @@ export function logAutoCompactFailure(
   input: { sessionId: string; turnId: string },
   error: unknown,
 ): void {
-  const message = error instanceof Error ? error.message : String(error);
-  console.warn(
-    `[agent:auto-compact] ${stage} failed sessionId=${input.sessionId} turnId=${input.turnId}: ${message}`,
-  );
+  logLoopCatch("agent:auto-compact", error, "warn", { ...input, stage });
 }
 
 /** Persistence is durable state, unlike a best-effort compaction estimate. */

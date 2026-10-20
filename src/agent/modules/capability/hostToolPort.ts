@@ -6,6 +6,7 @@ import type {
   PilotDeckToolRuntimeContext,
 } from "../../../tool/index.js";
 import { createToolErrorResult } from "../../../tool/index.js";
+import { logLoopCatch } from "../../loop/catchLogging.js";
 import type { PermissionDecisionPort } from "../../../permission/index.js";
 import type {
   AgentExecutionContext,
@@ -198,6 +199,8 @@ export function createHostCapabilityToolPort(
             },
           });
         } catch (error) {
+          logLoopCatch("host-tool:batch-transport", error, transportCatchLogLevel(error, execution.abortSignal), execution);
+          if (isUnknownCapabilityError(error)) throw unknownCapabilityError(error);
           if (moduleCallWasAborted(error) || execution.abortSignal?.aborted) {
             options.onAbort?.("tool_cancelled");
             throw new Error("Tool execution cancelled.");
@@ -251,6 +254,8 @@ export function createHostCapabilityToolPort(
             },
           });
         } catch (error) {
+          logLoopCatch("host-tool:transport", error, transportCatchLogLevel(error, execution.abortSignal), execution);
+          if (isUnknownCapabilityError(error)) throw unknownCapabilityError(error);
           if (moduleCallWasAborted(error) || execution.abortSignal?.aborted) {
             options.onAbort?.("tool_cancelled");
             throw new Error("Tool execution cancelled.");
@@ -297,9 +302,11 @@ export function createHostCapabilityToolPort(
         return moduleFailureResult(call, response);
       };
 
-      await Promise.all(concurrent.map(async ({ index, call }) => {
+      const started = concurrent.map(async ({ index, call }) => {
         resultSlots[index] = await execute(call);
-      }));
+      });
+      try { await Promise.all(started); }
+      finally { await Promise.allSettled(started); }
       for (const { index, call } of sequential) resultSlots[index] = await execute(call);
       return resultSlots as PilotDeckToolResult[];
     },
@@ -308,6 +315,17 @@ export function createHostCapabilityToolPort(
 
 function isResultUnknownCapabilityResponse(response: ModuleResponse): boolean {
   return response.ok === false && response.outcome === "result_unknown";
+}
+
+function isUnknownCapabilityError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const value = error as { code?: unknown; outcome?: unknown };
+  return value.outcome === "result_unknown" || value.code === "RESULT_UNKNOWN" || value.code === "AGENT_LOOP_RESULT_UNKNOWN";
+}
+
+function unknownCapabilityError(error: unknown): Error & { code: "RESULT_UNKNOWN" } {
+  return Object.assign(new Error(error instanceof Error ? error.message : "Host capability execution outcome is unknown.", { cause: error }),
+    { code: "RESULT_UNKNOWN" as const });
 }
 
 function resultUnknownCapabilityError(response: ModuleResponse): Error & { code: "RESULT_UNKNOWN" } {
@@ -398,6 +416,15 @@ function transportFailureResult(call: PilotDeckToolCall, error: unknown): PilotD
     startedAt: new Date().toISOString(),
     completedAt: new Date().toISOString(),
   };
+}
+
+function transportCatchLogLevel(error: unknown, signal?: AbortSignal): "debug" | "warn" {
+  try {
+    return signal?.aborted || moduleCallWasAborted(error) ? "debug" : "warn";
+  } catch {
+    // Diagnostic classification must not interrupt the original error handling.
+    return "warn";
+  }
 }
 
 function moduleCallWasAborted(error: unknown): boolean {

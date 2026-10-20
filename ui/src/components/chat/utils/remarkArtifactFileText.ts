@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../lib/catchLog";
 export type MarkdownArtifactFile = {
   name: string;
   path: string;
@@ -13,7 +14,8 @@ type MarkdownAstNode = {
 const decodePath = (value: string): string => {
   try {
     return decodeURIComponent(value);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/utils/remarkArtifactFileText.ts:16", __pilotdeckCaught);
     return value;
   }
 };

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import {
   TokenAccountingRuntime,
   type CompactionPort,
@@ -36,6 +37,8 @@ import {
 import { join } from "node:path";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { SessionExecutionLease } from "../sandbox/SessionExecutionLease.js";
+import { SESSION_EXECUTION_MODULE_CONTRACT, validateSessionExecutionModule } from "../sandbox/SessionExecutionModule.js";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
 import {
   SessionExecutionProviderError,
   type SessionIsolationPolicy,
@@ -81,6 +84,7 @@ export type ProjectRuntimeResources = {
   profile: PilotDeckRuntimeProfile;
   model: ModelRuntime;
   modelProviders: ModelInvocationProviderRegistry;
+  judgeInvoker?: import("../router/provider/RouterModelInvocationPort.js").RouterJudgeInvocationPort;
   tokenAccounting: TokenAccountingRuntime;
   router: RouterRuntime;
   routerSessionCustomRouters: RouterSessionCustomRouterPort;
@@ -105,6 +109,7 @@ export type ProjectRuntimeResources = {
   memory?: MemoryResolver;
   memoryService?: ProjectMemoryMaintenanceService;
   memoryManagement?: ProjectMemoryManagementService;
+  memoryMaintenanceRequiresScope?: true;
 };
 
 export type ProjectRuntimeResourcesBundleOptions = {
@@ -130,6 +135,8 @@ export type ProjectRuntimeResourcesBundleOptions = {
   sessionExecutionStorageRoot?: string;
   /** Host-owned limits applied to every session execution binding. */
   sessionIsolationPolicy?: SessionIsolationPolicy;
+  /** Trusted host requirements checked against the selected provider's actual probe. */
+  requiredSessionExecutionCapabilities?: readonly string[];
   mcpRuntimeFactory?: McpRuntimeFactory;
   /** Application-selected context I/O providers for each published generation. */
   contextStorage?: ProjectContextStorageBundleOptions;
@@ -191,11 +198,17 @@ export class ProjectRuntimeResourcesBundle {
   private staged = false;
   private disposePromise?: Promise<void>;
 
-  constructor(private readonly options: ProjectRuntimeResourcesBundleOptions) {}
+  constructor(private readonly options: ProjectRuntimeResourcesBundleOptions) {
+    this.options = { ...options, requiredSessionExecutionCapabilities: Object.freeze([...(options.requiredSessionExecutionCapabilities ?? [])]) };
+  }
 
   stage(): ProjectRuntimeResources {
     if (this.staged) {
       throw new Error("ProjectRuntimeResourcesBundle.stage called more than once.");
+    }
+    if (this.options.sessionExecutionProvider) validateSessionExecutionModule(this.options.sessionExecutionProvider);
+    if (this.options.requiredSessionExecutionCapabilities!.length > 0 && !this.options.sessionExecutionProvider) {
+      throw new SessionExecutionProviderError("Required session execution capabilities have no selected provider", "provider_unavailable");
     }
 
     const snapshot = loadPilotConfig({
@@ -212,8 +225,9 @@ export class ProjectRuntimeResourcesBundle {
       modelInvocationProviderFactory: this.options.modelInvocationProviderFactory,
     });
     this.modelRuntime = modelRuntime;
-    const { model, modelProviders } = modelRuntime.stage();
+    const { model, modelProviders, judgeInvoker } = modelRuntime.stage();
     this.resources.modelProviders = modelProviders;
+    this.resources.judgeInvoker = judgeInvoker;
 
     const pluginRuntime = new PluginRuntime({
       projectRoot: this.options.projectRoot,
@@ -231,6 +245,7 @@ export class ProjectRuntimeResourcesBundle {
       snapshot,
       model,
       modelProviders,
+      judgeInvoker,
       useModelRuntime: this.options.modelFactory !== undefined,
       extensions: pluginRuntime,
       now: this.options.now,
@@ -291,6 +306,14 @@ export class ProjectRuntimeResourcesBundle {
             "provider_unavailable",
           );
         }
+        const requiredCapabilities = this.options.requiredSessionExecutionCapabilities!;
+        const missingCapabilities = requiredCapabilities.filter(capability => readiness.capabilities?.[capability] !== true);
+        if (missingCapabilities.length > 0) {
+          throw new SessionExecutionProviderError(
+            `Execution provider is missing required capabilities: ${missingCapabilities.join(", ")}`,
+            "provider_unavailable",
+          );
+        }
         const sandboxKey = Buffer.from(sessionKey, "utf8").toString("base64url");
         const nextGeneration = Math.max(
           generation,
@@ -301,10 +324,12 @@ export class ProjectRuntimeResourcesBundle {
         let persistedGeneration = 0;
         try {
           persistedGeneration = Number.parseInt(await readFile(generationFile, "utf8"), 10) || 0;
-        } catch {
+        } catch (caughtError) {
+          logCaughtError("cli/ProjectRuntimeResourcesBundle.ProjectRuntimeResourcesBundle.stage:307", caughtError, "debug", { sessionId: sessionKey });
           // A new session has no durable generation marker yet.
         }
         const allocatedGeneration = Math.max(nextGeneration, persistedGeneration + 1);
+        sessionExecutionAssemblyRecords(provider, sessionKey, allocatedGeneration, readiness.capabilities, requiredCapabilities);
         this.sessionGenerations.set(sessionKey, allocatedGeneration);
         const lease = new SessionExecutionLease(provider, {
           sessionKey,
@@ -325,8 +350,19 @@ export class ProjectRuntimeResourcesBundle {
           policy: this.options.sessionIsolationPolicy ?? { network: "deny" },
         });
         const handle = await lease.acquire();
-        await mkdir(join(sessionRoot, ".pilotdeck", "control"), { recursive: true });
-        await writeFile(generationFile, `${allocatedGeneration}\n`, "utf8");
+        try {
+          await mkdir(join(sessionRoot, ".pilotdeck", "control"), { recursive: true });
+          await writeFile(generationFile, `${allocatedGeneration}\n`, "utf8");
+        } catch (error) {
+          logCaughtError("cli/ProjectRuntimeResourcesBundle.ProjectRuntimeResourcesBundle.stage:335", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
+          try {
+            await lease.release();
+          } catch (cleanupError) {
+            logCaughtError("cli/ProjectRuntimeResourcesBundle.ProjectRuntimeResourcesBundle.stage:338", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
+            throw new AggregateError([error, cleanupError], "Failed to initialize and release session execution.", { cause: error });
+          }
+          throw error;
+        }
         return { handle, release: () => lease.release() };
       };
     }
@@ -410,31 +446,83 @@ export class ProjectRuntimeResourcesBundle {
     try {
       await this.resources.mcpProvider?.dispose();
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeResourcesBundle.ProjectRuntimeResourcesBundle.disposeResources:425", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       failures.push(error);
     }
 
-    const results = await Promise.allSettled([
-      this.resources.pluginRuntime?.dispose() ?? Promise.resolve(),
-      Promise.resolve(this.resources.routerSessionCustomRouters?.dispose()),
-      Promise.resolve((this.resources.compaction ?? this.compaction)?.dispose?.()),
-      Promise.resolve((this.resources.sessionTitleProvider ?? this.sessionTitleProvider)?.dispose?.()),
-      Promise.resolve((this.resources.lsp ?? this.lspService)?.dispose()),
-      this.executionWorldBundle?.dispose() ?? Promise.resolve(),
-      this.routerRuntime?.dispose() ?? Promise.resolve(),
-      this.modelRuntime?.dispose() ?? Promise.resolve(),
-    ]);
-    failures.push(...results
-      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-      .map((result) => result.reason));
     try {
       await this.memoryBundle?.dispose();
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeResourcesBundle.memory.dispose", error);
       failures.push(error);
     }
+
+    const disposers: Array<() => void | Promise<void>> = [
+      () => this.resources.pluginRuntime?.dispose(),
+      () => this.resources.routerSessionCustomRouters?.dispose(),
+      () => (this.resources.compaction ?? this.compaction)?.dispose?.(),
+      () => (this.resources.sessionTitleProvider ?? this.sessionTitleProvider)?.dispose?.(),
+      () => (this.resources.lsp ?? this.lspService)?.dispose(),
+      () => this.executionWorldBundle?.dispose(),
+      () => this.routerRuntime?.dispose(),
+      () => this.modelRuntime?.dispose(),
+    ];
+    const results = await Promise.allSettled(disposers.map((dispose) => Promise.resolve().then(dispose))).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/ProjectRuntimeResourcesBundle.ts.settle:444", result.reason); return results; });
+    failures.push(...results
+      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+      .map((result) => result.reason));
 
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
       throw new AggregateError(failures, "Failed to dispose project runtime resources.");
     }
   }
+}
+
+export function sessionExecutionAssemblyRecords(
+  provider: SessionExecutionProvider,
+  sessionKey: string,
+  generation: number,
+  capabilities: Readonly<Record<string, boolean>> = {},
+  requiredCapabilities: readonly string[] = [],
+): readonly ModuleAssemblyRecord[] {
+  validateSessionExecutionModule(provider);
+  const optionalMethods = SESSION_EXECUTION_MODULE_CONTRACT.optionalMethods.filter((method) => typeof Reflect.get(provider, method) === "function");
+  const scope = { kind: "session" as const, id: JSON.stringify([sessionKey, generation]) };
+  const lifecycle = {
+    activate: "Host constructs TrustedSessionBinding and SessionExecutionLease after ready probe.",
+    ready: "Selected provider probe must report ready before acquire.",
+    stopAccepting: "Host stops new leases; bound handle.stop cancels its original execution world.",
+    drain: "Lease release awaits pending create and original handle.dispose.",
+    dispose: "Session owns handle/lease; application owns selected provider disposal.",
+    rollback: "Marker publication failure releases acquired lease before rejecting; partial create belongs to provider.",
+  };
+  const observation = {
+    tracking: "incomplete" as const, producer: "SessionExecutionTracking", entities: ["session.execution"],
+    queryScope: "Original session/generation, process-local RuntimeEntityStore when tracking is configured.",
+    gaps: "Memory-only tracking is not a receipt; reported capabilities do not prove current Linux enforcement.",
+  };
+  return validateModuleAssembly([{
+    moduleId: "session-execution-provider", instanceId: "provider", contract: SESSION_EXECUTION_MODULE_CONTRACT.id,
+    contractVersion: String(provider.contractVersion), implementationId: provider.id, scope, instancePolicy: "single",
+    provides: [{ port: "session-execution", version: "1", methods: [...SESSION_EXECUTION_MODULE_CONTRACT.requiredMethods, ...optionalMethods],
+      capabilities: [...new Set([...optionalMethods, ...Object.entries(capabilities).filter(([, enabled]) => enabled === true).map(([name]) => name)])] }],
+    requires: [], requiredCapabilities: [], safetyCapabilities: [], alternatives: [],
+    optionalCapabilities: SESSION_EXECUTION_MODULE_CONTRACT.optionalMethods.filter((method) => !optionalMethods.includes(method)).map((method) => ({
+      providerId: "provider", port: "session-execution", capability: method, defaultBehavior: "provider_unavailable; no emulated success or fallback.",
+    })),
+    owner: provider.id,
+    state: [{ entity: "session.execution", field: "os-effects", kind: "authority", source: "bound provider handle", revision: "session generation", persistenceOwner: "OS provider; host storage owner retains generation marker" }],
+    lifecycle, observation,
+  }, {
+    moduleId: "session-execution-lease", instanceId: "lease", contract: "host.session-execution-lease", contractVersion: "1",
+    implementationId: "SessionExecutionLease", scope, instancePolicy: "single",
+    provides: [{ port: "lease", version: "1", methods: ["acquire", "stop", "release"], capabilities: [] }],
+    requires: [{ providerId: "provider", port: "session-execution", version: "1", methods: ["createSession"] }],
+    requiredCapabilities: [], optionalCapabilities: [],
+    safetyCapabilities: requiredCapabilities.map(capability => ({ providerId: "provider", port: "session-execution", capability })),
+    alternatives: [], owner: "host session composition",
+    state: [{ entity: "session.execution", field: "lease", kind: "ephemeral", source: "original provider handle", revision: "session generation", persistenceOwner: "none" }],
+    lifecycle, observation,
+  }]);
 }

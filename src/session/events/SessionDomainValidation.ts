@@ -1,4 +1,5 @@
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
+import { sameModelInvocationAccounting, settlementIdentityKey, validateModelInvocationSettlementEntry } from "./ModelInvocationSettlement.js";
 
 export type SessionDomainValidationErrorCode =
   | "duplicate_turn_start"
@@ -24,7 +25,8 @@ export type SessionDomainValidationErrorCode =
   | "turn_has_pending_inbox"
   | "invalid_inbox_mutation"
   | "invalid_plan_todo"
-  | "invalid_goal";
+  | "invalid_goal"
+  | "invalid_model_settlement";
 
 export class SessionDomainValidationError extends Error {
   constructor(
@@ -60,6 +62,7 @@ export type SessionDomainValidationState = {
   turnInboxByTurnId: Map<string, string>;
   turnInboxItemIds: Set<string>;
   turnInboxTurnIds: Set<string>;
+  modelSettlements: Map<string, AgentTranscriptEntry & { type: "model_invocation_settled" }>;
 };
 
 export function createSessionDomainValidationState(): SessionDomainValidationState {
@@ -70,6 +73,7 @@ export function createSessionDomainValidationState(): SessionDomainValidationSta
     turnInboxByTurnId: new Map(),
     turnInboxItemIds: new Set(),
     turnInboxTurnIds: new Set(),
+    modelSettlements: new Map(),
   };
 }
 
@@ -111,6 +115,20 @@ export function validateSessionDomainEvent(
   }
   if (!isDomainEntry(entry)) return state;
   const next = cloneState(state);
+
+  if (entry.type === "model_invocation_settled") {
+    validateModelInvocationSettlementEntry(entry);
+    const key = settlementIdentityKey(entry);
+    const prior = next.modelSettlements.get(key);
+    if (prior) {
+      if (!sameModelInvocationAccounting(prior.accounting, entry.accounting)) {
+        throw domainError("invalid_model_settlement", `Model invocation settlement ${entry.invocationId} conflicts with an existing fact.`);
+      }
+      return next;
+    }
+    next.modelSettlements.set(key, entry);
+    return next;
+  }
 
   if (entry.type === "turn_started") {
     if (next.turns.has(entry.turnId)) {
@@ -640,6 +658,7 @@ function cloneState(state: SessionDomainValidationState): SessionDomainValidatio
     turnInboxByTurnId: new Map(state.turnInboxByTurnId),
     turnInboxItemIds: new Set(state.turnInboxItemIds),
     turnInboxTurnIds: new Set(state.turnInboxTurnIds),
+    modelSettlements: new Map(state.modelSettlements),
     turns: new Map([...state.turns].map(([turnId, turn]) => [turnId, {
       closed: turn.closed,
       lastStep: turn.lastStep,
@@ -683,6 +702,7 @@ function isDomainEntry(entry: AgentTranscriptEntry): boolean {
     || entry.type === "plan_todo_written"
     || entry.type === "plan_todo_progressed"
     || entry.type === "goal_changed"
+    || entry.type === "model_invocation_settled"
     || entry.type === "turn_result";
 }
 

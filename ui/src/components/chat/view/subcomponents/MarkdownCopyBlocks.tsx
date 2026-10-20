@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../lib/catchLog";
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ComponentProps } from 'react';
 import type { ExtraProps } from 'react-markdown';
@@ -40,7 +41,8 @@ function CopyButton({ label, onCopy, markdown = false }: {
       onClick={async () => {
         setPending(true);
         let copied = false;
-        try { copied = await onCopy(); } catch { /* Show failure without interrupting chat. */ }
+        try { copied = await onCopy(); } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/view/subcomponents/MarkdownCopyBlocks.tsx:43", __pilotdeckCaught); /* Show failure without interrupting chat. */ }
         if (mounted.current) {
           setPending(false);
           setStatus(copied ? 'copied' : 'failed');

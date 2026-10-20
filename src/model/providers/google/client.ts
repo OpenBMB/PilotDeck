@@ -6,6 +6,7 @@ import {
   type HttpOptions,
 } from "@google/genai";
 import type { ProviderConfig } from "../../protocol/canonical.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
 
 export type GoogleModelClient = {
   models: {
@@ -57,7 +58,8 @@ export function resolveGoogleEndpoint(rawUrl: string): { baseUrl?: string; apiVe
     url.search = "";
     url.hash = "";
     return { baseUrl: url.toString(), apiVersion: "" };
-  } catch {
+  } catch (error) {
+    logCatch("debug", "model.google_endpoint.parse_url", error);
     return { baseUrl: trimmed, apiVersion: "" };
   }
 }

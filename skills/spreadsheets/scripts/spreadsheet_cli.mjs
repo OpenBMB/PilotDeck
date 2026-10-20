@@ -11,6 +11,22 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 
+function logCatch(level, operation, error, expectedCodes = []) {
+  try {
+    const name = error && typeof error === "object" ? error.name : undefined;
+    const code = error && typeof error === "object" ? error.code : undefined;
+    const safeName = typeof name === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(name) ? name : typeof error;
+    const effectiveLevel = name === "AbortError" || expectedCodes.includes(code) ? "debug" : level;
+    process.stderr.write(`${JSON.stringify({ source: "pilotdeck.catch", level: effectiveLevel, operation, error: safeName })}\n`);
+  } catch {
+    try {
+      process.stderr.write("pilotdeck.catch level=warn operation=logging.unavailable\n");
+    } catch {
+      // No reliable stderr remains; this terminal guard must not recurse.
+    }
+  }
+}
+
 const execFileAsync = promisify(execFile);
 const runtimeRoot = process.env.SPREADSHEET_RUNTIME_ROOT;
 
@@ -126,7 +142,8 @@ async function pathExists(filePath) {
   try {
     await fs.access(filePath);
     return true;
-  } catch {
+  } catch (error) {
+    logCatch("warn", "spreadsheet.pathExists", error, ["ENOENT", "ENOTDIR"]);
     return false;
   }
 }
@@ -222,6 +239,7 @@ async function atomicWriteBuffer(filePath, buffer) {
   try {
     await fs.rename(temporary, resolved);
   } catch (error) {
+    logCatch("warn", "spreadsheet.atomicReplace", error);
     if (!await pathExists(resolved)) {
       await fs.rm(temporary, { force: true });
       throw error;
@@ -232,6 +250,7 @@ async function atomicWriteBuffer(filePath, buffer) {
       await fs.rename(temporary, resolved);
       await fs.rm(backup, { force: true });
     } catch (replaceError) {
+      logCatch("warn", "spreadsheet.replaceRollback", replaceError);
       if (await pathExists(backup)) await fs.rename(backup, resolved);
       await fs.rm(temporary, { force: true });
       throw replaceError;
@@ -255,6 +274,7 @@ async function atomicWriteNewBuffer(filePath, buffer, purpose) {
   try {
     await fs.link(temporary, resolved);
   } catch (error) {
+    logCatch("warn", "spreadsheet.createArtifact", error, ["EEXIST"]);
     if (error?.code === "EEXIST") {
       throw blocked("artifact-already-exists", `${purpose} already exists; use a new output path`, { output: resolved });
     }
@@ -330,6 +350,7 @@ async function loadPackage(filePath) {
   try {
     zip = await JSZip.loadAsync(buffer);
   } catch (error) {
+    logCatch("warn", "spreadsheet.loadZip", error);
     throw new Error(`Invalid XLSX ZIP package: ${error instanceof Error ? error.message : String(error)}`);
   }
   for (const required of ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels"]) {
@@ -461,6 +482,7 @@ async function validatePackageXml(zip) {
         issues.push({ type: "unexpected_xml_root", part: entryName, expected: wanted, actual: localName(document.documentElement) });
       }
     } catch (error) {
+      logCatch("warn", "spreadsheet.parseXml", error);
       issues.push({ type: "malformed_xml", part: entryName, message: error instanceof Error ? error.message : String(error) });
     }
   }
@@ -707,7 +729,8 @@ function decodeDelimited(buffer, requested = "auto") {
       try {
         new TextDecoder("utf-8", { fatal: true }).decode(buffer);
         encoding = "utf-8";
-      } catch {
+      } catch (error) {
+        logCatch("debug", "spreadsheet.detectEncoding", error);
         encoding = "gb18030";
       }
     }
@@ -784,6 +807,7 @@ async function runLibreOffice(args, profileDir) {
     });
     return { stdout: result.stdout, stderr: result.stderr };
   } catch (error) {
+    logCatch("warn", "spreadsheet.libreoffice", error, ["ENOENT"]);
     if (error?.code === "ENOENT") throw unsupported("libreoffice-unavailable", "LibreOffice was not found");
     throw error;
   }
@@ -1283,6 +1307,7 @@ async function commandRecalculate(options) {
     const report = await recalculatePreservingPackage(input, output);
     await emitReport(report, reportPath);
   } catch (error) {
+    logCatch("warn", "spreadsheet.recalculate", error);
     if (error instanceof SpreadsheetProtocolError && error.status === "unsupported") {
       await emitReport({ status: "unsupported", code: error.code, message: error.message, ...error.details, input, output: null }, reportPath);
       return;
@@ -1310,6 +1335,7 @@ async function commandRender(options) {
     const render = await renderSpreadsheet(input, outputDir, pdf);
     await emitReport({ status: "ok", input, ...render }, reportPath);
   } catch (error) {
+    logCatch("warn", "spreadsheet.render", error);
     if (error instanceof SpreadsheetProtocolError && error.status === "unsupported") {
       await emitReport({ status: "unsupported", code: error.code, message: error.message, input }, reportPath);
       return;

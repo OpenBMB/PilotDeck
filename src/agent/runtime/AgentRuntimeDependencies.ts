@@ -27,6 +27,8 @@ import type { InteractionDeadlinePolicy, InteractionPolicy, InteractionReconnect
 import type { AgentTurnResult } from "../protocol/result.js";
 import type { SessionEventDraft } from "../../session/events/SessionEventStore.js";
 import type { GoalPort } from "../../goal/protocol/types.js";
+import type { SessionCompactionModelBinding } from "../session/SessionCompactionModelBinding.js";
+import type { SessionMemoryModelBinding } from "../session/SessionMemoryModelBinding.js";
 
 export type AgentRuntimePorts = {
   model?: ModelInvokerPort;
@@ -47,7 +49,10 @@ export type AgentRuntimePorts = {
 /** Native-only customization for one dynamic subagent definition. */
 export type SubagentCompositionPort = {
   createMcpRuntime?(servers: import("../../mcp/protocol/types.js").PilotDeckMcpServerSpec[]): Promise<import("../../mcp/runtime/McpRuntimePort.js").McpRuntimePort>;
-  createContext?(definition: import("../sub/builtinSubagentTypes.js").SubagentDefinition): AgentContextRuntime | undefined;
+  createContext?(
+    definition: import("../sub/builtinSubagentTypes.js").SubagentDefinition,
+    options?: { compactionModelBinding?: SessionCompactionModelBinding; memoryModelBinding?: SessionMemoryModelBinding },
+  ): AgentContextRuntime | undefined;
   configureTools?(
     definition: import("../sub/builtinSubagentTypes.js").SubagentDefinition,
     registry: ToolRegistry,
@@ -63,6 +68,9 @@ export type SubagentCompositionPort = {
  * compaction pass between the routing decision and the model call.
  */
 export type AgentRouterRuntime = Pick<RouterRuntime, "stream" | "decide" | "execute"> & {
+  /** Optional current provider generation; absence does not certify replacement safety. */
+  getProviderGeneration?(providerId: string): number | undefined;
+  getSupportedUsageModes?: RouterRuntime["getSupportedUsageModes"];
   validateModelSelection?: RouterRuntime["validateModelSelection"];
   materializeRequest?: RouterRuntime["materializeRequest"];
   observeUsage?: RouterRuntime["observeUsage"];
@@ -140,6 +148,10 @@ export type AgentRuntimeDependencies = {
   scope?: AgentRuntimeScope;
   /** Optional modular ports. Legacy router/tools are adapted when omitted. */
   ports?: AgentRuntimePorts;
+  /** Session-local late binding for auxiliary compaction model calls. */
+  compactionModelBinding?: SessionCompactionModelBinding;
+  /** Session-local late binding for turn-assisted memory model calls. */
+  memoryModelBinding?: SessionMemoryModelBinding;
   /** Optional permission provider used by host-composed ToolRuntime instances. */
   permission?: PermissionDecisionPort;
   /** Session/agent-scoped admission policy for approval and questions. */

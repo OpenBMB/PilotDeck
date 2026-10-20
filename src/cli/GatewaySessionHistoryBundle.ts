@@ -1,3 +1,4 @@
+import { logCaughtError } from "../composition/catchLogging.js";
 import type {
   GatewayRecordAgentStatusMessageInput,
   WebFinalizeLastTurnReplacementInput,
@@ -122,8 +123,7 @@ export class GatewaySessionHistoryBundle {
   async readSessionMessages(input: WebReadSessionMessagesInput): Promise<WebReadSessionMessagesResult> {
     const projectRoot = this.projectRoot(input.projectKey);
     const storage = this.resolveStorage(projectRoot, input.sessionKey);
-    await storage?.recoverTranscriptReplacements?.();
-    return this.providers.readSessionMessages(input, {
+    return this.withTemporaryStorage(storage, () => this.providers.readSessionMessages(input, {
       projectRoot,
       pilotHome: this.options.pilotHome,
       sessionCatalog: this.options.sessionCatalog,
@@ -131,26 +131,23 @@ export class GatewaySessionHistoryBundle {
       maxContextTokens: this.options.maxContextTokens,
       maxOutputTokens: this.options.maxOutputTokens,
       now: this.options.now,
-    });
+    }));
   }
 
   async readSubagentMessages(input: WebReadSubagentMessagesInput): Promise<WebReadSubagentMessagesResult> {
     const projectRoot = this.projectRoot(input.projectKey);
     const storage = this.resolveStorage(projectRoot, input.parentSessionId ?? input.sessionKey);
-    await storage?.recoverTranscriptReplacements?.();
-    return this.providers.readSubagentMessages(input, {
+    return this.withTemporaryStorage(storage, () => this.providers.readSubagentMessages(input, {
       projectRoot,
       pilotHome: this.options.pilotHome,
       sessionCatalog: this.options.sessionCatalog,
       ...(storage ? { storage } : { storageProvider: this.options.storageProvider }),
       now: this.options.now,
-    });
+    }));
   }
 
   async forkSession(input: WebForkSessionInput): Promise<WebForkSessionResult> {
     const projectRoot = this.projectRoot(input.projectKey);
-    const sourceStorage = this.resolveStorage(projectRoot, input.sessionKey);
-    await sourceStorage?.recoverTranscriptReplacements?.();
     return this.providers.forkSession(input, {
       executionStorageFork: this.options.executionStorageFork,
       retargetExecutionEntry: this.options.retargetExecutionEntry,
@@ -169,8 +166,7 @@ export class GatewaySessionHistoryBundle {
   async replaceLastTurn(input: WebReplaceLastTurnInput): Promise<WebReplaceLastTurnResult> {
     const projectRoot = this.projectRoot(input.projectKey);
     const storage = this.resolveStorage(projectRoot, input.sessionKey);
-    await storage?.recoverTranscriptReplacements?.();
-    return this.providers.replaceLastTurn(input, {
+    return this.withTemporaryStorage(storage, () => this.providers.replaceLastTurn(input, {
       projectRoot,
       pilotHome: this.options.pilotHome,
       ...(storage
@@ -181,7 +177,7 @@ export class GatewaySessionHistoryBundle {
           }),
       now: this.options.now,
       transactionOwner: this.options.transactionOwner,
-    });
+    }));
   }
 
   async finalizeLastTurnReplacement(
@@ -189,7 +185,7 @@ export class GatewaySessionHistoryBundle {
   ): Promise<WebFinalizeLastTurnReplacementResult> {
     const projectRoot = this.projectRoot(input.projectKey);
     const storage = this.resolveStorage(projectRoot, input.sessionKey);
-    return this.providers.finalizeLastTurnReplacement(input, {
+    return this.withTemporaryStorage(storage, () => this.providers.finalizeLastTurnReplacement(input, {
       projectRoot,
       pilotHome: this.options.pilotHome,
       ...(storage
@@ -199,7 +195,7 @@ export class GatewaySessionHistoryBundle {
             sessionReplacementPort: this.options.sessionReplacementPort,
           }),
       now: this.options.now,
-    });
+    }));
   }
 
   async recordAgentStatusMessage(
@@ -229,11 +225,13 @@ export class GatewaySessionHistoryBundle {
       await storage.restore();
       await storage.transcript.recordAgentStatusMessage(input.sessionKey, input.turnId, input.status);
     } catch (error) {
+      logCaughtError("cli/GatewaySessionHistoryBundle.GatewaySessionHistoryBundle.recordStatusMessage:226", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, turnId: input?.turnId }));
       recordError = error;
     }
     try {
       await storage.dispose();
     } catch (disposeError) {
+      logCaughtError("cli/GatewaySessionHistoryBundle.GatewaySessionHistoryBundle.recordStatusMessage:231", disposeError, () => disposeError instanceof Error && (disposeError.name === "AbortError" || disposeError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, turnId: input?.turnId }));
       if (recordError) {
         throw new AggregateError(
           [recordError, disposeError],
@@ -248,6 +246,25 @@ export class GatewaySessionHistoryBundle {
 
   private projectRoot(projectKey: string | undefined): string {
     return projectKey ? projectKey : this.options.fallbackProjectRoot;
+  }
+
+  private async withTemporaryStorage<T>(storage: AgentProjectSessionStorage | undefined, operation: () => Promise<T>): Promise<T> {
+    let primary: { error: unknown } | undefined;
+    try {
+      return await operation();
+    } catch (error) {
+      logCaughtError("cli/GatewaySessionHistoryBundle.GatewaySessionHistoryBundle.withTemporaryStorage:252", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+      primary = { error };
+      throw error;
+    } finally {
+      try {
+        await storage?.dispose();
+      } catch (error) {
+        logCaughtError("cli/GatewaySessionHistoryBundle.GatewaySessionHistoryBundle.withTemporaryStorage:258", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+        if (primary) throw new AggregateError([primary.error, error], "Failed to use and dispose history storage.", { cause: primary.error });
+        throw error;
+      }
+    }
   }
 
   private resolveStorage(projectRoot: string, sessionId: string): AgentProjectSessionStorage | undefined {

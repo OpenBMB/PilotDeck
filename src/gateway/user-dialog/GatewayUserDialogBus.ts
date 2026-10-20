@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 
 import type { GatewayUserDialogRequestEvent } from "../protocol/types.js";
@@ -201,7 +202,8 @@ export class GatewayUserDialogBus {
     for (const entry of bucket.values()) {
       try {
         entry.onSettled?.();
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("gateway/user-dialog/GatewayUserDialogBus.GatewayUserDialogBus.rejectSession:204", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
         // Turn cleanup must still release a blocked native tool. A stale
         // journal is later surfaced as a conservative restart termination.
       }
@@ -244,7 +246,8 @@ export class GatewayUserDialogBus {
   private emitChange(change: GatewayUserDialogChange): void {
     try {
       this.onChange?.(change);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("gateway/user-dialog/GatewayUserDialogBus.GatewayUserDialogBus.emitChange:247", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       // Renderer observation is best effort. It must never affect the
       // native dialog promise, response validation, or cleanup path.
     }

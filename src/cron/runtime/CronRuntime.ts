@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import {
@@ -61,9 +62,9 @@ export type CreateCronRuntimeOptions = {
   onTurnEvent?: CronTurnEventHandler;
 };
 
-const NOOP_LOGGER: CronRuntimeLogger = {
-  info: () => undefined,
-  warn: () => undefined,
+const STDERR_LOGGER: CronRuntimeLogger = {
+  info: (message, data) => { logCaughtError(message, data?.error, data, { expected: true }); },
+  warn: (message, data) => { logCaughtError(message, data?.error, data); },
 };
 
 /** Native project-scoped provider for CronControlPort plus scheduler ownership. */
@@ -103,7 +104,7 @@ export class CronRuntime implements CronControlPort {
     this.store = storage.taskStore;
     this.now = options.now ?? (() => new Date());
     this.uuid = options.uuid ?? randomUUID;
-    this.logger = options.logger ?? NOOP_LOGGER;
+    this.logger = options.logger ?? STDERR_LOGGER;
     this.telemetry = options.telemetry;
     this.onResultDelivery = options.onResultDelivery;
     this.onTurnEvent = options.onTurnEvent;
@@ -205,7 +206,7 @@ export class CronRuntime implements CronControlPort {
         activeRuns.map((active) =>
           this.agentGateway!
             .abortTurn({ sessionKey: active.sessionKey, runId: active.runId, reason: "system:cron_shutdown" })
-            .catch(() => undefined),
+            .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:206 CronRuntime.stop", caughtError, {  }, { logger: this.logger }); return undefined; }),
         ),
       );
     }
@@ -260,6 +261,7 @@ export class CronRuntime implements CronControlPort {
     try {
       await this.store.putTask(task);
     } catch (error) {
+      logCaughtError("src/cron/runtime/CronRuntime.ts:262 CronRuntime.createTask", error, { sessionKey: sessionKey, taskId: taskId, projectKey: input.projectKey }, { logger: this.logger });
       await this.releaseTaskSession(task);
       throw error;
     }
@@ -451,7 +453,7 @@ export class CronRuntime implements CronControlPort {
       this.sessionOverrides.delete(task.sessionKey);
       await this.agentGateway
         ?.closeSession({ sessionKey: task.sessionKey, reason: "cron/legacy-session-migrated" })
-        .catch(() => undefined);
+        .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:452 CronRuntime.migrateLegacyTaskSessions", caughtError, { sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.logger }); return undefined; });
       await this.store.putTask({
         ...task,
         sessionKey: nextSessionKey,
@@ -480,7 +482,7 @@ export class CronRuntime implements CronControlPort {
       this.registerTaskSession(task);
       await this.agentGateway
         ?.closeSession({ sessionKey: task.sessionKey, reason: "cron/unattended-policy-refresh" })
-        .catch(() => undefined);
+        .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:481 CronRuntime.prepareTaskSessions", caughtError, { sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.logger }); return undefined; });
     }
   }
 
@@ -488,7 +490,7 @@ export class CronRuntime implements CronControlPort {
     this.sessionOverrides.delete(task.sessionKey);
     await this.agentGateway
       ?.closeSession({ sessionKey: task.sessionKey, reason: "cron/task-finished" })
-      .catch(() => undefined);
+      .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:489 CronRuntime.releaseTaskSession", caughtError, { sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.logger }); return undefined; });
   }
 
   private async releaseTaskSessionById(taskId: string): Promise<void> {
@@ -496,7 +498,7 @@ export class CronRuntime implements CronControlPort {
     this.sessionOverrides.delete(sessionKey);
     await this.agentGateway
       ?.closeSession({ sessionKey, reason: "cron/task-removed" })
-      .catch(() => undefined);
+      .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:497 CronRuntime.releaseTaskSessionById", caughtError, { sessionKey: sessionKey, taskId: taskId }, { logger: this.logger }); return undefined; });
   }
 
   private async recoverInterruptedRuns(): Promise<void> {

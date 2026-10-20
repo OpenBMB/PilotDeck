@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../composition/catchLogging.js";
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
@@ -151,7 +152,7 @@ export class HttpGatewayUserDialogStore implements LiveGatewayUserDialogStore {
         body: JSON.stringify({ version: HTTP_STORE_VERSION, ...payload }),
         signal: controller.signal,
       });
-      const responseBody = await response.json().catch(() => undefined) as unknown;
+      const responseBody = await response.json().catch((caughtError: unknown) => { logCaughtError("gateway/user-dialog/HttpGatewayUserDialogStore.HttpGatewayUserDialogStore.call.responseBody:154", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: payload?.requestId })); return undefined; }) as unknown;
       if (!response.ok) {
         const message = isRecord(responseBody) && typeof responseBody.message === "string"
           ? responseBody.message
@@ -201,7 +202,8 @@ export function createGatewayUserDialogStoreHttpHandler(
     let body: unknown;
     try {
       body = await request.json();
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("gateway/user-dialog/HttpGatewayUserDialogStore.createGatewayUserDialogStoreHttpHandler:204", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       return errorResponse(400, "invalid_json", "Request body must be JSON.");
     }
     try {
@@ -209,6 +211,7 @@ export function createGatewayUserDialogStoreHttpHandler(
       const result = await dispatchStoreOperation(store, operation, input);
       return jsonResponse(200, { version: HTTP_STORE_VERSION, result } satisfies HttpStoreResponse);
     } catch (error) {
+      logCaughtError("gateway/user-dialog/HttpGatewayUserDialogStore.createGatewayUserDialogStoreHttpHandler:211", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       return errorResponse(
         error instanceof HttpStoreValidationError ? 400 : 500,
         error instanceof HttpStoreValidationError ? error.code : "store_failure",
@@ -476,7 +479,8 @@ function normalizeEndpoint(value: string): URL {
   let url: URL;
   try {
     url = new URL(value);
-  } catch {
+  } catch (caughtError) {
+    logCaughtError("gateway/user-dialog/HttpGatewayUserDialogStore.normalizeEndpoint:479", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
     throw new TypeError("HttpGatewayUserDialogStore url must be an absolute URL.");
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") {
@@ -531,6 +535,7 @@ async function serveNodeRequest(
     for (const [name, value] of result.headers) response.setHeader(name, value);
     response.end(Buffer.from(await result.arrayBuffer()));
   } catch (error) {
+    logCaughtError("gateway/user-dialog/HttpGatewayUserDialogStore.serveNodeRequest:533", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
     const result = errorResponse(500, "server_failure", error instanceof Error ? error.message : String(error));
     response.statusCode = result.status;
     response.setHeader("content-type", "application/json; charset=utf-8");

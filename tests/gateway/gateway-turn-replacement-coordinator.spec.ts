@@ -78,6 +78,32 @@ test("GatewayTurnReplacementCoordinator keeps live coordination separate from du
   assert.deepEqual(calls, ["abort", "close", "replace", "finalize:commit"]);
 });
 
+test("accepted replacement waits for turn drain and old writer close before finalization", async () => {
+  const calls: string[] = [];
+  let active = true;
+  const coordinator = new GatewayTurnReplacementCoordinator({
+    storage: {
+      replaceLastTurn: async input => ({ sessionKey: input.sessionKey, replacedTurnId: input.expectedTurnId,
+        removedEntryCount: 1, transactionId: "88888888-8888-4888-8888-888888888888" }),
+      finalizeLastTurnReplacement: async input => { calls.push("finalize"); return input; },
+    },
+    session: {
+      activeTurnRunId: () => undefined, hasActiveTurn: () => active,
+      abortExpectedTurn: async () => {}, closeSession: async () => { calls.push("close"); },
+    }, timeoutMs: 1000, deferFinalizationUntilDrained: true,
+  });
+  await coordinator.replaceLastTurn({ sessionKey: "s", expectedTurnId: "old", replacementTurnId: "new" });
+  coordinator.claimForSubmit("s", "new");
+  await coordinator.commitAcceptedInput("s", "new");
+  assert.deepEqual(calls, ["close"]);
+  active = false;
+  await coordinator.completeSubmit("s", "new");
+  assert.deepEqual(calls, ["close", "close", "finalize"]);
+  await coordinator.completeSubmit("s", "new");
+  assert.deepEqual(calls, ["close", "close", "finalize"]);
+  coordinator.dispose();
+});
+
 test("InProcessGateway delegates replacement and transcript reservations to an injected coordinator", async () => {
   const calls: string[] = [];
   const coordinator: GatewayTurnReplacementCoordinatorPort = {
@@ -136,4 +162,38 @@ test("InProcessGateway delegates replacement and transcript reservations to an i
     "finalize:commit",
     "dispose",
   ]);
+});
+
+test("accepted replacement retains a failed commit for explicit retry and never rolls back", async () => {
+  let commits = 0;
+  let closes = 0;
+  const coordinator = new GatewayTurnReplacementCoordinator({
+    storage: {
+      replaceLastTurn: async input => ({ sessionKey: input.sessionKey, replacedTurnId: input.expectedTurnId,
+        removedEntryCount: 1, transactionId: "88888888-8888-4888-8888-888888888888" }),
+      finalizeLastTurnReplacement: async input => {
+        assert.equal(input.action, "commit");
+        if (++commits === 1) throw new Error("cleanup unavailable");
+        return input;
+      },
+    },
+    session: {
+      activeTurnRunId: () => undefined, hasActiveTurn: () => false,
+      abortExpectedTurn: async () => {}, closeSession: async () => { closes += 1; },
+    },
+    timeoutMs: 1, deferFinalizationUntilDrained: true, warn: () => {},
+  });
+  const prepared = await coordinator.replaceLastTurn({ sessionKey: "s", expectedTurnId: "old", replacementTurnId: "new" });
+  assert.equal(coordinator.claimForSubmit("s", "new"), "claimed");
+  await coordinator.commitAcceptedInput("s", "new");
+  coordinator.releaseSubmitClaim("s", "new");
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(commits, 1);
+  assert.equal(coordinator.claimForSubmit("s", "other"), "conflict");
+  await assert.rejects(coordinator.finalizeLastTurnReplacement({ sessionKey: "s", transactionId: prepared.transactionId, action: "rollback" }));
+  await coordinator.finalizeLastTurnReplacement({ sessionKey: "s", transactionId: prepared.transactionId, action: "commit" });
+  assert.equal(commits, 2);
+  assert.equal(closes, 3);
+  assert.equal(coordinator.claimForSubmit("s", "other"), "none");
+  coordinator.dispose();
 });

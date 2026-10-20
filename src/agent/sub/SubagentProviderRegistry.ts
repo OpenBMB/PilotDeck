@@ -6,6 +6,7 @@ import type {
   SubagentRunRequest,
 } from "./SubagentProvider.js";
 import { snapshotSubagentDescriptor } from "./SubagentDescriptor.js";
+import { logLoopCatch } from "../loop/catchLogging.js";
 
 export type SubagentProviderRegistryState = "active" | "draining" | "disposed";
 
@@ -215,6 +216,7 @@ export class SubagentProviderRegistry {
       release();
       throw new Error(`Subagent provider "${name}" does not support one-shot runs.`);
     } catch (error) {
+      logLoopCatch("subagent-provider:run", error, "error", { provider: name });
       release();
       throw error;
     }
@@ -291,8 +293,12 @@ export class SubagentProviderRegistry {
     for (const subscription of this.lifecycleSubscribers) {
       try {
         subscription.notify(event);
-      } catch {
+      } catch (error) {
         // Lifecycle observers cannot change provider ownership or teardown.
+        logLoopCatch("subagent-provider:lifecycle-observer", error, "warn", {
+          provider: event.name,
+          generation: event.generation,
+        });
       }
     }
   }

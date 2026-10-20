@@ -1,3 +1,4 @@
+import { logUiCatch } from "../../../../../lib/catchLog";
 import { useTranslation } from 'react-i18next';
 import React, { useState } from 'react';
 import type { Question } from '../../../types/types';
@@ -46,7 +47,8 @@ function normalizeQuestions(value: unknown): Question[] {
     try {
       const parsed = JSON.parse(value);
       if (parsed !== value) return normalizeQuestions(parsed);
-    } catch {
+    } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/ContentRenderers/QuestionAnswerContent.tsx:49", __pilotdeckCaught);
       // Invalid tool payloads are rendered as a non-fatal warning below.
     }
   }
@@ -67,7 +69,8 @@ function formatInvalidPayload(value: unknown) {
   if (typeof value === 'string') return value;
   try {
     return JSON.stringify(value, null, 2);
-  } catch {
+  } catch (__pilotdeckCaught) {
+      logUiCatch("ui.ui/src/components/chat/tools/components/ContentRenderers/QuestionAnswerContent.tsx:70", __pilotdeckCaught);
     return String(value);
   }
 }

@@ -1,3 +1,4 @@
+import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { Gateway, GatewayChannelKey } from "../../../gateway/index.js";
 import type { CronResultDelivery } from "../../../cron/index.js";
 import type { ChannelAdapter, ChannelHandle, ChannelLogger, ChannelStartDeps } from "../protocol/ChannelAdapter.js";
@@ -11,7 +12,8 @@ let DiscordLib: any;
 try {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   DiscordLib = require("discord.js");
-} catch {
+} catch (caughtError) {
+  logCaughtError("adapters/channel/discord/DiscordChannel.callback:14", caughtError, "debug", {});
   // discord.js not installed — start() will warn
 }
 
@@ -74,7 +76,8 @@ export class DiscordChannel implements ChannelAdapter {
 
       this.client.on("messageCreate", (message: any) => {
         void this.handleMessageCreate(message).catch((e) => {
-          this.logger?.error?.(`discord: messageCreate error: ${e}`);
+          logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.start:76", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         });
       });
 
@@ -84,7 +87,8 @@ export class DiscordChannel implements ChannelAdapter {
 
       await this.client.login(this.token);
     } catch (e) {
-      this.logger?.error?.(`discord: start failed: ${e}`);
+      logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.start:86", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return { stop: async () => undefined };
     }
 
@@ -92,7 +96,7 @@ export class DiscordChannel implements ChannelAdapter {
       stop: async (reason?: string) => {
         this.logger?.info?.(`discord: stopping (${reason ?? "no reason"})`);
         if (this.client) {
-          try { this.client.destroy(); } catch { /* best effort */ }
+          try { this.client.destroy(); } catch (caughtError) { logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.start:95", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
           this.client = null;
         }
         this.botUserId = null;
@@ -120,7 +124,8 @@ export class DiscordChannel implements ChannelAdapter {
         const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
         if (confirmation) await this.sendReply(chatId, confirmation);
       } catch (e) {
-        this.logger?.error?.(`discord: elicitation answer error: ${e}`);
+        logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.handleMessageCreate:122", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       }
       return;
     }
@@ -146,8 +151,9 @@ export class DiscordChannel implements ChannelAdapter {
           }
         }
       } catch (e) {
+        logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.handleMessageCreate:148", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
         if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
-        this.logger?.error?.(`discord: permission answer error: ${e}`);
+
       }
       return;
     }
@@ -198,7 +204,8 @@ export class DiscordChannel implements ChannelAdapter {
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      this.logger?.error?.(`discord: submitTurn error: ${e}`);
+      logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.processMessage:200", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+
       replyText = "处理消息时发生错误，请重试。";
     }
 
@@ -216,7 +223,8 @@ export class DiscordChannel implements ChannelAdapter {
     try {
       channel = await this.client.channels.fetch(chatId);
     } catch (e) {
-      this.logger?.error?.(`discord: fetch channel failed: ${e}`);
+      logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.sendReply:218", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
       return false;
     }
     if (!channel || typeof channel.send !== "function") {
@@ -229,7 +237,8 @@ export class DiscordChannel implements ChannelAdapter {
       try {
         await channel.send({ content: chunk });
       } catch (e) {
-        this.logger?.error?.(`discord: send failed: ${e}`);
+        logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.sendReply:231", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+
         ok = false;
       }
     }
@@ -243,7 +252,7 @@ export class DiscordChannel implements ChannelAdapter {
       if (channel && typeof channel.sendTyping === "function") {
         await channel.sendTyping();
       }
-    } catch { /* best effort */ }
+    } catch (caughtError) { logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.sendTyping:246", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
   }
 }
 

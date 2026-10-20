@@ -1,3 +1,5 @@
+import { logCaughtError } from "../composition/catchLogging.js";
+
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,6 +13,14 @@ import type {
   CreateAgentSessionOptions,
 } from "../agent/index.js";
 import { BackgroundSubagentRuntime } from "../agent/sub/BackgroundSubagentRuntime.js";
+import { createIndependentMemoryOperation } from "../agent/session/IndependentMemoryOperation.js";
+import { createPublicModelOperation } from "../agent/session/PublicModelOperation.js";
+import { createPublicModelInvokerPort } from "../agent/modules/llm/publicModelInvokerAdapter.js";
+import type { WithPublicModelOperation } from "../composition/activeRuntimeModelPorts.js";
+import { createRouterModelInvokerPort } from "../agent/modules/llm/routerModelInvokerAdapter.js";
+import { JsonlRuntimeTraceSink } from "../agent/runtime/observation/TraceStore.js";
+import { JsonlInvocationLogSink, resolveInvocationStorageConfig, type ModelInvocationLogSink } from "../storage/invocationStorage.js";
+import type { IndependentMemoryScope, WithIndependentMemoryOperation } from "../context/memory/MemoryResolver.js";
 import { loadPluginFromPath, type PilotDeckLoadedPlugin } from "../extension/index.js";
 import type { PilotDeckHookEvent } from "../extension/hooks/protocol/events.js";
 import {
@@ -115,6 +125,10 @@ export type ProjectRuntime = ProjectRuntimeResources & {
   backgroundSubagents: BackgroundSubagentRuntime;
   runtimeState: "active" | "retired" | "disposed";
   sessionLeases: number;
+  memoryMaintenanceAbort: AbortController;
+  memoryMaintenanceSignal: AbortSignal;
+  publicModelAbort: AbortController;
+  withIndependentMemoryOperation?: WithIndependentMemoryOperation;
   disposePromise?: Promise<void>;
   resolveSessionDrain?: () => void;
   unavailableTools?: PilotDeckUnavailableToolDiagnostic[];
@@ -152,6 +166,7 @@ export type ProjectRuntimeRegistryOptions = {
   /** Stable host root used for persistent per-session workspace/home/tmp. */
   sessionExecutionStorageRoot?: string;
   sessionIsolationPolicy?: SessionIsolationPolicy;
+  requiredSessionExecutionCapabilities?: readonly string[];
   mcpRuntimeFactory?: McpRuntimeFactory;
   /** Application-selected context I/O providers for published project generations. */
   contextStorage?: ProjectContextStorageBundleOptions;
@@ -215,6 +230,9 @@ export class ProjectRuntimeRegistry {
   private disposed = false;
   private disposePromise?: Promise<void>;
   private readonly runtimeDisposals = new Set<Promise<void>>();
+  private readonly backgroundRuntimes = new Set<BackgroundSubagentRuntime>();
+  private backgroundShutdown?: Promise<void>;
+  private stoppingBackground = false;
   private gateway?: InProcessGateway;
   /** Exact session retains avoid leaking fallback permission state by key. */
   private readonly permissionRuleSets = new GatewaySessionPermissionRuleSetRegistry();
@@ -366,12 +384,31 @@ export class ProjectRuntimeRegistry {
       this.disposeEphemeralSession(sessionKey)));
   }
 
+  stopBackgroundSubagents(): Promise<void> {
+    if (this.backgroundShutdown) return this.backgroundShutdown;
+    this.stoppingBackground = true;
+    for (const runtime of this.runtimes.values()) {
+      runtime.memoryMaintenanceAbort.abort();
+      runtime.publicModelAbort.abort();
+    }
+    this.backgroundShutdown = (async () => {
+      await Promise.all([...this.backgroundRuntimes].map((runtime) => runtime.shutdown()));
+      await this.reloadTail.catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.stopBackgroundSubagents:377", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
+      await Promise.all([...this.backgroundRuntimes].map((runtime) => runtime.shutdown()));
+    })();
+    return this.backgroundShutdown;
+  }
+
   disposeProjectRuntimes(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
 
     this.disposed = true;
+    for (const runtime of this.runtimes.values()) {
+      runtime.memoryMaintenanceAbort.abort();
+      runtime.publicModelAbort.abort();
+    }
     this.disposePromise = this.reloadTail
-      .catch(() => undefined)
+      .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.disposeProjectRuntimes:387", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; })
       .then(async () => {
         const runtimes = [...this.runtimes.values()];
         this.runtimes.clear();
@@ -416,14 +453,118 @@ export class ProjectRuntimeRegistry {
     };
   }
 
+  async withPublicModelRuntime<T>(
+    runtime: ProjectRuntime,
+    signal: AbortSignal | undefined,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.assertActive();
+    const combined = signal ? AbortSignal.any([runtime.publicModelAbort.signal, signal]) : runtime.publicModelAbort.signal;
+    combined.throwIfAborted();
+    const release = this.acquireRuntimeLease(runtime);
+    try {
+      return await run(combined);
+    } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.publicModel", error, combined.aborted ? "debug" : "warn");
+      try { await release(); }
+      catch (cleanupError) {
+        logCaughtError("cli/ProjectRuntimeRegistry.publicModel.release", cleanupError);
+        throw new AggregateError([error, cleanupError], "Public model operation and generation release failed.", { cause: error });
+      }
+      throw error;
+    } finally {
+      await release();
+    }
+  }
+
+  publicModelOperation(runtime: ProjectRuntime, options: {
+    invocationLogSink?: ModelInvocationLogSink;
+    streamTimeoutMs?: number;
+  } = {}): WithPublicModelOperation {
+    const storage = resolveInvocationStorageConfig(this.options.env) ?? {
+      root: resolveGatewayNativeProjectChatDir(runtime.projectStorage, this.options.nativeSessionStorage),
+    };
+    const sink = options.invocationLogSink ?? new JsonlInvocationLogSink(storage);
+    return createPublicModelOperation({
+      projectRoot: runtime.projectRoot, projectKey: runtime.projectRoot, now: this.options.now,
+      createStorage: ({ execution }) => createGatewayNativeSessionStorage({
+        ...runtime.projectStorage, sessionId: execution.sessionId, now: this.options.now,
+      }, this.options.nativeSessionStorage),
+      createObservationSink: ({ execution }) => new JsonlRuntimeTraceSink(storage, {
+        workspaceId: runtime.projectRoot, sessionId: execution.sessionId, turnId: execution.turnId,
+      }),
+      createModelPort: ({ settlementPort, consumeAccounting, admission }) => {
+        const port = createPublicModelInvokerPort(runtime.model, {
+          settlementPort, consumeAccounting, projectPath: runtime.projectRoot,
+          streamTimeoutMs: options.streamTimeoutMs, purpose: admission.operation,
+          observeAttempt: (attempt, context) => runtime.router.observeModelAttempt(attempt, context, {
+            projectPath: runtime.projectRoot, caller: "public_model", purpose: admission.operation,
+          }),
+        });
+        const auditContext = (context: import("../agent/modules/protocol.js").ModelExecutionContext) => ({
+          ...context, invocationLogSink: sink, workspaceId: runtime.projectRoot, storageConfigVersion: storage.storageConfigVersion,
+        });
+        return { ...port,
+          prepare: input => port.prepare({ ...input, context: auditContext(input.context) }),
+          stream: input => port.stream({ ...input, context: auditContext(input.context) }),
+        };
+      },
+    });
+  }
+
+  async withIndependentMemoryOperation<T>(
+    runtime: ProjectRuntime,
+    input: Parameters<WithIndependentMemoryOperation>[0],
+    run: (scope: IndependentMemoryScope) => Promise<T>,
+  ): Promise<T> {
+    this.assertActive();
+    runtime.memoryMaintenanceSignal.throwIfAborted();
+    if (input.projectRoot !== runtime.projectRoot) throw new Error("Memory maintenance project generation mismatch.");
+    const release = this.acquireRuntimeLease(runtime);
+    const signal = input.signal
+      ? AbortSignal.any([runtime.memoryMaintenanceSignal, input.signal])
+      : runtime.memoryMaintenanceSignal;
+    const operation = createIndependentMemoryOperation({
+      projectRoot: runtime.projectRoot,
+      now: this.options.now,
+      createStorage: ({ execution }) => createGatewayNativeSessionStorage({
+        ...runtime.projectStorage, sessionId: execution.sessionId, now: this.options.now,
+      }, this.options.nativeSessionStorage),
+      createObservationSink: ({ execution }) => new JsonlRuntimeTraceSink(
+        resolveInvocationStorageConfig(this.options.env) ?? {
+          root: resolveGatewayNativeProjectChatDir(runtime.projectStorage, this.options.nativeSessionStorage),
+        },
+        { workspaceId: runtime.projectRoot, sessionId: execution.sessionId, turnId: execution.turnId },
+      ),
+      createModelPort: ({ settlementPort, consumeAccounting }) => createRouterModelInvokerPort(runtime.router, {
+        projectPath: runtime.projectRoot, settlementPort, consumeAccounting,
+        managedModelPolicy: this.options.organizationPolicy?.models,
+      }),
+    });
+    let result: T;
+    try {
+      result = await operation({ ...input, signal }, run);
+    } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.independentMemory", error);
+      try { await release(); }
+      catch (cleanupError) {
+        logCaughtError("cli/ProjectRuntimeRegistry.independentMemory.release", cleanupError);
+        throw new AggregateError([error, cleanupError], "Memory operation and generation release failed.", { cause: error });
+      }
+      throw error;
+    }
+    await release();
+    return result;
+  }
+
   private retireRuntime(runtime: ProjectRuntime): void {
     if (runtime.runtimeState !== "active") return;
     runtime.runtimeState = "retired";
-    if (runtime.sessionLeases === 0) {
-      void this.trackRuntimeDispose(runtime).catch((error) => {
-        console.warn(`[pilotdeck] failed to dispose retired runtime for ${runtime.projectRoot}:`, error);
-      });
-    }
+    runtime.memoryMaintenanceAbort.abort();
+    runtime.publicModelAbort.abort();
+    void this.trackRuntimeDispose(runtime).catch((error) => {
+      logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.retireRuntime:437", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
+    });
   }
 
   private trackRuntimeDispose(runtime: ProjectRuntime): Promise<void> {
@@ -431,7 +572,7 @@ export class ProjectRuntimeRegistry {
     this.runtimeDisposals.add(disposal);
     void disposal.then(
       () => this.runtimeDisposals.delete(disposal),
-      () => this.runtimeDisposals.delete(disposal),
+      (caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.trackRuntimeDispose:448", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return this.runtimeDisposals.delete(disposal); },
     );
     return disposal;
   }
@@ -440,9 +581,14 @@ export class ProjectRuntimeRegistry {
     if (runtime.disposePromise) return runtime.disposePromise;
     runtime.disposePromise = (async () => {
       try {
-        runtime.backgroundSubagents.shutdown();
+        if (runtime.sessionLeases > 0) {
+          await new Promise<void>((resolveDrain) => { runtime.resolveSessionDrain = resolveDrain; });
+          runtime.resolveSessionDrain = undefined;
+        }
+        await runtime.backgroundSubagents.shutdown();
         await runtime.resourcesBundle.dispose();
       } finally {
+        this.backgroundRuntimes.delete(runtime.backgroundSubagents);
         runtime.runtimeState = "disposed";
       }
     })();
@@ -461,7 +607,7 @@ export class ProjectRuntimeRegistry {
   reload(): Promise<void> {
     this.assertActive();
     const queued = this.reloadTail
-      .catch(() => undefined)
+      .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.reload.queued:478", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; })
       .then(() => this.performReload());
     this.reloadTail = queued;
     return queued;
@@ -479,13 +625,14 @@ export class ProjectRuntimeRegistry {
         }));
       }
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.performReload:496", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       const cleanupResults = await Promise.allSettled([
         ...(disposePartialBuild ? [disposePartialBuild()] : []),
         ...[...staged.values()].map(async (runtime) => {
           runtime.runtimeState = "retired";
           await this.disposeRuntime(runtime);
         }),
-      ]);
+      ]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/ProjectRuntimeRegistry.ts.settle:501", result.reason); return results; });
       const cleanupFailures = cleanupResults
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .map((result) => result.reason);
@@ -616,16 +763,16 @@ export class ProjectRuntimeRegistry {
     if (inFlight) return inFlight;
     const previous = this.recoveredUserDialogWriteQueues.get(sessionRecoveryKey) ?? Promise.resolve();
     const recovery = previous
-      .catch(() => undefined)
+      .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.recoverUserDialogForSdk.recovery:633", caughtError, "warn", () => ({ sessionId: input?.sessionKey, requestId: input?.requestId })); return undefined; })
       .then(() => this.writeRecoveredUserDialogAnswer(projectRoot, input));
-    const queueTail = recovery.then(() => undefined, () => undefined);
+    const queueTail = recovery.then(() => undefined, (caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.recoverUserDialogForSdk.queueTail:639", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, requestId: input?.requestId })); return undefined; });
     this.recoveredUserDialogWriteQueues.set(sessionRecoveryKey, queueTail);
     void queueTail.finally(() => {
       if (this.recoveredUserDialogWriteQueues.get(sessionRecoveryKey) === queueTail) {
         this.recoveredUserDialogWriteQueues.delete(sessionRecoveryKey);
       }
     });
-    recovery.finally(() => this.recoveringUserDialogs.delete(recoveryKey)).catch(() => undefined);
+    recovery.finally(() => this.recoveringUserDialogs.delete(recoveryKey)).catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.recoverUserDialogForSdk:643", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, requestId: input?.requestId })); return undefined; });
     this.recoveringUserDialogs.set(recoveryKey, recovery);
     return recovery;
   }
@@ -647,7 +794,9 @@ export class ProjectRuntimeRegistry {
     }
 
     const storage = this.createPersistentSessionStorage(projectRoot, input.sessionKey);
-    const transcript = await readAgentProjectSessionTranscript(storage);
+    const transcript = await readAgentProjectSessionTranscript(storage, {
+      replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
+    });
     if (transcript.entries.length > 0) {
       const last = transcript.entries[transcript.entries.length - 1]!;
       storage.transcript.restoreState(
@@ -941,6 +1090,7 @@ export class ProjectRuntimeRegistry {
     try {
       validatePilotSdkSettingSources(next.settingSources);
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.setSdkSessionConfig:958", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
       throw mapPilotSdkSettingsError(error);
     }
     assertOrganizationSettingSourcesAllowed(this.options.organizationPolicy, next.settingSources);
@@ -1023,6 +1173,7 @@ export class ProjectRuntimeRegistry {
         hostEnforcedSettings: this.options.organizationPolicy?.settings?.enforcedSessionSettings,
       });
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.resolveSdkSettings:1040", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw mapPilotSdkSettingsError(error);
     }
   }
@@ -1083,7 +1234,9 @@ export class ProjectRuntimeRegistry {
     const runtime = this.resolve(input.projectKey);
     const storage = this.createPersistentSessionStorage(runtime.projectRoot, input.sessionKey, this.options.now);
     try {
-      const transcript = await readAgentProjectSessionTranscript(storage);
+      const transcript = await readAgentProjectSessionTranscript(storage, {
+        replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
+      });
       const snapshots = transcript.entries
         .filter((entry): entry is AgentFileSnapshotRecordedTranscriptEntry =>
           entry.type === "file_snapshot_recorded",
@@ -1130,6 +1283,7 @@ export class ProjectRuntimeRegistry {
             ...(result.missing.length > 0 ? { missing: result.missing } : {}),
           };
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.rewindFilesForSdk:1147", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
       return { canRewind: false, error: error instanceof Error ? error.message : String(error) };
     } finally {
       await storage.dispose();
@@ -1267,6 +1421,9 @@ export class ProjectRuntimeRegistry {
   ): import("../gateway/protocol/types.js").GatewayUsageSnapshotResult {
     const runtime = this.resolve(input.projectKey);
     const session = input.sessionKey ? runtime.router.stats.sessionSnapshot?.(input.sessionKey) : undefined;
+    if (input.sessionKey && !session) {
+      return { scope: "session", sessionId: input.sessionKey, availability: "unavailable" };
+    }
     const aggregate = session?.aggregate ?? runtime.router.stats.snapshot();
     const requests = session?.requestLog.map((record) => ({
       ...(record.turnId ? { turnId: record.turnId } : {}),
@@ -1274,6 +1431,7 @@ export class ProjectRuntimeRegistry {
       model: record.model,
       ...(record.role ? { role: record.role } : {}),
       usage: { ...record.usage },
+      ...(record.usageSource !== undefined ? { usageSource: record.usageSource } : {}),
       ...(record.cost ? { cost: { ...record.cost } } : {}),
       ...(record.costSource ? { costSource: record.costSource } : {}),
       startedAt: record.startedAt,
@@ -1282,6 +1440,7 @@ export class ProjectRuntimeRegistry {
     return {
       scope: session ? "session" : "project",
       ...(session ? { sessionId: session.sessionId } : {}),
+      availability: "available",
       aggregate: {
         totalRequests: aggregate.totalRequests,
         totalInputTokens: aggregate.totalInputTokens,
@@ -1295,6 +1454,7 @@ export class ProjectRuntimeRegistry {
         perTier: { ...aggregate.perTier },
         perRole: { ...aggregate.perRole },
         costSources: { ...(aggregate.costSources ?? {}) },
+        ...sdkAccountingCompleteness(aggregate),
       },
       ...(requests ? { requests } : {}),
     };
@@ -1305,10 +1465,19 @@ export class ProjectRuntimeRegistry {
   ): import("../gateway/protocol/types.js").GatewayModelUsageSnapshotResult {
     const runtime = this.resolve(input.projectKey);
     const session = input.sessionKey ? runtime.router.stats.sessionSnapshot?.(input.sessionKey) : undefined;
+    if ((input.sessionKey && !session) || !runtime.router.stats.modelUsageSnapshot) {
+      return {
+        scope: input.sessionKey ? "session" : "project",
+        ...(input.sessionKey ? { sessionId: input.sessionKey } : {}),
+        availability: "unavailable",
+        models: [],
+      };
+    }
     return {
       scope: session ? "session" : "project",
       ...(session ? { sessionId: session.sessionId } : {}),
-      models: (runtime.router.stats.modelUsageSnapshot?.(input.sessionKey) ?? []).map((usage) => ({
+      availability: "available",
+      models: runtime.router.stats.modelUsageSnapshot(input.sessionKey).map((usage) => ({
         provider: usage.provider,
         model: usage.model,
         totalRequests: usage.totalRequests,
@@ -1319,9 +1488,11 @@ export class ProjectRuntimeRegistry {
         totalTokens: usage.totalTokens,
         totalCost: usage.totalCost,
         costSources: { ...(usage.costSources ?? {}) },
+        ...sdkAccountingCompleteness(usage),
         roles: Object.fromEntries(Object.entries(usage.roles).map(([role, totals]) => [role, {
           ...totals,
           costSources: { ...(totals.costSources ?? {}) },
+          ...sdkAccountingCompleteness(totals),
         }])),
       })),
     };
@@ -1360,15 +1531,18 @@ export class ProjectRuntimeRegistry {
     const failures: unknown[] = [];
     for (const runtime of runtimes) {
       if (runtime.runtimeState === "active") runtime.runtimeState = "retired";
-      if (runtime.sessionLeases > 0 || runtime.runtimeState === "disposed") continue;
+      runtime.memoryMaintenanceAbort.abort();
+      runtime.publicModelAbort.abort();
+      if (runtime.runtimeState === "disposed") continue;
       try {
         await this.trackRuntimeDispose(runtime);
       } catch (error) {
+        logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.disposePublishedRuntimes:1385", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         failures.push(error);
       }
     }
     while (this.runtimeDisposals.size > 0) {
-      const results = await Promise.allSettled([...this.runtimeDisposals]);
+      const results = await Promise.allSettled([...this.runtimeDisposals]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/ProjectRuntimeRegistry.ts.settle:1398", result.reason); return results; });
       failures.push(...results
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .map((result) => result.reason));
@@ -1403,6 +1577,7 @@ export class ProjectRuntimeRegistry {
       sessionExecutionProvider: this.options.sessionExecutionProvider,
       sessionExecutionStorageRoot: this.options.sessionExecutionStorageRoot,
       sessionIsolationPolicy: this.options.sessionIsolationPolicy,
+      requiredSessionExecutionCapabilities: this.options.requiredSessionExecutionCapabilities,
       mcpRuntimeFactory: this.options.mcpRuntimeFactory,
       contextStorage: this.options.contextStorage,
       memoryProviderFactory: this.options.memoryProviderFactory,
@@ -1456,10 +1631,19 @@ export class ProjectRuntimeRegistry {
     try {
       const resources = bundle.stage();
       const backgroundSubagents = new BackgroundSubagentRuntime();
-      return {
+      const memoryMaintenanceAbort = new AbortController();
+      const publicModelAbort = new AbortController();
+      if (this.stoppingBackground || this.disposed) publicModelAbort.abort();
+      if (this.stoppingBackground || this.disposed) memoryMaintenanceAbort.abort();
+      this.backgroundRuntimes.add(backgroundSubagents);
+      if (this.stoppingBackground) void backgroundSubagents.shutdown();
+      const runtime: ProjectRuntime = {
         projectRoot,
         runtimeState: "active",
         sessionLeases: 0,
+        memoryMaintenanceAbort,
+        memoryMaintenanceSignal: memoryMaintenanceAbort.signal,
+        publicModelAbort,
         resourcesBundle: bundle,
         backgroundSubagents,
         projectStorage: {
@@ -1469,13 +1653,19 @@ export class ProjectRuntimeRegistry {
         },
         ...resources,
       };
+      if (runtime.memoryMaintenanceRequiresScope) {
+        runtime.withIndependentMemoryOperation = (input, run) => this.withIndependentMemoryOperation(runtime, input, run);
+      }
+      return runtime;
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.buildRuntime:1493", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       const dispose = () => bundle.dispose();
       if (options.onFailure) {
         options.onFailure(dispose);
       } else {
         void dispose().catch((cleanupError) => {
-          console.warn(`[pilotdeck] failed to clean up incomplete project runtime for ${projectRoot}:`, cleanupError);
+          logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.buildRuntime:1498", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", {});
+
         });
       }
       throw error;
@@ -1486,8 +1676,8 @@ export class ProjectRuntimeRegistry {
     return this.sessionFactory.createSession(context);
   }
 
-  async recreateSession(context: GatewaySessionContext, previousSession: import("../agent/index.js").AgentSession) {
-    return this.sessionFactory.recreateSession(context, previousSession);
+  async recreateSession(context: GatewaySessionContext, previousSession: import("../agent/index.js").AgentSession, releasePrevious?: () => Promise<void>) {
+    return this.sessionFactory.recreateSession(context, previousSession, releasePrevious);
   }
 
   async listSessions(input: ListSessionsInput): Promise<ListSessionsResult> {
@@ -1547,7 +1737,7 @@ function ensureRouterConfig(
   defaultSelection: PilotAgentModelSelection,
 ): RouterConfig {
   const defaultRef = { id: defaultSelection.id, provider: defaultSelection.provider, model: defaultSelection.model };
-  if (!isOptionalFeatureEnabled(router)) return { enabled: false };
+  if (!isOptionalFeatureEnabled(router)) return { enabled: false, ...(router?.stats ? { stats: router.stats } : {}) };
   if (router) {
     return {
       enabled: true,
@@ -1606,7 +1796,8 @@ async function resolveSdkSessionPlugins(
     let pluginPath: string;
     try {
       pluginPath = await realpath(descriptor.path);
-    } catch {
+    } catch (caughtError) {
+      logCaughtError("cli/ProjectRuntimeRegistry.resolveSdkSessionPlugins:1630", caughtError, "warn", {});
       throw new DialogGatewayError(
         "SDK_PLUGIN_NOT_FOUND",
         `Gateway-local SDK plugin path does not exist: ${descriptor.path}`,
@@ -1623,6 +1814,7 @@ async function resolveSdkSessionPlugins(
     try {
       plugin = await loadPluginFromPath(pluginPath, "project");
     } catch (error) {
+      logCaughtError("cli/ProjectRuntimeRegistry.resolveSdkSessionPlugins:1646", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw new DialogGatewayError(
         "SDK_PLUGIN_LOAD_FAILED",
         `Could not load SDK plugin ${descriptor.path}: ${error instanceof Error ? error.message : String(error)}`,
@@ -1815,7 +2007,7 @@ function organizationProviderPolicyRejection(
     return { code: "GATEWAY_ORGANIZATION_PROVIDER_DENIED", message: `Gateway organization policy denies provider ${providerId}.` };
   }
   let origin: string | undefined;
-  try { origin = provider?.url ? new URL(provider.url).origin : undefined; } catch { origin = undefined; }
+  try { origin = provider?.url ? new URL(provider.url).origin : undefined; } catch (caughtError) { logCaughtError("cli/ProjectRuntimeRegistry.organizationProviderPolicyRejection:1839", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); origin = undefined; }
   if (providers.origins.deny.includes(origin ?? "") || (providers.origins.allow.length > 0 && !providers.origins.allow.includes(origin ?? ""))) {
     return { code: "GATEWAY_ORGANIZATION_PROVIDER_ORIGIN_DENIED", message: `Gateway organization policy denies provider origin ${origin ?? "<unknown>"} for ${providerId}.` };
   }
@@ -1908,7 +2100,8 @@ function resolveSdkSubagentScopes(
       let resolved: { provider: string; model: string };
       try {
         resolved = resolveSdkConfiguredModel(snapshot, agent.model, "model");
-      } catch {
+      } catch (caughtError) {
+        logCaughtError("cli/ProjectRuntimeRegistry.resolveSdkSubagentScopes:1932", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
         throw new DialogGatewayError(
           "INVALID_SDK_AGENT_MODEL",
           `Agent ${agentId} model is not uniquely resolvable from the Gateway catalog: ${agent.model}`,
@@ -1939,6 +2132,11 @@ function resolveSdkSubagentScopes(
       agent.mcpServers = resolveSdkSubagentMcpServers(agentId, agent.mcpServers, sessionMcpServers);
     }
   }
+}
+
+function sdkAccountingCompleteness(source: object): Pick<import("../gateway/protocol/types.js").GatewayModelUsageRole, "completeness"> {
+  const { completeness } = source as Pick<import("../gateway/protocol/types.js").GatewayModelUsageRole, "completeness">;
+  return completeness === undefined ? {} : { completeness: { ...completeness } };
 }
 
 function resolveSdkSubagentMcpServers(
