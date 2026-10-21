@@ -1,5 +1,7 @@
 # 阶段2–4缺口验收计划
 
+> 最新范围裁决（2026-10-21）：M1已按调整范围通过。F1累计树预算不纳入最终交付；F2 ACP恢复、F3可安装ACP命令+A2A公开SDK、F4 A2A流式/历史/更多内容/server全部纳入。具体交付与门禁见[功能交付计划](feature-completion-plan.md)。Windows及旧sidecar兼容暂缓。下文历史准备状态不得覆盖此裁决。
+
 日期：2026-10-21。状态：计划就绪，未启动新一轮执行。代码基线：`241246987`，分支`standalone_alpha1_clean_1009`。工作树原`pnpm-lock.yaml`仍有独立未提交改动；当前依赖环境不自动视为该提交可复现环境。首个准备门必须记录并解释此差异，不自动纳入、回退或重装。
 
 依据：[阶段0任务及原来源](phase-0-work-items.md)、[阶段1收口](phase-1/closeout.md)、[阶段2收口](phase-2/closeout.md)、[P0-29原证据矩阵](phase-2/P0-29-evidence.md)、[阶段3收口](phase-3/closeout.md)、[阶段4收口](phase-4/closeout.md)。本计划不覆盖历史失败，不把已修问题重新列为缺陷；原memory close错误、Task.artifacts P2已关闭。

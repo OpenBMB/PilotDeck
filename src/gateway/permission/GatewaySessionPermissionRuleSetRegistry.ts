@@ -95,9 +95,9 @@ export class GatewaySessionPermissionRuleSetRegistry implements GatewaySessionPe
     if (!entry) {
       entry = {
         rules: {
-          allow: configured?.allow ?? [],
-          deny: configured?.deny ?? [],
-          ask: configured?.ask ?? [],
+          allow: configured?.allow?.map(rule => ({ ...rule })) ?? [],
+          deny: configured?.deny?.map(rule => ({ ...rule })) ?? [],
+          ask: configured?.ask?.map(rule => ({ ...rule })) ?? [],
         },
         retains: 0,
         grantPinned: false,
@@ -123,7 +123,7 @@ export class GatewaySessionPermissionRuleSetRegistry implements GatewaySessionPe
 function mergeRules(target: PermissionRule[], incoming: readonly PermissionRule[] | undefined): void {
   if (!incoming) return;
   for (const rule of incoming) {
-    if (!target.some((existing) => sameRule(existing, rule))) target.push(rule);
+    if (!target.some((existing) => sameRule(existing, rule))) target.push({ ...rule });
   }
 }
 

@@ -6,7 +6,7 @@ import type { CanonicalMessage } from "../../model/protocol/canonical.js";
 type TextContent = { type: "text"; text: string };
 type ToolContent = { type: "content"; content: TextContent };
 type ContentUpdate =
-  | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk"; content: TextContent }
+  | { sessionUpdate: "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk"; content: TextContent }
   | { sessionUpdate: "tool_call"; toolCallId: string; title: string; status: "pending"; content?: ToolContent[] }
   | { sessionUpdate: "tool_call_update"; toolCallId: string; status?: "in_progress" | "completed" | "failed"; content?: ToolContent[] };
 
@@ -48,6 +48,20 @@ export function projectAcpPrompt(prompt: unknown): PromptProjection {
 
 function toolContent(text: string): ToolContent[] {
   return [{ type: "content", content: { type: "text", text } }];
+}
+
+/** Saved conversation projection only; tool effects and old run notifications are not replayed. */
+export function projectAcpHistory(messages: readonly CanonicalMessage[]): ContentUpdate[] {
+  const updates: ContentUpdate[] = [];
+  for (const message of messages) {
+    for (const block of message.content) {
+      if (block.type === "text") updates.push({ sessionUpdate: message.role === "user" ? "user_message_chunk" : "agent_message_chunk",
+        content: { type: "text", text: block.text } });
+      else if (block.type === "thinking" && message.role === "assistant") updates.push({ sessionUpdate: "agent_thought_chunk",
+        content: { type: "text", text: block.text } });
+    }
+  }
+  return updates;
 }
 
 export function acpToolCallId(runId: string, toolCallId: string): string {

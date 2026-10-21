@@ -18,7 +18,7 @@ import type {
 import type { ModelInvocationAccounting } from "../../model/protocol/accounting.js";
 import type { A2AQueryAdmission, A2AObservationInput, A2ASendAdmission, A2ASendObservationInput,
   A2ACancelAdmission, A2ACancelObservationInput, A2AFollowupAdmission, A2AFollowupObservationInput,
-  A2ATerminalConsumptionFact } from "../events/A2AObservation.js";
+  A2ATerminalConsumptionFact, A2AServerTaskBinding, A2AServerTaskFact } from "../events/A2AObservation.js";
 
 export type AgentTranscriptEntryType =
   | "accepted_input"
@@ -62,6 +62,8 @@ export type AgentTranscriptEntryType =
   | "a2a_call_admitted"
   | "a2a_call_observed"
   | "a2a_terminal_consumed"
+  | "a2a_server_task_admitted"
+  | "a2a_server_task_event"
   | "plan_todo_plan_changed"
   | "plan_todo_written"
   | "plan_todo_progressed"
@@ -105,6 +107,11 @@ export type AgentA2ATerminalConsumedTranscriptEntry = AgentTranscriptEntryBase &
   schemaVersion: 1;
   consumption: A2ATerminalConsumptionFact;
 };
+
+export type AgentA2AServerTaskTranscriptEntry = AgentTranscriptEntryBase & { schemaVersion: 1 } & (
+  | { type: "a2a_server_task_admitted"; binding: A2AServerTaskBinding; eventId: string; message: Record<string, unknown> }
+  | { type: "a2a_server_task_event"; fact: A2AServerTaskFact }
+);
 
 export type AgentAcceptedInputTranscriptEntry = AgentTranscriptEntryBase & {
   type: "accepted_input";
@@ -448,6 +455,8 @@ export type AgentControlBoundaryTranscriptEntry = AgentTranscriptEntryBase & {
 };
 
 export type SessionMetadataValue = {
+  /** Original host scope for explicit cold loads; never inferred from a filename. */
+  sessionScope?: Readonly<{ version: 1; projectRoot: string; workspaceCwd: string }>;
   /** One confirmed plugin snapshot, owned by its original transcript event. */
   loopPluginStateHistory?: import("../../agent/loop/plugins/protocol.js").LoopPluginStateHistory;
   /** Original host admission only; public request metadata cannot populate this field. */
@@ -664,6 +673,7 @@ export type AgentTranscriptEntry =
   | AgentA2ACallAdmittedTranscriptEntry
   | AgentA2ACallObservedTranscriptEntry
   | AgentA2ATerminalConsumedTranscriptEntry
+  | AgentA2AServerTaskTranscriptEntry
   | AgentPlanTodoPlanChangedTranscriptEntry
   | AgentPlanTodoWrittenTranscriptEntry
   | AgentPlanTodoProgressedTranscriptEntry

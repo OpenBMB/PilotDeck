@@ -14,6 +14,8 @@ import {
   readAgentProjectSessionTranscript,
   type AgentProjectSessionStorage,
   type AgentProjectSessionStorageOptions,
+  validateAgentProjectSessionLoadResult,
+  type ProjectSessionLoadScope,
 } from "../storage/ProjectSessionStorage.js";
 import { replayTranscriptEntries } from "../transcript/TranscriptReplay.js";
 
@@ -46,6 +48,8 @@ export type ResumeAgentSessionOptions = Omit<CreateAgentSessionOptions, "transcr
   /** Gateway-resolved storage takes precedence over the historical layout. */
   storage?: AgentProjectSessionStorage;
   projectStorage?: Omit<AgentProjectSessionStorageOptions, "sessionId" | "now">;
+  /** Explicit load must not silently create missing history or replay unresolved work. */
+  requireExisting?: ProjectSessionLoadScope;
   /** @see `ResumeSessionDependencyExtension`. */
   extendDependencies?: ResumeSessionDependencyExtension;
   /** @internal Allows lifecycle tests to inject a failing restore backend. */
@@ -69,6 +73,14 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
   let handle: AgentHandle | undefined;
   try {
     const readResult = await storage.restore();
+    if (options.requireExisting) {
+      if (options.requireExisting.sessionId !== options.sessionId) throw new Error("Session load identity must match the resumed session.");
+      const admission = validateAgentProjectSessionLoadResult(readResult, storage.transcript, options.requireExisting);
+      if (!admission.canContinue) {
+        throw Object.assign(new Error("Session history contains unresolved execution; continuation requires explicit resolution."),
+          { code: "session_execution_unresolved", unresolved: admission.unresolved });
+      }
+    }
 
     const replay = replayTranscriptEntries(readResult.entries);
 

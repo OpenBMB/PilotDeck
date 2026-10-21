@@ -13,13 +13,14 @@ function factoryWithPreparedResources(input: {
     createStorage: input.createStorage,
     sessionAdmission: input.sessionAdmission,
     getSdkSessionConfig: () => undefined,
+    getSessionOverride: () => undefined,
     shouldCollectFileArtifacts: () => false,
     now: () => new Date("2026-09-18T00:00:00.000Z"),
   } as never);
   (factory as unknown as {
     prepare: () => Promise<{ runtime: object; resources: { release(): Promise<void> } }>;
   }).prepare = async () => ({
-    runtime: {},
+    runtime: { projectRoot: "/tmp/factory-test" },
     resources: { release: input.release },
   });
   return factory;
@@ -90,6 +91,7 @@ test("E-17 resume owns storage rollback after admission transfers it", async () 
   let releases = 0;
   const factory = factoryWithPreparedResources({
     createStorage: async () => ({
+      transcript: { recordSessionMetadata: async () => {} },
       restore: async () => {
         restores += 1;
         if (restores > 1) throw failure;

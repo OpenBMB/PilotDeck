@@ -3,7 +3,8 @@ import { isAbsolute } from "node:path";
 import type { Gateway, GatewayEvent, GatewayMcpServerConfig } from "../../gateway/protocol/types.js";
 import { logCaughtError } from "../../composition/catchLogging.js";
 import type { InteractionConnectionBinding } from "../../interaction/InteractionReconnect.js";
-import { acpToolCallId, createGatewayContentProjectionState, projectAcpPrompt, projectGatewayContent } from "./GatewayAcpContentProjector.js";
+import { acpToolCallId, createGatewayContentProjectionState, projectAcpPrompt, projectAcpHistory, projectGatewayContent } from "./GatewayAcpContentProjector.js";
+import type { CanonicalMessage } from "../../model/protocol/canonical.js";
 
 type Update = ReturnType<typeof projectGatewayContent>["updates"][number];
 type PromptResult = { stopReason: "end_turn" | "cancelled" };
@@ -23,6 +24,9 @@ type Options = {
   prepareSession(input: { sessionKey: string; projectKey: string; workspaceCwd: string;
     channelKey: "api_server"; servers: Record<string, GatewayMcpServerConfig> }): Promise<{
       sessionKey: string; permissionPrompt?: { available: boolean } }>;
+  loadSession?(input: { sessionKey: string; projectKey: string; workspaceCwd: string;
+    channelKey: "api_server"; servers: Record<string, GatewayMcpServerConfig> }): Promise<{
+      sessionKey: string; permissionPrompt?: { available: boolean }; messages: readonly CanonicalMessage[] }>;
   sendUpdate(notification: { sessionId: string; update: Update }): Promise<void>;
   /** Must settle on signal abort; the prompt awaits the actual callback, including cleanup. */
   requestPermission?(input: { sessionId: string; toolCall: { toolCallId: string; title: string; status: "pending" };
@@ -63,7 +67,7 @@ function parseServers(value: unknown): Record<string, GatewayMcpServerConfig> {
 export class AcpGatewayAdapter {
   private initialized = false;
   private closed = false;
-  private readonly preparing = new Set<Promise<{ sessionId: string } | undefined>>();
+  private readonly preparing = new Set<Promise<unknown>>();
   private readonly bindings = new Map<string, Binding>();
   private disposal?: Promise<void>;
   private readonly options: Options;
@@ -76,7 +80,7 @@ export class AcpGatewayAdapter {
     if (input.protocolVersion !== 1) throw failure("UNSUPPORTED_VERSION", "Only ACP stable v1 is supported");
     this.initialized = true;
     return { protocolVersion: 1, authMethods: [], agentCapabilities: {
-      loadSession: false, promptCapabilities: { image: false, audio: false, embeddedContext: false },
+      loadSession: Boolean(this.options.loadSession), promptCapabilities: { image: false, audio: false, embeddedContext: false },
       mcpCapabilities: { http: false, sse: false }, sessionCapabilities: {},
     } };
   }
@@ -87,6 +91,39 @@ export class AcpGatewayAdapter {
 
   newSession(input: { cwd: string; mcpServers: unknown; additionalDirectories?: string[] }): Promise<{ sessionId: string }> {
     return this.admitSession(input);
+  }
+
+  async loadSession(input: { sessionId: string; cwd: string; mcpServers: unknown }): Promise<Record<string, never>> {
+    this.requireReady();
+    const load = this.options.loadSession;
+    if (!load) throw failure("CAPABILITY_UNAVAILABLE", "Session loading is unavailable");
+    if (typeof input.sessionId !== "string" || !input.sessionId.trim() || typeof input.cwd !== "string" || !isAbsolute(input.cwd)) {
+      throw failure("INVALID_PARAMS", "A saved session identity and absolute cwd are required");
+    }
+    if (this.bindings.has(input.sessionId)) throw failure("SESSION_BUSY", "Session is already bound to this connection");
+    if (this.bindings.size + this.preparing.size >= 128) throw failure("CAPACITY_EXCEEDED", "Connection session limit reached");
+    const servers = parseServers(input.mcpServers);
+    const preparation = Promise.resolve().then(async () => {
+      const prepared = await load({ sessionKey: input.sessionId, projectKey: this.options.projectKey,
+        workspaceCwd: input.cwd, channelKey: "api_server", servers });
+      try {
+        if (prepared.sessionKey !== input.sessionId) throw failure("result_unknown", "Load returned a different session identity");
+        if (this.closed) throw failure("INVALID_STATE", "Connection closed during session loading");
+        for (const update of projectAcpHistory(prepared.messages)) {
+          await this.options.sendUpdate({ sessionId: input.sessionId, update });
+          if (this.closed) throw failure("INVALID_STATE", "Connection closed during history delivery");
+        }
+        this.bindings.set(input.sessionId, { cwd: input.cwd, permissionPrompt: prepared.permissionPrompt?.available === true });
+      } catch (error) {
+        logCaughtError("acp.load.rollback", error, "warn", { sessionId: input.sessionId });
+        try { await this.options.gateway.closeSession({ sessionKey: input.sessionId, reason: "acp_load_failed" }); }
+        catch (cleanup) { throw failure("result_unknown", "Session load cleanup failed", new AggregateError([error, cleanup])); }
+        throw error;
+      }
+    });
+    this.preparing.add(preparation);
+    try { await preparation; return {}; }
+    finally { this.preparing.delete(preparation); }
   }
 
   private async admitSession(input: { cwd: string; mcpServers: unknown; additionalDirectories?: string[] }): Promise<{ sessionId: string }> {
@@ -415,7 +452,7 @@ export class AcpGatewayAdapter {
   }
 
   private async closeBindings(bindings: { sessionId: string; binding: Binding; active?: ActivePrompt }[],
-    preparing: Promise<{ sessionId: string } | undefined>[]): Promise<void> {
+    preparing: Promise<unknown>[]): Promise<void> {
     const failures: unknown[] = [];
     const closing = bindings.map(async ({ sessionId, binding, active }) => {
       let safe = !binding.uncertain;

@@ -1,5 +1,6 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import {
   createAgentSessionWithStorageAsync,
@@ -72,6 +73,10 @@ type SessionA2AAssembly = { host?: SessionA2AHost; error?: unknown; failed?: boo
 export type ProjectSessionFactoryRuntime = ProjectSessionRuntime;
 
 export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRuntime> = {
+  registerServerTaskFacts?(sessionKey: string,
+    storage: Pick<import("../session/storage/ProjectSessionStorage.js").AgentProjectSessionStorage, "persistence" | "transcript">,
+    handle: AgentHandle): () => void | Promise<void>;
+  getSessionLoadRequirement?(sessionKey: string): import("../session/storage/ProjectSessionStorage.js").ProjectSessionLoadScope | undefined;
   sessionAdmission?(runtime: Runtime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission']>;
   registerSessionExecution?: (sessionKey: string, handle: SessionExecutionHandle) => () => void;
   resolveRuntime(projectKey?: string): Runtime;
@@ -148,7 +153,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
     await this.sessionMcpRuntimes.dispose();
   }
 
-  async createSession(context: GatewaySessionContext): Promise<ProjectSessionHandle> {
+  async createSession(context: GatewaySessionContext, options?: { requireExisting?: boolean }): Promise<ProjectSessionHandle> {
     const prepared = await this.prepare(context);
     const a2a: SessionA2AAssembly = {};
     let createdHandle: AgentHandle | undefined;
@@ -160,11 +165,18 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         sessionKey: context.sessionKey,
         now: this.options.now,
       });
-      if (this.options.sessionAdmission) {
+      const requireExisting = this.options.getSessionLoadRequirement?.(context.sessionKey)
+        ?? (options?.requireExisting ? { sessionId: context.sessionKey, projectRoot: prepared.runtime.projectRoot,
+          workspaceCwd: this.options.getSessionOverride(context.sessionKey)?.cwd ?? prepared.runtime.projectRoot } : undefined);
+      if (!requireExisting) {
         const original = await storage.restore();
         // Only new original sessions receive admission facts. Never backfill old histories.
         if (original.entries.length === 0 && original.diagnostics.every(diagnostic => diagnostic.code === 'transcript_missing')) {
-          const admission = await this.options.sessionAdmission(prepared.runtime);
+          await storage.transcript.recordSessionMetadata(context.sessionKey, 'host-session-scope', {
+            sessionScope: { version: 1, projectRoot: resolve(prepared.runtime.projectRoot),
+              workspaceCwd: resolve(this.options.getSessionOverride(context.sessionKey)?.cwd ?? prepared.runtime.projectRoot) },
+          });
+          const admission = await this.options.sessionAdmission?.(prepared.runtime);
           if (admission) await storage.transcript.recordSessionMetadata(context.sessionKey, 'host-admission', { staffDeckAdmission: admission });
         }
       }
@@ -173,6 +185,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         config: prepared.agentConfig,
         dependencies: prepared.baseDependencies,
         storage,
+        ...(requireExisting ? { requireExisting } : {}),
         extendDependencies: prepared.extendDependencies,
         ownedToolRegistry: true,
         __configure: this.composeDisposer(prepared, prepared.configureContinuableSubagents, a2a),
@@ -393,7 +406,22 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
     return (input) => {
       const configured = configure(input);
       let removeListener: (() => void) | undefined;
+      let unregisterFacts: (() => void | Promise<void>) | undefined;
+      let removeFactsListener: (() => void) | undefined;
+      let factsDrain: Promise<void> | undefined;
+      const releaseFacts = () => {
+        if (factsDrain) return factsDrain;
+        const unregister = unregisterFacts; unregisterFacts = undefined;
+        try { factsDrain = Promise.resolve(unregister?.()); }
+        catch (error) { factsDrain = Promise.reject(error); }
+        return factsDrain;
+      };
       try {
+        if (this.options.registerServerTaskFacts) {
+          if (!input.storage || input.handle.state !== "active") throw new Error("Server task facts require an active original session writer");
+          unregisterFacts = this.options.registerServerTaskFacts(input.handle.sessionId, input.storage, input.handle);
+          removeFactsListener = input.handle.addDisposeStartListener(() => releaseFacts());
+        }
         if (prepared.runtime.a2a) {
           const port = input.dependencies.oneShotSubagentPort;
           if (!input.storage || !port || input.handle.state !== "active") throw new Error("A2A session is not ready for host assembly");
@@ -418,6 +446,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       return async () => {
         const errors: unknown[] = [];
         try {
+          try { await releaseFacts(); } catch (error) { errors.push(error); }
           assembly.host?.stop("session_closed");
           try { await assembly.host?.drain(); } catch (error) {
             logCaughtError("a2a.host.configured.drain", error, "warn", () => ({ sessionId: input.handle.sessionId }));
@@ -429,6 +458,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
           }
         } finally {
           removeListener?.();
+          removeFactsListener?.();
           if (!released) {
             released = true;
             try { await this.releasePreparedResources(prepared); } catch (error) {

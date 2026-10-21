@@ -577,6 +577,12 @@ export function resolveBrowserUseOutputDir(input: {
 }
 
 export type CreateLocalGatewayResult = {
+  prepareA2AServerSession: (input: { sessionKey: string; projectKey: string; workspaceCwd: string; skills: readonly string[] }) => Promise<{ sessionKey: string }>;
+  loadAcpSession: (input: import("./ProjectRuntimeRegistry.js").AcpSessionPreparationInput & {
+    workspaceCwd: string; channelKey: import("../gateway/protocol/types.js").GatewayChannelKey;
+  }) => Promise<import("./ProjectRuntimeRegistry.js").AcpSessionPreparationResult & {
+    messages: import("../model/protocol/canonical.js").CanonicalMessage[];
+  }>;
   prepareAcpSession: (input: import("./ProjectRuntimeRegistry.js").AcpSessionPreparationInput & {
     workspaceCwd: string;
     channelKey: import("../gateway/protocol/types.js").GatewayChannelKey;
@@ -897,6 +903,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   });
   const validateSessionPreparation = async (
     input: import("../gateway/protocol/types.js").GatewayPrepareSessionInput,
+    requireNew = true,
   ): Promise<import("../gateway/protocol/types.js").GatewayPrepareSessionInput> => {
     const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
     const workspaceCwd = input.workspaceCwd ?? projectKey;
@@ -907,12 +914,14 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside) || !(await statAsync(cwd)).isDirectory()) {
       throw new DialogGatewayError("INVALID_CWD", "workspaceCwd is outside the bound project.");
     }
-    if (options.nativeSessionStorage) {
+    if (requireNew && options.nativeSessionStorage) {
       throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "New-session validation requires a read-side capability for the selected native layout.");
     }
-    const history = await readAgentProjectSessionPersistence({ projectRoot: projectKey, pilotHome,
-      sessionId: input.sessionKey, storageProvider: sessionDataPlane.persistence });
-    if (history.entries.length > 0) throw new DialogGatewayError("SESSION_BUSY", "Preparation requires a session without durable history.");
+    if (requireNew) {
+      const history = await readAgentProjectSessionPersistence({ projectRoot: projectKey, pilotHome,
+        sessionId: input.sessionKey, storageProvider: sessionDataPlane.persistence });
+      if (history.entries.length > 0) throw new DialogGatewayError("SESSION_BUSY", "Preparation requires a session without durable history.");
+    }
     return { ...input, projectKey, workspaceCwd: cwd };
   };
   const sessionWriteCoordinator = new ProjectSessionWriteCoordinator();
@@ -1581,7 +1590,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       } catch (error) { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway:1498", error, "warn", () => ({ sessionId: input?.sessionKey })); await lease.release(); throw error; }
     },
     setSessionCwd: (sessionKey, cwd) => registry.setSessionCwd(sessionKey, cwd),
-    validateSessionPreparation,
+    validateSessionPreparation: input => validateSessionPreparation(input, !registry.isAcpSessionLoading(input.sessionKey)),
     readSessionMessages: (input) => sessionHistory.readSessionMessages(input),
     readSubagentMessages: (input) => sessionHistory.readSubagentMessages(input),
     forkSession: (input) => sessionHistory.forkSession(input),
@@ -1608,6 +1617,16 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const lifecycle = bootResources.commit({ gateway });
   return {
     gateway,
+    prepareA2AServerSession: async input => {
+      const preparedInput = await validateSessionPreparation({ ...input, channelKey: "api_server" }, false);
+      return registry.prepareA2AServerSession({ ...input, projectKey: preparedInput.projectKey!, workspaceCwd: preparedInput.workspaceCwd! },
+        () => gateway.prepareSession(preparedInput));
+    },
+    loadAcpSession: async input => {
+      const preparedInput = await validateSessionPreparation(input, false);
+      return registry.loadAcpSession({ ...input, projectKey: preparedInput.projectKey, workspaceCwd: preparedInput.workspaceCwd! },
+        () => gateway.prepareSession(preparedInput));
+    },
     prepareAcpSession: async input => {
       const preparedInput = await validateSessionPreparation(input);
       return registry.prepareAcpSession({ ...input, projectKey: preparedInput.projectKey },

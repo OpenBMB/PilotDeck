@@ -17,6 +17,10 @@
     "./embedded": {
       "types": "./dist/embedded.d.ts",
       "import": "./dist/embedded.js"
+    },
+    "./a2a": {
+      "types": "./dist/a2a.d.ts",
+      "import": "./dist/a2a.js"
     }
   },
   "types": "./dist/index.d.ts",

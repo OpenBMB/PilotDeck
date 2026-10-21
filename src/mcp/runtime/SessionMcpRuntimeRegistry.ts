@@ -20,6 +20,7 @@ export type SessionMcpRuntimeRegistryState = "active" | "draining" | "disposed";
 type Entry = {
   runtime: SessionMcpRuntime;
   stopPromise?: Promise<void>;
+  releasePromise?: Promise<void>;
 };
 
 export class SessionMcpRuntimeRegistry {
@@ -48,13 +49,8 @@ export class SessionMcpRuntimeRegistry {
       this.entriesBySession.set(sessionKey, entries);
     }
     entries.add(entry);
-    let released = false;
     return {
-      dispose: async () => {
-        if (released) return;
-        released = true;
-        await this.release(sessionKey, entry);
-      },
+      dispose: () => this.release(sessionKey, entry),
     };
   }
 
@@ -86,15 +82,19 @@ export class SessionMcpRuntimeRegistry {
     }
   }
 
-  private async release(sessionKey: string, entry: Entry): Promise<void> {
-    const entries = this.entriesBySession.get(sessionKey);
-    if (!entries?.delete(entry)) return;
-    if (entries.size === 0) this.entriesBySession.delete(sessionKey);
-    await this.stop(entry);
+  private release(sessionKey: string, entry: Entry): Promise<void> {
+    if (!entry.releasePromise) {
+      entry.releasePromise = this.stop(entry).then(() => {
+        const entries = this.entriesBySession.get(sessionKey);
+        entries?.delete(entry);
+        if (entries?.size === 0) this.entriesBySession.delete(sessionKey);
+      });
+    }
+    return entry.releasePromise;
   }
 
   private stop(entry: Entry): Promise<void> {
-    if (!entry.stopPromise) entry.stopPromise = entry.runtime.stop();
+    if (!entry.stopPromise) entry.stopPromise = Promise.resolve().then(() => entry.runtime.stop());
     return entry.stopPromise;
   }
 }

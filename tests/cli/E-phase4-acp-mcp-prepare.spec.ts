@@ -132,7 +132,7 @@ for (const mode of ["discover-error", "start-error"] as const) {
     const retry = await f.prepare("failed");
     assert.equal(retry.servers.length, 1);
     assert.equal(f.local.registry.resolve(f.root).sessionLeases, 2);
-    await assert.rejects(f.prepare("other"), /new, unmaterialized/);
+    await assert.rejects(f.prepare("other"), /new, unmaterialized|without durable history/);
     assert.deepEqual(f.counters(), { effects: 0, models: 0 });
   });
 }

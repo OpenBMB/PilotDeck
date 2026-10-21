@@ -31,7 +31,8 @@ test("configured partial rules obtain stable missing arrays and are removed afte
   const first = registry.acquire("session-b", { allow: configuredAllow });
   const replacement = registry.acquire("session-b", { allow: configuredAllow });
 
-  assert.equal(first.rules.allow, configuredAllow);
+  assert.notEqual(first.rules.allow, configuredAllow);
+  assert.deepEqual(first.rules.allow, configuredAllow);
   assert.equal(first.rules.deny, replacement.rules.deny);
   first.rules.deny.push({ source: "session", behavior: "deny", toolName: "bash" });
   assert.deepEqual(replacement.rules.deny, [

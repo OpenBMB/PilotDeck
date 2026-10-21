@@ -1,5 +1,7 @@
 import { logCaughtError } from "../diagnostics/catchLog.js";
 import { resolve } from "node:path";
+import type { CanonicalMessage } from "../../model/index.js";
+import { replayTranscriptEntries } from "../transcript/TranscriptReplay.js";
 import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
 import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
 import { SessionAgentLoopOperationLedger } from "../../agent/modules/transport/sessionOperationLedger.js";
@@ -286,6 +288,76 @@ export async function readAgentProjectSessionPersistence(
   ).persistence.load();
   validateSessionHistory(result, options.sessionId);
   return result;
+}
+
+export type ProjectSessionLoadUnresolved = Readonly<{
+  kind: "turn" | "operation" | "queued_input";
+  id: string;
+  state: "incomplete" | "result_unknown";
+}>;
+export type ProjectSessionLoadResult = Readonly<{
+  messages: CanonicalMessage[];
+  canContinue: boolean;
+  unresolved: readonly ProjectSessionLoadUnresolved[];
+}>;
+export type ProjectSessionLoadScope = Readonly<{
+  sessionId: string;
+  projectRoot: string;
+  workspaceCwd: string;
+}>;
+
+/** Pure admission check. It never acquires a writer, repairs history, or starts runtime resources. */
+export async function validateAgentProjectSessionLoad(
+  storage: Pick<AgentProjectSessionStorage, "persistence" | "transcript">,
+  expected: ProjectSessionLoadScope,
+): Promise<ProjectSessionLoadResult> {
+  return validateAgentProjectSessionLoadResult(await storage.persistence.load(), storage.transcript, expected);
+}
+
+/** Reused after writer acquisition so the actual restored log receives the same admission check. */
+export function validateAgentProjectSessionLoadResult(
+  result: SessionPersistenceReadResult,
+  transcript: AgentTranscriptWriter,
+  expected: ProjectSessionLoadScope,
+): ProjectSessionLoadResult {
+  validateSessionHistory(result, expected.sessionId);
+  if (result.entries.length === 0 || result.diagnostics.some(item => item.code === "transcript_missing")) {
+    throw Object.assign(new Error("Cannot load a session without existing durable history."), { code: "session_not_found" });
+  }
+  const scopes = result.entries.flatMap(entry => entry.type === "session_metadata" && entry.metadata.sessionScope !== undefined
+    ? [entry.metadata.sessionScope] : []);
+  if (scopes.length === 0 || scopes.some(scope => !scope || scope.version !== 1
+    || typeof scope.projectRoot !== "string" || typeof scope.workspaceCwd !== "string"
+    || scope.projectRoot !== resolve(expected.projectRoot) || scope.workspaceCwd !== resolve(expected.workspaceCwd))) {
+    throw Object.assign(new Error("Session load requires matching original project and workspace scope."), { code: "session_scope_mismatch" });
+  }
+  // The existing ledger validates identity and terminal transitions; this view only classifies unresolved work.
+  new SessionAgentLoopOperationLedger({ sessionId: expected.sessionId, transcript, restoredEntries: result.entries });
+  const domain = validateSessionDomainLog(result.entries);
+  const unresolved: ProjectSessionLoadUnresolved[] = [];
+  for (const [id, turn] of domain.turns) {
+    if (!turn.closed) unresolved.push({ kind: "turn", id, state: "incomplete" });
+  }
+  for (const [id] of domain.turnInbox) unresolved.push({ kind: "queued_input", id, state: "incomplete" });
+  const completedTurns = new Set(result.entries.filter(entry => entry.type === "turn_result").map(entry => entry.turnId));
+  for (const entry of result.entries) {
+    if (entry.type === "accepted_input" && !completedTurns.has(entry.turnId) && !domain.turns.has(entry.turnId)
+      && !unresolved.some(item => item.kind === "turn" && item.id === entry.turnId)) {
+      unresolved.push({ kind: "turn", id: entry.turnId, state: "incomplete" });
+    }
+  }
+  const operations = new Map<string, "incomplete" | "result_unknown" | "terminal">();
+  for (const entry of result.entries) {
+    if (entry.type === "agent_loop_operation_started") operations.set(entry.operationId, "incomplete");
+    if (entry.type === "agent_loop_operation_terminal") {
+      operations.set(entry.operationId, entry.outcome === "result_unknown" ? "result_unknown" : "terminal");
+    }
+  }
+  for (const [id, state] of operations) {
+    if (state !== "terminal") unresolved.push({ kind: "operation", id, state });
+  }
+  const replay = replayTranscriptEntries(result.entries);
+  return { messages: replay.messages, canContinue: unresolved.length === 0, unresolved };
 }
 
 /** Durable child storage owned by one exact parent session. */

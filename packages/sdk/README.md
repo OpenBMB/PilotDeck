@@ -259,3 +259,14 @@ pnpm --dir packages/sdk test
 ```
 
 可直接复制的安装后示例位于 `examples/`：`basic-run.mjs`、`streaming.mjs`、`permission.mjs`、`resume-fork.mjs`、`abort.mjs`、`mcp-tool.mjs`、`plugins.mjs`、`structured-output.mjs` 和 `task-budget.mjs`。它们会随 `pnpm pack` 纳入 tarball；示例只依赖 `@pilotdeck/sdk` 公共 exports，不导入仓库内部模块。
+# A2A Client
+
+The public `@pilotdeck/sdk/a2a` entry exports `createA2AClient` and native protocol 1.0 JSON-RPC types. It supports card discovery, send/followup, task query with historyLength, cancel, streaming send and task subscription. Calls send once; transport failures throw `A2ARequestError` with `result: "unknown"` and never resend automatically. Query the original task before continuing. `dispose()` closes local requests and subscriptions, without remotely canceling a task.
+
+```ts
+import { createA2AClient } from "@pilotdeck/sdk/a2a";
+const client = createA2AClient({ endpoint: "http://127.0.0.1:3001/rpc", headers: { Authorization: "Bearer token" } });
+await client.getCard();
+const response = await client.sendMessage({ message: { messageId: crypto.randomUUID(), role: "ROLE_USER", parts: [{ text: "hello" }] } });
+client.dispose();
+```

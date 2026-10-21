@@ -19,7 +19,7 @@ export type A2AHostSelectionFactory = (input: Readonly<{
 }>) => A2AHostSelection | undefined;
 export type SessionA2AOperation = CallInput & Readonly<{ consumer: A2ATerminalConsumer }> & (
   | Readonly<{ action: "send"; request: FirstSendRequest }>
-  | Readonly<{ action: "query"; target: RemoteTarget; previousConfirmation?: TaskConfirmation }>
+  | Readonly<{ action: "query"; target: RemoteTarget; previousConfirmation?: TaskConfirmation; historyLength?: number }>
   | Readonly<{ action: "cancel"; target: RemoteTarget; targetSource: A2ACancelTargetSource; previousConfirmation?: CancelTaskConfirmation }>
   | Readonly<{ action: "followup"; target: RemoteTarget; targetSource: A2AFollowupTargetSource;
     request: FollowupRequest; previousConfirmation?: FollowupConfirmation }>
@@ -80,7 +80,7 @@ export async function executeSessionA2AOperation(input: Readonly<{
     finite.consumeA2AObservation({ writer, binding, consumer: operation.consumer, localRelease, observationPersistence });
   if (operation.action === "query") {
     const admitted = await admitA2ACall(writer, { call: operation.call, target: operation.target,
-      request: { method: "GetTask", params: { id: operation.target.remote.taskId, historyLength: 0 } } });
+      request: { method: "GetTask", params: { id: operation.target.remote.taskId, historyLength: operation.historyLength ?? 0 } } });
     const remote = await client.query(operation);
     let observationPersistence: A2AFiniteInput["observationPersistence"];
     try {

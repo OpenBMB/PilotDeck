@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { Console } from "node:console";
+import { realpathSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -8,7 +9,8 @@ import type { AcpGatewayAdapter } from "../adapters/acp/AcpGatewayAdapter.js";
 import type { CreateLocalGatewayOptions, CreateLocalGatewayResult } from "./createLocalGateway.js";
 import { logCaughtError } from "../composition/catchLogging.js";
 
-type Root = Pick<CreateLocalGatewayResult, "gateway" | "prepareAcpSession" | "dispose">;
+type Root = Pick<CreateLocalGatewayResult, "gateway" | "prepareAcpSession" | "dispose">
+  & Partial<Pick<CreateLocalGatewayResult, "loadAcpSession">>;
 type Options = {
   argv?: string[];
   cwd?: string;
@@ -50,6 +52,7 @@ export async function runAcpCli(options: Options = {}): Promise<void> {
     transport = new Transport({ input: options.input ?? process.stdin, output: options.output ?? process.stdout,
       createAdapter: callbacks => new Adapter({ ...callbacks, projectKey: projectRoot, gateway: ownedRoot.gateway,
         prepareSession: input => ownedRoot.prepareAcpSession({ ...input, projectKey: projectRoot }),
+        ...(ownedRoot.loadAcpSession ? { loadSession: input => ownedRoot.loadAcpSession!({ ...input, projectKey: projectRoot }) } : {}),
       } satisfies ConstructorParameters<typeof AcpGatewayAdapter>[0]) });
     transport.start();
     if (interrupted) void transport.stop().catch(cause => { logCaughtError("acp.cli.interrupted_stop", cause, "warn", { signal: interrupted }); });
@@ -70,7 +73,7 @@ export async function runAcpCli(options: Options = {}): Promise<void> {
   if (interrupted) throw new Error(`ACP CLI stopped by ${interrupted}`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {
   globalThis.console = new Console({ stdout: process.stderr, stderr: process.stderr });
   try { await runAcpCli({ argv: process.argv.slice(2) }); }
   catch (cause) { logCaughtError("acp.cli.failed", cause, "warn"); process.exitCode = 1; }

@@ -40,6 +40,9 @@ export function query(params: { prompt: string | AsyncIterable<PilotDeckUserMess
 }
 
 export { defineTool as tool } from "./client.js";
+export { createA2AClient, A2ARequestError } from "./a2a.js";
+export type { PilotDeckA2AClient, A2AJson, A2APart, A2AMessage, A2ATask, A2ATaskState,
+  A2ATaskStatus, A2AArtifact, A2ASendRequest, A2ASendResult, A2AStreamEvent, A2AAgentCard, A2ACallOptions } from "./a2a.js";
 
 import { createWarmQuery } from "./client.js";
 

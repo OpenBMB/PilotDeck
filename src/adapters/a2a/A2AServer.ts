@@ -1,0 +1,304 @@
+import { randomUUID } from "node:crypto";
+import { createServer, type ServerResponse } from "node:http";
+import { createGatewayTurnExecution, type GatewayTurnExecution } from "../../agent/runtime/GatewayTurnExecution.js";
+import type { Gateway, GatewayEvent } from "../../gateway/protocol/types.js";
+import type { A2AServerScope } from "../../permission/A2AServerScope.js";
+import { createA2AServerPermissionBridge, type A2AServerPermissionBridge } from "../../permission/A2AServerPermissionBridge.js";
+import type { A2AServerTaskBinding, A2AServerTaskFact, A2AServerTaskScope, A2AServerTaskView } from "../../session/events/A2AObservation.js";
+import { logCaughtError } from "../../composition/catchLogging.js";
+import { mapA2AMessage } from "./A2AContentMapper.js";
+
+type Facts = {
+  read(scope: A2AServerTaskScope, historyLength?: number): Promise<A2AServerTaskView | undefined>;
+  admit(input: { binding: A2AServerTaskBinding; eventId: string; message: Record<string, unknown> }): Promise<unknown>;
+  append(fact: A2AServerTaskFact): Promise<unknown>;
+};
+type Subscriber = ((event: Record<string, unknown>) => Promise<void>) & { close(): void };
+type Active = { binding: A2AServerTaskBinding; execution: GatewayTurnExecution; permission: A2AServerPermissionBridge;
+  subscribers: Set<Subscriber>; start(): void; interrupted: Promise<void>; interrupt(): void; released: Promise<void> };
+type Options = {
+  gateway: Gateway;
+  scope: A2AServerScope;
+  facts: Facts;
+  prepare(sessionKey: string, skills: readonly string[]): Promise<unknown>;
+  host?: string; port?: number; name?: string;
+};
+const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
+function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
+function rpcError(code: number, message: string): Error { return Object.assign(new Error(message), { rpcCode: code }); }
+function length(value: unknown): number | undefined {
+  if (value !== undefined && (!Number.isSafeInteger(value) || (value as number) < 0)) throw rpcError(-32602, "Invalid historyLength");
+  return value as number | undefined;
+}
+
+/** Network/delivery adapter. Task state is always read from the original native facts. */
+export async function startA2AServer(options: Options) {
+  const active = new Map<string, Active>();
+  const requests = new Set<Promise<void>>();
+  const releases = new Set<Promise<void>>();
+  const sessionClosures = new Map<string, Promise<void>>();
+  const closeSession = (sessionKey: string) => {
+    let closing = sessionClosures.get(sessionKey);
+    if (!closing) { closing = options.gateway.closeSession({ sessionKey, reason: "a2a_task_closed" }); sessionClosures.set(sessionKey, closing); }
+    return closing;
+  };
+  let accepting = true;
+  let endpoint = "";
+  const scopeFor = (id: unknown): A2AServerTaskScope => {
+    if (typeof id !== "string" || !id.trim()) throw rpcError(-32602, "Task id required");
+    return { projectKey: options.scope.projectRoot, sessionId: id, taskId: id };
+  };
+  const get = async (id: unknown, historyLength?: number) => {
+    const found = await options.facts.read(scopeFor(id), historyLength);
+    if (!found) throw rpcError(-32001, "Task not found"); return found;
+  };
+  const publish = async (task: Active, event: Record<string, unknown>) => {
+    const subscribers = [...task.subscribers];
+    const results = await Promise.allSettled(subscribers.map(send => send(event)));
+    results.forEach((result, index) => { if (result.status === "rejected") {
+      task.subscribers.delete(subscribers[index]); subscribers[index].close(); logCaughtError("a2a.server.subscriber_detached", result.reason, "debug");
+    } });
+  };
+  const save = async (task: Active, event: A2AServerTaskFact["event"], runId: string, wire?: Record<string, unknown>) => {
+    await options.facts.append({ binding: task.binding, eventId: randomUUID(), runId, event });
+    if (wire) await publish(task, wire);
+  };
+  const setStatus = async (task: Active, state: string, runId: string, message?: Record<string, unknown>) => {
+    const status = { state, timestamp: new Date().toISOString(), ...(message ? { message } : {}) };
+    await save(task, { kind: "status", status }, runId,
+      { statusUpdate: { taskId: task.binding.taskId, contextId: task.binding.contextId, status } });
+  };
+  const closeBridge = async (task: Active) => {
+    try { await task.permission.close(); }
+    catch (cause) { logCaughtError("a2a.server.permission_close", cause, "warn", { sessionId: task.binding.sessionId }); throw cause; }
+  };
+  const execute = async (bound: A2AServerTaskBinding, message: Record<string, unknown>, authorization: string, followup = false): Promise<Active> => {
+    const mapped = mapA2AMessage(message);
+    if (!mapped.ok || message.role !== "ROLE_USER") throw rpcError(-32602, "Invalid user message");
+    const runId = followup ? randomUUID() : bound.runId;
+    const permission = await createA2AServerPermissionBridge({ scope: options.scope,
+      gateway: options.gateway as Parameters<typeof createA2AServerPermissionBridge>[0]["gateway"], sessionKey: bound.sessionId, authorization });
+    let current!: Active;
+    let start!: () => void; const admitted = new Promise<void>(resolve => { start = resolve; });
+    let interrupt!: () => void; const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
+    let uncertain = false;
+    const blocks = new Map<string, string>();
+    const execution = createGatewayTurnExecution({ gateway: {
+      abortTurnWithConfirmation: options.gateway.abortTurnWithConfirmation?.bind(options.gateway),
+      submitTurn: async function* (input) { await admitted; yield* options.gateway.submitTurn(input); },
+    }, input: {
+      sessionKey: bound.sessionId, projectKey: options.scope.projectRoot, workspaceCwd: options.scope.projectRoot,
+      channelKey: "api_server", runId, message: mapped.value.canonical.content.map(block => "text" in block ? block.text : "").join("\n\n"),
+      canPrompt: true, canElicit: false, interactionBinding: permission.binding,
+    }, onEvent: async (event: GatewayEvent) => {
+      if (event.type === "assistant_text_delta" || event.type === "assistant_block" && event.kind === "text") {
+        const id = event.blockId ?? runId;
+        const prior = blocks.get(id) ?? "";
+        const text = event.type === "assistant_block" ? event.text : prior + event.text;
+        if (event.type === "assistant_block" && blocks.has(id)) { if (prior !== text) throw new Error("Assistant snapshot conflicts with deltas"); return; }
+        blocks.set(id, text);
+        const artifact = { artifactId: `${runId}:${id}`, parts: [{ text: event.type === "assistant_text_delta" ? event.text : text }] };
+        const append = event.type === "assistant_text_delta" && prior.length > 0;
+        await save(current, { kind: "artifact", artifact, append, lastChunk: event.type === "assistant_block" }, runId,
+          { artifactUpdate: { taskId: bound.taskId, contextId: bound.contextId, artifact, append, lastChunk: event.type === "assistant_block" } });
+      } else if (event.type === "permission_request") {
+        const notice = { messageId: `permission:${event.requestId}`, role: "ROLE_AGENT", taskId: bound.taskId, contextId: bound.contextId,
+          parts: [{ data: { type: "pilotdeck.permission", requestId: event.requestId, toolName: event.toolName,
+            options: ["allow", "deny"] } }] };
+        await setStatus(current, "TASK_STATE_INPUT_REQUIRED", runId, notice);
+        current.interrupt();
+      } else if (event.type === "error") {
+        uncertain = true;
+      } else if (event.type === "turn_completed") {
+        if (uncertain) throw new Error("Gateway reported an unresolved error before completion");
+        const text = [...blocks.values()].join("\n");
+        const response = text ? { messageId: `response:${runId}`, role: "ROLE_AGENT", taskId: bound.taskId,
+          contextId: bound.contextId, parts: [{ text }] } : undefined;
+        await setStatus(current, event.resultType === "success" && event.finishReason === "completed" && !event.errors?.length ? "TASK_STATE_COMPLETED"
+          : event.resultType === "aborted" ? "TASK_STATE_CANCELED" : "TASK_STATE_FAILED", runId, response);
+      }
+    } });
+    current = { binding: bound, execution, permission, subscribers: new Set(), start, interrupted, interrupt,
+      released: Promise.resolve() };
+    active.set(bound.taskId, current);
+    await setStatus(current, "TASK_STATE_WORKING", runId);
+    current.released = execution.finished.then(async outcome => {
+      const failures: unknown[] = [];
+      try {
+        if (outcome.kind === "unknown") {
+          logCaughtError("a2a.server.run_unknown", outcome.cause ?? new Error(outcome.reason), "warn", { sessionId: bound.sessionId, runId });
+          await options.facts.append({ binding: bound, eventId: randomUUID(), runId,
+            event: { kind: "result_unknown", reason: outcome.reason } });
+        }
+      } catch (cause) { failures.push(cause); }
+      finally {
+        for (const subscriber of current.subscribers) subscriber.close();
+        current.subscribers.clear();
+        const results = await Promise.allSettled([closeBridge(current), closeSession(bound.sessionId)]);
+        failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
+      }
+      if (failures.length) throw new AggregateError(failures, "A2A task resource cleanup failed");
+    }).finally(() => { if (active.get(bound.taskId) === current) active.delete(bound.taskId); });
+    releases.add(current.released);
+    void current.released.then(() => releases.delete(current.released), cause => {
+      logCaughtError("a2a.server.run_release", cause, "warn", { sessionId: bound.sessionId });
+    });
+    return current;
+  };
+  const sendMessage = async (params: Record<string, unknown>, authorization: string): Promise<Active> => {
+    if (!record(params.message)) throw rpcError(-32602, "Message required");
+    const message = structuredClone(params.message);
+    const mapped = mapA2AMessage(message);
+    if (!mapped.ok || message.role !== "ROLE_USER") throw rpcError(-32602, "Invalid user message");
+    const config = params.configuration;
+    if (config !== undefined && !record(config)) throw rpcError(-32602, "Invalid send configuration");
+    length(record(config) ? config.historyLength : undefined);
+    if (message.taskId !== undefined) {
+      const view = await get(message.taskId);
+      if (view.execution.kind === "result_unknown") throw rpcError(-32004, "Task execution is unresolved; automatic continuation is disabled");
+      if (message.contextId !== undefined && message.contextId !== view.binding.contextId) throw rpcError(-32602, "Task context mismatch");
+      const running = active.get(view.binding.taskId);
+      const decision = record(params.metadata) ? params.metadata.permissionDecision : undefined;
+      if (decision !== undefined) {
+        if (!running || !record(decision)) throw rpcError(-32602, "Permission task is not waiting");
+        running.interrupted = new Promise<void>(resolve => { running.interrupt = resolve; });
+        await save(running, { kind: "message", message: { ...message, contextId: view.binding.contextId } }, randomUUID());
+        await setStatus(running, "TASK_STATE_WORKING", randomUUID());
+        await running.permission.decide({ authorization }, decision as { requestId: string; decision: "allow" | "deny" });
+        return running;
+      }
+      if (running || terminal.has((view.task.status as Record<string, unknown>).state as string)) throw rpcError(-32602, "Task does not accept a followup");
+      await options.prepare(view.binding.sessionId, options.scope.skills);
+      sessionClosures.delete(view.binding.sessionId);
+      await options.facts.append({ binding: view.binding, eventId: randomUUID(), event: { kind: "message", message: { ...message, contextId: view.binding.contextId } } });
+      return execute(view.binding, message, authorization, true);
+    }
+    const fresh = await options.gateway.newSession({ projectKey: options.scope.projectRoot, channelKey: "api_server" });
+    const bound = { projectKey: options.scope.projectRoot, sessionId: fresh.sessionKey, taskId: fresh.sessionKey,
+      contextId: typeof message.contextId === "string" ? message.contextId : randomUUID(), runId: randomUUID() };
+    try {
+      await options.prepare(bound.sessionId, options.scope.skills);
+      const scoped = { ...message, taskId: bound.taskId, contextId: bound.contextId };
+      await options.facts.admit({ binding: bound, eventId: randomUUID(), message: scoped });
+      return await execute(bound, scoped, authorization);
+    } catch (cause) {
+      await options.gateway.closeSession({ sessionKey: bound.sessionId, reason: "a2a_admission_failed" }); throw cause;
+    }
+  };
+  const stream = async (res: ServerResponse, id: unknown, view: A2AServerTaskView, task?: Active) => {
+    if (view.execution.kind === "result_unknown") throw rpcError(-32004, "Task execution is unresolved; query its last-known state");
+    if (terminal.has((view.task.status as Record<string, unknown>).state as string) && task === undefined) throw rpcError(-32004, "Task is not subscribable");
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    let ended = false;
+    const write: Subscriber = Object.assign(async (event: Record<string, unknown>) => {
+      if (ended || res.destroyed) throw new Error("A2A subscriber disconnected");
+      const frame = `data: ${JSON.stringify({ jsonrpc: "2.0", id, result: event })}\n\n`;
+      if (Buffer.byteLength(frame) > 4 * 1024 * 1024) throw new Error("A2A stream frame capacity exceeded");
+      if (!res.write(frame)) await new Promise<void>((resolve, reject) => {
+        const cleanup = () => { res.off("drain", drained); res.off("close", closed); clearTimeout(timer); };
+        const drained = () => { cleanup(); resolve(); };
+        const closed = () => { cleanup(); reject(new Error("A2A subscriber disconnected")); };
+        const timer = setTimeout(() => { cleanup(); res.destroy(); reject(new Error("A2A subscriber backpressure deadline")); }, 30000);
+        res.once("drain", drained); res.once("close", closed);
+      });
+      const status = record(event.statusUpdate) ? event.statusUpdate.status : undefined;
+      if (record(status) && (terminal.has(status.state as string) || ["TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED"].includes(status.state as string))) {
+        ended = true; current?.subscribers.delete(write); res.end();
+      }
+    }, { close: () => { ended = true; res.destroy(); } });
+    const current = task ?? active.get(view.binding.taskId);
+    const remove = () => { ended = true; current?.subscribers.delete(write); };
+    res.once("close", remove);
+    await write({ task: view.task });
+    if (terminal.has((view.task.status as Record<string, unknown>).state as string)) { ended = true; res.end(); return; }
+    if (!current) { ended = true; res.end(); return; }
+    current.subscribers.add(write);
+  };
+  const server = createServer((req, res) => {
+    const handling = (async () => {
+      let id: unknown = null;
+      try {
+        if (!accepting) throw rpcError(-32004, "Server is stopping");
+        const authorization = req.headers.authorization;
+        await options.scope.authorize({ authorization });
+        if (req.method === "GET" && req.url === "/.well-known/agent-card.json") {
+          res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ name: options.name ?? "PilotDeck",
+            description: "PilotDeck project agent", version: "1.0", capabilities: { streaming: true },
+            supportedInterfaces: [{ url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+            skills: options.scope.skills.map(skill => ({ id: skill, name: skill, description: skill, tags: [] })),
+            defaultInputModes: ["text/plain", "application/json", "application/octet-stream"],
+            defaultOutputModes: ["text/plain", "application/json", "application/octet-stream"] })); return;
+        }
+        if (req.method !== "POST" || req.url !== "/rpc") { res.writeHead(404).end(); return; }
+        const chunks: Buffer[] = []; let bytes = 0;
+        for await (const chunk of req) { bytes += chunk.length; if (bytes > 1024 * 1024) throw rpcError(-32602, "Request capacity exceeded"); chunks.push(chunk); }
+        const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        if (!record(body) || body.jsonrpc !== "2.0" || typeof body.id !== "string" && typeof body.id !== "number" || !record(body.params)) throw rpcError(-32600, "Invalid request");
+        id = body.id; const params = body.params;
+        const metadata = record(params.metadata) ? params.metadata : {};
+        await options.scope.authorize({ authorization, projectRoot: metadata.projectRoot as string | undefined, skillIds: metadata.skillIds as string[] | undefined });
+        let result: unknown;
+        if (body.method === "GetTask") {
+          const view = await get(params.id, length(params.historyLength));
+          result = view.execution.kind === "known" ? view.task : { ...view.task, metadata: {
+            ...(record(view.task.metadata) ? view.task.metadata : {}), pilotdeck: { execution: "result_unknown", reason: view.execution.reason } } };
+        }
+        else if (body.method === "CancelTask") {
+          const view = await get(params.id); const running = active.get(view.binding.taskId);
+          if (!running || terminal.has((view.task.status as Record<string, unknown>).state as string)) throw rpcError(-32002, "Task is not cancelable");
+          const cleanup = await Promise.allSettled([closeBridge(running), running.execution.cancel("a2a_cancel")]);
+          const outcome = await running.execution.finished;
+          await running.released;
+          const failures = cleanup.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+          if (failures.length) throw new AggregateError(failures, "A2A cancellation cleanup failed");
+          if (outcome.kind === "unknown") throw Object.assign(rpcError(-32603, "Task cancellation result is unknown"), { taskId: running.binding.taskId });
+          result = (await get(params.id)).task;
+        } else if (body.method === "SendMessage" || body.method === "SendStreamingMessage") {
+          const running = await sendMessage(params, authorization!);
+          const config = record(params.configuration) ? params.configuration : {};
+          if (body.method === "SendStreamingMessage") { await stream(res, id, await get(running.binding.taskId, length(config.historyLength)), running); running.start(); return; }
+          running.start();
+          if (config.returnImmediately !== true) {
+            const outcome = await Promise.race([running.execution.finished, running.interrupted]);
+            if (outcome?.kind === "unknown") throw Object.assign(rpcError(-32603, "Task execution result is unknown"), { taskId: running.binding.taskId });
+          }
+          result = { task: (await get(running.binding.taskId, length(config.historyLength))).task };
+        } else if (body.method === "SubscribeToTask") { await stream(res, id, await get(params.id)); return; }
+        else throw rpcError(-32601, "Method not found");
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      } catch (cause) {
+        logCaughtError("a2a.server.request", cause, "warn");
+        if (res.headersSent) { res.destroy(); return; }
+        const code = record(cause) && typeof cause.rpcCode === "number" ? cause.rpcCode : -32603;
+        const data = record(cause) && typeof cause.taskId === "string"
+          ? { taskId: cause.taskId, execution: "result_unknown" } : undefined;
+        const unauthorized = record(cause) && cause.code === "UNAUTHENTICATED";
+        res.writeHead(unauthorized ? 401 : 200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id,
+          error: { code, message: data ? "Task execution result is unknown" : code === -32603 ? "Request failed" : cause instanceof Error ? cause.message : "Request failed", ...(data ? { data } : {}) } }));
+      }
+    })();
+    requests.add(handling); void handling.finally(() => requests.delete(handling));
+  });
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(options.port ?? 0, options.host ?? "127.0.0.1", () => { server.off("error", reject); resolve(); }); });
+  const address = server.address(); if (!address || typeof address === "string") throw new Error("A2A server has no network address");
+  endpoint = `http://${options.host ?? "127.0.0.1"}:${address.port}/rpc`;
+  let disposal: Promise<void> | undefined;
+  return { endpoint, cardUrl: new URL("/.well-known/agent-card.json", endpoint).href,
+    dispose(): Promise<void> {
+      if (disposal) return disposal; accepting = false;
+      disposal = (async () => {
+        for (const task of active.values()) { for (const subscriber of task.subscribers) subscriber.close(); task.subscribers.clear(); task.start(); }
+        const closing = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+        const results = await Promise.allSettled([...active.values()].map(async task => {
+          const releasing = await Promise.allSettled([closeBridge(task), task.execution.dispose("a2a_server_closed")]);
+          const final = await Promise.allSettled([task.released, closeSession(task.binding.sessionId)]);
+          const failures = [...releasing, ...final].flatMap(result => result.status === "rejected" ? [result.reason] : []);
+          if (failures.length) throw new AggregateError(failures, "A2A task cleanup failed");
+        }));
+        server.closeAllConnections(); await closing; await Promise.allSettled([...requests]);
+        const released = await Promise.allSettled([...releases]);
+        const failures = [...results, ...released].flatMap(result => result.status === "rejected" ? [result.reason] : []);
+        if (failures.length) throw new AggregateError(failures, "A2A server cleanup failed");
+      })(); return disposal;
+    } };
+}

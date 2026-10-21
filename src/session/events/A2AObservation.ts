@@ -1,9 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { logCaughtError } from "../../composition/catchLogging.js";
-import type { A2ATaskContent } from "../../adapters/a2a/A2AContentMapper.js";
+import { isA2AMessage, isA2AArtifact, isA2ATaskStatus, mapA2AMessage, type A2ATaskContent } from "../../adapters/a2a/A2AContentMapper.js";
+import type { AgentProjectSessionStorage } from "../storage/ProjectSessionStorage.js";
+import { validateSessionEventLog } from "./SessionEventLogValidation.js";
 import type { LocalIdentity, FrozenBinding, RemoteTarget, QueryOutcome, FirstSendRequest, FirstSendOutcome,
   CancelTaskRequest, CancelTaskConfirmation, CancelTaskOutcome,
   FollowupRequest, FollowupConfirmation, FollowupOutcome } from "../../adapters/a2a/A2AClientAdapter.js";
+import { isA2AFirstSendRequest, isA2AFollowupRequest } from "../../adapters/a2a/A2AClientAdapter.js";
 import { commitTranscript, confirmTranscriptCommitEntries, CommitResultUnknownError,
   type CommitReceipt, type TranscriptCommitDescriptor } from "../../agent/runtime/context/CommitReceipt.js";
 import type { AgentTranscriptWriter } from "../transcript/TranscriptWriter.js";
@@ -15,7 +18,7 @@ export type A2AFactRef = Readonly<{
 }>;
 export type A2AQueryAdmission = Readonly<{
   call: LocalIdentity; target: RemoteTarget;
-  request: Readonly<{ method: "GetTask"; params: Readonly<{ id: string; historyLength: 0 }> }>;
+  request: Readonly<{ method: "GetTask"; params: Readonly<{ id: string; historyLength?: number }> }>;
 }>;
 export type A2AObservationInput = Readonly<{
   admission: A2AFactRef; call: LocalIdentity; observation: QueryOutcome["observation"];
@@ -97,6 +100,164 @@ const taskStates = ["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_CO
   "TASK_STATE_CANCELED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"];
 const reasons = ["scope_mismatch", "binding_mismatch", "task_unknown", "unavailable", "auth_required", "deadline", "aborted",
   "transport", "http", "protocol", "capacity"];
+
+export type A2AServerTaskBinding = Readonly<{
+  projectKey: string; sessionId: string; taskId: string; contextId: string; runId: string;
+}>;
+export type A2AServerTaskScope = Pick<A2AServerTaskBinding, "projectKey" | "sessionId" | "taskId"> & { contextId?: string };
+export type A2AServerTaskFact = Readonly<{
+  binding: A2AServerTaskBinding; eventId: string; runId?: string;
+  event: Readonly<{ kind: "message"; message: Record<string, unknown> }>
+    | Readonly<{ kind: "status"; status: Record<string, unknown> }>
+    | Readonly<{ kind: "result_unknown"; reason: string }>
+    | Readonly<{ kind: "artifact"; artifact: Record<string, unknown>; append: boolean; lastChunk: boolean }>;
+}>;
+export type A2AServerTaskView = Readonly<{
+  binding: A2AServerTaskBinding; task: Record<string, unknown>; events: readonly A2AServerTaskFact[];
+  execution: Readonly<{ kind: "known" }> | Readonly<{ kind: "result_unknown"; reason: string }>;
+}>;
+type ServerFactStorage = Pick<AgentProjectSessionStorage, "persistence" | "transcript">;
+const serverTerminalStates = ["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"];
+
+function serverBinding(value: unknown): asserts value is A2AServerTaskBinding {
+  shape(value, ["projectKey", "sessionId", "taskId", "contextId", "runId"]);
+  for (const item of Object.values(value)) text(item);
+}
+function serverMessage(value: unknown, bound: A2AServerTaskBinding): asserts value is Record<string, unknown> {
+  requireFact(isA2AMessage(value));
+  requireFact((value.taskId === undefined || value.taskId === bound.taskId)
+    && (value.contextId === undefined || value.contextId === bound.contextId));
+}
+function serverEvent(value: unknown): asserts value is A2AServerTaskFact {
+  shape(value, ["binding", "eventId", "event"], ["runId"]);
+  serverBinding(value.binding); text(value.eventId);
+  if (value.runId !== undefined) text(value.runId);
+  requireFact(record(value.event));
+  if (value.event.kind === "message") {
+    shape(value.event, ["kind", "message"]); serverMessage(value.event.message, value.binding);
+  } else if (value.event.kind === "status") {
+    shape(value.event, ["kind", "status"]); requireFact(isA2ATaskStatus(value.event.status));
+    if (value.event.status.message !== undefined) serverMessage(value.event.status.message, value.binding);
+  } else if (value.event.kind === "result_unknown") {
+    shape(value.event, ["kind", "reason"]); text(value.event.reason);
+  } else {
+    shape(value.event, ["kind", "artifact", "append", "lastChunk"]);
+    requireFact(value.event.kind === "artifact" && isA2AArtifact(value.event.artifact)
+      && typeof value.event.append === "boolean" && typeof value.event.lastChunk === "boolean");
+  }
+}
+
+/** Projects only original committed task facts. A read never authorizes or resumes execution. */
+export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: A2AServerTaskScope,
+  historyLength?: number): A2AServerTaskView | undefined {
+  if (historyLength !== undefined) requireFact(Number.isSafeInteger(historyLength) && historyLength >= 0);
+  validateSessionEventLog(entries);
+  let bound: A2AServerTaskBinding | undefined;
+  let status: Record<string, unknown> = { state: "TASK_STATE_SUBMITTED" };
+  let execution: A2AServerTaskView["execution"] = { kind: "known" };
+  const history: Record<string, unknown>[] = [];
+  const messages = new Map<string, Record<string, unknown>>();
+  const artifacts = new Map<string, Record<string, unknown>>();
+  const events: A2AServerTaskFact[] = [];
+  const eventIds = new Map<string, unknown>();
+  const addMessage = (message: Record<string, unknown>) => {
+    const id = message.messageId as string;
+    const prior = messages.get(id);
+    requireFact(prior === undefined || isDeepStrictEqual(prior, message));
+    if (!prior) { messages.set(id, message); history.push(message); }
+  };
+  for (const entry of entries) {
+    if (entry.type !== "a2a_server_task_admitted" && entry.type !== "a2a_server_task_event") continue;
+    const binding = entry.type === "a2a_server_task_admitted" ? entry.binding : entry.fact.binding;
+    serverBinding(binding);
+    if (binding.taskId !== scope.taskId) continue;
+    requireFact(entry.schemaVersion === 1 && entry.sessionId === binding.sessionId
+      && binding.projectKey === scope.projectKey && binding.sessionId === scope.sessionId
+      && (scope.contextId === undefined || binding.contextId === scope.contextId));
+    const draft: SessionEventDraft = entry.type === "a2a_server_task_admitted"
+      ? { type: entry.type, schemaVersion: 1, binding, eventId: entry.eventId, message: entry.message }
+      : { type: entry.type, schemaVersion: 1, fact: entry.fact };
+    const factInput = entry.type === "a2a_server_task_admitted"
+      ? { binding, eventId: entry.eventId, message: entry.message } : entry.fact;
+    const operationId = serverOperation(binding, entry.type === "a2a_server_task_admitted" ? entry.eventId : entry.fact.eventId);
+    confirmTranscriptCommitEntries(operationId, factInput, { sessionId: binding.sessionId, turnId: binding.runId, expectedEntries: [draft] }, [entry]);
+    if (entry.type === "a2a_server_task_admitted") {
+      serverMessage(entry.message, binding);
+      requireFact(bound === undefined); bound = binding;
+      eventIds.set(entry.eventId, factInput); addMessage(entry.message); continue;
+    }
+    requireFact(bound !== undefined && isDeepStrictEqual(bound, binding));
+    serverEvent(entry.fact);
+    const prior = eventIds.get(entry.fact.eventId);
+    if (prior !== undefined) { requireFact(isDeepStrictEqual(prior, entry.fact)); continue; }
+    requireFact(!serverTerminalStates.includes(status.state as string));
+    eventIds.set(entry.fact.eventId, entry.fact); events.push(entry.fact);
+    const event = entry.fact.event;
+    if (event.kind === "message") addMessage(event.message);
+    if (event.kind === "status") { status = event.status; execution = { kind: "known" }; if (record(status.message)) addMessage(status.message); }
+    if (event.kind === "result_unknown") execution = { kind: "result_unknown", reason: event.reason };
+    if (event.kind === "artifact") {
+      const id = event.artifact.artifactId as string;
+      const previous = artifacts.get(id);
+      artifacts.set(id, event.append && previous ? { ...previous, ...event.artifact,
+        parts: [...previous.parts as unknown[], ...event.artifact.parts as unknown[]] } : event.artifact);
+    }
+  }
+  if (!bound) return undefined;
+  return snapshot({ binding: bound, task: { id: bound.taskId, contextId: bound.contextId, status,
+    artifacts: [...artifacts.values()], ...(historyLength === 0 ? {} : {
+      history: historyLength === undefined ? history : history.slice(-historyLength),
+    }) }, events, execution });
+}
+function serverOperation(bound: A2AServerTaskBinding, eventId: string): string {
+  return JSON.stringify(["a2a-server", bound.projectKey, bound.sessionId, bound.taskId, eventId]);
+}
+async function serverEntries(storage: ServerFactStorage): Promise<readonly AgentTranscriptEntry[]> {
+  const loaded = await storage.persistence.load();
+  requireFact(!loaded.diagnostics.some(item => item.severity === "error"));
+  return loaded.entries;
+}
+async function persistServerFact(storage: ServerFactStorage, bound: A2AServerTaskBinding, eventId: string,
+  input: unknown, draft: SessionEventDraft): Promise<CommitReceipt> {
+  const id = serverOperation(bound, eventId);
+  const descriptor = { sessionId: bound.sessionId, turnId: bound.runId, expectedEntries: [draft] };
+  const receipt = await commitTranscript(storage.transcript, id, input, async () => {
+    await storage.transcript.recordSessionEvent(bound.sessionId, bound.runId, draft);
+  }, descriptor);
+  try { return confirmTranscriptCommitEntries(id, input, descriptor, await saved(storage.transcript, id)); }
+  catch (cause) { throw new CommitResultUnknownError({ ...receipt, confirmation: "unknown" }, cause); }
+}
+/** Call under the original session write coordinator, using its existing writer. */
+export async function admitServerTask(storage: ServerFactStorage, input: Readonly<{
+  binding: A2AServerTaskBinding; eventId: string; message: Record<string, unknown>;
+}>): Promise<CommitReceipt> {
+  input = snapshot(input); serverBinding(input.binding); text(input.eventId); serverMessage(input.message, input.binding);
+  requireFact(input.message.role === "ROLE_USER");
+  const draft: SessionEventDraft = { type: "a2a_server_task_admitted", schemaVersion: 1, ...input };
+  const prior = await saved(storage.transcript, serverOperation(input.binding, input.eventId));
+  if (prior.length) return confirmTranscriptCommitEntries(serverOperation(input.binding, input.eventId), input,
+    { sessionId: input.binding.sessionId, turnId: input.binding.runId, expectedEntries: [draft] }, prior);
+  requireFact(readServerTask(await serverEntries(storage), input.binding) === undefined);
+  return persistServerFact(storage, input.binding, input.eventId, input, draft);
+}
+/** Persists one delta; repeated event ids confirm their original commit rather than duplicate it. */
+export async function appendServerTaskEvent(storage: ServerFactStorage, fact: A2AServerTaskFact): Promise<CommitReceipt> {
+  fact = snapshot(fact); serverEvent(fact);
+  const draft: SessionEventDraft = { type: "a2a_server_task_event", schemaVersion: 1, fact };
+  const prior = await saved(storage.transcript, serverOperation(fact.binding, fact.eventId));
+  if (prior.length) return confirmTranscriptCommitEntries(serverOperation(fact.binding, fact.eventId), fact,
+    { sessionId: fact.binding.sessionId, turnId: fact.binding.runId, expectedEntries: [draft] }, prior);
+  const view = readServerTask(await serverEntries(storage), fact.binding);
+  requireFact(view && isDeepStrictEqual(view.binding, fact.binding)
+    && !serverTerminalStates.includes((view.task.status as Record<string, unknown>).state as string));
+  const message = fact.event.kind === "message" ? fact.event.message
+    : fact.event.kind === "status" ? fact.event.status.message : undefined;
+  if (record(message)) {
+    const priorMessage = (view.task.history as Record<string, unknown>[]).find(item => item.messageId === message.messageId);
+    requireFact(priorMessage === undefined || isDeepStrictEqual(priorMessage, message));
+  }
+  return persistServerFact(storage, fact.binding, fact.eventId, fact, draft);
+}
 function requireFact(condition: unknown): asserts condition {
   if (!condition) throw new Error("Invalid or conflicting A2A query fact");
 }
@@ -137,8 +298,10 @@ function sameScope(call: LocalIdentity, value: FrozenBinding): void {
 }
 function admission(value: unknown): asserts value is A2AQueryAdmission {
   shape(value, ["call", "target", "request"]); identity(value.call); target(value.target); sameScope(value.call, value.target.binding);
-  shape(value.request, ["method", "params"]); shape(value.request.params, ["id", "historyLength"]);
-  requireFact(value.request.method === "GetTask" && value.request.params.historyLength === 0 && value.request.params.id === value.target.remote.taskId);
+  shape(value.request, ["method", "params"]); shape(value.request.params, ["id"], ["historyLength"]);
+  requireFact(value.request.method === "GetTask" && value.request.params.id === value.target.remote.taskId
+    && (value.request.params.historyLength === undefined || Number.isSafeInteger(value.request.params.historyLength)
+      && (value.request.params.historyLength as number) >= 0));
 }
 function ref(value: unknown): asserts value is A2AFactRef {
   shape(value, ["call", "operationId", "receiptId", "entryId", "sequence"]); identity(value.call);
@@ -186,7 +349,7 @@ function observationTaskContent(observation: Record<string, unknown>, currentRem
   remote(currentRemote);
   const value = observation.taskContent;
   requireFact(record(value));
-  shape(value, value.kind === "supported" ? ["kind", "taskId", "artifacts", "usage"] : ["kind", "taskId", "issue"], ["contextId"]);
+  shape(value, value.kind === "supported" ? ["kind", "taskId", "artifacts", "usage"] : ["kind", "taskId", "issue"], ["contextId", "statusMessage", "history"]);
   requireFact(value.taskId === currentRemote.taskId && value.contextId === currentRemote.contextId);
   text(value.taskId); if (Object.hasOwn(value, "contextId")) text(value.contextId);
   if (value.kind === "unsupported") {
@@ -194,6 +357,11 @@ function observationTaskContent(observation: Record<string, unknown>, currentRem
   }
   requireFact(value.kind === "supported"); shape(value.usage, ["availability"]);
   requireFact(value.usage.availability === "unavailable" && Array.isArray(value.artifacts));
+  if (value.statusMessage !== undefined) mappedMessage(value.statusMessage, currentRemote);
+  if (value.history !== undefined) {
+    requireFact(Array.isArray(value.history));
+    for (const item of value.history) mappedMessage(item, currentRemote);
+  }
   const ids = new Set<string>();
   for (const [index, artifact] of value.artifacts.entries()) {
     shape(artifact, ["index", "artifactId", "canonical", "parts"], ["name", "description", "metadata", "extensions"]);
@@ -204,14 +372,34 @@ function observationTaskContent(observation: Record<string, unknown>, currentRem
     requireFact(artifact.canonical.role === "assistant" && Array.isArray(artifact.canonical.content)
       && Array.isArray(artifact.parts) && artifact.parts.length > 0 && artifact.parts.length === artifact.canonical.content.length);
     for (const [partIndex, part] of artifact.parts.entries()) {
-      shape(part, ["index", "content"], ["filename", "mediaType", "metadata", "extensions"]);
-      requireFact(part.index === partIndex && (part.content === "text" || part.content === "url"));
+      shape(part, ["index", "content"], ["value", "filename", "mediaType", "metadata", "extensions"]);
+      requireFact(part.index === partIndex && ["text", "url", "raw", "data"].includes(part.content as string));
       for (const key of ["filename", "mediaType"]) if (Object.hasOwn(part, key)) requireFact(typeof part[key] === "string");
       contentMetadata(part);
       const block = artifact.canonical.content[partIndex]; shape(block, ["type", "text"]);
       requireFact(block.type === "text" && typeof block.text === "string");
+      if (Object.hasOwn(part, "value")) {
+        const { index: _index, content: kind, value: payload, ...extra } = part;
+        const mapped = mapA2AMessage({ messageId: "part-validation", role: "ROLE_AGENT", contextId: currentRemote.contextId ?? "part-validation",
+          parts: [{ [kind as string]: payload, ...extra }] });
+        requireFact(mapped.ok && isDeepStrictEqual(mapped.value.canonical.content[0], block));
+      } else requireFact(part.content === "text" || part.content === "url");
     }
   }
+}
+function mappedMessage(value: unknown, currentRemote: RemoteTarget["remote"]): void {
+  requireFact(record(value) && record(value.source) && Array.isArray(value.parts));
+  const { kind: _kind, ...source } = value.source;
+  requireFact(value.source.kind === "message" && record(value.canonical));
+  const parts = value.parts.map(part => {
+    requireFact(record(part) && Object.hasOwn(part, "value"));
+    const { index: _index, content: kind, value: payload, ...extra } = part;
+    return { [kind as string]: payload, ...extra };
+  });
+  const mapped = mapA2AMessage({ ...source, role: value.canonical.role === "user" ? "ROLE_USER" : "ROLE_AGENT", parts });
+  requireFact(mapped.ok && isDeepStrictEqual(mapped.value, value)
+    && (source.taskId === undefined || source.taskId === currentRemote.taskId)
+    && (source.contextId === undefined || source.contextId === currentRemote.contextId));
 }
 function freeze<Value>(value: Value): Value {
   if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); }
@@ -314,15 +502,7 @@ function sendAdmission(value: unknown): asserts value is A2ASendAdmission {
   shape(value, ["call", "originSend", "binding", "request"]);
   identity(value.call); identity(value.originSend); binding(value.binding); sameScope(value.call, value.binding);
   requireFact(isDeepStrictEqual(value.call, value.originSend));
-  shape(value.request, ["message", "configuration"]);
-  const message = value.request.message; const configuration = value.request.configuration;
-  shape(message, ["messageId", "role", "parts"]); text(message.messageId);
-  requireFact(message.role === "ROLE_USER" && Array.isArray(message.parts) && message.parts.length > 0);
-  for (const part of message.parts) { shape(part, ["text"]); requireFact(typeof part.text === "string"); }
-  shape(configuration, ["acceptedOutputModes", "historyLength", "returnImmediately"]);
-  requireFact(isDeepStrictEqual(configuration.acceptedOutputModes, ["text/plain"])
-    && configuration.historyLength === 0 && configuration.returnImmediately === true
-    && Buffer.byteLength(JSON.stringify(value.request), "utf8") <= 1024 * 1024);
+  requireFact(isA2AFirstSendRequest(value.request));
 }
 function sendObservation(value: unknown): asserts value is A2ASendObservationInput {
   shape(value, ["admission", "call", "observation"]); ref(value.admission); identity(value.call);
@@ -556,16 +736,7 @@ function followupAdmission(value: unknown): asserts value is A2AFollowupAdmissio
   shape(value.targetSource, ["kind", "admission", "observation"]);
   requireFact(value.targetSource.kind === "send" || value.targetSource.kind === "query");
   ref(value.targetSource.admission); ref(value.targetSource.observation);
-  shape(value.request, ["message", "configuration"]); const message = value.request.message;
-  shape(message, ["messageId", "role", "taskId", "parts"], ["contextId"]); text(message.messageId);
-  requireFact(message.role === "ROLE_USER" && message.taskId === value.target.remote.taskId
-    && message.contextId === value.target.remote.contextId
-    && Object.hasOwn(message, "contextId") === Object.hasOwn(value.target.remote, "contextId")
-    && Array.isArray(message.parts) && message.parts.length > 0);
-  for (const part of message.parts) { shape(part, ["text"]); requireFact(typeof part.text === "string"); }
-  shape(value.request.configuration, ["acceptedOutputModes", "historyLength", "returnImmediately"]);
-  requireFact(isDeepStrictEqual(value.request.configuration, { acceptedOutputModes: ["text/plain"], historyLength: 0, returnImmediately: true })
-    && Buffer.byteLength(JSON.stringify(value.request), "utf8") <= 1024 * 1024);
+  requireFact(isA2AFollowupRequest(value.request, value.target));
   if (Object.hasOwn(value, "previousConfirmation")) {
     cancelConfirmation(value.previousConfirmation);
     requireFact(value.previousConfirmation.source !== "cancel_response"

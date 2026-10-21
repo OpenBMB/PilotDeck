@@ -7,7 +7,8 @@ import { logCaughtError } from "../../composition/catchLogging.js";
 type AdapterOptions = ConstructorParameters<typeof AcpGatewayAdapter>[0];
 type PermissionResult = Awaited<ReturnType<NonNullable<AdapterOptions["requestPermission"]>>>;
 type Id = string | number | null;
-type Adapter = Pick<AcpGatewayAdapter, "initialize" | "newSession" | "prompt" | "cancel" | "dispose">;
+type Adapter = Pick<AcpGatewayAdapter, "initialize" | "newSession" | "prompt" | "cancel" | "dispose">
+  & Partial<Pick<AcpGatewayAdapter, "loadSession">>;
 type Options = {
   input: Readable;
   output: Writable;
@@ -58,6 +59,7 @@ function params(method: string, value: unknown): value is Record<string, unknown
       && (value.clientInfo === undefined || value.clientInfo === null || record(value.clientInfo)
         && metadata(value.clientInfo) && typeof value.clientInfo.name === "string" && typeof value.clientInfo.version === "string"
         && (value.clientInfo.title === undefined || value.clientInfo.title === null || typeof value.clientInfo.title === "string"));
+    case "session/load": return typeof value.sessionId === "string" && typeof value.cwd === "string" && Array.isArray(value.mcpServers);
     case "session/new": return typeof value.cwd === "string" && Array.isArray(value.mcpServers)
       && (value.additionalDirectories === undefined || Array.isArray(value.additionalDirectories)
         && value.additionalDirectories.every(item => typeof item === "string"));
@@ -185,12 +187,14 @@ export class AcpStdioTransport {
       }
       let result: unknown;
       try {
-        if (!["initialize", "session/new", "session/prompt"].includes(method)) {
+        if (!["initialize", "session/new", "session/load", "session/prompt"].includes(method)
+          || method === "session/load" && !this.adapter.loadSession) {
           await this.sendError(value.id as Id, -32601, "Method not found"); return;
         }
         if (!params(method, value.params)) { await this.sendError(value.id as Id, -32602, "Invalid params"); return; }
         if (method === "initialize") result = await this.adapter.initialize(value.params as { protocolVersion: number });
         else if (method === "session/new") result = await this.adapter.newSession(value.params as { cwd: string; mcpServers: unknown });
+        else if (method === "session/load") result = await this.adapter.loadSession!(value.params as { sessionId: string; cwd: string; mcpServers: unknown });
         else result = await this.adapter.prompt(value.params as { sessionId: string; prompt: unknown });
       } catch (cause) {
         logCaughtError("acp.transport.request", cause, "warn", correlation);

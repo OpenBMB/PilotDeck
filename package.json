@@ -20,6 +20,8 @@
   ],
   "bin": {
     "pilotdeck": "dist/src/cli/pilotdeck.js",
+    "pilotdeck-acp": "dist/src/cli/pilotdeck-acp.js",
+    "pilotdeck-a2a": "dist/src/cli/pilotdeck-a2a.js",
     "pilotdeck-agent-loop-sidecar": "dist/src/cli/pilotdeck-agent-loop-sidecar.js"
   },
   "scripts": {

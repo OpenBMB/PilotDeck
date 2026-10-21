@@ -1,5 +1,8 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import type { A2AHostSelectionFactory } from "./SessionA2AOperation.js";
+import { validateAgentProjectSessionLoad, type ProjectSessionLoadScope } from "../session/storage/ProjectSessionStorage.js";
+import { admitServerTask, appendServerTaskEvent, readServerTask, type A2AServerTaskBinding,
+  type A2AServerTaskFact, type A2AServerTaskScope } from "../session/events/A2AObservation.js";
 
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
@@ -258,6 +261,11 @@ export type ProjectRuntimeRegistryOptions = {
  */
 export class ProjectRuntimeRegistry {
   private nextA2AGeneration = 0;
+  private readonly acpLoadRequirements = new Map<string, ProjectSessionLoadScope>();
+  private readonly a2aServerPreparations = new Set<string>();
+  private readonly serverFactWriters = new Map<string, {
+    storage: Parameters<typeof admitServerTask>[0]; tail: Promise<unknown>; active(): boolean;
+  }>();
   private readonly runtimes = new Map<string, ProjectRuntime>();
   private reloadTail: Promise<void> = Promise.resolve();
   private disposed = false;
@@ -323,6 +331,16 @@ export class ProjectRuntimeRegistry {
     });
     this.sessionFactory = new ProjectSessionFactory<ProjectRuntime>({
       sessionAdmission: options.sessionAdmission,
+      getSessionLoadRequirement: sessionKey => this.acpLoadRequirements.get(sessionKey),
+      registerServerTaskFacts: (sessionKey, storage, handle) => {
+        if (this.serverFactWriters.has(sessionKey)) throw new Error("Server task writer already registered");
+        const entry = { storage, tail: Promise.resolve() as Promise<unknown>, active: () => handle.state === "active" };
+        this.serverFactWriters.set(sessionKey, entry);
+        return () => {
+          if (this.serverFactWriters.get(sessionKey) === entry) this.serverFactWriters.delete(sessionKey);
+          return entry.tail.then(() => {});
+        };
+      },
       registerSessionExecution: options.registerSessionExecution,
       resolveRuntime: (projectKey) => this.resolve(projectKey),
       acquireRuntimeLease: (runtime) => this.acquireRuntimeLease(runtime),
@@ -1425,6 +1443,77 @@ export class ProjectRuntimeRegistry {
     this.sdkSessionProjects.set(input.sessionKey, runtime.projectRoot);
     await this.gateway?.closeSession({ sessionKey: input.sessionKey, reason: "sdk_mcp_servers_changed" });
     return { added, removed, errors: [] };
+  }
+
+  async loadAcpSession(
+    input: AcpSessionPreparationInput & { workspaceCwd: string },
+    prepare: () => Promise<{ sessionKey: string }>,
+  ): Promise<AcpSessionPreparationResult & { messages: CanonicalMessage[] }> {
+    if (this.acpLoadRequirements.has(input.sessionKey)) throw new DialogGatewayError("SESSION_BUSY", "Session is already loading.");
+    const runtime = this.resolve(input.projectKey);
+    const scope = { sessionId: input.sessionKey, projectRoot: runtime.projectRoot, workspaceCwd: input.workspaceCwd };
+    const storage = this.createPersistentSessionStorage(runtime.projectRoot, input.sessionKey);
+    let loaded: Awaited<ReturnType<typeof validateAgentProjectSessionLoad>>;
+    try { loaded = await validateAgentProjectSessionLoad(storage, scope); }
+    finally { await storage.dispose?.(); }
+    if (!loaded.canContinue) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Saved session has unresolved work and cannot continue.");
+    // Retire old permission grants and MCP handles before rebuilding the current connection's bindings.
+    await this.gateway?.closeSession({ sessionKey: input.sessionKey, reason: "acp_session_load" });
+    this.clearSdkSessionState(input.sessionKey);
+    this.acpLoadRequirements.set(input.sessionKey, scope);
+    try { return { ...await this.prepareAcpSession(input, prepare), messages: loaded.messages }; }
+    finally { this.acpLoadRequirements.delete(input.sessionKey); }
+  }
+
+  isAcpSessionLoading(sessionKey: string): boolean { return this.acpLoadRequirements.has(sessionKey) || this.a2aServerPreparations.has(sessionKey); }
+
+  async prepareA2AServerSession(input: { sessionKey: string; projectKey: string; workspaceCwd: string; skills: readonly string[] },
+    prepare: () => Promise<{ sessionKey: string }>) {
+    if (!this.gateway) throw new Error("Gateway is unavailable");
+    if (this.a2aServerPreparations.has(input.sessionKey)) throw new Error("A2A session is already preparing");
+    this.gateway.assertSessionCanPrepare(input.sessionKey);
+    await this.setSdkSessionConfig(input.sessionKey, { skills: [...input.skills] }, input.projectKey);
+    this.a2aServerPreparations.add(input.sessionKey);
+    try { return await prepare(); }
+    catch (cause) {
+      const cleanup = await Promise.allSettled([this.gateway.closeSession({ sessionKey: input.sessionKey, reason: "a2a_prepare_failed" })]);
+      this.clearSdkSessionState(input.sessionKey);
+      if (cleanup[0].status === "rejected") throw new AggregateError([cause, cleanup[0].reason], "A2A preparation cleanup failed");
+      throw cause;
+    } finally { this.a2aServerPreparations.delete(input.sessionKey); }
+  }
+
+  async readA2AServerTask(scope: A2AServerTaskScope, historyLength?: number) {
+    const active = this.serverFactWriters.get(scope.sessionId);
+    if (active) {
+      await active.tail;
+      const loaded = await active.storage.persistence.load();
+      if (loaded.diagnostics.some(item => item.severity === "error")) throw new Error("Server task history is corrupt");
+      return readServerTask(loaded.entries, scope, historyLength);
+    }
+    const storage = this.createPersistentSessionStorage(scope.projectKey, scope.sessionId);
+    try {
+      const loaded = await storage.persistence.load();
+      if (loaded.diagnostics.some(item => item.severity === "error")) throw new Error("Server task history is corrupt");
+      return readServerTask(loaded.entries, scope, historyLength);
+    }
+    finally { await storage.dispose(); }
+  }
+
+  admitA2AServerTask(input: { binding: A2AServerTaskBinding; eventId: string; message: Record<string, unknown> }) {
+    return this.writeA2AServerFact(input.binding.sessionId, storage => admitServerTask(storage, input));
+  }
+
+  appendA2AServerTaskEvent(fact: A2AServerTaskFact) {
+    return this.writeA2AServerFact(fact.binding.sessionId, storage => appendServerTaskEvent(storage, fact));
+  }
+
+  private writeA2AServerFact<T>(sessionKey: string, write: (storage: Parameters<typeof admitServerTask>[0]) => Promise<T>): Promise<T> {
+    const entry = this.serverFactWriters.get(sessionKey);
+    if (!entry || !entry.active()) return Promise.reject(new Error("Original server task writer is unavailable"));
+    const result = entry.tail.then(() => write(entry.storage));
+    entry.tail = result;
+    return result;
   }
 
   async prepareAcpSession(

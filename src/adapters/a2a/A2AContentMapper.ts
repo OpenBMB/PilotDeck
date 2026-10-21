@@ -1,13 +1,15 @@
 import type { CanonicalMessage } from "../../model/protocol/canonical.js";
 
-// A2A 1.0 ProtoJSON subset: spec 173695755607e884aa9acf8ce4feed90e32727a1,
+// A2A 1.0 ProtoJSON: spec 173695755607e884aa9acf8ce4feed90e32727a1,
 // SDK codec 29417a5bb4038f804f310ce4fffd267a9375aa90. No wire or task ownership.
 export type Result<T> = { ok: true; value: T } | { ok: false; issue: { path: string; reason: string } };
-export type PartSource = { index: number; content: "text" | "url"; filename?: string; mediaType?: string;
+export type PartSource = { index: number; content: "text" | "url" | "raw" | "data"; value?: unknown; filename?: string; mediaType?: string;
   metadata?: Record<string, unknown>; extensions?: string[] };
 type Content = { canonical: CanonicalMessage; parts: PartSource[]; usage: { availability: "unavailable" } };
 export type A2ATaskContent = Readonly<{
   kind: "supported"; taskId: string; contextId?: string;
+  statusMessage?: A2AMappedMessage;
+  history?: readonly A2AMappedMessage[];
   artifacts: readonly Readonly<{
     index: number; artifactId: string; canonical: CanonicalMessage; parts: readonly PartSource[];
     name?: string; description?: string; metadata?: Readonly<Record<string, unknown>>; extensions?: readonly string[];
@@ -58,20 +60,30 @@ function content(value: unknown, role: "user" | "assistant", path: string): Resu
     const location = `${path}[${index}]`;
     if (!record(part)) return invalid(location, "Expected a part object");
     const cases = ["text", "url", "raw", "data"].filter(key => Object.hasOwn(part, key));
-    if (cases.length !== 1 || !["text", "url"].includes(cases[0]) || Object.hasOwn(part, "kind") || Object.hasOwn(part, "content")) {
-      return invalid(location, "Only A2A 1.0 ProtoJSON text or URL reference parts are supported");
+    if (cases.length !== 1 || Object.hasOwn(part, "kind") || Object.hasOwn(part, "content")) {
+      return invalid(location, "Expected exactly one A2A 1.0 ProtoJSON part content");
     }
-    const kind = cases[0] as "text" | "url";
-    if (typeof part[kind] !== "string" || (kind === "url" && !part[kind])) return invalid(location, "Invalid part content");
+    const kind = cases[0] as PartSource["content"];
+    if (kind === "data" ? !json(part.data) : typeof part[kind] !== "string"
+      || kind === "url" && !part.url) return invalid(location, "Invalid part content");
+    if (kind === "raw" && (typeof part.raw !== "string" || !/^[A-Za-z0-9+/_-]*={0,2}$/.test(part.raw)
+      || part.raw.replace(/=+$/, "").length % 4 === 1 || part.raw.includes("=") && part.raw.length % 4 !== 0
+      || part.raw.endsWith("==") && part.raw.replace(/=+$/, "").length % 4 !== 2
+      || part.raw.endsWith("=") && !part.raw.endsWith("==") && part.raw.replace(/=+$/, "").length % 4 !== 3)) {
+      return invalid(location, "Expected valid base64 raw content");
+    }
     if (part.filename !== undefined && typeof part.filename !== "string"
       || part.mediaType !== undefined && typeof part.mediaType !== "string") return invalid(location, "Invalid filename or mediaType");
     const extra = envelope(part, location);
     if (!extra.ok) return extra;
     // URL content remains an explicit reference, including media URLs. It is never materialized.
-    const text = kind === "text" ? part.text as string : `[Remote resource reference]\nURI: ${part.url}`
+    const text = kind === "text" ? part.text as string : kind === "data" ? JSON.stringify(part.data)
+      : kind === "raw" ? `[Inline resource content]\nBase64: ${part.raw}`
+        + (part.filename ? `\nFilename: ${part.filename}` : "") + (part.mediaType ? `\nMedia type: ${part.mediaType}` : "")
+      : `[Remote resource reference]\nURI: ${part.url}`
       + (part.filename ? `\nFilename: ${part.filename}` : "") + (part.mediaType ? `\nMedia type: ${part.mediaType}` : "");
     blocks.push({ type: "text", text });
-    parts.push({ index, content: kind, ...(part.filename === undefined ? {} : { filename: part.filename as string }),
+    parts.push({ index, content: kind, value: structuredClone(part[kind]), ...(part.filename === undefined ? {} : { filename: part.filename as string }),
       ...(part.mediaType === undefined ? {} : { mediaType: part.mediaType as string }),
       ...(extra.value.metadata === undefined ? {} : { metadata: extra.value.metadata }),
       ...(extra.value.extensions === undefined ? {} : { extensions: extra.value.extensions }) });
@@ -82,6 +94,24 @@ function content(value: unknown, role: "user" | "assistant", path: string): Resu
 function immutable<T>(value: T): T {
   if (value && typeof value === "object") { Object.values(value).forEach(immutable); Object.freeze(value); }
   return value;
+}
+
+export function isA2AMessage(value: unknown): value is Record<string, unknown> {
+  return record(value) && mapA2AMessage(value).ok;
+}
+
+export function isA2AArtifact(value: unknown): value is Record<string, unknown> {
+  return record(value) && typeof value.artifactId === "string" && Boolean(value.artifactId.trim())
+    && (value.name === undefined || typeof value.name === "string")
+    && (value.description === undefined || typeof value.description === "string")
+    && envelope(value, "artifact").ok && content(value.parts, "assistant", "artifact.parts").ok;
+}
+
+export function isA2ATaskStatus(value: unknown): value is Record<string, unknown> {
+  return record(value) && ["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING", "TASK_STATE_COMPLETED", "TASK_STATE_FAILED",
+    "TASK_STATE_CANCELED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"].includes(value.state as string)
+    && (value.timestamp === undefined || typeof value.timestamp === "string" && Number.isFinite(Date.parse(value.timestamp)))
+    && (value.message === undefined || isA2AMessage(value.message));
 }
 
 /** One response snapshot, never an artifact chunk or a complete task history. */
@@ -95,6 +125,29 @@ export function mapA2ATaskArtifacts(input: unknown): Result<A2ATaskContent> {
     immutable({ ok: true, value: { kind: "unsupported", ...identity, issue: { path, reason } } });
   if (input.artifacts !== undefined && !Array.isArray(input.artifacts)) return unsupported("task.artifacts", "Expected artifact array");
   const artifacts: Extract<A2ATaskContent, { kind: "supported" }>["artifacts"][number][] = [];
+  let statusMessage: A2AMappedMessage | undefined;
+  if (record(input.status) && input.status.message !== undefined) {
+    const mapped = mapA2AMessage(input.status.message);
+    if (!mapped.ok) return unsupported(`task.status.${mapped.issue.path}`, mapped.issue.reason);
+    if (mapped.value.source.taskId !== undefined && mapped.value.source.taskId !== input.id
+      || mapped.value.source.contextId !== undefined && mapped.value.source.contextId !== input.contextId) {
+      return unsupported("task.status.message", "Message task/context identity mismatch");
+    }
+    statusMessage = mapped.value;
+  }
+  const history: A2AMappedMessage[] = [];
+  if (input.history !== undefined) {
+    if (!Array.isArray(input.history)) return unsupported("task.history", "Expected message array");
+    for (const [index, message] of input.history.entries()) {
+      const mapped = mapA2AMessage(message);
+      if (!mapped.ok) return unsupported(`task.history[${index}].${mapped.issue.path}`, mapped.issue.reason);
+      if (mapped.value.source.taskId !== undefined && mapped.value.source.taskId !== input.id
+        || mapped.value.source.contextId !== undefined && mapped.value.source.contextId !== input.contextId) {
+        return unsupported(`task.history[${index}]`, "Message task/context identity mismatch");
+      }
+      history.push(mapped.value);
+    }
+  }
   const seen = new Set<string>();
   for (const [index, artifact] of (input.artifacts ?? []).entries()) {
     const path = `task.artifacts[${index}]`;
@@ -112,14 +165,18 @@ export function mapA2ATaskArtifacts(input: unknown): Result<A2ATaskContent> {
       ...(artifact.name === undefined ? {} : { name: artifact.name as string }),
       ...(artifact.description === undefined ? {} : { description: artifact.description as string }), ...extra.value });
   }
-  return immutable({ ok: true, value: { kind: "supported", ...identity, artifacts, usage: { availability: "unavailable" } } });
+  return immutable({ ok: true, value: { kind: "supported", ...identity, artifacts,
+    ...(statusMessage === undefined ? {} : { statusMessage }), ...(input.history === undefined ? {} : { history }),
+    usage: { availability: "unavailable" } } });
 }
 
-/** One immutable ProtoJSON message conversion. A direct message remains a message, never a task. */
-export function mapA2AMessage(input: unknown): Result<Content & { source: {
+export type A2AMappedMessage = Content & { source: {
   kind: "message"; messageId: string; contextId?: string; taskId?: string; referenceTaskIds?: string[];
   metadata?: Record<string, unknown>; extensions?: string[];
-} }> {
+} };
+
+/** One immutable ProtoJSON message conversion. A direct message remains a message, never a task. */
+export function mapA2AMessage(input: unknown): Result<A2AMappedMessage> {
   if (!record(input) || typeof input.messageId !== "string" || !input.messageId.trim()) return invalid("message.messageId", "Missing real message identity");
   if (input.role !== "ROLE_USER" && input.role !== "ROLE_AGENT") return invalid("message.role", "Expected A2A 1.0 ProtoJSON role");
   for (const key of ["contextId", "taskId"]) {

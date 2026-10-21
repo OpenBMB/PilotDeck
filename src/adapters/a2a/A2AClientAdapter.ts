@@ -35,8 +35,8 @@ export type QueryOutcome = Readonly<{ call: LocalIdentity; observation: Readonly
   localRelease: LocalRelease }>;
 
 export type FirstSendRequest = Readonly<{
-  message: Readonly<{ messageId: string; role: "ROLE_USER"; parts: readonly Readonly<{ text: string }>[] }>;
-  configuration: Readonly<{ acceptedOutputModes: readonly ["text/plain"]; historyLength: 0; returnImmediately: true }>;
+  message: Readonly<{ messageId: string; role: "ROLE_USER"; parts: readonly Readonly<Record<string, unknown>>[] }>;
+  configuration: Readonly<{ acceptedOutputModes: readonly string[]; historyLength: number; returnImmediately: true }>;
 }>;
 export type FirstSendObservation = Readonly<{
   originSend: LocalIdentity; binding: FrozenBinding; requestMessageId: string;
@@ -70,7 +70,7 @@ export type CancelTaskOutcome = Readonly<{ call: LocalIdentity; dispatch: "not_s
   observationPersistence: FirstSendOutcome["observationPersistence"] }>;
 export type FollowupRequest = Readonly<{
   message: Readonly<{ messageId: string; role: "ROLE_USER"; taskId: string; contextId?: string;
-    parts: readonly Readonly<{ text: string }>[] }>;
+    parts: readonly Readonly<Record<string, unknown>>[] }>;
   configuration: FirstSendRequest["configuration"];
 }>;
 export type FollowupConfirmation = Readonly<{ remote: Readonly<{ taskId: string; contextId?: string }>;
@@ -111,22 +111,23 @@ function taskContent(task: Record<string, unknown>): A2ATaskContent {
 function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
   return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }
-function firstRequest(value: unknown): value is FirstSendRequest {
+export function isA2AFirstSendRequest(value: unknown): value is FirstSendRequest {
   if (!exact(value, ["message", "configuration"]) || !exact(value.message, ["messageId", "role", "parts"])
     || !nonempty(value.message.messageId) || value.message.role !== "ROLE_USER" || !Array.isArray(value.message.parts)
-    || !value.message.parts.length || !value.message.parts.every(part => exact(part, ["text"]) && typeof part.text === "string")
+    || !value.message.parts.length || !mapA2AMessage(value.message).ok
     || !exact(value.configuration, ["acceptedOutputModes", "historyLength", "returnImmediately"])) return false;
   const config = value.configuration;
-  return Array.isArray(config.acceptedOutputModes) && config.acceptedOutputModes.length === 1
-    && config.acceptedOutputModes[0] === "text/plain" && config.historyLength === 0 && config.returnImmediately === true
+  return Array.isArray(config.acceptedOutputModes) && config.acceptedOutputModes.length > 0
+    && config.acceptedOutputModes.every(mode => typeof mode === "string" && mode.trim())
+    && Number.isSafeInteger(config.historyLength) && (config.historyLength as number) >= 0 && config.returnImmediately === true
     && Buffer.byteLength(JSON.stringify(value), "utf8") <= 1024 * 1024;
 }
-function followupRequest(value: unknown, target: RemoteTarget): value is FollowupRequest {
+export function isA2AFollowupRequest(value: unknown, target: RemoteTarget): value is FollowupRequest {
   if (!exact(value, ["message", "configuration"])) return false;
   const keys = ["messageId", "role", "taskId", "parts", ...(target.remote.contextId === undefined ? [] : ["contextId"])];
   if (!exact(value.message, keys) || value.message.taskId !== target.remote.taskId
     || value.message.contextId !== target.remote.contextId) return false;
-  return firstRequest({ message: { messageId: value.message.messageId, role: value.message.role, parts: value.message.parts },
+  return isA2AFirstSendRequest({ message: { messageId: value.message.messageId, role: value.message.role, parts: value.message.parts },
     configuration: value.configuration }) && Buffer.byteLength(JSON.stringify(value), "utf8") <= 1024 * 1024;
 }
 function url(value: string): string {
@@ -185,9 +186,9 @@ export class A2AClientAdapter {
   }>> {
     // Capture all host inputs before the persistence await; execute accepts no replacements.
     const captured = { call: copy(input.call), operationDeadline: input.operationDeadline, signal: input.signal };
-    if (!firstRequest(input.request)) throw new Error("Unsupported first A2A send request");
+    if (!isA2AFirstSendRequest(input.request)) throw new Error("Unsupported first A2A send request");
     const request = copy(input.request); const writer = input.writer;
-    if (!firstRequest(request)) throw new Error("Unsupported first A2A send request");
+    if (!isA2AFirstSendRequest(request)) throw new Error("Unsupported first A2A send request");
     const denied = this.admission(captured, "send");
     if (denied) throw new Failure(denied);
     const prepared = await prepareLiveA2ASend(writer, { call: captured.call, originSend: captured.call, binding: this.binding, request }, admission => {
@@ -257,7 +258,7 @@ export class A2AClientAdapter {
       || !identity(target.originSend) || target.originSend.projectKey !== captured.call.projectKey
       || target.originSend.sessionId !== captured.call.sessionId || !nonempty(target.remote?.taskId)
       || target.remote.contextId !== undefined && !nonempty(target.remote.contextId)) throw new Failure({ reason: "binding_mismatch" });
-    if (!followupRequest(request, target) || previousConfirmation && terminal.has(previousConfirmation.state)) throw new Error("Unsupported A2A followup request");
+    if (!isA2AFollowupRequest(request, target) || previousConfirmation && terminal.has(previousConfirmation.state)) throw new Error("Unsupported A2A followup request");
     const prepared = await prepareLiveA2AFollowup(writer, { call: captured.call, target, targetSource, request,
       ...(previousConfirmation === undefined ? {} : { previousConfirmation }) }, admission => {
       let execution: Promise<FollowupOutcome> | undefined;
@@ -421,9 +422,10 @@ export class A2AClientAdapter {
       && item.protocolBinding === "JSONRPC" && item.protocolVersion === "1.0" && (item.tenant === undefined || item.tenant === ""));
   }
 
-  async query(input: CallInput & { target: RemoteTarget; previousConfirmation?: TaskConfirmation }): Promise<QueryOutcome> {
+  async query(input: CallInput & { target: RemoteTarget; previousConfirmation?: TaskConfirmation; historyLength?: number }): Promise<QueryOutcome> {
     const call = copy(input.call); const target = copy(input.target);
     let failure = this.admission(input, "query");
+    if (input.historyLength !== undefined && (!Number.isSafeInteger(input.historyLength) || input.historyLength < 0)) failure ??= { reason: "protocol" };
     if (!failure && (!record(target?.binding) || bindingKeys.some(key => target.binding[key] !== this.binding[key])
       || !identity(target.originSend) || target.originSend.projectKey !== this.binding.projectKey
       || target.originSend.sessionId !== this.binding.sessionId)) failure = { reason: "binding_mismatch" };
@@ -435,7 +437,7 @@ export class A2AClientAdapter {
     if (previous && !validPrevious) failure ??= { reason: "binding_mismatch" };
     const requestId = randomUUID();
     const io = failure ? { failure, localRelease: { kind: "released" } as LocalRelease }
-      : await this.request(input, this.binding.endpoint, { jsonrpc: "2.0", id: requestId, method: "GetTask", params: { id: target.remote.taskId, historyLength: 0 } });
+      : await this.request(input, this.binding.endpoint, { jsonrpc: "2.0", id: requestId, method: "GetTask", params: { id: target.remote.taskId, historyLength: input.historyLength ?? 0 } });
     failure = io.failure;
     const envelope = io.value;
     let task: Record<string, unknown> | undefined; let state: TaskState | undefined;
