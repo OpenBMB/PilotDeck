@@ -119,7 +119,7 @@ test("missing live ID and forged name never reach client approval or execute", a
     await assert.rejects(f.adapter.prompt({ ...binding, prompt }), { code: "CAPABILITY_UNAVAILABLE" });
     assert.equal(f.counts().effects, 0); assert.equal(f.counts().callbacks, 0);
     assert.ok(f.decisions.every(item => item.decision === "deny"));
-    assert.equal(f.bus.pendingCount("s"), 0); await f.adapter.dispose();
+    assert.equal(f.bus.pendingCount("s"), 0); await assert.rejects(f.adapter.dispose(), { code: "result_unknown" });
   }
 });
 
@@ -132,7 +132,7 @@ test("invalid option and callback failure deny the original wait without grantin
     const binding = await f.adapter.newSession({ cwd: "/project", mcpServers: [] });
     await assert.rejects(f.adapter.prompt({ ...binding, prompt }), { code: "CAPABILITY_UNAVAILABLE" });
     assert.equal(f.counts().effects, 0); assert.ok(f.decisions.every(item => item.decision === "deny"));
-    assert.equal(f.bus.pendingCount("s"), 0); await f.adapter.dispose();
+    assert.equal(f.bus.pendingCount("s"), 0); await assert.rejects(f.adapter.dispose(), { code: "result_unknown" });
   }
 });
 
@@ -164,7 +164,8 @@ test("stale original binding cannot authorize even when the client selects allow
   });
   const binding = await f.adapter.newSession({ cwd: "/project", mcpServers: [] });
   await assert.rejects(f.adapter.prompt({ ...binding, prompt }));
-  assert.equal(f.counts().effects, 0); assert.equal(f.bus.pendingCount("s"), 0); await f.adapter.dispose();
+  assert.equal(f.counts().effects, 0); assert.equal(f.bus.pendingCount("s"), 0);
+  await assert.rejects(f.adapter.dispose(), { code: "result_unknown" });
 });
 
 test("prepared capability and callback gates leave canPrompt false; original effect guard rejects abort after allow", async () => {
@@ -174,7 +175,9 @@ test("prepared capability and callback gates leave canPrompt false; original eff
     const binding = await f.adapter.newSession({ cwd: "/project", mcpServers: [] });
     if (mode === "abort-after-allow") await assert.rejects(f.adapter.prompt({ ...binding, prompt }));
     else assert.deepEqual(await f.adapter.prompt({ ...binding, prompt }), { stopReason: "end_turn" });
-    assert.equal(f.counts().effects, 0); assert.equal(f.bus.pendingCount("s"), 0); await f.adapter.dispose();
+    assert.equal(f.counts().effects, 0); assert.equal(f.bus.pendingCount("s"), 0);
+    if (mode === "abort-after-allow") await assert.rejects(f.adapter.dispose(), { code: "result_unknown" });
+    else await f.adapter.dispose();
   }
 });
 
@@ -192,7 +195,7 @@ test("cancellation during original reconnect never submits a later turn", async 
   adapter.initialize({ protocolVersion: 1 }); const binding = await adapter.newSession({ cwd: "/project", mcpServers: [] });
   const running = assert.rejects(adapter.prompt({ ...binding, prompt }), { code: "CAPABILITY_UNAVAILABLE" });
   await entered.promise; await adapter.cancel(binding); release.resolve(); await running;
-  assert.equal(submits, 0); await adapter.dispose();
+  assert.equal(submits, 0); await assert.rejects(adapter.dispose(), { code: "result_unknown" });
 });
 
 test("update failure invalidates a waiting permission callback before waiting for iterator EOF", async () => {
@@ -210,7 +213,7 @@ test("update failure invalidates a waiting permission callback before waiting fo
   await running;
   assert.equal(settled, true); assert.equal(f.counts().effects, 0);
   await assert.rejects(f.adapter.prompt({ ...binding, prompt }), { code: "result_unknown" });
-  await f.adapter.dispose();
+  await assert.rejects(f.adapter.dispose(), { code: "result_unknown" });
 });
 
 test("client cancelled outcome denies the original tool and requests exactly one run cancellation", async () => {
@@ -236,5 +239,6 @@ test("request consumed while the client waits cannot be revived by a late allow"
   await entered.promise; release.resolve(); await running;
   assert.equal(f.counts().effects, 0); assert.equal(f.bus.pendingCount("s"), 0);
   assert.ok(f.decisions.every(item => item.decision === "deny"));
-  await assert.rejects(f.adapter.prompt({ ...binding, prompt }), { code: "result_unknown" }); await f.adapter.dispose();
+  await assert.rejects(f.adapter.prompt({ ...binding, prompt }), { code: "result_unknown" });
+  await assert.rejects(f.adapter.dispose(), { code: "result_unknown" });
 });

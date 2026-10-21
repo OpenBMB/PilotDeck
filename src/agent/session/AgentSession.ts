@@ -327,7 +327,7 @@ export class AgentSession {
   }
 
   abort(reason?: string): void {
-    this.state.abortController.abort(reason);
+    this.state.abortController.abort(reason === "acp_cancel" ? new DOMException(reason, "AbortError") : reason);
     this.state.status = "aborted";
   }
 

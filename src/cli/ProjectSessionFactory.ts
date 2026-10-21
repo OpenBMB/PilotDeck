@@ -51,6 +51,8 @@ export type SessionA2AHostPort = Readonly<{
   execute(operation: SessionA2AOperation): Promise<SessionA2AOperationOutcome>;
   recover(input: Readonly<{
     consumer: A2ATerminalConsumer; source: A2AObservationSource; localRelease: LocalRelease;
+    /** Original saved binding for cold reads; never changes the live host binding. */
+    binding?: FrozenBinding;
   }>): Promise<A2AFiniteOutcome>;
 }>;
 export type ProjectSessionHandle = AgentHandle & Readonly<{ a2a?: SessionA2AHostPort }>;
@@ -534,9 +536,13 @@ function createSessionA2AHost(input: {
     },
     recover(request) {
       const captured = freezeA2AInput(structuredClone(request)); admit(captured.consumer);
+      const savedBinding = captured.binding ?? binding;
+      if (savedBinding.projectKey !== input.projectKey || savedBinding.sessionId !== input.sessionId) {
+        throw new Error("A2A recovery is outside the fixed host scope");
+      }
       const entry: Active = { controller: new AbortController(), task: Promise.resolve(), logged: new Set(),
         correlation: { sessionId: captured.consumer.sessionId, turnId: captured.consumer.turnId } };
-      return track(entry, () => input.finite.consumeA2AObservation({ writer: input.writer, binding,
+      return track(entry, () => input.finite.consumeA2AObservation({ writer: input.writer, binding: savedBinding,
         consumer: captured.consumer, localRelease: captured.localRelease,
         observationPersistence: { kind: "confirmed", source: captured.source } }));
     },

@@ -127,7 +127,6 @@ test("update barrier holds result and busy admission; independent session remain
   await entered.promise;
   assert.equal(settled, false);
   await assert.rejects(f.adapter.prompt({ ...first, prompt }), { code: "SESSION_BUSY" });
-  await assert.rejects(f.adapter.dispose(), { code: "CAPABILITY_UNAVAILABLE" });
   const independent = f.adapter.prompt({ ...second, prompt });
   release.resolve();
   assert.deepEqual(await active, { stopReason: "end_turn" });

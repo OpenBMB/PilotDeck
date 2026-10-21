@@ -31,6 +31,7 @@ import { commitTranscript } from "../runtime/context/CommitReceipt.js";
 import { createTurnObservation } from "../runtime/observation/TraceStore.js";
 import { snapshotCandidate } from "../../session/metadata/snapshotCandidate.js";
 import { commitLoopPluginStateHistory } from "../../session/plugins/LoopPluginStateHistory.js";
+import { isModelCleanupFailure } from "../../model/streaming/cleanupErrorSource.js";
 
 export type { HostTurnStage } from "./HostTurnUnitRuntime.js";
 
@@ -789,7 +790,7 @@ export class TurnRunner {
     if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
     const pending = this.pendingSessionTitle;
-    pending?.controller.abort("session_closed");
+    pending?.controller.abort(new DOMException("session_closed", "AbortError"));
     pending?.cleanup();
     this.disposePromise = (async () => {
       const errors: unknown[] = [];
@@ -879,8 +880,10 @@ export class TurnRunner {
           }
         })
         .catch((error: unknown) => {
-          logCaughtError("src/agent/turn/TurnRunner.ts:809 TurnRunner.maybeGenerateSessionTitle.pending", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId });
-          this.sessionTitleErrors.push(error);
+          const expectedCancellation = controller.signal.aborted && Object.is(error, controller.signal.reason)
+            && !(error instanceof AggregateError) && !isModelCleanupFailure(error);
+          logCaughtError("src/agent/turn/TurnRunner.ts:809 TurnRunner.maybeGenerateSessionTitle.pending", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId }, { expected: expectedCancellation });
+          if (!expectedCancellation) this.sessionTitleErrors.push(error);
         })
         .finally(() => {
           pending.completed = true;

@@ -122,7 +122,8 @@ test(`native title cancellation awaits model body cleanup with failure=${cleanup
     assert.deepEqual(h.order, []);
     cleanup.resolve();
     const error = await closing;
-    assert.ok(error instanceof AggregateError);
+    if (cleanupFails) assert.ok(error instanceof AggregateError);
+    else assert.equal(error, undefined);
     assert.equal(contains(error, cleanupError), cleanupFails);
     assert.equal(cleanupDone, true);
     assert.equal(body.locked, false);

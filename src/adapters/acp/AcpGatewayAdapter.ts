@@ -11,6 +11,7 @@ type CancelConfirmation = Awaited<ReturnType<NonNullable<Gateway["abortTurnWithC
 type ActivePrompt = { runId: string; promise: Promise<PromptResult>; started: boolean;
   submitted: boolean; finished: Promise<void>;
   cancelRequested: boolean; cancellation?: Promise<CancelConfirmation>;
+  projectionRejection?: Error; cleanupConfirmed?: boolean;
   permissions: Map<string, { controller: AbortController; task: Promise<void> }>;
   seenPermissions: Set<string>; permissionError?: Error };
 type Binding = { cwd: string; permissionPrompt: boolean; interaction?: InteractionConnectionBinding;
@@ -143,7 +144,7 @@ export class AcpGatewayAdapter {
     try { return await active.promise; }
     catch (error) {
       logCaughtError("acp.prompt.unresolved", error, "warn", { sessionId });
-      binding.uncertain = true;
+      if (!active.cleanupConfirmed || error !== active.projectionRejection) binding.uncertain = true;
       throw error;
     }
     finally {
@@ -173,6 +174,7 @@ export class AcpGatewayAdapter {
 
   private async cancelActive(sessionId: string, binding: Binding, active: ActivePrompt): Promise<void> {
     active.cancelRequested = true;
+    if (active.cleanupConfirmed) return;
     if (!active.started) return;
     if (!active.cancellation) {
       // Install before calling host code, which may synchronously reenter this adapter.
@@ -236,7 +238,7 @@ export class AcpGatewayAdapter {
           continue;
         }
         if (event.type === "permission_request") {
-          if (!canPrompt || problem || active.permissionError || active.cancelRequested) {
+          if (!canPrompt || problem || active.projectionRejection || active.permissionError || active.cancelRequested) {
             active.permissionError ??= failure("CAPABILITY_UNAVAILABLE", "Permission prompting is unavailable for this prepared session");
             try { await this.denyPermission(sessionId, binding, event.requestId); }
             catch (error) {
@@ -246,17 +248,23 @@ export class AcpGatewayAdapter {
           } else this.startPermission(sessionId, binding, active, event);
           continue;
         }
-        // Diagnostics remain a barrier: committed host success can precede delivery failure status.
+        // Routine host diagnostics carry no ACP content; terminal facts still decide the result.
+        if (event.type === "permission_denied" && canPrompt && active.seenPermissions.size) continue;
+        if (event.type === "agent_status" && (event.event === "hook_execution_started"
+          || event.event === "hook_execution_completed" && event.detail?.outcome === "success"
+          || event.event === "turn_continued" && event.detail?.reason === "next_turn")) continue;
         if (event.type === "error" || event.type === "agent_status") {
           problem ??= failure("result_unknown", "Gateway reported an error or unsupported status");
           cancelDelivery();
           continue;
         }
-        if (problem) continue;
+        if (problem || active.projectionRejection) continue;
         const projection = projectGatewayContent([event], cursor);
         if (projection.unmappable.length) {
-          problem = failure("CAPABILITY_UNAVAILABLE", projection.unmappable[0].reason);
-          cancelDelivery();
+          const rejection = failure("CAPABILITY_UNAVAILABLE", projection.unmappable[0].reason);
+          // A known unsupported artifact is an application refusal; drain the original turn.
+          if (event.type === "file_artifacts") active.projectionRejection = rejection;
+          else { problem = rejection; cancelDelivery(); }
           continue;
         }
         for (const update of projection.updates) {
@@ -271,16 +279,26 @@ export class AcpGatewayAdapter {
       }
     } catch (error) {
       logCaughtError("acp.prompt.consume", error, "warn", { sessionId, runId });
-      throw failure("result_unknown", "Gateway iteration or cleanup failed", problem ? new AggregateError([problem, error]) : error);
+      const refusal = problem ?? active.projectionRejection;
+      throw failure("result_unknown", "Gateway iteration or cleanup failed", refusal ? new AggregateError([refusal, error]) : error);
     }
     await this.stopPermissions(sessionId, binding, active);
     await Promise.all([...active.permissions.values()].map(pending => pending.task));
     problem ??= active.permissionError;
-    if (problem) throw problem;
+    if (problem) {
+      if (active.projectionRejection) throw failure("result_unknown", "Projection refused and host result is unresolved",
+        new AggregateError([active.projectionRejection, problem]));
+      throw problem;
+    }
     let cancellation: CancelConfirmation | undefined;
     if (active.cancellation) {
       try { cancellation = await active.cancellation; }
-      catch (error) { logCaughtError("acp.prompt.cancel", error, "warn", { sessionId, runId }); throw error; }
+      catch (error) {
+        logCaughtError("acp.prompt.cancel", error, "warn", { sessionId, runId });
+        if (active.projectionRejection) throw failure("result_unknown", "Projection refused and cancellation cleanup failed",
+          new AggregateError([active.projectionRejection, error]));
+        throw error;
+      }
       if (cancellation.sessionKey !== sessionId || cancellation.runId !== runId) {
         throw failure("result_unknown", "Cancellation confirmation identity does not match the prompt");
       }
@@ -288,10 +306,16 @@ export class AcpGatewayAdapter {
     }
     if (terminal?.resultType === "aborted" && ["aborted_streaming", "aborted_tools"].includes(terminal.finishReason)
       && !terminal.errors?.length && cancellation?.request === "requested" && cancellation.cleanup === "normal_path_completed") {
+      if (active.projectionRejection) { active.cleanupConfirmed = true; throw active.projectionRejection; }
       return { stopReason: "cancelled" };
     }
     if (!terminal || terminal.resultType !== "success" || terminal.finishReason !== "completed" || terminal.errors?.length) {
-      throw failure("result_unknown", "No confirmed normal host result; cancellation and timeout are unsupported");
+      throw failure("result_unknown", "No confirmed normal host result; cancellation and timeout are unsupported", active.projectionRejection);
+    }
+    if (active.projectionRejection) {
+      if (binding.uncertain) throw failure("result_unknown", "Projection refused without confirmed cancellation cleanup", active.projectionRejection);
+      active.cleanupConfirmed = true;
+      throw active.projectionRejection;
     }
     return { stopReason: "end_turn" };
   }
@@ -398,14 +422,15 @@ export class AcpGatewayAdapter {
       if (active) {
         const cancelling = this.cancelActive(sessionId, binding, active);
         const results = await Promise.allSettled([cancelling, active.promise, active.finished]);
-        for (const result of results) if (result.status === "rejected") {
+        for (const result of results) if (result.status === "rejected"
+          && !(active.cleanupConfirmed && result.reason === active.projectionRejection)) {
           logCaughtError("acp.connection.active_release", result.reason, "warn", { sessionId, runId: active.runId });
           failures.push(result.reason);
         }
-        safe = !active.submitted;
+        safe = !active.submitted || !binding.uncertain && active.cleanupConfirmed === true;
         if (active.submitted && results[0].status === "fulfilled" && active.cancellation) {
           const confirmation = await active.cancellation;
-          safe = confirmation.request === "requested" && confirmation.cleanup === "normal_path_completed";
+          safe = !binding.uncertain && confirmation.request === "requested" && confirmation.cleanup === "normal_path_completed";
         }
       }
       if (!safe) {
