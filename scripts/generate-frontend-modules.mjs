@@ -27,7 +27,7 @@ const DEFAULT_FRONTEND = {
 };
 const IMPLEMENTATION_FRONTENDS = {
   'staffdeck.portable-sop': 'staffdeck.sop',
-  'staffdeck.knowledge': 'knowledge-core',
+  'staffdeck.knowledge': 'staffdeck.knowledge',
   'knowledge-core': 'knowledge-core',
 };
 const MODULE_SOURCES = {
@@ -38,6 +38,7 @@ const MODULE_SOURCES = {
   'pilotdeck.model': 'modules/pilotdeck-model',
   'staffdeck.sop': 'modules/staffdeck-sop',
   'knowledge-core': 'modules/knowledge-core',
+  'staffdeck.knowledge': 'modules/staffdeck-knowledge',
   'pilotdeck.sop': 'modules/pilotdeck-sop',
   'fixture.knowledge-search': 'modules/fixture-knowledge-search',
   'agent.routing': 'modules/agent-routing',
@@ -64,7 +65,7 @@ const MODULE_SOURCES = {
 // Project binding can replace the disabled SOP/Knowledge slots after the
 // static profile has been generated. Include the public fallback adapters only
 // in builds that explicitly enable that runtime mode.
-const PROJECT_BINDING_FRONTENDS = ['staffdeck.sop', 'knowledge-core', 'pilotdeck.sop'];
+const PROJECT_BINDING_FRONTENDS = ['staffdeck.sop', 'staffdeck.knowledge', 'knowledge-core', 'pilotdeck.sop'];
 
 const LEGACY_BUSINESS_MODULES = [
   'agent.routing', 'agent.resident', 'agent.scheduling', 'channels.integrations',
@@ -101,7 +102,8 @@ export function selectFrontendModules(profile) {
       ?? (slot === 'sop' && binding?.hostAdapter === 'pilotdeck' ? 'pilotdeck.sop' : undefined)
       ?? IMPLEMENTATION_FRONTENDS[binding?.implementationId]
       ?? DEFAULT_FRONTEND[slot];
-    const id = requestedId === 'staffdeck.knowledge' ? 'knowledge-core' : requestedId;
+    const id = slot === 'knowledge' && binding?.contract === 'staffdeck.knowledge/v1' && !binding?.frontendModule
+      ? 'staffdeck.knowledge' : requestedId;
     if (!id || !MODULE_SOURCES[id]) {
       throw new Error(`No registered frontend implementation for ${slot}${binding?.implementationId ? ` (${binding.implementationId})` : ''}.`);
     }

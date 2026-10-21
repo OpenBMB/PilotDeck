@@ -300,7 +300,11 @@ class ExecutionService:
                         execution["status"] = "result_unknown"
                         self.save("executions", execution)
                         self.event(call["runId"], "result_unknown", {"callId": call["id"]})
-                        self.bubble(self.get("runs", call["runId"]), execution)
+                        run = self.get("runs", call["runId"])
+                        if run.get("cancelRequested"):
+                            self.refresh(run)
+                        else:
+                            self.bubble(run, execution)
                     else:
                         running.append(call)
             claimed = []
@@ -310,7 +314,7 @@ class ExecutionService:
                 if call["status"] != "queued":
                     continue
                 run = self.get("runs", call["runId"])
-                if run["status"] in TERMINAL:
+                if run["status"] in TERMINAL or run.get("cancelRequested"):
                     continue
                 same = [c for c in running if c["runId"] == run["id"]]
                 if len(same) >= run["concurrency"]:
@@ -326,8 +330,11 @@ class ExecutionService:
                 claimed.append({**call, "scope": run["scope"]})
             return claimed
 
-    def leased(self, call_id, token):
+    def leased(self, call_id, token, reconcile=False):
         call = self.get("calls", call_id)
+        if reconcile and call["lease"] and call["lease"]["token"] == token and (call["status"] == "running" or
+                (call["status"] == "result_unknown" and (call.get("error") or {}).get("code") == "SOP_LEASE_EXPIRED")):
+            return call
         if call["status"] != "running" or call["lease"]["token"] != token or call["lease"]["until"] <= self.now():
             fail("SOP_LEASE_STALE", "Call lease is no longer valid")
         return call
@@ -337,12 +344,12 @@ class ExecutionService:
             call = self.leased(call_id, token)
             call["lease"]["until"] = self.now() + 60
             self.save("calls", call)
-            return {"accepted": True}
+            return {"accepted": True, "cancelRequested": bool(self.get("runs", call["runId"]).get("cancelRequested"))}
 
     def submit(self, call_id, data):
         strict(data, {"requestId", "leaseToken", "status", "reply", "handoffText", "slotUpdates", "output", "nextNodeId", "foreach", "model", "usage", "error", "history"}, {"requestId", "leaseToken", "status"})
         def apply():
-            call = self.leased(call_id, data["leaseToken"])
+            call = self.leased(call_id, data["leaseToken"], reconcile=True)
             run = self.get("runs", call["runId"])
             execution = self.get("executions", call["executionId"])
             if data["status"] not in {"completed", "failed", "result_unknown"}:
@@ -360,7 +367,11 @@ class ExecutionService:
             execution["output"] = data.get("output")
             self.save("executions", execution)
             self.event(run["id"], "node_result", {"callId": call_id, "status": call["status"], "model": call["model"], "usage": data.get("usage")})
-            if data["status"] != "completed":
+            if run.get("cancelRequested"):
+                execution["status"] = data["status"]
+                self.save("executions", execution)
+                self.refresh(run)
+            elif data["status"] != "completed":
                 execution["status"] = data["status"]
                 self.save("executions", execution)
                 self.bubble(run, execution)
@@ -433,6 +444,14 @@ class ExecutionService:
 
     def refresh(self, run):
         roots = [e for e in self.rows("executions", run["id"]) if not e["parentCallId"]]
+        if run.get("cancelRequested"):
+            calls = self.rows("calls", run["id"])
+            status = "running" if any(c["status"] == "running" for c in calls) else "result_unknown" if any(c["status"] == "result_unknown" for c in calls) else "cancelled"
+            if run["status"] != status:
+                self.event(run["id"], "run_status", {"status": status})
+            run["status"] = status
+            self.save("runs", run)
+            return
         if run["status"] == "cancelled":
             return
         status = "running"
@@ -450,7 +469,7 @@ class ExecutionService:
             calls = self.rows("calls", run_id)
             attempts = self.rows("attempts", run_id)
             roots = [e for e in executions if not e["parentCallId"]]
-            return {"runId": run_id, "status": run["status"], "concurrency": run["concurrency"], "total": len(roots),
+            return {"runId": run_id, "status": run["status"], "cancelRequested": bool(run.get("cancelRequested")), "concurrency": run["concurrency"], "total": len(roots),
                     "counts": {s: sum(e["status"] == s for e in roots) for s in ["running", *sorted(TERMINAL)]},
                     "resultRef": f"/v4/runs/{run_id}/results",
                     "attempts": [{k: a.get(k) for k in ("id", "callId", "attempt", "status", "model", "error")} for a in attempts[offset:offset + limit]],
@@ -477,17 +496,20 @@ class ExecutionService:
         def apply():
             run = self.scoped(run_id, scope)
             if run["status"] not in TERMINAL:
-                run["status"] = "cancelled"
+                run["cancelRequested"] = True
                 self.save("runs", run)
                 for table in ("calls", "executions"):
                     for row in self.rows(table, run_id):
                         if row["status"] not in TERMINAL:
+                            if table == "calls" and row["status"] == "running":
+                                continue
+                            if table == "executions" and any(c["executionId"] == row["id"] and c["status"] == "running" for c in self.rows("calls", run_id)):
+                                continue
                             row["status"] = "cancelled"
                             self.save(table, row)
-                            if table == "calls" and row.get("lease"):
-                                self.archive_attempt(row)
-                self.event(run_id, "run_cancelled", {})
-            return {"runId": run_id, "status": run["status"]}
+                self.event(run_id, "run_cancel_requested", {})
+                self.refresh(run)
+            return {"runId": run_id, "status": run["status"], "cancelRequested": bool(run.get("cancelRequested"))}
         return self.mutate(scope, data["requestId"], {"runId": run_id, "operation": "cancel", **data}, apply)
 
     def retry(self, scope, run_id, data):
@@ -496,7 +518,7 @@ class ExecutionService:
             fail("SOP_V4_INVALID", "callIds must be a nonempty unique string array")
         def apply():
             run = self.scoped(run_id, scope)
-            if run["status"] == "cancelled":
+            if run["status"] == "cancelled" or run.get("cancelRequested"):
                 fail("SOP_RETRY_INVALID", "Cancelled runs cannot be retried")
             for call_id in data["callIds"]:
                 call = self.get("calls", call_id)
@@ -525,6 +547,8 @@ class ExecutionService:
         def apply():
             run = self.scoped(run_id, scope)
             call = self.get("calls", data["callId"])
+            if run.get("cancelRequested"):
+                fail("SOP_WAIT_CONFLICT", "Run cancellation has already been accepted")
             if call["runId"] != run_id or call["status"] != "waiting" or call["waitId"] != data["waitId"]:
                 fail("SOP_WAIT_CONFLICT", "Approval is no longer waiting")
             if call["node"]["assigneeUserId"] != data["subjectUserId"]:

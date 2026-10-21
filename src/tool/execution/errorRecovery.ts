@@ -8,6 +8,7 @@ export type ToolErrorFailureClass =
   | "switch_tool"
   | "ask_user"
   | "environment_issue"
+  | "result_unknown"
   | "retry_later";
 
 export type ToolErrorRecoveryAdvice = {
@@ -42,7 +43,9 @@ export function buildToolErrorRecovery(options: {
     }, options.message, options.details),
     salientEvidence: evidence,
   };
-  const avoidRetryReason = defaultAvoidRetryReason(options.code);
+  const avoidRetryReason = options.code === "result_unknown"
+    ? "The operation may already have taken effect. Confirm its outcome with the original owner before any replay."
+    : defaultAvoidRetryReason(options.code);
   if (avoidRetryReason) {
     advice.avoidRetryReason = avoidRetryReason;
   }
@@ -140,6 +143,7 @@ function classifyError(
   rawMessage: string,
   details?: Record<string, unknown>,
 ): ToolErrorFailureClass {
+  if (code === "result_unknown") return "result_unknown";
   if (toolName === "web_fetch") {
     const webFetchClass = classifyWebFetchError(code, rawMessage, details);
     if (webFetchClass) {
@@ -236,6 +240,12 @@ function baseNextActions(
   rawMessage: string,
   details?: Record<string, unknown>,
 ): string[] {
+  if (code === "result_unknown") {
+    return [
+      "Query the original owner using the original operation identity or tool call evidence to confirm what took effect.",
+      "Do not replay the operation while its outcome is unknown; report the uncertainty if the owner cannot confirm it.",
+    ];
+  }
   if (toolName === "web_fetch") {
     const actions = webFetchNextActions(code, details);
     if (actions.length > 0) {

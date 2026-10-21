@@ -333,7 +333,7 @@ export function validateAgentProjectSessionLoadResult(
   transcript: AgentTranscriptWriter,
   expected: ProjectSessionLoadScope,
 ): ProjectSessionLoadResult {
-  validateSessionHistory(result, expected.sessionId);
+  const recovery = validateAgentProjectSessionRecovery(result, transcript, expected.sessionId);
   if (result.entries.length === 0 || result.diagnostics.some(item => item.code === "transcript_missing")) {
     throw Object.assign(new Error("Cannot load a session without existing durable history."), { code: "session_not_found" });
   }
@@ -344,8 +344,18 @@ export function validateAgentProjectSessionLoadResult(
     || scope.projectRoot !== resolve(expected.projectRoot) || scope.workspaceCwd !== resolve(expected.workspaceCwd))) {
     throw Object.assign(new Error("Session load requires matching original project and workspace scope."), { code: "session_scope_mismatch" });
   }
+  return recovery;
+}
+
+/** Classify original session work without requiring newer host scope metadata. */
+export function validateAgentProjectSessionRecovery(
+  result: SessionPersistenceReadResult,
+  transcript: AgentTranscriptWriter,
+  sessionId: string,
+): ProjectSessionLoadResult {
+  validateSessionHistory(result, sessionId);
   // The existing ledger validates identity and terminal transitions; this view only classifies unresolved work.
-  new SessionAgentLoopOperationLedger({ sessionId: expected.sessionId, transcript, restoredEntries: result.entries });
+  new SessionAgentLoopOperationLedger({ sessionId, transcript, restoredEntries: result.entries });
   const domain = validateSessionDomainLog(result.entries);
   const unresolved: ProjectSessionLoadUnresolved[] = [];
   for (const [id, turn] of domain.turns) {

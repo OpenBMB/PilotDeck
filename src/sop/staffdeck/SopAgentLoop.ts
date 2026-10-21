@@ -251,9 +251,14 @@ export class SopAgentLoop implements AgentLoopRunner {
       } });
   }
 
-  async dispose(): Promise<void> {
-    await this.nodeSessions.dispose();
-    await this.runner.dispose?.();
+  private disposal?: Promise<void>;
+  dispose(): Promise<void> {
+    return this.disposal ??= (async () => {
+      const errors: unknown[] = [];
+      try { await this.nodeSessions.dispose(); } catch (error) { errors.push(error); }
+      try { await this.runner.dispose?.(); } catch (error) { errors.push(error); }
+      if (errors.length) throw new AggregateError(errors, "Failed to dispose SOP agent loop");
+    })();
   }
 
   private contextSessionId(parentSessionId: string): string {

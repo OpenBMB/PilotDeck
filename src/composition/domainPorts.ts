@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PluginSkillContribution } from "../extension/plugins/runtime/PluginRuntime.js";
 import type {
   SkillAddressInput,
@@ -118,7 +119,7 @@ export function createKnowledgeModulePort(binding: ExternalModuleBinding): Knowl
       if (!binding.methods.includes(operation)) throw protocolFailure(`Knowledge operation '${operation}' is not declared.`);
       const response = await client.call({
         runId: "knowledge",
-        operationId: "knowledge",
+        operationId: `knowledge-${operation}-${randomUUID()}`,
         requestId: `knowledge-${operation}-${++sequence}`,
         module: "knowledge",
         payload: { operation, input, ...(currentKnowledgeAuthority() ? { authorityContext: currentKnowledgeAuthority() } : {}) },

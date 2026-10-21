@@ -14,14 +14,34 @@ export class SopExecutionClient {
     private readonly timeoutMs = 30_000) {}
 
   async request<T = SopJson>(path: string, scope?: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-    const response = await fetch(new URL(path, this.endpoint), {
+    const url = new URL(path, this.endpoint);
+    const serialized = body === undefined ? undefined : JSON.stringify(body);
+    signal?.throwIfAborted();
+    const mutation = body !== undefined && path !== "/v4/preflight";
+    const payload = body && typeof body === "object" ? body as SopJson : {};
+    let response: Response, value: { error?: { code: string; message: string; details?: unknown } };
+    try {
+      response = await fetch(url, {
       method: body === undefined ? "GET" : "POST",
       headers: { authorization: `Bearer ${this.token}`, "content-type": "application/json", ...(scope ? { "x-sop-scope": scope } : {}) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(serialized === undefined ? {} : { body: serialized }),
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs),
-    });
-    const value = await response.json() as { error?: { code: string; message: string } };
-    if (!response.ok) throw Object.assign(new Error(value.error?.message ?? `SOP HTTP ${response.status}`), { code: value.error?.code ?? "SOP_HTTP_ERROR" });
+      });
+      value = await response.json();
+    } catch (error) {
+      if (!mutation) throw error;
+      const runId = /^\/v4\/runs\/([a-f0-9]{32})(?:\/|$)/.exec(path)?.[1];
+      const operation = path === "/v4/runs" ? "run_sop" : path.endsWith("/cancel") ? "sop_cancel"
+        : path.endsWith("/retry") ? "sop_retry" : path.endsWith("/resume") ? "sop_resume_execution" : path;
+      throw Object.assign(new Error("SOP command result is unknown; reconcile the original operation.", { cause: error }), {
+        code: "RESULT_UNKNOWN", outcome: "result_unknown", retryability: "unsafe", retryable: false,
+        details: { outcome: "result_unknown", operation, operationId: payload.requestId, requestId: payload.requestId,
+          ...(runId ? { runId } : {}), ...(scope ? { scope } : {}),
+          recovery: { action: "query_original_operation", requestId: payload.requestId, ...(runId ? { runId } : {}) } },
+      });
+    }
+    if (!response.ok) throw Object.assign(new Error(value.error?.message ?? `SOP HTTP ${response.status}`), {
+      code: value.error?.code ?? "SOP_HTTP_ERROR", details: value.error?.details });
     return value as T;
   }
 

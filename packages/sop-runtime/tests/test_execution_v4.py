@@ -101,14 +101,18 @@ class ExecutionTests(unittest.TestCase):
         next_call = self.service.claim("new-host")[0]
         self.assertNotEqual(call["id"], next_call["id"])
         with self.assertRaises(SopCoreError):
-            self.finish(call)
-        with self.assertRaises(SopCoreError):
             self.service.retry("project", run, {"requestId": "bad-retry", "callIds": [call["id"]]})
+        with self.assertRaises(SopCoreError):
+            self.finish(call, leaseToken="wrong-token")
+        self.finish(call, output={"late": "confirmed"})
+        self.assertEqual(self.service.get("calls", call["id"])["result"]["output"], {"late": "confirmed"})
         with self.assertRaises(SopCoreError):
             self.service.status("other-project", run)
         self.service.cancel("project", run, {"requestId": "cancel"})
         self.assertEqual(self.service.claim("host"), [])
-        self.assertEqual(self.service.status("project", run)["status"], "cancelled")
+        self.assertEqual(self.service.status("project", run)["status"], "running")
+        self.finish(next_call, status="result_unknown")
+        self.assertEqual(self.service.status("project", run)["status"], "result_unknown")
 
     def test_subflow_mapping_handoff_node_identity_and_model(self):
         self.publish(definition("parent", [{"node_id": "sub", "type": "subflow", "subSop": {"sopId": "leaf", "version": "1"},
@@ -199,11 +203,14 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaises(SopCoreError):
             self.start(requestId="too-deep", sopId="depth-7")
         call = self.service.claim("host")[0]
-        self.service.cancel("project", run, {"requestId": "cancel"})
-        self.service.cancel("project", run, {"requestId": "cancel"})
-        self.assertTrue(all(c["status"] == "cancelled" for c in self.service.rows("calls", run)))
-        with self.assertRaises(SopCoreError):
-            self.finish(call)
+        cancelled = self.service.cancel("project", run, {"requestId": "cancel"})
+        self.assertEqual(cancelled, self.service.cancel("project", run, {"requestId": "cancel"}))
+        self.assertEqual(cancelled["status"], "running")
+        self.assertTrue(all(c["status"] == ("running" if c["id"] == call["id"] else "cancelled")
+                            for c in self.service.rows("calls", run)))
+        self.finish(call)
+        self.assertEqual(self.service.status("project", run)["status"], "cancelled")
+        self.assertEqual(self.service.claim("host"), [])
         failed_run = self.start(requestId="failed")
         failed = self.service.claim("host")[0]
         self.finish(failed, status="failed")

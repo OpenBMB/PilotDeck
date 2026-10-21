@@ -50,6 +50,13 @@ export function createSopNodeExecutor(options: {
         metadata: { sopRunId: call.runId, sopCallId: call.id, sopAttempt: call.attempt },
       })) {
         if (event.type === "turn_completed") {
+          if (event.result.type !== "success") {
+            result = { status: "result_unknown", model,
+              usage: event.result.usage, error: { code: "SOP_HOST_TURN_NOT_SUCCESSFUL",
+                message: `Node host turn ended with ${event.result.type}`,
+                hostType: event.result.type, stopReason: event.result.stopReason, errors: event.result.errors } };
+            continue;
+          }
           const raw = event.result.structuredOutput;
           let value = raw;
           if (typeof raw === "string") { try { value = JSON.parse(raw); } catch { /* Invalid results fail below. */ } }
@@ -59,7 +66,7 @@ export function createSopNodeExecutor(options: {
           }
         }
       }
-      if (!result) return { status: "failed", model, error: { code: "SOP_NODE_RESULT_REQUIRED", message: "Node ended without structured_output" } };
+      if (!result) return { status: "result_unknown", model, error: { code: "SOP_NODE_RESULT_REQUIRED", message: "Node ended without a confirmed structured result" } };
       return result;
     } finally {
       signal.removeEventListener("abort", abort);

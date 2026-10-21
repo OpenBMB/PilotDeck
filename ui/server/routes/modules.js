@@ -17,6 +17,7 @@ import { createStaffDeckCopyRouter, verifyStaffDeckKnowledgeBinding } from './st
 import { createKnowledgeCoreRouter } from './knowledge-core.js';
 import { createKnowledgeCapabilitiesRouter } from './knowledge-capabilities.js';
 import { knowledgeCoreRequest, knowledgeCoreCapabilities } from '../../../src/composition/knowledgeCoreOperations.mjs';
+import { isKnowledgeMutation, knowledgeRequestOutcome, sendKnowledgeRequestError } from '../knowledge-request-outcome.js';
 import { applyProjectBinding, refreshProjectBinding } from '../../../src/pilot/staffdeck/projectBinding.js';
 import { registeredProjectDirectory } from '../projects.js';
 
@@ -26,18 +27,23 @@ async function independentKnowledgeCall(req, res, binding, operation, input) {
   if (!binding.pilotDeckUserId || String(req.user?.id ?? '') !== String(binding.pilotDeckUserId)) {
     return res.status(403).json({ detail: 'Knowledge host user is not bound' });
   }
+  let unknown;
   try {
     const bearer = binding.credentialEnv ? process.env[binding.credentialEnv]?.trim() : undefined;
     if (binding.credentialEnv && !bearer) return res.status(503).json({ detail: 'Knowledge credential is unavailable' });
-    const capabilities = await knowledgeCoreCapabilities(binding, fetch, moduleUpstreamSignal(req.moduleRequestSignal, Number(binding.timeoutMs) || 120000));
+    const signal = moduleUpstreamSignal(req.moduleRequestSignal, Number(binding.timeoutMs) || 120000);
+    const capabilities = await knowledgeCoreCapabilities(binding, fetch, signal);
     const request = knowledgeCoreRequest(operation, input || {}, {
       ...binding, methods: binding.methods || ['query', 'resolve_citation'],
       readOnly: binding.readOnly === true || process.env.PILOTDECK_MODULE_ADMIN === '0',
     }, capabilities);
+    const payload = request.body === undefined ? undefined : JSON.stringify(request.body);
+    signal?.throwIfAborted();
+    if (isKnowledgeMutation(operation)) unknown = knowledgeRequestOutcome(operation, input);
     const response = await fetch(request.url, {
       method: request.method, headers: { 'content-type': 'application/json', ...(bearer ? { authorization: 'Bearer ' + bearer } : {}) },
-      body: request.body === undefined ? undefined : JSON.stringify(request.body),
-      signal: moduleUpstreamSignal(req.moduleRequestSignal, Number(binding.timeoutMs) || 120000),
+      body: payload,
+      signal,
     });
     let result = response.headers.get('content-type')?.includes('application/zip')
       ? { filename: 'knowledge.okf.zip', content_base64: Buffer.from(await response.arrayBuffer()).toString('base64') }
@@ -48,7 +54,7 @@ async function independentKnowledgeCall(req, res, binding, operation, input) {
     }
     return res.status(response.status).json(response.ok ? { result } : result);
   } catch (error) {
-    return res.status(error.status || 503).json({ detail: error.status ? error.message : 'Knowledge service unavailable' });
+    return sendKnowledgeRequestError(res, error, unknown);
   }
 }
 const SLOTS = ['agentLoop', 'skills', 'tools', 'context', 'modelProvider', 'sop', 'knowledge'];

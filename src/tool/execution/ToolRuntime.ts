@@ -441,7 +441,10 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
         isInterrupt: normalized.code === "tool_aborted",
       });
       this.eventEmitter?.({ type: "post_tool_execute", sessionId: context.sessionId, turnId: context.turnId, toolCallId: call.id, toolName: tool.name, success: false });
-      const result = this.createErrorResult(call.id, tool.name, normalized.code, normalized.message, startedAt, context, normalized.details);
+      const details = normalized.code === "result_unknown"
+        ? { ...normalized.details, toolCallId: call.id, sessionId: context.sessionId, turnId: context.turnId }
+        : normalized.details;
+      const result = this.createErrorResult(call.id, tool.name, normalized.code, normalized.message, startedAt, context, details);
       await this.recordToolAudit(result, context, startedAtDate);
       return result;
     }

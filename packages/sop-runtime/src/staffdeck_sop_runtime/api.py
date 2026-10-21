@@ -230,7 +230,7 @@ def _run(store: SqliteStore, envelope: Envelope, session_id: str, operation_name
         with store.transaction():
             replay = store.get_request(session_id, envelope.idempotencyKey or envelope.requestId, input)
             if replay is not None:
-                return JSONResponse(replay)
+                return JSONResponse({**replay, "requestId": envelope.requestId})
             if store.read(session_id) is not None:
                 store.features.check_definition(store.session_definition(session_id))
             result = operation()

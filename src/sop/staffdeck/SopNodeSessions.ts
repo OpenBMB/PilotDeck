@@ -1,6 +1,8 @@
 import { AgentSession, createAgentSessionStateFromReplay } from "../../agent/session/AgentSession.js";
 import { TurnRunner, type AgentLoopRunner } from "../../agent/turn/TurnRunner.js";
-import { createSubagentProjectSessionStorage, type AgentProjectSessionStorage } from "../../session/storage/ProjectSessionStorage.js";
+import { createSubagentProjectSessionStorage, validateAgentProjectSessionRecovery,
+  type AgentProjectSessionStorage } from "../../session/storage/ProjectSessionStorage.js";
+import { AgentLoopResultUnknownError } from "../../agent/modules/transport/operationLedger.js";
 import { replayTranscriptEntries } from "../../session/transcript/TranscriptReplay.js";
 import { AgentSessionEventRecorder } from "../../agent/session/AgentSessionEventRecorder.js";
 import { createDurableContextRuntime, unwrapDurableContextRuntime } from "../../agent/modules/context/durableContextRuntime.js";
@@ -16,10 +18,19 @@ export function sopNodeSessionId(parentSessionId: string, skillId: string, nodeI
   return `${parentSessionId}:sop-node:${encodeURIComponent(skillId)}:${encodeURIComponent(nodeId)}`;
 }
 
+type SopNodeSessionRuntime = {
+  session: AgentSession;
+  storage: AgentProjectSessionStorage;
+  context?: AgentContextRuntime;
+  model?: ModelInvokerPort;
+  tools?: ToolPort;
+};
+
 /** Each node owns an AgentSession, sequenced event runtime and durable transcript. */
 export class SopNodeSessions {
-  private readonly sessions = new Map<string, { session: AgentSession; storage: AgentProjectSessionStorage;
-    context?: AgentContextRuntime; model?: ModelInvokerPort; tools?: ToolPort }>();
+  private readonly sessions = new Map<string, SopNodeSessionRuntime>();
+  private readonly creating = new Map<string, Promise<SopNodeSessionRuntime>>();
+  private disposePromise?: Promise<void>;
 
   constructor(private readonly options: {
     cwd: string;
@@ -31,22 +42,38 @@ export class SopNodeSessions {
     auditRecorder?: PilotDeckToolAuditRecorder;
   }) {}
 
-  async get(parentSessionId: string, skillId: string, nodeId: string) {
+  get(parentSessionId: string, skillId: string, nodeId: string): Promise<SopNodeSessionRuntime> {
+    if (this.disposePromise) return Promise.reject(new Error("SOP node sessions are disposing or disposed."));
     const sessionId = sopNodeSessionId(parentSessionId, skillId, nodeId);
     const existing = this.sessions.get(sessionId);
-    if (existing) return existing;
+    if (existing) return Promise.resolve(existing);
+    const pending = this.creating.get(sessionId);
+    if (pending) return pending;
+    const creation = this.create(parentSessionId, skillId, nodeId, sessionId);
+    this.creating.set(sessionId, creation);
+    void creation.then(() => this.creating.delete(sessionId), () => this.creating.delete(sessionId));
+    return creation;
+  }
+
+  private async create(parentSessionId: string, skillId: string, nodeId: string, sessionId: string): Promise<SopNodeSessionRuntime> {
     const sidechainId = sopNodeSidechainId(skillId, nodeId);
     const storage = this.options.storage?.createSidechainStorage({ sessionId, subagentId: sidechainId })
       ?? createSubagentProjectSessionStorage({ projectRoot: this.options.cwd, pilotHome: this.options.stateRoot,
         parentSessionId, sessionId, sidechainId });
     try {
       const restored = await storage.restore();
+      const recovery = validateAgentProjectSessionRecovery(restored, storage.transcript, sessionId);
+      if (!recovery.canContinue) {
+        throw Object.assign(new AgentLoopResultUnknownError("SOP node history contains unresolved execution; reconcile the original operation before continuing."),
+          { sessionId, unresolved: recovery.unresolved });
+      }
       const replay = replayTranscriptEntries(restored.entries);
       if (!replay.metadata.parentSessionId) {
         await storage.transcript.recordSessionMetadata(sessionId, "sop-node-created", { parentSessionId });
       } else if (replay.metadata.parentSessionId !== parentSessionId) {
         throw new Error("SOP_NODE_PARENT_MISMATCH");
       }
+      if (this.disposePromise) throw new Error("SOP node sessions are disposing or disposed.");
       const eventRecorder = new AgentSessionEventRecorder(storage.transcript, { restoredEntries: restored.entries });
       const context = this.options.context ? createDurableContextRuntime(unwrapDurableContextRuntime(this.options.context), eventRecorder) : undefined;
       const model = this.options.ports ? createDurableModelInvokerPort(this.options.ports.model, eventRecorder, sessionId) : undefined;
@@ -82,12 +109,26 @@ export class SopNodeSessions {
     }
   }
 
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
+    this.disposePromise ??= this.finishDispose();
+    return this.disposePromise;
+  }
+
+  private async finishDispose(): Promise<void> {
+    // Creation owns rollback until it publishes a node; drain it before releasing the tree.
+    await Promise.allSettled(this.creating.values());
+    const errors: unknown[] = [];
     for (const { session, storage } of this.sessions.values()) {
-      await session.dispose();
-      await storage.dispose();
+      for (const dispose of [() => session.dispose(), () => storage.dispose()]) {
+        try { await dispose(); }
+        catch (error) {
+          logLoopCatch("sop-node-session:dispose", error, "warn", { sessionId: session.sessionId });
+          errors.push(error);
+        }
+      }
     }
     this.sessions.clear();
+    if (errors.length) throw new AggregateError(errors, "Failed to dispose SOP node sessions.");
   }
 }
 

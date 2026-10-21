@@ -1,11 +1,13 @@
 import express from 'express';
 import { moduleUpstreamSignal } from '../module-request-abort.js';
 import { knowledgeCoreRestRequest, knowledgeCoreCapabilities } from '../../../src/composition/knowledgeCoreOperations.mjs';
+import { isKnowledgeMutation, knowledgeRequestOutcome, sendKnowledgeRequestError } from '../knowledge-request-outcome.js';
 
 /** A KM binding owns its spaces and credentials; browser input never selects identity. */
 export function createKnowledgeCoreRouter({ loadConfig, fetchImpl = fetch }) {
   const router = express.Router();
   router.use(async (req, res) => {
+    let unknown;
     try {
       const binding = loadConfig(req)?.modules?.knowledge;
       const bearer = binding?.credentialEnv ? process.env[binding.credentialEnv]?.trim() : binding?.bearer;
@@ -18,7 +20,8 @@ export function createKnowledgeCoreRouter({ loadConfig, fetchImpl = fetch }) {
       if (binding.credentialEnv && !bearer) return res.status(503).json({ detail: 'Knowledge credential is unavailable' });
       const spaces = Array.isArray(binding.spaces) ? binding.spaces : [];
       const allowed = new Set(spaces.map(row => row.id).filter(id => typeof id === 'string' && id));
-      const capabilities = await knowledgeCoreCapabilities(binding, fetchImpl, moduleUpstreamSignal(req.moduleRequestSignal, Number(binding.timeoutMs) || 120_000));
+      const signal = moduleUpstreamSignal(req.moduleRequestSignal, Number(binding.timeoutMs) || 120_000);
+      const capabilities = await knowledgeCoreCapabilities(binding, fetchImpl, signal);
       if (req.method === 'GET' && req.path === '/configuration') return res.json(capabilities);
       if (capabilities.modules.spaces && !allowed.size) return res.status(503).json({ detail: 'Knowledge spaces are not configured' });
       const body = !['GET', 'HEAD'].includes(req.method) && req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? { ...req.body } : undefined;
@@ -31,11 +34,14 @@ export function createKnowledgeCoreRouter({ loadConfig, fetchImpl = fetch }) {
           ...binding, methods: binding.methods || ['query', 'resolve_citation'],
           readOnly: binding.readOnly === true || process.env.PILOTDECK_MODULE_ADMIN === '0',
         }, capabilities);
+      const payload = request.body === undefined ? undefined : JSON.stringify(request.body);
+      signal?.throwIfAborted();
+      if (isKnowledgeMutation(request.operation)) unknown = knowledgeRequestOutcome(request.operation, { ...Object.fromEntries(query), ...body, path: req.path });
       const response = await fetchImpl(request.url, {
         method: request.method,
         headers: { 'content-type': 'application/json', ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
-        body: request.body === undefined ? undefined : JSON.stringify(request.body),
-        signal: moduleUpstreamSignal(req.moduleRequestSignal, Number(binding.timeoutMs) || 120_000),
+        body: payload,
+        signal,
       });
       if (request.operation === 'list_spaces' && response.ok) {
         const rows = await response.json();
@@ -56,7 +62,7 @@ export function createKnowledgeCoreRouter({ loadConfig, fetchImpl = fetch }) {
       return res.status(response.status).send(Buffer.from(await response.arrayBuffer()));
     } catch (error) {
       if (res.destroyed || req.moduleRequestSignal?.aborted) return;
-      return res.status(error.status || 503).json({ detail: error.status ? error.message : 'Knowledge service unavailable' });
+      return sendKnowledgeRequestError(res, error, unknown);
     }
   });
   return router;

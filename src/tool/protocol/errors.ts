@@ -6,6 +6,7 @@ export type PilotDeckToolErrorCode =
   | "permission_cancelled"
   | "permission_required"
   | "tool_execution_failed"
+  | "result_unknown"
   | "tool_aborted"
   | "tool_timeout"
   | "result_too_large"
@@ -22,6 +23,7 @@ export type PilotDeckToolError = {
   message: string;
   cause?: unknown;
   details?: Record<string, unknown>;
+  outcome?: "result_unknown";
 };
 
 export class PilotDeckToolRuntimeError extends Error {
@@ -41,10 +43,23 @@ export function toolError(
   message: string,
   details?: Record<string, unknown>,
 ): PilotDeckToolError {
-  return { code, message, details };
+  return { code, message, details, ...(code === "result_unknown" ? { outcome: "result_unknown" as const } : {}) };
 }
 
 export function normalizeToolError(error: unknown): PilotDeckToolError {
+  if (error && typeof error === "object") {
+    const value = error as { code?: unknown; outcome?: unknown; details?: unknown; message?: unknown };
+    const details = value.details && typeof value.details === "object" && !Array.isArray(value.details)
+      ? value.details as Record<string, unknown> : undefined;
+    if (value.outcome === "result_unknown" || details?.outcome === "result_unknown"
+      || ["result_unknown", "RESULT_UNKNOWN", "AGENT_LOOP_RESULT_UNKNOWN"].includes(String(value.code))) {
+      return toolError("result_unknown", typeof value.message === "string" ? value.message : "Tool execution outcome is unknown.", {
+        ...details,
+        ...(typeof value.code === "string" ? { sourceCode: value.code } : {}),
+        outcome: "result_unknown",
+      });
+    }
+  }
   if (error instanceof PilotDeckToolRuntimeError) {
     return toolError(error.code, error.message, error.details);
   }

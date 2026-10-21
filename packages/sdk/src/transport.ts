@@ -55,7 +55,7 @@ export type GatewayTransportClient = {
 export type GatewayTransportNotification = { name: string; payload?: unknown };
 export type GatewayTransportNotificationListener = (notification: GatewayTransportNotification) => void;
 
-type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
+type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>; unknown?: Record<string, unknown> };
 
 export class GatewayTransport {
   private socket?: SocketLike;
@@ -172,10 +172,12 @@ export class GatewayTransport {
 
   request(method: string, params: unknown): Promise<unknown> {
     const id = randomUUID();
+    const unknown = sopMutationDetails(method, params);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new PilotDeckError({ code: "timeout", message: `Gateway request timed out: ${method}`, requestId: id, retryable: true })); }, method === "sop_execution" ? Math.max(75_000, this.options.requestTimeoutMs ?? 30_000) : this.options.requestTimeoutMs ?? 30_000);
-      this.pending.set(id, { resolve, reject, timer });
-      try { this.send({ type: "request", id, method, params }); }
+      const timer = setTimeout(() => { this.pending.delete(id); reject(unknown ? unknownSopError(unknown) : new PilotDeckError({ code: "timeout", message: `Gateway request timed out: ${method}`, requestId: id, retryable: true })); }, method === "sop_execution" ? Math.max(75_000, this.options.requestTimeoutMs ?? 30_000) : this.options.requestTimeoutMs ?? 30_000);
+      const pending: Pending = { resolve, reject, timer };
+      this.pending.set(id, pending);
+      try { this.send({ type: "request", id, method, params }); pending.unknown = unknown; }
       catch (error) { logCaughtError("transport.GatewayTransport.request:176", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { requestId: id }); clearTimeout(timer); this.pending.delete(id); reject(error instanceof Error ? error : new Error(String(error))); }
     });
   }
@@ -263,7 +265,12 @@ export class GatewayTransport {
       }
       clearTimeout(pending.timer); this.pending.delete(frame.id);
       if (frame.ok) pending.resolve(frame.result);
-      else pending.reject(new PilotDeckError({ code: normalizeGatewayCode(frame.error.code), message: frame.error.message ?? "Gateway request failed.", details: frame.error.details }));
+      else {
+        const details = frame.error.details;
+        const requestId = details && typeof details === "object" && "requestId" in details && typeof details.requestId === "string"
+          ? details.requestId : undefined;
+        pending.reject(new PilotDeckError({ code: normalizeGatewayCode(frame.error.code), message: frame.error.message ?? "Gateway request failed.", details, requestId }));
+      }
       return;
     }
     if (frame.type === "event") {
@@ -301,12 +308,28 @@ export class GatewayTransport {
     const helloReject = this.helloReject;
     this.helloReject = undefined;
     helloReject?.(error);
-    for (const [id, pending] of this.pending) { clearTimeout(pending.timer); pending.reject(error); this.pending.delete(id); }
+    for (const [id, pending] of this.pending) { clearTimeout(pending.timer); pending.reject(pending.unknown ? unknownSopError(pending.unknown, error) : error); this.pending.delete(id); }
     for (const stream of this.streams.values()) stream.fail(error);
     this.streams.clear();
     this.lastSeq.clear();
     this.socket = undefined;
   }
+}
+
+function sopMutationDetails(method: string, params: unknown): Record<string, unknown> | undefined {
+  if (method !== "sop_execution" || !params || typeof params !== "object") return;
+  const value = params as { operation?: unknown; input?: Record<string, unknown> };
+  if (!["run_sop", "sop_cancel", "sop_retry", "sop_resume_execution"].includes(String(value.operation))) return;
+  const input = value.input ?? {};
+  return { outcome: "result_unknown", operation: value.operation, requestId: input.requestId,
+    ...(typeof input.runId === "string" ? { runId: input.runId } : {}),
+    recovery: { action: "query_original_operation", requestId: input.requestId,
+      ...(typeof input.runId === "string" ? { runId: input.runId } : {}) } };
+}
+
+function unknownSopError(details: Record<string, unknown>, cause?: Error): PilotDeckError {
+  return new PilotDeckError({ code: "result_unknown", message: "SOP command result is unknown; reconcile the original operation.",
+    requestId: typeof details.requestId === "string" ? details.requestId : undefined, details, retryable: false, cause });
 }
 
 export function mapError(error: unknown): PilotDeckError {
