@@ -169,7 +169,7 @@ export type ProjectRuntime = ProjectRuntimeResources & {
 
 export type ProjectRuntimeRegistryOptions = {
   a2aHostSelection?: A2AHostSelectionFactory;
-  sessionAdmission?(runtime: ProjectRuntime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission']>;
+  sessionAdmission?(runtime: ProjectRuntime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission'] | import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['pilotDeckAdmission']>;
   registerSessionExecution?: (sessionKey: string, handle: SessionExecutionHandle) => () => void;
   fallbackProjectRoot: string;
   pilotHome: string;
@@ -1548,7 +1548,8 @@ export class ProjectRuntimeRegistry {
         const fresh = await initializeAgentProjectSessionScope(storage, { sessionId: sessionKey, projectRoot: binding.projectKey, workspaceCwd: binding.projectKey });
         if (fresh) {
           const admission = await this.options.sessionAdmission?.(this.resolve(binding.projectKey));
-          if (admission) await storage.transcript.recordSessionMetadata(sessionKey, "host-admission", { staffDeckAdmission: admission });
+          if (admission) await storage.transcript.recordSessionMetadata(sessionKey, "host-admission",
+            "hostAdapter" in admission ? { pilotDeckAdmission: admission } : { staffDeckAdmission: admission });
         }
         return await write(storage);
       } finally { await storage.dispose(); }

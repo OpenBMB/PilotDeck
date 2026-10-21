@@ -6,6 +6,7 @@ export const slots = ['agentLoop', 'skills', 'tools', 'context', 'modelProvider'
 export type Slot = typeof slots[number];
 export type Binding = {
   enabled: boolean;
+  hostAdapter?: 'pilotdeck' | 'staffdeck';
   provider?: string;
   implementationId?: string;
   frontendModule?: string;
@@ -90,6 +91,7 @@ export type FrontendModule = {
   slot?: Slot;
   businessModuleId?: string;
   contract: string;
+  compatibleContracts?: string[];
   source?: 'pilotdeck' | 'staffdeck' | 'third-party' | 'fixture';
   frontendApiVersion?: string;
   /** Stable emitted marker used by composition build-exclusion verification. */

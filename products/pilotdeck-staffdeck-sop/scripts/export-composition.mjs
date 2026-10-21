@@ -6,9 +6,130 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { renderGeneratedEntrypoint } from "../../../scripts/generate-frontend-modules.mjs";
 import { resolveFrontendProfile } from "../../../scripts/frontend-profile.mjs";
+import { independentBinding, independentModelCredentialEnvs, prepareIndependent, rewriteIndependent, configureIndependentCompose } from './independent-services.mjs';
 
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const pilotdeckRoot = resolve(scriptDir, "../../..");
+const independentV4Readme = `# PilotDeck + SOP v4 + Independent KM
+
+The current deployment guide is DEPLOYMENT.zh-CN.md beside this README.
+It covers source deployment, Compose, external services, verification and backup.
+SOP_V4_BACKEND.zh-CN.md describes execution APIs, not a separate deployment.
+No StaffDeck checkout, backend or user database is required.
+
+To export another release from the matching source checkout, copy
+profiles/independent-v4-external.yaml, set model IDs and owner/space binding,
+and set deployment.mode to build for each service managed by Compose.
+Use agent.interactionProfile: interactive for browser permission prompts.
+
+\`\`\`sh
+export PILOTDECK_REAL_MODEL_BASE_URL=https://model.example.com/v1
+node products/pilotdeck-staffdeck-sop/scripts/export-composition.mjs \\
+  --profile /path/to/v4-profile.yaml \\
+  --knowledge-root /path/to/knowledge_core \\
+  --out /path/to/new-release
+\`\`\`
+
+KM image/external mode does not require --knowledge-root. Set compatible
+endpoints and credentials separately for external services; this deployment
+does not start, stop or back them up.
+
+In this export directory, fill all placeholders in .env before startup:
+
+\`\`\`sh
+cp .env.example .env
+chmod 600 .env
+docker compose -p pilotdeck-km-sop --env-file .env config --quiet
+docker compose -p pilotdeck-km-sop --env-file .env up -d --build
+docker compose -p pilotdeck-km-sop --env-file .env ps
+\`\`\`
+
+Use distinct model/API, SOP_V4_HOST_TOKEN, KM service and capability credentials.
+Register/login at http://127.0.0.1:3001 (or PILOTDECK_PORT). Only Web is exposed
+on loopback. Build/runtime profiles and login mode must agree; changing modules
+or model URL requires re-export and rebuild. Runtime keys stay in .env.
+
+Verify authenticated /api/modules/runtime, SOP /healthz and authenticated
+/v4/ready, KM /api/km/config and /health/ready. Import/query a real document
+and resolve its citation. Publish sop.definition/v4 via /v4/definitions and
+call run_sop, sop_wait and paginated sop_result through chat/Gateway/SDK.
+There is no separate SOP v4 management page. Health is not business acceptance.
+
+Stop writes and all managed services before backing up pilotdeck-home,
+sop-v4-data (/data/runtime.sqlite), knowledge-core-data (/data/knowledge.sqlite),
+project files, config and .env. Omit absent services; back up external data in
+its owning deployment. Never use down -v on persistent deployments. Restore
+matching host/profile/frontend, runtimes and compatible databases together.
+`;
+const independentReadme = `# Independent KM / SOP Deployment
+
+To export a new release, run from the matching PilotDeck source checkout with
+Node 22 and pnpm 10. Copy native-five-independent.yaml, set its model IDs and
+owner/space binding, then export to an empty directory:
+
+\`\`\`sh
+export PILOTDECK_REAL_MODEL_BASE_URL=https://model.example.com/v1
+node products/pilotdeck-staffdeck-sop/scripts/export-composition.mjs \\
+  --profile /path/to/km-sop.yaml \\
+  --knowledge-root /path/to/knowledge_core \\
+  --out /path/to/new-release
+\`\`\`
+
+The Knowledge source must include its UI, package-lock.json and uv.lock.
+Image/external KM modes do not require --knowledge-root. Move the complete
+export directory to the deployment host; it has no source-checkout dependency.
+Changing the model URL requires re-export so NO_PROXY includes the new host.
+
+Copy .env.example to .env (chmod 600) and fill model and service credentials.
+Generate distinct values for KM service, KM capability and SOP publication tokens.
+Never use these tokens as owner login credentials. Register the single owner in
+the Web UI on first start; the supplied profile binds Knowledge to owner ID 1.
+
+\`\`\`sh
+cp .env.example .env
+chmod 600 .env
+# Edit .env before starting. Keep the same project name across upgrades.
+docker compose -p pilotdeck-km-sop --env-file .env config --quiet
+docker compose -p pilotdeck-km-sop --env-file .env up -d --build
+docker compose -p pilotdeck-km-sop --env-file .env ps
+\`\`\`
+
+Open http://127.0.0.1:3001 (or PILOTDECK_PORT). KM/SOP stay internal.
+Build and runtime use the same module profile and normal login mode. Changing
+module selection requires re-export and rebuild. Model credentials remain runtime-only.
+
+Check PilotDeck /health and authenticated /api/modules/runtime. KM uses
+/health/ready and /api/km/config; SOP uses /healthz (v3/runtime ownership).
+Import a document, query it with a real model and resolve its citation. Publish
+an SOP in /sop with a pilotdeck:owner handoff, then resume from the logged-in
+owner chat and verify completion/retry. Health is not business acceptance.
+
+Stop writes before backup. Back up knowledge-core-data, sop-runtime-data and
+pilotdeck-home using consistent SQLite snapshots and preserve .env/config.
+Never run down -v on persistent deployments. Roll back matching host/frontend,
+KM and SOP releases and compatible databases together. Recreate containers
+without deleting volumes, then verify query/citation and SOP state persistence.
+
+\`\`\`sh
+mkdir -p backups/pre-upgrade
+docker compose -p pilotdeck-km-sop stop
+docker compose -p pilotdeck-km-sop cp knowledge-runtime:/data backups/pre-upgrade/knowledge
+docker compose -p pilotdeck-km-sop cp sop-runtime:/data backups/pre-upgrade/sop
+docker compose -p pilotdeck-km-sop cp pilotdeck:/root/.pilotdeck backups/pre-upgrade/host
+cp -R config backups/pre-upgrade/config
+cp .env backups/pre-upgrade/runtime.env
+chmod 600 backups/pre-upgrade/runtime.env
+docker compose -p pilotdeck-km-sop start
+\`\`\`
+
+For KM-only or SOP-only exports, omit backup commands for the absent service.
+For external services, back up their data in the owning deployment separately.
+The KM database is /data/knowledge.sqlite; SOP is /data/sop-runtime.sqlite.
+Do not restore an older runtime onto an incompatible upgraded database.
+
+External endpoints and prebuilt images must implement the same API and entrypoint
+contract as the independent images. They need separate release/network acceptance.
+`;
 const defaults = {
   staffdeckRoot: process.env.STAFFDECK_SOP_ROOT
     ?? process.env.STAFFDECK_ROOT
@@ -30,7 +151,7 @@ function logExportCatch(operation, error, level = "warn") {
 
 const options = parseArgs(process.argv.slice(2));
 if (options.help) {
-  console.log("Usage: node products/pilotdeck-staffdeck-sop/scripts/export-composition.mjs --profile /path/to/pilotdeck.yaml [--out /path/to/export] [--staffdeck-root /path/to/StaffDeck]");
+  console.log("Usage: node products/pilotdeck-staffdeck-sop/scripts/export-composition.mjs --profile /path/to/pilotdeck.yaml [--out /path/to/export] [--staffdeck-root /path/to/StaffDeck] [--knowledge-root /path/to/knowledge_core]");
   process.exit(options.help ? 0 : 2);
 }
 
@@ -48,6 +169,8 @@ await assertEmptyDirectory(output);
 await mkdir(output, { recursive: true });
 await copyPilotDeck(output);
 await writeGeneratedFrontend(output, profile);
+await prepareIndependent({ output, profile, profilePath, root: pilotdeckRoot,
+  knowledgeRoot: options.knowledgeRoot, copy: copyRequired });
 await copyStaffDeck(
   resolve(options.staffdeckRoot ?? defaults.staffdeckRoot),
   output,
@@ -70,7 +193,7 @@ function parseArgs(args) {
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index];
     if (argument === "--help" || argument === "-h") result.help = true;
-    else if (["--profile", "--out", "--staffdeck-root"].includes(argument)) {
+    else if (["--profile", "--out", "--staffdeck-root", "--knowledge-root"].includes(argument)) {
       const value = args[++index];
       if (!value) throw new Error(`${argument} requires a value.`);
       result[argument.slice(2).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase())] = value;
@@ -120,6 +243,8 @@ function materializeRuntimeReferences(profile) {
 }
 
 function readExternalModule(slot, value) {
+  const independent = independentBinding(slot, value);
+  if (independent) return independent;
   if (value === undefined || value === null) return undefined;
   if (!isRecord(value) || (value.enabled !== true && value.enabled !== false)) {
     throw new Error(`modules.${slot} must be a module binding with an explicit enabled flag.`);
@@ -176,6 +301,8 @@ function readExternalModule(slot, value) {
 }
 
 function readSopBinding(value) {
+  const independent = independentBinding('sop', value);
+  if (independent) return independent;
   if (value === undefined || value === null || (isRecord(value) && value.enabled === false)) return undefined;
   if (!isRecord(value) || value.enabled !== true) {
     throw new Error("modules.sop must be disabled or enabled.");
@@ -183,7 +310,9 @@ function readSopBinding(value) {
   const definitionsPath = requiredText(value, "definitionsPath", "sop");
   const defaultSopId = requiredText(value, "defaultSopId", "sop");
   if (value.provider === "staffdeck") {
-    return { kind: "legacy", ...value, definitionsPath, defaultSopId };
+    const { provider: _provider, ...portable } = value;
+    return readSopBinding({ ...portable, implementationId: "portable-sop",
+      contract: "sop.lifecycle/v3", transport: "sop-http-v3", endpoint: value.endpoint ?? "http://sop-runtime:8091", definitionsPath, defaultSopId });
   }
   if (value.provider !== undefined) {
     throw new Error("modules.sop.provider must be staffdeck or omitted for a protocol binding.");
@@ -191,13 +320,15 @@ function readSopBinding(value) {
   for (const field of ["implementationId", "contract", "transport", "endpoint"]) {
     requiredText(value, field, "sop");
   }
-  if (value.contract !== "sop.lifecycle/v2" || value.transport !== "sop-http-v2") {
+  if (!((value.contract === "sop.lifecycle/v2" && value.transport === "sop-http-v2")
+    || (value.contract === "sop.lifecycle/v3" && value.transport === "sop-http-v3"))) {
     throw new Error("Unsupported SOP contract or transport for this exporter.");
   }
-  const builtin = value.implementationId === "staffdeck.portable-sop";
+  const builtin = ["staffdeck.portable-sop", "portable-sop"].includes(value.implementationId);
   return {
     kind: "external",
     ...value,
+    ...(builtin ? { implementationId: "portable-sop", contract: "sop.lifecycle/v3", transport: "sop-http-v3", manifestPath: "/healthz" } : {}),
     definitionsPath,
     defaultSopId,
     ...(builtin
@@ -274,8 +405,9 @@ async function assertEmptyDirectory(path) {
 async function copyPilotDeck(output) {
   const destination = join(output, "pilotdeck");
   const entries = [
-    "Dockerfile", "docker-entrypoint.sh", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json",
+    "Dockerfile", ".dockerignore", "docker-entrypoint.sh", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json",
     "src", "scripts", "ui", "skills", "packages/sdk",
+    "apps/desktop/src/lightAppearance.ts", "apps/desktop/src/interfacePreferences.ts",
     "products/pilotdeck-staffdeck-sop/profiles/render-limited-20260928.mjs",
   ];
   for (const entry of entries) await copyRequired(join(pilotdeckRoot, entry), join(destination, entry));
@@ -294,7 +426,7 @@ async function writeGeneratedFrontend(output, profile) {
 async function copyStaffDeck(source, output, includeSop, includeKnowledge) {
   if (!includeSop && !includeKnowledge) return;
   const destination = join(output, "staffdeck");
-  await copyRequired(join(source, "backend"), join(destination, "backend"));
+  if (includeKnowledge) await copyRequired(join(source, "backend"), join(destination, "backend"));
   await copyRequired(join(source, "portable_sop"), join(destination, "portable_sop"));
   if (includeSop) {
     const dockerfile = join(destination, "portable_sop", "Dockerfile");
@@ -353,31 +485,56 @@ async function writeDeploymentFiles(output, profile, profilePath, assembly) {
   const deployment = structuredClone(profile);
   deployment.modules = structuredClone(profile.modules);
   await materializeDeploymentSources(output, profilePath, externalModules, sop);
-  if (sop) {
+  if (sop && !sop.independent) {
     const source = isAbsolute(sop.definitionsPath)
       ? sop.definitionsPath
       : resolve(dirname(profilePath), sop.definitionsPath);
     await copyRequired(source, join(output, "sops", "definition.yaml"));
+    if (sop.contract === "sop.lifecycle/v3") {
+      const definitions = YAML.parse(await readFile(source, "utf8"));
+      const bundle = Array.isArray(definitions) ? { sops: definitions }
+        : Array.isArray(definitions?.sops) ? definitions : { sops: [definitions] };
+      await writeFile(join(output, "sops", "definition.json"), JSON.stringify(bundle), "utf8");
+    }
     deployment.modules.sop = {
       ...deployment.modules.sop,
       ...(sop.kind === "legacy" ? { endpoint: "http://sop-runtime:8091" } : {}),
       definitionsPath: "/root/.pilotdeck/sops/definition.yaml",
     };
-  } else {
+  } else if (!sop) {
     delete deployment.modules.sop;
   }
   rewriteManagedBindings(deployment.modules, externalModules, sop);
+  rewriteIndependent(deployment);
+  if (sop?.independent) delete deployment.modules.sop.definitionsPath;
   await mkdir(join(output, "config"), { recursive: true });
   await mkdir(join(output, "sops"), { recursive: true });
   await writeFile(join(output, "config", "pilotdeck.yaml"), YAML.stringify(deployment), "utf8");
+  const independent = [...externalModules, sop].filter(row => row?.independent);
+  const buildProfile = { modules: deployment.modules, ...(deployment.frontend ? { frontend: deployment.frontend } : {}) };
+  await writeFile(join(output, 'pilotdeck/products/pilotdeck-staffdeck-sop/profiles/exported.yaml'), YAML.stringify(buildProfile));
   const needsKnowledgeSecret = externalModules.some((module) => module.builtin === "staffdeck-knowledge");
+  const extraModelCredentials = independent.length
+    ? independentModelCredentialEnvs(profile).filter(key => !['PILOTDECK_API_KEY', 'PILOTDECK_REAL_MODEL_API_KEY', 'PILOTDECK_REAL_MODEL_BASE_URL', 'PILOTDECK_PORT'].includes(key))
+      .map(key => `${key}=\n`).join('')
+    : '';
   await writeFile(
     join(output, ".env.example"),
-    `PILOTDECK_API_KEY=\nPILOTDECK_REAL_MODEL_API_KEY=\nPILOTDECK_REAL_MODEL_BASE_URL=\n${needsKnowledgeSecret ? "STAFFDECK_APP_SECRET=change-me\nSTAFFDECK_PYTHON_BASE_IMAGE=swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/python:3.11-slim\n" : ""}PILOTDECK_PORT=3001\n`,
+    `PILOTDECK_API_KEY=\nPILOTDECK_REAL_MODEL_API_KEY=\nPILOTDECK_REAL_MODEL_BASE_URL=\n${extraModelCredentials}${needsKnowledgeSecret ? "STAFFDECK_APP_SECRET=change-me\nSTAFFDECK_PYTHON_BASE_IMAGE=swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/python:3.11-slim\n" : ""}${independent.some(row => row.slot === 'knowledge') ? `${deployment.modules.knowledge.credentialEnv}=\n${deployment.modules.knowledge.capabilitiesCredentialEnv}=\n` : ''}${sop?.independent ? sop.contract === 'sop.lifecycle/v4' ? `${sop.credentialEnv}=\n` : 'SOP_RUNTIME_PUBLISH_TOKEN=\n' : ''}PILOTDECK_PORT=3001\n`,
     "utf8",
   );
-  await writeFile(join(output, "compose.yaml"), YAML.stringify(compose(sop, providerNoProxyHosts(profile), externalModules)), "utf8");
-  await writeFile(join(output, "README.md"), readme(sop, externalModules), "utf8");
+  const services = compose(sop, providerNoProxyHosts(profile), externalModules);
+  configureIndependentCompose(services, profile, independent);
+  await writeFile(join(output, "compose.yaml"), YAML.stringify(services), "utf8");
+  const currentIndependent = independent.length && (!sop || sop.contract === 'sop.lifecycle/v4');
+  if (currentIndependent) {
+    for (const name of ['DEPLOYMENT.zh-CN.md', 'SOP_V4_BACKEND.zh-CN.md',
+      'SOP_V4_DECOUPLED_ACCEPTANCE.zh-CN.md', 'SOP_V4_SOURCE_ACCEPTANCE.zh-CN.md', 'SOP_V4_ACCEPTANCE.zh-CN.md']) {
+      await copyRequired(join(pilotdeckRoot, 'products/pilotdeck-staffdeck-sop', name), join(output, name));
+    }
+  }
+  await writeFile(join(output, "README.md"), currentIndependent ? independentV4Readme
+    : independent.length ? independentReadme : readme(sop, externalModules), "utf8");
 }
 
 async function materializeDeploymentSources(output, profilePath, externalModules, sop) {
@@ -387,7 +544,7 @@ async function materializeDeploymentSources(output, profilePath, externalModules
   ];
   for (const entry of entries) {
     if (entry.deployment.mode !== "build") continue;
-    if (entry.deployment.context === "__staffdeck__") continue;
+    if (["__staffdeck__", "__independent__"].includes(entry.deployment.context)) continue;
     const source = resolve(dirname(profilePath), entry.deployment.context);
     await copyRequired(source, join(output, "modules", entry.slot));
   }
@@ -430,7 +587,7 @@ function compose(sop, providerHosts, externalModules) {
   const noProxy = [...sopHosts, ...externalHosts, ...managedHosts, ...providerHosts, "localhost", "127.0.0.1"]
     .filter(Boolean).join(",");
   const pilotdeck = {
-    build: { context: "./pilotdeck" }, image: "pilotdeck:exported",
+    build: { context: "./pilotdeck", args: { PILOTDECK_BUILD_PROFILE: 'products/pilotdeck-staffdeck-sop/profiles/exported.yaml' } }, image: "pilotdeck:exported",
     ports: ["${PILOTDECK_PORT:-3001}:3001"], restart: "unless-stopped",
     environment: {
       PILOT_HOME: "/root/.pilotdeck",
@@ -464,6 +621,9 @@ function compose(sop, providerHosts, externalModules) {
   }
   if (Object.keys(dependencies).length > 0) pilotdeck.depends_on = dependencies;
   const volumes = { "pilotdeck-home": {} };
+  if (managed.some(module => module.slot === "sop" && module.deployment.builtin === "staffdeck-sop")) {
+    volumes["sop-runtime-data"] = {};
+  }
   if (managed.some((module) => module.slot === "knowledge" && module.deployment.builtin === "staffdeck-knowledge")) {
     volumes["staffdeck-knowledge-data"] = {};
   }
@@ -493,6 +653,11 @@ function deploymentService(slot, deployment) {
     MODULE_IMPLEMENTATION_ID: `exported.${slot}`,
     MODULE_PORT: String(deployment.port),
   };
+  if (deployment.builtin === "staffdeck-sop") {
+    service.environment.SOP_RUNTIME_DB = "/data/sop-runtime.sqlite";
+    service.environment.SOP_DEFINITIONS_DIR = "/definitions";
+    service.volumes = ["sop-runtime-data:/data", "./sops:/definitions:ro"];
+  }
   if (deployment.builtin === "staffdeck-knowledge") {
     service.environment = {
       ...service.environment,
@@ -510,7 +675,7 @@ function deploymentService(slot, deployment) {
   }
   if (deployment.healthPath) {
     service.healthcheck = {
-      test: deployment.builtin?.startsWith("staffdeck-")
+      test: deployment.builtin?.startsWith("staffdeck-") || deployment.builtin?.startsWith('independent-')
         ? ["CMD", "python", "-c", `from urllib.request import urlopen; urlopen('http://localhost:${deployment.port}${deployment.healthPath}')`]
         : ["CMD-SHELL", `node -e "fetch('http://localhost:${deployment.port}${deployment.healthPath}').then((response) => { if (!response.ok) { console.error('[pilotdeck:warn] healthcheck.http'); process.exit(1); } }).catch(() => { console.error('[pilotdeck:warn] healthcheck.fetch'); process.exit(1); })"`],
       interval: "5s",

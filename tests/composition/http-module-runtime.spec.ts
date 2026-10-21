@@ -639,7 +639,7 @@ test("external Skill write disconnect after dispatch remains an unknown transpor
 test("external Knowledge import disconnect after dispatch remains an unknown transport outcome", async (t) => {
   let importCalls = 0;
   const server = createServer(async (request, response) => {
-    if (request.method === "GET") return json(response, manifest("unknown.knowledge", "staffdeck.knowledge/v1", ["import_document"]));
+    if (request.method === "GET") return json(response, manifest("unknown.knowledge", "staffdeck.knowledge/v1", ["query", "import_document"]));
     importCalls += 1;
     request.socket.destroy();
     response.destroy();
@@ -652,7 +652,7 @@ test("external Knowledge import disconnect after dispatch remains an unknown tra
     "unknown.knowledge",
     "staffdeck.knowledge/v1",
     `http://127.0.0.1:${address.port}`,
-    ["import_document"],
+    ["query", "import_document"],
  ));
 
   await assert.rejects(

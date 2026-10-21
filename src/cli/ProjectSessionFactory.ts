@@ -1,6 +1,8 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
+import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../agent/modules/transport/AgentLoopDeploymentProfile.js";
+import { withLoopPlugin } from "../agent/loop/plugins/config.js";
 import {
   createAgentSessionWithStorageAsync,
   type AgentLoopRuntimeFactory,
@@ -78,7 +80,7 @@ export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRu
     storage: Pick<import("../session/storage/ProjectSessionStorage.js").AgentProjectSessionStorage, "persistence" | "transcript">,
     handle: AgentHandle): () => void | Promise<void>;
   getSessionLoadRequirement?(sessionKey: string): import("../session/storage/ProjectSessionStorage.js").ProjectSessionLoadScope | undefined;
-  sessionAdmission?(runtime: Runtime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission']>;
+  sessionAdmission?(runtime: Runtime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission'] | import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['pilotDeckAdmission']>;
   registerSessionExecution?: (sessionKey: string, handle: SessionExecutionHandle) => () => void;
   resolveRuntime(projectKey?: string): Runtime;
   acquireRuntimeLease(runtime: Runtime): () => Promise<void>;
@@ -173,7 +175,8 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         if (await initializeAgentProjectSessionScope(storage, { sessionId: context.sessionKey, projectRoot: prepared.runtime.projectRoot,
           workspaceCwd: this.options.getSessionOverride(context.sessionKey)?.cwd ?? prepared.runtime.projectRoot })) {
           const admission = await this.options.sessionAdmission?.(prepared.runtime);
-          if (admission) await storage.transcript.recordSessionMetadata(context.sessionKey, 'host-admission', { staffDeckAdmission: admission });
+          if (admission) await storage.transcript.recordSessionMetadata(context.sessionKey, 'host-admission',
+            'hostAdapter' in admission ? { pilotDeckAdmission: admission } : { staffDeckAdmission: admission });
         }
       }
       const resumeOptions: Parameters<typeof resumeAgentSession>[0] = {
@@ -193,7 +196,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
           : undefined,
         inputProcessor: prepared.inputProcessor,
         collectFileArtifacts: this.options.shouldCollectFileArtifacts(prepared.runtime),
-        agentLoopFactory: this.options.agentLoopFactory,
+        agentLoopFactory: this.sessionLoopFactory(context, prepared),
         __agentLoopFactory: this.options.testAgentLoopFactory,
       };
       storageTransferred = true;
@@ -268,7 +271,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
           : undefined,
         inputProcessor: prepared.inputProcessor,
         collectFileArtifacts: this.options.shouldCollectFileArtifacts(prepared.runtime),
-        agentLoopFactory: this.options.agentLoopFactory,
+        agentLoopFactory: this.sessionLoopFactory(context, prepared),
         __agentLoopFactory: this.options.testAgentLoopFactory,
       });
       createdHandle = handle;
@@ -305,6 +308,17 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       }
       throw error;
     }
+  }
+
+  private sessionLoopFactory(context: GatewaySessionContext, prepared: PreparedProjectSessionRuntime<Runtime>): AgentLoopRuntimeFactory | undefined {
+    if (context.channelKey !== "sop-v4") return this.options.agentLoopFactory;
+    const factory = this.options.agentLoopFactory ?? prepared.baseDependencies.agentLoopFactory
+      ?? createAgentLoopDeploymentFactory(resolveAgentLoopDeploymentProfile({ env: this.options.env, cwd: prepared.agentConfig.cwd }));
+    return input => {
+      const { staffDeckSop: _sop, ...base } = input.config;
+      return factory({ ...input, config: { ...base, stopOnStructuredOutput: true,
+        agentLoop: withLoopPlugin(base.agentLoop, "pilotdeck.structured-output") } });
+    };
   }
 
   private async prepare(
@@ -387,6 +401,15 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       collectFileArtifacts: this.options.shouldCollectFileArtifacts(runtime),
       onDiagnostic: this.options.onDiagnostic,
     }).compose();
+    if (context.channelKey === "sop-v4" && prepared.baseDependencies.router) {
+      const router = prepared.baseDependencies.router;
+      prepared.baseDependencies = { ...prepared.baseDependencies, router: {
+        ...router,
+        execute: (decision, request, execution) => router.execute(decision, request, { ...execution,
+          fallbackModels: [], managedModelPolicy: { allow: [`${decision.provider}/${decision.model}`], deny: [] },
+        }),
+      } };
+    }
     if (prepared.sessionExecution && this.options.registerSessionExecution) {
       try {
         const unregister = this.options.registerSessionExecution(context.sessionKey, prepared.sessionExecution);

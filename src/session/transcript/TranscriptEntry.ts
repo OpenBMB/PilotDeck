@@ -470,6 +470,8 @@ export type SessionMetadataValue = {
     operation: "model_prepare" | "model_stream";
     principal: Readonly<{ pilotDeckUserId: string; tenantId: string; actorUserId: string; agentId?: string }>;
   }>;
+  /** Host-recorded original PilotDeck admission; never accepted from public metadata. */
+  pilotDeckAdmission?: Readonly<{ hostAdapter: "pilotdeck"; ownerId: string; projectKey: string; executionProfileId: string }>;
   /** Host-recorded original admission scope; never accepted from SDK/browser metadata. */
   staffDeckAdmission?: Readonly<{ tenantId: string; agentId: string; pilotDeckUserId: string; projectKey: string; actorUserId: string; credentialId: string; staffDeckOrigin: string }>;
   /** Marks a metadata entry written by `reappendTail()` as a full snapshot. */

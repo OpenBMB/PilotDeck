@@ -20,7 +20,7 @@ const config = {
   },
 };
 
-test("kernel fixture and explicit sidecar ports preserve the B0 agent-status event shape", async () => {
+test("kernel fixture and sidecar compositions preserve user-visible agent-status fields", async () => {
   const kernelFixture = createTestAgentLoop(config, {
     router: {} as never,
     tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
@@ -35,10 +35,10 @@ test("kernel fixture and explicit sidecar ports preserve the B0 agent-status eve
   const kernelFixtureStatus = await abortedStatus(kernelFixture);
   const sidecarStatus = await abortedStatus(sidecar);
 
-  assert.equal(kernelFixtureStatus.kind, undefined);
-  assert.equal(kernelFixtureStatus.text, undefined);
-  assert.equal(sidecarStatus.kind, undefined);
-  assert.equal(sidecarStatus.text, undefined);
+  assert.equal(kernelFixtureStatus.kind, "status");
+  assert.equal(kernelFixtureStatus.text, "This turn was aborted before completion.");
+  assert.equal(sidecarStatus.kind, "status");
+  assert.equal(sidecarStatus.text, kernelFixtureStatus.text);
   assert.deepEqual(sidecarStatus, kernelFixtureStatus);
 });
 

@@ -7,6 +7,14 @@ import { FileHistoryStore } from "../session/filesystem/FileHistoryStore.js";
 import { createModelStatsEntitySource } from "../router/stats/ModelStatsEntitySource.js";
 import { SessionExecutionTracking } from "../sandbox/SessionExecutionTracking.js";
 import { randomUUID } from "node:crypto";
+import { SopExecutionClient } from "../sop/execution/SopExecutionClient.js";
+import { SopExecutionHost } from "../sop/execution/SopExecutionHost.js";
+import { createSopNodeExecutor } from "../sop/execution/createSopNodeExecutor.js";
+import { createSopExecutionTools } from "../sop/execution/sopExecutionTools.js";
+import { SopInputCapture } from "../sop/execution/SopInputCapture.js";
+import { createOwnerSopApprovalAuthority, type SopApprovalAuthority } from "../sop/execution/SopApprovalAuthority.js";
+import { startLocalSopV4 } from "../sop/execution/localSopV4.js";
+import { projectBindingEnvironment, projectForStaffDeckPrincipal } from '../pilot/staffdeck/projectBinding.js';
 import {
   readFile as readFileAsync,
   realpath,
@@ -35,7 +43,7 @@ import {
 import { createActiveRuntimeModelPorts } from "../composition/activeRuntimeModelPorts.js";
 import { validateModuleAssembly, type ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
 import { createActiveRuntimeTextParsingPort } from "../composition/activeRuntimeTextParsing.js";
-import { authenticateNativeStaffDeckAdmission, createNativeApprovalSessionResolver, readNativeInstallationOwner, readNativeSessionAdmission } from "../composition/nativeApprovalSessionResolver.js";
+import { authenticateNativeStaffDeckAdmission, createNativeApprovalSessionResolver, readNativeInstallationOwner, readNativeSessionAdmission, readPilotDeckSessionAdmission } from "../composition/nativeApprovalSessionResolver.js";
 import {
   createNodeAttachmentPort,
   type CompactionPort,
@@ -149,6 +157,7 @@ import {
 import { createSkillManagementPort, isDisabledModuleBinding, isExternalModuleBinding } from "../composition/index.js";
 import { createRuntimeHostCapabilityProvider } from "../composition/publicHostRuntimeAdapter.js";
 import { createNativeSopAuthorityReader } from "../composition/nativeSopAuthority.js";
+import { createKnowledgeAgentTools } from "../composition/knowledgeAgentTools.js";
 import { createSopCapabilityAuthorityPort } from "../composition/sopCapabilityAuthority.js";
 import type { PublicHostCapabilityProvider } from "../composition/nativeHostCapabilityProvider.js";
 import { createPublicApprovalBridge, type PublicApprovalBridge, type PublicApprovalSessionResolver } from "../composition/publicApprovalBridge.js";
@@ -194,6 +203,7 @@ export type CreateLocalGatewayOptions = {
   /** Read-only skills shipped with this PilotDeck build. Auto-discovered when omitted. */
   builtinSkillsRoot?: string;
   env?: Record<string, string | undefined>;
+  sopApprovalAuthority?: SopApprovalAuthority;
   /** Original session authority must provide the verified cross-host binding; no external-ID inference. */
   resolveStaffDeckApprovalSession?: PublicApprovalSessionResolver;
   /** Host-injected provider request/response audit sink. */
@@ -578,6 +588,7 @@ export function resolveBrowserUseOutputDir(input: {
 }
 
 export type CreateLocalGatewayResult = {
+  ready: Promise<void>;
   prepareA2AServerSession: (input: { sessionKey: string; projectKey: string; workspaceCwd: string; skills: readonly string[] }) => Promise<{ sessionKey: string }>;
   loadAcpSession: (input: import("./ProjectRuntimeRegistry.js").AcpSessionPreparationInput & {
     workspaceCwd: string; channelKey: import("../gateway/protocol/types.js").GatewayChannelKey;
@@ -609,7 +620,7 @@ export type CreateLocalGatewayResult = {
    * AlwaysOnManager / CronManager in response to a config change.
    */
   updateSubsystems: (update: SubsystemUpdate) => void;
-  getPublicHostCapabilities: () => PublicHostCapabilityProvider;
+  getPublicHostCapabilities: (principal?: import('../composition/nativeHostCapabilityProvider.js').PublicHostPrincipal) => PublicHostCapabilityProvider;
   getPublicApprovals: () => PublicApprovalBridge;
 };
 
@@ -659,7 +670,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     const selectedFactory = bindingFactory ?? configuredAgentLoopFactory;
     if (sop && input.config.isSubagent !== true) {
       const knowledge = registry.resolve(input.config.cwd).snapshot.config.modules?.knowledge;
-      const authority = isExternalModuleBinding(knowledge) && knowledge.implementationId === "staffdeck.knowledge"
+      const authority = sop.hostAdapter !== 'pilotdeck' && isExternalModuleBinding(knowledge) && knowledge.implementationId === "staffdeck.knowledge"
         && knowledge.contract === "staffdeck.knowledge/v1" && knowledge.credentialEnv && knowledge.agentId
         && knowledge.agentId === sop.discoveryAgentId && sop.discoveryEndpoint
         && new URL(knowledge.endpoint).origin === new URL(sop.discoveryEndpoint).origin
@@ -748,6 +759,42 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     },
   });
   const sessionExecutions = new Map<string, SessionExecutionHandle>();
+  const configStore = createPilotConfigStoreSync({ projectRoot, env });
+  const sopBinding = configStore.getSnapshot().config.modules?.sop;
+  const v4Binding = sopBinding && "contract" in sopBinding && sopBinding.contract === "sop.lifecycle/v4" ? sopBinding : undefined;
+  const endpoint = v4Binding?.endpoint ?? env.PILOTDECK_SOP_V4_ENDPOINT;
+  const token = v4Binding ? env[v4Binding.credentialEnv!] : env.SOP_V4_HOST_TOKEN;
+  if (env.PILOTDECK_SOP_V4_ENDPOINT && ((v4Binding && new URL(v4Binding.endpoint).href !== new URL(env.PILOTDECK_SOP_V4_ENDPOINT).href)
+    || (sopBinding && !v4Binding))) throw new Error("SOP v4 environment conflicts with modules.sop");
+  if (v4Binding && env.SOP_V4_HOST_TOKEN && env.SOP_V4_HOST_TOKEN !== token) throw new Error("SOP v4 credential environment conflict");
+  if (endpoint && !token) throw new Error("SOP v4 host credential is required");
+  const sopApprovalAuthority = options.sopApprovalAuthority ?? ((v4Binding?.approval?.provider === "pilotdeck" || (!v4Binding && endpoint))
+    ? createOwnerSopApprovalAuthority({ databasePath: env.DATABASE_PATH || joinPath(pilotHome, "auth.db"), jwtSecret: env.JWT_SECRET }) : undefined);
+  const sopExecutionClient = endpoint
+    ? new SopExecutionClient(endpoint, token ?? "", async (scope, definitions, model) => {
+      for (const definition of definitions) for (const node of definition.nodes as import("../sop/execution/SopExecutionClient.js").SopJson[]) {
+        await validateSopBinding(scope, node, model);
+      }
+    }, v4Binding?.timeoutMs) : undefined;
+  async function validateSopBinding(scope: string, node: import("../sop/execution/SopExecutionClient.js").SopJson, fallback?: import("../sop/execution/SopExecutionClient.js").SopJson): Promise<void> {
+    if (node.type === "approval" && !sopApprovalAuthority) throw new Error("SOP_APPROVAL_UNAVAILABLE: configure a host approval authority");
+    const runtime = registry.resolve(scope);
+    const selection = (node.model ?? fallback ?? runtime.snapshot.config.agent.model) as { provider: string; model: string };
+    registry.assertSdkModelAllowed("sop-v4-preflight", selection, scope);
+    runtime.model.getCapabilities(selection.provider, selection.model);
+    const modules = runtime.snapshot.config.modules;
+    const requestedTools = ["structured_output", ...(node.tools as string[] ?? [])];
+    const knowledgeTools = requestedTools.some(tool => tool.startsWith("knowledge_")) && isExternalModuleBinding(modules?.knowledge)
+      ? await createKnowledgeAgentTools(modules.knowledge) : [];
+    for (const tool of requestedTools) {
+      if (tool === "read_skill" && isDisabledModuleBinding(modules?.skills)) throw new Error(`SOP tool unavailable: ${tool}`);
+      const externalTool = isExternalModuleBinding(modules?.tools) && modules.tools.tools?.some(entry => entry.name === tool);
+      const knowledgeTool = knowledgeTools.some(entry => entry.name === tool);
+      if (!runtime.tools.has(tool) && !externalTool && !knowledgeTool) throw new Error(`SOP tool unavailable: ${tool}`);
+    }
+  }
+  const sopInputCapture = new SopInputCapture(pilotHome);
+  let sopExecutionHost: SopExecutionHost | undefined;
   registry = new ProjectRuntimeRegistry({
     registerSessionExecution: (sessionKey, handle) => {
       sessionExecutions.set(sessionKey, handle);
@@ -762,7 +809,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     elicitationTimeoutMs,
     now,
     subagentIdFactory: options.__testSubagentIdFactory,
-    extraTools: options.extraTools,
+    extraTools: [...(options.extraTools ?? []), ...(sopExecutionClient ? createSopExecutionTools(sopExecutionClient,
+      async sessionId => ({ ...await sopInputCapture.get(sessionId), history: router?.snapshotSession(sessionId)?.messages ?? [] })) : [])],
     organizationToolPolicy: organizationPolicy?.tools,
     organizationPolicy,
     sessionOverrides,
@@ -800,13 +848,21 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     telemetry,
     sessionCatalog,
     sessionAdmission: async (runtime) => {
-      const tenantId = env.STAFFDECK_COPY_TENANT_ID, agentId = env.STAFFDECK_COPY_TARGET_AGENT_ID;
+      const projectEnv = projectBindingEnvironment(runtime.projectRoot, env);
+      const tenantId = projectEnv.STAFFDECK_COPY_TENANT_ID, agentId = projectEnv.STAFFDECK_COPY_TARGET_AGENT_ID;
       const pilotDeckUserId = env.STAFFDECK_COPY_PILOTDECK_USER_ID;
       const sop = runtime.snapshot.config.modules?.sop;
-      if (!tenantId || !agentId || !pilotDeckUserId || !sop || sop.discoveryAgentId !== agentId
+      if (sop && 'contract' in sop && sop.contract === 'sop.lifecycle/v4') return undefined;
+      if (sop?.hostAdapter === 'pilotdeck') {
+        const ownerId = readNativeInstallationOwner(env.DATABASE_PATH || joinPath(pilotHome, "auth.db"));
+        return ownerId ? { hostAdapter: 'pilotdeck' as const, ownerId, projectKey: runtime.projectRoot,
+          executionProfileId: 'implementationId' in sop ? sop.implementationId : 'portable-sop' } : undefined;
+      }
+      if (!tenantId || !agentId || !pilotDeckUserId || (sop && sop.discoveryAgentId !== agentId)
         || readNativeInstallationOwner(env.DATABASE_PATH || joinPath(pilotHome, "auth.db")) !== pilotDeckUserId) return undefined;
-      return authenticateNativeStaffDeckAdmission({ env, projectKey: runtime.projectRoot, pilotDeckUserId,
-        discoveryEndpoint: sop.discoveryEndpoint, discoveryAgentId: sop.discoveryAgentId, discoveryApiKey: sop.discoveryApiKey });
+      return authenticateNativeStaffDeckAdmission({ env: projectEnv, projectKey: runtime.projectRoot, pilotDeckUserId,
+        discoveryEndpoint: sop?.discoveryEndpoint ?? `${projectEnv.STAFFDECK_FORMAL_API_ORIGIN}/api/v1`,
+        discoveryAgentId: sop?.discoveryAgentId ?? agentId, discoveryApiKey: sop?.discoveryApiKey ?? projectEnv.STAFFDECK_SOP_MANAGEMENT_API_KEY });
     },
     storageProvider: sessionDataPlane.persistence,
     nativeSessionStorage: options.nativeSessionStorage,
@@ -825,7 +881,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     defaultRuntime.snapshot.config.gateway?.memoryDiagnostics,
   );
 
-  const configStore = createPilotConfigStoreSync({ projectRoot, env });
   const stopConfigWatching = configStore.startWatching();
   bootResources.ownConfigWatcher(stopConfigWatching);
   const stopExtensionWatching = extensionWatchManager.start();
@@ -1019,7 +1074,10 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const turnTelemetryContextResolver = new GatewayTurnTelemetryContextResolver();
   const manualCompactionCoordinator = new GatewayManualCompactionCoordinator({ router });
   const sopControl = new StaffDeckSopControlPlane(
-    (requestedProjectKey) => registry.resolve(requestedProjectKey).snapshot.config.modules?.sop,
+    (requestedProjectKey) => {
+      const sop = registry.resolve(requestedProjectKey).snapshot.config.modules?.sop;
+      return sop && 'contract' in sop && sop.contract === 'sop.lifecycle/v4' ? undefined : sop;
+    },
   );
   const sessionAdmission = async (projectKey: string, sessionKey: string) => {
     const storage = registry.createPersistentSessionStorage(projectKey, sessionKey);
@@ -1029,9 +1087,12 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       const original = readNativeSessionAdmission(entries, sessionKey);
       if (!original) return undefined;
       const sop = registry.resolve(projectKey).snapshot.config.modules?.sop;
-      const current = await authenticateNativeStaffDeckAdmission({ env, projectKey,
-        pilotDeckUserId: original.pilotDeckUserId, discoveryEndpoint: sop?.discoveryEndpoint,
-        discoveryAgentId: sop?.discoveryAgentId, discoveryApiKey: sop?.discoveryApiKey });
+      const projectEnv = projectBindingEnvironment(projectKey, env);
+      const current = await authenticateNativeStaffDeckAdmission({ env: projectEnv, projectKey,
+        pilotDeckUserId: original.pilotDeckUserId,
+        discoveryEndpoint: sop?.discoveryEndpoint ?? `${projectEnv.STAFFDECK_FORMAL_API_ORIGIN}/api/v1`,
+        discoveryAgentId: sop?.discoveryAgentId ?? projectEnv.STAFFDECK_COPY_TARGET_AGENT_ID,
+        discoveryApiKey: sop?.discoveryApiKey ?? projectEnv.STAFFDECK_SOP_MANAGEMENT_API_KEY });
       if (!current || current.actorUserId !== original.actorUserId || current.credentialId !== original.credentialId
         || current.staffDeckOrigin !== original.staffDeckOrigin || current.tenantId !== original.tenantId
         || current.agentId !== original.agentId || current.pilotDeckUserId !== original.pilotDeckUserId
@@ -1048,6 +1109,15 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   });
   let approvalAuthenticator: Promise<{ authenticate(input: { bearer: string; signal?: AbortSignal }): Promise<import("../composition/publicApprovalBridge.js").PublicApprovalSubject> }> | undefined;
   const publicApprovals = createPublicApprovalBridge({
+    ...(env.STAFFDECK_PROJECT_BINDING_ENABLED === 'true' ? {
+      resolveBinding: async (input: import('../gateway/protocol/types.js').GatewaySopStatusInput) => {
+        const projects = input.projectKey ? [await dialog.projects.resolveProjectKey(input.projectKey)] : await dialog.projects.listProjectKeys();
+        const admissions = await Promise.all(projects.map(key => sessionAdmission(key, input.sessionKey)));
+        const matches = admissions.filter(value => value !== undefined);
+        if (matches.length !== 1) throw Object.assign(new Error('SOP_APPROVAL_SESSION_FORBIDDEN'), { status: 403 });
+        return matches[0]!;
+      },
+    } : {}),
     binding: { tenantId: env.STAFFDECK_COPY_TENANT_ID ?? "", agentId: env.STAFFDECK_COPY_TARGET_AGENT_ID ?? "",
       pilotDeckUserId: env.STAFFDECK_COPY_PILOTDECK_USER_ID ?? "" },
     authenticate: async (input) => {
@@ -1070,6 +1140,43 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     resume: (input) => sopControl.resume(input),
   });
   const restoringSessionKeys = new Set<string>();
+  const ownerDatabasePath = env.DATABASE_PATH || joinPath(pilotHome, "auth.db");
+  const readPilotDeckOwner = () => readNativeInstallationOwner(ownerDatabasePath);
+  let nativeAuthenticator: typeof approvalAuthenticator;
+  const pilotDeckApprovals = createPublicApprovalBridge({
+    hostAdapter: 'pilotdeck',
+    binding: { tenantId: 'pilotdeck', agentId: 'runtime-sop', pilotDeckUserId: readPilotDeckOwner() ?? '' },
+    resolveBinding: async () => ({ tenantId: 'pilotdeck', agentId: 'runtime-sop', pilotDeckUserId: readPilotDeckOwner() ?? '' }),
+    authenticate: async input => {
+      nativeAuthenticator ??= import(new URL('../../ui/server/pilotdeck-approval-authority.mjs', import.meta.url).href)
+        .then(module => module.createPilotDeckApprovalAuthority({ databasePath: ownerDatabasePath,
+          jwtSecret: env.JWT_SECRET, readOwner: readPilotDeckOwner }));
+      return (await nativeAuthenticator!).authenticate(input);
+    },
+    resolveSession: createNativeApprovalSessionResolver({
+      readOwner: readPilotDeckOwner,
+      listProjects: dialog.projects.listProjectKeys,
+      listSessions: projectKey => sessionCatalog.list({ projectRoot: projectKey, pilotHome, includeInternal: true }),
+      sessionAdmission: async (projectKey, sessionKey) => {
+        const sop = registry.resolve(projectKey).snapshot.config.modules?.sop;
+        if (sop?.hostAdapter !== 'pilotdeck') return undefined;
+        const storage = registry.createPersistentSessionStorage(projectKey, sessionKey);
+        try {
+          const { entries, diagnostics } = await storage.persistence.load();
+          if (diagnostics.length) return undefined;
+          const admission = readPilotDeckSessionAdmission(entries, sessionKey);
+          const profileId = 'implementationId' in sop ? sop.implementationId : 'portable-sop';
+          if (!admission || admission.ownerId !== readPilotDeckOwner() || admission.projectKey !== projectKey
+            || admission.executionProfileId !== profileId) return undefined;
+          return { tenantId: 'pilotdeck', agentId: 'runtime-sop', pilotDeckUserId: admission.ownerId, projectKey };
+        } finally { await storage.dispose(); }
+      },
+    }),
+    status: input => sopControl.status(input),
+    resume: input => sopControl.resume(input),
+  });
+  const approvalBridgeFor = (projectKey?: string) => registry.resolve(projectKey).snapshot.config.modules?.sop?.hostAdapter === 'pilotdeck'
+    ? pilotDeckApprovals : publicApprovals;
   const runRegistry = options.runRegistry ?? new FileRunRegistry(joinPath(pilotHome, "runs", "registry.json"));
   void runRegistry.markOrphansInterrupted();
   const nativeArchiveAuthorizer = options.nativeArchiveAuthorizer || options.nativeArchiveRetentionMs !== undefined
@@ -1170,6 +1277,22 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       },
     }),
     ...(executionTracking ? { executionEntitiesQuery: async ({ sessionKey }: { sessionKey: string }) => executionTracking.query(sessionKey) } : {}),
+    ...(sopExecutionClient ? {
+      sopInputCapture: input => sopInputCapture.prepare({ ...input, projectRoot: input.projectRoot ?? fallbackProjectRoot }),
+      sopExecution: async (input: import("../gateway/protocol/types.js").GatewaySopExecutionInput) => {
+        const scope = resolve(input.projectKey ?? fallbackProjectRoot);
+        if (input.operation === "sop_resume_execution") {
+          if (Object.hasOwn(input.input, "subjectUserId")) throw new Error("Approval subject must be authenticated by host");
+          const authorization = input.approverAuthorization;
+          if (!authorization?.startsWith("Bearer ")) throw new Error("Approval bearer required");
+          if (!sopApprovalAuthority) throw new Error("SOP_APPROVAL_UNAVAILABLE");
+          const subject = await sopApprovalAuthority.authenticate({ bearer: authorization.slice(7), projectKey: scope });
+          if (!subject.subjectId) throw new Error("SOP_APPROVAL_SUBJECT_INVALID");
+          return sopExecutionClient.call(input.operation, scope, { ...input.input, subjectUserId: subject.subjectId });
+        }
+        return sopExecutionClient.call(input.operation, scope, input.input);
+      },
+    } : {}),
     invocationLogSink,
     storageConfigVersion: invocationStorageConfig?.storageConfigVersion,
     runRegistry,
@@ -1220,7 +1343,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     turnTelemetryContextResolver,
     manualCompactionCoordinator,
     sopStatus: async (input) => {
-      if (input.approverAuthorization) return publicApprovals.status(input);
+      if (input.approverAuthorization) return approvalBridgeFor(input.projectKey).status(input);
       // The original external-task banner has its own continuation path. An
       // unauthenticated human projection cannot cross this boundary.
       const snapshot = await sopControl.status({ sessionKey: input.sessionKey, projectKey: input.projectKey });
@@ -1232,7 +1355,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       if (Object.hasOwn(input, "authority") || Object.hasOwn(input, "subject")) {
         throw Object.assign(new Error("APPROVAL_AUTHORITY_OVERRIDE"), { status: 400, code: "APPROVAL_AUTHORITY_OVERRIDE" });
       }
-      return input.source === "human" ? publicApprovals.resume(input) : sopControl.resume({
+      return input.source === "human" ? approvalBridgeFor(input.projectKey).resume(input) : sopControl.resume({
         sessionKey: input.sessionKey, projectKey: input.projectKey, source: input.source,
         requestId: input.requestId, waitId: input.waitId, message: input.message,
         expectedRevision: input.expectedRevision, slotUpdates: input.slotUpdates,
@@ -1636,7 +1759,11 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     listProjects: dialog.listProjects,
     describeProject: dialog.describeProject,
     reloadConfig: () => runtimeRefresh.reloadConfig(),
-    reloadExtensions: (input) => runtimeRefresh.reloadExtensions(input),
+    reloadExtensions: async (input) => {
+      const result = await runtimeRefresh.reloadExtensions(input);
+      if (env.STAFFDECK_PROJECT_BINDING_ENABLED === 'true' && input?.projectKey) registry.resolve(input.projectKey);
+      return result;
+    },
     // Defensive: re-check the on-disk config at the start of every
     // turn so an apiKey/url edit applied between two messages takes
     // effect on the next one, even if the fs watcher missed it.
@@ -1650,8 +1777,30 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   // build a `GatewayElicitationChannel` against this gateway's bus +
   // emit-sink (B1).
   registry.setGateway(gateway);
+  let managedSop: Awaited<ReturnType<typeof startLocalSopV4>> | undefined;
+  let ready = Promise.resolve();
+  if (sopExecutionClient) {
+    sopExecutionHost = new SopExecutionHost(sopExecutionClient, createSopNodeExecutor({
+      validate: call => validateSopBinding(call.scope, call.node, call.model),
+      createSession: call => registry.createSession({
+        sessionKey: `sop-v4:${call.runId}:${call.id}:${call.attempt}`, projectKey: call.scope, channelKey: "sop-v4",
+        allowedTools: ["structured_output", ...(call.node.tools ?? [])],
+      }),
+      defaultModel: scope => registry.resolve(scope).snapshot.config.agent.model,
+    }), error => console.warn("SOP v4 host:", error instanceof Error ? error.message : String(error)));
+    ready = (async () => {
+      if (v4Binding?.localRuntime?.enabled && env.PILOTDECK_SOP_MANAGED_EXTERNALLY !== "1") {
+        managedSop = await startLocalSopV4({ endpoint: v4Binding.endpoint, token: token!, env,
+          python: v4Binding.localRuntime.python!, dataDirectory: v4Binding.localRuntime.dataDirectory!,
+          maxConcurrency: v4Binding.localRuntime.maxConcurrency, startupTimeoutMs: v4Binding.localRuntime.startupTimeoutMs });
+      }
+      await sopExecutionHost!.start();
+    })();
+    void ready.catch(error => console.warn("SOP v4 preflight failed:", error instanceof Error ? error.message : String(error)));
+  }
   const lifecycle = bootResources.commit({ gateway });
   return {
+    ready,
     gateway,
     prepareA2AServerSession: async input => {
       const preparedInput = await validateSessionPreparation({ ...input, channelKey: "api_server" }, false);
@@ -1673,15 +1822,19 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     registry,
     sessionDataPlane,
     telemetryObservers,
-    dispose: () => lifecycle.dispose(),
+    dispose: async () => { await ready.catch(() => {}); await sopExecutionHost?.dispose(); await managedSop?.stop(); await lifecycle.dispose(); },
     bindServer: (server) => {
       boundServer = server;
       runtimeRefresh.bindServer(server);
     },
     isProjectBusy: (projectKey: string) => router!.hasActiveUserTurn(projectKey),
     getPublicApprovals: () => publicApprovals,
-    getPublicHostCapabilities: () => {
-      const runtime = registry.resolve();
+    getPublicHostCapabilities: (principal) => {
+      if (principal?.hostAdapter === 'pilotdeck' && (principal.pilotDeckUserId !== readPilotDeckOwner()
+        || principal.actorUserId !== principal.pilotDeckUserId || principal.tenantId !== 'pilotdeck')) throw new Error('PILOTDECK_OWNER_REQUIRED');
+      const root = principal && principal.hostAdapter !== 'pilotdeck' ? projectForStaffDeckPrincipal(principal, env) : undefined;
+      if (env.STAFFDECK_PROJECT_BINDING_ENABLED === 'true' && !root) throw new Error('PROJECT_BINDING_PRINCIPAL_REQUIRED');
+      const runtime = registry.resolve(root);
       const catalog = async () => listModelCatalog({ includeAuto: false }, env, runtime.snapshot.config);
       const modelPorts = createActiveRuntimeModelPorts({
         config: runtime.snapshot.config.model,
@@ -1710,7 +1863,12 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
           })) };
         }, prepare: modelPorts.prepare, stream: modelPorts.stream },
         file: { parse: textParse },
-        sopAuthority: { read: readSopAuthority },
+        sopAuthority: { read: (input, caller) => {
+          if (root && input.projectKey && input.projectKey !== root) {
+            throw Object.assign(new Error('The callback belongs to another project.'), { status: 403, code: 'PROJECT_BINDING_SCOPE_MISMATCH' });
+          }
+          return readSopAuthority({ ...input, ...(root ? { projectKey: root } : {}) }, caller);
+        } },
         skills: isDisabledModuleBinding(runtime.snapshot.config.modules?.skills) ? {} : { list: async () => {
           const result = await skillManager.list({ projectKey: runtime.projectRoot });
           return { ...result, items: result.items.map(item => ({ ...item, id: item.slug })) };

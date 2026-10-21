@@ -15,11 +15,33 @@ const native = {
 };
 
 test('generates imports only for selected enabled modules', () => {
-  const source = renderGeneratedEntrypoint(native, '/tmp/generated/frontend-modules.ts');
-  assert.match(source, /pilotdeck-chat/);
-  assert.match(source, /pilotdeck-tools/);
-  assert.doesNotMatch(source, /pilotdeck-skills|staffdeck-sop|staffdeck-knowledge/);
-  assert.match(source, /"skills": \{\n\s+"enabled": false/);
+  const previous = process.env.STAFFDECK_PROJECT_BINDING_ENABLED;
+  try {
+    delete process.env.STAFFDECK_PROJECT_BINDING_ENABLED;
+    const source = renderGeneratedEntrypoint(native, '/tmp/generated/frontend-modules.ts');
+    assert.match(source, /pilotdeck-chat/);
+    assert.match(source, /pilotdeck-tools/);
+    assert.doesNotMatch(source, /pilotdeck-skills|staffdeck-sop|staffdeck-knowledge/);
+    assert.match(source, /"skills": \{\n\s+"enabled": false/);
+  } finally {
+    if (previous === undefined) delete process.env.STAFFDECK_PROJECT_BINDING_ENABLED;
+    else process.env.STAFFDECK_PROJECT_BINDING_ENABLED = previous;
+  }
+});
+
+test('includes project binding adapters only for the explicit binding build', () => {
+  const previous = process.env.STAFFDECK_PROJECT_BINDING_ENABLED;
+  try {
+    process.env.STAFFDECK_PROJECT_BINDING_ENABLED = 'true';
+    const source = renderGeneratedEntrypoint(native, '/tmp/generated/frontend-modules.ts');
+    assert.match(source, /modules\/staffdeck-sop/);
+    assert.match(source, /modules\/knowledge-core/);
+    assert.match(source, /modules\/pilotdeck-sop/);
+    assert.match(source, /generatedProjectBindingFrontendModules = \[/);
+  } finally {
+    if (previous === undefined) delete process.env.STAFFDECK_PROJECT_BINDING_ENABLED;
+    else process.env.STAFFDECK_PROJECT_BINDING_ENABLED = previous;
+  }
 });
 
 test('maps StaffDeck implementations to public frontend modules', () => {
@@ -28,7 +50,25 @@ test('maps StaffDeck implementations to public frontend modules', () => {
     knowledge: { enabled: true, implementationId: 'staffdeck.knowledge' },
     skills: { enabled: false },
   } });
-  assert.deepEqual(selected.map(item => item.id), ['pilotdeck.chat', 'pilotdeck.tools', 'pilotdeck.context', 'pilotdeck.model', 'staffdeck.sop', 'staffdeck.knowledge']);
+  assert.deepEqual(selected.map(item => item.id), ['pilotdeck.chat', 'pilotdeck.tools', 'pilotdeck.context', 'pilotdeck.model', 'staffdeck.sop', 'knowledge-core']);
+});
+
+test('selects the native SOP host explicitly and preserves that selection in the browser profile', () => {
+  const profile = { ...native, modules: { ...native.modules, sop: { enabled: true, implementationId: 'portable-sop', contract: 'sop.lifecycle/v3', hostAdapter: 'pilotdeck' } } };
+  assert.equal(selectFrontendModules(profile).find(item => item.slot === 'sop').id, 'pilotdeck.sop');
+  const source = renderGeneratedEntrypoint(profile, '/tmp/generated/frontend-modules.ts');
+  assert.match(source, /modules\/pilotdeck-sop/); assert.match(source, /"hostAdapter": "pilotdeck"/);
+  assert.doesNotMatch(source, /modules\/staffdeck-sop/);
+});
+
+test('generates native SOP and independent KM together with legacy knowledge frontend aliases', () => {
+  const source = renderGeneratedEntrypoint({ ...native, modules: { ...native.modules,
+    sop: { enabled: true, contract: 'sop.lifecycle/v3', hostAdapter: 'pilotdeck' },
+    knowledge: { enabled: true, contract: 'knowledge-core/v1', frontendModule: 'staffdeck.knowledge' },
+  } }, '/tmp/generated/frontend-modules.ts');
+  assert.match(source, /modules\/pilotdeck-sop/);
+  assert.match(source, /modules\/knowledge-core/);
+  assert.doesNotMatch(source, /modules\/staffdeck-knowledge/);
 });
 
 test('rejects an explicit frontend registry key that is not registered', () => {

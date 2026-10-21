@@ -1,4 +1,6 @@
 import { isAbsolute, join, resolve } from "node:path";
+import { KNOWLEDGE_AGENT_METHODS } from '../../composition/knowledgeCoreOperations.mjs';
+import { validateLocalKnowledgeRuntime } from '../../composition/localKnowledgeRuntime.mjs';
 
 import { isRecord } from "../../model/config/schema.js";
 import { resolveApiKey, type CredentialEnv } from "../../model/config/resolveCredentials.js";
@@ -58,6 +60,9 @@ export function parseModulesConfig(
     }
   }
   const sop = parseSopModule(raw.sop, pilotHome, diagnostics, env);
+  if (isRecord(raw.sop) && raw.sop.enabled === false && env.PILOTDECK_SOP_V4_ENDPOINT) {
+    fatal(diagnostics, "SOP_V4_CONFIG_CONFLICT", "Disabled modules.sop conflicts with PILOTDECK_SOP_V4_ENDPOINT.", "modules.sop");
+  }
   return {
     ...(core.agentLoop ? { agentLoop: core.agentLoop } : {}),
     ...(core.skills ? { skills: core.skills } : {}),
@@ -94,15 +99,20 @@ function parseCoreModule(
   }
   warnUnknownKeys(value, [
     "enabled", "provider", "implementationId", "contract", "transport", "endpoint",
-    "manifestPath", "callPath", "timeoutMs", "methods", "catalog", "frontendModule",
+    "manifestPath", "callPath", "timeoutMs", "methods", "agentMethods", "catalog", "frontendModule",
     "command", "args", "env", "host", "port", "connectTimeoutMs", "deployment",
     "defaultBaseId", "resultLimit", "tenantId", "actorUserId", "agentId", "credentialEnv",
+    "spaceId", "spaces", "pilotDeckUserId", "readOnly", "namespace", "capabilitiesCredentialEnv", "localRuntime",
   ], path, diagnostics);
   if (value.enabled === false && (name === "skills" || name === "knowledge")) {
     return { enabled: false };
   }
   if (value.enabled !== true) {
     fatal(diagnostics, "MODULE_ENABLED_INVALID", `${path}.enabled must be true for a required binding.`, `${path}.enabled`);
+    return undefined;
+  }
+  if (value.localRuntime !== undefined && (name !== 'knowledge' || value.contract !== 'knowledge-core/v1')) {
+    fatal(diagnostics, 'MODULE_LOCAL_RUNTIME_INVALID', 'localRuntime requires knowledge-core/v1.', `${path}.localRuntime`);
     return undefined;
   }
   const hasExternal = value.implementationId !== undefined || value.contract !== undefined
@@ -136,7 +146,7 @@ function parseExternalModule(
   const callPath = nonEmptyText(value.callPath) ?? "/v2/module/call";
   const timeoutMs = optionalPositiveInteger(value.timeoutMs);
   const parsedMethods = value.methods === undefined ? undefined : readStringArray(value.methods);
-  const methods = parsedMethods ?? supportedMethods(slot);
+  const methods = parsedMethods ?? (contract === "knowledge-core/v1" ? ["query", "resolve_citation"] : supportedMethods(slot));
   if (!implementationId) fatal(diagnostics, "MODULE_IMPLEMENTATION_ID_INVALID", `${path}.implementationId must be a non-empty string.`, `${path}.implementationId`);
   if (!contract) fatal(diagnostics, "MODULE_CONTRACT_INVALID", `${path}.contract must be a non-empty string.`, `${path}.contract`);
   if (!transport) fatal(diagnostics, "MODULE_TRANSPORT_INVALID", `${path}.transport must be a non-empty string.`, `${path}.transport`);
@@ -160,6 +170,60 @@ function parseExternalModule(
   const actorUserId = nonEmptyText(value.actorUserId);
   const agentId = nonEmptyText(value.agentId);
   const credentialEnv = nonEmptyText(value.credentialEnv);
+  if (slot === "knowledge" && contract === "knowledge-core/v1") {
+    let localRuntime;
+    if (value.localRuntime !== undefined) {
+      try { localRuntime = validateLocalKnowledgeRuntime(value.localRuntime, endpoint ?? ''); }
+      catch (error) {
+        fatal(diagnostics, 'MODULE_LOCAL_RUNTIME_INVALID', error instanceof Error ? error.message : 'Invalid localRuntime', `${path}.localRuntime`);
+        return undefined;
+      }
+    }
+    if (validateExternalContract({ slot, contract, transport: transport || '', methods })
+        || value.methods !== undefined && !parsedMethods) return undefined;
+    const agentMethods = value.agentMethods === undefined ? (methods.includes('query') ? ['query'] : [])
+      : Array.isArray(value.agentMethods) && value.agentMethods.length === 0 ? [] : readStringArray(value.agentMethods);
+    if (!agentMethods || agentMethods.some(method => !methods.includes(method) || !KNOWLEDGE_AGENT_METHODS.includes(method))) {
+      fatal(diagnostics, 'MODULE_KNOWLEDGE_AGENT_METHODS_INVALID', `${path}.agentMethods must contain supported Agent operations declared in methods.`, path);
+      return undefined;
+    }
+    const capabilitiesCredentialEnv = nonEmptyText(value.capabilitiesCredentialEnv);
+    if (value.capabilitiesCredentialEnv !== undefined && (!capabilitiesCredentialEnv || !/^[A-Z][A-Z0-9_]*$/.test(capabilitiesCredentialEnv))) {
+      fatal(diagnostics, "MODULE_CREDENTIAL_ENV_INVALID", `${path}.capabilitiesCredentialEnv must name a server environment variable.`, path);
+      return undefined;
+    }
+    if (value.credentialEnv !== undefined && (!credentialEnv || !/^[A-Z][A-Z0-9_]*$/.test(credentialEnv))) {
+      fatal(diagnostics, "MODULE_CREDENTIAL_ENV_INVALID", `${path}.credentialEnv must name a server environment variable.`, path);
+      return undefined;
+    }
+    const spaceId = nonEmptyText(value.spaceId);
+    const pilotDeckUserId = nonEmptyText(value.pilotDeckUserId);
+    const spaces = Array.isArray(value.spaces) ? value.spaces.filter(isRecord).map(row => ({
+      id: nonEmptyText(row.id), name: nonEmptyText(row.name),
+    })) : [];
+    if ((spaceId || spaces.length) && (!spaceId || !spaces.length || spaces.some(row => !row.id) || !spaces.some(row => row.id === spaceId)
+        || new Set(spaces.map(row => row.id)).size !== spaces.length) || !pilotDeckUserId) {
+      fatal(diagnostics, "MODULE_KNOWLEDGE_SPACES_INVALID", `${path} requires pilotDeckUserId; scoped bindings require unique spaces and a default spaceId.`, path);
+      return undefined;
+    }
+    if (tenantId || actorUserId || agentId) {
+      fatal(diagnostics, "MODULE_KNOWLEDGE_IDENTITY_INVALID", `${path} uses spaces and bearer identity, not employee identity fields.`, path);
+      return undefined;
+    }
+    if (!implementationId || !endpoint || !isHttpUrl(endpoint) || transport !== "rest-http-v1") return undefined;
+    return { enabled: true, implementationId, contract, transport, endpoint,
+      manifestPath: "/api/km/config", callPath: "/api/km/v1", methods, agentMethods, ...(spaceId ? { spaceId } : {}),
+      spaces: spaces as Array<{ id: string; name?: string }>, pilotDeckUserId,
+      namespace: nonEmptyText(value.namespace) || 'local',
+      ...(localRuntime ? { localRuntime } : {}),
+      ...(capabilitiesCredentialEnv ? { capabilitiesCredentialEnv } : {}),
+      ...(credentialEnv ? { credentialEnv } : {}), ...(timeoutMs ? { timeoutMs } : {}),
+      ...(value.readOnly === true ? { readOnly: true } : {}),
+      frontendModule: frontendModule === 'staffdeck.knowledge' ? 'knowledge-core' : frontendModule ?? 'knowledge-core',
+      ...(deployment ? { deployment } : {}),
+    };
+  }
+  if (value.agentMethods !== undefined) fatal(diagnostics, 'MODULE_KNOWLEDGE_AGENT_METHODS_INVALID', 'agentMethods requires knowledge-core/v1.', path);
   if (value.credentialEnv !== undefined && (slot !== "knowledge" || !credentialEnv
       || !/^[A-Z][A-Z0-9_]*$/.test(credentialEnv))) {
     fatal(diagnostics, "MODULE_CREDENTIAL_ENV_INVALID",
@@ -261,14 +325,17 @@ function parseSopModule(
     );
   }
   warnUnknownKeys(value, [
-    "enabled", "provider", "implementationId", "contract", "transport", "manifestPath",
+    "enabled", "provider", "implementationId", "contract", "transport", "manifestPath", "hostAdapter", "localRuntime", "credentialEnv", "approval",
     "endpoint", "definitionsPath", "defaultSopId", "discoveryEndpoint", "discoveryAgentId",
-    "discoveryApiKey", "discoveryPath", "discoveryTimeoutMs", "timeoutMs", "contextMode", "deployment", "frontendModule",
+    "discoveryApiKey", "discoveryPath", "discoveryTimeoutMs", "timeoutMs", "contextMode", "deployment", "frontendModule", "capabilityBindings", "runtimeSopScope",
   ], path, diagnostics);
   if (value.enabled === false) return undefined;
   if (value.enabled !== true) {
     fatal(diagnostics, "SOP_MODULE_ENABLED_INVALID", "modules.sop.enabled must be a boolean.", `${path}.enabled`);
     return undefined;
+  }
+  if (value.contract === "sop.lifecycle/v4" || value.transport === "sop-http-v4") {
+    return parseSopV4(value, pilotHome, diagnostics);
   }
   const hasProtocolBinding = value.implementationId !== undefined || value.contract !== undefined
     || value.transport !== undefined || value.manifestPath !== undefined;
@@ -277,10 +344,41 @@ function parseSopModule(
     return undefined;
   }
   const endpoint = nonEmptyText(value.endpoint);
+  const hostAdapter = value.hostAdapter ?? "staffdeck";
+  if (hostAdapter !== "pilotdeck" && hostAdapter !== "staffdeck") {
+    fatal(diagnostics, "SOP_HOST_ADAPTER_INVALID", "hostAdapter must be pilotdeck or staffdeck.", `${path}.hostAdapter`);
+    return undefined;
+  }
+  if (hostAdapter === "pilotdeck" && (value.contract !== "sop.lifecycle/v3" || value.transport !== "sop-http-v3")) {
+    fatal(diagnostics, "SOP_HOST_ADAPTER_INVALID", "The pilotdeck host requires sop.lifecycle/v3 with sop-http-v3.", `${path}.hostAdapter`);
+    return undefined;
+  }
+  const localRuntime = value.localRuntime;
+  if (localRuntime !== undefined && (!isRecord(localRuntime) || typeof localRuntime.enabled !== 'boolean'
+    || ['knowledgeEnabled', 'versionManagementEnabled'].some(key => localRuntime[key] !== undefined && typeof localRuntime[key] !== 'boolean')
+    || (localRuntime.python !== undefined && !nonEmptyText(localRuntime.python)))) {
+    fatal(diagnostics, 'SOP_LOCAL_RUNTIME_INVALID', 'localRuntime requires enabled and optional python/knowledgeEnabled/versionManagementEnabled.', `${path}.localRuntime`);
+    return undefined;
+  }
+  if (isRecord(localRuntime) && localRuntime.enabled === true) {
+    if (hostAdapter !== 'pilotdeck' || value.implementationId !== 'portable-sop'
+      || value.contract !== 'sop.lifecycle/v3' || value.transport !== 'sop-http-v3') {
+      fatal(diagnostics, 'SOP_LOCAL_RUNTIME_INVALID', 'localRuntime requires pilotdeck with portable-sop lifecycle/v3.', `${path}.localRuntime`);
+      return undefined;
+    }
+    try {
+      const origin = new URL(endpoint!);
+      if (origin.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(origin.hostname)
+        || origin.pathname !== '/' || origin.search || origin.hash || origin.username || origin.password) throw new Error();
+    } catch {
+      fatal(diagnostics, 'SOP_LOCAL_RUNTIME_INVALID', 'localRuntime endpoint must be a loopback HTTP origin.', `${path}.endpoint`);
+      return undefined;
+    }
+  }
   if (!endpoint || !isHttpUrl(endpoint)) {
     fatal(diagnostics, "SOP_MODULE_ENDPOINT_INVALID", "modules.sop.endpoint must be an absolute http(s) URL.", `${path}.endpoint`);
   }
-  const definitionsPath = nonEmptyText(value.definitionsPath);
+  const definitionsPath = nonEmptyText(value.definitionsPath) ?? (hostAdapter === 'pilotdeck' ? join(pilotHome, 'sop', 'explicit-import.json') : undefined);
   if (!definitionsPath) {
     fatal(diagnostics, "SOP_MODULE_DEFINITIONS_PATH_INVALID", "modules.sop.definitionsPath must be a non-empty path.", `${path}.definitionsPath`);
   }
@@ -307,6 +405,19 @@ function parseSopModule(
     || value.discoveryApiKey !== undefined;
   const deployment = parseDeployment(value.deployment, path, diagnostics);
   const frontendModule = nonEmptyText(value.frontendModule);
+  const capabilityBindings = Array.isArray(value.capabilityBindings) ? value.capabilityBindings.filter((item): item is {
+    capabilityId: string; toolName: string; kind: "tool" | "skill" | "knowledge";
+  } => isRecord(item) && Boolean(nonEmptyText(item.capabilityId)) && Boolean(nonEmptyText(item.toolName))
+    && ["tool", "skill", "knowledge"].includes(String(item.kind))) : undefined;
+  if (value.capabilityBindings !== undefined && (!capabilityBindings || capabilityBindings.length !== (value.capabilityBindings as unknown[]).length)) {
+    fatal(diagnostics, "SOP_CAPABILITY_BINDINGS_INVALID", "capabilityBindings requires capabilityId, toolName and tool/skill/knowledge kind.", `${path}.capabilityBindings`);
+  }
+  const runtimeSopScope = isRecord(value.runtimeSopScope)
+    && nonEmptyText(value.runtimeSopScope.tenantId) && nonEmptyText(value.runtimeSopScope.agentId)
+    ? { tenantId: String(value.runtimeSopScope.tenantId), agentId: String(value.runtimeSopScope.agentId) } : undefined;
+  if (value.runtimeSopScope !== undefined && !runtimeSopScope) {
+    fatal(diagnostics, "SOP_RUNTIME_SCOPE_INVALID", "runtimeSopScope requires tenantId and agentId.", `${path}.runtimeSopScope`);
+  }
   if (value.timeoutMs !== undefined && timeoutMs === undefined) {
     fatal(diagnostics, "SOP_MODULE_TIMEOUT_INVALID", "modules.sop.timeoutMs must be a positive integer.", `${path}.timeoutMs`);
   }
@@ -327,10 +438,20 @@ function parseSopModule(
   }
   if (!endpoint || !definitionsPath || !defaultSopId) return undefined;
   const base = {
+    hostAdapter: hostAdapter as "pilotdeck" | "staffdeck",
+    ...(isRecord(localRuntime) ? { localRuntime: { enabled: localRuntime.enabled as boolean,
+      ...(localRuntime.python === undefined ? {} : { python: String(localRuntime.python) }),
+      ...(localRuntime.knowledgeEnabled === undefined ? {} : { knowledgeEnabled: localRuntime.knowledgeEnabled as boolean }),
+      ...(localRuntime.versionManagementEnabled === undefined ? {} : { versionManagementEnabled: localRuntime.versionManagementEnabled as boolean }),
+    } } : {}),
     endpoint,
     definitionsPath: isAbsolute(definitionsPath) ? definitionsPath : resolve(pilotHome, definitionsPath),
     defaultSopId,
-    stateRoot: join(pilotHome, "sop"),
+    ...(capabilityBindings ? { capabilityBindings } : {}),
+    ...(runtimeSopScope ? { runtimeSopScope } : {}),
+    stateRoot: env.STAFFDECK_PROJECT_BINDING_ENABLED === 'true'
+      ? resolve(isAbsolute(definitionsPath) ? definitionsPath : resolve(pilotHome, definitionsPath), '..', 'state')
+      : join(pilotHome, "sop"),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(contextMode === undefined ? {} : { contextMode }),
     ...(discoveryConfigured && discoveryEndpoint && discoveryAgentId && discoveryApiKey
@@ -355,25 +476,68 @@ function parseSopModule(
   if (!implementationId) {
     fatal(diagnostics, "SOP_MODULE_IMPLEMENTATION_ID_INVALID", "modules.sop.implementationId must be a non-empty string.", `${path}.implementationId`);
   }
-  if (value.contract !== STAFFDECK_SOP_CONTRACT) {
+  const v3 = value.contract === "sop.lifecycle/v3" && value.transport === "sop-http-v3";
+  if (value.contract !== STAFFDECK_SOP_CONTRACT && !v3) {
     fatal(diagnostics, "SOP_MODULE_CONTRACT_UNSUPPORTED", `modules.sop.contract must be ${STAFFDECK_SOP_CONTRACT}.`, `${path}.contract`);
   }
-  if (value.transport !== STAFFDECK_SOP_TRANSPORT) {
+  if (value.transport !== STAFFDECK_SOP_TRANSPORT && !v3) {
     fatal(diagnostics, "SOP_MODULE_TRANSPORT_UNSUPPORTED", `modules.sop.transport must be ${STAFFDECK_SOP_TRANSPORT}.`, `${path}.transport`);
   }
   const manifestPath = nonEmptyText(value.manifestPath) ?? "/healthz";
   if (!manifestPath.startsWith("/")) {
     fatal(diagnostics, "SOP_MODULE_MANIFEST_PATH_INVALID", "modules.sop.manifestPath must start with '/'.", `${path}.manifestPath`);
   }
-  if (!implementationId || value.contract !== STAFFDECK_SOP_CONTRACT || value.transport !== STAFFDECK_SOP_TRANSPORT || !manifestPath.startsWith("/")) return undefined;
+  if (!implementationId || (!v3 && (value.contract !== STAFFDECK_SOP_CONTRACT || value.transport !== STAFFDECK_SOP_TRANSPORT)) || !manifestPath.startsWith("/")) return undefined;
   return {
     ...base,
     implementationId,
-    contract: STAFFDECK_SOP_CONTRACT,
-    transport: STAFFDECK_SOP_TRANSPORT,
+    contract: v3 ? "sop.lifecycle/v3" : STAFFDECK_SOP_CONTRACT,
+    transport: v3 ? "sop-http-v3" : STAFFDECK_SOP_TRANSPORT,
     manifestPath,
     ...(frontendModule ? { frontendModule } : {}),
   };
+}
+
+function parseSopV4(value: Record<string, unknown>, pilotHome: string, diagnostics: PilotConfigDiagnostic[]): SopRuntimeConfig | undefined {
+  const path = "modules.sop";
+  const reject = (message: string) => { fatal(diagnostics, "SOP_V4_CONFIG_INVALID", message, path); return undefined; };
+  const allowed = ["enabled", "implementationId", "contract", "transport", "hostAdapter", "endpoint", "manifestPath",
+    "credentialEnv", "timeoutMs", "approval", "localRuntime", "deployment"];
+  if (Object.keys(value).some(key => !allowed.includes(key))) return reject("Unknown or legacy SOP v4 configuration field");
+  if (value.contract !== "sop.lifecycle/v4" || value.transport !== "sop-http-v4" || value.implementationId !== "portable-sop"
+    || (value.hostAdapter !== undefined && value.hostAdapter !== "pilotdeck")) return reject("SOP v4 requires portable-sop, sop-http-v4 and the pilotdeck host");
+  const endpoint = nonEmptyText(value.endpoint), credentialEnv = nonEmptyText(value.credentialEnv);
+  if (!endpoint || !isHttpUrl(endpoint)) return reject("SOP v4 requires an HTTP(S) endpoint");
+  if (!credentialEnv || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(credentialEnv)) return reject("SOP v4 requires a credentialEnv name");
+  if (value.manifestPath !== undefined && value.manifestPath !== "/healthz") return reject("SOP v4 manifestPath must be /healthz");
+  const timeoutMs = optionalPositiveInteger(value.timeoutMs);
+  if (value.timeoutMs !== undefined && timeoutMs === undefined) return reject("SOP v4 timeoutMs must be positive");
+  const approval = value.approval ?? { provider: "disabled" };
+  if (!isRecord(approval) || Object.keys(approval).some(key => key !== "provider")
+    || !["disabled", "pilotdeck"].includes(String(approval.provider))) return reject("Invalid SOP v4 approval provider");
+  let localRuntime;
+  if (value.localRuntime !== undefined) {
+    const local = value.localRuntime;
+    if (!isRecord(local) || typeof local.enabled !== "boolean"
+      || Object.keys(local).some(key => !["enabled", "python", "dataDirectory", "maxConcurrency", "startupTimeoutMs"].includes(key))) return reject("Invalid SOP v4 localRuntime");
+    for (const key of ["python", "dataDirectory"]) if (local[key] !== undefined && !nonEmptyText(local[key])) return reject(`Invalid localRuntime.${key}`);
+    for (const key of ["maxConcurrency", "startupTimeoutMs"]) if (local[key] !== undefined && optionalPositiveInteger(local[key]) === undefined) return reject(`Invalid localRuntime.${key}`);
+    if (local.enabled) {
+      const url = new URL(endpoint);
+      if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || !url.port || url.pathname !== "/" || url.search || url.hash || url.username || url.password)
+        return reject("Managed SOP v4 requires http://127.0.0.1:<port>");
+      if (!nonEmptyText(local.python)) return reject("Managed SOP v4 requires a prepared Python executable");
+    }
+    localRuntime = { enabled: local.enabled, ...(local.python ? { python: String(local.python) } : {}),
+      dataDirectory: resolve(pilotHome, String(local.dataDirectory ?? "sop-v4")), maxConcurrency: Number(local.maxConcurrency ?? 32),
+      startupTimeoutMs: Number(local.startupTimeoutMs ?? 10000) };
+  }
+  const deployment = parseDeployment(value.deployment, path, diagnostics);
+  return { hostAdapter: "pilotdeck", implementationId: "portable-sop", contract: "sop.lifecycle/v4", transport: "sop-http-v4",
+    endpoint, credentialEnv, manifestPath: "/healthz", approval: { provider: approval.provider as "disabled" | "pilotdeck" },
+    // These legacy fields are never consumed by the v4 execution host.
+    definitionsPath: "", defaultSopId: "", stateRoot: join(pilotHome, "sop-v4"),
+    ...(timeoutMs ? { timeoutMs } : {}), ...(localRuntime ? { localRuntime } : {}), ...(deployment ? { deployment } : {}) };
 }
 
 function parseSopContextMode(value: unknown): "new_session" | "inherit" | undefined {

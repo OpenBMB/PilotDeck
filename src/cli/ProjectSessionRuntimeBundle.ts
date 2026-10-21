@@ -82,6 +82,8 @@ import { createSessionMemoryModelBinding } from "../agent/session/SessionMemoryM
 import { SessionFileHistoryBundle } from "./SessionFileHistoryBundle.js";
 import { SessionPlanTodoBundle } from "./SessionPlanTodoBundle.js";
 import { SessionGoalBundle } from "./SessionGoalBundle.js";
+import { createKnowledgeAgentTools } from '../composition/knowledgeAgentTools.js';
+import { createRuntimeModulePorts } from '../composition/runtimePorts.js';
 import {
   SessionSubagentContinuationBundle,
   type SessionSubagentContinuationRuntime,
@@ -96,8 +98,6 @@ import type { SessionExecutionHandle } from "../sandbox/SessionExecutionProvider
 import type { LspServicePort } from "../lsp/index.js";
 import { McpRuntime } from "../mcp/runtime/McpRuntime.js";
 import {
-  createKnowledgeModulePort,
-  createKnowledgeQueryTool,
   createSkillModulePort,
   isDisabledModuleBinding,
   isExternalModuleBinding,
@@ -325,13 +325,10 @@ export class ProjectSessionRuntimeBundle {
       }
       const knowledgeBinding = runtime.snapshot.config.modules?.knowledge;
       if (isExternalModuleBinding(knowledgeBinding)) {
-        if (sessionTools.has("knowledge_query")) {
-          throw new Error("knowledge_query is already owned by this session.");
+        for (const tool of await createKnowledgeAgentTools(knowledgeBinding)) {
+          if (sessionTools.has(tool.name)) throw new Error(`${tool.name} is already owned by this session.`);
+          sessionTools.register(tool);
         }
-        sessionTools.register(createKnowledgeQueryTool(
-          createKnowledgeModulePort(knowledgeBinding),
-          knowledgeBinding,
-        ));
       }
       const userDialogTools = [
         ...(this.options.sdkSessionConfig?.userDialogKinds?.includes("input") ? [createRequestUserInputTool()] : []),
@@ -345,12 +342,13 @@ export class ProjectSessionRuntimeBundle {
         }
         sessionTools.register(tool);
       }
+      const externalTools = createRuntimeModulePorts({ tools: runtime.snapshot.config.modules?.tools }, context.sessionKey).tools?.list() ?? [];
       const policyBlockedTools = blockedToolNames({
         organization: this.options.organizationToolPolicy,
         managed: this.options.sdkSessionConfig?.managedTools,
         sandbox: this.options.sdkSessionConfig?.sandbox,
         explicit: context,
-        tools: sessionTools.listAll(),
+        tools: [...sessionTools.listAll(), ...externalTools],
       });
       for (const name of policyBlockedTools) sessionTools.unregister(name);
       const deferredTools = collectDeferredTools(
@@ -423,6 +421,12 @@ export class ProjectSessionRuntimeBundle {
         env: this.options.env,
         testAgentConfigOverrides: this.options.testAgentConfigOverrides,
       }).compose();
+      const toolBinding = agentConfig.moduleBindings?.tools;
+      if (isExternalModuleBinding(toolBinding)) {
+        agentConfig.moduleBindings = { ...agentConfig.moduleBindings, tools: {
+          ...toolBinding, tools: toolBinding.tools?.filter(tool => !policyBlockedTools.has(tool.name)),
+        } };
+      }
       // The project registry is shared across sessions. Shadow only this
       // session's agent definition so SDK and organization depth caps cannot
       // leak into another session's tool description.
@@ -433,6 +437,24 @@ export class ProjectSessionRuntimeBundle {
       });
       if (describedSessionAgent) {
         sessionTools.registerOrReplace(describedSessionAgent);
+      }
+      if (context.channelKey === "sop-v4") {
+        const output = sessionTools.get("structured_output");
+        if (output) sessionTools.registerOrReplace({ ...output, inputSchema: {
+          type: "object", required: ["value"], additionalProperties: false,
+          properties: { value: { type: "object", required: ["status", "reply"], additionalProperties: false,
+            properties: { status: { type: "string", enum: ["completed", "failed"] }, reply: { type: "string" },
+              handoffText: { type: "string" }, slotUpdates: { type: "object", additionalProperties: true },
+              output: {}, error: { type: "object", additionalProperties: true }, nextNodeId: { type: "string" },
+              foreach: { type: "object", required: ["concurrency"], additionalProperties: false,
+                properties: { concurrency: { type: "integer", minimum: 1 }, items: { type: "array", items: {
+                  type: "object", required: ["itemKey", "input"], additionalProperties: false,
+                  properties: { itemKey: { type: "string" }, input: { type: "object", additionalProperties: true } },
+                } } },
+              },
+            },
+          } },
+        } });
       }
       const baseDependencies: CreateAgentSessionOptions["dependencies"] = {
         router: runtime.router,

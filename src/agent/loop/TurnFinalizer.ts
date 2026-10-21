@@ -52,7 +52,10 @@ export class TurnFinalizer {
     await this.input.host?.status?.onAgentStatusMessage?.(status);
     return {
       type: "agent_status", sessionId: this.input.turn.sessionId,
-      turnId: this.input.turn.turnId, event: status.event, detail: status.detail
+      turnId: this.input.turn.turnId, event: status.event,
+      ...(status.kind ? { kind: status.kind } : {}),
+      ...(status.text ? { text: status.text } : {}),
+      detail: status.detail
     };
   }
 
