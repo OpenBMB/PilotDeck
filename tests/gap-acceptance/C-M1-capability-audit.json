@@ -1,0 +1,50 @@
+{
+  "observedOn": "2026-10-21",
+  "kind": "sanitized manual audit of actual read-only tool results; not a generation result",
+  "account": "same desktop PILOTDECK_MODEL_API_KEY; no fallback",
+  "service": "LLMCenter",
+  "metadata": {
+    "method": "GET",
+    "path": "/v1/models?pageNum={1..4}&pageSize=100",
+    "httpStatuses": [200, 200, 200, 200],
+    "pageLengths": [100, 100, 100, 29],
+    "uniqueModelIds": 329,
+    "protocolMembershipCounts": {
+      "OPENAI_HTTP": 271,
+      "ANTHROPIC": 122,
+      "GEMINI": 40,
+      "OPENAI_RESPONSE": 122
+    },
+    "selected": {
+      "id": "QWEN_oouf9s",
+      "model": "qwen3.6-flash-distill",
+      "status": "START",
+      "protocols": ["OPENAI_HTTP"]
+    },
+    "candidateExamples": [
+      {"id": "CLAUDE_5x3ex6", "model": "claude-sonnet-5", "status": "START", "protocols": ["ANTHROPIC"], "endpoint": "/v1/messages"},
+      {"id": "GEMINI_g5uc5u", "model": "gemini-2.5-flash-lite", "status": "START", "protocols": ["OPENAI_HTTP", "GEMINI"], "nativeEndpoint": "/v1beta/models/{model}:generateContent"},
+      {"id": "GPT_igb8wv", "model": "gpt-4o-mini", "status": "START", "protocols": ["OPENAI_HTTP", "OPENAI_RESPONSE"], "responsesEndpoint": "/v1/responses"}
+    ],
+    "countOrBillingMetadataPresent": false,
+    "limitation": "Catalog access and START are not invocation, count, SDK lifecycle or direct official-service certification. Protocol counts overlap."
+  },
+  "productionCountDispatch": {
+    "source": "src/context/budget/TokenAccountingRuntime.ts",
+    "selectedOpenaiChat": "no remote count branch; local/calibrated exact=false",
+    "anthropic": "original countRequestInput -> v1/messages/count_tokens; same-account candidate support not invoked",
+    "openaiResponses": "v1/responses/input_tokens only for exact api.openai.com origin; LLMCenter is not eligible",
+    "google": "no remote count branch in this runtime",
+    "serviceCountSupport": "unknown; no unsupported claim from missing catalog fields",
+    "networkCountCallsByC": 0,
+    "generationCallsByC": 0
+  },
+  "billing": {
+    "originalRequirement": "P0-17 preserves provider/estimated/unknown sources and live/cold consistency; no independent actual-account-bill requirement found there",
+    "firstPacketNativeCostReportedAttempts": 0,
+    "actualBill": "unknown",
+    "actualBillIsNewM1Gate": false,
+    "earlierManagementPricingAccess": "401; API key does not establish browser management authorization; not re-probed"
+  },
+  "officialServiceGap": "C156/B218 expressly retain official OpenAI/Anthropic/Google evidence; these same-account proxy routes cannot substitute for direct official service identity/version. No official credential/account is inferred or requested by this audit."
+}

@@ -1,0 +1,44 @@
+{
+  "observedOn": "2026-10-21",
+  "purpose": "Read-only selected-route metadata and pricing-access evidence; no model generation",
+  "credentialSource": "/Users/a1/Desktop/.env",
+  "credentialVariable": "PILOTDECK_MODEL_API_KEY",
+  "repositorySource": "docs/validation/lantay-sdk-real-model-20261007/README.md:9-10,56-60",
+  "service": "LLMCenter",
+  "model": "qwen3.6-flash-distill",
+  "protocol": "openai",
+  "metadata": {
+    "path": "/v1/models",
+    "httpStatus": 200,
+    "page": 2,
+    "selectedModelId": "QWEN_oouf9s",
+    "modelStatus": "START",
+    "supportedProtocol": "OPENAI_HTTP",
+    "priceFieldsPresent": false
+  },
+  "pricing": {
+    "path": "/llm/api/pricing/model/QWEN_oouf9s",
+    "httpStatusWithoutSession": 401,
+    "httpStatusWithSameApiKey": 401,
+    "responseCode": "401",
+    "data": null,
+    "readableTariff": false
+  },
+  "localConfiguration": {
+    "matchedProviderId": "provider1",
+    "protocolMatches": true,
+    "credentialMatches": true,
+    "documentedEndpointMatches": true,
+    "configuredPricePresent": false
+  },
+  "limits": {
+    "userApprovedCnyMaximum": 100,
+    "maximumSends": 4,
+    "maximumOutputPerSend": 256,
+    "reservedOutputTotal": 1024,
+    "timeoutMs": 45000,
+    "retries": 0
+  },
+  "currentDecision": "No generation: account sufficiency is authorized; selected route tariff or multiplier upper bound is not available. No management login, balance/count request, account fallback or guessed tariff.",
+  "rawResponseRetention": "Only selected non-sensitive fields are retained here; original tool outputs are recorded in this chat. No credential, endpoint value, complete config or raw env is copied."
+}
