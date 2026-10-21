@@ -9,7 +9,7 @@ import { ContextStore } from "../../../src/agent/runtime/context/ContextStore.js
 import { JsonlInvocationLogSink } from "../../../src/storage/invocationStorage.js";
 import { ObservationBuffer } from "../../../src/agent/runtime/observation/ObservationBuffer.js";
 
-test("trace queries join Context and actual provider logs, and absent targets stay unavailable", async t => {
+test("legacy traces join Context and provider logs without claiming missing provenance, and absent targets stay unavailable", async t => {
   const root = await mkdtemp(join(tmpdir(), "runtime-trace-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scope = { workspaceId: "workspace space", sessionId: "session space", turnId: "turn" };
@@ -36,8 +36,11 @@ test("trace queries join Context and actual provider logs, and absent targets st
   await unrelated.flush();
   for (const filter of [{ turnId: "turn" }, { modelCall: "model" }, { messageId }]) {
     const query = await queryRuntimeTrace({ root }, { ...scope, turnId: undefined, ...filter });
-    assert.equal(query.completeness, "complete", JSON.stringify(query.reasons));
-    assert.equal(query.reconstructable, true, JSON.stringify(query.reasons));
+    assert.equal(query.completeness, "incomplete", JSON.stringify(query.reasons));
+    assert.equal(query.reconstructable, false, JSON.stringify(query.reasons));
+    assert.ok(query.reasons.includes("canonical_source_mapping_unavailable"));
+    assert.ok(query.reasons.includes("request_transform_missing:normalize-assistant"));
+    assert.ok(query.reasons.includes("provider_encoding_snapshot_missing"));
     assert.equal(query.providerLogs?.length, 1);
   }
   const absent = await queryRuntimeTrace({ root }, { ...scope, turnId: undefined, modelCall: "missing" });

@@ -423,7 +423,12 @@ class InputDialogModel implements ModelRuntime {
   }
 
   async *stream(request: CanonicalModelRequest): AsyncIterable<CanonicalModelEvent> {
-    this.requests.push(request);
+    if (!request.tools?.length) {
+      yield { type: "text_delta", text: '{"title":"Input dialog test"}' };
+      yield { type: "message_end", finishReason: "stop" };
+      return;
+    }
+    this.requests.push(structuredClone(request));
     const hasInputTool = request.tools?.some((tool) => tool.name === "request_user_input") === true;
     const hasToolResult = request.messages.some((message) =>
       message.content.some((block) => block.type === "tool_result"),
@@ -4344,7 +4349,7 @@ test("Gateway exposes the opt-in input dialog only to the owning SDK session", a
       message: "Ask for a test command.",
       mode: "bypassPermissions",
     })) disabled.push(event);
-    assert.equal(model.requests[0]?.tools?.some((tool) => tool.name === "request_user_input"), false);
+    assert.equal(model.requests[0]?.tools?.some((tool) => tool.name === "request_user_input") ?? false, false);
     assert.equal(disabled.some((event) => event.type === "user_dialog_request"), false);
 
     model.reset();
@@ -4396,11 +4401,11 @@ test("Gateway exposes the opt-in input dialog only to the owning SDK session", a
     assert.match(transcript, /request_user_input/);
     assert.match(transcript, /The user answered: pnpm test/);
     assert.doesNotMatch(transcript, /user_dialog_request/);
-    assert.deepEqual(await local.gateway.respondUserDialog!({
+    await assert.rejects(local.gateway.respondUserDialog!({
       sessionKey: "sdk:input-dialog-enabled",
       requestId: request.requestId,
       result: { behavior: "answered", value: "late answer" },
-    }), { delivered: false });
+    }), { code: "USER_DIALOG_RESPONSE_CONFLICT" });
   } finally {
     await local.dispose();
     await rm(root, { recursive: true, force: true });
@@ -4488,6 +4493,7 @@ test("SDK manual dialog resources list and resolve a live Gateway-owned pending 
       const dialogs = await client.dialogs.list({ sessionId });
       assert.deepEqual(dialogs, [{
         requestId,
+        wait: dialogs[0] && !("type" in dialogs[0]) ? dialogs[0].wait : undefined,
         dialogKind: "input",
         payload: {
           sessionId,
@@ -4547,12 +4553,14 @@ test("SDK manual dialog resources list and resolve a live Gateway-owned pending 
         }),
         (error: unknown) => (error as { code?: unknown }).code === "user_dialog_lease_required",
       );
-      assert.deepEqual(await secondClient.dialogs.respond({
+      const accepted = await secondClient.dialogs.respond({
         sessionId,
         requestId,
         leaseId: secondClaim.leaseId,
         result: { behavior: "answered", value: "pnpm test" },
-      }), { delivered: true });
+      });
+      assert.equal(accepted.delivered, true);
+      assert.equal(accepted.confirmation?.handoff, "confirmed");
       const settled = await settledChange;
       assert.equal(settled.type, "settled");
       if (settled.type === "settled") {
@@ -4560,7 +4568,8 @@ test("SDK manual dialog resources list and resolve a live Gateway-owned pending 
         assert.equal(settled.reason, "answered");
       }
       assert.deepEqual(await client.dialogs.list({ sessionId }), []);
-      assert.deepEqual(await run.respondUserDialog(requestId, { behavior: "answered", value: "late answer" }), { delivered: false });
+      await assert.rejects(run.respondUserDialog(requestId, { behavior: "answered", value: "late answer" },
+        { leaseId: secondClaim.leaseId }), (error: unknown) => (error as { code?: string }).code === "user_dialog_response_conflict");
     }
 
     assert.equal(requested, true, "the manual SDK mode must surface the generic dialog event");
@@ -4721,6 +4730,14 @@ test("SDK persists a recovered Gateway dialog answer as context for the next tur
     const storage = createAgentProjectSessionStorage({ projectRoot, pilotHome: projectRoot, sessionId });
     assert.equal(await stat(`${storage.transcriptPath}.dialogs.json`).then((entry) => entry.isFile()).catch(() => false), true);
 
+    // Release the original writer before testing a cold Gateway. Preserve only its pending journal.
+    const originalRequest = structuredClone(firstRequest);
+    const firstDrain = (async () => { while (!(await firstIterator.next()).done) { /* drain original owner */ } })();
+    await first.gateway.abortTurn({ sessionKey: sessionId, reason: "test_cold_shutdown" });
+    await firstDrain;
+    await first.dispose();
+    createGatewayUserDialogJournal(storage)?.record(originalRequest);
+
     second = createLocalGateway({
       projectRoot,
       pilotHome: projectRoot,
@@ -4752,20 +4769,26 @@ test("SDK persists a recovered Gateway dialog answer as context for the next tur
     assert.equal(recovered.recovery, "next_turn_context");
     assert.deepEqual(recovered.request, {
       requestId: firstRequest.requestId,
+      wait: firstRequest.wait,
       dialogKind: "input",
       payload: {
         sessionId,
+        ...(firstRequest.runId ? { runId: firstRequest.runId } : {}),
         toolCallId: "input-1",
         toolName: "request_user_input",
         prompt: "Which test command should I run?",
         placeholder: "pnpm test",
       },
     });
-    assert.deepEqual(await client.dialogs.respond({
+    const recoveryConfirmation = await client.dialogs.respond({
       sessionId,
       requestId: firstRequest.requestId,
       result: { behavior: "answered", value: "pnpm test" },
-    }), { delivered: true, recovered: true, reason: "gateway_restarted" });
+    });
+    assert.equal(recoveryConfirmation.delivered, true);
+    assert.equal(recoveryConfirmation.recovered, true);
+    assert.equal(recoveryConfirmation.confirmation?.level, "durable-context");
+    assert.equal(recoveryConfirmation.confirmation?.handoff, "unavailable");
     assert.deepEqual(await client.dialogs.list({ sessionId }), []);
 
     const recoveredTranscript = await readAgentProjectSessionTranscript(storage);
@@ -4811,12 +4834,12 @@ test("SDK persists a recovered Gateway dialog answer as context for the next tur
       && message.content.some((block) => block.type === "text" && block.text.includes("The user answered: pnpm test"))
     ))), true, "the next model request must include the recovered answer");
 
-    // A handled restart record cannot be replayed as a second recovery write.
+    // A handled restart record confirms the original receipt without another write.
     assert.deepEqual(await client.dialogs.respond({
       sessionId,
       requestId: firstRequest.requestId,
       result: { behavior: "answered", value: "pnpm test" },
-    }), { delivered: false });
+    }), recoveryConfirmation);
 
     // A separate unanswered restart record remains terminal until the next
     // turn deliberately supersedes it.

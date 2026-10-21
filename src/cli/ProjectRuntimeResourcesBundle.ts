@@ -1,4 +1,6 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import { A2AClientAdapter } from "../adapters/a2a/A2AClientAdapter.js";
+import type { A2AHostGeneration, A2AHostSelectionFactory } from "./SessionA2AOperation.js";
 import {
   TokenAccountingRuntime,
   type CompactionPort,
@@ -79,6 +81,7 @@ import {
  * Gateway sessions, project leases, or user-visible operation state.
  */
 export type ProjectRuntimeResources = {
+  a2a?: A2AHostGeneration;
   snapshot: PilotConfigSnapshot;
   /** Immutable native provider selection for this published generation. */
   profile: PilotDeckRuntimeProfile;
@@ -113,6 +116,9 @@ export type ProjectRuntimeResources = {
 };
 
 export type ProjectRuntimeResourcesBundleOptions = {
+  a2aHostSelection?: A2AHostSelectionFactory;
+  generationId?: string;
+  generation?: number;
   projectRoot: string;
   pilotHome: string;
   builtinSkillsRoot?: string;
@@ -131,6 +137,9 @@ export type ProjectRuntimeResourcesBundleOptions = {
   }) => ExecutionWorldBundle;
   /** Optional project-scoped provider for per-session execution worlds. */
   sessionExecutionProvider?: SessionExecutionProvider;
+  sessionExecutionProviderForProject?: (provider: SessionExecutionProvider, projectRoot: string) => SessionExecutionProvider;
+  entityObservationSink?: ProjectRouterRuntimeBundleOptions["entityObservationSink"];
+  entityObservationScopeForProject?: (projectRoot: string) => NonNullable<ProjectRouterRuntimeBundleOptions["entityObservationScope"]>;
   /** Stable host root containing one directory per session sandbox key. */
   sessionExecutionStorageRoot?: string;
   /** Host-owned limits applied to every session execution binding. */
@@ -215,6 +224,28 @@ export class ProjectRuntimeResourcesBundle {
       projectRoot: this.options.projectRoot,
       env: this.options.env,
     });
+    if (this.options.a2aHostSelection) {
+      const { generationId, generation } = this.options;
+      if (!generationId?.trim() || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation < 0) throw new Error("Missing A2A host generation");
+      const selected = this.options.a2aHostSelection({ projectRoot: this.options.projectRoot, snapshot, generationId, generation });
+      if (selected) {
+        const captured = structuredClone(selected);
+        // Keep the Factory binding identical to the adapter's canonical URL facts.
+        const selection = { ...captured, endpoint: new URL(captured.endpoint).href, cardUrl: new URL(captured.cardUrl).href };
+        if (typeof selection.bindingId !== "string" || !selection.bindingId.trim()) throw new Error("Invalid A2A host binding ID");
+        const actions = ["send", "query", "cancel", "followup"];
+        if (!Array.isArray(selection.operations) || !selection.operations.length || selection.operations.some(action => !actions.includes(action))) throw new Error("Invalid A2A host operations");
+        // Constructor validates trusted URL/protocol/credentials without issuing IO.
+        new A2AClientAdapter({ binding: { bindingId: JSON.stringify([selection.bindingId, generationId]),
+          endpoint: selection.endpoint, cardUrl: selection.cardUrl, protocolVersion: selection.protocolVersion, protocolBinding: selection.protocolBinding,
+          generation, projectKey: this.options.projectRoot, sessionId: "a2a-host-validation" },
+          scope: { call: { projectKey: this.options.projectRoot, sessionId: "a2a-host-validation", turnId: "validation", operationId: "validation" }, operations: selection.operations },
+          credentials: selection.credentials });
+        const freeze = (value: unknown): void => { if (value && typeof value === "object") { Object.values(value).forEach(freeze); Object.freeze(value); } };
+        freeze(selection);
+        this.resources.a2a = Object.freeze({ generationId, generation, selection });
+      }
+    }
     const profile = resolvePilotDeckRuntimeProfile({
       agent: snapshot.config.agent,
       ...this.options.runtimeProfileOverrides,
@@ -251,6 +282,8 @@ export class ProjectRuntimeResourcesBundle {
       now: this.options.now,
       telemetry: this.options.telemetry,
       customRouterRegistry: routerSessionCustomRouters,
+      entityObservationSink: this.options.entityObservationSink,
+      entityObservationScope: this.options.entityObservationScopeForProject?.(this.options.projectRoot),
       createProviderHealth: this.options.routerProviderHealthFactory,
       ...(this.options.modelPolicy ? {
         isModelAllowed: (model) => this.options.modelPolicy!.isAllowed(snapshot, model),
@@ -295,7 +328,8 @@ export class ProjectRuntimeResourcesBundle {
       );
     }
     if (this.options.sessionExecutionProvider && this.options.sessionExecutionStorageRoot) {
-      const provider = this.options.sessionExecutionProvider;
+      const provider = this.options.sessionExecutionProviderForProject?.(this.options.sessionExecutionProvider, this.options.projectRoot)
+        ?? this.options.sessionExecutionProvider;
       const storageRoot = this.options.sessionExecutionStorageRoot;
       this.resources.sessionExecutionProvider = provider;
       this.resources.createSessionExecution = async ({ sessionKey, generation }) => {
@@ -399,6 +433,7 @@ export class ProjectRuntimeResourcesBundle {
       },
     });
     this.resources = {
+      ...(this.resources.a2a ? { a2a: this.resources.a2a } : {}),
       snapshot,
       profile,
       model,

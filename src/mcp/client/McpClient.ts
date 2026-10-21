@@ -219,19 +219,32 @@ export class McpClient {
   }
 
   /** M6 — LRU-cached tools/list. */
-  async listTools(): Promise<PilotDeckMcpToolSpec[]> {
+  async listTools(options: { signal?: AbortSignal } = {}): Promise<PilotDeckMcpToolSpec[]> {
+    options.signal?.throwIfAborted();
     const cached = this.listToolsCache;
     if (cached && cached.expiresAt > Date.now()) return cached.tools;
 
     await this.start();
+    options.signal?.throwIfAborted();
     if (!this.client) {
       throw new McpClientError("Client not connected", "mcp_handshake_failed", this.spec.id);
     }
-    const sdkResult = await this.callWithReconnect(() =>
-      this.client!.listTools(undefined, {
-        timeout: this.options.callTimeoutMs ?? this.spec.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
-      }),
-    );
+    let sdkResult;
+    try {
+      sdkResult = await this.callWithReconnect(() => {
+        options.signal?.throwIfAborted();
+        return this.client!.listTools(undefined, {
+          timeout: this.options.callTimeoutMs ?? this.spec.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS,
+          ...(options.signal === undefined ? {} : { signal: options.signal }),
+        });
+      }, options.signal);
+    } catch (error) {
+      logCatch(options.signal?.aborted ? "debug" : "warn", "mcp.client.listTools.failed",
+        options.signal?.aborted ? options.signal.reason : error, { serverId: this.spec.id });
+      options.signal?.throwIfAborted();
+      throw error;
+    }
+    options.signal?.throwIfAborted();
 
     const tools = (sdkResult.tools ?? []).map((tool: unknown) => this.toToolSpec(tool));
     this.listToolsCache = {
@@ -269,10 +282,11 @@ export class McpClient {
   }
 
   /** M5 + M15 wrapper. Triggers exactly one reconnect on session-expired errors. */
-  private async callWithReconnect<T>(fn: () => Promise<T>): Promise<T> {
+  private async callWithReconnect<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     try {
       return await fn();
-    } catch (err) { logCatch("warn", "mcp.client.McpClient.callWithReconnect.catch274", err, { serverId: this.spec.id });
+    } catch (err) { logCatch(signal?.aborted ? "debug" : "warn", "mcp.client.McpClient.callWithReconnect.catch274", err, { serverId: this.spec.id });
+      signal?.throwIfAborted();
       if (this.isSessionExpired(err) && !this.reconnectInFlight) {
         this.reconnectInFlight = true;
         try {

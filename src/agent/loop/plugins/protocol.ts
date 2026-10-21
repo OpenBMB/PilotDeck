@@ -14,6 +14,13 @@ export const LOOP_PLUGIN_API_VERSION = 2;
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type LoopPluginConfig = { preset?: "minimal" | "legacy"; plugins?: Array<{ id: string; options?: JsonValue }> };
 export type LoopPluginState = Record<string, { version: number; value: JsonValue }>;
+/** One owner-confirmed snapshot, not a complete history of plugin state. */
+export type LoopPluginStateHistory = {
+  readonly version: 1;
+  readonly sessionId: string;
+  readonly anchor: { readonly entryId: string; readonly sequence: number };
+  readonly state: LoopPluginState;
+};
 export type LoopStage = "beforeRequest" | "requestBuilt" | "requestRouted" | "beforeMessageCommit" | "afterMessageCommit" | "beforeTools" | "beforeToolCommit" | "afterToolCommit" | "beforeStop" | "instructionsLoaded" | "beforeModel" | "afterModel" | "afterInvocation" | "modelError" | "requestConsumed" | "beforeComplete";
 export type DeepReadonly<T> = T extends (...args: never[]) => unknown ? T : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
 
@@ -77,6 +84,11 @@ export type LoopPluginInstance = {
 export type LoopPlugin = {
   id: string;
   apiVersion: 2;
+  /** Optional framework-managed schema; migrations are synchronous JSON data transforms. */
+  state?: {
+    readonly version: number;
+    migrate?: (state: Readonly<{ version: number; value: JsonValue }>) => { version: number; value: JsonValue };
+  };
   create(context: Readonly<{ options: JsonValue; signal?: AbortSignal; state?: Readonly<{ version: number; value: JsonValue }>; services: LoopServices }>): LoopPluginInstance | Promise<LoopPluginInstance>;
 };
 

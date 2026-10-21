@@ -8,7 +8,13 @@ import type { CanonicalContentBlock } from "../../model/index.js";
 import { sanitizeSessionIdForPath } from "../storage/ProjectSessionStorage.js";
 import { readCompactSnapshot } from "../transcript/CompactSnapshot.js";
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
-import type { ProjectSessionForkInput, ProjectSessionForkPort } from "./ProjectSessionForkPort.js";
+import type { ProjectSessionForkInput, ProjectSessionForkPort, ProjectSessionForkResult } from "./ProjectSessionForkPort.js";
+import { readTranscript } from "../transcript/TranscriptReader.js";
+import { encodeTranscriptEntry } from "../transcript/TranscriptFormat.js";
+import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
+import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
+import { readLoopPluginStateHistory } from "../plugins/LoopPluginStateHistory.js";
+import { isDeepStrictEqual } from "node:util";
 
 function isNotFoundError(error: unknown): boolean {
   return Boolean(
@@ -133,20 +139,21 @@ async function retargetCopiedSubagentTranscripts(
   sourceSessionDir: string,
   targetSessionDir: string,
   transformEntry?: (entry: AgentTranscriptEntry) => AgentTranscriptEntry,
-): Promise<void> {
+): Promise<boolean> {
+  let complete = true;
   let entries: Dirent<string>[];
   try {
     entries = await readdir(targetSubagentsDir, { withFileTypes: true });
   } catch (error) {
     logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:138 retargetCopiedSubagentTranscripts", error, {  }, { expected: isNotFoundError(error) });
-    if (isNotFoundError(error)) return;
+    if (isNotFoundError(error)) return false;
     throw error;
   }
 
   for (const entry of entries) {
     const path = join(targetSubagentsDir, entry.name);
     if (entry.isDirectory()) {
-      await retargetCopiedSubagentTranscripts(path, sourceSessionDir, targetSessionDir, transformEntry);
+      if (!await retargetCopiedSubagentTranscripts(path, sourceSessionDir, targetSessionDir, transformEntry)) complete = false;
       continue;
     }
     if (!entry.isFile() || !entry.name.endsWith(".jsonl")) continue;
@@ -158,6 +165,7 @@ async function retargetCopiedSubagentTranscripts(
         let parsed: AgentTranscriptEntry;
         try { parsed = JSON.parse(line) as AgentTranscriptEntry; }
         catch (caughtError) {
+          complete = false;
           logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:157 retargetCopiedSubagentTranscripts.rewritten", caughtError, {  }); return line; }
         const retargeted = retargetTranscriptEntryAuxiliaryPaths(parsed, sourceSessionDir, targetSessionDir);
         return JSON.stringify(transformEntry ? transformEntry(retargeted) : retargeted);
@@ -165,18 +173,23 @@ async function retargetCopiedSubagentTranscripts(
       .join("\n");
     await writeFile(path, rewritten, "utf8");
   }
+  return complete;
 }
 
-async function copySessionAuxDirs(sourceSessionDir: string, targetSessionDir: string, transformEntry?: (entry: AgentTranscriptEntry) => AgentTranscriptEntry): Promise<void> {
+async function copySessionAuxDirs(sourceSessionDir: string, targetSessionDir: string, transformEntry?: (entry: AgentTranscriptEntry) => AgentTranscriptEntry): Promise<ProjectSessionForkResult["auxiliary"]> {
+  const scopes: ProjectSessionForkResult["auxiliary"]["scopes"][number][] = [];
+  let complete = true;
   for (const subdir of ["tool-results", "file-history", "subagents"] as const) {
     const source = join(sourceSessionDir, subdir);
     const target = join(targetSessionDir, subdir);
-    if (!(await pathExists(source))) continue;
+    if (!(await pathExists(source))) { scopes.push({ scope: subdir, status: "absent" }); continue; }
     await cp(source, target, { recursive: true, force: true });
-    if (subdir === "subagents") {
-      await retargetCopiedSubagentTranscripts(target, sourceSessionDir, targetSessionDir, transformEntry);
-    }
+    const retargeted = subdir !== "subagents"
+      || await retargetCopiedSubagentTranscripts(target, sourceSessionDir, targetSessionDir, transformEntry);
+    if (!retargeted) complete = false;
+    scopes.push({ scope: subdir, status: "copied", ...(!retargeted ? { reason: "subagent_entry_retarget_incomplete" } : {}) });
   }
+  return { completeness: complete ? "complete" : "incomplete", scopes };
 }
 
 /** Native JSONL fork transaction, including file-aware auxiliary artifacts. */
@@ -189,6 +202,35 @@ export const nodeProjectSessionForkPort: ProjectSessionForkPort = Object.freeze(
     const targetSessionDir = resolve(chatDir, targetSafeId);
     const targetTranscriptPath = resolve(chatDir, `${targetSafeId}.jsonl`);
     const temporaryPath = resolve(chatDir, `.${targetSafeId}.${randomUUID()}.fork.tmp`);
+    let recovery: ProjectSessionForkResult["recovery"];
+    if (input.sourcePosition) {
+      const source = await readTranscript(resolve(chatDir, `${sourceSafeId}.jsonl`));
+      if (source.diagnostics.some(item => item.severity === "error")) throw new Error("Cannot fork an invalid session transcript");
+      validateSessionEventLog(source.entries);
+      validateSessionDomainLog(source.entries);
+      if (source.entries.some(entry => entry.sessionId !== input.sourceSessionId)
+        || !source.entries.some(entry => entry.entryId === input.sourcePosition!.entryId
+          && entry.sequence === input.sourcePosition!.sequence)) throw new Error("Fork source position does not match original history");
+      validateSessionEventLog(input.entries);
+      validateSessionDomainLog(input.entries);
+      if (input.entries.some(entry => entry.sessionId !== input.targetSessionId)) throw new Error("Fork target identity conflict");
+      const sourceState = readLoopPluginStateHistory(source.entries, input.sourceSessionId, input.sourcePosition);
+      const targetState = readLoopPluginStateHistory(input.entries, input.targetSessionId, input.sourcePosition);
+      const restored = sourceState.status === "restored" && targetState.status === "restored"
+        && sourceState.entryId === targetState.entryId && sourceState.sequence === targetState.sequence
+        && isDeepStrictEqual(sourceState.snapshot.anchor, targetState.snapshot.anchor)
+        && isDeepStrictEqual(sourceState.snapshot.state, targetState.snapshot.state);
+      if (targetState.status === "restored" && !restored) throw new Error("Fork plugin state does not match the selected source history");
+      if (input.entries.some(entry => entry.type === "session_metadata" && entry.metadata.loopPluginStateHistory
+        && entry.sequence > input.sourcePosition!.sequence)) throw new Error("Fork cannot carry plugin state saved after the source position");
+      recovery = {
+        history: { status: "restored", ...input.sourcePosition },
+        plugins: restored ? { status: "restored", entryId: sourceState.entryId, sequence: sourceState.sequence }
+          : { status: "unavailable", reason: sourceState.status === "unavailable" ? sourceState.reason : "plugin_state_not_carried" },
+        files: { status: "unavailable", reason: "historical_files_unavailable" },
+        world: { status: "unavailable", reason: "execution_state_unavailable" },
+      };
+    }
 
     if (await pathExists(targetTranscriptPath) || await pathExists(targetSessionDir)) {
       throw new Error(`Fork target session already exists: ${input.targetSessionId}`);
@@ -199,7 +241,7 @@ export const nodeProjectSessionForkPort: ProjectSessionForkPort = Object.freeze(
       await mkdir(chatDir, { recursive: true, mode: 0o700 });
       await mkdir(targetSessionDir, { recursive: false, mode: 0o700 });
       createdTargetDir = true;
-      await copySessionAuxDirs(sourceSessionDir, targetSessionDir, input.transformAuxiliaryEntry);
+      const auxiliary = await copySessionAuxDirs(sourceSessionDir, targetSessionDir, input.transformAuxiliaryEntry);
       const entries = retargetEntriesForNodeFork(
         input.entries,
         sourceSafeId,
@@ -207,10 +249,11 @@ export const nodeProjectSessionForkPort: ProjectSessionForkPort = Object.freeze(
         sourceSessionDir,
         targetSessionDir,
       );
-      const body = entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+      const body = entries.map((entry) => `${encodeTranscriptEntry(entry)}\n`).join("");
       await writeFile(temporaryPath, body, { encoding: "utf8", mode: 0o600, flag: "wx" });
       await rename(temporaryPath, targetTranscriptPath);
       await chmod(chatDir, 0o700);
+      return { auxiliary, ...(recovery ? { recovery } : {}) };
     } catch (error) {
       logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:210 nodeProjectSessionForkPort.fork", error, {  });
       await rm(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("src/session/fork/NodeProjectSessionForkPort.ts:211 nodeProjectSessionForkPort.fork", caughtError, {  }); return undefined; });

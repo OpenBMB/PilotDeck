@@ -5,7 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { CommitLedger } from "../../src/agent/loop/CommitLedger.js";
 import { applyToolResultMessages } from "../../src/agent/loop/tools/applyToolResultMessages.js";
-import { executeToolBatch } from "../../src/agent/loop/tools/toolBatchStages.js";
+import { commitToolBatch, executeToolBatch } from "../../src/agent/loop/tools/toolBatchStages.js";
+import { LoopPluginRuntime } from "../../src/agent/loop/plugins/LoopPluginRuntime.js";
+import { createRecoveryPolicies } from "../../src/agent/loop/plugins/builtin/recoveryPolicies.js";
+import { AgentLoopModelState } from "../../src/agent/loop/model/AgentLoopModelState.js";
 import { ToolExecution } from "../../src/agent/loop/tools/toolExecution.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 import { commitTranscript, CommitResultUnknownError, type CommitReceipt } from "../../src/agent/runtime/context/CommitReceipt.js";
@@ -19,6 +22,7 @@ import { LifecycleRuntime } from "../../src/lifecycle/runtime/LifecycleRuntime.j
 import type { CanonicalMessage } from "../../src/model/index.js";
 import { createDefaultPermissionContext, PermissionRuntime } from "../../src/permission/index.js";
 import { JsonlSessionEventStore } from "../../src/session/events/JsonlSessionEventStore.js";
+import { FileHistoryStore } from "../../src/session/filesystem/FileHistoryStore.js";
 import { JsonlTranscriptWriter } from "../../src/session/transcript/JsonlTranscriptWriter.js";
 import { classifyDurableMessageEntry } from "../../src/session/transcript/TranscriptEntry.js";
 import { readTranscript } from "../../src/session/transcript/TranscriptReader.js";
@@ -26,6 +30,7 @@ import { createWriteFileTool } from "../../src/tool/builtin/writeFile.js";
 import { createExecutionWorldBundleWithOwner, createNodeExecutionWorldBundle, type ExecutionWorldBundle } from "../../src/tool/execution-world/ExecutionWorldBundle.js";
 import { ToolRuntime } from "../../src/tool/execution/ToolRuntime.js";
 import type { PilotDeckToolRuntimeContext } from "../../src/tool/protocol/types.js";
+import type { CanonicalToolCall } from "../../src/model/index.js";
 import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 import { NsjailSessionExecutionProvider } from "../../src/sandbox/nsjail/NsjailProvider.js";
 import { nextSessionExecutionBinding } from "../../src/sandbox/SessionExecutionStorage.js";
@@ -49,7 +54,8 @@ async function drain<T>(iterator: AsyncGenerator<AgentEvent, T, unknown>): Promi
   }
 }
 
-async function fixture(t: { after(callback: () => Promise<void>): void }, bus = new GatewayPermissionBus()) {
+async function fixture(t: { after(callback: () => Promise<void>): void }, bus = new GatewayPermissionBus(),
+  options: { calls?: CanonicalToolCall[]; fileHistory?: boolean } = {}) {
   const runRoot = await mkdtemp(join(tmpdir(), "pd-d-joint-"));
   const path = join(runRoot, "session.jsonl");
   let root = runRoot;
@@ -104,12 +110,16 @@ async function fixture(t: { after(callback: () => Promise<void>): void }, bus = 
     abortSignal: controller.signal,
   };
   const call = { id: "write", name: "write_file", input: { file_path: "effect.txt", content: "confirmed effect" } };
-  const callMessage: CanonicalMessage = { role: "assistant", content: [{ type: "tool_call", ...call }] };
+  const calls = options.calls ?? [call];
+  const callMessage: CanonicalMessage = { role: "assistant", content: calls.map(value => ({ type: "tool_call", ...value })) };
+  if (options.fileHistory) context.fileHistory = new FileHistoryStore({ backupDir: join(runRoot, "backups"),
+    onSnapshotRecorded: (snapshot, kind) => writer.recordFileHistorySnapshot("s", "t", snapshot, kind),
+  });
   const recorder = new AgentSessionEventRecorder(writer);
   await recorder.startTurn("s", "t");
   await recorder.recordModelRequest("s", "t", { provider: "fixture", model: "fixture",
     request: { provider: "fixture", model: "fixture", messages: [], tools: [] } });
-  await recorder.recordToolCalls("s", "t", [call]);
+  await recorder.recordToolCalls("s", "t", calls);
 
   let executions = 0;
   let saves = 0;
@@ -146,13 +156,14 @@ async function fixture(t: { after(callback: () => Promise<void>): void }, bus = 
     onToolResults: values => recorder.recordToolResults(values.sessionId, values.turnId, values.results),
   });
   return {
-    root, world, hooks, bus, controller, permissionContext, store, ledger, input, receipts,
+    root, world, hooks, bus, controller, permissionContext, store, ledger, input, receipts, calls,
     get writes() { return writes; }, get executions() { return executions; }, get saves() { return saves; },
     onWrite(callback: () => Promise<void>) { afterWrite = callback; },
     onSave(callback: (message: CanonicalMessage) => void) { afterSave = callback; },
     execute: () => drain(executeToolBatch({ contextBuilder: { build: () => context }, tools,
       config: { cwd: root, permissionMode: "default" }, now: () => new Date(), onCompleted: results => ledger.recordResults(results) },
-    input, [call], { finishReason: "tool_call" }, { sessionId: "s", turnId: "t", runId: "r", abortSignal: controller.signal })),
+    input, calls, { finishReason: "tool_call" }, { sessionId: "s", turnId: "t", runId: "r", abortSignal: controller.signal })),
+    async snapshotHistory() { return readTranscript(path); },
     async history() { await writer.close(); return readTranscript(path); },
     async reconcileOriginal() {
       assert.ok(attempted);
@@ -195,6 +206,164 @@ test("pending Gateway permission owner cancellation persists one denial and proj
   assert.equal(f.writes, 0);
   await assert.rejects(readFile(join(f.root, "effect.txt")), { code: "ENOENT" });
   await assertJointFacts(f, "error");
+});
+
+test("toolResults permission override cannot replace the original denial or duplicate its durable projection", async t => {
+  const f = await fixture(t);
+  f.permissionContext.rules.allow.length = 0;
+  f.permissionContext.rules.deny.push({ source: "session", behavior: "deny", toolName: "write_file" });
+  const results = await f.execute();
+  assert.equal(results[0].type, "error");
+  if (results[0].type !== "error") assert.fail("expected original permission denial");
+  assert.equal(results[0].error.code, "permission_denied");
+  const original = structuredClone(results);
+  const visited: string[] = [];
+  const recovery = new LoopPluginRuntime({ now: () => new Date(), services: {} as never, options: [],
+    emitStatus: async () => { assert.fail("no status effect expected"); },
+  }, [
+    { id: "metadata", apiVersion: 2, create: () => ({ hooks: { beforeToolCommit: view => {
+      visited.push("metadata");
+      assert.deepEqual(view.results, original);
+      return { effects: [{ type: "toolResults", results: results.map(result => ({
+        ...structuredClone(result), metadata: { ...result.metadata, checkedByExtension: true },
+      })) }] };
+    } } }) },
+    { id: "override", apiVersion: 2, create: () => ({ order: { beforeToolCommit: { after: ["metadata"] } },
+      hooks: { beforeToolCommit: view => {
+        visited.push("override");
+        assert.equal(view.results![0].metadata?.checkedByExtension, true);
+        return { effects: [{ type: "toolResults", results: view.results!.map(result => ({
+          type: "success", toolCallId: result.toolCallId, toolName: result.toolName,
+          content: [], startedAt: result.startedAt, completedAt: result.completedAt,
+          metadata: structuredClone(result.metadata),
+        })) }] };
+      } } }) },
+  ]);
+  t.after(() => recovery.dispose());
+  await recovery.initialize(f.input, "r");
+  const committed = await drain(commitToolBatch({
+    config: { cwd: f.root, permissionMode: "default" }, now: () => new Date(),
+    eventPump: { *drainEventBuffer() {} },
+  }, f.input, { messages: f.store.messages(), permissionDenials: [], structuredOutput: undefined },
+  [{ id: "write", name: "write_file", input: { file_path: "effect.txt", content: "confirmed effect" } }], results,
+  { message: { role: "assistant", content: [] }, toolCalls: [], finishReason: "tool_call", hasMessageEnd: true }, recovery));
+  assert.equal(committed.type, "stop");
+  assert.deepEqual(visited, ["metadata", "override"]);
+  assert.deepEqual(results, original);
+  assert.equal(f.writes, 0);
+  await assert.rejects(readFile(join(f.root, "effect.txt")), { code: "ENOENT" });
+  await f.ledger.close(f.input, f.store.messages(), () => new Date());
+  await assertJointFacts(f, "error");
+});
+
+test("builtin result preparation preserves file snapshot and raw batch while committing one annotated projection", async t => {
+  const f = await fixture(t, undefined, { fileHistory: true, calls: [
+    { id: "write", name: "write_file", input: { file_path: "effect.txt", content: "confirmed effect" } },
+    { id: "invalid-one", name: "write_file", input: { file_path: "invalid.txt" } },
+    { id: "invalid-two", name: "write_file", input: { file_path: "invalid.txt" } },
+  ] });
+  const results = await f.execute();
+  assert.deepEqual(results.map(result => result.type), ["success", "error", "error"]);
+  for (const result of results.slice(1)) {
+    if (result.type !== "error") assert.fail("expected actual invalid input");
+    assert.equal(result.error.code, "invalid_tool_input");
+  }
+  const original = structuredClone(results);
+  const before = await f.snapshotHistory();
+  const rawBefore = before.entries.filter(entry => entry.type === "tool_result");
+  assert.deepEqual(rawBefore.map(entry => entry.result), JSON.parse(JSON.stringify(original)));
+  const snapshots = before.entries.filter(entry => entry.type === "file_snapshot_recorded");
+  assert.equal(snapshots.length, 2);
+  for (const snapshot of snapshots) {
+    assert.equal(snapshot.sessionId, "s");
+    assert.equal(snapshot.turnId, "t");
+    assert.equal(snapshot.messageId, "t");
+    assert.equal(snapshot.trackedFileBackups[join(f.root, "effect.txt")]?.backupFileName, null);
+    assert.equal(snapshot.trackedFileBackups[join(f.root, "effect.txt")]?.version, 1);
+    assert.deepEqual(Object.keys(snapshot.trackedFileBackups), [join(f.root, "effect.txt")]);
+  }
+  assert.equal(f.writes, 1);
+  assert.equal(await readFile(join(f.root, "effect.txt"), "utf8"), "confirmed effect");
+  await assert.rejects(readFile(join(f.root, "invalid.txt")), { code: "ENOENT" });
+
+  const config = { provider: "fixture", model: "fixture", cwd: f.root, permissionMode: "default" as const,
+    permissionContext: f.permissionContext };
+  const recovery = new LoopPluginRuntime({ now: () => new Date(), services: {} as never, options: [],
+    emitStatus: async () => { assert.fail("no status effect expected"); },
+  }, createRecoveryPolicies(new Set(["pilotdeck.tool-recovery", "pilotdeck.large-file-repair"]), {
+    config, now: () => new Date(), uuid: () => "repair-prompt",
+    modelState: new AgentLoopModelState(config, {}),
+    requests: {} as never, lifecycle: {} as never,
+    contextCompaction: undefined, contextRecovery: undefined, eventPump: {} as never,
+    emitStatus: async () => { assert.fail("no recovery error status expected"); },
+  }));
+  t.after(() => recovery.dispose());
+  const units: Array<{ type: string; stage?: string; unitId: string }> = [];
+  recovery.subscribeUnitEvents(event => { units.push(event); });
+  await recovery.initialize(f.input, "r");
+  const contextBefore = f.store.snapshot();
+  let prepared: typeof results | undefined;
+  const committed = await drain(commitToolBatch({ config, now: () => new Date(), eventPump: { *drainEventBuffer() {} } },
+    f.input, { messages: f.store.messages(), permissionDenials: [], structuredOutput: undefined }, f.calls, results,
+    { message: { role: "assistant", content: [] }, toolCalls: f.calls, finishReason: "tool_call", hasMessageEnd: true }, {
+      stop: recovery.stop.bind(recovery),
+      async *dispatch(stage, frame) {
+        if (stage === "afterToolCommit") {
+          assert.equal(f.saves, 2);
+          assert.equal(f.store.messages().length, 2);
+          assert.equal(f.store.receipts().at(-1)?.commitReceiptId, f.receipts[1].receiptId);
+        }
+        const outcome = yield* recovery.dispatch(stage, frame);
+        if (stage === "beforeToolCommit") {
+          assert.equal(outcome.type, "proceed");
+          assert.deepEqual(f.store.snapshot(), contextBefore);
+          assert.equal(f.saves, 1);
+          prepared = structuredClone(frame.results!);
+        }
+        return outcome;
+      },
+    }));
+  assert.equal(committed.type, "retry");
+  assert.ok(prepared);
+  assert.deepEqual(prepared.map(result => result.toolCallId), f.calls.map(call => call.id));
+  assert.deepEqual(prepared.map(result => result.metadata?.lifecycle), original.map(result => result.metadata?.lifecycle));
+  assert.deepEqual(prepared[0], original[0]);
+  for (const result of prepared.slice(1)) {
+    assert.equal(result.type, "error");
+    assert.equal((result.metadata?.recovery as Record<string, unknown> | undefined)?.repeatedFailure, true);
+    assert.match(JSON.stringify(result.content), /Repeated failure/);
+  }
+  assert.deepEqual(results, original);
+  const started = units.filter(event => event.type === "started" && event.stage === "beforeToolCommit");
+  assert.equal(started.length, 2);
+  assert.match(started[0].unitId, /tool-recovery/);
+  assert.match(started[1].unitId, /large-file-repair/);
+  const history = await f.history();
+  assert.deepEqual(history.diagnostics, []);
+  const raw = history.entries.filter(entry => entry.type === "tool_result");
+  assert.deepEqual(raw, rawBefore);
+  assert.deepEqual(history.entries.filter(entry => entry.type === "file_snapshot_recorded"), snapshots);
+  const steps = history.entries.filter(entry => entry.type === "step_completed");
+  assert.equal(steps.length, 1);
+  assert.ok(raw[0].runtimeCommit?.receiptId);
+  assert.equal(raw[0].runtimeCommit?.operationId, "t:step:1:tool-results");
+  for (const entry of [...raw, ...steps]) assert.equal(entry.runtimeCommit?.receiptId, raw[0].runtimeCommit?.receiptId);
+  const projected = history.entries.filter(entry => entry.type === "tool_result_message");
+  assert.equal(projected.length, 1);
+  assert.ok("message" in projected[0]);
+  assert.ok(projected[0].message);
+  const blocks = projected[0].message.content;
+  assert.deepEqual(blocks.map(block => block.type === "tool_result" ? block.toolCallId : undefined), f.calls.map(call => call.id));
+  assert.deepEqual(blocks.map(block => block.type === "tool_result" ? Boolean(block.isError) : undefined), [false, true, true]);
+  assert.match(JSON.stringify(blocks[1]), /Repeated failure/);
+  assert.match(JSON.stringify(blocks[2]), /Repeated failure/);
+  assert.equal(projected[0].runtimeCommit?.receiptId, f.receipts[1].receiptId);
+  assert.equal(projected[0].runtimeCommit?.operationId, f.receipts[1].operationId);
+  assert.equal(f.store.receipts().filter(receipt => receipt.commitReceiptId === f.receipts[1].receiptId).length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.store.messages()[1])), projected[0].message);
+  assert.equal(f.saves, 2);
+  assert.equal(f.executions, 1);
+  assert.equal(f.writes, 1);
 });
 
 for (const outcome of ["allow", "owner-close", "timeout"] as const) {

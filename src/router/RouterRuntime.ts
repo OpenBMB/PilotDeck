@@ -79,6 +79,7 @@ import {
   createNativeRouterUsageObserver,
   type RouterStatsPort,
   type RouterUsageObserver,
+  type NativeRouterUsageObserverOptions,
 } from "./usage/RouterUsageObserver.js";
 import {
   collectRequiredInputModalities,
@@ -112,6 +113,8 @@ export type RouterRuntimeDeps = {
   retryPolicy?: RouterRetryPolicy;
   /** Optional session usage/stats observer provider. */
   usageObserver?: RouterUsageObserver;
+  entityObservationSink?: NativeRouterUsageObserverOptions["entityObservationSink"];
+  entityObservationScope?: NativeRouterUsageObserverOptions["entityObservationScope"];
   /** Optional token estimation provider; native o200k meter is used when omitted. */
   tokenMeter?: RouterTokenMeter;
   /** Optional provider-circuit health policy; native session-scoped health is used when omitted. */
@@ -219,7 +222,8 @@ export function createRouterRuntime(
         ? { provider: config.scenarios.default.provider, model: config.scenarios.default.model }
         : undefined),
   };
-  const usageObserver = deps.usageObserver ?? createNativeRouterUsageObserver({ statsConfig });
+  const usageObserver = deps.usageObserver ?? createNativeRouterUsageObserver({ statsConfig,
+    entityObservationSink: deps.entityObservationSink, entityObservationScope: deps.entityObservationScope });
   const tokenMeter = deps.tokenMeter ?? createNativeRouterTokenMeter();
   const fallbackPolicy = deps.fallbackPolicy ?? createNativeRouterFallbackPolicy(config);
   const resolvedModelInvoker = deps.modelInvoker
@@ -683,7 +687,9 @@ export function createRouterRuntime(
       ...(priced ? { cost: priced.breakdown } : hasCost ? { cost: { input: 0, output: 0, cacheRead: 0, total: record.costUsd! } } : {}),
       provider: record.provider, model: record.model, tier: decision.tokenSaverTier,
       ...(ctx.caller === "public_model" ? { caller: ctx.caller, purpose: ctx.purpose } : {}),
-      role: decision.isSubagent ? "subagent" : "main", scenarioType: decision.scenarioType, resolvedFrom: decision.resolvedFrom,
+      // Tool-based routing hints do not override the host's execution identity.
+      role: ctx.caller === "agent" ? "main" : ctx.caller === "subagent" ? "subagent"
+        : decision.isSubagent ? "subagent" : "main", scenarioType: decision.scenarioType, resolvedFrom: decision.resolvedFrom,
       startedAt: (deps.now?.() ?? new Date()).toISOString(), endedAt: (deps.now?.() ?? new Date()).toISOString() });
     return fact;
   }

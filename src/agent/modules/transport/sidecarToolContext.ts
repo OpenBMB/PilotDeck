@@ -87,6 +87,7 @@ export function createSidecarToolContextBuilder(options: {
       return {
         sessionId: input.turn.sessionId,
         turnId: input.turn.turnId,
+        ...(identity?.operationDeadline === undefined ? {} : { operationDeadline: identity.operationDeadline }),
         ...(trustedExecution && identity?.runId && identity.operationId ? { execution: copyHookExecutionIdentity({
           sessionId: input.turn.sessionId,
           turnId: input.turn.turnId,
@@ -146,6 +147,7 @@ export function createSidecarToolContextBuilder(options: {
                 sessionId: input.turn.sessionId,
                 turnId: input.turn.turnId,
                 parentFileState: fileState,
+                ...(identity?.operationDeadline === undefined ? {} : { operationDeadline: identity.operationDeadline }),
               }),
             }
           : {}),

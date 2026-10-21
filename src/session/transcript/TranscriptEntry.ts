@@ -16,6 +16,9 @@ import type {
   PermissionMode,
 } from "../../permission/protocol/types.js";
 import type { ModelInvocationAccounting } from "../../model/protocol/accounting.js";
+import type { A2AQueryAdmission, A2AObservationInput, A2ASendAdmission, A2ASendObservationInput,
+  A2ACancelAdmission, A2ACancelObservationInput, A2AFollowupAdmission, A2AFollowupObservationInput,
+  A2ATerminalConsumptionFact } from "../events/A2AObservation.js";
 
 export type AgentTranscriptEntryType =
   | "accepted_input"
@@ -56,6 +59,9 @@ export type AgentTranscriptEntryType =
   | "subagent_started"
   | "subagent_completed"
   | "model_invocation_settled"
+  | "a2a_call_admitted"
+  | "a2a_call_observed"
+  | "a2a_terminal_consumed"
   | "plan_todo_plan_changed"
   | "plan_todo_written"
   | "plan_todo_progressed"
@@ -79,6 +85,25 @@ export type AgentModelInvocationSettledTranscriptEntry = AgentTranscriptEntryBas
   operationId: string;
   invocationId: string;
   accounting: ModelInvocationAccounting;
+};
+
+export type AgentA2ACallAdmittedTranscriptEntry = AgentTranscriptEntryBase & {
+  type: "a2a_call_admitted";
+  schemaVersion: 1;
+} & ({ action: "query"; query: A2AQueryAdmission } | { action: "send"; send: A2ASendAdmission }
+  | { action: "cancel"; cancel: A2ACancelAdmission } | { action: "followup"; followup: A2AFollowupAdmission });
+
+export type AgentA2ACallObservedTranscriptEntry = AgentTranscriptEntryBase & {
+  /** Task content, when present, is part of this observation's original commit. */
+  type: "a2a_call_observed";
+  schemaVersion: 1;
+} & ({ action: "query"; query: A2AObservationInput } | { action: "send"; send: A2ASendObservationInput }
+  | { action: "cancel"; cancel: A2ACancelObservationInput } | { action: "followup"; followup: A2AFollowupObservationInput });
+
+export type AgentA2ATerminalConsumedTranscriptEntry = AgentTranscriptEntryBase & {
+  type: "a2a_terminal_consumed";
+  schemaVersion: 1;
+  consumption: A2ATerminalConsumptionFact;
 };
 
 export type AgentAcceptedInputTranscriptEntry = AgentTranscriptEntryBase & {
@@ -423,6 +448,8 @@ export type AgentControlBoundaryTranscriptEntry = AgentTranscriptEntryBase & {
 };
 
 export type SessionMetadataValue = {
+  /** One confirmed plugin snapshot, owned by its original transcript event. */
+  loopPluginStateHistory?: import("../../agent/loop/plugins/protocol.js").LoopPluginStateHistory;
   /** Original host admission only; public request metadata cannot populate this field. */
   publicModelAdmission?: Readonly<{
     version: 1;
@@ -509,6 +536,10 @@ export type AgentContinuableSubagentDescriptorData = {
   label: string;
   agentProvider: string;
   agentModel: string;
+  /** Creation-time per-run definition limit; null means absent, missing means legacy unknown. */
+  readonly definitionMaxTurns?: number | null;
+  /** Earliest known absolute execution deadline when this child was created. */
+  readonly operationDeadline?: string;
 };
 
 export type AgentSubagentDescriptorData =
@@ -630,6 +661,9 @@ export type AgentTranscriptEntry =
   | AgentSubagentStartedTranscriptEntry
   | AgentSubagentCompletedTranscriptEntry
   | AgentModelInvocationSettledTranscriptEntry
+  | AgentA2ACallAdmittedTranscriptEntry
+  | AgentA2ACallObservedTranscriptEntry
+  | AgentA2ATerminalConsumedTranscriptEntry
   | AgentPlanTodoPlanChangedTranscriptEntry
   | AgentPlanTodoWrittenTranscriptEntry
   | AgentPlanTodoProgressedTranscriptEntry
@@ -651,7 +685,7 @@ export function truncatePreview(input: string, byteCap: number): { preview: stri
 }
 
 export type AgentTranscriptDiagnostic = {
-  code: "transcript_missing" | "transcript_too_large" | "transcript_line_invalid" | "transcript_entry_invalid";
+  code: "transcript_missing" | "transcript_too_large" | "transcript_line_invalid" | "transcript_entry_invalid" | "transcript_format_unsupported";
   severity: "warning" | "error";
   message: string;
   line?: number;

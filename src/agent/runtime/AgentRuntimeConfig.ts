@@ -24,6 +24,8 @@ export type AgentRuntimeConfig = {
   /** Multimodal constraints of the selected model (absent = text-only). */
   modelMultimodal?: MultimodalConstraints;
   cwd: string;
+  /** Trusted host project identity used for model attribution; cwd remains the execution workspace. */
+  readonly projectRoot?: string;
   systemPrompt?: string;
   /** Optional addendum appended after the assembled system prompt. */
   appendSystemPrompt?: string;
@@ -36,6 +38,8 @@ export type AgentRuntimeConfig = {
    */
   runtimeContextSurface?: RuntimeContextSurface;
   maxOutputTokens?: number;
+  /** Explicit host policy for every request, independent of model capacity. */
+  readonly requestMaxOutputTokens?: number;
   thinking?: CanonicalThinkingConfig;
   toolChoice?: CanonicalToolChoice;
   /** Optional model/provider-specific aliases for emitted tool names. */

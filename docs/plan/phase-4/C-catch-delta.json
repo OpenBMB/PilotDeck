@@ -1,0 +1,188 @@
+{
+  "schemaVersion": 1,
+  "owner": "C",
+  "asOf": "2026-10-21",
+  "status": "record-based phase2-4 delta; static semantic review only; not a regenerated whole-scope inventory",
+  "authorization": "docs/plan/phase-4/README.md#10:32 剩余门禁与日志清单归并",
+  "baseline": {
+    "policy": "docs/plan/phase-1/catch-logging.md",
+    "machine": "docs/plan/phase-1/C-catch-inventory.json",
+    "manual": "docs/plan/phase-1/C-catch-manual-coverage.json",
+    "reconciliation": "docs/plan/phase-1/catch-scope-reconciliation.json",
+    "record": "docs/plan/phase-1/C.md:1041-1069",
+    "pointerConvention": "Filter handlers/allSettled by file and noHandlers by exact path; baseline line numbers are historical, not current source coordinates.",
+    "regenerated": false,
+    "historicalCountsReusedAsCurrentCoverage": false
+  },
+  "scope": {
+    "method": "Read existing C phase2-4 writer/change/validation records, inspect exact baseline entries and the two new catch paths; no repository-wide rescan.",
+    "phase2ChangedProductionPaths": 5,
+    "phase3ChangedProductionPaths": 0,
+    "phase4ChangedProductionPaths": 0,
+    "phase3Evidence": ["docs/plan/phase-3/C.md:5-18", "docs/plan/phase-3/C.md:20-44"],
+    "phase4Evidence": ["docs/plan/phase-4/C.md#本阶段C writer catch覆盖增量", "docs/plan/phase-4/C.md#T3实际内容/usage最终复核与原P2关闭"]
+  },
+  "summary": {
+    "addedCatchHandlers": 2,
+    "addedPromiseCatchHandlers": 0,
+    "addedThenRejectionHandlers": 0,
+    "modifiedExistingHandlers": null,
+    "modifiedExistingHandlersReason": "Phase2 streamModel records explicitly state no new catch, but do not enumerate whether every existing handler body was untouched; no unsupported zero or full re-audit claim.",
+    "knownZeroHandlerDeltaPaths": 3,
+    "newProductionPathsMissingFromHistoricalBaseline": ["src/router/stats/ModelStatsEntitySource.ts"],
+    "phase3ProductionHandlerDelta": 0,
+    "phase4ProductionHandlerDelta": 0,
+    "wholeProjectUnresolvedCount": null
+  },
+  "files": [
+    {
+      "path": "src/model/streaming/streamModel.ts",
+      "writer": "C",
+      "phase": 2,
+      "change": "Capture sanitized HTTP body once for stage/send/terminal; capture Google SDK parameters and private extraBody once; emit existing provider encoding/media observations with explicit mapping gaps.",
+      "baseline": {
+        "machine": "docs/plan/phase-1/C-catch-inventory.json",
+        "selector": "handlers[file == src/model/streaming/streamModel.ts]",
+        "reconciliationOwner": "C"
+      },
+      "handlerDelta": {
+        "addedCatch": 0,
+        "addedPromiseCatch": 0,
+        "addedThenRejection": 0,
+        "modifiedExisting": null,
+        "disposition": "Retain original per-handler baseline. No new catch recorded; exact changed-existing-handler count was not recorded and is not inferred from passing tests."
+      },
+      "manualReview": "Existing phase2 review preserves attempt identity, retry/signal/timeout/accounting and original observation failure isolation; Google SDK parameters are not wire bytes. No new logging helper or error swallowing was added in the recorded changes.",
+      "recordRefs": ["docs/plan/phase-2/C.md:95-117", "docs/plan/phase-2/C.md:135-147"],
+      "validationRefs": [
+        { "test": "tests/model/streaming/C-phase2-request-body.spec.ts", "result": "3/3 exit0 c81510; strict exit0 2868f1" },
+        { "test": "tests/model/streaming/C-phase2-provider-transform.spec.ts plus original HTTP entry", "result": "11/11 exit0 be8d70 after fixture correction; strict fee650/03fd9f/5f0fe6 exit0" },
+        { "test": "tests/model/streaming/C-phase1-stream-lifecycle.spec.ts cancellation after request_started", "result": "Affected two cases e938b9 2/2 exit0; strict 701b40 exit0; prior 643704 13 pass/1 fail and 44a4f6 retained" }
+      ],
+      "unverified": ["No dynamic assertion for every baseline catch/log level/correlation path", "Exact modified-existing-handler count is not available from the change record", "No Google SDK wire reconstruction or new remote provider verification"]
+    },
+    {
+      "path": "src/router/RouterRuntime.ts",
+      "writer": "C",
+      "phase": 2,
+      "change": "observeAccountingRecord role uses explicit caller before existing decision fallback; optional entity sink/scope are passed to the default native observer.",
+      "baseline": {
+        "machine": "docs/plan/phase-1/C-catch-inventory.json",
+        "selector": "handlers[file == src/router/RouterRuntime.ts]",
+        "reconciliationOwner": "C"
+      },
+      "handlerDelta": { "addedCatch": 0, "addedPromiseCatch": 0, "addedThenRejection": 0, "modifiedExisting": 0, "disposition": "Recorded role expression/dependency pass-through changes add or alter no handler; existing baseline remains applicable within its original limits." },
+      "manualReview": "Role correction does not change route selection, budget or retry. Default observer pass-through preserves caller-supplied observer ownership and original accounting failure behavior.",
+      "recordRefs": ["docs/plan/phase-2/C.md:41-61", "docs/plan/phase-2/C.md:69-93"],
+      "validationRefs": [
+        { "test": "tests/router/C-phase2-model-attribution.spec.ts", "result": "2/2 c0e1fe; final combined strict c43e1b exit0 after B type delivery; earlier 9c8d41/826736 failures retained" },
+        { "test": "tests/sdk/E-phase2-tool-query-chain.spec.ts executed by C", "result": "Final gates 59441d 3/3 exit0; artifact assertions d85225 exit0; source record phase2 C:55-61" },
+        { "test": "tests/router/C-phase2-model-entity-producer.spec.ts plus original observer compatibility", "result": "2f33b3 8/8 exit0; strict 1d8d1e exit0" }
+      ],
+      "unverified": ["These functional tests do not dynamically exercise all existing RouterRuntime catches"]
+    },
+    {
+      "path": "src/router/usage/RouterUsageObserver.ts",
+      "writer": "C",
+      "phase": 2,
+      "change": "Optional readEntityJournal capability and original RuntimeObservation model.stats producer; producer release/flush in finally.",
+      "baseline": {
+        "machine": "docs/plan/phase-1/C-catch-inventory.json",
+        "selector": "noHandlers contains src/router/usage/RouterUsageObserver.ts",
+        "reconciliationOwner": "C"
+      },
+      "handlerDelta": { "addedCatch": 0, "addedPromiseCatch": 0, "addedThenRejection": 0, "modifiedExisting": 0, "disposition": "No catch in the added producer code; finally is cleanup, not a swallowed rejection handler." },
+      "manualReview": "stats.observe happens once before success emit. Original stats error propagates; sink failures use the existing RuntimeObservation isolation. Disposal releases producer once and awaits original flush even if stats flush throws.",
+      "recordRefs": ["docs/plan/phase-2/C.md:83-93", "docs/plan/phase-2/C.md:166-184"],
+      "validationRefs": [
+        { "test": "tests/router/C-phase2-model-entity-producer.spec.ts plus original observer compatibility", "result": "2f33b3 8/8 exit0; sink emit/flush failures, original stats.observe/flush errors, producer release and caller observer ownership; strict 1d8d1e exit0" }
+      ],
+      "unverified": ["RuntimeObservation helper implementation and any later owner changes remain B responsibility; this entry does not re-certify that file"]
+    },
+    {
+      "path": "src/router/stats/TokenStatsCollector.ts",
+      "writer": "C",
+      "phase": 2,
+      "change": "readEntityJournal reads original journal FD with collector/file generation; finally closes that FD without retention writes or a second history store.",
+      "baseline": {
+        "machine": "docs/plan/phase-1/C-catch-inventory.json",
+        "selector": "handlers[file == src/router/stats/TokenStatsCollector.ts]",
+        "reconciliationOwner": "C"
+      },
+      "handlerDelta": { "addedCatch": 0, "addedPromiseCatch": 0, "addedThenRejection": 0, "modifiedExisting": 0, "disposition": "Recorded new read path has try/finally only; read failure reaches the source adapter catch below. No handler was added to FD cleanup." },
+      "manualReview": "Current readEntityJournal:243-253 confirms open/read/finally close. It does not call retention-producing snapshot/recent; existing collector handlers remain in the historical baseline.",
+      "recordRefs": ["docs/plan/phase-2/C.md:160-184"],
+      "validationRefs": [
+        { "test": "tests/router/C-phase2-model-stats-entity-source.spec.ts", "result": "c357a2 5/5 exit0; final strict session90359 exit0; native port/scope revision 2659f3 5/5 exit0 and strict session31764 exit0" }
+      ],
+      "unverified": ["FD close failure was not separately injected; existing finally semantics are recorded, not newly repaired", "No dynamic coverage claim for every existing collector handler"]
+    },
+    {
+      "path": "src/router/stats/ModelStatsEntitySource.ts",
+      "writer": "C",
+      "phase": 2,
+      "change": "New read-only model stats entity source over original journal, with exact project/scope filtering and bounded snapshot cursor semantics.",
+      "baseline": {
+        "machine": "docs/plan/phase-1/C-catch-inventory.json",
+        "selector": "Absent from handlers, noHandlers and allSettled; new path covered by this delta",
+        "reconciliation": "Absent from historical catch-scope-reconciliation.json files; merge as owner C",
+        "scopeRule": "src/router root belongs to C under phase1 catch-logging.md"
+      },
+      "handlerDelta": { "addedCatch": 2, "addedPromiseCatch": 0, "addedThenRejection": 0, "modifiedExisting": 0, "disposition": "Both new catches explicitly call the original C logCatch helper." },
+      "handlers": [
+        {
+          "kind": "catch",
+          "line": 37,
+          "symbol": "createModelStatsEntitySource.read / collector.readEntityJournal",
+          "operation": "router.stats.entity_source.read",
+          "level": "warn",
+          "error": "Original caught error passed to logCatch",
+          "correlationFields": [],
+          "correlationLimit": "Call supplies no session/run/operation context; operation label locates the failing source path only.",
+          "semantics": "Return completeness unavailable, reason model_stats_journal_unavailable; no retry, business write, accounting or fabricated empty success.",
+          "dynamicEvidence": "Existing source spec deletes the original stats.jsonl and asserts unavailable/reason; c357a2 5/5 exit0.",
+          "unverified": ["Test does not capture/assert this emitted log's level/operation/error fields", "Not every possible journal I/O failure is separately injected"]
+        },
+        {
+          "kind": "catch",
+          "line": 57,
+          "symbol": "createModelStatsEntitySource.read / JSON.parse(line)",
+          "operation": "router.stats.entity_source.parse",
+          "level": "debug",
+          "error": "Original parse error passed to logCatch",
+          "correlationFields": [],
+          "correlationLimit": "Call supplies no per-row/session/run context and does not log the journal row/body.",
+          "semantics": "Add model_stats_invalid_row gap and continue the read; no business history rewrite, retry or accounting.",
+          "dynamicEvidence": "Existing legacy/malformed-row case asserts mapping gaps; c357a2 5/5 exit0.",
+          "unverified": ["Test does not capture/assert this emitted log's level/operation/error fields"]
+        }
+      ],
+      "manualReview": "Phase2 C:184 records both handlers; phase4 review re-read the exact two source catches and unchanged telemetry helper. Helper normalizes name/code, writes stderr, protects hostile getters/context, uses a fixed stderr fallback and does not recurse if stderr also fails.",
+      "recordRefs": ["docs/plan/phase-2/C.md:160-184", "docs/plan/phase-4/C.md#本阶段C writer catch覆盖增量"],
+      "validationRefs": [
+        { "test": "tests/router/C-phase2-model-stats-entity-source.spec.ts", "result": "Final c357a2 5/5 exit0, final recursive strict session90359 exit0; actor/scope revision 2659f3 5/5 exit0, strict session31764 exit0" }
+      ],
+      "unverified": ["No new source-specific log-sink failure injection", "No large-journal performance claim", "Stats source is not a complete invocation history or A Transcript settlement receipt"]
+    }
+  ],
+  "readOnlyOwnerHandoffs": [
+    { "paths": ["src/adapters/a2a/A2AContentMapper.ts", "src/adapters/a2a/A2AClientAdapter.ts", "src/cli/SessionA2AOperation.ts", "src/adapters/acp/AcpGatewayAdapter.ts", "src/adapters/acp/AcpStdioTransport.ts"], "writer": "E", "disposition": "C content/usage countersign only; E handler deltas must merge from E inventory, not C." },
+    { "paths": ["src/session/events/A2AObservation.ts", "src/session/transcript/TranscriptEntry.ts", "src/cli/ProjectSessionFactory.ts"], "writer": "A", "disposition": "C read-only content/lifecycle boundary review; A owns production and catch delta." },
+    { "paths": ["src/agent/sub/SubagentProvider.ts", "src/agent/sub/OneShotSubagentPort.ts", "src/agent/runtime/observation/RuntimeObservation.ts"], "writer": "B", "disposition": "C read-only usage/view review; B owns production and catch delta." },
+    { "paths": ["src/agent/modules/llm/hostModelInvokerPort.ts"], "writer": "E", "disposition": "Explicit phase1 whole-file exception; do not infer C ownership from model responsibility." }
+  ],
+  "exclusionsAndLimits": [
+    "Tests, fixture-only scripts, document tables and this JSON are not production handler additions. Stage3 parent-child usage added a test only; stage4 C changed documents only.",
+    "Unchanged C roots, UI/runtime scripts, invocationStorage and telemetry are not rescanned. Their phase1 machine/manual evidence and original limits remain historical baseline.",
+    "The phase1 manual Windows PowerShell/embedded C# entries remain static-only; no Windows execution, compilation or new failure injection was performed.",
+    "No old generator execution, baseline rewrite, repeated green test, provider request, build/shared dist write, install, commit, push or deployment in this reconciliation task.",
+    "A final stderr write failure cannot guarantee diagnostic delivery; the non-recursive guard limit remains explicit. No stdout protocol logging is introduced by the two new handlers.",
+    "This artifact is an owner/path delta for coordinator reconciliation, not whole-project dynamic acceptance or proof that old needs-review=0 still applies to all later code.",
+    "Historical blocked goal records remain historical. A fresh get_goal returned null after the user deleted old goals; a new unbudgeted C phase4 reconciliation goal was created. Current status is recorded in phase4/C.md; no old goal was falsely completed."
+  ],
+  "artifactVerification": {
+    "method": "JSON parse, exact path uniqueness and references, handler accounting within this artifact, whitespace check only",
+    "productionTestsExecuted": false,
+    "baselineGeneratorExecuted": false
+  }
+}

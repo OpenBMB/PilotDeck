@@ -24,6 +24,7 @@ import type {
 
 export type GatewayUserDialogChannelOptions = {
   sessionKey: string;
+  projectKey?: string;
   bus: GatewayUserDialogBus;
   emit(event: GatewayEvent): void;
   /** Persistent sessions use this before exposing a request to the renderer. */
@@ -49,9 +50,11 @@ const LIVE_OWNER_RENEW_INTERVAL_MS = 100;
  */
 export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
   private readonly uuid: () => string;
+  private readonly generation: string;
 
   constructor(private readonly options: GatewayUserDialogChannelOptions) {
     this.uuid = options.uuid ?? randomUUID;
+    this.generation = randomUUID();
   }
 
   requestInput(request: PilotDeckUserInputRequest): Promise<PilotDeckUserInputAnswer> {
@@ -116,7 +119,14 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
     const requestId = this.uuid();
     const ownerId = this.uuid();
     const { bus, emit, sessionKey } = this.options;
-    const requestEvent = event(requestId);
+    const requestEvent: GatewayUserDialogRequestEvent = { ...event(requestId), wait: {
+      id: requestId, owner: "gateway-user-dialog-channel",
+      scope: { sessionId: sessionKey, ...(this.options.projectKey ? { projectKey: this.options.projectKey } : {}) },
+      ...(request.toolCallId ? { operationId: request.toolCallId } : {}), generation: this.generation,
+      reason: "user-input", inputKind: dialogKind,
+      recovery: this.options.journal || this.options.store ? "next-turn-context" : "process-local",
+      confirmation: "process-local",
+    } };
     return new Promise<Answer>((resolve, reject) => {
       let abortHandler: (() => void) | undefined;
       let registered = false;

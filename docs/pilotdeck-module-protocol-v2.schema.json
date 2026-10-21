@@ -22,7 +22,8 @@
         "operationId": { "$ref": "#/$defs/id" }, "requestId": { "$ref": "#/$defs/id" },
         "payload": { "type": "object" }, "runtimeCorrelation": { "$ref": "#/$defs/correlation" },
         "idempotencyKey": { "$ref": "#/$defs/id" }
-      }
+      },
+      "not": { "anyOf": [{ "required": ["attemptId"] }, { "required": ["stepId"] }] }
     },
     "moduleCallRequest": {
       "type": "object",
@@ -103,7 +104,7 @@
     "interactionCapabilities": { "type": "object" },
     "hostModules": {
       "type": "object", "properties": {
-        "model": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["prepare", "materialize_prepared_request", "stream", "stream_next", "close_stream", "settle_invocation", "get_metadata"] } } } },
+        "model": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["prepare", "materialize_prepared_request", "stream", "stream_next", "close_stream", "settle_invocation", "query_invocation_accounting", "get_metadata"] } } } },
         "budget": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["estimate_request_input", "evaluate_request_budget", "estimate_usage_cost"] } } } },
         "turn": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["persist_message", "commit_compaction", "drain_steer", "drain_or_close_steer", "persist_steer", "persist_compaction"] } } } },
         "context": { "type": "object", "properties": { "methods": { "type": "array", "items": { "enum": ["prepare_for_model", "apply_tool_results", "recover_from_model_error", "capture_turn", "try_auto_compact"] } } } },

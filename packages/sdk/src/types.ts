@@ -498,7 +498,29 @@ export type PilotDeckUserDialogFormSchema = PilotDeckUserDialogFormFieldSchema &
 };
 
 export type PilotDeckUserDialogKind = "elicitation" | "input" | "select" | "confirm" | "form";
-export type PilotDeckUserDialogRequest =
+export type PilotDeckUserDialogWait = {
+  id: string;
+  owner: "gateway-user-dialog-channel";
+  scope: { sessionId: string; projectKey?: string };
+  /** Original tool-call identity, not a host operation id. */
+  operationId?: string;
+  generation: string;
+  reason: "user-input";
+  inputKind: "input" | "select" | "confirm" | "form";
+  recovery: "process-local" | "next-turn-context";
+  confirmation: "process-local";
+};
+export type PilotDeckUserDialogConfirmation = {
+  id: string;
+  waitId: string;
+  operationId?: string;
+  generation: string;
+  level: "process-local" | "durable-context";
+  accepted: true;
+  handoff: "confirmed" | "unavailable";
+  consumption: "unavailable";
+};
+export type PilotDeckUserDialogRequest = { wait?: PilotDeckUserDialogWait } & (
   | {
       requestId: string;
       dialogKind: "elicitation";
@@ -563,7 +585,7 @@ export type PilotDeckUserDialogRequest =
         prompt: string;
         schema: PilotDeckUserDialogFormSchema;
       };
-    };
+    });
 export type PilotDeckUserDialogResult =
   | { behavior: "answered"; value?: unknown }
   | { behavior: "cancelled"; reason?: string };
@@ -591,6 +613,7 @@ export type PilotDeckUserDialogRecord = PilotDeckPendingUserDialog | PilotDeckRe
 export type PilotDeckUserDialogResourceInput = { sessionId: string; projectKey?: string };
 export type PilotDeckUserDialogResponseInput = PilotDeckUserDialogResourceInput & {
   requestId: string;
+  wait?: PilotDeckUserDialogWait;
   result: PilotDeckUserDialogResult;
   /** Opaque bearer id returned by dialogs.claim(); required while a live dialog is claimed. */
   leaseId?: string;
@@ -601,6 +624,7 @@ export type PilotDeckUserDialogResponseReceipt = {
   recovered?: true;
   /** The response targeted a dialog left by a prior Gateway process. */
   reason?: "gateway_restarted";
+  confirmation?: PilotDeckUserDialogConfirmation;
 };
 /** Atomically reserves a live dialog for one renderer, or renews a matching lease. */
 export type PilotDeckUserDialogClaimInput = PilotDeckUserDialogResourceInput & {
@@ -857,6 +881,8 @@ export type PilotDeckMcpServerOptions = {
 /**
  * Session-scoped definition consumed by PilotDeck's existing `agent` tool.
  * The host retains scheduling, session, transcript and permission ownership.
+ * Execution-provider and workflow selection are unavailable; `model` only
+ * selects a host model catalog entry for this fork.
  */
 export type PilotDeckAgentDefinition = {
   description: string;
@@ -979,6 +1005,25 @@ export type PilotDeckSessionInfo = Record<string, unknown> & {
   sessionKey?: string;
 };
 
+export type PilotDeckForkAuxiliary = {
+  completeness: "complete" | "incomplete";
+  scopes: readonly {
+    scope: "tool-results" | "file-history" | "subagents";
+    status: "copied" | "absent" | "unavailable" | "failed";
+    reason?: string;
+  }[];
+};
+
+export type PilotDeckForkSessionResult = PilotDeckSessionInfo & {
+  auxiliary: PilotDeckForkAuxiliary;
+  recovery: {
+    history: { status: "restored" | "unavailable"; entryId?: string; sequence?: number; reason?: string };
+    plugins: { status: "restored" | "unavailable"; entryId?: string; sequence?: number; reason?: string };
+    files: { status: "current" | "unavailable"; reason?: string };
+    world: { status: "unavailable"; reason?: string };
+  };
+};
+
 export type PilotDeckModel = Record<string, unknown> & { id?: string; name?: string };
 export type PilotDeckCommand = Record<string, unknown> & { name?: string; description?: string };
 export type PilotDeckMcpStatus = Record<string, unknown> & { name?: string; status?: string };
@@ -1025,7 +1070,14 @@ export type PilotDeckContextUsage = Record<string, unknown> & {
   breakdownAvailable?: boolean;
 };
 export type PilotDeckFileRead = { path: string; content: string; encoding?: string };
-export type PilotDeckReloadResult = Record<string, unknown>;
+export type PilotDeckReloadResult = Record<string, unknown> & {
+  activation?: {
+    status: "published" | "deferred" | "restart-required" | "unchanged";
+    generations?: { projectKey: string; generationId: string }[];
+    restartRequired: boolean;
+    deferredUntil?: "next-turn" | "next-runtime";
+  };
+};
 export type PilotDeckOutputStyle = {
   name: string;
   description?: string;
@@ -1223,7 +1275,7 @@ export type PilotDeckQuery = AsyncIterableIterator<PilotDeckMessage> & {
   respondUserDialog(
     requestId: string,
     result: PilotDeckUserDialogResult,
-    options?: { leaseId?: string },
+    options?: { leaseId?: string; wait?: PilotDeckUserDialogWait },
   ): Promise<PilotDeckUserDialogResponseReceipt>;
   /** Gateway-owned abort. Unlike close(), this requests that the active turn stops. */
   abort(reason?: string): Promise<void>;
@@ -1538,7 +1590,7 @@ export type PilotDeckClient = {
     exportTranscript(sessionId: string, options?: GetSessionInfoOptions): Promise<PilotDeckSessionTranscript>;
     /** Restores a portable archive into a freshly allocated Gateway session. */
     restoreTranscript(archive: PilotDeckSessionTranscript, options?: RestoreSessionTranscriptOptions): Promise<PilotDeckSession>;
-    fork(sessionId: string, options?: ForkSessionOptions): Promise<PilotDeckSessionInfo>;
+    fork(sessionId: string, options?: ForkSessionOptions): Promise<PilotDeckForkSessionResult>;
     /** Prepares one Gateway-owned replacement of the latest accepted transcript turn. */
     prepareLastTurnReplacement(
       sessionId: string,

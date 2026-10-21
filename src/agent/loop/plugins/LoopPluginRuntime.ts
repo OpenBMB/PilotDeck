@@ -29,7 +29,7 @@ interface ResolvedUnit {
 }
 
 export class LoopPluginRuntime {
-  private readonly entries: Array<{ id: string; plugin?: LoopPluginInstance }> = [];
+  private readonly entries: Array<{ id: string; plugin?: LoopPluginInstance; state?: LoopPluginState[string] }> = [];
   private signal?: AbortSignal;
   private initializationStarted = false;
   private initialized = false;
@@ -51,7 +51,9 @@ export class LoopPluginRuntime {
     sync?(frame: PolicyFrame): void;
     internalUnits?: readonly InternalLifecycleUnit[];
   }, private readonly definitions: readonly LoopPlugin[], private readonly restored: LoopPluginState = {},
-    private readonly iteration?: { read(): number; advance(): void }) {}
+    private readonly iteration?: { read(): number; advance(): void }) {
+    this.restored = structuredClone(restored);
+  }
 
   async initialize(input: AgentLoopInput, runId?: string): Promise<void> {
     if (this.disposed || this.finished) throw new LoopPluginError("AgentLoop plugin runtime is closed");
@@ -68,9 +70,10 @@ export class LoopPluginRuntime {
       if (this.disposed || this.finished) throw new LoopPluginError("AgentLoop plugin runtime is closed");
       if (this.signal?.aborted) return;
       if (definition.apiVersion !== 2) throw new LoopPluginError(`AgentLoop plugin ${definition.id} requires apiVersion 2`);
-      const entry: { id: string; plugin?: LoopPluginInstance } = { id: definition.id };
+      const entry: { id: string; plugin?: LoopPluginInstance; state?: LoopPluginState[string] } = { id: definition.id };
       this.entries.push(entry);
       try {
+        entry.state = preparePluginState(definition, this.restored[entry.id]);
         let released = false;
         const releaseLateInstance = (plugin: LoopPluginInstance) => {
           if (released) return;
@@ -81,7 +84,7 @@ export class LoopPluginRuntime {
         };
         const creation = Promise.resolve(definition.create(Object.freeze({
           options: freeze(structuredClone(this.dependencies.options.find(p => p.id === entry.id)?.options ?? {})),
-          signal: this.signal, state: this.restored[entry.id] && freeze(structuredClone(this.restored[entry.id])), services: this.dependencies.services,
+          signal: this.signal, state: entry.state && freeze(structuredClone(entry.state)), services: this.dependencies.services,
         }))).then(plugin => {
           if (this.disposed || this.finished || this.signal?.aborted) {
             releaseLateInstance(plugin);
@@ -417,10 +420,17 @@ export class LoopPluginRuntime {
     }
   }
   snapshot(): LoopPluginState {
-    const state: LoopPluginState = {};
+    if (!this.initialized || this.signal?.aborted) return structuredClone(this.restored);
+    const state: LoopPluginState = structuredClone(this.restored);
     for (const entry of this.entries) {
       const value = entry.plugin?.snapshot?.();
-      if (value) { assertJson(value.value); if (!Number.isInteger(value.version) || value.version < 1) throw new LoopPluginError(`Invalid state version for ${entry.id}`); state[entry.id] = structuredClone(value); }
+      const candidate = value ?? entry.state;
+      if (candidate) {
+        validatePluginState(candidate, entry.id);
+        const version = this.definitions.find(definition => definition.id === entry.id)?.state?.version;
+        if (version !== undefined && candidate.version !== version) throw new LoopPluginError(`Invalid state version for ${entry.id}`);
+        state[entry.id] = structuredClone(candidate);
+      }
     }
     return state;
   }
@@ -431,6 +441,27 @@ export class LoopPluginRuntime {
     } catch (error) {
       logLoopCatch("agent-loop:plugin-dispose", error, "warn", { pluginId: entry.id });
     }
+  }
+}
+function preparePluginState(definition: LoopPlugin, restored: LoopPluginState[string] | undefined): LoopPluginState[string] | undefined {
+  const schema = definition.state;
+  if (schema && (!Number.isSafeInteger(schema.version) || schema.version < 1)) throw new LoopPluginError(`Invalid state version for ${definition.id}`);
+  if (restored === undefined) return undefined;
+  validatePluginState(restored, definition.id);
+  const state = structuredClone(restored);
+  if (!schema || state.version === schema.version) return state;
+  if (state.version !== schema.version - 1 || !schema.migrate) {
+    throw new LoopPluginError(`Unsupported state version for ${definition.id}: ${state.version}`);
+  }
+  const migrated = schema.migrate(freeze(state));
+  validatePluginState(migrated, definition.id);
+  if (migrated.version !== schema.version) throw new LoopPluginError(`Migration returned an invalid state version for ${definition.id}`);
+  return structuredClone(migrated);
+}
+function validatePluginState(state: LoopPluginState[string], id: string): void {
+  assertJson(state);
+  if (!state || Array.isArray(state) || !Number.isSafeInteger(state.version) || state.version < 1 || !("value" in state)) {
+    throw new LoopPluginError(`Invalid state version for ${id}`);
   }
 }
 function identity(frame: PolicyFrame) { return { sessionId: frame.input.turn.sessionId, turnId: frame.input.turn.turnId }; }

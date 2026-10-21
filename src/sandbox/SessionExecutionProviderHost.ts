@@ -2,6 +2,7 @@ import {
   SessionExecutionProviderError,
   type SessionExecutionHandle,
   type SessionExecutionProvider,
+  type SessionExecutionForkCapabilities,
   type SessionIsolationPolicy,
   type TrustedSessionBinding,
 } from "./SessionExecutionProvider.js";
@@ -34,6 +35,12 @@ export class SessionExecutionProviderHost implements SessionExecutionProvider {
   }
 
   probe() { this.assertActive(); return this.current.provider.probe(); }
+
+  getForkCapabilities(source?: TrustedSessionBinding): SessionExecutionForkCapabilities | undefined {
+    this.assertActive();
+    if (!source) return undefined;
+    return this.owners.get(source.sandboxKey)?.getForkCapabilities?.(source);
+  }
 
   createSession(binding: TrustedSessionBinding): Promise<SessionExecutionHandle> {
     this.assertActive();

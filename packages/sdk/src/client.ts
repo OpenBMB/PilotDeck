@@ -537,12 +537,11 @@ function validateOptions(options: PilotDeckOptions): void {
   }
   if (options.skills !== undefined && options.skills !== "all") {
     if (!Array.isArray(options.skills)
-      || options.skills.length === 0
       || options.skills.some((skill) => typeof skill !== "string" || !skill.trim())
       || new Set(options.skills).size !== options.skills.length) {
       throw new PilotDeckError({
         code: "validation_error",
-        message: "skills must be \"all\" or a non-empty array of unique skill names.",
+        message: "skills must be \"all\" or an array of unique skill names.",
       });
     }
   }
@@ -652,6 +651,15 @@ function validateOptions(options: PilotDeckOptions): void {
       if (!agent || typeof agent !== "object" || !agent.description?.trim() || !agent.prompt?.trim()) {
         throw new PilotDeckError({ code: "validation_error", message: `Agent ${name} requires a non-empty description and prompt.` });
       }
+      const execution = agent as Record<string, unknown>;
+      for (const field of ["provider", "workflow"] as const) {
+        if (execution[field] !== undefined) {
+          throw new PilotDeckError({
+            code: "unsupported_capability",
+            message: `Agent ${name} ${field} execution is not supported by the Gateway agent tool.`,
+          });
+        }
+      }
       if (agent.background !== undefined && typeof agent.background !== "boolean") {
         throw new PilotDeckError({ code: "validation_error", message: `Agent ${name} background must be a boolean when provided.` });
       }
@@ -689,12 +697,11 @@ function validateOptions(options: PilotDeckOptions): void {
       }
       if (agent.skills !== undefined && agent.skills !== "all") {
         if (!Array.isArray(agent.skills)
-          || agent.skills.length === 0
           || agent.skills.some((skill) => typeof skill !== "string" || !skill.trim())
           || new Set(agent.skills).size !== agent.skills.length) {
           throw new PilotDeckError({
             code: "validation_error",
-            message: `Agent ${name} skills must be "all" or a non-empty array of unique skill names.`,
+            message: `Agent ${name} skills must be "all" or an array of unique skill names.`,
           });
         }
       }
@@ -850,6 +857,7 @@ function completionIdentity(message: PilotDeckMessage): Record<string, unknown> 
 
 function durableRunOutput(events: Array<{ event?: Record<string, unknown> }>): unknown {
   const textChunks: string[] = [];
+  const blocks = new Map<string, { index: number; snapshot: boolean }>();
   let structuredOutput: unknown;
   for (const item of events) {
     const event = item.event;
@@ -858,14 +866,22 @@ function durableRunOutput(events: Array<{ event?: Record<string, unknown> }>): u
       structuredOutput = event.payload;
       continue;
     }
-    if (event.type === "assistant_text_delta" && typeof event.text === "string") {
-      textChunks.push(event.text);
-      continue;
-    }
-    // Timeline-aware Gateway projections persist text as assistant_block
-    // instead of assistant_text_delta. Keep the same live-result projection.
-    if (event.type === "assistant_block" && event.kind === "text" && typeof event.text === "string") {
-      textChunks.push(event.text);
+    const snapshot = event.type === "assistant_block" && event.kind === "text";
+    if ((event.type === "assistant_text_delta" || snapshot) && typeof event.text === "string") {
+      const timeline = asRecord(event.timeline);
+      const blockId = typeof event.blockId === "string" ? event.blockId : typeof timeline.id === "string" ? timeline.id : undefined;
+      if (!blockId) { textChunks.push(event.text); continue; }
+      const key = JSON.stringify([event.runId, blockId]);
+      const block = blocks.get(key);
+      if (!block) {
+        blocks.set(key, { index: textChunks.length, snapshot });
+        textChunks.push(event.text);
+      } else if (snapshot) {
+        textChunks[block.index] = event.text;
+        block.snapshot = true;
+      } else if (!block.snapshot) {
+        textChunks[block.index] += event.text;
+      }
     }
   }
   return structuredOutput ?? (textChunks.length > 0 ? textChunks.join("") : undefined);
@@ -927,6 +943,13 @@ function sameRunEvent(left: unknown, right: unknown): boolean {
 }
 
 function parsePendingUserDialog(message: PilotDeckMessage, sessionId: string): PilotDeckUserDialogRequest {
+  const request = parsePendingUserDialogPayload(message, sessionId);
+  return { ...request, ...(message.wait === undefined ? {} : {
+    wait: structuredClone(message.wait) as import("./types.js").PilotDeckUserDialogWait,
+  }) };
+}
+
+function parsePendingUserDialogPayload(message: PilotDeckMessage, sessionId: string): PilotDeckUserDialogRequest {
   const requestId = String(message.requestId ?? "");
   const common = {
     sessionId,
@@ -1008,6 +1031,18 @@ function parseUserDialogRecord(message: PilotDeckMessage, sessionId: string): im
     reason: "gateway_restarted",
     terminatedAt: record.terminatedAt,
     ...(record.recovery === "next_turn_context" ? { recovery: "next_turn_context" as const } : {}),
+  };
+}
+
+function userDialogReceipt(value: unknown): import("./types.js").PilotDeckUserDialogResponseReceipt {
+  const response = asRecord(value);
+  return {
+    delivered: response.delivered === true,
+    ...(response.recovered === true ? { recovered: true as const } : {}),
+    ...(response.reason === "gateway_restarted" ? { reason: "gateway_restarted" as const } : {}),
+    ...(response.confirmation === undefined ? {} : {
+      confirmation: structuredClone(response.confirmation) as import("./types.js").PilotDeckUserDialogConfirmation,
+    }),
   };
 }
 
@@ -1478,7 +1513,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   async respondUserDialog(
     requestId: string,
     result: PilotDeckUserDialogResult,
-    options?: { leaseId?: string },
+    options?: { leaseId?: string; wait?: import("./types.js").PilotDeckUserDialogWait },
   ): Promise<import("./types.js").PilotDeckUserDialogResponseReceipt> {
     await this.initialize();
     if (!this.sessionKey) throw new PilotDeckError({ code: "validation_error", message: "Query session is not initialized." });
@@ -1488,14 +1523,11 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       sessionKey: this.sessionKey,
       ...(this.options.projectKey ? { projectKey: this.options.projectKey } : {}),
       requestId,
+      ...(options?.wait ? { wait: options.wait } : {}),
       ...(leaseId ? { leaseId } : {}),
       result: userDialogResponsePayload(result),
     }) as { delivered?: boolean; recovered?: unknown; reason?: unknown };
-    return {
-      delivered: response.delivered === true,
-      ...(response.recovered === true ? { recovered: true as const } : {}),
-      ...(response.reason === "gateway_restarted" ? { reason: "gateway_restarted" as const } : {}),
-    };
+    return userDialogReceipt(response);
   }
 
   async abort(reason = "abort"): Promise<void> {
@@ -1527,10 +1559,12 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   async setPermissionMode(mode: PilotDeckPermissionMode): Promise<void> {
+    this.assertControlActive();
     if (mode !== "default" && mode !== "plan" && mode !== "bypassPermissions" && mode !== "auto") {
       throw unsupported(`setPermissionMode(${mode})`);
     }
     await this.initialize();
+    this.assertControlActive();
     if (!this.sessionKey) throw new PilotDeckError({ code: "validation_error", message: "Query session is not initialized." });
     await this.transport.request("set_permission_mode", {
       sessionKey: this.sessionKey,
@@ -1540,11 +1574,13 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   async setMcpPermissionModeOverride(serverName: string, mode: "default" | "auto" | null): Promise<{ warning?: string }> {
+    this.assertControlActive();
     if (!serverName?.trim()) throw new PilotDeckError({ code: "validation_error", message: "serverName is required." });
     if (mode !== null && mode !== "default" && mode !== "auto") {
       throw new PilotDeckError({ code: "validation_error", message: `Unsupported MCP permission mode: ${mode}` });
     }
     await this.initialize();
+    this.assertControlActive();
     if (!this.sessionKey) throw new PilotDeckError({ code: "validation_error", message: "Query session is not initialized." });
     return await this.transport.request("set_mcp_permission_mode_override", {
       sessionKey: this.sessionKey,
@@ -1555,7 +1591,9 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   async setModel(model?: string): Promise<void> {
+    this.assertControlActive();
     await this.initialize();
+    this.assertControlActive();
     if (!this.sessionKey) throw new PilotDeckError({ code: "validation_error", message: "Query session is not initialized." });
     const projectKey = this.options.projectKey;
     if (!projectKey) throw new PilotDeckError({ code: "validation_error", message: "projectKey is required to change the session model." });
@@ -1565,6 +1603,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       return;
     }
     const models = await this.supportedModels();
+    this.assertControlActive();
     const requested = String(model);
     const matches = models.filter((candidate: any) => candidate?.id === requested || `${candidate?.provider}/${candidate?.model}` === requested || candidate?.model === requested);
     if (matches.length !== 1) throw new PilotDeckError({ code: "validation_error", message: `Model is not uniquely resolvable: ${requested}` });
@@ -1574,6 +1613,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   async setMaxThinkingTokens(maxThinkingTokens: number | null, thinkingDisplay?: "summarized" | "omitted" | null): Promise<void> {
+    this.assertControlActive();
     if (maxThinkingTokens !== null && (!Number.isInteger(maxThinkingTokens) || maxThinkingTokens < 0)) {
       throw new PilotDeckError({ code: "validation_error", message: "maxThinkingTokens must be a non-negative integer or null." });
     }
@@ -1598,6 +1638,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   async applyFlagSettings(settings: Record<string, unknown>): Promise<void> {
+    this.assertControlActive();
     validateFlagSettings(settings);
     if (this.done) throw new PilotDeckError({ code: "conflict", message: "applyFlagSettings requires an open streaming query." });
     // Query initialization submits the first turn.  Allow callers to apply
@@ -1628,6 +1669,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       return;
     }
     await this.initialize();
+    this.assertControlActive();
     if (!this.sessionKey) throw new PilotDeckError({ code: "validation_error", message: "Query session is not initialized." });
     await this.transport.request("apply_flag_settings", {
       sessionKey: this.sessionKey,
@@ -1653,6 +1695,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   async updateSettings(source: "localSettings", settings: PilotDeckLocalSettingsUpdate): Promise<void> {
+    this.assertControlActive();
     if (source !== "localSettings") {
       throw new PilotDeckError({ code: "validation_error", message: "PilotDeck SDK supports only the localSettings source." });
     }
@@ -1663,6 +1706,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     // first turn.  Connect without calling initialize(), which would submit
     // that turn and race the configuration reload.
     await this.transport.connect();
+    this.assertControlActive();
     await this.transport.request("update_settings", { source, settings: settings as Record<string, unknown> });
   }
 
@@ -1800,10 +1844,12 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
   async accountInfo(): Promise<import("./types.js").PilotDeckAccountInfo> { throw unsupported("accountInfo"); }
   async rewindFiles(userMessageId: string, options?: { dryRun?: boolean }): Promise<import("./types.js").PilotDeckRewindResult> {
+    this.assertControlActive();
     if (this.options.enableFileCheckpointing !== true) {
       return { canRewind: false, error: "File checkpointing was not enabled for this query." };
     }
     await this.initialize();
+    this.assertControlActive();
     if (!this.done) throw new PilotDeckError({ code: "conflict", message: "rewindFiles requires the active turn to finish first." });
     if (!this.sessionKey) throw new PilotDeckError({ code: "validation_error", message: "Query session is not initialized." });
     return await this.transport.request("rewind_files", {
@@ -1925,6 +1971,13 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     void this.flushMirror();
     void this.closeHostedHooks();
     this.transport.close();
+  }
+
+  private assertControlActive(): void {
+    if (this.initializationTimeoutError) throw this.initializationTimeoutError;
+    if (this.abortController.signal.aborted) {
+      throw new PilotDeckError({ code: "transport_error", message: "SDK query control was stopped." });
+    }
   }
 
   private async startHostedHooks(): Promise<HostedHookConfig | undefined> {
@@ -2121,6 +2174,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       } else {
         throw new PilotDeckError({ code: "unsupported_capability", message: "Gateway emitted an unsupported user dialog kind." });
       }
+      if (message.wait !== undefined) request.wait = structuredClone(message.wait) as import("./types.js").PilotDeckUserDialogWait;
       const result = await this.options.onUserDialog(request, { signal: this.abortController.signal });
       let answerValue: unknown;
       if (result.behavior === "answered") {
@@ -2146,6 +2200,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
         sessionKey: this.sessionKey,
         ...(this.options.projectKey ? { projectKey: this.options.projectKey } : {}),
         requestId,
+        ...(request.wait ? { wait: request.wait } : {}),
         result: result.behavior === "answered"
           ? { behavior: "answered", value: answerValue! }
           : { behavior: "cancelled", ...(result.reason ? { reason: result.reason } : {}) },
@@ -3098,7 +3153,7 @@ export async function tagSession(sessionId: string, tag: string | null, options:
   finally { transport.close(); }
 }
 
-export async function forkSession(sessionId: string, options: PilotDeckOptions & ForkSessionOptions): Promise<PilotDeckSessionInfo> {
+export async function forkSession(sessionId: string, options: PilotDeckOptions & ForkSessionOptions): Promise<import("./types.js").PilotDeckForkSessionResult> {
   const transport = await connectedTransport(options);
   try {
     let fromEntryId = options.fromEntryId ?? options.upToMessageId;
@@ -3117,9 +3172,31 @@ export async function forkSession(sessionId: string, options: PilotDeckOptions &
     if (options.title && result.newSessionKey) {
       await transport.request("rename_session", { sessionKey: result.newSessionKey, value: options.title, projectKey: options.projectKey });
     }
-    return { sessionKey: result.newSessionKey, sessionId: result.newSessionKey, ...result };
+    return {
+      sessionKey: result.newSessionKey, sessionId: result.newSessionKey, ...result,
+      auxiliary: result.auxiliary ?? unavailableForkAuxiliary(),
+      recovery: result.recovery ?? unavailableForkRecovery(),
+    };
   }
   finally { transport.close(); }
+}
+
+function unavailableForkAuxiliary(): import("./types.js").PilotDeckForkAuxiliary {
+  return {
+    completeness: "incomplete",
+    scopes: (["tool-results", "file-history", "subagents"] as const).map(scope => ({
+      scope, status: "unavailable", reason: "fork_result_unavailable",
+    })),
+  };
+}
+
+function unavailableForkRecovery(): import("./types.js").PilotDeckForkSessionResult["recovery"] {
+  return {
+    history: { status: "unavailable", reason: "fork_recovery_unavailable" },
+    plugins: { status: "unavailable", reason: "fork_recovery_unavailable" },
+    files: { status: "unavailable", reason: "fork_recovery_unavailable" },
+    world: { status: "unavailable", reason: "fork_recovery_unavailable" },
+  };
 }
 
 /**
@@ -3552,10 +3629,13 @@ export function createPilotDeckClientWithTransportFactory(
           fromEntryId,
           ...(options.resumeAt ? { resumeAt: true } : {}),
           ...(options.resumeDropsTurn ? { resumeDropsTurn: options.resumeDropsTurn } : {}),
-        }) as { newSessionKey?: string };
+        }) as { newSessionKey?: string; auxiliary?: import("./types.js").PilotDeckForkAuxiliary;
+          recovery?: import("./types.js").PilotDeckForkSessionResult["recovery"] };
         if (!forked.newSessionKey) throw new PilotDeckError({ code: "server_error", message: "Gateway did not return a forked session id." });
         if (options.title) await request("rename_session", { sessionKey: forked.newSessionKey, projectKey: options.projectKey ?? defaults.projectKey, value: options.title });
-        return { sessionId: forked.newSessionKey, sessionKey: forked.newSessionKey, ...(options.title ? { customTitle: options.title } : {}) };
+        return { sessionId: forked.newSessionKey, sessionKey: forked.newSessionKey,
+          auxiliary: forked.auxiliary ?? unavailableForkAuxiliary(),
+          recovery: forked.recovery ?? unavailableForkRecovery(), ...(options.title ? { customTitle: options.title } : {}) };
       },
       prepareLastTurnReplacement: async (id, options) => {
         if (!id.trim()) {
@@ -3963,13 +4043,10 @@ export function createPilotDeckClientWithTransportFactory(
           projectKey: input.projectKey ?? defaults.projectKey,
           requestId: input.requestId,
           ...(leaseId ? { leaseId } : {}),
+          ...(input.wait ? { wait: input.wait } : {}),
           result: userDialogResponsePayload(input.result),
         }) as { delivered?: boolean; recovered?: unknown; reason?: unknown };
-        return {
-          delivered: response.delivered === true,
-          ...(response.recovered === true ? { recovered: true as const } : {}),
-          ...(response.reason === "gateway_restarted" ? { reason: "gateway_restarted" as const } : {}),
-        };
+        return userDialogReceipt(response);
       },
     },
     permissions: {

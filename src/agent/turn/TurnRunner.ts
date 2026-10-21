@@ -30,6 +30,7 @@ import { RuntimeObservation, observeGenerator } from "../runtime/observation/Run
 import { commitTranscript } from "../runtime/context/CommitReceipt.js";
 import { createTurnObservation } from "../runtime/observation/TraceStore.js";
 import { snapshotCandidate } from "../../session/metadata/snapshotCandidate.js";
+import { commitLoopPluginStateHistory } from "../../session/plugins/LoopPluginStateHistory.js";
 
 export type { HostTurnStage } from "./HostTurnUnitRuntime.js";
 
@@ -80,6 +81,7 @@ export interface HostTurnLifecycle {
 export type TurnRunnerResult = {
   result: AgentTurnResult;
   messages: CanonicalMessage[];
+  pluginStateCandidate?: import("../loop/plugins/protocol.js").LoopPluginState;
 };
 
 export type TurnRunnerRuntimeContext = {
@@ -300,6 +302,22 @@ export class TurnRunner {
       execute: async () => {
         await this.sessionEventRecorder.completeTurn(hostResult!.result);
         committed = true;
+        if (hostResult!.result.type === "success" && hostResult!.pluginStateCandidate !== undefined) {
+          try {
+            const entries = await this.transcript.queryCommitEntries?.(`${options.turnId}:result`);
+            const anchor = entries?.find(entry => entry.type === "turn_result" && entry.sessionId === options.sessionId
+              && entry.turnId === options.turnId);
+            if (!anchor?.entryId) throw new Error("Plugin snapshot confirmed turn anchor unavailable");
+            await commitLoopPluginStateHistory({ writer: this.transcript, sessionId: options.sessionId,
+              turnId: options.turnId, anchor: { entryId: anchor.entryId, sequence: anchor.sequence },
+              state: hostResult!.pluginStateCandidate, operationId: `${options.turnId}:plugin-state`,
+              readHistory: async () => ({ entries: [...entries!], diagnostics: [] }),
+            });
+          } catch (error) {
+            logCaughtError("TurnRunner.plugin-state-save", error, { sessionId: options.sessionId, turnId: options.turnId });
+            RuntimeObservation.current()?.record("diagnostic", "plugin_state_save_failed", { completeness: "incomplete" });
+          }
+        }
       },
     }, {
       id: "host.turn.metadata-tail", owner: "TurnRunner", stage: "hostSettle",

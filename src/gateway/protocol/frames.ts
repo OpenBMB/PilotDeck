@@ -32,6 +32,7 @@ export type WsGatewayMethod =
   | "memory_list"
   | "memory_wipe"
   | "entities_query"
+  | "entities_query_v2"
   | "execution_entities_query"
   | "snapshot_list"
   | "snapshot_get"

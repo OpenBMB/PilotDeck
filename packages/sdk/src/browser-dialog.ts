@@ -80,15 +80,17 @@ export async function renderBrowserUserDialog(
     }
     switch (request.dialogKind) {
       case "input":
-        return renderInput(request, driver, signal, maxAttempts);
+        return await renderInput(request, driver, signal, maxAttempts);
       case "select":
-        return renderSelect(request, driver, signal, maxAttempts);
+        return await renderSelect(request, driver, signal, maxAttempts);
       case "confirm":
-        return renderConfirm(request, driver, signal);
+        return await renderConfirm(request, driver, signal);
       case "form":
-        return renderForm(request, driver, signal, maxAttempts);
+        return await renderForm(request, driver, signal, maxAttempts);
       case "elicitation":
         return cancelled("browser dialog renderer does not handle native elicitation");
+      default:
+        return cancelled("browser dialog renderer does not support this dialog kind");
     }
   } catch (error) {
     logCaughtError("browser-dialog.renderBrowserUserDialog:92", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ requestId: request?.requestId }));

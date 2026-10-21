@@ -1,4 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import type { A2AHostGeneration } from "./SessionA2AOperation.js";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import {
   createAgentEventBuffer,
@@ -108,6 +109,7 @@ import {
  * this bundle only consumes a published generation.
  */
 export type ProjectSessionRuntime = {
+  a2a?: A2AHostGeneration;
   projectRoot: string;
   projectStorage: GatewayProjectStorageOptions;
   snapshot: PilotConfigSnapshot;
@@ -168,6 +170,7 @@ export type ProjectSessionRuntimeBundleOptions = {
   sdkSessionPlugins?: readonly PilotDeckLoadedPlugin[];
   sdkOutputStyleContent?: string;
   sdkMcpServers?: Readonly<Record<string, unknown>>;
+  strictMcpPreparation?: SessionMcpRuntimeBundleOptions["strictPreparation"];
   sdkThinking?: AgentRuntimeConfig["thinking"];
   userDialogStore?: GatewayUserDialogStore;
   organizationToolPolicy?: { allow: readonly string[]; deny: readonly string[] };
@@ -275,6 +278,7 @@ export class ProjectSessionRuntimeBundle {
       const sessionToolComposition = await new SessionToolCompositionBundle({
         ...(sessionExecution ? { sessionExecutionWorld: executionWorld } : {}),
         composeMcpTools: () => new SessionMcpRuntimeBundle({
+          strictPreparation: this.options.strictMcpPreparation,
           networkFetch: executionWorld.network?.fetch,
           sessionKey: context.sessionKey,
           baseTools,
@@ -574,7 +578,6 @@ export class ProjectSessionRuntimeBundle {
             },
           } : {}),
           createContext: (definition, options) => {
-            if (!options?.compactionModelBinding && !options?.memoryModelBinding && definition.memory !== "disabled" && definition.skills === undefined) return undefined;
             return new SessionContextRuntimeBundle({
               sessionKey: context.sessionKey,
               projectKey: context.projectKey,
@@ -648,6 +651,7 @@ export class ProjectSessionRuntimeBundle {
         const userDialog = this.options.sdkSessionConfig?.userDialogKinds?.length && this.options.gateway?.userDialogBus
           ? new GatewayUserDialogChannel({
               sessionKey: context.sessionKey,
+              projectKey: runtime.projectRoot,
               bus: this.options.gateway.userDialogBus,
               emit: this.options.gateway.emit,
               journal: createGatewayUserDialogJournal(storage),
@@ -712,6 +716,9 @@ export class ProjectSessionRuntimeBundle {
         return continuationDisposer;
       };
 
+      this.options.strictMcpPreparation?.onPermissionReady?.({
+        available: sessionInteraction.hasGatewayPermissionAnswerer && agentConfig.permissionContext?.canPrompt === true,
+      });
       return {
         ...(sessionExecution ? { sessionExecution: sessionExecution.handle } : {}),
         resources,
@@ -727,7 +734,13 @@ export class ProjectSessionRuntimeBundle {
       };
     } catch (error) {
       logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose:716", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
-      await resources.release().catch((caughtError: unknown) => { logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose:717", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey })); return undefined; });
+      try { await resources.release(); }
+      catch (cleanupError) {
+        logCaughtError("cli.projectSession.rollback", cleanupError, "warn", { sessionId: context.sessionKey });
+        if (this.options.strictMcpPreparation) {
+          throw Object.assign(new AggregateError([error, cleanupError], "Session preparation rollback could not be confirmed.", { cause: error }), { code: "result_unknown" });
+        }
+      }
       throw error;
     }
   }

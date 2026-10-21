@@ -1,4 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import { randomUUID } from "node:crypto";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import {
   createAgentSessionWithStorageAsync,
@@ -36,6 +37,27 @@ import type { GatewayUserDialogStore } from "../gateway/user-dialog/GatewayUserD
 import type { ResolvedGatewayOrganizationPolicy } from "./createLocalGateway.js";
 import type { CompactionAutomaticTriggerObservation } from "../context/index.js";
 import type { SessionExecutionHandle } from "../sandbox/SessionExecutionProvider.js";
+import type { SessionMcpRuntimeBundleOptions } from "./SessionMcpRuntimeBundle.js";
+import type { AgentHandle } from "../agent/scope/AgentHandle.js";
+import type { A2AFiniteOutcome } from "../agent/sub/SubagentProvider.js";
+import type { OneShotSubagentPort } from "../agent/sub/OneShotSubagentPort.js";
+import type { AgentTranscriptWriter } from "../session/transcript/TranscriptWriter.js";
+import type { A2AObservationSource, A2ATerminalConsumer } from "../session/events/A2AObservation.js";
+import { A2AClientAdapter, type FrozenBinding, type LocalRelease } from "../adapters/a2a/A2AClientAdapter.js";
+import { executeSessionA2AOperation, verifySessionA2AActivation, type A2AHostGeneration, type SessionA2AOperation,
+  type SessionA2AOperationOutcome } from "./SessionA2AOperation.js";
+
+export type SessionA2AHostPort = Readonly<{
+  execute(operation: SessionA2AOperation): Promise<SessionA2AOperationOutcome>;
+  recover(input: Readonly<{
+    consumer: A2ATerminalConsumer; source: A2AObservationSource; localRelease: LocalRelease;
+  }>): Promise<A2AFiniteOutcome>;
+}>;
+export type ProjectSessionHandle = AgentHandle & Readonly<{ a2a?: SessionA2AHostPort }>;
+type SessionA2AHost = {
+  port: SessionA2AHostPort; verifyActivation(): Promise<void>; activate(): void; stop(reason?: string): void; drain(): Promise<void>;
+};
+type SessionA2AAssembly = { host?: SessionA2AHost; error?: unknown; failed?: boolean };
 
 /**
  * The session-facing subset of a published project generation.
@@ -62,6 +84,7 @@ export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRu
   getSdkSessionPlugins(sessionKey: string): readonly PilotDeckLoadedPlugin[];
   getSdkOutputStyleContent(sessionKey: string, runtime: Runtime): string | undefined;
   getSdkMcpServers(sessionKey: string): Readonly<Record<string, unknown>>;
+  getSessionMcpPreparation?(sessionKey: string): SessionMcpRuntimeBundleOptions["strictPreparation"];
   getSdkThinking(sessionKey: string): AgentRuntimeConfig["thinking"] | undefined;
   userDialogStore?: GatewayUserDialogStore;
   registerSdkConfigChangeHandler(
@@ -123,8 +146,10 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
     await this.sessionMcpRuntimes.dispose();
   }
 
-  async createSession(context: GatewaySessionContext) {
+  async createSession(context: GatewaySessionContext): Promise<ProjectSessionHandle> {
     const prepared = await this.prepare(context);
+    const a2a: SessionA2AAssembly = {};
+    let createdHandle: AgentHandle | undefined;
     let storage: Awaited<ReturnType<ProjectSessionFactoryOptions<Runtime>["createStorage"]>> | undefined;
     let storageTransferred = false;
     try {
@@ -148,7 +173,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         storage,
         extendDependencies: prepared.extendDependencies,
         ownedToolRegistry: true,
-        __configure: this.composeDisposer(prepared, prepared.configureContinuableSubagents),
+        __configure: this.composeDisposer(prepared, prepared.configureContinuableSubagents, a2a),
         sessionTitleProvider: prepared.sessionTitleProvider,
         sessionTitleGenerator: prepared.sessionTitleGenerator,
         promptSuggestionGenerator: this.options.getSdkSessionConfig(context.sessionKey, prepared.runtime)?.promptSuggestions === true
@@ -161,10 +186,19 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       };
       storageTransferred = true;
       const resumed = await resumeAgentSession(resumeOptions);
-      return resumed.handle;
+      createdHandle = resumed.handle;
+      if (!a2a.failed) await a2a.host?.verifyActivation();
+      return this.publishA2A(createdHandle, a2a);
     } catch (error) {
       logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.createSession:164", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
       const failures = [error];
+      if (createdHandle) {
+        try { await createdHandle.dispose("a2a_session_publication_failed"); }
+        catch (cleanupError) {
+          logCaughtError("a2a.host.create.publication_cleanup", cleanupError, "warn", () => ({ sessionId: context.sessionKey }));
+          failures.push(cleanupError);
+        }
+      }
       if (!storageTransferred) {
         try {
           await storage?.dispose();
@@ -186,7 +220,9 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
     }
   }
 
-  async recreateSession(context: GatewaySessionContext, previousSession: AgentSession, releasePrevious?: () => Promise<void>) {
+  async recreateSession(context: GatewaySessionContext, previousSession: AgentSession, releasePrevious?: () => Promise<void>): Promise<ProjectSessionHandle> {
+    const a2a: SessionA2AAssembly = {};
+    let createdHandle: AgentHandle | undefined;
     let prepared: PreparedProjectSessionRuntime<Runtime> | undefined;
     let storage: Awaited<ReturnType<ProjectSessionFactoryOptions<Runtime>["createStorage"]>> | undefined;
     try {
@@ -211,7 +247,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         seedState: previous.fileState,
         restoredEntries: readResult.entries,
         ownedToolRegistry: true,
-        __configure: this.composeDisposer(prepared, prepared.configureContinuableSubagents),
+        __configure: this.composeDisposer(prepared, prepared.configureContinuableSubagents, a2a),
         sessionTitleProvider: prepared.sessionTitleProvider,
         sessionTitleGenerator: prepared.sessionTitleGenerator,
         promptSuggestionGenerator: this.options.getSdkSessionConfig(context.sessionKey, prepared.runtime)?.promptSuggestions === true
@@ -222,10 +258,19 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         agentLoopFactory: this.options.agentLoopFactory,
         __agentLoopFactory: this.options.testAgentLoopFactory,
       });
-      return handle;
+      createdHandle = handle;
+      if (!a2a.failed) await a2a.host?.verifyActivation();
+      return this.publishA2A(handle, a2a);
     } catch (error) {
       logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.recreateSession:221", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
       const failures: unknown[] = [error];
+      if (createdHandle) {
+        try { await createdHandle.dispose("a2a_session_publication_failed"); }
+        catch (cleanupError) {
+          logCaughtError("a2a.host.recreate.publication_cleanup", cleanupError, "warn", () => ({ sessionId: context.sessionKey }));
+          failures.push(cleanupError);
+        }
+      }
       try {
         if (prepared) await this.releasePreparedResources(prepared);
       } catch (cleanupError) {
@@ -289,6 +334,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       sdkSessionPlugins: this.options.getSdkSessionPlugins(context.sessionKey),
       sdkOutputStyleContent: this.options.getSdkOutputStyleContent(context.sessionKey, runtime),
       sdkMcpServers: this.options.getSdkMcpServers(context.sessionKey),
+      strictMcpPreparation: this.options.getSessionMcpPreparation?.(context.sessionKey),
       sdkThinking: this.options.getSdkThinking(context.sessionKey),
       userDialogStore: this.options.userDialogStore,
       organizationToolPolicy: this.options.organizationToolPolicy,
@@ -340,21 +386,69 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
   private composeDisposer(
     prepared: PreparedProjectSessionRuntime<Runtime>,
     configure: NonNullable<CreateAgentSessionOptions["__configure"]>,
+    assembly: SessionA2AAssembly,
   ): NonNullable<CreateAgentSessionOptions["__configure"]> {
     return (input) => {
       const configured = configure(input);
+      let removeListener: (() => void) | undefined;
+      try {
+        if (prepared.runtime.a2a) {
+          const port = input.dependencies.oneShotSubagentPort;
+          if (!input.storage || !port || input.handle.state !== "active") throw new Error("A2A session is not ready for host assembly");
+          const host = createSessionA2AHost({ generation: prepared.runtime.a2a, projectKey: prepared.runtime.projectRoot,
+            sessionId: input.handle.sessionId, writer: input.storage.transcript,
+            finite: { consumeA2AObservation: value => port.consumeA2AObservation(value) },
+            isActive: () => input.handle.state === "active" });
+          assembly.host = host;
+          removeListener = input.handle.addDisposeStartListener(reason => {
+            host.stop(reason);
+            input.handle.abort(reason);
+            return host.drain();
+          });
+        }
+      } catch (error) {
+        logCaughtError("a2a.host.assembly", error, "warn", () => ({ sessionId: input.handle.sessionId }));
+        // Return the original disposer to the Handle even when unpublished assembly fails.
+        assembly.failed = true; assembly.error = error;
+        assembly.host?.stop("a2a_assembly_failed");
+      }
       let released = false;
       return async () => {
+        const errors: unknown[] = [];
         try {
-          await configured?.();
+          assembly.host?.stop("session_closed");
+          try { await assembly.host?.drain(); } catch (error) {
+            logCaughtError("a2a.host.configured.drain", error, "warn", () => ({ sessionId: input.handle.sessionId }));
+            errors.push(error);
+          }
+          try { await configured?.(); } catch (error) {
+            logCaughtError("a2a.host.configured.release", error, "warn", () => ({ sessionId: input.handle.sessionId }));
+            errors.push(error);
+          }
         } finally {
+          removeListener?.();
           if (!released) {
             released = true;
-            await this.releasePreparedResources(prepared);
+            try { await this.releasePreparedResources(prepared); } catch (error) {
+              logCaughtError("a2a.host.prepared.release", error, "warn", () => ({ sessionId: input.handle.sessionId }));
+              errors.push(error);
+            }
           }
         }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length) throw new AggregateError(errors, "Failed to release project session resources");
       };
     };
+  }
+
+  private publishA2A(handle: AgentHandle, assembly: SessionA2AAssembly): ProjectSessionHandle {
+    if (assembly.failed) throw assembly.error;
+    if (assembly.host) {
+      if (handle.state !== "active") throw new Error("Cannot publish A2A on a closing session");
+      Object.defineProperty(handle, "a2a", { value: assembly.host.port, enumerable: false, writable: false, configurable: false });
+      assembly.host.activate();
+    }
+    return handle;
   }
 
   private async releasePreparedResources(
@@ -362,6 +456,146 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
   ): Promise<void> {
     await prepared.resources.release();
   }
+}
+
+const A2A_ACTIVATION_TIMEOUT_MS = 30_000;
+
+function createSessionA2AHost(input: {
+  generation: A2AHostGeneration; projectKey: string; sessionId: string; writer: AgentTranscriptWriter;
+  finite: Pick<OneShotSubagentPort, "consumeA2AObservation">; isActive(): boolean;
+}): SessionA2AHost {
+  const generation = structuredClone(input.generation);
+  const selection = generation.selection;
+  const binding: FrozenBinding = Object.freeze({ bindingId: JSON.stringify([selection.bindingId, generation.generationId]),
+    generation: generation.generation, projectKey: input.projectKey, sessionId: input.sessionId,
+    endpoint: selection.endpoint, cardUrl: selection.cardUrl,
+    protocolVersion: selection.protocolVersion, protocolBinding: selection.protocolBinding });
+  type Active = { controller: AbortController; client?: A2AClientAdapter; task: Promise<unknown>; disposal?: Promise<void>;
+    signal?: AbortSignal; correlation: Readonly<Record<string, string>>; logged: Set<unknown> };
+  const active = new Set<Active>();
+  let state: "staged" | "active" | "stopped" = "staged";
+  let draining: Promise<void> | undefined;
+  let activation: Promise<void> | undefined;
+  let verified = false;
+  const admit = (consumer: A2ATerminalConsumer): void => {
+    if (state !== "active" || !input.isActive()) throw new Error("A2A host is not accepting operations");
+    if (active.size >= 8) throw new Error("A2A host operation capacity reached");
+    const fields = ["kind", "sessionId", "turnId", "subagentId", "subagentSessionId", "definitionId"];
+    if (!consumer || Object.keys(consumer).length !== fields.length || Object.keys(consumer).some(key => !fields.includes(key))
+      || consumer.kind !== "one-shot-subagent" || consumer.sessionId !== input.sessionId
+      || ![consumer.sessionId, consumer.turnId, consumer.subagentId, consumer.subagentSessionId, consumer.definitionId]
+        .every(value => typeof value === "string" && value.trim())) throw new Error("Invalid A2A host consumer");
+  };
+  const disposeClient = (entry: Active): Promise<void> => entry.disposal ??= entry.client?.dispose() ?? Promise.resolve();
+  const report = (entry: Active, operation: string, error: unknown, cleanup = false): void => {
+    if (entry.logged.has(error)) return;
+    entry.logged.add(error);
+    logCaughtError(operation, error, () => !cleanup && entry.signal?.aborted && Object.is(error, entry.signal.reason) ? "debug" : "warn",
+      () => entry.correlation);
+  };
+  const track = <Result>(entry: Active, work: () => Promise<Result>): Promise<Result> => {
+    // Publish the entire operation before any prepare/read can suspend.
+    const task = Promise.resolve().then(work).then(async result => {
+      await disposeClient(entry); return result;
+    }, async error => {
+      report(entry, "a2a.host.operation", error);
+      try { await disposeClient(entry); }
+      catch (cleanupError) {
+        report(entry, "a2a.host.operation.io_release", cleanupError, true);
+        const failure = new AggregateError([error, cleanupError], "A2A operation and IO release failed");
+        entry.logged.add(failure);
+        throw failure;
+      }
+      throw error;
+    });
+    entry.task = task; active.add(entry);
+    void task.then(() => { active.delete(entry); }, error => {
+      report(entry, "a2a.host.operation.finished", error, true);
+      active.delete(entry);
+    });
+    return task;
+  };
+  const port: SessionA2AHostPort = Object.freeze({
+    execute(operation) {
+      const { signal, ...data } = operation;
+      const captured = freezeA2AInput(structuredClone(data)); admit(captured.consumer);
+      if (!selection.operations.includes(captured.action) || captured.call.projectKey !== binding.projectKey
+        || captured.call.sessionId !== binding.sessionId) throw new Error("A2A operation is outside the fixed host scope");
+      const controller = new AbortController();
+      const client = new A2AClientAdapter({ binding, credentials: selection.credentials,
+        scope: { call: captured.call, operations: [captured.action] } });
+      const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      const entry: Active = { controller, client, task: Promise.resolve(), signal: combined, logged: new Set(),
+        correlation: { sessionId: input.sessionId,
+          ...([captured.call.turnId, captured.call.operationId].every(value => typeof value === "string" && value.trim())
+            ? { turnId: captured.call.turnId, operationId: captured.call.operationId } : {}) } };
+      return track(entry, () => executeSessionA2AOperation({ client, binding, writer: input.writer, finite: input.finite,
+        operation: { ...captured, signal: combined } }));
+    },
+    recover(request) {
+      const captured = freezeA2AInput(structuredClone(request)); admit(captured.consumer);
+      const entry: Active = { controller: new AbortController(), task: Promise.resolve(), logged: new Set(),
+        correlation: { sessionId: captured.consumer.sessionId, turnId: captured.consumer.turnId } };
+      return track(entry, () => input.finite.consumeA2AObservation({ writer: input.writer, binding,
+        consumer: captured.consumer, localRelease: captured.localRelease,
+        observationPersistence: { kind: "confirmed", source: captured.source } }));
+    },
+  });
+  return {
+    port,
+    verifyActivation() {
+      if (activation) return activation;
+      if (state !== "staged" || !input.isActive()) return Promise.reject(new Error("Cannot verify a closing A2A host"));
+      const call = { projectKey: binding.projectKey, sessionId: binding.sessionId,
+        turnId: `a2a-activation:${generation.generationId}`, operationId: randomUUID() };
+      const controller = new AbortController();
+      const client = new A2AClientAdapter({ binding, credentials: selection.credentials, scope: { call, operations: ["card"] } });
+      const entry: Active = { controller, client, task: Promise.resolve(), signal: controller.signal, logged: new Set(),
+        correlation: { sessionId: call.sessionId, turnId: call.turnId, operationId: call.operationId } };
+      const operationDeadline = new Date(Date.now() + A2A_ACTIVATION_TIMEOUT_MS).toISOString();
+      activation = track(entry, async () => {
+        await verifySessionA2AActivation({ client, binding, operations: selection.operations,
+          call: { call, operationDeadline, signal: controller.signal } });
+      }).then(() => {
+        if (state !== "staged" || !input.isActive()) throw new Error("Cannot activate a closing A2A host");
+        verified = true;
+      });
+      return activation;
+    },
+    activate() {
+      if (!verified || state !== "staged" || !input.isActive()) throw new Error("Cannot activate an unverified or closing A2A host");
+      state = "active";
+    },
+    stop(reason = "session_closed") {
+      state = "stopped";
+      for (const entry of active) {
+        entry.controller.abort(reason);
+        void disposeClient(entry).catch(error => { report(entry, "a2a.host.io_release", error, true); });
+      }
+    },
+    drain() {
+      if (!draining) {
+        if (state !== "stopped") throw new Error("A2A admission must stop before draining");
+        const entries = [...active];
+        draining = Promise.allSettled(entries.map(entry => entry.task)).then(results => {
+          results.forEach((result, index) => {
+            if (result.status === "rejected") report(entries[index], "a2a.host.drain", result.reason, true);
+          });
+          const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map(result => result.reason);
+          if (errors.length) throw new AggregateError(errors, "Failed to drain A2A host operations");
+        });
+      }
+      return draining;
+    },
+  };
+}
+
+function freezeA2AInput<Value>(value: Value): Value {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value)) freezeA2AInput(child);
+    Object.freeze(value);
+  }
+  return value;
 }
 
 function mergeSessionDependencies(

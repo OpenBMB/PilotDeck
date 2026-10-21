@@ -9,6 +9,7 @@ import { logCatch } from "../../src/tool/catchLogging.js";
 import { createNodeFsPort } from "../../src/tool/execution-world/NodeFsPort.js";
 import { NetworkFetchError, networkFetch, networkFetchJson } from "../../src/network/fetch.js";
 import { SessionExecutionTracking } from "../../src/sandbox/SessionExecutionTracking.js";
+import { RuntimeEntityStore } from "../../src/agent/runtime/observation/EntityTracking.js";
 
 test("network rejection logs original correlation and preserves the original normalized error", async () => {
   const records: RuntimeRecord[] = [];
@@ -83,7 +84,7 @@ test("provider logging retains its operation and does not put diagnostics in the
   const records: RuntimeRecord[] = [];
   const observation = new RuntimeObservation({ sessionId: "s", runId: "r" }, { emit: r => records.push(r) });
   const original = new Error("provider failure");
-  const tracking = new SessionExecutionTracking();
+  const tracking = new SessionExecutionTracking(new RuntimeEntityStore());
   const wrapped = tracking.wrap({ id: "fixture", contractVersion: 1,
     async probe() { return { ready: true, providerId: "fixture" }; },
     async createSession() { throw original; }, async dispose() {},

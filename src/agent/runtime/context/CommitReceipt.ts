@@ -6,6 +6,7 @@ import type { AgentTranscriptWriter } from "../../../session/transcript/Transcri
 import type { SessionEventDraft } from "../../../session/events/SessionEventStore.js";
 import type { AgentTranscriptEntry } from "../../../session/transcript/TranscriptEntry.js";
 import { RuntimeObservation } from "../observation/RuntimeObservation.js";
+import type { EntityChange } from "../observation/EntityTracking.js";
 import { freezeDeep, type DeepReadonly } from "./ContextStore.js";
 
 export interface CommitReceipt {
@@ -146,13 +147,23 @@ export function commitTranscript(writer: AgentTranscriptWriter, operationId: str
         confirmation: scope.entries.length ? "entries" : "confirmation-only", entries: scope.entries.map(entry => ({
           entryId: entry.entryId!, sequence: entry.sequence, recordKind: entry.type,
         })) });
-      RuntimeObservation.current()?.record("commit", "operation.committed", { receipt });
+      const observation = RuntimeObservation.current();
+      observation?.record("commit", "operation.committed", { receipt, entityChange: {
+        entity: { type: "session.commit", id: operationId, owner: "transcript", scope: "session" },
+        action: "commit", phase: "confirmed", receiptId: receipt.receiptId,
+      } satisfies EntityChange });
       return receipt;
     } catch (error) {
       logCaughtError("src/agent/runtime/context/CommitReceipt.ts:146 commitTranscript.promise", error, { operationId: operationId });
       pending.failed = true;
-      RuntimeObservation.current()?.record("diagnostic", "operation.commit-unconfirmed", { operationId,
-        confirmation: "unknown", entries: scope.entries, error: error instanceof Error ? error.message : String(error) });
+      const observation = RuntimeObservation.current();
+      observation?.record("diagnostic", "operation.commit-unconfirmed", { operationId,
+        confirmation: "unknown", entries: scope.entries, error: error instanceof Error ? error.message : String(error),
+        entityChange: {
+          entity: { type: "session.commit", id: operationId, owner: "transcript", scope: "session" },
+          action: "commit", phase: "result_unknown",
+        } satisfies EntityChange,
+      });
       throw error;
     }
   }));

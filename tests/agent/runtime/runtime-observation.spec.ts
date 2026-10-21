@@ -120,3 +120,73 @@ test("producer ends only after all owning completion boundaries release", () => 
   observation.record("lifecycle", "delivery.drained"); gateway();
   assert.deepEqual(records.map(record => record.name), ["producer.started", "turn.settled", "delivery.drained", "producer.ended"]);
 });
+
+test("child and remote inherit trusted root scope despite replacement fields and remote correlation", () => {
+  const records: RuntimeRecord[] = [];
+  const scope = { projectId: "project", workspaceId: "workspace", actorId: "actor" };
+  const forged = { projectId: "other-project", workspaceId: "other-workspace", actorId: "other-actor" };
+  const root = new RuntimeObservation(scope, { emit: record => records.push(record) });
+  const child = root.child({ ...forged, operationId: "child" });
+  const remote = child.remote({ ...root.correlation, ...forged, traceId: "remote-trace", spanId: "remote-span" }, forged);
+  const nested = remote.child(forged);
+  for (const observation of [child, remote, nested]) {
+    observation.record("diagnostic", "scope");
+    assert.equal(Object.isFrozen(observation.correlation), true);
+  }
+  for (const record of records) {
+    assert.deepEqual({ projectId: record.correlation.projectId, workspaceId: record.correlation.workspaceId,
+      actorId: record.correlation.actorId }, scope);
+    assert.equal(record.schemaVersion, 1);
+  }
+  assert.equal(child.correlation.operationId, "child");
+  assert.equal(remote.correlation.traceId, "remote-trace");
+  assert.equal(remote.correlation.parentSpanId, "remote-span");
+});
+
+test("legacy roots remain usable and cannot acquire scope from child or remote claims", () => {
+  const records: RuntimeRecord[] = [];
+  const root = new RuntimeObservation({}, { emit: record => records.push(record) });
+  const claimed = { projectId: "claimed-project", workspaceId: "claimed-workspace", actorId: "claimed-actor" };
+  const child = root.child(claimed);
+  const remote = child.remote({ ...root.correlation, ...claimed }, claimed);
+  const releases = [root, child, remote].map(observation => observation.retainProducer());
+  child.record("diagnostic", "legacy");
+  for (const release of releases) release();
+  assert.equal(records.filter(record => record.name === "producer.started").length, 1);
+  assert.equal(records.filter(record => record.name === "producer.ended").length, 1);
+  for (const record of records) {
+    assert.equal(record.correlation.projectId, undefined);
+    assert.equal(record.correlation.workspaceId, undefined);
+    assert.equal(record.correlation.actorId, undefined);
+  }
+});
+
+test("child and remote owners share one producer completion barrier in every final-owner position", () => {
+  for (const order of [[0, 1, 2], [1, 2, 0], [2, 0, 1]]) {
+    const records: RuntimeRecord[] = [];
+    let flushes = 0;
+    const root = new RuntimeObservation({}, {
+      emit: record => records.push(record),
+      flush: async () => { flushes++; },
+    });
+    const child = root.child({ operationId: "child" });
+    const remote = child.remote(child.correlation, { operationId: "remote" });
+    const scopes = [root, child, remote];
+    const releases = scopes.map(scope => scope.retainProducer());
+    assert.equal(records.filter(record => record.name === "producer.started").length, 1);
+    for (const index of order.slice(0, -1)) {
+      scopes[index].record("lifecycle", "owner.drained");
+      releases[index](); releases[index]();
+      assert.equal(records.filter(record => record.name === "producer.ended").length, 0);
+      assert.equal(flushes, 0);
+    }
+    const last = order.at(-1)!;
+    scopes[last].record("lifecycle", "owner.drained");
+    releases[last](); releases[last]();
+    assert.equal(records.filter(record => record.name === "producer.ended").length, 1);
+    assert.equal(records.at(-1)?.name, "producer.ended");
+    assert.equal(flushes, 1);
+    assert.equal(new Set(records.map(record => record.producerId)).size, 1);
+    assert.deepEqual(records.map(record => record.producerSequence), [1, 2, 3, 4, 5]);
+  }
+});

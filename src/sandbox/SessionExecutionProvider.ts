@@ -43,6 +43,14 @@ export type ProviderReadiness = {
   capabilities?: Readonly<Record<string, boolean>>;
 };
 
+/** Copy scope only; a current storage copy is not a historical checkpoint restore. */
+export type SessionExecutionForkCapabilities = {
+  readonly storage: "current";
+  readonly historicalFiles: false;
+  readonly executionState: false;
+  readonly copiedScopes: readonly ("workspace" | "home" | "spill" | "artifact")[];
+};
+
 export type SessionExecutionHandle = {
   readonly sandboxKey: string;
   readonly generation: number;
@@ -76,6 +84,8 @@ export interface SessionExecutionProvider {
   readonly contractVersion: 1;
   probe(): Promise<ProviderReadiness>;
   createSession(binding: TrustedSessionBinding): Promise<SessionExecutionHandle>;
+  /** Missing declaration is unknown, not historical file or running-state recovery. */
+  getForkCapabilities?(source?: TrustedSessionBinding): SessionExecutionForkCapabilities | undefined;
   /** Trusted host fork transaction. Model tools cannot supply these bindings. */
   forkSession?(input: { source: TrustedSessionBinding; target: TrustedSessionBinding }): Promise<{
     commit(): Promise<void>;

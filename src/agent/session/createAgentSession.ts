@@ -27,6 +27,7 @@ import {
   type AgentSessionRuntimeBundleOptions,
   type AgentSessionRuntimeResources,
 } from "./AgentSessionRuntimeBundle.js";
+import { readLoopPluginStateHistory } from "../../session/plugins/LoopPluginStateHistory.js";
 
 export type CreateAgentSessionOptions = AgentSessionRuntimeBundleOptions & {
   seedState?: AgentLoopSeedState;
@@ -126,6 +127,11 @@ function buildAgentSession(
     const runtimeResources = new AgentSessionRuntimeBundle({ ...options, agentLoopFactory }).compose(onRollback);
     resources = runtimeResources;
     const { context, dependencies, eventRecorder, projections, scope, storage, transcript, sidecarModules, sidecarTransportContext } = runtimeResources;
+    const restoredEntries = options.restoredEntries ?? [];
+    const cut = restoredEntries.filter(entry => entry.sessionId === options.sessionId).at(-1);
+    const restoredPlugins = cut?.entryId ? readLoopPluginStateHistory(restoredEntries, options.sessionId,
+      { entryId: cut.entryId, sequence: cut.sequence }) : undefined;
+    const pluginState = restoredPlugins?.status === "restored" ? restoredPlugins.snapshot.state : undefined;
     const loop = options.__agentLoopFactory?.({
       config: options.config,
       dependencies,
@@ -139,6 +145,7 @@ function buildAgentSession(
       sidecarModules,
       seedState: options.seedState,
       sidecarTransportContext,
+      ...(pluginState === undefined ? {} : { pluginState }),
     });
     disposeSession = () => loop.dispose?.();
     const metadataStore = new SessionMetadataStore({

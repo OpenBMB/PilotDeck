@@ -35,10 +35,16 @@ export class AgentLoopModelState {
   private readonly tokenCalibrationByRoute = new Map<string, TokenCalibrationBaseline>();
   private readonly tokenCapsByRoute = new Map<string, AgentLoopTokenCap>();
   constructor(
-    private readonly config: Pick<AgentRuntimeConfig, "provider" | "model" | "isSubagent" | "subagentModel" | "maxContextTokens" | "maxOutputTokens">,
+    private readonly config: Pick<AgentRuntimeConfig, "provider" | "model" | "isSubagent" | "subagentModel" | "maxContextTokens" | "maxOutputTokens" | "requestMaxOutputTokens">,
     private readonly metadata: AgentTurnCapabilities["model"]["metadata"],
     state?: AgentLoopModelSessionState,
-  ) { this.restoreModelSessionState(state); }
+  ) {
+    if (config.requestMaxOutputTokens !== undefined
+      && (!Number.isSafeInteger(config.requestMaxOutputTokens) || config.requestMaxOutputTokens <= 0)) {
+      throw new TypeError("requestMaxOutputTokens must be a positive safe integer.");
+    }
+    this.restoreModelSessionState(state);
+  }
 
   clearCalibration(): void { this.tokenCalibrationByRoute.clear(); }
 
@@ -151,7 +157,7 @@ export class AgentLoopModelState {
       ?? transient?.sessionMaxOutputTokens
       ?? this.getBaselineSubagentTokenLimits(provider, model)?.maxOutputTokens
       ?? this.currentConfigMaxOutputTokens();
-    const candidates = [requested, transient?.hardMaxOutputTokens]
+    const candidates = [requested, transient?.hardMaxOutputTokens, this.config.requestMaxOutputTokens]
       .filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0);
     if (candidates.length > 0 && typeof modelMaxOutputTokens === "number" && Number.isFinite(modelMaxOutputTokens) && modelMaxOutputTokens > 0) {
       candidates.push(modelMaxOutputTokens);

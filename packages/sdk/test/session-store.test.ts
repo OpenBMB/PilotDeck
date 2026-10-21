@@ -218,6 +218,8 @@ test("SessionStore is an append-only mirror; Gateway remains authoritative for t
   assert.equal((await getSubagentMessages("s1", "agent-1", options))[0]?.text, "gateway subagent");
   const fork = await forkSession("s1", options);
   assert.equal(fork.sessionId, "gateway-fork");
+  assert.equal(fork.auxiliary.completeness, "incomplete");
+  assert.ok(fork.auxiliary.scopes.every(scope => scope.status === "unavailable" && scope.reason === "fork_result_unavailable"));
   assert.equal(await store.load({ projectKey: "project", sessionId: "gateway-fork" }), null);
   await deleteSession("s1", options);
   assert.equal(await store.load({ projectKey: "project", sessionId: "s1" }), null);

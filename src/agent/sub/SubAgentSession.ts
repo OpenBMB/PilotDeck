@@ -212,6 +212,9 @@ export class SubAgentSession {
           maxTurns: this.options.maxTurns
         },
         execution: {
+          ...(this.options.operationDeadline === undefined ? {} : {
+            identity: { runId: `${this.options.subagentSessionId}:${turnId}:run`, operationDeadline: this.options.operationDeadline },
+          }),
           workspaceId: this.options.workspaceId,
           storageConfigVersion: this.options.storageConfigVersion,
           abortSignal: this.options.abortSignal

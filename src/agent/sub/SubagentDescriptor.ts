@@ -27,6 +27,8 @@ export type ContinuableSubagentDescriptorInput = {
   label: string;
   agentProvider: string;
   agentModel: string;
+  readonly definitionMaxTurns?: number | null;
+  readonly operationDeadline?: string;
 };
 
 export type SubagentDescriptorInput =
@@ -61,6 +63,8 @@ export function snapshotSubagentDescriptor(
         label: requireNonEmpty(input.label, "label"),
         agentProvider: requireNonEmpty(input.agentProvider, "agentProvider"),
         agentModel: requireNonEmpty(input.agentModel, "agentModel"),
+        ...(input.definitionMaxTurns === undefined ? {} : { definitionMaxTurns: requireTurnLimit(input.definitionMaxTurns) }),
+        ...(input.operationDeadline === undefined ? {} : { operationDeadline: requireOperationDeadline(input.operationDeadline) }),
       };
   return JSON.parse(JSON.stringify(descriptor)) as SubagentDescriptorData;
 }
@@ -95,6 +99,8 @@ export function parseSubagentDescriptor(value: unknown): SubagentDescriptorData 
         "label",
         "agentProvider",
         "agentModel",
+        "definitionMaxTurns",
+        "operationDeadline",
       ]);
   const unknownKey = Object.keys(value).find((key) => !keys.has(key));
   if (unknownKey) {
@@ -122,7 +128,26 @@ export function parseSubagentDescriptor(value: unknown): SubagentDescriptorData 
     label: requireNonEmpty(value.label, "label"),
     agentProvider: requireNonEmpty(value.agentProvider, "agentProvider"),
     agentModel: requireNonEmpty(value.agentModel, "agentModel"),
+    ...(value.definitionMaxTurns === undefined ? {} : { definitionMaxTurns: requireTurnLimit(value.definitionMaxTurns) }),
+    ...(value.operationDeadline === undefined ? {} : { operationDeadline: requireOperationDeadline(value.operationDeadline) }),
   };
+}
+
+function requireOperationDeadline(value: unknown): string {
+  if (typeof value !== "string"
+    || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    || !Number.isFinite(Date.parse(value))) {
+    throw new Error("Subagent descriptor operationDeadline must be a valid absolute ISO date with timezone.");
+  }
+  return value;
+}
+
+function requireTurnLimit(value: unknown): number | null {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
+    throw new Error("Subagent descriptor definitionMaxTurns must be a positive safe integer or null.");
+  }
+  return value;
 }
 
 function requireNonEmpty(value: unknown, field: string): string {

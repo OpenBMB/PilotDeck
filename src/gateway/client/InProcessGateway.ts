@@ -53,6 +53,7 @@ import type {
   GatewaySessionPermissionGrantInput,
   GatewayServerInfo,
   GatewaySubmitTurnInput,
+  GatewayPrepareSessionInput,
   GatewayCancelSteerInput,
   GatewayCancelSteerResult,
   GatewaySteerTurnInput,
@@ -212,6 +213,7 @@ import type {
 } from "../../storage/workspaceSnapshot.js";
 import type { ModelInvocationLogSink } from "../../storage/invocationStorage.js";
 import { createTurnObservation } from "../../agent/runtime/observation/TraceStore.js";
+import type { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 
 export { mapAgentEvent } from "./GatewayAgentEventProjector.js";
 
@@ -247,6 +249,8 @@ function capGatewayTurnLimit(value: number | undefined, cap: number | undefined)
 }
 
 export type InProcessGatewayOptions = {
+  /** Host-local observation assembly; never supplied by a submit request. */
+  createTurnObservation?: (input: { sessionKey: string; projectKey?: string; runId: string; workspaceId?: string }) => RuntimeObservation;
   /** Host-owned provider request/response audit sink. */
   invocationLogSink?: ModelInvocationLogSink;
   storageConfigVersion?: string;
@@ -362,7 +366,7 @@ export type InProcessGatewayOptions = {
     projectKey?: string;
     requestId: string;
   }) => Promise<boolean> | boolean;
-  recoverUserDialog?: (input: GatewayUserDialogResponseInput) => Promise<boolean> | boolean;
+  recoverUserDialog?: (input: GatewayUserDialogResponseInput) => Promise<boolean | import("../protocol/types.js").GatewayUserDialogResponseReceipt> | boolean;
   listHostedUserDialogs?: (input: GatewayListUserDialogsInput) => Promise<GatewayUserDialogRequestEvent[]> | GatewayUserDialogRequestEvent[];
   claimHostedUserDialog?: (input: GatewayUserDialogClaimInput) => Promise<GatewayUserDialogClaimResult> | GatewayUserDialogClaimResult;
   releaseHostedUserDialog?: (input: GatewayUserDialogReleaseInput) => Promise<boolean> | boolean;
@@ -441,11 +445,13 @@ export type InProcessGatewayOptions = {
   manualCompactionCoordinator?: GatewayManualCompactionCoordinatorPort;
   /** Override a session's cwd via SessionConfigOverrides. */
   setSessionCwd?: (sessionKey: string, cwd: string) => void;
+  validateSessionPreparation?: (input: GatewayPrepareSessionInput) => Promise<GatewayPrepareSessionInput>;
   /** Provider-neutral owner of live session permission grants. */
   permissionGrants?: GatewaySessionPermissionGrantPort;
   /** Provider-neutral owner of live session permission mode transitions. */
   permissionModes?: GatewaySessionPermissionModePort;
-  entitiesQuery?: (input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery) => Promise<import("../../agent/runtime/observation/EntityTracking.js").EntityHistory>;
+  entitiesQuery?: (input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery) => Promise<import("../../agent/runtime/observation/EntityTracking.js").EntitySourcePage>;
+  entityQueryContractVersion?: 2;
   executionEntitiesQuery?: (input: { sessionKey: string }) => Promise<import("../../sandbox/SessionExecutionTracking.js").ExecutionEntityHistory>;
   snapshotList?: (input: import("../protocol/types.js").GatewaySnapshotListInput) => Promise<import("../protocol/types.js").GatewaySnapshotListResult>;
   snapshotGet?: (input: import("../protocol/types.js").GatewaySnapshotGetInput) => Promise<import("../protocol/types.js").GatewaySnapshotGetResult>;
@@ -755,6 +761,10 @@ export class InProcessGateway implements Gateway {
   }
 
   async *submitTurn(input: GatewaySubmitTurnInput): AsyncIterable<GatewayEvent> {
+    if (this.preparingSessions.has(input.sessionKey)) {
+      yield { type: "error", code: "SESSION_BUSY", message: "Session preparation is in progress.", recoverable: true };
+      return;
+    }
     input = {
       ...input,
       ...(input.modelSelection
@@ -967,8 +977,11 @@ export class InProcessGateway implements Gateway {
       return true;
     };
     let turnCompletion: GatewayTurnCompletionHandle | undefined;
+    let confirmationHandle: GatewayTurnCompletionHandle | undefined;
+    let confirmation: "normal_path_completed" | "unknown" = "unknown";
     const reserveCompletionFence = () => {
       turnCompletion ??= this.turnCompletionFence.begin(input.sessionKey, runId);
+      confirmationHandle = turnCompletion;
     };
     const releasePreflight = () => {
       if (turnReserved) {
@@ -977,6 +990,7 @@ export class InProcessGateway implements Gateway {
       }
       releaseWorkspace();
       if (turnCompletion) {
+        this.turnCompletionFence.settleConfirmation?.(turnCompletion, "unknown");
         this.turnCompletionFence.complete(input.sessionKey, turnCompletion);
         turnCompletion = undefined;
       }
@@ -1034,7 +1048,7 @@ export class InProcessGateway implements Gateway {
         return;
       }
     }
-    if (!this.router.beginTurn(input.sessionKey, runId)) {
+    if (this.preparingSessions.has(input.sessionKey) || !this.router.beginTurn(input.sessionKey, runId)) {
       releasePreflight();
       const sdkConfigAdmission = input.sdkSessionConfig !== undefined;
       const message = sdkConfigAdmission
@@ -1078,6 +1092,7 @@ export class InProcessGateway implements Gateway {
       yield await persistPreflightEvent(event);
       return;
     }
+    try {
     reserveCompletionFence();
     if (input.sdkSessionConfig) {
       try {
@@ -1155,7 +1170,18 @@ export class InProcessGateway implements Gateway {
     }
 
     const activeTurnCompletion = turnCompletion!;
-    const observation = createTurnObservation({ workspaceId, execution: { runId, operationId: runId } }, input.sessionKey, runId);
+    let observation: RuntimeObservation;
+    try {
+      observation = this.options.createTurnObservation
+        ? this.options.createTurnObservation({ sessionKey: input.sessionKey, projectKey: input.projectKey, runId, workspaceId })
+        : createTurnObservation({ workspaceId, execution: { runId, operationId: runId } }, input.sessionKey, runId);
+    } catch (error) {
+      logCaughtError("gateway.observation_factory", error, "warn", { runId, sessionId: input.sessionKey });
+      releasePreflight();
+      yield await persistPreflightEvent({ type: "error", runId, code: "gateway_observation_setup_failed",
+        message: error instanceof Error ? error.message : String(error), recoverable: true });
+      return;
+    }
     const releaseObservation = observation.retainProducer();
 
     const queue = new AsyncQueue<GatewayEvent>();
@@ -1237,6 +1263,8 @@ export class InProcessGateway implements Gateway {
     let postFailureReason: string | undefined;
     let workspaceStable = true;
     let statusPersistenceFailure: AggregateError | undefined;
+    let confirmationFailed = false;
+    let consumedNaturally = false;
 
     const capturePostAgentSnapshot = async (): Promise<void> => {
       if (!this.options.snapshotRecorder || !workspaceId || !sessionWorkspaceDir
@@ -1258,11 +1286,13 @@ export class InProcessGateway implements Gateway {
           failureReason,
         });
         if (result.state === "failed") {
+          confirmationFailed = true;
           console.error(
             `[pilotdeck] post_agent workspace snapshot failed session=${input.sessionKey} run=${runId}: ${result.error ?? "unknown error"}`,
           );
         }
       } catch (error) {
+        confirmationFailed = true;
         logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.capturePostAgentSnapshot:1253", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", () => ({ runId: runId, sessionId: input?.sessionKey }));
 
       }
@@ -1326,6 +1356,7 @@ export class InProcessGateway implements Gateway {
                 try {
                   session.abort(`run_policy:${built.code}`);
                 } catch (caughtError) {
+                  confirmationFailed = true;
                   logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump.trip.settlement:1317", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
                   // The existing AgentSession terminal path remains authoritative.
                 }
@@ -1653,6 +1684,7 @@ export class InProcessGateway implements Gateway {
           }
         }
       } catch (error) {
+        confirmationFailed = true;
         logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1640", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
         const hostConfirmed = deferredTerminalEvents.length > 0;
         if (!hostConfirmed) turnSucceeded = false;
@@ -1731,12 +1763,13 @@ export class InProcessGateway implements Gateway {
           try {
             await uploadedAttachmentLease.release();
           } catch (error) {
+            confirmationFailed = true;
             logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1711", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
 
           }
         }
         if (timedOut && timeoutSettlement) await timeoutSettlement;
-        if (guardTripSettlement) await guardTripSettlement.catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1716", caughtError, "debug", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
+        if (guardTripSettlement) await guardTripSettlement.catch((caughtError: unknown) => { confirmationFailed = true; logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn.pump:1716", caughtError, "warn", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
         if (this.activeFailureGuards.get(input.sessionKey)?.runId === runId) {
           this.activeFailureGuards.delete(input.sessionKey);
         }
@@ -1755,6 +1788,12 @@ export class InProcessGateway implements Gateway {
         queue.close();
       }
     })();
+    // A rejecting pump must still release the consumer into the existing cleanup path.
+    void pump.catch(error => {
+      confirmationFailed = true;
+      logCaughtError("gateway.confirmation.pump", error, "warn", { sessionId: input.sessionKey, runId });
+      queue.close();
+    });
 
     try {
       for await (const event of queue) {
@@ -1774,6 +1813,7 @@ export class InProcessGateway implements Gateway {
           recoverable: false,
         };
       }
+      consumedNaturally = true;
     } finally {
       // Clean up the emit-sink and any orphaned elicitation / permission
       // entries before returning so a subsequent turn doesn't see stale
@@ -1803,7 +1843,7 @@ export class InProcessGateway implements Gateway {
         ).catch((error) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1777", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
       } else {
         // Defensive — make sure the pump promise is settled before we resolve.
-        await pump.catch((caughtError: unknown) => { logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1782", caughtError, "debug", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
+        await pump.catch((caughtError: unknown) => { confirmationFailed = true; logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1782", caughtError, "warn", () => ({ runId: runId, sessionId: input?.sessionKey })); return undefined; });
         await capturePostAgentSnapshot();
         await this.turnReplacementCoordinator.completeSubmit?.(input.sessionKey, runId);
       }
@@ -1820,6 +1860,10 @@ export class InProcessGateway implements Gateway {
       observation.record("lifecycle", pumpFinished ? "delivery.drained" : "delivery.detached", {
         timedOut, registryPersistenceFailed: !!registryPersistenceFailure });
       releaseObservation();
+      if (consumedNaturally && pumpFinished && !timedOut && !confirmationFailed
+        && !registryPersistenceFailure && !statusPersistenceFailure && replacementClaim === "none") {
+        confirmation = "normal_path_completed";
+      }
       try {
         const maintenance = this.options.afterTurnCompleted?.({
           sessionKey: input.sessionKey,
@@ -1834,6 +1878,9 @@ export class InProcessGateway implements Gateway {
         logCaughtError("gateway/client/InProcessGateway.InProcessGateway.submitTurn:1808", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ runId: runId, sessionId: input?.sessionKey }));
 
       }
+    }
+    } finally {
+      if (confirmationHandle) this.turnCompletionFence.settleConfirmation?.(confirmationHandle, confirmation);
     }
   }
 
@@ -1978,6 +2025,33 @@ export class InProcessGateway implements Gateway {
     }
   }
 
+  async abortTurnWithConfirmation(input: { sessionKey: string; runId: string; reason?: string }): Promise<{
+    sessionKey: string; runId: string;
+    request: "requested" | "no_active_turn" | "turn_mismatch";
+    cleanup: "normal_path_completed" | "unknown";
+  }> {
+    const { sessionKey, runId } = input;
+    const identity = { sessionKey, runId };
+    const current = this.router.activeTurnRunId(sessionKey);
+    if (!current) return { ...identity, request: "no_active_turn", cleanup: "unknown" };
+    if (current !== runId) return { ...identity, request: "turn_mismatch", cleanup: "unknown" };
+    const handle = this.turnCompletionFence.capture?.(sessionKey, runId);
+    if (!handle?.confirmation || !this.turnCompletionFence.settleConfirmation) {
+      throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Exact run cancellation confirmation is unavailable.");
+    }
+    const reason = input.reason ?? `aborted:${runId}`;
+    this.abortedTurnReasons.set(turnKey(sessionKey, runId), reason);
+    if (!this.turnCompletionFence.cancel(sessionKey, reason, runId)) {
+      return { ...identity, request: "turn_mismatch", cleanup: "unknown" };
+    }
+    // Abort listeners can synchronously replace the run before Router.abort executes.
+    if (this.router.activeTurnRunId(sessionKey) !== runId) {
+      return { ...identity, request: "turn_mismatch", cleanup: "unknown" };
+    }
+    await this.router.abort(sessionKey, reason);
+    return { ...identity, request: "requested", cleanup: await handle.confirmation };
+  }
+
   async abortTurn(input: { sessionKey: string; runId?: string; reason?: string }): Promise<void> {
     const reason = input.reason ?? (input.runId ? `aborted:${input.runId}` : "aborted");
     const activeRunId = this.router.activeTurnRunId(input.sessionKey);
@@ -2014,6 +2088,47 @@ export class InProcessGateway implements Gateway {
     return { sessionKey: `${input.channelKey}:${projectKey}s_${suffix}` };
   }
 
+  private readonly preparingSessions = new Set<string>();
+  private readonly preparationDrains = new Map<string, Promise<void>>();
+
+  assertSessionCanPrepare(sessionKey: string): void {
+    if (!sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
+    if (this.preparingSessions.has(sessionKey) || this.router.hasActiveTurn(sessionKey)
+      || this.router.hasSession(sessionKey) || this.router.agents.get(sessionKey)) {
+      throw new DialogGatewayError("SESSION_BUSY", "Preparation requires a new, unmaterialized session.");
+    }
+  }
+
+  async prepareSession(input: GatewayPrepareSessionInput): Promise<{ sessionKey: string }> {
+    this.assertSessionCanPrepare(input.sessionKey);
+    if (!input.channelKey?.trim()) throw new DialogGatewayError("INVALID_CHANNEL_KEY", "channelKey is required.");
+    if (input.workspaceCwd !== undefined && !isAbsolute(input.workspaceCwd)) {
+      throw new DialogGatewayError("INVALID_CWD", "workspaceCwd must be absolute.");
+    }
+    if (input.workspaceCwd !== undefined && !this.options.setSessionCwd) {
+      throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Session cwd binding is unavailable.");
+    }
+    this.preparingSessions.add(input.sessionKey);
+    let release!: () => void;
+    this.preparationDrains.set(input.sessionKey, new Promise<void>(resolve => { release = resolve; }));
+    try {
+      if (this.options.validateSessionPreparation) input = await this.options.validateSessionPreparation(input);
+      if (input.workspaceCwd !== undefined) this.options.setSessionCwd!(input.sessionKey, input.workspaceCwd);
+      await this.router.getOrCreate({
+        sessionKey: input.sessionKey, projectKey: input.projectKey, channelKey: input.channelKey,
+        allowedTools: input.allowedTools, disallowedTools: input.disallowedTools,
+      });
+      return { sessionKey: input.sessionKey };
+    } catch (error) {
+      logCaughtError("gateway.prepareSession", error, "warn", { sessionId: input.sessionKey });
+      throw error;
+    } finally {
+      this.preparingSessions.delete(input.sessionKey);
+      this.preparationDrains.delete(input.sessionKey);
+      release();
+    }
+  }
+
   async closeProjectSessions(input: { projectKey: string; resume?: boolean }): Promise<{ sessionKeys: string[] }> {
     if (!input.projectKey?.trim()) throw new Error("projectKey is required.");
     const projectKey = resolve(input.projectKey);
@@ -2028,6 +2143,7 @@ export class InProcessGateway implements Gateway {
   }
 
   async closeSession(input: { sessionKey: string; reason?: string }): Promise<void> {
+    await this.preparationDrains.get(input.sessionKey);
     await this.router.close(input.sessionKey);
     this.interactionCoordinator.closeSession(input.sessionKey, input.reason ?? "session_closed");
     this.permissionModes.clear(input.sessionKey);
@@ -2043,6 +2159,7 @@ export class InProcessGateway implements Gateway {
     this.turnReplacementCoordinator.dispose();
     this.turnEventCoordinator.dispose();
     this.interactionCoordinator.dispose(reason);
+    this.userDialogBus.dispose(reason);
     this.permissionModes.dispose();
   }
 
@@ -2091,6 +2208,7 @@ export class InProcessGateway implements Gateway {
       ...(this.options.managerSessions ? ["manager_sessions" as const] : []),
       ...(this.options.managerBrowsers ? ["manager_browsers" as const] : []),
       ...(this.options.entitiesQuery ? ["entities_query" as const] : []),
+      ...(this.options.entitiesQuery && this.options.entityQueryContractVersion === 2 ? ["entities_query_v2" as const] : []),
       ...(this.options.executionEntitiesQuery ? ["execution_entities_query" as const] : []),
       ...(this.options.snapshotList && this.options.snapshotGet && this.options.snapshotRestore
         ? ["snapshot_list" as const, "snapshot_get" as const, "snapshot_restore" as const]
@@ -2415,24 +2533,28 @@ export class InProcessGateway implements Gateway {
   }
 
   async seedReadState(input: GatewaySeedReadStateInput): Promise<GatewaySeedReadStateResult> {
+    if (this.preparingSessions.has(input.sessionKey)) throw new DialogGatewayError("SESSION_BUSY", "Session preparation is in progress.");
     if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
     if (!input.path?.trim()) throw new DialogGatewayError("INVALID_FILE_PATH", "path is required.");
     if (!Number.isFinite(input.mtime) || !Number.isInteger(input.mtime) || input.mtime < 0) {
       throw new DialogGatewayError("INVALID_FILE_MTIME", "mtime must be a non-negative integer in milliseconds.");
     }
     if (this.router.hasActiveTurn(input.sessionKey)) throw new DialogGatewayError("SESSION_BUSY", "Cannot seed file read state while a turn is active.");
-    if (input.workspaceCwd && this.options.setSessionCwd) this.options.setSessionCwd(input.sessionKey, input.workspaceCwd);
-    if (input.sdkSessionConfig) {
-      if (!this.options.setSdkSessionConfig) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "sdk_session_config is unavailable.");
-      validateSdkSessionConfig(input.sdkSessionConfig);
-      const configUpdate = await this.options.setSdkSessionConfig(input.sessionKey, input.sdkSessionConfig, input.projectKey);
-      if (configUpdate.changed) await this.router.close(input.sessionKey);
-    }
-    return this.router.seedReadState({
-      sessionKey: input.sessionKey,
-      projectKey: input.projectKey,
-      channelKey: input.channelKey ?? "api_server",
-    }, { path: input.path, mtime: input.mtime });
+    this.preparingSessions.add(input.sessionKey);
+    try {
+      if (input.workspaceCwd && this.options.setSessionCwd) this.options.setSessionCwd(input.sessionKey, input.workspaceCwd);
+      if (input.sdkSessionConfig) {
+        if (!this.options.setSdkSessionConfig) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "sdk_session_config is unavailable.");
+        validateSdkSessionConfig(input.sdkSessionConfig);
+        const configUpdate = await this.options.setSdkSessionConfig(input.sessionKey, input.sdkSessionConfig, input.projectKey);
+        if (configUpdate.changed) await this.router.close(input.sessionKey);
+      }
+      return await this.router.seedReadState({
+        sessionKey: input.sessionKey,
+        projectKey: input.projectKey,
+        channelKey: input.channelKey ?? "api_server",
+      }, { path: input.path, mtime: input.mtime });
+    } finally { this.preparingSessions.delete(input.sessionKey); }
   }
 
   async supportedAgents(): Promise<import("../protocol/types.js").GatewaySupportedAgentsResult> {
@@ -2645,11 +2767,7 @@ export class InProcessGateway implements Gateway {
     return result;
   }
 
-  async respondUserDialog(input: GatewayUserDialogResponseInput): Promise<{
-    delivered: boolean;
-    recovered?: true;
-    reason?: "gateway_restarted";
-  }> {
+  async respondUserDialog(input: GatewayUserDialogResponseInput): Promise<import("../protocol/types.js").GatewayUserDialogResponseReceipt> {
     if (!input.sessionKey?.trim() || !input.requestId?.trim()) {
       throw new DialogGatewayError("INVALID_USER_DIALOG_RESPONSE", "sessionKey and requestId are required.");
     }
@@ -2668,12 +2786,16 @@ export class InProcessGateway implements Gateway {
     // A configured host dialog protocol owns the cross-Gateway lease and
     // answer handoff, including when this is the Gateway that owns the local
     // AgentLoop. Do not let its in-process bus bypass a remote renderer lease.
+    input = structuredClone(input);
+    const prior = this.userDialogBus.priorResponse(input);
+    if (prior) return prior;
     const hosted = await this.options.submitHostedUserDialogAnswer?.(input);
     if (hosted) return { delivered: true };
     const entry = this.userDialogBus.peek(input.sessionKey, input.requestId);
     if (!entry) {
       const recovered = await this.options.recoverUserDialog?.(input);
-      if (recovered) return { delivered: true, recovered: true, reason: "gateway_restarted" };
+      if (recovered) return typeof recovered === "boolean"
+        ? { delivered: true, recovered: true, reason: "gateway_restarted" } : recovered;
       const acknowledged = await this.options.acknowledgeRecoveredUserDialog?.({
         sessionKey: input.sessionKey,
         projectKey: input.projectKey,
@@ -2687,21 +2809,8 @@ export class InProcessGateway implements Gateway {
         `answered ${entry.dialogKind} dialog result does not match the pending dialog contract.`,
       );
     }
-    const consumed = this.userDialogBus.consumeForResponse(
-      input.sessionKey,
-      input.requestId,
-      input.leaseId?.trim(),
-      input.result.behavior,
-    );
-    if (!consumed.entry) {
-      if (consumed.reason === "lease_required") {
-        throw new DialogGatewayError(
-          "USER_DIALOG_LEASE_REQUIRED",
-          `User dialog ${input.requestId} is currently claimed by another renderer.`,
-        );
-      }
-      return { delivered: false };
-    }
+    const accepted = this.userDialogBus.respond(input);
+    if (!accepted) return { delivered: false };
     // `listUserDialogs()` may have inspected the journal while this live
     // request was pending. Drop that process-local restart projection as the
     // live response settles, otherwise a stale terminal copy can outlive the
@@ -2711,10 +2820,7 @@ export class InProcessGateway implements Gateway {
       projectKey: input.projectKey,
       requestId: input.requestId,
     });
-    consumed.entry.resolve(input.result.behavior === "answered"
-      ? { type: "answered", value: input.result.value }
-      : { type: "cancelled", ...(input.result.reason ? { reason: input.result.reason } : {}) });
-    return { delivered: true };
+    return accepted;
   }
 
   async listUserDialogs(input: GatewayListUserDialogsInput): Promise<GatewayListUserDialogsResult> {
@@ -2822,6 +2928,10 @@ export class InProcessGateway implements Gateway {
     }
     if (!this.options.entitiesQuery) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Entity query is unavailable.");
     return this.options.entitiesQuery(input);
+  }
+  async entitiesQueryV2(input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery) {
+    if (this.options.entityQueryContractVersion !== 2) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Entity query v2 is unavailable.");
+    return this.entitiesQuery(input);
   }
   async executionEntitiesQuery(input: { sessionKey: string }) {
     if (!input || typeof input.sessionKey !== "string" || !input.sessionKey.trim()) {
@@ -3440,6 +3550,15 @@ function validateSdkSessionConfig(config: GatewaySessionSdkConfig): void {
         || (agent.permissionMode !== undefined && !["default", "plan", "bypassPermissions"].includes(agent.permissionMode))) {
         throw new DialogGatewayError("INVALID_SDK_SESSION_CONFIG", `Agent ${name || "<unnamed>"} is invalid.`);
       }
+      const execution = agent as Record<string, unknown>;
+      for (const field of ["provider", "workflow"] as const) {
+        if (execution[field] !== undefined) {
+          throw new DialogGatewayError(
+            "UNSUPPORTED_SDK_AGENT_CAPABILITY",
+            `Agent ${name} ${field} execution is not supported by the Gateway agent tool.`,
+          );
+        }
+      }
     }
     for (const [name, agent] of Object.entries(config.agents)) {
       if (!agent.observer) continue;
@@ -3453,12 +3572,11 @@ function validateSdkSessionConfig(config: GatewaySessionSdkConfig): void {
   }
   if (config.skills !== undefined && config.skills !== "all") {
     if (!Array.isArray(config.skills)
-      || config.skills.length === 0
       || config.skills.some((skill) => typeof skill !== "string" || !skill.trim())
       || new Set(config.skills).size !== config.skills.length) {
       throw new DialogGatewayError(
         "INVALID_SDK_SESSION_CONFIG",
-        "skills must be all or a non-empty array of unique skill names.",
+        "skills must be all or an array of unique skill names.",
       );
     }
   }

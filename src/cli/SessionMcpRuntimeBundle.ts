@@ -11,8 +11,14 @@ import { SessionMcpRuntimeRegistry } from "../mcp/runtime/SessionMcpRuntimeRegis
 import { GatewaySessionResourceLeaseBundle } from "./GatewaySessionResourceLeaseBundle.js";
 import { join } from "node:path";
 import { McpRuntime } from "../mcp/runtime/McpRuntime.js";
+import { createMcpToolDefinitionsFromSpecs } from "../mcp/runtime/PluginToToolBridge.js";
 
 export type SessionMcpRuntimeBundleOptions = {
+  strictPreparation?: {
+    serverIds: readonly string[];
+    onReady(servers: readonly { serverId: string; toolNames: readonly string[] }[]): void;
+    onPermissionReady?(permissionPrompt: { available: boolean }): void;
+  };
   sessionKey: string;
   baseTools: ToolRegistry;
   mcpProvider: ProjectMcpRuntimeProvider;
@@ -60,6 +66,9 @@ export class SessionMcpRuntimeBundle {
     }
 
     const tools = this.options.baseTools.clone();
+    if (this.options.strictPreparation) {
+      this.options.resources.add("strict MCP tool assembly", async () => { tools.dispose(); });
+    }
     for (const definition of sharedLease.tools) {
       if (!tools.has(definition.name)) tools.register(definition);
     }
@@ -68,13 +77,20 @@ export class SessionMcpRuntimeBundle {
       this.options.mcpServers,
       confined,
     );
-    if (!perSessionSpecs || perSessionSpecs.length === 0) return tools;
+    const strict = this.options.strictPreparation;
+    if (strict && strict.serverIds.some(id => !perSessionSpecs?.some(spec => spec.id === id))) {
+      throw new Error("Explicit session MCP configuration was not materialized.");
+    }
+    if (!perSessionSpecs || perSessionSpecs.length === 0) {
+      strict?.onReady([]);
+      return tools;
+    }
     if (this.options.perSessionRuntimes.size >= this.options.maxPerSessionInstances) {
       this.options.onDiagnostic?.(
         `Per-session MCP limit reached (${this.options.maxPerSessionInstances}). ` +
           `Session ${this.options.sessionKey} will not start: ${perSessionSpecs.map((spec) => spec.id).join(", ")}.`,
       );
-      if (confined) throw new Error("Session MCP capacity exceeded");
+      if (confined || strict) throw new Error("Session MCP capacity exceeded");
       return tools;
     }
 
@@ -128,29 +144,47 @@ export class SessionMcpRuntimeBundle {
     }
 
     try {
+      if (strict && !runtime.discoverTools) {
+        throw Object.assign(new Error("Strict MCP discovery is unavailable."), { code: "CAPABILITY_UNAVAILABLE" });
+      }
       const statuses = await runtime.start();
       for (const status of statuses) {
-        if (status.status === "error") {
+        if (status.status === "error" && !strict) {
           this.options.onDiagnostic?.(
             `${status.serverId === "funasr" ? "ASR unavailable" : "Per-session MCP unavailable"} ` +
               `(server=${status.serverId}, session=${this.options.sessionKey}): ${status.error ?? "unknown error"}`,
           );
         }
       }
-      const definitions = await createMcpToolDefinitionsFromRuntime(runtime);
+      if (strict && strict.serverIds.some(id => statuses.filter(s => s.serverId === id && s.status === "ready").length !== 1)) {
+        throw new Error("Explicit session MCP startup failed.");
+      }
+      const discovered = strict ? await runtime.discoverTools!({ serverIds: specs.map(spec => spec.id) }) : undefined;
+      if (discovered && (discovered.servers.length !== specs.length
+        || specs.some((spec, index) => discovered.servers[index]?.serverId !== spec.id
+          || discovered.servers[index]?.status !== "ready"))) {
+        throw new Error("Strict session MCP discovery failed.");
+      }
+      const definitions = discovered
+        ? createMcpToolDefinitionsFromSpecs(runtime, discovered.servers.flatMap(server => server.tools))
+        : await createMcpToolDefinitionsFromRuntime(runtime);
       for (const definition of definitions) {
+        if (strict && tools.has(definition.name)) throw new Error("Strict session MCP tool name conflicts with an existing tool.");
         if (tools.has(definition.name)) {
           tools.replace(definition);
         } else {
           tools.register(definition);
         }
       }
+      if (strict && discovered) strict.onReady(discovered.servers.filter(server => strict.serverIds.includes(server.serverId))
+        .map(server => ({ serverId: server.serverId, toolNames: server.tools.map(tool => tool.wireName) })));
     } catch (error) {
       logCaughtError("cli.sessionMcp.startup", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: this.options.sessionKey }, {
         warn: this.options.onDiagnostic ? () => this.options.onDiagnostic!(
           `Per-session MCP startup failed for ${this.options.sessionKey}`, error,
         ) : undefined,
       });
+      if (strict) throw error;
     }
     return tools;
   }

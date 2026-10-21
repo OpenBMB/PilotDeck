@@ -70,6 +70,7 @@ test("sidecar continuation host persists child JSONL and cold-resumes historical
     definitionId: "explore",
     parentSessionId: parent.sessionId,
     label: "Explore",
+    definitionMaxTurns: null,
     agentProvider: parentConfig.provider,
     agentModel: parentConfig.model,
   });

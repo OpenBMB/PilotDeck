@@ -6,6 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { SessionExecutionTracking } from "../../src/sandbox/SessionExecutionTracking.js";
+import { RuntimeEntityStore } from "../../src/agent/runtime/observation/EntityTracking.js";
 import type { SessionExecutionProvider, TrustedSessionBinding } from "../../src/sandbox/SessionExecutionProvider.js";
 import { createNodeExecutionWorldBundle } from "../../src/tool/execution-world/ExecutionWorldBundle.js";
 import { GatewayWsConnection } from "../../src/gateway/server/GatewayWsConnection.js";
@@ -34,7 +35,7 @@ test("real local filesystem provider lifecycle is queryable through SDK and WebS
     },
     async dispose() { await world.dispose(); },
   };
-  const tracking = new SessionExecutionTracking();
+  const tracking = new SessionExecutionTracking(new RuntimeEntityStore(), { projectId: "project" });
   const handle = await tracking.wrap(provider).createSession(binding);
   await handle.world.fs.writeText(join(root, "hello.txt"), "hello");
   assert.equal(await readFile(join(root, "hello.txt"), "utf8"), "hello");
@@ -49,10 +50,11 @@ test("real local filesystem provider lifecycle is queryable through SDK and WebS
       onClose: (handler) => socket.on("close", handler),
       sendText: (message) => socket.send(message), close: (code, reason) => socket.close(code, reason),
     }, { token: "pilot", serverVersion: "test", gateway: {
-      async describeServer() { return { capabilities: ["execution_entities_query", "entities_query"] }; },
+      async describeServer() { return { capabilities: ["execution_entities_query", "entities_query", "entities_query_v2"] }; },
       async entitiesQuery(input: { sessionId: string }) { return tracking.store.query(input); },
+      async entitiesQueryV2(input: { sessionId: string; projectId?: string }) { return tracking.store.query(input); },
       async executionEntitiesQuery(input: { sessionKey: string }) { return tracking.query(input.sessionKey); },
-    } as Gateway });
+    } as unknown as Gateway });
   });
   await once(server, "listening");
   const address = server.address();
@@ -60,7 +62,7 @@ test("real local filesystem provider lifecycle is queryable through SDK and WebS
   const transport = new GatewayTransport({ url: `ws://127.0.0.1:${address.port}`, token: "pilot" });
   t.after(() => transport.close());
   try {
-    const unified = await experimentalEntities(transport).query({ sessionId: binding.sessionKey, entityType: "session.execution" });
+    const unified = await experimentalEntities(transport).query({ projectId: "project", sessionId: binding.sessionKey, entityType: "session.execution" });
     assert.equal(unified.records.length, 6);
     assert.equal(unified.records[0]!.data.entityChange.entity.owner, "session-execution-provider");
     const history = await experimentalExecutionEntities(transport).query(binding.sessionKey);
@@ -76,7 +78,7 @@ test("real local filesystem provider lifecycle is queryable through SDK and WebS
 
 test("unknown provider outcome preserves the original error and marks bounded history gaps", async () => {
   const error = new Error("worker lost after effect");
-  const tracking = new SessionExecutionTracking(1);
+  const tracking = new SessionExecutionTracking(new RuntimeEntityStore(1));
   const provider: SessionExecutionProvider = {
     id: "failing", contractVersion: 1,
     async probe() { return { ready: true, providerId: this.id }; },
@@ -84,7 +86,8 @@ test("unknown provider outcome preserves the original error and marks bounded hi
   };
   await assert.rejects(tracking.wrap(provider).createSession(binding), (actual) => actual === error);
   const history = tracking.query(binding.sessionKey);
-  assert.equal(history.completeness, "truncated");
+  assert.equal(history.completeness, "incomplete");
+  assert.ok(history.reasons.includes("buffer_overflow"));
   assert.equal(history.records[0]!.phase, "result_unknown");
 });
 

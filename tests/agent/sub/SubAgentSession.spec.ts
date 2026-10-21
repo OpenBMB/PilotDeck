@@ -18,6 +18,7 @@ import {
 import { createOneShotSubagentPort } from "../../../src/agent/sub/OneShotSubagentPort.js";
 import { createSubagentRuntimeComposition } from "../../../src/agent/sub/SubagentRuntimeComposition.js";
 import { createSessionCompactionModelBinding } from "../../../src/agent/session/SessionCompactionModelBinding.js";
+import { NullContextRuntime } from "../../../src/context/NullContextRuntime.js";
 import type {
   ResolvedSubagentRunRequest,
   SubagentProvider,
@@ -841,11 +842,12 @@ test("explore registry ignores an unallowed dynamic execute_code tool without pr
   assert.equal(session.buildConfig().runMode, "ask");
 });
 
-test("subagent child scope inherits parent services and disposes independently", async () => {
+test("subagent child scope borrows parent services with an independent Context and disposes independently", async () => {
   const registry = new ToolRegistry();
   const router = createRouter();
   const permission = new PermissionRuntime();
-  const context = {} as NonNullable<AgentRuntimeDependencies["context"]>;
+  const context = new NullContextRuntime();
+  const childContext = new NullContextRuntime();
   const session = new SubAgentSession({
     definition: SUBAGENT_DEFINITIONS["general-purpose"],
     directive: "Inspect the provided files.",
@@ -854,6 +856,7 @@ test("subagent child scope inherits parent services and disposes independently",
       router,
       permission,
       context,
+      subagentComposition: { createContext() { return childContext; } },
       tools: { registry, scheduler: {} as never },
     },
     parentSessionId: "parent-session",
@@ -865,7 +868,8 @@ test("subagent child scope inherits parent services and disposes independently",
   const scoped = session.createScopedRuntime();
   assert.equal(scoped.dependencies.router, router);
   assert.equal(scoped.dependencies.permission, permission);
-  assert.equal(scoped.dependencies.context, context);
+  assert.equal(scoped.dependencies.context, childContext);
+  assert.notEqual(scoped.dependencies.context, context);
   assert.notEqual(scoped.dependencies.tools.registry, registry);
   assert.equal(scoped.dependencies.scope?.state, "active");
 

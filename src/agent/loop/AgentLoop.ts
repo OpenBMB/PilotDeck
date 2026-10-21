@@ -76,6 +76,8 @@ export { buildTurnEnvironment } from "../turn/TurnEnvironment.js";
 export type AgentLoopRunResult = {
   result: AgentTurnResult;
   messages: CanonicalMessage[];
+  /** Present only when this successful run produced a complete new snapshot. */
+  pluginStateCandidate?: LoopPluginState;
 };
 
 /**
@@ -98,6 +100,7 @@ export class AgentLoop {
     private readonly plugins: readonly LoopPlugin[] = [],
     private pluginState: LoopPluginState = {},
   ) {
+    this.pluginState = structuredClone(pluginState);
     this.capabilities = capabilities;
     this.eventPump = new AgentEventPump(capabilities.events);
     this.toolContextBuilder = capabilities.toolContext;
@@ -148,6 +151,7 @@ export class AgentLoop {
     let initialized = false;
     let completed = false;
     let terminal: AgentTurnResult | undefined;
+    let returned: AgentLoopRunResult | undefined;
     try {
       verifySeededSteerProjections(orderedInput);
       await run.plugins.initialize(orderedInput, run.executionRunId);
@@ -155,7 +159,7 @@ export class AgentLoop {
       initialized = true;
       while (true) {
         const next = await generator.next();
-        if (next.done) { completed = true; terminal = next.value.result; return next.value; }
+        if (next.done) { completed = true; terminal = next.value.result; returned = { ...next.value }; return returned; }
         if (next.value.type === "turn_completed") terminal = next.value.result;
         await run.plugins.observe(next.value);
         yield timeline.event(next.value);
@@ -177,7 +181,7 @@ export class AgentLoop {
         : completeRunStop(run, run.plugins.stop({ input: orderedInput, messages: run.state.messages, finalMessage: run.state.finalMessage }, error instanceof Error ? error.message : String(error)));
       while (true) {
         const next = await completion.next();
-        if (next.done) { terminal = next.value.result; return next.value; }
+        if (next.done) { terminal = next.value.result; returned = { ...next.value }; return returned; }
         if (next.value.type === "turn_completed") terminal = next.value.result;
         await run.plugins.observe(next.value);
         yield timeline.event(next.value);
@@ -196,7 +200,13 @@ export class AgentLoop {
       }
       finally {
         await run.plugins.finish(terminal);
-        try { this.pluginState = run.plugins.snapshot(); }
+        try {
+          if (returned && initialized && terminal?.type === "success" && !input.execution?.abortSignal?.aborted) {
+            const candidate = run.plugins.snapshot();
+            this.pluginState = structuredClone(candidate);
+            returned.pluginStateCandidate = structuredClone(candidate);
+          }
+        }
         catch (error) { logLoopCatch("agent-loop:state", error, "warn", { runId: run.executionRunId, sessionId: input.turn.sessionId, turnId: input.turn.turnId }); }
         finally {
           try { await run.plugins.dispose(); }

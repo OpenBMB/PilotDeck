@@ -11,6 +11,9 @@ import {
 import type { ExecutionWorkspace } from "../../src/tool/execution-world/ExecutionWorkspacePort.js";
 import { createNodeInstructionStoragePort } from "../../src/context/instructions/InstructionStoragePort.js";
 import { createNodeToolResultSpillPort } from "../../src/context/budget/ToolResultSpillPort.js";
+import { SessionExecutionProviderHost } from "../../src/sandbox/SessionExecutionProviderHost.js";
+import { SessionExecutionLease } from "../../src/sandbox/SessionExecutionLease.js";
+import type { SessionExecutionProvider, TrustedSessionBinding } from "../../src/sandbox/SessionExecutionProvider.js";
 
 type MethodCalls<T> = {
   [K in keyof T as NonNullable<T[K]> extends (...args: never[]) => unknown ? K : never]-?:
@@ -84,6 +87,134 @@ function worldPorts(world: ExecutionWorldBundle) {
 
 const synchronous = new Set(["planStorage.ensureDirectory", "planStorage.readText", "executionTransport.create",
   "policy.resolvePolicy", "backgroundTasks.list", "backgroundTasks.get", "backgroundTasks.getOutput", "backgroundTasks.subscribeCompletionEvents"]);
+
+test("replacement keeps captured old Port methods and cleanup bound to their generation", { timeout: 10000 }, async () => {
+  const readRelease = deferred();
+  const closingEntered = deferred();
+  const makeProvider = (generation: number) => {
+    const invoked: string[] = [], cleanup: string[] = [], bindings: TrustedSessionBinding[] = [];
+    let ownerDisposals = 0, providerDisposals = 0;
+    const native = createNodeExecutionWorldBundle();
+    const workspace: ExecutionWorkspace = {
+      root: `/fixture/g${generation}`,
+      async writeText() { return `/fixture/g${generation}/file`; },
+      async cleanup() { cleanup.push("workspace"); },
+    };
+    const ports = Object.fromEntries(Object.entries(calls).map(([group, methods]) => [group,
+      Object.fromEntries(Object.keys(methods).map(method => {
+        const name = `${group}.${method}`;
+        const invoke = () => { invoked.push(name); return `g${generation}:${name}`; };
+        return [method, synchronous.has(name) ? invoke : async () => {
+          const value = invoke();
+          if (generation === 1 && name === "fs.readFile") await readRelease.promise;
+          return name === "executionWorkspace.create" ? workspace : value;
+        }];
+      })),
+    ])) as unknown as ReturnType<typeof worldPorts>;
+    const world = createExecutionWorldBundleWithOwner({
+      ...native, ...ports,
+      codeRuntime: { ...ports.codeRuntime, dispose: async () => { cleanup.push("codeRuntime"); } },
+      executionTransport: { ...ports.executionTransport, cleanup: async () => { cleanup.push("transport"); } },
+      backgroundTasks: { ...ports.backgroundTasks, stop: async () => { cleanup.push("stop"); }, dispose: async () => { cleanup.push("background"); } },
+      executeCodeSandbox: { port: ports.sandbox, resolvePolicy: ports.policy.resolvePolicy },
+      contextStorage: { fileHistoryFs: ports.fileHistoryFs, instructionStorage: ports.instructionStorage,
+        toolResultSpill: ports.toolResultSpill, fileHistoryRoot: `/fixture/g${generation}/history`, spillRoot: `/fixture/g${generation}/spill` },
+    }, async () => { ownerDisposals++; if (generation === 1) closingEntered.resolve(); await native.dispose(); });
+    const provider: SessionExecutionProvider = {
+      id: `fixture-g${generation}`, contractVersion: 1,
+      probe: async () => ({ providerId: `fixture-g${generation}`, ready: true }),
+      async createSession(binding) {
+        bindings.push(binding);
+        return { sandboxKey: binding.sandboxKey, generation: binding.generation, guestCwd: "/workspace", world,
+          stop: async () => {}, dispose: () => world.dispose() };
+      },
+      async dispose() { providerDisposals++; await world.dispose(); },
+    };
+    return { provider, world, invoked, cleanup, bindings, counts: () => ({ ownerDisposals, providerDisposals }) };
+  };
+  const old = makeProvider(1), next = makeProvider(2);
+  const binding: TrustedSessionBinding = {
+    sessionKey: "replacement", sandboxKey: "replacement", generation: 1, policy: { network: "deny" },
+    storage: { workspace: "/fixture/workspace", home: "/fixture/home", temp: "/fixture/tmp" },
+  };
+  const host = new SessionExecutionProviderHost(old.provider, { network: "deny" });
+  const oldLease = new SessionExecutionLease(host, binding);
+  const nextLease = new SessionExecutionLease(host, { ...binding, generation: 2 });
+  // Capture function values now, including Proxy wrappers, before replacement.
+  const capture = (world: ExecutionWorldBundle) => {
+    const exposed = worldPorts(world);
+    return Object.entries(calls).flatMap(([group, methods]) => {
+      const port = exposed[group as keyof typeof exposed];
+      const saved = Object.fromEntries(Object.keys(methods).map(method => [method, Reflect.get(port, method)]));
+      return Object.entries(methods).map(([method, invoke]) => ({ name: `${group}.${method}`,
+        invoke: () => Reflect.apply(invoke, undefined, [saved]) }));
+    });
+  };
+  try {
+    const first = await oldLease.acquire();
+    const captured = capture(first.world);
+    assert.equal(captured.length, 43);
+    assert.equal(captured.filter(method => synchronous.has(method.name)).length, 8);
+    const oldCleanup = [first.world.codeRuntime.dispose!, () => first.world.executionTransport.cleanup(transport),
+      () => first.world.backgroundTasks.stop("task"), first.world.backgroundTasks.dispose];
+    const oldWorkspace = await first.world.executionWorkspace.create();
+    const admitted = Promise.resolve(captured.find(method => method.name === "fs.readFile")!.invoke());
+    assert.deepEqual(old.invoked, ["executionWorkspace.create", "fs.readFile"]);
+    host.replace(next.provider, { network: "allow" });
+    let released = false;
+    const releasing = oldLease.release().then(() => { released = true; });
+    await closingEntered.promise;
+    await assert.rejects(host.createSession({ ...binding, generation: 2 }), /active/);
+    assert.equal(released, false);
+    assert.equal(next.bindings.length, 0);
+    readRelease.resolve();
+    assert.equal(await admitted, "g1:fs.readFile");
+    await releasing;
+    const second = await nextLease.acquire();
+    assert.equal(second.generation, 2);
+    assert.notEqual(second.world, first.world);
+    assert.deepEqual(next.bindings.map(value => [value.sandboxKey, value.generation, value.policy.network]), [[binding.sandboxKey, 2, "allow"]]);
+    const rejectOld = async () => {
+      for (const method of captured) {
+        if (synchronous.has(method.name)) assert.throws(method.invoke, /closed/, method.name);
+        else await assert.rejects(async () => method.invoke(), /closed/, method.name);
+      }
+    };
+    await rejectOld();
+    assert.equal(next.invoked.length, 0);
+    for (const method of capture(second.world)) await method.invoke();
+    assert.deepEqual(next.invoked, captured.map(method => method.name));
+    await rejectOld();
+    assert.equal(next.invoked.length, 43);
+    for (const cleanup of oldCleanup) await cleanup();
+    await oldWorkspace.cleanup();
+    assert.deepEqual(old.cleanup, ["codeRuntime", "transport", "stop", "background", "workspace"]);
+    assert.deepEqual(next.cleanup, []);
+    assert.equal(old.invoked.length, 2);
+    await assert.rejects(oldLease.acquire(), /closed/);
+    await Promise.all([oldLease.release(), oldLease.release()]);
+    assert.equal(old.counts().ownerDisposals, 1);
+    await nextLease.release();
+    await host.dispose();
+    assert.deepEqual(old.counts(), { ownerDisposals: 1, providerDisposals: 1 });
+    assert.deepEqual(next.counts(), { ownerDisposals: 1, providerDisposals: 1 });
+    if (process.env.PILOTDECK_D_R1_R2_ARTIFACT_DIR) {
+      await mkdir(process.env.PILOTDECK_D_R1_R2_ARTIFACT_DIR, { recursive: true });
+      await writeFile(join(process.env.PILOTDECK_D_R1_R2_ARTIFACT_DIR, "R1.json"), JSON.stringify({
+        methods: captured.map(method => ({ name: method.name, synchronous: synchronous.has(method.name), oldAfterReplacement: "rejected", newGeneration: "invoked once" })),
+        admittedRead: "g1:fs.readFile", sameKeyWhileDraining: "session_conflict", oldInvocations: old.invoked,
+        newInvocations: next.invoked, oldCleanup: old.cleanup, newCleanup: next.cleanup,
+        oldCounts: old.counts(), newCounts: next.counts(),
+        scope: "Real ProviderHost/Lease/world lifecycle with controlled provider methods; no OS/Gateway certification",
+      }, null, 2));
+    }
+  } finally {
+    readRelease.resolve();
+    await oldLease.release();
+    await nextLease.release();
+    await host.dispose();
+  }
+});
 
 test("public world Port matrix rejects all new calls and drains every accepted method", { timeout: 10000 }, async () => {
   const native = createNodeExecutionWorldBundle();

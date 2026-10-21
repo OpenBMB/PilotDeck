@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { createNodeSessionCatalog } from "../../src/session/catalog/NodeSessionCatalog.js";
 import { createAgentProjectSessionStorage } from "../../src/session/storage/ProjectSessionStorage.js";
 import { readWebSessionMessages } from "../../src/web/server/readSessionMessages.js";
+import { GatewayAgentEventProjector } from "../../src/gateway/client/GatewayAgentEventProjector.js";
+import { applyWebGatewayEvent, createWebMessageReducerState } from "../../src/web/client/webMessage.js";
 
 const sessionCatalog = createNodeSessionCatalog();
 
@@ -41,6 +43,7 @@ test("history replay restores structured agent file artifacts", async () => {
       operation: "created",
       source: "workspace_diff",
       status: "complete",
+      attribution: { completeness: "incomplete", reason: "concurrent_workspace_owners", evidence: "tool_report" },
       size: 42,
       sha256: "a".repeat(64),
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -58,6 +61,15 @@ test("history replay restores structured agent file artifacts", async () => {
     assert.equal(assistantMessage.turnId, "turn-1");
     assert.equal(message.artifacts?.[0]?.path, "report.xlsx");
     assert.equal(message.artifacts?.[0]?.operation, "created");
+    assert.deepEqual(message.artifacts?.[0]?.attribution,
+      { completeness: "incomplete", reason: "concurrent_workspace_owners", evidence: "tool_report" });
+    const projected = new GatewayAgentEventProjector().project({ runId: "run", event: {
+      type: "file_artifacts", sessionId: sessionKey, turnId: "turn-1", artifacts: message.artifacts!,
+    } });
+    assert.equal(projected[0].type, "file_artifacts");
+    if (projected[0].type !== "file_artifacts") assert.fail("missing artifacts event");
+    const live = applyWebGatewayEvent(createWebMessageReducerState(), projected[0], { sessionKey });
+    assert.deepEqual(live.messages[0].artifacts, message.artifacts);
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
     await rm(pilotHome, { recursive: true, force: true });

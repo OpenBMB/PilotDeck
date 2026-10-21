@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -110,6 +110,13 @@ class NativeForkProvider extends NsjailSessionExecutionProvider {
   readonly disposedHandles: string[] = [];
   readonly readEntered = deferred();
   readonly readRelease = deferred();
+  readonly disposeAttempts: string[] = [];
+  readonly disposeEntered = deferred();
+  readonly disposeRelease = deferred();
+  readonly copiedFiles: string[] = [];
+  copyFailure?: Error;
+  cleanupFailure?: Error;
+  holdDispose = false;
   holdRead = false;
   constructor(readonly root: string) { super({ rootfs: root, sessionsRoot: root }); }
   override async createSession(value: TrustedSessionBinding): Promise<SessionExecutionHandle> {
@@ -125,11 +132,22 @@ class NativeForkProvider extends NsjailSessionExecutionProvider {
     };
     const native = await import("node:fs/promises");
     const world = { ...nativeWorld, contextStorage: {
-      fileHistoryFs: native as never, fileHistoryRoot: value.storage.home,
+      fileHistoryFs: { ...native, writeFile: async (...args: Parameters<typeof native.writeFile>) => {
+        if (value.sessionKey === "target" && this.copyFailure && this.copiedFiles.length > 0) throw this.copyFailure;
+        await native.writeFile(...args);
+        if (value.sessionKey === "target") this.copiedFiles.push(String(args[0]));
+      } } as never, fileHistoryRoot: value.storage.home,
       instructionStorage: {} as never, toolResultSpill: {} as never, spillRoot: value.storage.spill!,
     } };
     return { sandboxKey: value.sandboxKey, generation: value.generation, guestCwd: "/workspace" as const,
-      world, stop: async () => {}, dispose: async () => { await world.dispose(); this.disposedHandles.push(value.sessionKey); } };
+      world, stop: async () => {}, dispose: async () => {
+        this.disposeAttempts.push(value.sessionKey);
+        if (this.disposeAttempts.length === 2) this.disposeEntered.resolve();
+        await world.dispose();
+        if (this.holdDispose) await this.disposeRelease.promise;
+        if (value.sessionKey === "target" && this.cleanupFailure) throw this.cleanupFailure;
+        this.disposedHandles.push(value.sessionKey);
+      } };
   }
 }
 
@@ -142,7 +160,7 @@ async function fixture(t: TestContext) {
   for (const directory of Object.values(source.storage)) await mkdir(directory, { recursive: true });
   await writeFile(join(source.storage.workspace, "file"), "source bytes");
   await writeFile(join(source.storage.artifact!, "artifact"), "artifact bytes");
-  t.after(async () => { provider.readRelease.resolve(); await provider.dispose(); await rm(root, { recursive: true, force: true }); });
+  t.after(async () => { provider.readRelease.resolve(); provider.disposeRelease.resolve(); await provider.dispose(); await rm(root, { recursive: true, force: true }); });
   return { root, provider, source, target };
 }
 
@@ -179,3 +197,73 @@ test("original Nsjail fork drains copying and rolls back a late transaction befo
     assert.equal(await readFile(join(source.storage.workspace, "file"), "utf8"), "source bytes");
   } finally { provider.readRelease.resolve(); await Promise.allSettled([pending, closing]); }
 });
+
+for (const cleanupFails of [false, true]) {
+  test(`original Nsjail partial copy failure preserves bytes and ${cleanupFails ? "reports cleanup failure with occupied storage" : "removes target after both handles drain"}`, { timeout: 10000 }, async t => {
+    const { root, provider, source, target } = await fixture(t);
+    const original = new Error("injected second target write failure");
+    const cleanup = new Error("injected target disposer failure");
+    provider.copyFailure = original;
+    provider.cleanupFailure = cleanupFails ? cleanup : undefined;
+    provider.holdDispose = true;
+    const sourceFiles = [join(source.storage.workspace, "file"), join(source.storage.artifact!, "artifact")];
+    const before = await Promise.all(sourceFiles.map(path => readFile(path)));
+    let settled = false, transactionReturned = false;
+    const pending = provider.forkSession({ source, target }).then(
+      () => { settled = true; transactionReturned = true; return undefined; },
+      (error: unknown) => { settled = true; return error; },
+    );
+    try {
+      await provider.disposeEntered.promise;
+      assert.equal(settled, false);
+      assert.equal(provider.copiedFiles.length, 1);
+      assert.equal(provider.copiedFiles[0], join(target.storage.workspace, "file"));
+      assert.equal(await readFile(provider.copiedFiles[0]!, "utf8"), "source bytes");
+      assert.deepEqual([...provider.disposeAttempts].sort(), ["source", "target"]);
+      assert.deepEqual(await Promise.all(sourceFiles.map(path => readFile(path))), before);
+      await assert.rejects(provider.forkSession({ source, target: binding(root, "contender") }), /active/);
+      assert.deepEqual(provider.created, ["source", "target"]);
+      provider.disposeRelease.resolve();
+      const error = await pending;
+      assert.equal(transactionReturned, false);
+      assert.deepEqual(await Promise.all(sourceFiles.map(path => readFile(path))), before);
+      if (cleanupFails) {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.message, "Fork and its cleanup failed");
+        assert.equal(error.errors[0], original);
+        const draining = error.errors[1];
+        assert.ok(draining instanceof AggregateError);
+        assert.equal(draining.message, "Fork handles failed to drain");
+        assert.deepEqual(draining.errors, [cleanup]);
+        assert.deepEqual(provider.disposedHandles, ["source"]);
+        await access(join(root, target.sandboxKey));
+        assert.equal(await readFile(provider.copiedFiles[0]!, "utf8"), "source bytes");
+        // Creation failed: reservations are released, but surviving storage blocks admission.
+        await assert.rejects(provider.forkSession({ source, target }), /storage already exists/);
+        assert.deepEqual(provider.created, ["source", "target"]);
+      } else {
+        assert.equal(error, original);
+        assert.deepEqual([...provider.disposedHandles].sort(), ["source", "target"]);
+        await assert.rejects(access(join(root, target.sandboxKey)), { code: "ENOENT" });
+      }
+      assert.deepEqual([...provider.disposeAttempts].sort(), ["source", "target"]);
+      await provider.dispose();
+      assert.equal(provider.disposeAttempts.length, 2, "provider shutdown must not compensate or repeat cleanup");
+      if (process.env.PILOTDECK_D_R1_R2_ARTIFACT_DIR) {
+        await mkdir(process.env.PILOTDECK_D_R1_R2_ARTIFACT_DIR, { recursive: true });
+        await writeFile(join(process.env.PILOTDECK_D_R1_R2_ARTIFACT_DIR, cleanupFails ? "R2-cleanup-failure.json" : "R2-copy-failure.json"), JSON.stringify({
+          copiedFiles: provider.copiedFiles, sourceBytesUnchanged: true, transactionReturned,
+          disposeAttempts: provider.disposeAttempts, disposedHandles: provider.disposedHandles,
+          pendingCopyReservation: "contender rejected before drain", originalErrorIdentityPreserved: true,
+          targetAfterDrain: cleanupFails ? "retained; subsequent fork rejected by existing storage" : "removed",
+          cleanupError: cleanupFails ? "AggregateError(original, AggregateError(cleanup)); creation reservation released" : null,
+          compensationRetries: 0,
+          scope: "Original Nsjail fork/copy/cleanup with native handle adapter and real filesystem; no nsjail worker/Linux/cgroup certification",
+        }, null, 2));
+      }
+    } finally {
+      provider.disposeRelease.resolve();
+      await pending;
+    }
+  });
+}

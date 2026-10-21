@@ -123,9 +123,11 @@ export class SessionMetadataStore {
 }
 
 export function mergeMetadata(first: SessionMetadataValue, second: SessionMetadataValue): SessionMetadataValue {
+  const { loopPluginStateHistory: _firstPluginState, ...previous } = first;
+  const { loopPluginStateHistory: _secondPluginState, ...next } = second;
   return {
-    ...first,
-    ...second,
+    ...previous,
+    ...next,
     title: second.title ?? first.title,
     linkedPullRequest: second.linkedPullRequest ?? first.linkedPullRequest,
   };

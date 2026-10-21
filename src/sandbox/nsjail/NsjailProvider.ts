@@ -19,6 +19,7 @@ import {
   type ProviderReadiness,
   type SessionExecutionHandle,
   type SessionExecutionProvider,
+  type SessionExecutionForkCapabilities,
   type SessionIsolationPolicy,
   type TrustedSessionBinding,
 } from "../SessionExecutionProvider.js";
@@ -328,6 +329,11 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
       }
       throw error;
     }
+  }
+
+  getForkCapabilities(): SessionExecutionForkCapabilities {
+    return { storage: "current", historicalFiles: false, executionState: false,
+      copiedScopes: ["workspace", "home", "spill", "artifact"] };
   }
 
   forkSession(input: { source: TrustedSessionBinding; target: TrustedSessionBinding }) {

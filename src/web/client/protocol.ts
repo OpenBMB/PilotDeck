@@ -404,6 +404,10 @@ export type WebForkSessionResult = {
   carriedMessageCount: number;
   runMode?: WebAgentRunMode;
   mode?: WebGatewayMode;
+  /** Missing on older peers; absence does not confirm auxiliary copies. */
+  auxiliary?: import("../../session/fork/ProjectSessionForkPort.js").ProjectSessionForkResult["auxiliary"];
+  /** Missing on older peers; auxiliary copies do not establish recovery. */
+  recovery?: import("../../session/fork/ProjectSessionForkPort.js").ProjectSessionForkResult["recovery"];
 };
 
 export type WebReplaceLastTurnInput = {

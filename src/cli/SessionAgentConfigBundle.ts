@@ -81,10 +81,16 @@ export class SessionAgentConfigBundle {
       logCaughtError("cli/SessionAgentConfigBundle.SessionAgentConfigBundle.compose:78", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       maxContextTokens = sdk?.settings?.agent?.maxContextTokens ?? agent.maxContextTokens;
     }
-    maxOutputTokens = readPositiveIntegerEnv(this.options.env.PILOTDECK_MAX_OUTPUT_TOKENS)
+    const explicitMaxOutputTokens = readPositiveIntegerEnv(this.options.env.PILOTDECK_MAX_OUTPUT_TOKENS)
       ?? sdk?.settings?.agent?.maxOutputTokens
-      ?? agent.maxOutputTokens
-      ?? maxOutputTokens;
+      ?? agent.maxOutputTokens;
+    for (const value of [explicitMaxOutputTokens, organizationSettings?.maxOutputTokens]) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+        throw new TypeError("requestMaxOutputTokens must be a positive safe integer.");
+      }
+    }
+    const requestMaxOutputTokens = capNumber(explicitMaxOutputTokens, organizationSettings?.maxOutputTokens);
+    maxOutputTokens = explicitMaxOutputTokens ?? maxOutputTokens;
 
     maxContextTokens = capNumber(maxContextTokens, organizationSettings?.maxContextTokens);
     maxOutputTokens = capNumber(maxOutputTokens, organizationSettings?.maxOutputTokens);
@@ -138,6 +144,7 @@ export class SessionAgentConfigBundle {
       ...(sdk?.agentProgressSummaries === true ? { includeToolProgress: true } : {}),
       modelMultimodal,
       cwd,
+      projectRoot: runtime.projectRoot,
       permissionMode,
       ...(sdk?.systemPrompt !== undefined ? { systemPrompt: sdk.systemPrompt } : {}),
       ...(sdk?.appendSystemPrompt !== undefined ? { appendSystemPrompt: sdk.appendSystemPrompt } : {}),
@@ -158,6 +165,7 @@ export class SessionAgentConfigBundle {
       maxContextTokens,
       ...(this.options.testAgentConfigOverrides ?? {}),
       maxOutputTokens,
+      ...(requestMaxOutputTokens === undefined ? {} : { requestMaxOutputTokens }),
       runtimeContextSurface: runtime.profile.runtimeContextSurface,
       agentLoop: sdk?.outputFormat
         ? withLoopPlugin(runtime.snapshot.config.agentLoop, "pilotdeck.structured-output")

@@ -31,6 +31,12 @@ export function bindSubagentContinuationPort(args: {
         parentConfig: args.parentConfig,
         parentDependencies: args.parentDependencies,
         input: textInput(request.prompt),
+        ...(request.operationDeadline === undefined ? {} : { operationDeadline: request.operationDeadline }),
+        ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
+        ...(request.requestId === undefined ? {} : {
+          requestId: request.requestId,
+          requestScope: request.requestScope && { ...request.requestScope },
+        }),
         abortSignal: request.abortSignal,
       });
     },
@@ -38,6 +44,8 @@ export function bindSubagentContinuationPort(args: {
       childSessionId: request.childSessionId,
       parent: args.parent,
       input: textInput(request.message),
+      ...(request.operationDeadline === undefined ? {} : { operationDeadline: request.operationDeadline }),
+      ...(request.timeoutMs === undefined ? {} : { timeoutMs: request.timeoutMs }),
       abortSignal: request.abortSignal,
     } satisfies FollowupContinuableSubagentRequest),
   };

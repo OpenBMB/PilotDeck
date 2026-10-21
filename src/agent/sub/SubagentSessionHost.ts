@@ -122,6 +122,9 @@ export class SubagentSessionHost implements SubagentContinuationHost {
 
   async resume(request: ContinuableSubagentResumeRequest): Promise<AgentHandle> {
     const binding = this.requireBinding(request.parent);
+    if (request.descriptor.definitionMaxTurns === undefined) {
+      throw new Error("Continuable subagent definition turn limit is unavailable.");
+    }
     const definition = getSubagentDefinition(request.descriptor.definitionId);
     if (!definition) {
       throw new Error(`Unknown persisted subagent type: ${request.descriptor.definitionId}`);
@@ -129,7 +132,7 @@ export class SubagentSessionHost implements SubagentContinuationHost {
     return this.createChild({
       childSessionId: request.childSessionId,
       parent: request.parent,
-      definition,
+      definition: { ...definition, maxTurns: request.descriptor.definitionMaxTurns ?? undefined },
       parentConfig: binding.config,
       parentDependencies: binding.dependencies,
       projectStorage: binding.projectStorage,

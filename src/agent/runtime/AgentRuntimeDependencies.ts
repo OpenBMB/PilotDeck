@@ -49,6 +49,7 @@ export type AgentRuntimePorts = {
 /** Native-only customization for one dynamic subagent definition. */
 export type SubagentCompositionPort = {
   createMcpRuntime?(servers: import("../../mcp/protocol/types.js").PilotDeckMcpServerSpec[]): Promise<import("../../mcp/runtime/McpRuntimePort.js").McpRuntimePort>;
+  /** Must return an independently owned child Context when the parent has a Context. */
   createContext?(
     definition: import("../sub/builtinSubagentTypes.js").SubagentDefinition,
     options?: { compactionModelBinding?: SessionCompactionModelBinding; memoryModelBinding?: SessionMemoryModelBinding },

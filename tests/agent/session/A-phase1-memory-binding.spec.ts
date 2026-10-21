@@ -16,6 +16,7 @@ import type { CanonicalModelEvent } from "../../../src/model/index.js";
 import { createAgentSessionWithStorage } from "../../../src/agent/session/createAgentSession.js";
 import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemoryTranscriptWriter.js";
 import { RuntimeObservation, type RuntimeRecord } from "../../../src/agent/runtime/observation/RuntimeObservation.js";
+import { NullContextRuntime } from "../../../src/context/NullContextRuntime.js";
 
 function context() {
   return {
@@ -227,7 +228,7 @@ test("main/child compositions own distinct memory cells and bind each to their s
     definition: SUBAGENT_DEFINITIONS["general-purpose"]!, subagentId, parentSessionId: "main", parentConfig: config,
     parentDependencies: { ...main.dependencies, subagentComposition: { createContext(_definition, options) {
       childCell = options?.memoryModelBinding;
-      return undefined;
+      return new NullContextRuntime();
     } } },
   }));
   const children = compositions.map((child, i) => new AgentSessionRuntimeBundle({

@@ -85,15 +85,17 @@ export async function renderTerminalUserDialog(
   try {
     switch (request.dialogKind) {
       case "input":
-        return renderInput(request, io, signal, maxAttempts);
+        return await renderInput(request, io, signal, maxAttempts);
       case "select":
-        return renderSelect(request, io, signal, maxAttempts);
+        return await renderSelect(request, io, signal, maxAttempts);
       case "confirm":
-        return renderConfirm(request, io, signal, maxAttempts);
+        return await renderConfirm(request, io, signal, maxAttempts);
       case "form":
-        return renderForm(request, io, signal, maxAttempts);
+        return await renderForm(request, io, signal, maxAttempts);
       case "elicitation":
         return cancelled("terminal dialog renderer does not handle native elicitation");
+      default:
+        return cancelled("terminal dialog renderer does not support this dialog kind");
     }
   } catch (error) {
     logCaughtError("terminal-dialog.renderTerminalUserDialog:97", error, () => error instanceof Error && error.name === "AbortError" ? "debug" : "warn", () => ({ requestId: request?.requestId }));

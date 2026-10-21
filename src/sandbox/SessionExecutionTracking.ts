@@ -1,9 +1,9 @@
 import { logCatch } from "../tool/catchLogging.js";
-import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
-import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.js";
+import { RuntimeObservation, type RuntimeCorrelation } from "../agent/runtime/observation/RuntimeObservation.js";
+import { RuntimeEntityStore, type EntityHistory } from "../agent/runtime/observation/EntityTracking.js";
 import { validateSessionExecutionModule } from "./SessionExecutionModule.js";
 import { randomUUID } from "node:crypto";
-import type { SessionExecutionHandle, SessionExecutionProvider } from "./SessionExecutionProvider.js";
+import type { SessionExecutionHandle, SessionExecutionProvider, TrustedSessionBinding } from "./SessionExecutionProvider.js";
 
 /** Experimental, process-local evidence. Never a durable commit receipt. */
 export type ExecutionEntityRecord = {
@@ -23,26 +23,33 @@ export type ExecutionEntityRecord = {
 export type ExecutionEntityHistory = {
   schemaVersion: 1;
   durability: "memory";
-  completeness: "process_local" | "truncated";
+  completeness: EntityHistory["completeness"];
+  reasons: string[];
   records: ExecutionEntityRecord[];
 };
+
+export type SessionExecutionTrackingScope = Pick<RuntimeCorrelation, "projectId" | "workspaceId" | "actorId">;
 
 /** One bounded observation buffer per Gateway; provider remains effect owner. */
 export class SessionExecutionTracking {
   readonly store: RuntimeEntityStore;
   private readonly observation: RuntimeObservation;
 
-  constructor(capacityOrStore: number | RuntimeEntityStore = 1024) {
-    this.store = typeof capacityOrStore === "number" ? new RuntimeEntityStore(capacityOrStore) : capacityOrStore;
-    this.observation = new RuntimeObservation({}, this.store);
+  constructor(store: RuntimeEntityStore, trustedScope: SessionExecutionTrackingScope = {}) {
+    if (!store) throw new Error("Session execution tracking requires a shared entity store");
+    this.store = store;
+    this.observation = new RuntimeObservation({
+      projectId: trustedScope.projectId, workspaceId: trustedScope.workspaceId, actorId: trustedScope.actorId,
+    }, this.store);
   }
 
   /** Compatibility projection; there is no module-local record buffer. */
-  query(sessionKey: string): ExecutionEntityHistory {
-    const history = this.store.query({ sessionId: sessionKey, entityType: "session.execution" });
+  query(sessionKey: string, projectId?: string): ExecutionEntityHistory {
+    const history = this.store.query({ projectId, sessionId: sessionKey, entityType: "session.execution" });
     return {
       schemaVersion: 1, durability: "memory",
-      completeness: history.completeness === "incomplete" ? "truncated" : "process_local",
+      completeness: history.completeness,
+      reasons: [...history.reasons],
       records: history.records.map((record) => {
         const identity = record.data.identity as Pick<ExecutionEntityRecord, "entityId" | "sessionKey" | "generation" | "providerId">;
         const change = record.data.entityChange as { action: ExecutionEntityRecord["operation"]; phase: ExecutionEntityRecord["phase"] };
@@ -53,32 +60,49 @@ export class SessionExecutionTracking {
     };
   }
 
-  wrap(provider: SessionExecutionProvider): SessionExecutionProvider {
+  wrap(provider: SessionExecutionProvider,
+    resolveTrustedScope?: (binding: TrustedSessionBinding) => SessionExecutionTrackingScope | undefined,
+  ): SessionExecutionProvider {
     validateSessionExecutionModule(provider);
     return {
       id: provider.id,
       contractVersion: provider.contractVersion,
       probe: () => provider.probe(),
       dispose: () => provider.dispose(),
+      ...(provider.getForkCapabilities ? { getForkCapabilities: (source?: TrustedSessionBinding) => provider.getForkCapabilities!(source) } : {}),
       ...(provider.forkSession ? { forkSession: (input: Parameters<NonNullable<SessionExecutionProvider["forkSession"]>>[0]) => provider.forkSession!(input) } : {}),
       ...(provider.deleteSessionStorage ? { deleteSessionStorage: (key: string) => provider.deleteSessionStorage!(key) } : {}),
       createSession: async (binding) => {
+        let root = this.observation;
+        if (resolveTrustedScope) {
+          let scope: SessionExecutionTrackingScope | undefined;
+          try { scope = resolveTrustedScope(binding); }
+          catch (error) {
+            logCatch("warn", "sandbox.SessionExecutionTracking.resolveTrustedScope", error, {
+              sessionKey: binding.sessionKey, generation: binding.generation, providerId: provider.id,
+            });
+          }
+          root = new RuntimeObservation({
+            projectId: scope?.projectId, workspaceId: scope?.workspaceId, actorId: scope?.actorId,
+          }, this.store);
+        }
         const identity = {
           entityId: randomUUID(), sessionKey: binding.sessionKey,
           generation: binding.generation, providerId: provider.id,
         };
-        const handle = await this.observe(identity, "create", () => provider.createSession(binding));
+        const handle = await this.observe(root, identity, "create", () => provider.createSession(binding));
         let disposal: Promise<void> | undefined;
         return {
           ...handle,
-          stop: (reason: string) => this.observe(identity, "stop", () => handle.stop(reason)),
-          dispose: () => disposal ??= this.observe(identity, "dispose", () => handle.dispose()),
+          stop: (reason: string) => this.observe(root, identity, "stop", () => handle.stop(reason)),
+          dispose: () => disposal ??= this.observe(root, identity, "dispose", () => handle.dispose()),
         } satisfies SessionExecutionHandle;
       },
     };
   }
 
   private async observe<T>(
+    root: RuntimeObservation,
     identity: Pick<ExecutionEntityRecord, "entityId" | "sessionKey" | "generation" | "providerId">,
     operation: ExecutionEntityRecord["operation"],
     invoke: () => Promise<T>,
@@ -86,9 +110,9 @@ export class SessionExecutionTracking {
     const operationId = randomUUID();
     const current = RuntimeObservation.current();
     const observation = current
-      ? this.observation.remote(current.correlation, { sessionId: identity.sessionKey, operationId,
+      ? root.remote(current.correlation, { sessionId: identity.sessionKey, operationId,
           parentOperationId: current.correlation.operationId })
-      : this.observation.child({ sessionId: identity.sessionKey, operationId });
+      : root.child({ sessionId: identity.sessionKey, operationId });
     const append = (phase: ExecutionEntityRecord["phase"]) => {
       observation.record("lifecycle", "entity.lifecycle", { identity, entityChange: {
         entity: { type: "session.execution", id: identity.entityId, owner: "session-execution-provider",

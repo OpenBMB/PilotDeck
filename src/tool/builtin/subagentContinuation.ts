@@ -16,6 +16,14 @@ export type SubagentContinuationAdmission = {
 };
 
 export type SubagentStartPortRequest = {
+  operationDeadline?: string;
+  timeoutMs?: number;
+  requestId?: string;
+  requestScope?: {
+    turnId: string;
+    runId?: string;
+    operationId?: string;
+  };
   label: string;
   definitionId?: string;
   prompt: string;
@@ -23,6 +31,8 @@ export type SubagentStartPortRequest = {
 };
 
 export type SubagentFollowupPortRequest = {
+  operationDeadline?: string;
+  timeoutMs?: number;
   childSessionId: string;
   message: string;
   abortSignal?: AbortSignal;
@@ -77,10 +87,20 @@ export function createSubagentContinuationTool(
     execute: async (input, context) => {
       const definitionId = input.subagent_type ?? "general-purpose";
       const admission = await port.start({
+        ...(context.currentToolCallId === undefined ? {} : {
+          requestId: context.currentToolCallId,
+          requestScope: {
+            turnId: context.turnId,
+            ...(context.execution?.runId === undefined ? {} : { runId: context.execution.runId }),
+            ...(context.execution?.operationId === undefined ? {} : { operationId: context.execution.operationId }),
+          },
+        }),
         label: input.description,
         definitionId,
         prompt: input.prompt,
         abortSignal: context.abortSignal,
+        ...(context.operationDeadline === undefined ? {} : { operationDeadline: context.operationDeadline }),
+        ...(context.subagentTimeoutMs === undefined ? {} : { timeoutMs: context.subagentTimeoutMs }),
       });
       return admissionOutput(admission);
     },
@@ -125,6 +145,8 @@ export function createSendMessageTool(
         childSessionId: input.subagent_id,
         message: input.message,
         abortSignal: context.abortSignal,
+        ...(context.operationDeadline === undefined ? {} : { operationDeadline: context.operationDeadline }),
+        ...(context.subagentTimeoutMs === undefined ? {} : { timeoutMs: context.subagentTimeoutMs }),
       });
       return admissionOutput(admission);
     },

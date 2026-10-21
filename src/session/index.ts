@@ -51,6 +51,7 @@ export {
   type CreateProjectSessionForkPortOptions,
   type ProjectSessionForkInput,
   type ProjectSessionForkPort,
+  type ProjectSessionForkResult,
 } from "./fork/index.js";
 export {
   createProjectSessionReplacementPort,

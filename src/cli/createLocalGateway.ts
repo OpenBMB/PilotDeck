@@ -1,5 +1,9 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.js";
+import { createStoredRuntimeObservation } from "../agent/runtime/observation/TraceStore.js";
+import { createEntityQuery, type EntityQueryAuthorizer } from "../composition/entityQuery.js";
+import { createSessionEntitySource } from "../session/events/SessionEntitySource.js";
+import { createModelStatsEntitySource } from "../router/stats/ModelStatsEntitySource.js";
 import { SessionExecutionTracking } from "../sandbox/SessionExecutionTracking.js";
 import { randomUUID } from "node:crypto";
 import {
@@ -10,9 +14,10 @@ import {
   stat as statAsync,
   mkdtemp,
 } from "node:fs/promises";
-import { resolve, join as joinPath } from "node:path";
+import { resolve, join as joinPath, isAbsolute, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { SessionConfigOverrides } from "../always-on/runtime/SessionConfigOverrides.js";
+import { readAgentProjectSessionPersistence } from "../session/storage/ProjectSessionStorage.js";
 import type { AlwaysOnControlPort } from "../always-on/protocol/AlwaysOnControlPort.js";
 import {
   type AgentRuntimeConfig,
@@ -179,6 +184,8 @@ import {
 } from "./GatewaySubagentRuntimeBundle.js";
 
 export type CreateLocalGatewayOptions = {
+  /** Host authorization for entity queries outside the boot project. Never a wire callback. */
+  entityQueryAuthorizer?: EntityQueryAuthorizer;
   projectRoot?: string;
   pilotHome?: string;
   /** Injected host clock for deterministic lifecycle and retention tests. */
@@ -570,6 +577,10 @@ export function resolveBrowserUseOutputDir(input: {
 }
 
 export type CreateLocalGatewayResult = {
+  prepareAcpSession: (input: import("./ProjectRuntimeRegistry.js").AcpSessionPreparationInput & {
+    workspaceCwd: string;
+    channelKey: import("../gateway/protocol/types.js").GatewayChannelKey;
+  }) => Promise<import("./ProjectRuntimeRegistry.js").AcpSessionPreparationResult>;
   gateway: Gateway;
   sopControl: StaffDeckSopControlPlane;
   configStore: PilotConfigStore;
@@ -601,9 +612,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   options = { ...options, requiredSessionExecutionCapabilities: Object.freeze([...(options.requiredSessionExecutionCapabilities ?? [])]) };
   const entityStore = new RuntimeEntityStore();
   const executionTracking = options.sessionExecutionProvider ? new SessionExecutionTracking(entityStore) : undefined;
-  if (executionTracking && options.sessionExecutionProvider) {
-    options = { ...options, sessionExecutionProvider: executionTracking.wrap(options.sessionExecutionProvider) };
-  }
   if (options.nativeArchiveRetentionMs !== undefined
     && (!Number.isSafeInteger(options.nativeArchiveRetentionMs) || options.nativeArchiveRetentionMs <= 0)) {
     throw new TypeError("nativeArchiveRetentionMs must be a positive safe integer.");
@@ -759,6 +767,11 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       options.modelInvocationProviderFactory ?? options.__testModelInvocationProviderFactory,
     executionWorldBundleFactory: options.executionWorldBundleFactory ?? options.__testExecutionWorldBundleFactory,
     sessionExecutionProvider: options.sessionExecutionProvider,
+    sessionExecutionProviderForProject: executionTracking ? (provider, trustedProjectRoot) => executionTracking.wrap(provider,
+      () => ({ projectId: trustedProjectRoot, workspaceId: resolveProjectStorageId(trustedProjectRoot, pilotHome) })) : undefined,
+    entityObservationSink: entityStore,
+    entityObservationScopeForProject: trustedProjectRoot => ({ projectId: trustedProjectRoot,
+      workspaceId: resolveProjectStorageId(trustedProjectRoot, pilotHome) }),
     sessionExecutionStorageRoot: options.sessionExecutionStorageRoot,
     sessionIsolationPolicy: options.sessionIsolationPolicy,
     requiredSessionExecutionCapabilities: options.requiredSessionExecutionCapabilities,
@@ -882,6 +895,26 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     attachmentPort,
     uploadLifecycle: options.uploadLifecycle,
   });
+  const validateSessionPreparation = async (
+    input: import("../gateway/protocol/types.js").GatewayPrepareSessionInput,
+  ): Promise<import("../gateway/protocol/types.js").GatewayPrepareSessionInput> => {
+    const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
+    const workspaceCwd = input.workspaceCwd ?? projectKey;
+    if (!isAbsolute(workspaceCwd)) throw new DialogGatewayError("INVALID_CWD", "workspaceCwd must be absolute.");
+    const root = await realpath(projectKey);
+    const cwd = await realpath(workspaceCwd);
+    const inside = relative(root, cwd);
+    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside) || !(await statAsync(cwd)).isDirectory()) {
+      throw new DialogGatewayError("INVALID_CWD", "workspaceCwd is outside the bound project.");
+    }
+    if (options.nativeSessionStorage) {
+      throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "New-session validation requires a read-side capability for the selected native layout.");
+    }
+    const history = await readAgentProjectSessionPersistence({ projectRoot: projectKey, pilotHome,
+      sessionId: input.sessionKey, storageProvider: sessionDataPlane.persistence });
+    if (history.entries.length > 0) throw new DialogGatewayError("SESSION_BUSY", "Preparation requires a session without durable history.");
+    return { ...input, projectKey, workspaceCwd: cwd };
+  };
   const sessionWriteCoordinator = new ProjectSessionWriteCoordinator();
   const sessionModels = new GatewaySessionModelBundle({
     fallbackProjectKey: fallbackProjectRoot,
@@ -903,7 +936,11 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         const policy = options.sessionIsolationPolicy ?? { network: "deny" as const };
         const source = await nextSessionExecutionBinding(options.sessionExecutionStorageRoot, sourceSessionKey, policy);
         const target = await nextSessionExecutionBinding(options.sessionExecutionStorageRoot, targetSessionKey, policy);
-        return options.sessionExecutionProvider!.forkSession({ source, target });
+        const declaration = options.sessionExecutionProvider!.getForkCapabilities?.(source);
+        const capabilities = declaration ? structuredClone(declaration) : undefined;
+        const transaction = await options.sessionExecutionProvider!.forkSession({ source, target });
+        return { commit: () => transaction.commit(), rollback: () => transaction.rollback(),
+          ...(capabilities ? { capabilities } : {}) };
       },
     } : {}),
     fallbackProjectRoot,
@@ -1052,8 +1089,42 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   };
 
   const gateway = new InProcessGateway(router, {
+    createTurnObservation: input => {
+      const trustedProjectRoot = registry.resolve(input.projectKey).projectRoot;
+      return createStoredRuntimeObservation(invocationStorageConfig,
+        { workspaceId: resolveProjectStorageId(trustedProjectRoot, pilotHome), sessionId: input.sessionKey, turnId: input.runId },
+        { projectId: trustedProjectRoot, runId: input.runId, operationId: input.runId },
+        env.PILOTDECK_RUNTIME_TRACE_MODE === "snapshot" ? "snapshot" : "correlation", entityStore);
+    },
+    entityQueryContractVersion: 2,
     deferReplacementFinalizationUntilDrained: true,
-    entitiesQuery: async (query) => entityStore.query(query),
+    entitiesQuery: createEntityQuery({
+      authorize: options.entityQueryAuthorizer ?? (async query => {
+        const boundProject = projectRoot ?? fallbackProjectRoot;
+        if (!boundProject) throw new DialogGatewayError("ENTITY_SCOPE_DENIED", "Entity host project is unbound.");
+        const boot = await dialog.projects.resolveProjectKey(boundProject);
+        if (query.projectId !== boot) throw new DialogGatewayError("ENTITY_SCOPE_DENIED", "Entity project is outside the host binding.");
+        return { projectId: query.projectId!, sessionId: query.sessionId };
+      }),
+      resolve: async scope => {
+        const source = createSessionEntitySource({ scope, durability: "durable", reader: { read: async () => {
+          const storage = registry.createPersistentSessionStorage(scope.projectId, scope.sessionId, now);
+          let failed = false;
+          try { return await storage.persistence.load(); }
+          catch (error) { failed = true; logCaughtError("entity_query.native_read", error); throw error; }
+          finally {
+            try { await storage.dispose(); }
+            catch (error) {
+              logCaughtError("entity_query.native_dispose", error);
+              if (!failed) throw error;
+            }
+          }
+        } } });
+        const runtime = registry.resolve(scope.projectId);
+        return [source, entityStore.source(scope), createModelStatsEntitySource({ scope,
+          projectRoot: runtime.projectRoot, collector: runtime.router.stats })];
+      },
+    }),
     ...(executionTracking ? { executionEntitiesQuery: async ({ sessionKey }: { sessionKey: string }) => executionTracking.query(sessionKey) } : {}),
     invocationLogSink,
     storageConfigVersion: invocationStorageConfig?.storageConfigVersion,
@@ -1458,7 +1529,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     },
     async recoverUserDialog(input) {
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
-      return registry.recoverUserDialogForSdk(projectKey, input);
+      return registry.recoverUserDialogReceiptForSdk(projectKey, input);
     },
     async listHostedUserDialogs(input) {
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
@@ -1510,6 +1581,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       } catch (error) { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway:1498", error, "warn", () => ({ sessionId: input?.sessionKey })); await lease.release(); throw error; }
     },
     setSessionCwd: (sessionKey, cwd) => registry.setSessionCwd(sessionKey, cwd),
+    validateSessionPreparation,
     readSessionMessages: (input) => sessionHistory.readSessionMessages(input),
     readSubagentMessages: (input) => sessionHistory.readSubagentMessages(input),
     forkSession: (input) => sessionHistory.forkSession(input),
@@ -1536,6 +1608,11 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const lifecycle = bootResources.commit({ gateway });
   return {
     gateway,
+    prepareAcpSession: async input => {
+      const preparedInput = await validateSessionPreparation(input);
+      return registry.prepareAcpSession({ ...input, projectKey: preparedInput.projectKey },
+        () => gateway.prepareSession(preparedInput));
+    },
     sopControl,
     configStore,
     registry,

@@ -94,6 +94,7 @@ export type SessionInteractionBundleOptions = {
  * durable interaction audit. Those state owners remain unchanged.
  */
 export class SessionInteractionBundle {
+  readonly hasGatewayPermissionAnswerer: boolean;
   readonly moduleAssemblyRecords: readonly ModuleAssemblyRecord[];
   readonly policy: InteractionPolicy;
   readonly deadlinePolicy: InteractionDeadlinePolicy;
@@ -123,6 +124,7 @@ export class SessionInteractionBundle {
       && options.profile.permissionProvider === "gateway"
       && options.canPrompt,
     );
+    this.hasGatewayPermissionAnswerer = hasGatewayPermissionAnswerer;
     this.permission = createProfiledPermissionDecisionPort(new PermissionRuntime(), {
       policy: this.policy,
       mode: options.profile.policyMode,

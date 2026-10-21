@@ -53,7 +53,7 @@ export function createLoopComposition(config: AgentRuntimeConfig, capabilities: 
     requestPolicy: capabilities.requestPolicy, contextPreparation: capabilities.contextPreparation,
     model: capabilities.model, modelState: modelReads, lifecycle, events: capabilities.events,
   });
-  const preparation = new AgentLoopRequestPreparation(requests, capabilities.model.metadata, capabilities.model.execution, lifecycle);
+  const preparation = new AgentLoopRequestPreparation(requests, capabilities.model.metadata, capabilities.model.execution, lifecycle, config.requestMaxOutputTokens);
   const modelPolicy = enhanced ? Object.freeze(Object.fromEntries([
     "currentMaxOutputTokens", "currentMaxContextTokens", "preRoutingMaxContextTokens", "getReservedOutputTokens",
     "getModelTokenLimits", "budgetCalibrationFor", "applyTokenCapsToRequest", "updateTokenCaps", "clearCalibration", "recordTokenCalibration",

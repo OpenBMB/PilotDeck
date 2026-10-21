@@ -9,6 +9,8 @@ export type ProjectSessionForkInput = {
   pilotHome: string;
   sourceSessionId: string;
   targetSessionId: string;
+  /** Original logical cut, excluding later closure facts carried only for validity. */
+  sourcePosition?: { readonly entryId: string; readonly sequence: number };
   /** Target-session entries, including the fork metadata entry. */
   entries: readonly AgentTranscriptEntry[];
   /** Host execution-storage retargeting for copied child transcript references. */
@@ -22,8 +24,26 @@ export type ProjectSessionForkInput = {
  * persistence provider owns writing the target stream, any auxiliary artifact
  * transfer, and publication/cleanup semantics for its own backend.
  */
+export type ProjectSessionForkResult = {
+  /** Each owner reports its own recovery; auxiliary copying proves none of these. */
+  recovery?: {
+    history: { status: "restored" | "unavailable"; entryId?: string; sequence?: number; reason?: string };
+    plugins: { status: "restored" | "unavailable"; entryId?: string; sequence?: number; reason?: string };
+    files: { status: "current" | "unavailable"; reason?: string };
+    world: { status: "unavailable"; reason?: string };
+  };
+  auxiliary: {
+    completeness: "complete" | "incomplete";
+    scopes: readonly {
+      scope: "tool-results" | "file-history" | "subagents";
+      status: "copied" | "absent" | "unavailable" | "failed";
+      reason?: string;
+    }[];
+  };
+};
+
 export type ProjectSessionForkPort = {
-  fork(input: ProjectSessionForkInput): Promise<void>;
+  fork(input: ProjectSessionForkInput): Promise<void | ProjectSessionForkResult>;
 };
 
 export type CreateProjectSessionForkPortOptions = {

@@ -303,6 +303,9 @@ export class GatewayWsConnection {
       case "entities_query":
         if (this.options.gateway.entitiesQuery) return this.options.gateway.entitiesQuery(frame.params as never);
         return Promise.reject(Object.assign(new Error("entities_query is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));
+      case "entities_query_v2":
+        if (this.options.gateway.entitiesQueryV2) return this.options.gateway.entitiesQueryV2(frame.params as never);
+        return Promise.reject(Object.assign(new Error("entities_query_v2 is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));
       case "execution_entities_query":
         if (this.options.gateway.executionEntitiesQuery) return this.options.gateway.executionEntitiesQuery(frame.params as never);
         return Promise.reject(Object.assign(new Error("execution_entities_query is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));

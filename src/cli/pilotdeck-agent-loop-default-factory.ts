@@ -122,6 +122,11 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
   const bypassAvailable = permissionContextInput.bypassAvailable === true;
   const runMode = parseAgentRunMode(agent.runMode ?? payload.runMode);
   const subagentModel = asSubagentModel(agent.subagentModel ?? payload.subagentModel);
+  const requestMaxOutputTokens = agent.requestMaxOutputTokens;
+  if (requestMaxOutputTokens !== undefined
+    && (typeof requestMaxOutputTokens !== "number" || !Number.isSafeInteger(requestMaxOutputTokens) || requestMaxOutputTokens <= 0)) {
+    throw new TypeError("requestMaxOutputTokens must be a positive safe integer.");
+  }
   const config: AgentRuntimeConfig = {
     agentLoop: parseLoopPluginConfig(agent.agentLoop),
     provider: String(agent.provider ?? payload.provider ?? "default"),
@@ -134,6 +139,7 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
     planModeInstructions: asString(agent.planModeInstructions ?? payload.planModeInstructions),
     runtimeContextSurface: resolveRuntimeContextSurface(agent.runtimeContextSurface),
     maxOutputTokens: asPositiveInteger(agent.maxOutputTokens ?? payload.maxOutputTokens),
+    ...(requestMaxOutputTokens === undefined ? {} : { requestMaxOutputTokens }),
     maxContextTokens: asPositiveInteger(agent.maxContextTokens ?? payload.maxContextTokens),
     thinking: asThinkingConfig(agent.thinking ?? payload.thinking),
     toolChoice: asToolChoice(agent.toolChoice ?? payload.toolChoice),

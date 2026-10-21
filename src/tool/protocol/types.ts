@@ -67,6 +67,7 @@ export type PilotDeckSubagentForkApi = {
     subagentId: string;
     toolCallId?: string;
     timeoutMs?: number;
+    operationDeadline?: string;
   }): Promise<{ taskId: string }>;
   fork(args: {
     definitionId: string;
@@ -75,6 +76,7 @@ export type PilotDeckSubagentForkApi = {
     toolCallId?: string;
     abortSignal?: AbortSignal;
     timeoutMs?: number;
+    operationDeadline?: string;
   }): Promise<{
     markdown: string;
     usage: CanonicalUsage;
@@ -276,6 +278,8 @@ export type PilotDeckToolRuntimeContext = {
   cwd: string;
   abortSignal?: AbortSignal;
   subagentTimeoutMs?: number;
+  /** Absolute deadline inherited from the trusted parent operation. */
+  operationDeadline?: string;
   /** The tool call ID assigned by the model for the current invocation. */
   currentToolCallId?: string;
   /**

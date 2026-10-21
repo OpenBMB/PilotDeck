@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { AgentInput, AgentSubmitOptions } from "../protocol/input.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
@@ -13,6 +14,7 @@ import {
   type ContinuableSubagentDescriptorData,
 } from "./SubagentDescriptor.js";
 import { logLoopCatch } from "../loop/catchLogging.js";
+import { assertSubagentDeadline, earliestSubagentDeadline, subagentDeadlineAbort, subagentTimeoutDeadline } from "./SubagentDeadline.js";
 
 export type SubagentContinuationManagerState = "active" | "draining" | "disposed";
 
@@ -54,6 +56,10 @@ export type SubagentContinuationHost = {
 };
 
 export type StartContinuableSubagentRequest = {
+  operationDeadline?: string;
+  timeoutMs?: number;
+  requestId?: string;
+  requestScope?: { turnId: string; runId?: string; operationId?: string };
   provider: string;
   label: string;
   childSessionId?: string;
@@ -67,6 +73,8 @@ export type StartContinuableSubagentRequest = {
 };
 
 export type FollowupContinuableSubagentRequest = {
+  operationDeadline?: string;
+  timeoutMs?: number;
   childSessionId: string;
   parent: AgentHandle;
   input: AgentInput;
@@ -113,6 +121,9 @@ type Activation = {
   provider: string;
   providerGeneration?: number;
   handle: AgentHandle;
+  definitionMaxTurns: number | null;
+  operationDeadline?: string;
+  deadlineAbort?: ReturnType<typeof subagentDeadlineAbort>;
   /** Direct continuation children owned by this live activation. */
   ownedChildren: Set<string>;
   /** Parent activation, when the direct parent is itself continuable. */
@@ -123,9 +134,22 @@ type Activation = {
   wake?: Deferred<void>;
   /** Whether the caller received an accepted message id for this activation. */
   announced?: boolean;
+  admission?: ContinuableSubagentAdmission;
   /** Removes the teardown propagation hook after the activation is released. */
   removeDisposeStartListener?: () => void;
   disposal?: Promise<void>;
+};
+
+type StartRecord = {
+  input: unknown;
+  admission: Promise<ContinuableSubagentAdmission>;
+};
+
+type SubagentResultReference = {
+  childSessionId: string;
+  turnId: string;
+  entryId: string;
+  sequence: number;
 };
 
 /**
@@ -137,6 +161,7 @@ export class SubagentContinuationManager {
   private readonly activations = new Map<string, Activation>();
   private readonly transactions = new Set<Promise<unknown>>();
   private readonly locks = new ChildOperationLock();
+  private starts = new WeakMap<AgentHandle, Map<string, StartRecord>>();
   private disposePromise?: Promise<void>;
 
   constructor(private readonly options: SubagentContinuationManagerOptions) {}
@@ -173,6 +198,38 @@ export class SubagentContinuationManager {
 
   async start(request: StartContinuableSubagentRequest): Promise<ContinuableSubagentAdmission> {
     this.assertActive("start a continuable subagent");
+    this.authorizeLiveParent(request.parent);
+    const stable = snapshotStartRequest(request);
+    const input = structuredClone(startPayload(stable));
+    stable.operationDeadline = earliestSubagentDeadline(stable.operationDeadline,
+      this.parentDeadline(request.parent), stable.submitOptions?.execution?.operationDeadline,
+      subagentTimeoutDeadline(stable.timeoutMs), subagentTimeoutDeadline(stable.parentConfig.subagentTimeoutMs));
+    assertSubagentDeadline(stable.operationDeadline);
+    if (request.requestId === undefined) return this.startChild(stable);
+    const requestId = requireId(request.requestId, "requestId");
+    if (!stable.requestScope) throw new Error("Continuable start requestId requires a call scope.");
+    requireId(stable.requestScope.turnId, "requestScope.turnId");
+    const key = JSON.stringify([stable.requestScope.turnId, stable.requestScope.runId,
+      stable.requestScope.operationId, requestId]);
+    let records = this.starts.get(request.parent);
+    if (!records) {
+      records = new Map();
+      this.starts.set(request.parent, records);
+      request.parent.addDisposeStartListener?.(() => { this.starts.delete(request.parent); });
+    }
+    const prior = records.get(key);
+    if (prior) {
+      if (!isDeepStrictEqual(prior.input, input)) throw new Error("Continuable start request payload conflict.");
+      return structuredClone(await prior.admission);
+    }
+    // Reserve before provider/host work can yield or reenter this manager.
+    const admission = Promise.resolve().then(() => this.startChild(stable));
+    records.set(key, { input, admission });
+    return structuredClone(await admission);
+  }
+
+  private async startChild(request: StartContinuableSubagentRequest): Promise<ContinuableSubagentAdmission> {
+    this.assertActive("start a continuable subagent");
     const childSessionId = requireId(
       request.childSessionId ?? this.options.uuid?.() ?? randomUUID(),
       "childSessionId",
@@ -184,6 +241,8 @@ export class SubagentContinuationManager {
     const provider = requireId(request.provider, "provider").trim();
     const agentProvider = request.parentConfig.subagentModel?.provider ?? request.parentConfig.provider;
     const agentModel = request.parentConfig.subagentModel?.model ?? request.parentConfig.model;
+    const definitionMaxTurns = request.definition.maxTurns ?? null;
+    const maxTurns = childRunMaxTurns(definitionMaxTurns, request.submitOptions?.maxTurns);
     const descriptor = snapshotSubagentDescriptor({
       mode: "continuable",
       provider,
@@ -192,9 +251,13 @@ export class SubagentContinuationManager {
       label: request.label,
       agentProvider,
       agentModel,
+      definitionMaxTurns,
+      ...(request.operationDeadline === undefined ? {} : { operationDeadline: request.operationDeadline }),
     });
     const itemId = this.nextId();
     const turnId = this.nextId();
+    const abort = subagentDeadlineAbort(request.abortSignal, request.operationDeadline);
+    request = { ...request, abortSignal: abort.signal };
     return this.runTransaction(() => this.locks.run(childSessionId, async () => {
       this.assertActive("start a continuable subagent");
       this.authorizeLiveParent(request.parent);
@@ -202,6 +265,7 @@ export class SubagentContinuationManager {
         throw new Error(`Continuable subagent already exists: ${childSessionId}`);
       }
       throwIfAborted(request.abortSignal, "continuable subagent start");
+      assertSubagentDeadline(request.operationDeadline);
       const prepared = await this.options.providers.prepareContinuable(provider, {
         subagentSessionId: childSessionId,
         parentSessionId,
@@ -213,6 +277,7 @@ export class SubagentContinuationManager {
       this.assertActive("materialize a continuable subagent");
       throwIfAborted(request.abortSignal, "continuable subagent start");
       this.authorizeLiveParent(request.parent);
+      assertSubagentDeadline(request.operationDeadline);
 
       let handle: AgentHandle | undefined;
       try {
@@ -232,6 +297,7 @@ export class SubagentContinuationManager {
         this.assertActive("publish a continuable subagent");
         throwIfAborted(request.abortSignal, "continuable subagent start");
         this.authorizeLiveParent(request.parent);
+        assertSubagentDeadline(request.operationDeadline);
         if (this.activations.has(childSessionId)) {
           throw new Error(`Continuable subagent already exists: ${childSessionId}`);
         }
@@ -241,10 +307,12 @@ export class SubagentContinuationManager {
           provider: prepared.provider,
           providerGeneration: prepared.generation,
           handle,
+          definitionMaxTurns,
           ownedChildren: new Set(),
         };
         this.activations.set(childSessionId, activation);
         this.acquireOwnership(activation);
+        this.narrowDeadline(activation, request.operationDeadline);
         if (typeof handle.addDisposeStartListener === "function") {
           activation.removeDisposeStartListener = handle.addDisposeStartListener(() =>
             this.drainDescendants(childHandle, "parent_agent_disposed"));
@@ -253,16 +321,21 @@ export class SubagentContinuationManager {
         this.authorizeLiveParent(request.parent);
         const accepted = await handle.followup(request.input, {
           ...request.submitOptions,
+          ...(request.operationDeadline === undefined ? {} : { execution: {
+            ...request.submitOptions?.execution, runId: request.submitOptions?.execution?.runId ?? `${turnId}:run`,
+            operationDeadline: request.operationDeadline,
+          } }),
+          ...(maxTurns === undefined ? {} : { maxTurns }),
           itemId,
           turnId,
           abortSignal: request.abortSignal,
-          authorizeAdmission: () => this.authorizeActivationParent(
-            activation,
-            request.parent,
-            childSessionId,
-          ),
+          authorizeAdmission: () => {
+            assertSubagentDeadline(activation.operationDeadline);
+            this.authorizeActivationParent(activation, request.parent, childSessionId);
+          },
         });
         activation.announced = true;
+        activation.admission = { childSessionId, ...accepted };
         this.watchSettlement(activation);
         return { childSessionId, ...accepted };
       } catch (error) {
@@ -277,16 +350,27 @@ export class SubagentContinuationManager {
         }
         throw error;
       }
-    }));
+    })).finally(() => abort.dispose());
   }
 
   async followup(request: FollowupContinuableSubagentRequest): Promise<ContinuableSubagentAdmission> {
     this.assertActive("follow up a continuable subagent");
     const childSessionId = requireId(request.childSessionId, "childSessionId");
     this.authorizeLiveParent(request.parent);
+    request = { ...request, input: structuredClone(request.input),
+      submitOptions: request.submitOptions && { ...request.submitOptions,
+        ...(request.submitOptions.execution === undefined ? {} : { execution: { ...request.submitOptions.execution } }),
+      },
+      operationDeadline: earliestSubagentDeadline(request.operationDeadline,
+        this.parentDeadline(request.parent), request.submitOptions?.execution?.operationDeadline, subagentTimeoutDeadline(request.timeoutMs)),
+    };
+    assertSubagentDeadline(request.operationDeadline);
+    const abort = subagentDeadlineAbort(request.abortSignal, request.operationDeadline);
+    request = { ...request, abortSignal: abort.signal };
     return this.runTransaction(() => this.locks.run(childSessionId, async () => {
       this.assertActive("follow up a continuable subagent");
       throwIfAborted(request.abortSignal, "continuable subagent follow-up");
+      assertSubagentDeadline(request.operationDeadline);
       this.authorizeLiveParent(request.parent);
       const activation = this.activations.get(childSessionId);
       if (!activation) return this.coldResume(request, childSessionId);
@@ -299,7 +383,7 @@ export class SubagentContinuationManager {
       }
       const accepted = await this.admit(activation.handle, request);
       return { childSessionId, ...accepted };
-    }));
+    })).finally(() => abort.dispose());
   }
 
   async disposeChild(childSessionId: string, reason = "continuable_subagent_disposed"): Promise<boolean> {
@@ -351,6 +435,7 @@ export class SubagentContinuationManager {
       ),
     );
     this.managerState = "disposed";
+    this.starts = new WeakMap();
     const errors = results
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
@@ -370,6 +455,8 @@ export class SubagentContinuationManager {
   }
 
   private async finishActivationDisposal(activation: Activation, reason: string): Promise<void> {
+    activation.deadlineAbort?.dispose();
+    activation.deadlineAbort = undefined;
     const childDisposals = [...activation.ownedChildren]
       .map((childSessionId) => this.activations.get(childSessionId))
       .filter((child): child is Activation => child !== undefined)
@@ -380,20 +467,13 @@ export class SubagentContinuationManager {
       if (result.status === "rejected") errors.push(result.reason);
     }
 
-    // Snapshot the terminal result while the child session's projections and
-    // storage are still live. AgentHandle.dispose() tears those resources down
-    // by design, so reading the session afterwards would turn a clean child
-    // completion into a spurious projection-disposed failure.
-    let terminal = terminalFor(activation.handle, errors[0]);
-    let disposalError: unknown;
     try {
       await activation.handle.dispose(reason);
     } catch (error) {
       logLoopCatch("continuable-subagent:dispose", error, "warn", { sessionId: activation.childSessionId });
-      disposalError = error;
       errors.push(error);
-      terminal = terminalFor(activation.handle, disposalError);
     }
+    const terminal = await this.readTerminal(activation);
 
     // Keep the activation's ownership edge until after the parent notice is
     // admitted. Otherwise the parent's watcher could observe itself childless
@@ -518,26 +598,55 @@ export class SubagentContinuationManager {
 
   private async notifySettlement(
     activation: Activation,
-    terminal: { state: ContinuableSubagentTerminalState; detail?: string },
+    terminal: { state: ContinuableSubagentTerminalState; reference?: SubagentResultReference },
   ): Promise<void> {
     // A failed pre-admission materialization never returned an id and therefore
     // owes the parent no settlement notice.
     if (activation.disposal === undefined || !activation.announced) return;
     const parent = activation.parent;
     if (!this.isLiveParent(parent)) return;
-    const detail = terminal.detail ? ` (${terminal.detail})` : "";
-    const text = `Continuable subagent ${activation.childSessionId} settled: ${terminal.state}${detail}.`;
+    const text = `Continuable subagent ${activation.childSessionId} settled: ${terminal.state}.`;
     if (typeof parent.followup !== "function") return;
     // The durable parent admission must happen while this ownership edge still
     // exists. Releasing it first would let an idle continuable parent settle
     // and discard the notice in the enqueue microtask.
-    await parent.followup({ type: "text", text }).catch((error) => {
+    await parent.followup({ type: "text", text }, terminal.reference
+      ? { metadata: { subagentResultReference: terminal.reference } } : {}).catch((error) => {
       logLoopCatch("continuable-subagent:settlement-followup", error, "warn", {
         sessionId: parent.sessionId,
         childSessionId: activation.childSessionId,
       });
       return undefined;
     });
+  }
+
+  private async readTerminal(activation: Activation): Promise<{
+    state: ContinuableSubagentTerminalState; reference?: SubagentResultReference;
+  }> {
+    const admission = activation.admission;
+    if (!admission || !activation.announced) return { state: "unknown" };
+    try {
+      const { entries } = await this.options.host.inspect({
+        childSessionId: activation.childSessionId, parent: activation.parent,
+      });
+      const matches = entries.filter(entry => entry.type === "turn_result"
+        && (entry.turnId === admission.turnId || entry.result.turnId === admission.turnId));
+      if (matches.length !== 1) return { state: "unknown" };
+      const entry = matches[0]!;
+      if (entry.type !== "turn_result" || entry.sessionId !== activation.childSessionId
+        || entry.turnId !== admission.turnId || entry.result.sessionId !== activation.childSessionId
+        || entry.result.turnId !== admission.turnId || !entry.entryId?.trim()
+        || !Number.isSafeInteger(entry.sequence) || entry.sequence < 0) return { state: "unknown" };
+      const state = entry.result.type === "success" ? "completed"
+        : entry.result.type === "aborted" ? "aborted"
+        : entry.result.type === "error" || entry.result.type === "max_turns" ? "failed" : "unknown";
+      if (state === "unknown") return { state };
+      return { state, reference: { childSessionId: activation.childSessionId, turnId: admission.turnId,
+        entryId: entry.entryId, sequence: entry.sequence } };
+    } catch (error) {
+      logLoopCatch("continuable-subagent:terminal-inspect", error, "warn", { sessionId: activation.childSessionId });
+      return { state: "unknown" };
+    }
   }
 
   private async coldResume(
@@ -575,6 +684,16 @@ export class SubagentContinuationManager {
       throw new Error(`Continuable subagent is not resumable: ${childSessionId}`);
     }
     this.authorizeParent(descriptor.parentSessionId, parentSessionId, childSessionId);
+    if (descriptor.definitionMaxTurns === undefined) {
+      throw new Error(`Continuable subagent has no durable definition turn-limit capability: ${childSessionId}`);
+    }
+    childRunMaxTurns(descriptor.definitionMaxTurns, request.submitOptions?.maxTurns);
+    const operationDeadline = earliestSubagentDeadline(descriptor.operationDeadline, request.operationDeadline,
+      ...inspection.entries.flatMap(entry => entry.sessionId === childSessionId && entry.type === "agent_turn_enqueued"
+        ? [entry.submitOptions.execution?.operationDeadline] : []));
+    assertSubagentDeadline(operationDeadline);
+    const abort = subagentDeadlineAbort(request.abortSignal, operationDeadline);
+    request = { ...request, operationDeadline, abortSignal: abort.signal };
 
     let handle: AgentHandle | undefined;
     try {
@@ -587,6 +706,7 @@ export class SubagentContinuationManager {
       const childHandle = handle;
       this.assertActive("publish a cold-resumed continuable subagent");
       throwIfAborted(request.abortSignal, "continuable subagent cold resume");
+      assertSubagentDeadline(operationDeadline);
       this.authorizeLiveParent(request.parent);
       if (this.activations.has(childSessionId)) {
         throw new Error(`Continuable subagent already exists: ${childSessionId}`);
@@ -596,10 +716,12 @@ export class SubagentContinuationManager {
         parent: request.parent,
         provider: descriptor.provider,
         handle,
+        definitionMaxTurns: descriptor.definitionMaxTurns,
         ownedChildren: new Set(),
       };
       this.activations.set(childSessionId, activation);
       this.acquireOwnership(activation);
+      this.narrowDeadline(activation, operationDeadline);
       if (typeof handle.addDisposeStartListener === "function") {
         activation.removeDisposeStartListener = handle.addDisposeStartListener(() =>
           this.drainDescendants(childHandle, "parent_agent_disposed"));
@@ -619,6 +741,8 @@ export class SubagentContinuationManager {
         }
       }
       throw error;
+    } finally {
+      abort.dispose();
     }
   }
 
@@ -626,23 +750,59 @@ export class SubagentContinuationManager {
     handle: AgentHandle,
     request: FollowupContinuableSubagentRequest,
   ): Promise<{ itemId: string; turnId: string }> {
+    const activation = this.activations.get(request.childSessionId);
+    if (!activation || activation.handle !== handle) {
+      throw new Error(`Continuable subagent is not active: ${request.childSessionId}`);
+    }
+    const maxTurns = childRunMaxTurns(activation.definitionMaxTurns, request.submitOptions?.maxTurns);
+    this.narrowDeadline(activation, request.operationDeadline);
+    assertSubagentDeadline(activation.operationDeadline);
+    const itemId = this.nextId();
+    const turnId = this.nextId();
     return handle.followup(request.input, {
       ...request.submitOptions,
-      itemId: this.nextId(),
-      turnId: this.nextId(),
+      ...(maxTurns === undefined ? {} : { maxTurns }),
+      ...(activation.operationDeadline === undefined ? {} : { execution: {
+        ...request.submitOptions?.execution, runId: request.submitOptions?.execution?.runId ?? `${turnId}:run`,
+        operationDeadline: activation.operationDeadline,
+      } }),
+      itemId,
+      turnId,
       abortSignal: request.abortSignal,
       authorizeAdmission: () => {
         const activation = this.activations.get(request.childSessionId);
         if (!activation || activation.handle !== handle) {
           throw new Error(`Continuable subagent is not active: ${request.childSessionId}`);
         }
+        assertSubagentDeadline(activation.operationDeadline);
         this.authorizeActivationParent(activation, request.parent, request.childSessionId);
       },
     }).then((accepted) => {
       const activation = this.activations.get(request.childSessionId);
-      if (activation?.handle === handle) this.wake(activation);
+      if (activation?.handle === handle) {
+        activation.admission = { childSessionId: request.childSessionId, ...accepted };
+        this.wake(activation);
+      }
       return accepted;
     });
+  }
+
+  private narrowDeadline(activation: Activation, deadline: string | undefined): void {
+    const earliest = earliestSubagentDeadline(activation.operationDeadline, deadline);
+    assertSubagentDeadline(earliest);
+    if (earliest === activation.operationDeadline) return;
+    activation.deadlineAbort?.dispose();
+    activation.operationDeadline = earliest;
+    activation.deadlineAbort = subagentDeadlineAbort(undefined, earliest, () => {
+      void this.disposeActivation(activation, "subagent_deadline_exceeded").catch(error => {
+        logLoopCatch("continuable-subagent:deadline-dispose", error, "warn", { sessionId: activation.childSessionId });
+      });
+    });
+  }
+
+  private parentDeadline(parent: AgentHandle): string | undefined {
+    const activation = this.activations.get(parent.sessionId);
+    return activation?.handle === parent ? activation.operationDeadline : undefined;
   }
 
   private authorizeActivationParent(
@@ -765,25 +925,40 @@ function deferred(): Deferred<void> {
   return { promise, resolve, reject };
 }
 
-function terminalFor(
-  handle: AgentHandle,
-  disposalError: unknown,
-): { state: ContinuableSubagentTerminalState; detail?: string } {
-  if (disposalError !== undefined) {
-    return { state: "failed", detail: renderError(disposalError) };
+function childRunMaxTurns(definition: number | null, policy: number | undefined): number | undefined {
+  for (const value of [definition, policy]) {
+    if (value !== null && value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+      throw new TypeError("Subagent maxTurns must be a positive safe integer.");
+    }
   }
-  const status = handle.session.snapshot?.().status;
-  if (!status) return { state: "unknown" };
-  if (status === "aborted") return { state: "aborted" };
-  if (status === "failed") return { state: "failed" };
-  return status === "idle" ? { state: "completed" } : { state: "unknown" };
+  if (definition === null) return policy;
+  return policy === undefined ? definition : Math.min(definition, policy);
 }
 
-function renderError(error: unknown): string {
-  try {
-    return error instanceof Error ? error.message : String(error);
-  } catch (failure) {
-    logLoopCatch("continuable-subagent:render-error", failure, "debug");
-    return "unrenderable disposal error";
-  }
+function snapshotStartRequest(request: StartContinuableSubagentRequest): StartContinuableSubagentRequest {
+  const { observation, invocationLogSink, ...data } = request.submitOptions ?? {};
+  return {
+    ...request,
+    definition: structuredClone(request.definition),
+    parentConfig: structuredClone(request.parentConfig),
+    input: structuredClone(request.input),
+    requestScope: request.requestScope && { ...request.requestScope },
+    submitOptions: { ...structuredClone(data),
+      ...(observation === undefined ? {} : { observation }),
+      ...(invocationLogSink === undefined ? {} : { invocationLogSink }),
+    },
+  };
+}
+
+function startPayload(request: StartContinuableSubagentRequest): unknown {
+  const { observation: _observation, invocationLogSink: _sink, ...submit } = request.submitOptions ?? {};
+  return {
+    provider: request.provider.trim(), label: request.label, childSessionId: request.childSessionId,
+    definition: request.definition, input: request.input, submit,
+    operationDeadline: request.operationDeadline, timeoutMs: request.timeoutMs,
+    model: {
+      provider: request.parentConfig.subagentModel?.provider ?? request.parentConfig.provider,
+      model: request.parentConfig.subagentModel?.model ?? request.parentConfig.model,
+    },
+  };
 }

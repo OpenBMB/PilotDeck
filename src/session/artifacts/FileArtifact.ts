@@ -22,5 +22,11 @@ export type FileArtifact = {
   sha256: string;
   mimeType?: string;
   createdAt: string;
+  /** Evidence of collection is not proof of the final byte writer. */
+  attribution?: {
+    completeness: "incomplete";
+    reason: "workspace_diff_unattributed" | "concurrent_workspace_owners";
+    evidence: "tool_report" | "workspace_diff";
+  };
 };
 

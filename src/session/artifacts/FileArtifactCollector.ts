@@ -131,6 +131,7 @@ export class FileArtifactCollector {
   private workspaceKey: string;
   private registered = false;
   private hadConcurrentOverlap = false;
+  private finishPromise?: Promise<FileArtifact[]>;
 
   private constructor(options: FileArtifactCollectorOptions) {
     this.cwd = path.resolve(options.cwd);
@@ -159,6 +160,7 @@ export class FileArtifactCollector {
   }
 
   observeToolResult(result: PilotDeckToolResult): void {
+    if (this.finishPromise) return;
     if (canToolMutateWorkspace(result.toolName) && toolResultCouldHaveMutatedWorkspace(result)) {
       this.sawWorkspaceMutationCandidate = true;
     }
@@ -175,7 +177,11 @@ export class FileArtifactCollector {
     }
   }
 
-  async finish(status: FileArtifactStatus): Promise<FileArtifact[]> {
+  finish(status: FileArtifactStatus): Promise<FileArtifact[]> {
+    return this.finishPromise ??= Promise.resolve().then(() => this.finishOnce(status));
+  }
+
+  private async finishOnce(status: FileArtifactStatus): Promise<FileArtifact[]> {
     try {
       const candidates = new Map<string, ArtifactCandidate>(this.explicitCandidates);
       // A whole-workspace diff cannot identify which overlapping turn caused a
@@ -336,6 +342,9 @@ export class FileArtifactCollector {
       operation,
       source: candidate.source,
       status: statusValue,
+      attribution: { completeness: "incomplete",
+        reason: this.hadConcurrentOverlap ? "concurrent_workspace_owners" : "workspace_diff_unattributed",
+        evidence: candidate.source === "tool" ? "tool_report" : "workspace_diff" },
       size: fingerprint.size,
       sha256: fingerprint.sha256,
       ...(mimeTypeForPath(candidate.absolutePath) ? { mimeType: mimeTypeForPath(candidate.absolutePath) } : {}),

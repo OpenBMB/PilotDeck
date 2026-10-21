@@ -464,6 +464,7 @@ export type GatewayModelUsageSnapshotResult = {
   models: GatewayModelUsage[];
 };
 
+/** Existing host agent-tool definition; execution-provider/workflow selection is unavailable. */
 export type GatewaySdkAgentDefinition = {
   description: string;
   prompt: string;
@@ -683,6 +684,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
   | { type: "elicitation_cancelled"; requestId: string; reason?: string }
   | {
       type: "user_dialog_request";
+      wait?: GatewayUserDialogWait;
       requestId: string;
       dialogKind: "input";
       toolCallId: string;
@@ -693,6 +695,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
     }
   | {
       type: "user_dialog_request";
+      wait?: GatewayUserDialogWait;
       requestId: string;
       dialogKind: "select";
       toolCallId: string;
@@ -703,6 +706,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
     }
   | {
       type: "user_dialog_request";
+      wait?: GatewayUserDialogWait;
       requestId: string;
       dialogKind: "confirm";
       toolCallId: string;
@@ -714,6 +718,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
     }
   | {
       type: "user_dialog_request";
+      wait?: GatewayUserDialogWait;
       requestId: string;
       dialogKind: "form";
       toolCallId: string;
@@ -797,6 +802,34 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
 
 /** Serializable public projection of a still-pending Gateway user dialog. */
 export type GatewayUserDialogRequestEvent = Extract<GatewayEvent, { type: "user_dialog_request" }>;
+export type GatewayUserDialogWait = {
+  id: string;
+  owner: "gateway-user-dialog-channel";
+  scope: { sessionId: string; projectKey?: string };
+  /** Original tool-call identity, not a host operation id. */
+  operationId?: string;
+  generation: string;
+  reason: "user-input";
+  inputKind: "input" | "select" | "confirm" | "form";
+  recovery: "process-local" | "next-turn-context";
+  confirmation: "process-local";
+};
+export type GatewayUserDialogConfirmation = {
+  id: string;
+  waitId: string;
+  operationId?: string;
+  generation: string;
+  level: "process-local" | "durable-context";
+  accepted: true;
+  handoff: "confirmed" | "unavailable";
+  consumption: "unavailable";
+};
+export type GatewayUserDialogResponseReceipt = {
+  delivered: boolean;
+  recovered?: true;
+  reason?: "gateway_restarted";
+  confirmation?: GatewayUserDialogConfirmation;
+};
 /**
  * A dialog preserved long enough to report that the owning Gateway process
  * restarted. The original AgentLoop promise cannot resume. A renderer may
@@ -992,6 +1025,7 @@ export type GatewayUserDialogResponseInput = {
   sessionKey: string;
   projectKey?: string;
   requestId: string;
+  wait?: GatewayUserDialogWait;
   /** Opaque live-dialog lease obtained from user_dialog_claim. */
   leaseId?: string;
   result:
@@ -1122,6 +1156,16 @@ export type NewSessionInput = {
   channelKey: GatewayChannelKey;
   hint?: string;
 };
+
+/** Local preparation only; does not accept or execute a turn. */
+export type GatewayPrepareSessionInput = {
+  sessionKey: string;
+  projectKey?: string;
+  channelKey: GatewayChannelKey;
+  workspaceCwd?: string;
+  allowedTools?: string[];
+  disallowedTools?: string[];
+};
 export type GatewaySessionMetadataInput = { sessionKey: string; projectKey?: string; value: string | null };
 
 /**
@@ -1236,7 +1280,9 @@ export type GatewayCapability =
   | "user_dialog_list"
   | "permission_list"
   | "memory_list"
+  | "memory_wipe"
   | "entities_query"
+  | "entities_query_v2"
   | "execution_entities_query"
   | "snapshot_list"
   | "snapshot_get"
@@ -1429,10 +1475,19 @@ export type GatewayUploadCancelInput = { uploadId: string };
 /** Gateway consumes the same provider-neutral schedule-control contract as tools. */
 export type GatewayCronController = CronControlPort;
 
+export type RuntimeActivationResult = {
+  status: "published" | "deferred" | "restart-required" | "unchanged";
+  /** Absent for older hosts that cannot identify their runtime instances. */
+  generations?: { projectKey: string; generationId: string }[];
+  restartRequired: boolean;
+  deferredUntil?: "next-turn" | "next-runtime";
+};
+
 export type ReloadConfigResult = {
   reloaded: boolean;
   changedPaths?: string[];
   reason?: "unsupported" | "unchanged";
+  activation?: RuntimeActivationResult;
 };
 
 export type PrepareWeixinLoginResult = {
@@ -1450,6 +1505,7 @@ export type ReloadExtensionsResult = {
   reloaded: boolean;
   changedPaths?: string[];
   reason?: "unsupported" | "unchanged";
+  activation?: RuntimeActivationResult;
 };
 
 export type {
@@ -1476,9 +1532,17 @@ export interface Gateway {
   steerTurn(input: GatewaySteerTurnInput): Promise<GatewaySteerTurnResult>;
   cancelSteer(input: GatewayCancelSteerInput): Promise<GatewayCancelSteerResult>;
   abortTurn(input: { sessionKey: string; runId?: string; reason?: string }): Promise<void>;
+  abortTurnWithConfirmation?(input: { sessionKey: string; runId: string; reason?: string }): Promise<{
+    sessionKey: string;
+    runId: string;
+    request: "requested" | "no_active_turn" | "turn_mismatch";
+    /** Limited normal submit/queue cleanup, never an all-resource release receipt. */
+    cleanup: "normal_path_completed" | "unknown";
+  }>;
   listSessions(input: ListSessionsInput): Promise<ListSessionsResult>;
   resumeSession(input: { sessionKey: string }): Promise<{ sessionKey: string }>;
   newSession(input: NewSessionInput): Promise<{ sessionKey: string }>;
+  prepareSession?(input: GatewayPrepareSessionInput): Promise<{ sessionKey: string }>;
   closeSession(input: { sessionKey: string; reason?: string }): Promise<void>;
   deleteSession?(input: { sessionKey: string; projectKey?: string }): Promise<void>;
   exportSessionTranscript?(input: GatewayExportSessionTranscriptInput): Promise<GatewaySessionTranscriptArchive>;
@@ -1541,12 +1605,7 @@ export interface Gateway {
    */
   respondElicitation(input: GatewayElicitationResponseInput): Promise<{ delivered: boolean }>;
   /** Resolve an active Gateway-owned generic user dialog for this session. */
-  respondUserDialog(input: GatewayUserDialogResponseInput): Promise<{
-    delivered: boolean;
-    /** Gateway persisted a restart-recovery answer for the next new turn. */
-    recovered?: true;
-    reason?: "gateway_restarted";
-  }>;
+  respondUserDialog(input: GatewayUserDialogResponseInput): Promise<GatewayUserDialogResponseReceipt>;
   /** Read live dialogs and restart-terminated recovery records for this session. */
   listUserDialogs?(input: GatewayListUserDialogsInput): Promise<GatewayListUserDialogsResult>;
   /** Reserve or renew one live dialog for a remote renderer. */
@@ -1564,7 +1623,8 @@ export interface Gateway {
   listPermissions?(input: GatewayListPermissionsInput): Promise<GatewayListPermissionsResult>;
   memoryList?(input: GatewayMemoryListInput): Promise<GatewayMemoryListResult>;
   memoryWipe?(input: GatewayMemoryWipeInput): Promise<GatewayMemoryWipeResult>;
-  entitiesQuery?(input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery): Promise<import("../../agent/runtime/observation/EntityTracking.js").EntityHistory>;
+  entitiesQuery?(input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery): Promise<import("../../agent/runtime/observation/EntityTracking.js").EntitySourcePage>;
+  entitiesQueryV2?(input: import("../../agent/runtime/observation/EntityTracking.js").EntityQuery): Promise<import("../../agent/runtime/observation/EntityTracking.js").EntitySourcePage>;
   executionEntitiesQuery?(input: { sessionKey: string }): Promise<import("../../sandbox/SessionExecutionTracking.js").ExecutionEntityHistory>;
   snapshotList?(input: GatewaySnapshotListInput): Promise<GatewaySnapshotListResult>;
   snapshotGet?(input: GatewaySnapshotGetInput): Promise<GatewaySnapshotGetResult>;

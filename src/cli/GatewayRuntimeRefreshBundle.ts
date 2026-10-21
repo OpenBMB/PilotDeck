@@ -1,6 +1,7 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import type { ProjectMemoryMaintenancePort } from "./ProjectMemoryMaintenanceController.js";
 import { isRunPolicyOnlyChange } from "../pilot/config/classifyChanges.js";
+import type { ReloadConfigResult, ReloadExtensionsResult, RuntimeActivationResult } from "../gateway/protocol/types.js";
 
 export type GatewayRuntimeConfigEvent = {
   changedPaths: string[];
@@ -20,7 +21,7 @@ export type GatewayRuntimeRefreshBundleOptions = {
     reload(reason?: string): Promise<unknown>;
   };
   registry: {
-    reload(): Promise<void>;
+    reload(): Promise<{ projectKey: string; generationId: string }[] | void>;
     invalidate(projectKey?: string): void;
   };
   memoryMaintenance: ProjectMemoryMaintenancePort;
@@ -48,6 +49,7 @@ export class GatewayRuntimeRefreshBundle {
   private readonly log: (message: string) => void;
   private unsubscribe?: () => void;
   private boundServer?: GatewayNotificationServer;
+  private readonly refreshes = new WeakMap<GatewayRuntimeConfigEvent, Promise<RuntimeActivationResult>>();
 
   constructor(private readonly options: GatewayRuntimeRefreshBundleOptions) {
     this.warn = options.warn ?? ((message, error) => console.warn(message, error));
@@ -56,7 +58,13 @@ export class GatewayRuntimeRefreshBundle {
 
   attach(): void {
     if (this.unsubscribe) return;
-    this.unsubscribe = this.options.configStore.subscribe((event) => this.onConfigChange(event));
+    this.unsubscribe = this.options.configStore.subscribe((event) => {
+      void this.onConfigChange(event).catch((error: unknown) => {
+        logCaughtError("cli/GatewayRuntimeRefreshBundle.onConfigChange", error,
+          () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {},
+          { warn: () => this.warn("[pilotdeck] Config runtime refresh failed:", error) });
+      });
+    });
   }
 
   dispose(): void {
@@ -69,23 +77,31 @@ export class GatewayRuntimeRefreshBundle {
     this.boundServer = server;
   }
 
-  async reloadConfig(): Promise<{ reloaded: boolean; changedPaths: string[] }> {
+  async reloadConfig(): Promise<ReloadConfigResult> {
+    return this.reloadConfigForReason("rpc");
+  }
+
+  private async reloadConfigForReason(reason: string): Promise<ReloadConfigResult> {
     let changedPaths: string[] = [];
+    const refreshes: Promise<RuntimeActivationResult>[] = [];
     const unsubscribe = this.options.configStore.subscribe((event) => {
-      changedPaths = event.changedPaths;
+      changedPaths = [...new Set([...changedPaths, ...event.changedPaths])];
+      refreshes.push(this.onConfigChange(event));
     });
     try {
-      await this.options.configStore.reload("rpc");
+      await this.options.configStore.reload(reason);
     } finally {
       unsubscribe();
     }
-    return { reloaded: true, changedPaths };
+    const outcomes = await Promise.all(refreshes);
+    const restart = outcomes.find(outcome => outcome.restartRequired);
+    const deferred = outcomes.find(outcome => outcome.status === "deferred");
+    const activation = restart ?? deferred ?? outcomes.at(-1)
+      ?? { status: "unchanged" as const, restartRequired: false };
+    return { reloaded: true, changedPaths, activation };
   }
 
-  async reloadExtensions(input?: { projectKey?: string; changedPaths?: string[] }): Promise<{
-    reloaded: boolean;
-    changedPaths: string[];
-  }> {
+  async reloadExtensions(input?: { projectKey?: string; changedPaths?: string[] }): Promise<ReloadExtensionsResult> {
     const changedPaths = input?.changedPaths ?? [];
     const router = this.options.getRouter();
     if (input?.projectKey) {
@@ -104,11 +120,12 @@ export class GatewayRuntimeRefreshBundle {
       changedPaths,
       changeClasses: ["extension-changed"],
     });
-    return { reloaded: true, changedPaths };
+    return { reloaded: true, changedPaths,
+      activation: { status: "deferred", restartRequired: false, deferredUntil: "next-runtime" } };
   }
 
   async refreshConfigBeforeTurn(): Promise<void> {
-    await this.options.configStore.reload("turn-start");
+    await this.reloadConfigForReason("turn-start");
   }
 
   async afterTurnCompleted(input: {
@@ -132,35 +149,45 @@ export class GatewayRuntimeRefreshBundle {
     this.options.memoryMaintenance.schedule(input.projectKey ?? this.options.projectRoot);
   }
 
-  private onConfigChange(event: GatewayRuntimeConfigEvent): void {
+  private onConfigChange(event: GatewayRuntimeConfigEvent): Promise<RuntimeActivationResult> {
+    const previous = this.refreshes.get(event);
+    if (previous) return previous;
+    const refresh = this.refreshRuntime(event);
+    this.refreshes.set(event, refresh);
+    // Share only this synchronous event dispatch, never a later reuse of its object.
+    queueMicrotask(() => { if (this.refreshes.get(event) === refresh) this.refreshes.delete(event); });
+    return refresh;
+  }
+
+  private async refreshRuntime(event: GatewayRuntimeConfigEvent): Promise<RuntimeActivationResult> {
     const { changeClasses, changedPaths } = event;
-    if (changeClasses.length === 0) return;
-    if (changeClasses.every((changeClass) => changeClass === "restart-required")) {
+    if (changeClasses.length === 0) return { status: "unchanged", restartRequired: false };
+    if (changeClasses.includes("restart-required")) {
       this.warn("[pilotdeck] Config change requires process restart:", changedPaths.join(", "));
-      return;
+      return { status: "restart-required", restartRequired: true };
     }
     if (isRunPolicyOnlyChange(changedPaths)) {
       this.log(`[pilotdeck] Config reloaded (runPolicy applies next turn): ${changedPaths.join(", ")}`);
       this.options.dispatchSdkConfigChange?.({ changedPaths, changeClasses });
       this.boundServer?.broadcastNotification("config_changed", { changedPaths, changeClasses });
-      return;
+      return { status: "deferred", restartRequired: false, deferredUntil: "next-turn" };
     }
     this.log(`[pilotdeck] Config reloaded, refreshing runtimes: ${changedPaths.join(", ")}`);
+    const generations = await this.options.registry.reload();
     this.options.dispatchSdkConfigChange?.({ changedPaths, changeClasses });
-    void this.options.registry.reload().then(() => {
-      const router = this.options.getRouter();
-      if (this.options.memoryDiagnosticsEnabled) {
-        this.options.logMemoryDiagnostic({
-          event: "runtime_invalidated",
-          sessionCount: router?.cachedSessionCount(),
-          projectKey: this.options.projectRoot,
-          reason: "config_changed",
-        });
-      }
-      router?.markAllDirty("config_changed");
-      this.boundServer?.broadcastNotification("config_changed", { changedPaths, changeClasses });
-    }, (error) => {
-      logCaughtError("cli/GatewayRuntimeRefreshBundle.ts:162", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.warn("[pilotdeck] Config runtime refresh rejected; keeping previous runtimes:", error) });
-    });
+    const router = this.options.getRouter();
+    if (this.options.memoryDiagnosticsEnabled) {
+      this.options.logMemoryDiagnostic({
+        event: "runtime_invalidated",
+        sessionCount: router?.cachedSessionCount(),
+        projectKey: this.options.projectRoot,
+        reason: "config_changed",
+      });
+    }
+    router?.markAllDirty("config_changed");
+    this.boundServer?.broadcastNotification("config_changed", { changedPaths, changeClasses });
+    return generations?.length
+      ? { status: "published", generations, restartRequired: false }
+      : { status: "deferred", ...(generations ? { generations } : {}), restartRequired: false, deferredUntil: "next-runtime" };
   }
 }

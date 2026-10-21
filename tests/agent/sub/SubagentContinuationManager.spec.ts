@@ -856,11 +856,30 @@ test("settlement reports failed and aborted children without mapping either to s
     const providers = providerRegistry();
     const parent = notifyingParent(`parent-${status}`);
     const handle = settlingHandle(`child-${status}`, status);
+    let admittedTurnId = "";
+    const followup = handle.value.followup.bind(handle.value);
+    handle.value.followup = async (input, options) => {
+      const accepted = await followup(input, options);
+      admittedTurnId = accepted.turnId;
+      return accepted;
+    };
     const manager = new SubagentContinuationManager({
       providers,
       agents: agentDirectory(parent.value),
       uuid: idSequence(),
-      host: hostWithHandle(handle.value),
+      host: hostWithHandle(handle.value, {
+        inspect: async () => ({ entries: [{
+          type: "turn_result", sessionId: handle.value.sessionId, turnId: admittedTurnId,
+          entryId: `terminal-${status}`, sequence: 1, createdAt: "now",
+          result: {
+            type: status === "failed" ? "error" : "aborted",
+            sessionId: handle.value.sessionId, turnId: admittedTurnId,
+            stopReason: status === "failed" ? "model_error" : "aborted_streaming",
+            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+            permissionDenials: [], turns: 1, startedAt: "now", completedAt: "now",
+          },
+        }] }),
+      }),
     });
     await manager.start({ ...startRequest(), parent: parent.value, childSessionId: `child-${status}` });
     handle.settle();
@@ -1135,6 +1154,7 @@ function continuableDescriptor() {
     label: "Inspect the runtime",
     agentProvider: "child-provider",
     agentModel: "child-model",
+    definitionMaxTurns: null,
   };
 }
 

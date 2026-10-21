@@ -403,6 +403,7 @@ async function runFullFork(args: {
       toolCallId: context.currentToolCallId,
       abortSignal: context.abortSignal,
       timeoutMs,
+      ...(context.operationDeadline === undefined ? {} : { operationDeadline: context.operationDeadline }),
     });
   } catch (error) { logCatch("warn", "tool.builtin.agent.runFullFork.catch406", error);
     if (context.abortSignal?.aborted) {
@@ -484,6 +485,7 @@ async function runBackgroundFork(args: {
       subagentId,
       toolCallId: context.currentToolCallId,
       timeoutMs,
+      ...(context.operationDeadline === undefined ? {} : { operationDeadline: context.operationDeadline }),
     });
   } catch (error) { logCatch("warn", "tool.builtin.agent.runBackgroundFork.catch487", error);
     const message = error instanceof Error ? error.message : String(error);

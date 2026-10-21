@@ -21,6 +21,7 @@ import type {
   McpRuntimePort,
   McpRuntimeServerInfo,
   McpToolCallResult,
+  McpToolDiscoveryServerResult,
 } from "./McpRuntimePort.js";
 
 export type McpRuntimeOptions = {
@@ -125,6 +126,41 @@ export class McpRuntime implements McpRuntimePort {
       }
     }
     return out;
+  }
+
+  /** Strict discovery reports every requested server; cancellation waits for the current list to settle. */
+  async discoverTools(input: {
+    serverIds: readonly string[];
+    signal?: AbortSignal;
+  }): Promise<{ servers: readonly McpToolDiscoveryServerResult[] }> {
+    const serverIds = [...input.serverIds];
+    if (serverIds.some((id) => typeof id !== "string" || !id.trim())
+      || new Set(serverIds).size !== serverIds.length) {
+      throw new TypeError("MCP discovery requires distinct non-empty server IDs.");
+    }
+    input.signal?.throwIfAborted();
+    const servers: McpToolDiscoveryServerResult[] = [];
+    for (const serverId of serverIds) {
+      input.signal?.throwIfAborted();
+      const client = this.clients.get(serverId);
+      if (!client || client.getStatus() !== "ready") {
+        servers.push({ serverId, status: "error", tools: [],
+          error: client ? "MCP server is not ready." : "MCP server is not registered." });
+        continue;
+      }
+      try {
+        const tools = await client.listTools({ signal: input.signal });
+        input.signal?.throwIfAborted();
+        servers.push({ serverId, status: "ready", tools: structuredClone(tools) });
+      } catch (error) {
+        if (input.signal?.aborted) logCatch("debug", "mcp.runtime.discovery_cancelled", input.signal.reason, { serverId });
+        input.signal?.throwIfAborted();
+        logCatch("warn", "mcp.runtime.discovery_failed", error, { serverId });
+        servers.push({ serverId, status: "error", tools: [], error: "MCP tool discovery failed." });
+      }
+    }
+    input.signal?.throwIfAborted();
+    return { servers };
   }
 
   /** Runtime-fetched server instructions (B3 upgrade path). */

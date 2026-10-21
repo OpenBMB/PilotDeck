@@ -400,8 +400,10 @@ for (const protocol of ["openai", "google"] as const) {
     const log = audit();
     const controller = new AbortController();
     let sends = 0;
+    const accounting: unknown[] = [];
     const iterator = streamModel(request, config(protocol), {
       invocation: log.invocation, signal: controller.signal,
+      onTransportAccounting(attempts) { accounting.push(attempts); },
       fetch: async () => { sends += 1; throw new Error("unexpected send"); },
       googleClientFactory: () => ({ models: {
         async generateContent() { sends += 1; throw new Error("unexpected send"); },
@@ -409,11 +411,30 @@ for (const protocol of ["openai", "google"] as const) {
       } }),
     })[Symbol.asyncIterator]();
     assert.equal((await iterator.next()).value.type, "request_started");
-    controller.abort(new Error("cancel before send"));
-    await assert.rejects(iterator.next(), /cancel before send/);
+    const cancellation = new Error("cancel before send");
+    controller.abort(cancellation);
+    await assert.rejects(iterator.next(), error => error === cancellation);
     assert.equal(sends, 0);
-    assert.equal(log.staged.length, 0);
-    assert.equal(log.appended.length, 0);
+    assert.deepEqual(accounting, [[]]);
+    // Both paths stage preparation before yielding; Google closes that audit in finally.
+    const terminals = protocol === "google" ? 1 : 0;
+    assert.equal(log.staged.length, 1);
+    assert.equal(log.staged[0]?.responseComplete, false);
+    assert.equal(log.appended.length, terminals);
+    if (terminals) {
+      assert.equal(log.staged[0]?.responseComplete, false);
+      assert.equal(log.appended[0]?.outcome, "aborted");
+      assert.equal(log.appended[0]?.responseComplete, false);
+      assert.equal(log.appended[0]?.requestLogId, log.staged[0]?.requestLogId);
+      assert.equal(log.appended[0]?.requestId, log.staged[0]?.requestId);
+      assert.equal(log.appended[0]?.attempt, log.staged[0]?.attempt);
+      assert.equal(log.appended[0]?.requestBody, log.staged[0]?.requestBody);
+    }
+    assert.equal((await iterator.next()).done, true);
+    assert.equal(sends, 0);
+    assert.equal(log.staged.length, 1);
+    assert.equal(log.appended.length, terminals);
+    assert.deepEqual(accounting, [[]]);
   });
 }
 

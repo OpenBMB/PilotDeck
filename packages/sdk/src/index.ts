@@ -2,6 +2,8 @@ export * from "./types.js";
 export * from "./transport.js";
 export * from "./session-store.js";
 export * from "./compat.js";
+export * from "./entities.js";
+export * from "./execution-entities.js";
 export * from "./terminal-dialog.js";
 export * from "./browser-dialog.js";
 export * from "./browser-dom-dialog.js";

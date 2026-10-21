@@ -175,6 +175,7 @@ class ManualUserDialogRenderer implements PilotDeckManualDialogRenderer {
         ...(this.options.projectKey ? { projectKey: this.options.projectKey } : {}),
         requestId: request.requestId,
         leaseId,
+        ...(request.wait ? { wait: request.wait } : {}),
         result,
       });
       delivered = receipt.delivered;

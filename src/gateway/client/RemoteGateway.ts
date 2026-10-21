@@ -393,16 +393,8 @@ export class RemoteGateway implements Gateway {
     return (await this.client.request("elicitation_respond", input)) as { delivered: boolean };
   }
 
-  async respondUserDialog(input: GatewayUserDialogResponseInput): Promise<{
-    delivered: boolean;
-    recovered?: true;
-    reason?: "gateway_restarted";
-  }> {
-    return (await this.client.request("user_dialog_respond", input)) as {
-      delivered: boolean;
-      recovered?: true;
-      reason?: "gateway_restarted";
-    };
+  async respondUserDialog(input: GatewayUserDialogResponseInput): Promise<import("../protocol/types.js").GatewayUserDialogResponseReceipt> {
+    return (await this.client.request("user_dialog_respond", input)) as import("../protocol/types.js").GatewayUserDialogResponseReceipt;
   }
 
   async listUserDialogs(input: GatewayListUserDialogsInput): Promise<GatewayListUserDialogsResult> {

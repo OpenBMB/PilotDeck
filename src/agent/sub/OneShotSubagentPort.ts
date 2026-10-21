@@ -7,10 +7,12 @@ import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependenci
 import { buildTurnEnvironment } from "../turn/TurnEnvironment.js";
 import { SUBAGENT_DEFINITIONS, type SubagentDefinition } from "./builtinSubagentTypes.js";
 import { SubAgentSession } from "./SubAgentSession.js";
-import type { SidechainTranscriptWriter } from "./SubagentProvider.js";
+import type { SidechainTranscriptWriter, A2AFiniteInput, A2AFiniteFacts, A2AFiniteOutcome } from "./SubagentProvider.js";
+import { loadA2AObservationFacts, readA2ATaskContent, consumeA2ATerminal } from "../../session/events/A2AObservation.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentLoopSeedState } from "../modules/checkpoint/ToolCheckpointState.js";
 import { logLoopCatch } from "../loop/catchLogging.js";
+import { assertSubagentDeadline, earliestSubagentDeadline, subagentDeadlineAbort, subagentTimeoutDeadline } from "./SubagentDeadline.js";
 
 export type OneShotSubagentPortOptions = {
   config: AgentRuntimeConfig;
@@ -18,6 +20,7 @@ export type OneShotSubagentPortOptions = {
 };
 
 export type OneShotSubagentPortRequest = {
+  operationDeadline?: string;
   sessionId: string;
   turnId: string;
   parentFileState?: AgentLoopSeedState;
@@ -31,6 +34,7 @@ export type OneShotSubagentPortRequest = {
 /** Stable delegation Definition consumed by AgentLoop's tool runtime context. */
 export type OneShotSubagentPort = {
   createForkApi(input: OneShotSubagentPortRequest): PilotDeckSubagentForkApi;
+  consumeA2AObservation(input: A2AFiniteInput): Promise<A2AFiniteOutcome>;
 };
 
 type InternalSubagentForkInput = Parameters<PilotDeckSubagentForkApi["fork"]>[0] & {
@@ -59,7 +63,70 @@ export function createOneShotSubagentPort(
 ): OneShotSubagentPort {
   return {
     createForkApi: (input) => createSubagentForkApi({ ...options, ...input }),
+    consumeA2AObservation,
   };
+}
+
+/** Host-only finite consumption; remote observations never enter the report lifecycle. */
+async function consumeA2AObservation(input: A2AFiniteInput): Promise<A2AFiniteOutcome> {
+  let base: A2AFiniteFacts = {
+    remote: Object.freeze({ kind: "unavailable" }),
+    contentView: Object.freeze({ kind: "unavailable", reason: "invalid_source" }),
+    localRelease: Object.freeze({ ...input.localRelease }),
+    observationPersistence: Object.freeze({ kind: "unknown", reason: "append_unconfirmed" }),
+    usage: Object.freeze({ kind: "unavailable" }),
+  };
+  let captured: Pick<A2AFiniteInput, "binding" | "consumer" | "observationPersistence">;
+  let logFields: Readonly<Record<string, string>> = {};
+  const writer = input.writer;
+  try {
+    captured = structuredClone({ binding: input.binding, consumer: input.consumer,
+      observationPersistence: input.observationPersistence });
+    const consumer = captured.consumer;
+    const consumerFields = ["kind", "sessionId", "turnId", "subagentId", "subagentSessionId", "definitionId"];
+    if (Object.keys(consumer).length !== consumerFields.length || Object.keys(consumer).some(key => !consumerFields.includes(key))
+      || consumer.kind !== "one-shot-subagent" || ![consumer.sessionId, consumer.turnId, consumer.subagentId,
+      consumer.subagentSessionId, consumer.definitionId].every(value => typeof value === "string" && value.trim())
+      || consumer.sessionId !== captured.binding.sessionId) throw new Error("Invalid A2A consumer identity");
+    logFields = { sessionId: consumer.sessionId, turnId: consumer.turnId };
+    base = { ...base, observationPersistence: captured.observationPersistence };
+    if (captured.observationPersistence.kind === "unknown") {
+      return Object.freeze({ ...base, contentView: Object.freeze({ kind: "unavailable", reason: "observation_unconfirmed" }),
+        kind: "unknown", reason: "observation_unconfirmed" });
+    }
+    if (captured.observationPersistence.kind !== "confirmed") throw new Error("Invalid observation persistence");
+    const facts = await loadA2AObservationFacts(writer, { binding: captured.binding, source: captured.observationPersistence.source });
+    base = { ...base, remote: Object.freeze({ kind: "validated", facts }),
+      contentView: readA2ATaskContent(facts, captured.observationPersistence.source) };
+  } catch (cause) {
+    logLoopCatch("one-shot-subagent:a2a-source", cause, "warn", logFields);
+    return Object.freeze({ ...base, kind: "unknown", reason: "invalid_source" });
+  }
+  if (base.localRelease.kind !== "released") {
+    return Object.freeze({ ...base, kind: "unknown", reason: "local_release_unknown" });
+  }
+  const remote = base.remote;
+  if (remote.kind !== "validated") return Object.freeze({ ...base, kind: "unknown", reason: "invalid_source" });
+  const current = remote.facts.facts.observation.current;
+  if (current.kind === "unknown") return Object.freeze({ ...base, kind: "unknown", reason: "remote_unknown" });
+  if (current.kind === "message") return Object.freeze({ ...base, kind: "message" });
+  const state = current.state;
+  switch (state) {
+    case "TASK_STATE_SUBMITTED": case "TASK_STATE_WORKING":
+    case "TASK_STATE_INPUT_REQUIRED": case "TASK_STATE_AUTH_REQUIRED":
+      return Object.freeze({ ...base, kind: "waiting", state });
+  }
+  try {
+    // Re-read the authoritative source inside the terminal owner before committing consumption.
+    const consumption = await consumeA2ATerminal(writer, { binding: captured.binding, consumer: captured.consumer,
+      source: (captured.observationPersistence as Extract<A2AFiniteInput["observationPersistence"], { kind: "confirmed" }>).source });
+    return consumption.kind === "unknown"
+      ? Object.freeze({ ...base, kind: "unknown", reason: consumption.reason })
+      : Object.freeze({ ...base, kind: "terminal", state, consumption });
+  } catch (cause) {
+    logLoopCatch("one-shot-subagent:a2a-consume", cause, "warn", logFields);
+    return Object.freeze({ ...base, kind: "unknown", reason: "append_unconfirmed" });
+  }
 }
 
 function createSubagentForkApi(
@@ -78,18 +145,22 @@ function createSubagentForkApi(
     isAllowedDefinition: (id) => definitions[id] !== undefined,
     isBackgroundDefinition: (id) => definitions[id]?.background === true,
     launchBackground: options.dependencies.backgroundSubagents
-      ? async ({ definitionId, directive, subagentId, toolCallId, timeoutMs }) => {
+      ? async ({ definitionId, directive, subagentId, toolCallId, timeoutMs, operationDeadline }) => {
           const definition = definitions[definitionId];
           if (!definition?.background) {
             throw new Error(`Subagent type ${definitionId} is not configured for background execution.`);
           }
+          const deadline = earliestSubagentDeadline(options.operationDeadline, operationDeadline,
+            subagentTimeoutDeadline(timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS),
+            subagentTimeoutDeadline(options.config.subagentTimeoutMs));
+          assertSubagentDeadline(deadline);
           return options.dependencies.backgroundSubagents!.launch({
             sessionId: options.sessionId,
             turnId: options.turnId,
             subagentId,
             subagentType: definition.id,
             run: async (abortSignal) => {
-              await api.fork({ definitionId, directive, subagentId, toolCallId, timeoutMs, abortSignal });
+              await api.fork({ definitionId, directive, subagentId, toolCallId, timeoutMs, abortSignal, operationDeadline: deadline });
             },
           });
         }
@@ -110,7 +181,10 @@ function createSubagentForkApi(
       }
       const observerActivity: AgentEvent[] = [];
       const effectiveTimeoutMs = timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
-      const abort = composeAbortSignal(abortSignal, effectiveTimeoutMs);
+      const operationDeadline = earliestSubagentDeadline(options.operationDeadline, forkInput.operationDeadline,
+        subagentTimeoutDeadline(effectiveTimeoutMs), subagentTimeoutDeadline(options.config.subagentTimeoutMs));
+      assertSubagentDeadline(operationDeadline);
+      const abort = subagentDeadlineAbort(abortSignal, operationDeadline);
       const subagentSessionId = `${options.config.cwd}::sub::${subagentId}`;
       const transcript = options.dependencies.subagentTranscript;
       let sidechain: SidechainTranscriptWriter | undefined;
@@ -154,6 +228,8 @@ function createSubagentForkApi(
         });
         startedEventEmitted = true;
 
+        assertSubagentDeadline(operationDeadline);
+        if (abort.signal.aborted) throw abort.signal.reason ?? new Error("Subagent aborted before execution.");
         const session = new SubAgentSession({
           definition,
           directive,
@@ -175,6 +251,7 @@ function createSubagentForkApi(
           subagentSessionId,
           subagentId,
           maxTurns: definition.maxTurns,
+          operationDeadline,
           abortSignal: abort.signal,
           ...(observerDefinition
             ? {
@@ -235,6 +312,7 @@ function createSubagentForkApi(
             directive,
             observerMessage: definition.observerMessage,
             timeoutMs,
+            operationDeadline,
             outcome: { success: true, markdown: report.markdown },
           });
         }
@@ -342,6 +420,7 @@ function createSubagentForkApi(
               directive,
               observerMessage: definition.observerMessage,
               timeoutMs,
+              operationDeadline,
               outcome: {
                 success: false,
                 error: failure instanceof Error ? failure.message : String(failure),
@@ -375,6 +454,7 @@ async function launchObserverSubagent(input: {
   directive: string;
   observerMessage?: string;
   timeoutMs?: number;
+  operationDeadline?: string;
   outcome: ObserverOutcome;
 }): Promise<void> {
   const launcher = input.options.dependencies.observerSubagents;
@@ -419,6 +499,7 @@ async function launchObserverSubagent(input: {
           subagentId: observerSubagentId,
           abortSignal,
           timeoutMs: input.timeoutMs,
+          operationDeadline: input.operationDeadline,
           suppressAutoObserver: true,
           definitionOverride: observerDefinition,
         } as InternalSubagentForkInput);
@@ -457,7 +538,6 @@ async function launchObserverSubagent(input: {
     },
   });
 }
-
 function buildObserverActivityDigest(input: {
   observedDefinition: SubagentDefinition;
   directive: string;
@@ -534,28 +614,4 @@ async function dispatchSubagentLifecycle(
       options.turnId,
     ),
   });
-}
-
-function composeAbortSignal(parent: AbortSignal | undefined, timeoutMs: number): {
-  signal: AbortSignal;
-  timedOut(): boolean;
-  dispose(): void;
-} {
-  const controller = new AbortController();
-  let timeout = false;
-  const forwardParentAbort = () => controller.abort(parent?.reason ?? "subagent_parent_aborted");
-  if (parent?.aborted) forwardParentAbort();
-  else parent?.addEventListener("abort", forwardParentAbort, { once: true });
-  const timeoutId = setTimeout(() => {
-    timeout = true;
-    controller.abort("subagent_timeout");
-  }, timeoutMs);
-  return {
-    signal: controller.signal,
-    timedOut: () => timeout,
-    dispose: () => {
-      clearTimeout(timeoutId);
-      parent?.removeEventListener("abort", forwardParentAbort);
-    },
-  };
 }

@@ -3,6 +3,7 @@ export type GatewayTurnCompletionHandle = {
   readonly runId: string;
   readonly signal: AbortSignal;
   readonly done: Promise<void>;
+  readonly confirmation?: Promise<"normal_path_completed" | "unknown">;
 };
 
 /**
@@ -15,4 +16,6 @@ export type GatewayTurnCompletionFencePort = {
   cancel(sessionKey: string, reason?: string, runId?: string): boolean;
   complete(sessionKey: string, handle: GatewayTurnCompletionHandle): void;
   waitForCompletion(sessionKey: string): Promise<void>;
+  capture?(sessionKey: string, runId: string): GatewayTurnCompletionHandle | undefined;
+  settleConfirmation?(handle: GatewayTurnCompletionHandle, outcome: "normal_path_completed" | "unknown"): void;
 };

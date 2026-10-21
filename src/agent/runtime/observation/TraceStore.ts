@@ -128,13 +128,33 @@ export class JsonlRuntimeTraceSink implements RuntimeObservationSink {
   }
 
   async flush(): Promise<void> {
-    await this.tail;
-    const gaps = [...this.dropped].map(([producerId, range]) => ({ producerId, ...range, reason: "collector_overflow" }));
-    if (gaps.length || this.failed) {
-      await mkdir(join(this.path, ".."), { recursive: true });
-      await appendFile(this.path, `${JSON.stringify({ type: "integrity", gaps, storageFailed: this.failed })}\n`, "utf8");
+    const flush = this.tail.then(async () => {
+      const snapshot = [...this.dropped];
+      if (!snapshot.length && !this.failed) return;
+      const gaps = snapshot.map(([producerId, range]) => ({ producerId, ...range, reason: "collector_overflow" }));
+      const storageFailed = this.failed;
+      // Detach only this write's losses; emit may add more while filesystem IO waits.
       this.dropped.clear();
-    }
+      this.failed = false;
+      try {
+        await mkdir(join(this.path, ".."), { recursive: true });
+        await appendFile(this.path, `${JSON.stringify({ type: "integrity", gaps, storageFailed })}\n`, "utf8");
+      } catch (error) {
+        for (const [producerId, range] of snapshot) {
+          const pending = this.dropped.get(producerId);
+          this.dropped.set(producerId, {
+            from: Math.min(range.from, pending?.from ?? range.from),
+            through: Math.max(range.through, pending?.through ?? range.through),
+          });
+        }
+        throw error;
+      }
+    });
+    this.tail = flush.catch(error => {
+      this.failed = true;
+      reportTraceFailure("flush", error);
+    });
+    await flush;
   }
 }
 
@@ -163,14 +183,41 @@ function projectRecord(record: RuntimeRecord, mode: TraceContentMode): RuntimeRe
 }
 
 export function createStoredRuntimeObservation(config: InvocationStorageConfig | undefined, scope: TraceScope,
-  identity: { runId?: string; operationId?: string }, mode: TraceContentMode = "correlation"): RuntimeObservation {
+  identity: { runId?: string; operationId?: string; projectId?: string; actorId?: string }, mode: TraceContentMode = "correlation",
+  entitySink?: RuntimeObservationSink): RuntimeObservation {
   traceModuleAssemblyRecords(scope, "observation", Boolean(config));
-  return new RuntimeObservation({ ...identity, sessionId: scope.sessionId, turnId: scope.turnId },
-    config ? new JsonlRuntimeTraceSink(config, scope, mode) : undefined);
+  const trace = config ? new JsonlRuntimeTraceSink(config, scope, mode) : undefined;
+  return new RuntimeObservation({ ...identity, workspaceId: scope.workspaceId, sessionId: scope.sessionId, turnId: scope.turnId },
+    entitySink ? fanoutObservationSinks(trace, entitySink) : trace);
+}
+
+function fanoutObservationSinks(trace: RuntimeObservationSink | undefined, entities: RuntimeObservationSink): RuntimeObservationSink {
+  const sinks = trace ? [trace, entities] : [entities];
+  return {
+    emit(record) {
+      const failures: unknown[] = [];
+      for (const sink of sinks) {
+        try { sink.emit(structuredClone(record)); } catch (error) { failures.push(error); }
+      }
+      if (failures.length) throw new AggregateError(failures, "Runtime observation fanout failed");
+    },
+    ...(trace?.deliver ? { async deliver(record: RuntimeRecord) {
+      try { await trace.deliver!(structuredClone(record)); }
+      finally {
+        try { entities.emit(structuredClone(record)); }
+        catch (error) { reportTraceFailure("entity-delivery", error); }
+      }
+    } } : {}),
+    async flush() {
+      const results = await Promise.allSettled(sinks.map(async sink => sink.flush?.()));
+      const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length) throw new AggregateError(failures, "Runtime observation fanout flush failed");
+    },
+  };
 }
 
 export function createTurnObservation(options: { observation?: RuntimeObservation; workspaceId?: string;
-  execution?: { runId?: string; operationId?: string } }, sessionId: string, turnId: string): RuntimeObservation {
+  execution?: { runId?: string; operationId?: string; projectId?: string; actorId?: string } }, sessionId: string, turnId: string): RuntimeObservation {
   return options.observation ?? createStoredRuntimeObservation(options.workspaceId ? resolveInvocationStorageConfig() : undefined,
     { workspaceId: options.workspaceId ?? "unavailable", sessionId, turnId }, options.execution ?? {},
     process.env.PILOTDECK_RUNTIME_TRACE_MODE === "snapshot" ? "snapshot" : "correlation");
@@ -182,7 +229,10 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
   const records: RuntimeRecord[] = [];
   const modes = new Set<string>();
   if (!config) return { scope: query, completeness: "unavailable", reconstructable: false, reasons: ["storage_disabled"], records };
-  const workspaces = query.workspaceId ? [part(query.workspaceId)] : await directories(join(config.root, "workspaces"));
+  if (!query.workspaceId?.trim()) {
+    return { scope: query, completeness: "unavailable", reconstructable: false, reasons: ["workspace_required"], records };
+  }
+  const workspaces = [part(query.workspaceId)];
   for (const workspace of workspaces) {
     const directory = join(config.root, "workspaces", workspace, "sessions", part(query.sessionId), "runtime");
     const files = query.turnId ? [`${part(query.turnId)}.jsonl`] : (await directories(directory)).filter(name => name.endsWith(".jsonl"));
@@ -200,7 +250,12 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
           if (value.type === "record" && isRuntimeRecord(value.record) && ["snapshot", "correlation"].includes(value.mode)) {
             fileRecords.push(value.record); fileModes.add(value.mode);
           }
-          else if (value.type === "integrity" && (value.storageFailed || value.gaps?.length)) fileReasons.push("collector_loss");
+          else if (value.type === "integrity" && (value.storageFailed || value.gaps?.length)) {
+            fileReasons.push("collector_loss");
+            if (Array.isArray(value.gaps)) for (const gap of value.gaps) {
+              if (typeof gap?.producerId === "string") fileReasons.push(`collector_loss:${gap.producerId}`);
+            }
+          }
           else if (value.type !== "integrity") fileReasons.push("unknown_trace_entry");
         } catch (error) { reportTraceFailure("parse", error); fileReasons.push("invalid_trace_entry"); }
       }
@@ -270,15 +325,25 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
       const contents = await readFile(invocationLogPath(config, decodeURIComponent(workspace), query.sessionId), "utf8");
       for (const line of contents.split("\n")) if (line) {
         const value = JSON.parse(line);
-        if (value.sessionId === query.sessionId && (callIds.has(value.logicalCallId)
+        if (value.workspaceId === query.workspaceId && value.sessionId === query.sessionId
+          && (!query.turnId || value.turnId === query.turnId) && (callIds.has(value.logicalCallId)
           || providerRefs.some(record => record.data.requestLogId === value.requestLogId))) providerLogs.push(value);
       }
     } catch (error) { reportTraceFailure("provider-log-read", error); if (!missing(error)) reasons.push("provider_log_read_failed"); }
   }
-  const providerAvailable = providerRefs.length > 0 && providerRefs.every(record => providerLogs.some(log =>
+  const matchesAttempt = (record: RuntimeRecord, log: InvocationLogRecord) =>
     log.requestLogId === record.data.requestLogId && log.requestId === record.correlation.requestId
-    && log.attempt === record.correlation.attempt && log.logicalCallId === record.data.logicalCallId && validJson(log.requestBody)));
-  if (providerLogs.some(log => !providerRefs.some(record => record.data.requestLogId === log.requestLogId))) reasons.push("provider_attempt_unobserved");
+    && log.attempt === record.correlation.attempt
+    && log.logicalCallId === (record.correlation.logicalCallId ?? record.data.logicalCallId)
+    && (record.data.provider === undefined || log.provider === record.data.provider)
+    && (record.data.model === undefined || log.model === record.data.model)
+    && log.sessionId === record.correlation.sessionId && log.turnId === record.correlation.turnId;
+  const providerAvailable = providerRefs.length > 0 && providerRefs.every(record => providerLogs.some(log =>
+    matchesAttempt(record, log) && validJson(log.requestBody)
+    && log.requestBytes === Buffer.byteLength(log.requestBody, "utf8")));
+  if (providerLogs.some(log => !providerRefs.some(record => matchesAttempt(record, log)))) reasons.push("provider_attempt_unobserved");
+  if (providerLogs.some(log => !validJson(log.requestBody)
+    || log.requestBytes !== Buffer.byteLength(log.requestBody, "utf8"))) reasons.push("provider_body_invalid");
   const canonicals = result.filter(record => record.name === "request.canonical");
   if (!canonicals.length || canonicals.some(record => !Array.isArray(object(record.data.request).messages))) reasons.push("canonical_snapshot_missing");
   for (const canonical of canonicals) {
@@ -286,6 +351,85 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
       || !Number.isSafeInteger(canonical.data.revision) || Number(canonical.data.revision) < 0) reasons.push("canonical_context_missing");
     const callId = canonical.correlation.logicalCallId ?? canonical.data.logicalCallId;
     if (!providerRefs.some(record => (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId)) reasons.push("provider_attempt_missing");
+    const mapping = object(canonical.data.sourceMapping);
+    if (mapping.status !== "complete") reasons.push("canonical_source_mapping_unavailable");
+    if (Array.isArray(mapping.reasons)) reasons.push(...mapping.reasons.filter((reason): reason is string => typeof reason === "string"));
+    const transformations = result.filter(record => record.name === "request.transformed"
+      && (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId
+      && !["provider-encoding", "provider-media"].includes(String(record.data.transformation)));
+    const requiredStages = ["normalize-assistant", "context-preparation", "request-policy-and-media", "model-preparation"];
+    for (const stage of requiredStages) if (!transformations.some(record => record.data.transformation === stage)) {
+      reasons.push(`request_transform_missing:${stage}`);
+    }
+    if (Array.isArray(mapping.reasons) && mapping.reasons.includes("plugin_output_mapping_unavailable")) {
+      for (const stage of ["request-built-plugins", "request-routed-plugins"]) {
+        if (!transformations.some(record => record.data.transformation === stage)) reasons.push(`request_transform_missing:${stage}`);
+      }
+    }
+    // Producer sequence establishes stage order; wall-clock time cannot establish causality.
+    const ordered = transformations.filter(record => record.producerId === canonical.producerId)
+      .sort((a, b) => a.producerSequence - b.producerSequence);
+    let previousStage = -1;
+    for (const transformation of transformations) {
+      const stage = String(transformation.data.transformation);
+      if ((transformation.data.contextId ?? transformation.correlation.contextId) !== canonical.data.contextId
+        || (transformation.data.revision ?? transformation.correlation.contextRevision) !== canonical.data.revision) reasons.push(`request_transform_context_mismatch:${stage}`);
+      if (transformation.data.mapping !== "complete") reasons.push(`request_transform_mapping_unavailable:${stage}`);
+      if (Array.isArray(transformation.data.reasons)) reasons.push(...transformation.data.reasons
+        .filter((reason): reason is string => typeof reason === "string"));
+      const request = object(transformation.data.request);
+      if (request.input === undefined || request.output === undefined) reasons.push(`request_transform_snapshot_missing:${stage}`);
+      if (transformation.producerId !== canonical.producerId || transformation.producerSequence >= canonical.producerSequence) {
+        reasons.push(`request_transform_order_unavailable:${stage}`);
+      }
+    }
+    for (const [index, transformation] of ordered.entries()) {
+      const stageIndex = requiredStages.indexOf(String(transformation.data.transformation));
+      if (stageIndex >= 0) {
+        if (stageIndex <= previousStage) reasons.push("request_transform_order_invalid");
+        previousStage = stageIndex;
+      }
+      if (index && transformation.data.mapping === "complete" && ordered[index - 1].data.mapping === "complete"
+        && !isDeepStrictEqual(object(ordered[index - 1].data.request).output, object(transformation.data.request).input)) {
+        reasons.push("request_transform_chain_broken");
+      }
+    }
+    const normalize = transformations.find(record => record.data.transformation === "normalize-assistant");
+    if (normalize?.data.mapping === "complete") {
+      const output = object(normalize.data.request).output;
+      const sources = normalize.data.sources;
+      if (!Array.isArray(output) || !Array.isArray(sources) || sources.length !== output.length
+        || sources.some((value, index) => {
+          const group = object(value);
+          return group.outputIndex !== index || !Array.isArray(group.sources) || !group.sources.length;
+        })) reasons.push("request_transform_sources_invalid:normalize-assistant");
+    }
+    if (ordered.length && !isDeepStrictEqual(object(ordered.at(-1)!.data.request).output, canonical.data.request)) {
+      reasons.push("request_transform_canonical_mismatch");
+    }
+    for (const ref of providerRefs.filter(record => (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId)) {
+      const encoded = result.filter(record => record.name === "request.transformed" && record.data.transformation === "provider-encoding"
+        && record.data.requestLogId === ref.data.requestLogId && record.correlation.requestId === ref.correlation.requestId
+        && record.correlation.attempt === ref.correlation.attempt
+        && (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId);
+      if (encoded.length !== 1) reasons.push("provider_encoding_snapshot_missing");
+      const encoding = encoded[0];
+      if (!encoding || encoding.data.mapping !== "complete") reasons.push("provider_encoding_mapping_unavailable");
+      if (!encoding) continue;
+      if (Array.isArray(encoding.data.reasons)) reasons.push(...encoding.data.reasons.filter((reason): reason is string => typeof reason === "string"));
+      const encodedRequest = object(encoding.data.request);
+      if (!isDeepStrictEqual(encodedRequest.input, canonical.data.request)) reasons.push("provider_encoding_canonical_mismatch");
+      const log = providerLogs.find(log => matchesAttempt(ref, log));
+      if (!log || !validJson(log.requestBody) || !isDeepStrictEqual(encodedRequest.output, JSON.parse(log.requestBody))) {
+        reasons.push("provider_encoding_audit_mismatch");
+      }
+      if (encoding.data.outputBoundary !== "http-request-body") reasons.push("provider_wire_unavailable");
+      for (const media of result.filter(record => record.data.transformation === "provider-media"
+        && record.data.requestLogId === ref.data.requestLogId && record.correlation.requestId === ref.correlation.requestId
+        && record.correlation.attempt === ref.correlation.attempt)) {
+        if (Array.isArray(media.data.reasons)) reasons.push(...media.data.reasons.filter((reason): reason is string => typeof reason === "string"));
+      }
+    }
   }
   for (const contextId of new Set(result.flatMap(record => {
     const receipt = record.data.receipt as { contextId?: string } | undefined;
@@ -318,8 +462,9 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     if (canonicals.some(record => record.data.contextId === contextId && Number(record.data.revision) > revision)) reasons.push(`context_revision_missing:${contextId}`);
     for (const canonical of canonicals.filter(record => record.data.contextId === contextId)) {
       const messages = snapshots.get(Number(canonical.data.revision));
-      if (!Array.isArray(messages) || (canonical.data.sources !== undefined
-        && !isDeepStrictEqual(canonical.data.sources, messages.map(message => {
+      const contextSources = canonical.data.contextSources ?? canonical.data.sources;
+      if (!Array.isArray(messages) || (contextSources !== undefined
+        && !isDeepStrictEqual(contextSources, messages.map(message => {
           const ref = object(message);
           return { messageId: ref.messageId, version: ref.version };
         })))) reasons.push(`canonical_context_mismatch:${contextId}`);

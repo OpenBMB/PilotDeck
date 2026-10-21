@@ -44,7 +44,15 @@ export async function createMcpToolDefinitionsFromRuntime(
   options: CreateToolDefinitionsOptions = {},
 ): Promise<PilotDeckToolDefinition[]> {
   const tools = await runtime.listAllTools();
-  return tools.map((spec) => buildToolDefinition(spec, runtime, options));
+  return createMcpToolDefinitionsFromSpecs(runtime, tools, options);
+}
+
+export function createMcpToolDefinitionsFromSpecs(
+  runtime: McpRuntimePort,
+  specs: readonly PilotDeckMcpToolSpec[],
+  options: CreateToolDefinitionsOptions = {},
+): PilotDeckToolDefinition[] {
+  return structuredClone(specs).map((spec) => buildToolDefinition(spec, runtime, options));
 }
 
 function buildToolDefinition(

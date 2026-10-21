@@ -8,6 +8,13 @@ export type SessionPersistenceReadResult = {
   diagnostics: AgentTranscriptDiagnostic[];
 };
 
+export type SessionFormatUpgradeResult = {
+  status: "unchanged" | "upgraded";
+  fromVersion: 0 | 1;
+  toVersion: 1;
+  backupPath?: string;
+};
+
 export type SessionPersistence = {
   /** Hold exclusive write ownership before restoring or admitting session work. */
   acquireWriter?(): Promise<void>;
@@ -17,6 +24,8 @@ export type SessionPersistence = {
   append(entry: AgentTranscriptEntry): Promise<void>;
   /** Return isolated values after draining earlier writes. JSONL may include read diagnostics. */
   load(): Promise<SessionPersistenceReadResult>;
+  /** Explicit exclusive format upgrade; reads never rewrite the original history. */
+  upgradeFormat?(): Promise<SessionFormatUpgradeResult>;
   /** Drain prior writes; individual append promises report their own errors. No cancellation port. */
   flush(): Promise<void>;
 };

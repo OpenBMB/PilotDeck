@@ -6,6 +6,7 @@ import type {
 type MutableCompletionHandle = GatewayTurnCompletionHandle & {
   controller: AbortController;
   resolve(): void;
+  confirm(outcome: "normal_path_completed" | "unknown"): void;
 };
 
 /** Native in-memory completion fence for live Gateway turns. */
@@ -18,7 +19,9 @@ export class GatewayTurnCompletionFence implements GatewayTurnCompletionFencePor
       resolve = resolveDone;
     });
     const controller = new AbortController();
-    const handle: MutableCompletionHandle = { runId, signal: controller.signal, done, controller, resolve };
+    let confirm!: MutableCompletionHandle["confirm"];
+    const confirmation = new Promise<"normal_path_completed" | "unknown">(settle => { confirm = settle; });
+    const handle: MutableCompletionHandle = { runId, signal: controller.signal, done, confirmation, controller, resolve, confirm };
     this.bySession.set(sessionKey, handle);
     return handle;
   }
@@ -43,5 +46,14 @@ export class GatewayTurnCompletionFence implements GatewayTurnCompletionFencePor
 
   async waitForCompletion(sessionKey: string): Promise<void> {
     await this.bySession.get(sessionKey)?.done;
+  }
+
+  capture(sessionKey: string, runId: string): GatewayTurnCompletionHandle | undefined {
+    const handle = this.bySession.get(sessionKey);
+    return handle?.runId === runId ? handle : undefined;
+  }
+
+  settleConfirmation(handle: GatewayTurnCompletionHandle, outcome: "normal_path_completed" | "unknown"): void {
+    (handle as MutableCompletionHandle).confirm(outcome);
   }
 }

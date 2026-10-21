@@ -109,7 +109,8 @@ test("gateway runtime refresh bundle keeps config reload, router dirtying, and s
   assert.ok(calls.includes("dirty-all:extension_changed"));
 
   config.setReloadEvent({ changedPaths: ["router.enabled"], changeClasses: ["hot-reload"] });
-  assert.deepEqual(await bundle.reloadConfig(), { reloaded: true, changedPaths: ["router.enabled"] });
+  assert.deepEqual(await bundle.reloadConfig(), { reloaded: true, changedPaths: ["router.enabled"],
+    activation: { status: "deferred", restartRequired: false, deferredUntil: "next-runtime" } });
   await bundle.afterTurnCompleted({ sessionKey: "s", projectKey: undefined, runId: "run" });
   assert.ok(calls.includes("maintenance:/project"));
 
@@ -137,14 +138,15 @@ test("local Gateway management callbacks delegate to refresh composition and rel
   };
   local.registry.reload = async () => {
     reloads.count += 1;
-    await reload();
+    return await reload();
   };
 
   const extensionResult = await local.gateway.reloadExtensions!({
     projectKey: root,
     changedPaths: ["plugin.ts"],
   });
-  assert.deepEqual(extensionResult, { reloaded: true, changedPaths: ["plugin.ts"] });
+  assert.deepEqual(extensionResult, { reloaded: true, changedPaths: ["plugin.ts"],
+    activation: { status: "deferred", restartRequired: false, deferredUntil: "next-runtime" } });
   assert.deepEqual(invalidated, [root]);
 
   await writeFile(
@@ -152,10 +154,10 @@ test("local Gateway management callbacks delegate to refresh composition and rel
     CONFIG.replace("  maxOutputTokens: 1024", "  maxOutputTokens: 1025"),
     "utf8",
   );
-  assert.deepEqual(await local.gateway.reloadConfig!(), {
-    reloaded: true,
-    changedPaths: ["agent.maxOutputTokens"],
-  });
+  const configResult = await local.gateway.reloadConfig!();
+  assert.equal(configResult.reloaded, true);
+  assert.deepEqual(configResult.changedPaths, ["agent.maxOutputTokens"]);
+  assert.equal(configResult.activation?.status, "deferred");
   await waitFor(() => reloads.count === 1);
 
   await local.dispose();

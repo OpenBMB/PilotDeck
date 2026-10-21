@@ -1,13 +1,16 @@
 import { logCaughtError } from "../diagnostics/catchLog.js";
-import { appendFile, mkdir, open, readFile, unlink } from "node:fs/promises";
+import { appendFile, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
 import { readTranscript } from "../transcript/TranscriptReader.js";
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
+import { encodeTranscriptEntry } from "../transcript/TranscriptFormat.js";
 import { validateSessionEventLog, validateSessionEventAppend } from "../events/SessionEventLogValidation.js";
+import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
 import type {
   SessionPersistence,
   SessionPersistenceReadResult,
+  SessionFormatUpgradeResult,
 } from "./SessionPersistence.js";
 
 export type JsonlSessionPersistenceOptions = {
@@ -66,7 +69,7 @@ export class JsonlSessionPersistence implements SessionPersistence {
   append(entry: AgentTranscriptEntry): Promise<void> {
     if (this.closed) return Promise.reject(new Error("Session persistence is closed"));
     let serialized: string;
-    try { serialized = JSON.stringify(entry); }
+    try { serialized = encodeTranscriptEntry(entry); }
     catch (error) {
       logCaughtError("src/session/persistence/JsonlSessionPersistence.ts:67 JsonlSessionPersistence.append", error, { sessionId: entry.sessionId, turnId: entry.turnId, entryId: entry.entryId, sequence: entry.sequence }); return Promise.reject(error); }
     entry = JSON.parse(serialized) as AgentTranscriptEntry;
@@ -110,6 +113,45 @@ export class JsonlSessionPersistence implements SessionPersistence {
   async load(): Promise<SessionPersistenceReadResult> {
     await this.flush();
     return readTranscript(this.options.path);
+  }
+
+  upgradeFormat(): Promise<SessionFormatUpgradeResult> {
+    if (this.closed) return Promise.reject(new Error("Session persistence is closed"));
+    const ownership = this.acquireWriter();
+    const upgrade = this.writeTail.then(async (): Promise<SessionFormatUpgradeResult> => {
+      await ownership;
+      const history = await readTranscript(this.options.path);
+      if (history.diagnostics.some(item => item.severity === "error")) throw new Error("Cannot upgrade an invalid session transcript");
+      validateSessionEventLog(history.entries);
+      validateSessionDomainLog(history.entries);
+      if (history.entries.some(entry => entry.sessionId !== history.entries[0].sessionId)) {
+        throw new Error("Session transcript identity conflict");
+      }
+      if (history.diagnostics.some(item => item.code === "transcript_missing")) return { status: "unchanged", fromVersion: 1, toVersion: 1 };
+      const original = await readFile(this.options.path);
+      const legacy = original.toString("utf8").split(/\r?\n/).filter(line => line.trim())
+        .some(line => JSON.parse(line).transcriptFormatVersion !== 1);
+      if (!legacy) return { status: "unchanged", fromVersion: 1, toVersion: 1 };
+      const temporaryPath = `${this.options.path}.${randomUUID()}.upgrade.tmp`;
+      const backupPath = `${this.options.path}.${randomUUID()}.format-0.backup`;
+      try {
+        await writeFile(backupPath, original, { mode: 0o600, flag: "wx" });
+        const body = history.entries.map(entry => `${encodeTranscriptEntry(entry)}\n`).join("");
+        await writeFile(temporaryPath, body, { encoding: "utf8", mode: 0o600, flag: "wx", flush: true });
+        await rename(temporaryPath, this.options.path);
+      } catch (error) {
+        logCaughtError("session.persistence.upgradeFormat", error, {});
+        await unlink(temporaryPath).catch(caughtError => {
+          logCaughtError("session.persistence.upgradeFormat.cleanup", caughtError, {}, { expected: (caughtError as NodeJS.ErrnoException).code === "ENOENT" });
+        });
+        throw error;
+      }
+      this.cursor = undefined;
+      this.tailPrepared = false;
+      return { status: "upgraded", fromVersion: 0, toVersion: 1, backupPath };
+    });
+    this.writeTail = upgrade.then(() => undefined, error => { logCaughtError("session.persistence.upgradeFormat.tail", error, {}); });
+    return upgrade;
   }
 
   flush(): Promise<void> {

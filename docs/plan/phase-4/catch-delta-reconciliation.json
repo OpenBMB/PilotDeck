@@ -1,0 +1,649 @@
+{
+  "status": "final scoped path-owner reconciliation; local bounded goals complete; dynamic and external coverage remains partial",
+  "sources": [
+    {
+      "group": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json",
+      "paths": 26
+    },
+    {
+      "group": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json",
+      "paths": 16
+    },
+    {
+      "group": "C",
+      "manifest": "docs/plan/phase-4/C-catch-delta.json",
+      "paths": 5
+    },
+    {
+      "group": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json",
+      "paths": 11
+    },
+    {
+      "group": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json",
+      "paths": 44
+    }
+  ],
+  "uniquePaths": 102,
+  "duplicatePaths": [],
+  "missingProductionPaths": [],
+  "countPolicy": "Do not sum added and modified handlers or infer unknown counts as zero. This checks declared manifests and ownership, not completeness of all repository changes or full dynamic certification. Original manifest limitations remain authoritative.",
+  "finalEvidence": "E final fanout a7fd81 2/2; strict fac036 exit0; E final goal complete. All A-E bounded goal completion results recorded in group documents.",
+  "files": [
+    {
+      "path": "src/session/artifacts/FileArtifact.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/artifacts/FileArtifactCollector.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/events/SessionEntitySource.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/fork/ProjectSessionForkPort.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/fork/NodeProjectSessionForkPort.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/fork/index.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/index.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/session/AgentSessionRuntimeBundle.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/runtime/context/CommitReceipt.ts",
+      "group": "A",
+      "actualWriter": "A (phase-1 README whole-file exception; not RuntimeObservation B)",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/transcript/TranscriptEntry.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/transcript/TranscriptReader.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/transcript/TranscriptFormat.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/persistence/SessionPersistence.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/persistence/JsonlSessionPersistence.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/plugins/LoopPluginStateHistory.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/turn/TurnRunner.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/session/createAgentSession.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/runtime/AgentLoopRuntimeFactory.ts",
+      "group": "A",
+      "actualWriter": "A amendment in phase-3 explicit lock; historical inventory B",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/metadata/SessionMetadataStore.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubagentRuntimeComposition.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeDependencies.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubAgentSession.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubagentDescriptor.ts",
+      "group": "A",
+      "actualWriter": "A amendment in phase-3 explicit lock; historical inventory B",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubagentSessionHost.ts",
+      "group": "A",
+      "actualWriter": "A phase-3 maxTurns/resume amendment; original lifecycle/logging B",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/session/events/A2AObservation.ts",
+      "group": "A",
+      "actualWriter": "A",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/cli/ProjectSessionFactory.ts",
+      "group": "A",
+      "actualWriter": "A phase-4 transferred writer; historical baseline E",
+      "manifest": "docs/plan/phase-4/A-catch-delta.json"
+    },
+    {
+      "path": "src/agent/loop/model/AgentLoopRequestBuilder.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/loop/model/AgentLoopRequestPreparation.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/runtime/observation/RuntimeObservation.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeConfig.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/modules/capability/hostToolPort.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/loop/plugins/LoopPluginRuntime.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/loop/AgentLoop.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubagentContinuationManager.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubagentContinuationPort.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/loop/model/AgentLoopModelState.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/loop/plugins/createLoopComposition.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/tools/ToolContextBuilder.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/modules/capability/executionDeadline.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/OneShotSubagentPort.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubagentProvider.ts",
+      "group": "B",
+      "actualWriter": "B for the locked changes listed here",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/agent/sub/SubagentDeadline.ts",
+      "group": "B",
+      "actualWriter": "B",
+      "manifest": "docs/plan/phase-4/B-catch-delta.json"
+    },
+    {
+      "path": "src/model/streaming/streamModel.ts",
+      "group": "C",
+      "actualWriter": "C",
+      "manifest": "docs/plan/phase-4/C-catch-delta.json"
+    },
+    {
+      "path": "src/router/RouterRuntime.ts",
+      "group": "C",
+      "actualWriter": "C",
+      "manifest": "docs/plan/phase-4/C-catch-delta.json"
+    },
+    {
+      "path": "src/router/usage/RouterUsageObserver.ts",
+      "group": "C",
+      "actualWriter": "C",
+      "manifest": "docs/plan/phase-4/C-catch-delta.json"
+    },
+    {
+      "path": "src/router/stats/TokenStatsCollector.ts",
+      "group": "C",
+      "actualWriter": "C",
+      "manifest": "docs/plan/phase-4/C-catch-delta.json"
+    },
+    {
+      "path": "src/router/stats/ModelStatsEntitySource.ts",
+      "group": "C",
+      "actualWriter": "C",
+      "manifest": "docs/plan/phase-4/C-catch-delta.json"
+    },
+    {
+      "path": "src/sandbox/SessionExecutionTracking.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/sandbox/SessionExecutionProvider.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/sandbox/SessionExecutionProviderHost.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/sandbox/nsjail/NsjailProvider.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/tool/protocol/types.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/tool/builtin/agent.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/tool/builtin/subagentContinuation.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/mcp/runtime/McpRuntimePort.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/mcp/runtime/PluginToToolBridge.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/mcp/runtime/McpRuntime.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/mcp/client/McpClient.ts",
+      "group": "D",
+      "actualWriter": "D",
+      "manifest": "docs/plan/phase-4/D-catch-delta.json"
+    },
+    {
+      "path": "src/agent/runtime/observation/TraceStore.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/agent/runtime/observation/EntityTracking.ts",
+      "group": "E",
+      "actualWriter": "E (phase-2 explicit transfer from B)",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/composition/entityQuery.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/createLocalGateway.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/ProjectRuntimeRegistry.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/ProjectRuntimeResourcesBundle.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/ProjectRouterRuntimeBundle.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/client/InProcessGateway.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/protocol/types.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/protocol/frames.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/server/GatewayWsConnection.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/index.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/entities.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/execution-entities.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/client.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/types.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/web/server/forkSession.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/web/client/protocol.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/agent/loop/plugins/protocol.ts",
+      "group": "E",
+      "actualWriter": "E (public signature only)",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/agent/modules/transport/agentLoopSidecarClient.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/agent/modules/transport/agentLoopSidecarServer.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/SessionAgentConfigBundle.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/pilotdeck-agent-loop-default-factory.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/agent/modules/transport/sidecarToolContext.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/ProjectSessionRuntimeBundle.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/user-dialog/GatewayUserDialogBus.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/user-dialog/GatewayUserDialogChannel.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/client/RemoteGateway.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/manual-dialog-renderer.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/browser-dialog.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "packages/sdk/src/terminal-dialog.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/GatewayRuntimeRefreshBundle.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/protocol/reloadConfigResult.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/SessionMcpRuntimeBundle.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/SessionInteractionBundle.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/client/GatewayTurnCompletionFence.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/gateway/client/GatewayTurnCompletionFencePort.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/adapters/acp/AcpGatewayAdapter.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/adapters/acp/GatewayAcpContentProjector.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/adapters/acp/AcpStdioTransport.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/pilotdeck-acp.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/adapters/a2a/A2AClientAdapter.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/adapters/a2a/A2AContentMapper.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    },
+    {
+      "path": "src/cli/SessionA2AOperation.ts",
+      "group": "E",
+      "actualWriter": "E",
+      "manifest": "docs/plan/phase-4/E-catch-delta.json"
+    }
+  ]
+}

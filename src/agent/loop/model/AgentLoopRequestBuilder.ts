@@ -12,6 +12,7 @@ import type { AgentLoopInput } from "../AgentLoopInput.js";
 import { type AgentTurnCapabilities } from "../AgentTurnCapabilities.js";
 import { finalizePreparedModelRequest, normalizeMessagesWithSources } from "./modelRequestAssembly.js";
 import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
+import type { RuntimeCorrelation } from "../../runtime/observation/RuntimeObservation.js";
 import { readLoopContext } from "../../runtime/context/loopContext.js";
 
 import { AgentLoopModelState } from "./AgentLoopModelState.js";
@@ -33,14 +34,16 @@ export class AgentLoopRequestBuilder {
   async createModelRequest(
     messages: CanonicalMessage[],
     input: AgentLoopInput,
-    options: { emitInstructionEvents?: boolean; previewOnly?: boolean } = {},
+    options: { emitInstructionEvents?: boolean; previewOnly?: boolean; runtimeCorrelation?: RuntimeCorrelation } = {},
   ): Promise<CanonicalModelRequest> {
     const contextRuntime = this.dependencies.contextPreparation;
-    const prepareInput = await this.createContextPrepareInput(messages, input, options.previewOnly);
+    const prepareInput = await this.createContextPrepareInput(messages, input, options.previewOnly, options.runtimeCorrelation);
+    const beforeContext = cloneMessages(prepareInput.messages);
     const prepared = await contextRuntime.prepareForModel(prepareInput);
     if (!options.previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
-      transformation: "context-preparation", mapping: "unavailable", request: { input: prepareInput.messages, output: prepared.messages },
-    });
+      transformation: "context-preparation", mapping: "unavailable", reasons: ["context_preparation_output_mapping_unavailable"],
+      request: { input: beforeContext, output: prepared.messages },
+    }, options.runtimeCorrelation);
 
     if (options.emitInstructionEvents !== false) {
       this.dependencies.events.emit?.({
@@ -51,6 +54,7 @@ export class AgentLoopRequestBuilder {
       });
     }
 
+    const beforePolicy = structuredClone(prepared);
     const assembled = await finalizePreparedModelRequest({
       request: {
         provider: prepareInput.provider,
@@ -79,8 +83,9 @@ export class AgentLoopRequestBuilder {
     }
 
     if (!options.previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
-      transformation: "request-policy-and-media", mapping: "unavailable", request: assembled.request,
-    });
+      transformation: "request-policy-and-media", mapping: "unavailable", reasons: ["request_policy_and_media_output_mapping_unavailable"],
+      request: { input: beforePolicy, output: assembled.request },
+    }, options.runtimeCorrelation);
     return assembled.request;
   }
 
@@ -89,6 +94,7 @@ export class AgentLoopRequestBuilder {
     messages: CanonicalMessage[],
     input: AgentLoopInput,
     previewOnly?: boolean,
+    runtimeCorrelation?: RuntimeCorrelation,
   ): Promise<AgentContextPrepareInput> {
     const normalized = normalizeMessagesWithSources(messages);
     const requestMessages = normalized.messages;
@@ -98,7 +104,9 @@ export class AgentLoopRequestBuilder {
         contextId: snapshot?.contextId, revision: snapshot?.revision,
         sources: normalized.sources.map((indices, outputIndex) => ({ outputIndex,
           sources: indices.flatMap(index => snapshot?.messages[index] ? [{ messageId: snapshot.messages[index].messageId, version: snapshot.messages[index].version }] : []) })),
-        request: { messages: requestMessages } });
+        mapping: snapshot ? "complete" : "unavailable",
+        reasons: snapshot ? [] : ["context_snapshot_missing"],
+        request: { input: messages, output: requestMessages, messages: requestMessages } }, runtimeCorrelation);
     }
     const requestProvider = input.policy?.modelOverride?.provider ?? this.config.provider;
     const requestModel = input.policy?.modelOverride?.model ?? this.config.model;

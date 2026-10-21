@@ -20,6 +20,7 @@ import {
   sanitizeSessionIdForPath,
   type AgentProjectSessionStorage,
   type ProjectSessionForkPort,
+  type ProjectSessionForkResult,
   type ProjectSessionStorageProvider,
 } from "../../session/index.js";
 import type {
@@ -28,10 +29,16 @@ import type {
   AgentTranscriptEntry,
 } from "../../session/transcript/TranscriptEntry.js";
 import type { WebAgentRunMode, WebGatewayMode, WebForkSessionInput, WebForkSessionResult } from "../client/protocol.js";
+import type { SessionExecutionForkCapabilities } from "../../sandbox/SessionExecutionProvider.js";
+import { retargetLoopPluginStateHistoryEntry } from "../../session/plugins/LoopPluginStateHistory.js";
 
 export type ForkWebSessionOptions = {
   retargetExecutionEntry?: (entry: AgentTranscriptEntry, sourceKey: string, targetKey: string) => AgentTranscriptEntry;
-  executionStorageFork?: (sourceSessionKey: string, targetSessionKey: string) => Promise<{ commit(): Promise<void>; rollback(): Promise<void> }>;
+  executionStorageFork?: (sourceSessionKey: string, targetSessionKey: string) => Promise<{
+    commit(): Promise<void>;
+    rollback(): Promise<void>;
+    capabilities?: SessionExecutionForkCapabilities;
+  }>;
   projectRoot: string;
   pilotHome: string;
   /** Application-selected durable backend used for source reads and fork writes. */
@@ -162,7 +169,19 @@ function countCarriedUserAssistantMessages(entries: AgentTranscriptEntry[]): num
   return count;
 }
 
-function shouldPreserveSourceEntry(entry: AgentTranscriptEntry, forkPoint: ForkPoint): boolean {
+function openStepAtFork(entries: AgentTranscriptEntry[], forkPoint: ForkPoint): number | undefined {
+  if (!forkPoint.preserveTarget) return undefined;
+  let openStep: number | undefined;
+  for (const entry of entries) {
+    if (entry.sequence > forkPoint.target.sequence) break;
+    if (entry.turnId !== forkPoint.target.turnId) continue;
+    if (entry.type === "step_started") openStep = entry.step;
+    else if (entry.type === "step_completed" && entry.step === openStep) openStep = undefined;
+  }
+  return openStep;
+}
+
+function shouldPreserveSourceEntry(entry: AgentTranscriptEntry, forkPoint: ForkPoint, openStep: number | undefined): boolean {
   if (!forkPoint.preserveTarget) {
     return entry.sequence < forkPoint.acceptedInput.sequence;
   }
@@ -170,11 +189,12 @@ function shouldPreserveSourceEntry(entry: AgentTranscriptEntry, forkPoint: ForkP
     return true;
   }
   // Assistant-message forks preserve the selected response as conversation
-  // context. Keep the completion marker so replay does not drop that turn as
-  // incomplete, without pulling in later durable messages from the same turn.
+  // context. Close only the carried step using its original completion before
+  // retaining the turn result; later steps and messages are outside the fork.
   return (
     entry.turnId === forkPoint.target.turnId &&
-    (entry.type === "turn_result" || entry.type === "file_artifacts")
+    (entry.type === "turn_result" || entry.type === "file_artifacts"
+      || (entry.type === "step_completed" && entry.step === openStep))
   );
 }
 
@@ -248,11 +268,17 @@ function retargetEntriesToSession(
   },
 ): AgentTranscriptEntry[] {
   return entries.map((entry) => {
+    const stateRetargeted = retargetLoopPluginStateHistoryEntry(entry, entry.sessionId, options.sessionId);
     const retargeted = options.sourceStorage && options.targetStorage
-      ? retargetLegacyAuxiliaryPaths(entry, options.sourceStorage, options.targetStorage)
-      : entry;
+      ? retargetLegacyAuxiliaryPaths(stateRetargeted, options.sourceStorage, options.targetStorage)
+      : stateRetargeted;
     if (retargeted.type === "accepted_input") {
       return markTranscriptEntryAsForkCarryover({ ...retargeted, sessionId: options.sessionId }, entry.sessionId);
+    }
+    if ((retargeted.type === "agent_loop_operation_terminal" || retargeted.type === "turn_result")
+      && retargeted.result?.sessionId === entry.sessionId) {
+      return { ...retargeted, sessionId: options.sessionId,
+        result: { ...retargeted.result, sessionId: options.sessionId } };
     }
     if (
       retargeted.type === "assistant_message" ||
@@ -371,7 +397,11 @@ export async function forkWebSession(
   }
   const forkMode = getForkMode(forkAcceptedInput);
   const forkRunMode = getForkRunMode(forkAcceptedInput);
-  const preservedSourceEntries = entries.filter((entry) => shouldPreserveSourceEntry(entry, forkPoint));
+  const openStep = openStepAtFork(entries, forkPoint);
+  const sourceCut = forkPoint.preserveTarget ? forkPoint.target
+    : entries.filter(entry => entry.sequence < forkPoint.acceptedInput.sequence)
+      .reduce<AgentTranscriptEntry | undefined>((latest, entry) => !latest || entry.sequence > latest.sequence ? entry : latest, undefined);
+  const preservedSourceEntries = entries.filter((entry) => shouldPreserveSourceEntry(entry, forkPoint, openStep));
   const forkInputText = extractAcceptedInputText(forkAcceptedInput);
   const prefillText = forkPoint.preserveTarget ? "" : forkInputText;
   const carriedMessageCount = countCarriedUserAssistantMessages(preservedSourceEntries);
@@ -422,12 +452,14 @@ export async function forkWebSession(
         ...(options.storageProvider ? { storageProvider: options.storageProvider } : {}),
       }));
   const executionFork = await options.executionStorageFork?.(input.sessionKey, newSessionKey);
+  let forkResult: void | ProjectSessionForkResult;
   try {
-    await sessionForkPort.fork({
+    forkResult = await sessionForkPort.fork({
       projectRoot: effectiveProjectRoot,
       pilotHome: options.pilotHome,
       sourceSessionId: input.sessionKey,
       targetSessionId: newSessionKey,
+      ...(sourceCut?.entryId ? { sourcePosition: { entryId: sourceCut.entryId, sequence: sourceCut.sequence } } : {}),
       entries: [...preserved, metadataEntry],
       ...(options.retargetExecutionEntry ? { transformAuxiliaryEntry: (entry: AgentTranscriptEntry) => options.retargetExecutionEntry!(entry, input.sessionKey, newSessionKey) } : {}),
     });
@@ -443,10 +475,24 @@ export async function forkWebSession(
     throw error;
   }
 
+  const recovery: NonNullable<ProjectSessionForkResult["recovery"]> = forkResult?.recovery ?? {
+    history: { status: "unavailable", reason: "fork_recovery_unavailable" },
+    plugins: { status: "unavailable", reason: "fork_recovery_unavailable" },
+    files: { status: "unavailable", reason: "fork_recovery_unavailable" },
+    world: { status: "unavailable", reason: "fork_recovery_unavailable" },
+  };
   return {
     newSessionKey,
     prefillText,
     carriedMessageCount,
+    auxiliary: forkResult?.auxiliary ?? unavailableAuxiliary("fork_result_unavailable"),
+    recovery: executionFork ? { ...recovery,
+      files: executionFork.capabilities?.storage === "current"
+        ? { status: "current", reason: "current_storage_copy_not_historical" }
+        : { status: "unavailable", reason: "execution_fork_capabilities_unknown" },
+      world: { status: "unavailable", reason: executionFork.capabilities?.executionState === false
+        ? "execution_state_not_restorable" : "execution_fork_capabilities_unknown" },
+    } : recovery,
     ...(forkRunMode ? { runMode: forkRunMode } : {}),
     ...(forkMode ? { mode: forkMode } : {}),
   };
@@ -485,13 +531,34 @@ function createLegacyStorageForkPort(
       await targetStorage.copyToolResultArtifacts?.({ sourceStorage, sourceTranscriptEntries: sourceEntries });
       if (targetStorage.replaceTranscript) {
         await targetStorage.replaceTranscript(input.entries);
-        return;
-      }
-      if (targetStorage.externalTranscriptStore) {
+      } else if (targetStorage.externalTranscriptStore) {
         throw new ForkSessionError("fork_unsupported_storage", "The configured session storage does not support atomic fork creation.");
+      } else {
+        await forkNativeStorage(sourceStorage, targetStorage, input.entries);
       }
-      await forkNativeStorage(sourceStorage, targetStorage, input.entries);
+      return {
+        auxiliary: {
+          completeness: "incomplete",
+          scopes: [
+            ["tool-results", targetStorage.copyToolResultArtifacts],
+            ["file-history", targetStorage.copyFileHistoryBackups],
+            ["subagents", targetStorage.copyTranscriptSidechains],
+          ].map(([scope, method]) => ({
+            scope: scope as ProjectSessionForkResult["auxiliary"]["scopes"][number]["scope"],
+            status: "unavailable" as const,
+            reason: method ? "legacy_copy_result_unavailable" : "legacy_copy_method_unavailable",
+          })),
+        },
+      };
     },
+  };
+}
+
+function unavailableAuxiliary(reason: string): ProjectSessionForkResult["auxiliary"] {
+  return {
+    completeness: "incomplete",
+    scopes: (["tool-results", "file-history", "subagents"] as const)
+      .map(scope => ({ scope, status: "unavailable", reason })),
   };
 }
 

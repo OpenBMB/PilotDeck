@@ -1,4 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import type { A2AHostSelectionFactory } from "./SessionA2AOperation.js";
 
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
@@ -42,6 +43,9 @@ import {
   type GatewayNativeSessionStorageAdapter,
 } from "../gateway/storage/NativeSessionStorageAdapter.js";
 import { DialogGatewayError } from "../gateway/dialog/errors.js";
+import { isDeepStrictEqual } from "node:util";
+import { commitTranscript, confirmTranscriptCommitEntries } from "../agent/runtime/context/CommitReceipt.js";
+import type { SessionEventDraft } from "../session/events/SessionEventStore.js";
 import {
   GatewaySessionPermissionModeRegistry,
   type GatewaySessionPermissionModePort,
@@ -49,6 +53,7 @@ import {
 import type { McpRuntimeFactory } from "../mcp/index.js";
 import { parsePluginMcpServers } from "../mcp/index.js";
 import type {
+  CanonicalMessage,
   ModelInvocationProvider,
   ModelRuntime,
   ProviderConfig,
@@ -118,9 +123,32 @@ import { acceptsFormDialogAnswer } from "../tool/dialog/FormDialogSchema.js";
 import { recoverPendingLastTurnReplacements } from "../web/server/replaceLastTurn.js";
 import { permissionEntryToRule, type PermissionRule } from "../permission/index.js";
 import type { ResolvedGatewayOrganizationPolicy } from "./createLocalGateway.js";
+import type { SessionMcpRuntimeBundleOptions } from "./SessionMcpRuntimeBundle.js";
+import { loadMcpServerConfig } from "../mcp/config/loadMcpServerConfig.js";
+
+type SessionMcpConfiguration = {
+  servers: Map<string, {
+    config: import("../gateway/protocol/types.js").GatewayMcpServerConfig;
+    enabled: boolean;
+    source?: "acp";
+  }>;
+  preparation?: SessionMcpRuntimeBundleOptions["strictPreparation"];
+};
+
+export type AcpSessionPreparationInput = {
+  sessionKey: string;
+  projectKey?: string;
+  servers: Record<string, import("../gateway/protocol/types.js").GatewayMcpServerConfig>;
+};
+export type AcpSessionPreparationResult = {
+  sessionKey: string;
+  permissionPrompt?: { available: boolean };
+  servers: readonly { name: string; serverId: string; toolNames: readonly string[] }[];
+};
 
 export type ProjectRuntime = ProjectRuntimeResources & {
   projectRoot: string;
+  generationId: string;
   resourcesBundle: ProjectRuntimeResourcesBundle;
   backgroundSubagents: BackgroundSubagentRuntime;
   runtimeState: "active" | "retired" | "disposed";
@@ -136,6 +164,7 @@ export type ProjectRuntime = ProjectRuntimeResources & {
 };
 
 export type ProjectRuntimeRegistryOptions = {
+  a2aHostSelection?: A2AHostSelectionFactory;
   sessionAdmission?(runtime: ProjectRuntime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission']>;
   registerSessionExecution?: (sessionKey: string, handle: SessionExecutionHandle) => () => void;
   fallbackProjectRoot: string;
@@ -163,6 +192,9 @@ export type ProjectRuntimeRegistryOptions = {
   }) => ExecutionWorldBundle;
   /** Optional provider that creates one isolated execution world per session. */
   sessionExecutionProvider?: SessionExecutionProvider;
+  sessionExecutionProviderForProject?: (provider: SessionExecutionProvider, projectRoot: string) => SessionExecutionProvider;
+  entityObservationSink?: import("../agent/runtime/observation/RuntimeObservation.js").RuntimeObservationSink;
+  entityObservationScopeForProject?: (projectRoot: string) => Readonly<Pick<import("../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation, "projectId" | "workspaceId" | "actorId">>;
   /** Stable host root used for persistent per-session workspace/home/tmp. */
   sessionExecutionStorageRoot?: string;
   sessionIsolationPolicy?: SessionIsolationPolicy;
@@ -225,6 +257,7 @@ export type ProjectRuntimeRegistryOptions = {
  * resource providers remain owned by ProjectRuntimeResourcesBundle.
  */
 export class ProjectRuntimeRegistry {
+  private nextA2AGeneration = 0;
   private readonly runtimes = new Map<string, ProjectRuntime>();
   private reloadTail: Promise<void> = Promise.resolve();
   private disposed = false;
@@ -245,10 +278,7 @@ export class ProjectRuntimeRegistry {
     handler: (event: PilotDeckHookEvent, payload: Record<string, unknown>) => void;
   }>();
   private readonly sdkSessionPlugins = new Map<string, PilotDeckLoadedPlugin[]>();
-  private readonly sdkSessionMcpServers = new Map<string, Map<string, {
-    config: import("../gateway/protocol/types.js").GatewayMcpServerConfig;
-    enabled: boolean;
-  }>>();
+  private readonly sdkSessionMcpServers = new Map<string, SessionMcpConfiguration>();
   private readonly sdkMcpPermissionOverrides = new Map<string, Map<string, "default" | "auto">>();
   private readonly sdkMcpPermissionRules = new Map<string, Map<string, PermissionRule>>();
   private readonly sdkThinkingOverrides = new Map<string, GatewaySetSessionThinkingInput["thinking"]>();
@@ -258,7 +288,7 @@ export class ProjectRuntimeRegistry {
     storage: AgentProjectSessionStorage;
   }>();
   private readonly recoveredUserDialogs = new Map<string, GatewayRecoveredUserDialog[]>();
-  private readonly recoveringUserDialogs = new Map<string, Promise<boolean>>();
+  private readonly recoveringUserDialogs = new Map<string, { input: GatewayUserDialogResponseInput; promise: Promise<import("../gateway/protocol/types.js").GatewayUserDialogResponseReceipt | false> }>();
   private readonly recoveredUserDialogWriteQueues = new Map<string, Promise<void>>();
   private readonly recoveredNativeStorageChatDirs = new Set<string>();
   private readonly sessionFactory: ProjectSessionFactory<ProjectRuntime>;
@@ -314,10 +344,13 @@ export class ProjectRuntimeRegistry {
           : runtime.pluginRuntime.getOutputStyle(name))?.content;
       },
       getSdkMcpServers: (sessionKey) => Object.fromEntries(
-        [...(this.sdkSessionMcpServers.get(sessionKey)?.entries() ?? [])]
+        [...(this.sdkSessionMcpServers.get(sessionKey)?.servers.entries() ?? [])]
           .filter(([, server]) => server.enabled)
-          .map(([name, server]) => [name, server.config]),
+          .map(([name, server]) => [name, server.source === "acp"
+            ? { ...toPluginMcpConfig(server.config), perSession: true }
+            : server.config]),
       ),
+      getSessionMcpPreparation: (sessionKey) => this.sdkSessionMcpServers.get(sessionKey)?.preparation,
       getSdkThinking: (sessionKey) => this.sdkThinkingOverrides.get(sessionKey) ?? undefined,
       userDialogStore: options.userDialogStore,
       registerSdkConfigChangeHandler: (sessionKey, handler) =>
@@ -604,16 +637,19 @@ export class ProjectRuntimeRegistry {
     this.invalidate();
   }
 
-  reload(): Promise<void> {
+  reload(): Promise<{ projectKey: string; generationId: string }[]> {
     this.assertActive();
     const queued = this.reloadTail
       .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.reload.queued:478", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; })
       .then(() => this.performReload());
-    this.reloadTail = queued;
+    this.reloadTail = queued.then(() => undefined);
+    void this.reloadTail.catch((error: unknown) => {
+      logCaughtError("cli/ProjectRuntimeRegistry.reload.tail", error, "warn");
+    });
     return queued;
   }
 
-  private async performReload(): Promise<void> {
+  private async performReload(): Promise<{ projectKey: string; generationId: string }[]> {
     this.assertActive();
     const current = [...this.runtimes.entries()];
     const staged = new Map<string, ProjectRuntime>();
@@ -643,6 +679,7 @@ export class ProjectRuntimeRegistry {
     }
     for (const [projectRoot, runtime] of staged) this.runtimes.set(projectRoot, runtime);
     for (const [, runtime] of current) this.retireRuntime(runtime);
+    return [...staged].map(([projectKey, runtime]) => ({ projectKey, generationId: runtime.generationId }));
   }
 
   setSessionCwd(sessionKey: string, cwd: string): void {
@@ -739,6 +776,13 @@ export class ProjectRuntimeRegistry {
     const dialog = (await store.listLive(key))
       .find((candidate) => candidate.request.requestId === input.requestId);
     if (!dialog) return false;
+    if ((input.wait !== undefined && !isDeepStrictEqual(input.wait, dialog.request.wait))
+      || (dialog.request.wait && (dialog.request.wait.scope.sessionId !== input.sessionKey
+        || (dialog.request.wait.scope.projectKey !== undefined
+          && (projectRoot !== dialog.request.wait.scope.projectKey
+            || (input.projectKey !== undefined && input.projectKey !== dialog.request.wait.scope.projectKey)))))) {
+      throw new DialogGatewayError("USER_DIALOG_IDENTITY_MISMATCH", "Hosted dialog owner scope or generation does not match.");
+    }
     if (input.result.behavior === "answered" && !acceptsRecoveredUserDialogAnswer(dialog.request, input.result.value)) {
       throw new DialogGatewayError(
         "INVALID_USER_DIALOG_RESPONSE",
@@ -756,11 +800,24 @@ export class ProjectRuntimeRegistry {
     projectRoot: string,
     input: GatewayUserDialogResponseInput,
   ): Promise<boolean> {
+    return Boolean(await this.recoverUserDialogReceiptForSdk(projectRoot, input));
+  }
+
+  async recoverUserDialogReceiptForSdk(
+    projectRoot: string,
+    input: GatewayUserDialogResponseInput,
+  ): Promise<import("../gateway/protocol/types.js").GatewayUserDialogResponseReceipt | false> {
     if (this.isEphemeralSession(input.sessionKey)) return false;
+    input = structuredClone(input);
     const sessionRecoveryKey = this.recoveredUserDialogKey(projectRoot, input.sessionKey);
     const recoveryKey = `${sessionRecoveryKey}\u0000${input.requestId}`;
     const inFlight = this.recoveringUserDialogs.get(recoveryKey);
-    if (inFlight) return inFlight;
+    if (inFlight) {
+      if (!isDeepStrictEqual(inFlight.input, input)) {
+        throw new DialogGatewayError("USER_DIALOG_RESPONSE_CONFLICT", "A different answer is already being accepted for this dialog.");
+      }
+      return inFlight.promise;
+    }
     const previous = this.recoveredUserDialogWriteQueues.get(sessionRecoveryKey) ?? Promise.resolve();
     const recovery = previous
       .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.recoverUserDialogForSdk.recovery:633", caughtError, "warn", () => ({ sessionId: input?.sessionKey, requestId: input?.requestId })); return undefined; })
@@ -773,58 +830,69 @@ export class ProjectRuntimeRegistry {
       }
     });
     recovery.finally(() => this.recoveringUserDialogs.delete(recoveryKey)).catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.recoverUserDialogForSdk:643", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey, requestId: input?.requestId })); return undefined; });
-    this.recoveringUserDialogs.set(recoveryKey, recovery);
+    this.recoveringUserDialogs.set(recoveryKey, { input, promise: recovery });
     return recovery;
   }
 
   private async writeRecoveredUserDialogAnswer(
     projectRoot: string,
     input: GatewayUserDialogResponseInput,
-  ): Promise<boolean> {
+  ): Promise<import("../gateway/protocol/types.js").GatewayUserDialogResponseReceipt | false> {
     const cacheKey = this.recoveredUserDialogKey(projectRoot, input.sessionKey);
     const dialogs = await this.loadRecoveredUserDialogs(projectRoot, input.sessionKey);
     const index = dialogs.findIndex((dialog) => dialog.request.requestId === input.requestId);
-    if (index < 0) return false;
-    const dialog = dialogs[index]!;
-    if (input.result.behavior === "answered" && !acceptsRecoveredUserDialogAnswer(dialog.request, input.result.value)) {
-      throw new DialogGatewayError(
-        "INVALID_USER_DIALOG_RESPONSE",
-        `answered ${dialog.request.dialogKind} dialog result does not match the recovered dialog contract.`,
-      );
-    }
-
     const storage = this.createPersistentSessionStorage(projectRoot, input.sessionKey);
-    const transcript = await readAgentProjectSessionTranscript(storage, {
-      replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
-    });
-    if (transcript.entries.length > 0) {
-      const last = transcript.entries[transcript.entries.length - 1]!;
-      storage.transcript.restoreState(
-        transcript.entries.reduce((maximum, entry) => Math.max(maximum, entry.sequence), 0),
-        last.entryId ?? null,
-      );
-    }
-
-    const purpose = recoveredUserDialogPurpose(input.requestId);
-    const alreadyPersisted = transcript.entries.some((entry) => (
-      (entry.type === "durable_message" || entry.type === "tool_result_message")
-      && entry.message.metadata?.purpose === purpose
-    ));
-    if (!alreadyPersisted) {
-      const timestamp = this.options.now().toISOString();
-      const turnId = `gateway:dialog-recovery:${randomUUID()}`;
-      await storage.transcript.recordDurableMessage(input.sessionKey, turnId, {
+    try {
+      const transcript = await readAgentProjectSessionTranscript(storage, {
+        replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
+      });
+      const operationId = `gateway:dialog-recovery:${input.requestId}`;
+      const found = transcript.entries.filter(entry => entry.runtimeCommit?.operationId === operationId);
+      const saved = found[0]?.runtimeCommit?.input as {
+        sessionId?: string; requestId?: string; request?: import("../gateway/protocol/types.js").GatewayUserDialogRequestEvent;
+        result?: GatewayUserDialogResponseInput["result"];
+      } | undefined;
+      if (saved && (saved.sessionId !== input.sessionKey || saved.requestId !== input.requestId
+        || saved.request?.requestId !== input.requestId || !isDeepStrictEqual(saved.result, input.result))) {
+        throw new DialogGatewayError("USER_DIALOG_RESPONSE_CONFLICT", "The dialog already has a different confirmed answer.");
+      }
+      const purpose = recoveredUserDialogPurpose(input.requestId);
+      const legacy = transcript.entries.some((entry) => (
+        (entry.type === "durable_message" || entry.type === "tool_result_message")
+        && entry.message.metadata?.purpose === purpose && entry.runtimeCommit?.operationId !== operationId
+      ));
+      if (legacy) throw new DialogGatewayError("USER_DIALOG_RECOVERY_UNCONFIRMED", "Legacy recovery context has no answer confirmation receipt.");
+      const request = dialogs[index]?.request ?? saved?.request;
+      if (!request) return false;
+      if ((input.wait !== undefined && !isDeepStrictEqual(input.wait, request.wait))
+        || (request.wait && (request.wait.scope.sessionId !== input.sessionKey
+          || (request.wait.scope.projectKey !== undefined
+            && (projectRoot !== request.wait.scope.projectKey
+              || (input.projectKey !== undefined && input.projectKey !== request.wait.scope.projectKey)))))) {
+        throw new DialogGatewayError("USER_DIALOG_IDENTITY_MISMATCH", "Recovered dialog owner scope or generation does not match.");
+      }
+      if (saved && !isDeepStrictEqual(saved.request, request)) {
+        throw new DialogGatewayError("USER_DIALOG_RESPONSE_CONFLICT", "The recovered dialog contract changed.");
+      }
+      if (input.result.behavior === "answered" && !acceptsRecoveredUserDialogAnswer(request, input.result.value)) {
+        throw new DialogGatewayError("INVALID_USER_DIALOG_RESPONSE", `answered ${request.dialogKind} dialog result does not match the recovered dialog contract.`);
+      }
+      const savedTerminal = found.find(entry => entry.type === "turn_result");
+      const timestamp = savedTerminal?.type === "turn_result" ? savedTerminal.result.startedAt
+        : found[0]?.createdAt ?? this.options.now().toISOString();
+      const turnId = operationId;
+      const message: CanonicalMessage = {
         role: "user",
         content: [{
           type: "text",
-          text: formatRecoveredUserDialogAnswer(dialog.request, input.result),
+          text: formatRecoveredUserDialogAnswer(request, input.result),
         }],
         metadata: {
           synthetic: true,
           purpose,
-          toolCallId: dialog.request.toolCallId,
+          toolCallId: request.toolCallId,
         },
-      });
+      };
       const result: AgentTurnResult = {
         type: "aborted",
         sessionId: input.sessionKey,
@@ -836,14 +904,34 @@ export class ProjectRuntimeRegistry {
         startedAt: timestamp,
         completedAt: timestamp,
       };
-      await storage.transcript.recordTurnResult(input.sessionKey, turnId, result);
-    }
+      const commitInput = { sessionId: input.sessionKey, requestId: input.requestId, request, result: input.result };
+      const expectedEntries: SessionEventDraft[] = [{ type: "durable_message", message }, { type: "turn_result", result }];
+      const descriptor = { sessionId: input.sessionKey, turnId, expectedEntries };
+      let receipt: import("../agent/runtime/context/CommitReceipt.js").CommitReceipt;
+      if (found.length === expectedEntries.length) {
+        receipt = confirmTranscriptCommitEntries(operationId, commitInput, descriptor, found);
+      } else {
+        await storage.restore();
+        receipt = await commitTranscript(storage.transcript, operationId, commitInput, async recovery => {
+          for (const event of expectedEntries.slice(recovery.nextEntryIndex)) {
+            await storage.transcript.recordSessionEvent(input.sessionKey, turnId, event);
+          }
+        }, descriptor);
+      }
 
-    createGatewayUserDialogJournal(storage)?.remove(input.requestId);
-    await this.options.userDialogStore?.remove(this.userDialogStoreKey(projectRoot, input.sessionKey), input.requestId);
-    dialogs.splice(index, 1);
-    if (dialogs.length === 0) this.recoveredUserDialogs.delete(cacheKey);
-    return true;
+      createGatewayUserDialogJournal(storage)?.remove(input.requestId);
+      await this.options.userDialogStore?.remove(this.userDialogStoreKey(projectRoot, input.sessionKey), input.requestId);
+      if (index >= 0) dialogs.splice(index, 1);
+      if (dialogs.length === 0) this.recoveredUserDialogs.delete(cacheKey);
+      const wait = request.wait;
+      return { delivered: true, recovered: true, reason: "gateway_restarted", ...(wait ? {
+        confirmation: { id: receipt.receiptId, waitId: wait.id,
+          ...(wait.operationId ? { operationId: wait.operationId } : {}), generation: wait.generation,
+          level: "durable-context", accepted: true, handoff: "unavailable", consumption: "unavailable" },
+      } : {}) };
+    } finally {
+      await storage.dispose();
+    }
   }
 
   async clearRecoveredUserDialogsForSdk(projectRoot: string, sessionKey: string): Promise<void> {
@@ -1082,6 +1170,9 @@ export class ProjectRuntimeRegistry {
     projectKey?: string,
     signal?: AbortSignal,
   ): Promise<{ changed: boolean }> {
+    if (this.sdkSessionMcpServers.get(sessionKey)?.preparation) {
+      throw new DialogGatewayError("SESSION_BUSY", "Strict session preparation is in progress.");
+    }
     signal?.throwIfAborted();
     const next = structuredClone(config);
     validateSdkManagedPermissions(next.managedPermissions);
@@ -1122,7 +1213,7 @@ export class ProjectRuntimeRegistry {
       next.agents,
       next.skills,
       extensionView.getAllSkills(),
-      this.sdkSessionMcpServers.get(sessionKey),
+      this.sdkSessionMcpServers.get(sessionKey)?.servers,
       runtime.snapshot,
       next.managedModels,
     );
@@ -1137,6 +1228,9 @@ export class ProjectRuntimeRegistry {
       assertSdkManagedModelAllowed(next.managedModels, resolvedFallback);
     }
     signal?.throwIfAborted();
+    if (this.sdkSessionMcpServers.get(sessionKey)?.preparation) {
+      throw new DialogGatewayError("SESSION_BUSY", "Strict session MCP configuration is fixed.");
+    }
     this.sdkSessionConfigs.set(sessionKey, next);
     if (sessionPlugins.length > 0) this.sdkSessionPlugins.set(sessionKey, sessionPlugins);
     else this.sdkSessionPlugins.delete(sessionKey);
@@ -1302,7 +1396,11 @@ export class ProjectRuntimeRegistry {
     for (const plugin of this.sdkSessionPlugins.get(input.sessionKey) ?? []) {
       for (const name of Object.keys(plugin.mcpServers ?? {})) reserved.add(name);
     }
-    const current = this.sdkSessionMcpServers.get(input.sessionKey) ?? new Map();
+    const existing = this.sdkSessionMcpServers.get(input.sessionKey);
+    if (existing?.preparation || [...(existing?.servers.values() ?? [])].some(server => server.source === "acp")) {
+      throw new DialogGatewayError("SESSION_BUSY", "ACP session MCP configuration is fixed.");
+    }
+    const current = existing?.servers ?? new Map();
     const next = new Map<string, { config: import("../gateway/protocol/types.js").GatewayMcpServerConfig; enabled: boolean }>();
     const errors: Array<{ name: string; error: string }> = [];
     for (const [name, config] of Object.entries(input.servers ?? {})) {
@@ -1322,11 +1420,85 @@ export class ProjectRuntimeRegistry {
       .filter(([name, value]) => JSON.stringify(current.get(name)) !== JSON.stringify(value))
       .map(([name]) => name);
     const removed = [...current.keys()].filter((name) => !next.has(name));
-    if (next.size > 0) this.sdkSessionMcpServers.set(input.sessionKey, next);
+    if (next.size > 0) this.sdkSessionMcpServers.set(input.sessionKey, { servers: next });
     else this.sdkSessionMcpServers.delete(input.sessionKey);
     this.sdkSessionProjects.set(input.sessionKey, runtime.projectRoot);
     await this.gateway?.closeSession({ sessionKey: input.sessionKey, reason: "sdk_mcp_servers_changed" });
     return { added, removed, errors: [] };
+  }
+
+  async prepareAcpSession(
+    input: AcpSessionPreparationInput,
+    prepare: () => Promise<{ sessionKey: string }>,
+  ): Promise<AcpSessionPreparationResult> {
+    const gateway = this.gateway;
+    if (!gateway) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Local session preparation is unavailable.");
+    const assertNew = () => {
+      gateway.assertSessionCanPrepare(input.sessionKey);
+      if (this.sdkSessionMcpServers.has(input.sessionKey) || this.sdkSessionProjects.has(input.sessionKey)
+        || this.sdkSessionConfigs.has(input.sessionKey) || this.sdkSessionPlugins.has(input.sessionKey)) {
+        throw new DialogGatewayError("SESSION_BUSY", "Session configuration already exists.");
+      }
+    };
+    assertNew();
+    const runtime = this.resolve(input.projectKey);
+    await runtime.pluginRuntime.refresh();
+    assertNew();
+    const names = new Map<string, string>();
+    const servers: SessionMcpConfiguration["servers"] = new Map();
+    const reserved = new Set<string>();
+    for (const name of Object.keys(loadMcpServerConfig(runtime.projectRoot, this.options.pilotHome).servers)) reserved.add(name);
+    for (const plugin of runtime.pluginRuntime.snapshot()) {
+      for (const name of Object.keys(plugin.mcpServers ?? {})) reserved.add(name);
+    }
+    for (const [name, config] of Object.entries(input.servers)) {
+      if (!name.trim() || config.type !== "stdio" || !config.command?.trim()) {
+        throw new DialogGatewayError("INVALID_MCP_SERVER", "ACP preparation requires named stdio servers.");
+      }
+      const serverId = `acp_${Buffer.from(input.sessionKey).toString("hex")}_${Buffer.from(name).toString("hex")}`;
+      if (reserved.has(serverId)) throw new DialogGatewayError("INVALID_MCP_SERVER", "MCP namespace conflicts with a host server.");
+      const parsed = parsePluginMcpServers({ [serverId]: { ...toPluginMcpConfig(config), perSession: true } });
+      if (parsed.servers.length !== 1 || parsed.diagnostics.length !== 0) {
+        throw new DialogGatewayError("INVALID_MCP_SERVER", "Invalid ACP MCP configuration.");
+      }
+      names.set(serverId, name);
+      servers.set(serverId, { config: structuredClone(config), enabled: true, source: "acp" });
+    }
+    let report: readonly { serverId: string; toolNames: readonly string[] }[] | undefined;
+    let permissionPrompt = { available: false };
+    const entry: SessionMcpConfiguration = { servers, preparation: {
+      serverIds: [...names.keys()], onReady: discovered => { report = structuredClone(discovered); },
+      onPermissionReady: value => { permissionPrompt = { available: value.available === true }; },
+    } };
+    const previousOverride = this._sessionOverrides?.get(input.sessionKey);
+    this.sdkSessionMcpServers.set(input.sessionKey, entry);
+    this.sdkSessionProjects.set(input.sessionKey, runtime.projectRoot);
+    try {
+      const prepared = await prepare();
+      if (prepared.sessionKey !== input.sessionKey || !report || report.length !== names.size
+        || report.some(server => !names.has(server.serverId))) {
+        throw new Error("Strict MCP session preparation was not confirmed.");
+      }
+      return { sessionKey: input.sessionKey, permissionPrompt: { ...permissionPrompt }, servers: report.map(server => ({
+        name: names.get(server.serverId)!, serverId: server.serverId, toolNames: [...server.toolNames],
+      })) };
+    } catch (error) {
+      logCaughtError("cli.acpSession.prepare", error, "warn", { sessionId: input.sessionKey });
+      try {
+        await gateway.closeSession({ sessionKey: input.sessionKey, reason: "acp_preparation_failed" });
+      } catch (cleanupError) {
+        logCaughtError("cli.acpSession.rollback", cleanupError, "warn", { sessionId: input.sessionKey });
+        throw Object.assign(new AggregateError([error, cleanupError], "ACP session rollback could not be confirmed.", { cause: error }), { code: "result_unknown" });
+      } finally {
+        if (this.sdkSessionMcpServers.get(input.sessionKey) === entry) {
+          this.sdkSessionMcpServers.delete(input.sessionKey);
+          this.sdkSessionProjects.delete(input.sessionKey);
+        }
+        if (previousOverride) this._sessionOverrides?.set(input.sessionKey, previousOverride);
+        else this._sessionOverrides?.delete(input.sessionKey);
+      }
+      throw error;
+    }
   }
 
   async setMcpPermissionModeOverrideForSdk(
@@ -1384,7 +1556,8 @@ export class ProjectRuntimeRegistry {
   async toggleMcpServerForSdk(
     input: import("../gateway/protocol/types.js").GatewayMcpServerToggleInput,
   ): Promise<void> {
-    const server = this.sdkSessionMcpServers.get(input.sessionKey)?.get(input.serverName);
+    const server = this.sdkSessionMcpServers.get(input.sessionKey)?.servers.get(input.serverName);
+    if (server?.source === "acp") throw new DialogGatewayError("SESSION_BUSY", "ACP session MCP configuration is fixed.");
     if (!server) throw new DialogGatewayError("MCP_SERVER_NOT_FOUND", `SDK-owned MCP server ${input.serverName} is not configured for session ${input.sessionKey}.`);
     server.enabled = input.enabled;
     await this.gateway?.closeSession({ sessionKey: input.sessionKey, reason: "sdk_mcp_server_toggled" });
@@ -1393,7 +1566,8 @@ export class ProjectRuntimeRegistry {
   async reconnectMcpServerForSdk(
     input: import("../gateway/protocol/types.js").GatewayMcpServerControlInput,
   ): Promise<void> {
-    const server = this.sdkSessionMcpServers.get(input.sessionKey)?.get(input.serverName);
+    const server = this.sdkSessionMcpServers.get(input.sessionKey)?.servers.get(input.serverName);
+    if (server?.source === "acp") throw new DialogGatewayError("SESSION_BUSY", "ACP session MCP configuration is fixed.");
     if (!server) throw new DialogGatewayError("MCP_SERVER_NOT_FOUND", `SDK-owned MCP server ${input.serverName} is not configured for session ${input.sessionKey}.`);
     if (!server.enabled) throw new DialogGatewayError("MCP_SERVER_DISABLED", `SDK-owned MCP server ${input.serverName} is disabled; enable it before reconnecting.`);
     await this.gateway?.closeSession({ sessionKey: input.sessionKey, reason: "sdk_mcp_server_reconnect" });
@@ -1409,7 +1583,7 @@ export class ProjectRuntimeRegistry {
       for (const plugin of this.sdkSessionPlugins.get(input.sessionKey) ?? []) {
         for (const name of Object.keys(plugin.mcpServers ?? {})) servers.set(name, { name, status: "configured" });
       }
-      for (const [name, configured] of this.sdkSessionMcpServers.get(input.sessionKey) ?? []) {
+      for (const [name, configured] of this.sdkSessionMcpServers.get(input.sessionKey)?.servers ?? []) {
         servers.set(name, { name, status: configured.enabled ? "configured" : "disabled" });
       }
     }
@@ -1561,7 +1735,13 @@ export class ProjectRuntimeRegistry {
     projectRoot: string,
     options: { onFailure?: (dispose: () => Promise<void>) => void } = {},
   ): ProjectRuntime {
+    if (!Number.isSafeInteger(this.nextA2AGeneration) || this.nextA2AGeneration >= Number.MAX_SAFE_INTEGER) throw new Error("Project runtime generation exhausted");
+    const generation = ++this.nextA2AGeneration;
+    const generationId = randomUUID();
     const bundle = new ProjectRuntimeResourcesBundle({
+      generationId,
+      generation,
+      a2aHostSelection: this.options.a2aHostSelection,
       projectRoot,
       pilotHome: this.options.pilotHome,
       builtinSkillsRoot: this.options.builtinSkillsRoot,
@@ -1575,6 +1755,9 @@ export class ProjectRuntimeRegistry {
       modelInvocationProviderFactory: this.options.modelInvocationProviderFactory,
       executionWorldBundleFactory: this.options.executionWorldBundleFactory,
       sessionExecutionProvider: this.options.sessionExecutionProvider,
+      sessionExecutionProviderForProject: this.options.sessionExecutionProviderForProject,
+      entityObservationSink: this.options.entityObservationSink,
+      entityObservationScopeForProject: this.options.entityObservationScopeForProject,
       sessionExecutionStorageRoot: this.options.sessionExecutionStorageRoot,
       sessionIsolationPolicy: this.options.sessionIsolationPolicy,
       requiredSessionExecutionCapabilities: this.options.requiredSessionExecutionCapabilities,
@@ -1639,6 +1822,7 @@ export class ProjectRuntimeRegistry {
       if (this.stoppingBackground) void backgroundSubagents.shutdown();
       const runtime: ProjectRuntime = {
         projectRoot,
+        generationId,
         runtimeState: "active",
         sessionLeases: 0,
         memoryMaintenanceAbort,

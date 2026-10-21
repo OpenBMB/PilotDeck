@@ -221,7 +221,7 @@ export class AgentSessionRuntimeBundle {
         this.options.dependencies.router,
         {
           isMainAgent: !this.options.config.isSubagent,
-          projectPath: this.options.config.cwd,
+          projectPath: this.options.config.projectRoot ?? this.options.config.cwd,
           fallbackModels: this.options.config.fallbackModels,
           managedModelPolicy: this.options.config.managedModelPolicy,
           consumeAccounting: createAuxiliaryAccountingConsumer(() => RuntimeObservation.current()),

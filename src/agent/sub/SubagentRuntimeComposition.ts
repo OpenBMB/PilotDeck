@@ -48,8 +48,6 @@ export function createSubagentRuntimeComposition(
     subagentProviders: parentDependencies.subagentProviders,
   }, {
     name: `subagent-parent:${options.parentSessionId}`,
-    ownedElicitation: parentDependencies.ownedElicitation === true,
-    ownedLifecycle: parentDependencies.ownedLifecycle === true,
   });
   const parentScope = parentDependencies.scope ?? ownedParentScope!;
   const inherited = parentScope.services;
@@ -61,6 +59,10 @@ export function createSubagentRuntimeComposition(
       compactionModelBinding,
       memoryModelBinding,
     });
+    if ((inherited.context && !contextOverride)
+      || (contextOverride && (contextOverride === inherited.context || contextOverride === parentDependencies.context))) {
+      throw new Error("Subagent context isolation is unavailable");
+    }
   } catch (error) {
     logCaughtError("SubagentRuntimeComposition.createContext", error, { sessionId: options.parentSessionId });
     compactionModelBinding.dispose();
@@ -224,7 +226,7 @@ export function buildSubagentRuntimeConfig(
   const systemPrompt = filteredParentSystem.length > 0
     ? `${subagentSystem}\n\n${filteredParentSystem}`
     : subagentSystem;
-  return {
+  return copyConfigData({
     ...(selected ? parentWithoutTokenCaps : parent),
     ...(selected
       ? {
@@ -249,11 +251,11 @@ export function buildSubagentRuntimeConfig(
     stopOnStructuredOutput: false,
     subagentDepth: (parent.subagentDepth ?? 0) + 1,
     metadata: {
-      ...(parent.metadata ?? {}),
+      ...Object.fromEntries(Object.entries(parent.metadata ?? {}).map(([key, value]) => [key, copyConfigData(value)])),
       subagentId: options.subagentId,
       subagentType: options.definition.id,
     },
-  };
+  });
 }
 
 function isReadOnlySession(
@@ -263,4 +265,21 @@ function isReadOnlySession(
   return definition.isReadOnly
     || parent.permissionMode === "plan"
     || parent.runMode === "ask";
+}
+
+/** Copy config value containers without cloning callbacks or opaque runtime instances. */
+function copyConfigData<Value>(value: Value, copies = new WeakMap<object, unknown>()): Value {
+  if (!value || typeof value !== "object") return value;
+  const prototype = Object.getPrototypeOf(value);
+  if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null) return value;
+  if (!Array.isArray(value) && Object.values(value).some(child => typeof child === "function")) return value;
+  if (copies.has(value)) return copies.get(value) as Value;
+  const copy = Array.isArray(value) ? [] : Object.create(prototype);
+  copies.set(value, copy);
+  for (const [key, child] of Object.entries(value)) {
+    Object.defineProperty(copy, key, {
+      value: copyConfigData(child, copies), enumerable: true, writable: true, configurable: true,
+    });
+  }
+  return copy as Value;
 }

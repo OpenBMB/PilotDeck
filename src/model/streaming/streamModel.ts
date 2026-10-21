@@ -8,6 +8,7 @@ import type { GoogleRequestBody } from "../providers/google/request.js";
 import { buildModelRequest } from "../request/buildModelRequest.js";
 import { validateModelRequest } from "../request/validateModelRequest.js";
 import type {
+  CanonicalContentBlock,
   CanonicalModelEvent,
   CanonicalModelRequest,
   CanonicalUsageMode,
@@ -31,6 +32,7 @@ import type { ModelAttemptAccounting } from "../protocol/accounting.js";
 import { markModelCleanupFailure } from "./cleanupErrorSource.js";
 import { logCatch } from "../../telemetry/catchLog.js";
 import { applyCanonicalUsage } from "./usageMode.js";
+import { messageContent } from "../protocol/clone.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -114,11 +116,10 @@ async function completeNative(
     throwIfAborted(options.signal);
     if (provider.protocol === "google") {
       const body = buildModelRequest(nonStreamingRequest, { providers: { [provider.id]: provider } });
-      const invocation = beginInvocation(options, provider, nonStreamingRequest.model, false, body, attempt + 1);
+      const invocation = beginInvocation(options, provider, nonStreamingRequest.model, false, body, attempt + 1, nonStreamingRequest);
       try {
         const raw = await sendGoogleCompleteRequest(
-          provider,
-          nonStreamingRequest,
+          invocation,
           options,
         );
         const parsed = parseCompleteResponse(provider, raw);
@@ -143,10 +144,10 @@ async function completeNative(
     }
 
     const body = buildModelRequest(nonStreamingRequest, config);
-    const invocation = beginInvocation(options, provider, nonStreamingRequest.model, false, body, attempt + 1);
+    const invocation = beginInvocation(options, provider, nonStreamingRequest.model, false, body, attempt + 1, nonStreamingRequest);
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
+      response = await sendProviderRequest(provider, invocation, false, options.fetch ?? fetch, options.signal, options);
     } catch (error) {
       logCatch(options.signal?.aborted ? "debug" : "warn", "model.complete.request", error, { providerId: provider.id });
       finishInvocation(invocation, options, "transport_error", undefined, undefined, error);
@@ -259,7 +260,7 @@ async function* streamNative(
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
     const body = buildModelRequest(currentRequest, config);
-    const invocation = beginInvocation(options, provider, currentRequest.model, true, body, attempt + 1);
+    const invocation = beginInvocation(options, provider, currentRequest.model, true, body, attempt + 1, currentRequest);
     yield {
       type: "request_started",
       ...(options.usageMode ? { attemptId: invocation.requestId } : {}),
@@ -280,7 +281,7 @@ async function* streamNative(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options);
+      response = await sendProviderRequest(provider, invocation, true, options.fetch ?? fetch, options.signal, options);
     } catch (error) {
       logCatch(options.signal?.aborted ? "debug" : "warn", "model.stream.request", error, { providerId: provider.id });
       finishInvocation(invocation, options, "transport_error", undefined, undefined, error);
@@ -416,15 +417,13 @@ async function* streamNative(
 }
 
 async function sendGoogleCompleteRequest(
-  provider: ProviderConfig,
-  request: CanonicalModelRequest,
+  invocation: InvocationAttempt,
   options: ModelRuntimeOptions,
 ): Promise<unknown> {
+  const provider = invocation.provider;
   try {
     throwIfAborted(options.signal);
-    const body = withGoogleAbortSignal(buildModelRequest(request, {
-      providers: { [provider.id]: provider },
-    }) as Record<string, unknown>, options.signal);
+    const body = withGoogleAbortSignal(JSON.parse(invocation.requestBody), options.signal);
     const client = (options.googleClientFactory ?? createGoogleClient)(provider);
     markTransportSend(options);
     return await client.models.generateContent(body as unknown as GoogleRequestBody);
@@ -458,10 +457,11 @@ async function* streamGoogleProviderRequest(params: {
     let failed = false;
     let primaryError: unknown;
     try {
-      const body = withGoogleAbortSignal(buildModelRequest(currentRequest, {
+      const built = buildModelRequest(currentRequest, {
         providers: { [params.provider.id]: params.provider },
-      }) as Record<string, unknown>, streamAbort.signal);
-      invocation = beginInvocation(params.options, params.provider, currentRequest.model, true, body, attempt + 1);
+      });
+      invocation = beginInvocation(params.options, params.provider, currentRequest.model, true, built, attempt + 1, currentRequest);
+      const body = withGoogleAbortSignal(JSON.parse(invocation.requestBody), streamAbort.signal);
       yield {
         type: "request_started",
         ...(params.options.usageMode ? { attemptId: invocation.requestId } : {}),
@@ -485,7 +485,7 @@ async function* streamGoogleProviderRequest(params: {
       // Streaming uses a per-read idle watchdog below, so do not give the SDK
       // either the idle timeout or the provider's request timeout here.
       const client = (params.options.googleClientFactory ?? createGoogleClient)({
-        ...params.provider,
+        ...invocation.provider,
         timeoutMs: undefined,
       });
       const streamIdleTimeoutMs = resolveStreamIdleTimeout(params.provider, params.options);
@@ -797,7 +797,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = LITELLM_COMPLETION_HTTP_FALLBACK_MS;
 
 async function sendProviderRequest(
   provider: ProviderConfig,
-  body: unknown,
+  invocation: InvocationAttempt,
   stream: boolean,
   transport: ModelTransport,
   signal?: AbortSignal,
@@ -817,14 +817,14 @@ async function sendProviderRequest(
     )), effectiveTimeoutMs)
     : undefined;
 
-  const finalBody = sanitizeProviderBody({ ...(body as Record<string, unknown>), ...provider.extraBody });
+  const finalBody = JSON.parse(invocation.requestBody) as Record<string, unknown>;
 
   try {
     throwIfAborted(signal);
     const fetchOptions: RequestInit = {
       method: "POST",
       headers: buildProviderHeaders(provider, finalBody),
-      body: JSON.stringify(finalBody),
+      body: invocation.requestBody,
       signal: controller.signal,
     };
     const endpoint = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url })[0]!;
@@ -999,9 +999,16 @@ function beginInvocation(
   stream: boolean,
   body: unknown,
   attempt: number,
+  canonical: CanonicalModelRequest,
 ): InvocationAttempt {
   const invocation = options.invocation;
-  const requestBody = JSON.stringify(provider.extraBody ? { ...(body as Record<string, unknown>), ...provider.extraBody } : body);
+  const google = provider.protocol === "google";
+  // Google extraBody belongs to SDK HttpOptions, not GenerateContentParameters.
+  const capturedProvider = google ? { ...provider, extraBody: provider.extraBody
+    ? JSON.parse(JSON.stringify(sanitizeProviderBody(provider.extraBody))) as Record<string, unknown> : undefined } : provider;
+  const mergedBody = !google && provider.extraBody ? { ...(body as Record<string, unknown>), ...provider.extraBody } : body;
+  const requestBody = JSON.stringify(google ? mergedBody : sanitizeProviderBody(mergedBody as Record<string, unknown>));
+  const observation = RuntimeObservation.current();
   const startedAt = new Date().toISOString();
   const state: InvocationAttempt = {
     requestLogId: randomUUID(),
@@ -1009,7 +1016,7 @@ function beginInvocation(
     startedAt,
     requestBody,
     attempt,
-    provider,
+    provider: capturedProvider,
     model,
     stream,
     finished: false,
@@ -1017,6 +1024,21 @@ function beginInvocation(
   const accounting = (options as AccountingOptions)[transportAccounting];
   if (accounting) accounting.current = state;
   if (!invocation) return state;
+  const correlation = { ...(invocation.context.runtimeCorrelation ?? observation?.correlation),
+    requestId: state.requestId, requestDomain: "provider" as const, attempt, logicalCallId: invocation.context.logicalCallId };
+  observation?.record("request", "request.transformed", {
+    transformation: "provider-encoding", mapping: "unavailable",
+    reasons: ["canonical_to_provider_output_mapping_unavailable", ...(google ? ["google_sdk_wire_unavailable"] : [])],
+    request: { input: canonical, output: JSON.parse(requestBody) },
+    requestLogId: state.requestLogId, logicalCallId: invocation.context.logicalCallId,
+    provider: provider.id, protocol: provider.protocol, model,
+    outputBoundary: google ? "google-sdk-parameters" : "http-request-body",
+    ...(google ? { sdkExtraBody: capturedProvider.extraBody, localAbortSignalExcluded: true } : {}),
+  }, correlation as import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation);
+  const mediaGaps = providerMediaGaps(canonical);
+  if (mediaGaps.length) observation?.record("request", "request.transformed", {
+    transformation: "provider-media", mapping: "unavailable", reasons: mediaGaps, requestLogId: state.requestLogId,
+  }, correlation as import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation);
   // This call is deliberately synchronous: a storage failure must prevent
   // the provider request from being sent.
   invocation.sink.stage({
@@ -1035,11 +1057,17 @@ function beginInvocation(
     startedAt,
     completedAt: startedAt,
   });
-  RuntimeObservation.current()?.record("request", "provider.attempt.started", {
+  observation?.record("request", "provider.attempt.started", {
     requestLogId: state.requestLogId, provider: provider.id, model, logicalCallId: invocation.context.logicalCallId,
-  }, { ...(invocation.context.runtimeCorrelation ?? RuntimeObservation.current()!.correlation),
-    requestId: state.requestId, requestDomain: "provider", attempt, logicalCallId: invocation.context.logicalCallId });
+  }, correlation as import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation);
   return state;
+}
+
+function providerMediaGaps(request: CanonicalModelRequest): string[] {
+  const blocks = request.messages.flatMap(messageContent).flatMap<CanonicalContentBlock>(block =>
+    block.type === "tool_result" ? block.content : [block]);
+  return [...(blocks.some(block => "source" in block && block.source === "url") ? ["remote_media_content_unavailable"] : []),
+    ...(blocks.some(block => block.type === "media_reference") ? ["media_reference_unmaterialized"] : [])];
 }
 
 function finishInvocation(

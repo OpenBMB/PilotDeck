@@ -1,7 +1,9 @@
 import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 
-import type { GatewayUserDialogRequestEvent } from "../protocol/types.js";
+import type { GatewayUserDialogRequestEvent, GatewayUserDialogResponseInput, GatewayUserDialogConfirmation } from "../protocol/types.js";
+import { DialogGatewayError } from "../dialog/errors.js";
 
 export type GatewayUserDialogKind = "input" | "select" | "confirm" | "form";
 
@@ -73,14 +75,21 @@ export type GatewayUserDialogBusOptions = {
 };
 
 type ActiveLease = GatewayUserDialogLease & { expiresAtMs: number };
+type DialogEntry = GatewayUserDialogPending & {
+  terminal?: { settledAt: number; result?: GatewayUserDialogResponseInput["result"];
+    confirmation?: GatewayUserDialogConfirmation; lease?: ActiveLease };
+};
+const TERMINAL_TTL_MS = 5 * 60_000;
+const TERMINAL_LIMIT = 256;
 
 /** Gateway-owned, per-session pending generic dialog store. */
 export class GatewayUserDialogBus {
-  private readonly bySession = new Map<string, Map<string, GatewayUserDialogPending>>();
+  private readonly bySession = new Map<string, Map<string, DialogEntry>>();
   private readonly leases = new Map<string, Map<string, ActiveLease>>();
   private readonly now: () => Date;
   private readonly uuid: () => string;
   private readonly onChange?: (change: GatewayUserDialogChange) => void;
+  private closed = false;
 
   constructor(options: GatewayUserDialogBusOptions = {}) {
     this.now = options.now ?? (() => new Date());
@@ -89,12 +98,15 @@ export class GatewayUserDialogBus {
   }
 
   register(sessionKey: string, entry: GatewayUserDialogPending): void {
+    if (this.closed) throw new DialogGatewayError("USER_DIALOG_OWNER_CLOSED", "Dialog owner is closed.");
+    this.prune(sessionKey);
     let bucket = this.bySession.get(sessionKey);
     if (!bucket) {
       bucket = new Map();
       this.bySession.set(sessionKey, bucket);
     }
-    bucket.set(entry.requestId, entry);
+    if (bucket.has(entry.requestId)) throw new DialogGatewayError("USER_DIALOG_ID_CONFLICT", "Dialog identity is already registered.");
+    bucket.set(entry.requestId, { ...entry, event: structuredClone(entry.event) });
     this.emitChange({
       type: "requested",
       sessionKey,
@@ -106,7 +118,7 @@ export class GatewayUserDialogBus {
     const bucket = this.bySession.get(sessionKey);
     if (!bucket) return undefined;
     const entry = bucket.get(requestId);
-    if (!entry) return undefined;
+    if (!entry || entry.terminal) return undefined;
     this.remove(sessionKey, requestId, entry, reason);
     return entry;
   }
@@ -125,7 +137,7 @@ export class GatewayUserDialogBus {
   ): GatewayUserDialogConsumeResult {
     const bucket = this.bySession.get(sessionKey);
     const entry = bucket?.get(requestId);
-    if (!entry) return { entry: undefined, reason: "not_pending" };
+    if (!entry || entry.terminal) return { entry: undefined, reason: "not_pending" };
     const lease = this.activeLease(sessionKey, requestId);
     if (lease && lease.leaseId !== leaseId) {
       return { entry: undefined, reason: "lease_required" };
@@ -135,11 +147,66 @@ export class GatewayUserDialogBus {
   }
 
   peek(sessionKey: string, requestId: string): GatewayUserDialogPending | undefined {
-    return this.bySession.get(sessionKey)?.get(requestId);
+    this.prune(sessionKey);
+    const entry = this.bySession.get(sessionKey)?.get(requestId);
+    return entry?.terminal ? undefined : entry;
   }
 
   hasPending(sessionKey: string, requestId: string): boolean {
-    return this.bySession.get(sessionKey)?.has(requestId) ?? false;
+    return this.peek(sessionKey, requestId) !== undefined;
+  }
+
+  /** Confirms only owner handoff, never tool execution or business consumption. */
+  priorResponse(input: GatewayUserDialogResponseInput): { confirmation?: GatewayUserDialogConfirmation; delivered: boolean } | undefined {
+    if (this.closed) return { delivered: false };
+    this.prune(input.sessionKey);
+    const entry = this.bySession.get(input.sessionKey)?.get(input.requestId);
+    if (!entry) return undefined;
+    this.validateIdentity(entry, input);
+    const lease = entry.terminal?.lease ?? this.activeLease(input.sessionKey, input.requestId);
+    if (lease && lease.expiresAtMs > this.now().getTime() && lease.leaseId !== input.leaseId) {
+      throw new DialogGatewayError("USER_DIALOG_LEASE_REQUIRED", "The original dialog renderer lease is required.");
+    }
+    const result = structuredClone(input.result);
+    if (entry.terminal) {
+      if (!entry.terminal.result) return { delivered: false };
+      if (!isDeepStrictEqual(entry.terminal.result, result)) {
+        throw new DialogGatewayError("USER_DIALOG_RESPONSE_CONFLICT", "A different answer was already accepted.");
+      }
+      return { delivered: true, ...(entry.terminal.confirmation ? { confirmation: structuredClone(entry.terminal.confirmation) } : {}) };
+    }
+    return undefined;
+  }
+
+  respond(input: GatewayUserDialogResponseInput): { confirmation?: GatewayUserDialogConfirmation; delivered: boolean } | undefined {
+    const prior = this.priorResponse(input);
+    if (prior) return prior;
+    const entry = this.bySession.get(input.sessionKey)?.get(input.requestId);
+    if (!entry) return undefined;
+    const result = structuredClone(input.result);
+    if (result.behavior === "answered" && !entry.accepts(result.value)) {
+      throw new DialogGatewayError("INVALID_USER_DIALOG_RESPONSE", "Answer does not match the pending dialog contract.");
+    }
+    const savedResult = structuredClone(result);
+    this.remove(input.sessionKey, input.requestId, entry, result.behavior);
+    entry.resolve(result.behavior === "answered" ? { type: "answered", value: result.value }
+      : { type: "cancelled", ...(result.reason ? { reason: result.reason } : {}) });
+    const wait = entry.event.wait;
+    const confirmation: GatewayUserDialogConfirmation | undefined = wait ? {
+      id: this.uuid(), waitId: wait.id, ...(wait.operationId ? { operationId: wait.operationId } : {}),
+      generation: wait.generation, level: "process-local", accepted: true, handoff: "confirmed", consumption: "unavailable",
+    } : undefined;
+    entry.terminal = { ...entry.terminal!, result: savedResult, ...(confirmation ? { confirmation } : {}) };
+    return { delivered: true, ...(confirmation ? { confirmation: structuredClone(confirmation) } : {}) };
+  }
+
+  private validateIdentity(entry: DialogEntry, input: GatewayUserDialogResponseInput): void {
+    const wait = entry.event.wait;
+    if ((input.wait !== undefined && !isDeepStrictEqual(input.wait, wait))
+      || (wait && (wait.scope.sessionId !== input.sessionKey
+        || (input.projectKey !== undefined && wait.scope.projectKey !== undefined && input.projectKey !== wait.scope.projectKey)))) {
+      throw new DialogGatewayError("USER_DIALOG_IDENTITY_MISMATCH", "Dialog owner scope or generation does not match.");
+    }
   }
 
   /**
@@ -186,7 +253,9 @@ export class GatewayUserDialogBus {
 
   /** Returns copies so a renderer cannot mutate the Gateway-owned contract. */
   list(sessionKey: string): Array<GatewayUserDialogRequestEvent & { lease?: { expiresAt: string } }> {
+    this.prune(sessionKey);
     return [...(this.bySession.get(sessionKey)?.values() ?? [])]
+      .filter(entry => !entry.terminal)
       .map((entry) => {
         const lease = this.activeLease(sessionKey, entry.requestId);
         return {
@@ -200,6 +269,7 @@ export class GatewayUserDialogBus {
     const bucket = this.bySession.get(sessionKey);
     if (!bucket) return;
     for (const entry of bucket.values()) {
+      if (entry.terminal) continue;
       try {
         entry.onSettled?.();
       } catch (caughtError) {
@@ -210,21 +280,43 @@ export class GatewayUserDialogBus {
       entry.reject(new Error(reason));
       this.emitChange({ type: "settled", sessionKey, requestId: entry.requestId, reason });
     }
-    this.bySession.delete(sessionKey);
+    for (const entry of bucket.values()) {
+      entry.terminal ??= { settledAt: this.now().getTime() };
+    }
+    this.prune(sessionKey);
     this.leases.delete(sessionKey);
   }
 
+  dispose(reason: string): void {
+    this.closed = true;
+    for (const key of this.bySession.keys()) this.rejectSession(key, reason);
+    this.bySession.clear();
+    this.leases.clear();
+  }
+
   pendingCount(sessionKey: string): number {
-    return this.bySession.get(sessionKey)?.size ?? 0;
+    return [...(this.bySession.get(sessionKey)?.values() ?? [])].filter(entry => !entry.terminal).length;
   }
 
   private remove(sessionKey: string, requestId: string, entry: GatewayUserDialogPending, reason: string): void {
     entry.onSettled?.();
-    const bucket = this.bySession.get(sessionKey);
-    bucket?.delete(requestId);
-    if (bucket?.size === 0) this.bySession.delete(sessionKey);
+    const owned = entry as DialogEntry;
+    owned.terminal = { settledAt: this.now().getTime(), lease: this.activeLease(sessionKey, requestId) };
     this.deleteLease(sessionKey, requestId);
     this.emitChange({ type: "settled", sessionKey, requestId, reason });
+    this.prune(sessionKey);
+  }
+
+  private prune(sessionKey: string): void {
+    const bucket = this.bySession.get(sessionKey);
+    if (!bucket) return;
+    const now = this.now().getTime();
+    const terminals = [...bucket].filter(([, entry]) => entry.terminal)
+      .sort((left, right) => left[1].terminal!.settledAt - right[1].terminal!.settledAt);
+    for (const [index, [id, entry]] of terminals.entries()) {
+      if (entry.terminal!.settledAt + TERMINAL_TTL_MS <= now || index < terminals.length - TERMINAL_LIMIT) bucket.delete(id);
+    }
+    if (!bucket.size) this.bySession.delete(sessionKey);
   }
 
   private activeLease(sessionKey: string, requestId: string): ActiveLease | undefined {

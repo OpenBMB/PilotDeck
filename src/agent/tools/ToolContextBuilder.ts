@@ -57,6 +57,7 @@ export class ToolContextBuilder implements ToolContextPort {
       cwd: this.config.cwd,
       abortSignal: input.execution?.abortSignal,
       subagentTimeoutMs: this.config.subagentTimeoutMs,
+      ...(identity?.operationDeadline === undefined ? {} : { operationDeadline: identity.operationDeadline }),
       toolAliases: this.config.toolAliases,
       runMode: this.config.runMode ?? "agent",
       permissionMode: this.config.permissionMode,
@@ -97,6 +98,7 @@ export class ToolContextBuilder implements ToolContextPort {
         subagent: this.services.subagent?.oneShot.createForkApi({
           sessionId: input.turn.sessionId,
           turnId: input.turn.turnId,
+          ...(identity?.operationDeadline === undefined ? {} : { operationDeadline: identity.operationDeadline }),
           workspaceId: input.execution?.workspaceId,
           storageConfigVersion: input.execution?.storageConfigVersion,
           invocationLogSink: input.host?.invocationLogSink,

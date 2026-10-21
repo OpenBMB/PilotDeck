@@ -21,6 +21,8 @@ export type AgentLoopRuntimeFactoryInput = {
   sidecarModules: SidecarModuleComposition;
   auditRecorder?: import("../../tool/index.js").PilotDeckToolAuditRecorder;
   seedState?: AgentLoopSeedState;
+  /** Owner-validated historical plugin state; never inferred from a terminal cache. */
+  pluginState?: import("../loop/plugins/protocol.js").LoopPluginState;
   /** Optional sidecar-only transport/session context, separate from capabilities. */
   sidecarTransportContext?: SidecarTransportContext;
 };

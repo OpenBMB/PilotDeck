@@ -1,6 +1,7 @@
 import { logCaughtError } from "../diagnostics/catchLog.js";
 import { readFile, stat } from "node:fs/promises";
 import type { AgentTranscriptDiagnostic, AgentTranscriptEntry } from "./TranscriptEntry.js";
+import { decodeTranscriptEntry, UnsupportedTranscriptFormatError } from "./TranscriptFormat.js";
 
 export const DEFAULT_MAX_TRANSCRIPT_READ_BYTES = 50 * 1024 * 1024;
 
@@ -50,6 +51,7 @@ export async function readTranscript(path: string, options: ReadTranscriptOption
 
   const entries: AgentTranscriptEntry[] = [];
   const diagnostics: AgentTranscriptDiagnostic[] = [];
+  let unsupportedFormat = false;
   const lines = content.split(/\r?\n/);
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index];
@@ -58,8 +60,8 @@ export async function readTranscript(path: string, options: ReadTranscriptOption
     }
 
     try {
-      const parsed = JSON.parse(line) as unknown;
-      if (isTranscriptEntry(parsed)) {
+      const parsed = decodeTranscriptEntry(JSON.parse(line));
+      if (parsed) {
         entries.push(parsed);
       } else {
         diagnostics.push({
@@ -71,8 +73,9 @@ export async function readTranscript(path: string, options: ReadTranscriptOption
       }
     } catch (error) {
       logCaughtError("src/session/transcript/TranscriptReader.ts:70 readTranscript", error, {  });
+      if (error instanceof UnsupportedTranscriptFormatError) unsupportedFormat = true;
       diagnostics.push({
-        code: "transcript_line_invalid",
+        code: error instanceof UnsupportedTranscriptFormatError ? "transcript_format_unsupported" : "transcript_line_invalid",
         severity: "error",
         message: error instanceof Error ? error.message : "Transcript line is not valid JSON.",
         line: index + 1,
@@ -84,20 +87,7 @@ export async function readTranscript(path: string, options: ReadTranscriptOption
     if (left.sequence !== right.sequence) return left.sequence - right.sequence;
     return left.createdAt.localeCompare(right.createdAt);
   });
-  return { entries, diagnostics };
-}
-
-function isTranscriptEntry(value: unknown): value is AgentTranscriptEntry {
-  if (!isRecord(value)) {
-    return false;
-  }
-  return (
-    typeof value.type === "string" &&
-    typeof value.sessionId === "string" &&
-    typeof value.turnId === "string" &&
-    typeof value.sequence === "number" &&
-    typeof value.createdAt === "string"
-  );
+  return { entries: unsupportedFormat ? [] : entries, diagnostics };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

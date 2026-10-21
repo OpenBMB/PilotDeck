@@ -9,13 +9,16 @@ import { createDefaultPermissionContext } from "../../../src/permission/index.js
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { CanonicalModelEvent, CanonicalModelRequest, CanonicalMessage } from "../../../src/model/index.js";
 import type { AgentEvent } from "../../../src/agent/protocol/events.js";
-import type { LoopPlugin, LoopPluginConfig } from "../../../src/agent/loop/plugins/protocol.js";
+import type { LoopEffect, LoopHandler, LoopPlugin, LoopPluginConfig } from "../../../src/agent/loop/plugins/protocol.js";
 import { parseLoopPluginConfig } from "../../../src/agent/loop/plugins/config.js";
 import { loadLoopPlugins, describeLoopPlugins } from "../../../src/agent/loop/plugins/loader.js";
 import { LoopPluginRuntime } from "../../../src/agent/loop/plugins/LoopPluginRuntime.js";
 import type { PolicyFrame } from "../../../src/agent/loop/plugins/internal.js";
 import { createSteerUnits } from "../../../src/agent/modules/steer/SteerLifecycle.js";
 import type { LifecycleUnitEvent } from "../../../src/agent/lifecycle/lifecycleUnits.js";
+import type { PilotDeckToolResult } from "../../../src/tool/index.js";
+import { ContextStore } from "../../../src/agent/runtime/context/ContextStore.js";
+import { bindLoopContext } from "../../../src/agent/runtime/context/loopContext.js";
 
 const done: CanonicalModelEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_end", finishReason: "stop" }];
 
@@ -475,3 +478,86 @@ test("reserved internal identities and conflicting ordering fail initialization"
     assert.deepEqual(f.loop.describeUnits(), []); assert.equal(f.requests.length, 0);
   }
 });
+
+const forbiddenResultEffects: Array<{
+  name: string;
+  error: RegExp;
+  effects(results: PilotDeckToolResult[]): LoopEffect[];
+}> = [
+  { name: "quantity", error: /preserve result identities and order/, effects: results => [
+    { type: "toolResults", results: results.slice(0, 1) },
+    { type: "toolResults", results: [...results, { ...results[0], toolCallId: "extra" }] },
+  ] },
+  { name: "order", error: /preserve result identities and order/, effects: results => [
+    { type: "toolResults", results: [...results].reverse() },
+  ] },
+  { name: "lifecycle", error: /cannot change lifecycle decisions/, effects: results => [
+    { type: "toolResults", results: results.map(result => ({ ...result, metadata: { lifecycle: { decision: "stop" } } })) },
+    { type: "toolResults", results: results.map(result => ({ ...result, metadata: {} })) },
+  ] },
+  { name: "Context", error: /Context effects are not allowed at beforeToolCommit/, effects: () => [
+    { type: "appendContext", messages: [{ role: "user", content: [{ type: "text", text: "forbidden append" }] }] },
+    { type: "replaceContext", messages: [] },
+    { type: "commitMessage", message: { role: "user", content: [{ type: "text", text: "forbidden save" }] } },
+    { type: "compact", messages: [], boundary: { kind: "compact", subtype: "compact_boundary",
+      compactMetadata: { trigger: "auto", preTokens: 1 } } },
+  ] },
+];
+
+for (const scenario of forbiddenResultEffects) {
+  test(`beforeToolCommit rejects ${scenario.name} effects without changing original results or Context`, async t => {
+    const original: PilotDeckToolResult[] = ["one", "two"].map(toolCallId => ({
+      type: "success", toolCallId, toolName: "read_file", content: [{ type: "text", text: `original ${toolCallId}` }],
+      startedAt: "start", completedAt: "end", metadata: { lifecycle: { decision: "proceed" } },
+    }));
+    for (const [index, effect] of scenario.effects(structuredClone(original)).entries()) {
+      const results = structuredClone(original);
+      const messages: CanonicalMessage[] = [{ role: "user", content: [{ type: "text", text: "original Context" }] }];
+      let saves = 0, compactions = 0, later = 0, statuses = 0;
+      const frame: PolicyFrame = { input: { turn: { sessionId: "s", turnId: "t", messages },
+        host: { persistence: {
+          onDurableMessage: () => { saves++; }, onCompactPersisted: () => { compactions++; },
+        } } }, messages, results };
+      const store = new ContextStore(messages);
+      bindLoopContext(frame.input, store);
+      const before = structuredClone(store.snapshot());
+      const runtime = new LoopPluginRuntime({ now: () => new Date(0), services: {} as never, options: [],
+        emitStatus: async () => { statuses++; assert.fail("rejected effect must not emit status"); },
+      }, [
+        { id: "invalid", apiVersion: 2, create: () => ({ hooks: { beforeToolCommit: ((view: Parameters<LoopHandler<"beforeToolCommit">>[0]) => {
+          assert.deepEqual(view.results, original);
+          assert.ok(Object.isFrozen(view.results));
+          return { effects: [effect] };
+        // Loaded JavaScript plugins can return effects excluded by the stage's TypeScript contract.
+        }) as LoopHandler<"beforeToolCommit"> } }) },
+        { id: "later", apiVersion: 2, create: () => ({ order: { beforeToolCommit: { after: ["invalid"] } },
+          hooks: { beforeToolCommit: () => { later++; return {}; } } }) },
+      ]);
+      t.after(() => runtime.dispose());
+      const lifecycle: LifecycleUnitEvent[] = [];
+      runtime.subscribeUnitEvents(event => { lifecycle.push(event); });
+      await runtime.initialize(frame.input, "run");
+      const dispatch = runtime.dispatch("beforeToolCommit", frame);
+      const emitted: AgentEvent[] = [];
+      let outcome;
+      while (true) {
+        const next = await dispatch.next();
+        if (next.done) { outcome = next.value; break; }
+        emitted.push(next.value);
+      }
+      assert.equal(outcome.type, "stop", `${scenario.name} input ${index}`);
+      assert.equal(outcome.termination.type, "error");
+      assert.match(outcome.failure!.message, scenario.error);
+      assert.equal(frame.results, results);
+      assert.deepEqual(results, original);
+      assert.deepEqual(frame.messages, messages);
+      assert.deepEqual(store.snapshot(), before);
+      assert.deepEqual(store.receipts(), []);
+      assert.deepEqual([saves, compactions, later, statuses], [0, 0, 0, 0]);
+      assert.deepEqual(emitted, []);
+      assert.deepEqual(lifecycle.map(event => event.type), ["started", "failed", "skipped"]);
+      assert.equal(lifecycle[0].invocationId, lifecycle[1].invocationId);
+      assert.equal(lifecycle[2].type === "skipped" && lifecycle[2].reason, "failed");
+    }
+  });
+}

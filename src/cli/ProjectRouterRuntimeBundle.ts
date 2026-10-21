@@ -40,6 +40,8 @@ export type ProjectRouterRuntimeBundleOptions = {
   assertModelAllowed?: NonNullable<Parameters<typeof createRouterRuntime>[1]["assertModelAllowed"]>;
   /** Prepared, non-router judge invocation over the original model owner. */
   judgeInvoker?: RouterJudgeInvocationPort;
+  entityObservationSink?: Parameters<typeof createRouterRuntime>[1]["entityObservationSink"];
+  entityObservationScope?: Parameters<typeof createRouterRuntime>[1]["entityObservationScope"];
 };
 
 /**
@@ -79,6 +81,8 @@ export class ProjectRouterRuntimeBundle {
       loadSkillPrompt: (extensionId) => this.options.extensions.loadSkillPrompt(extensionId),
       events: this.options.createRouterEventBus(),
       telemetry: this.options.telemetry,
+      entityObservationSink: this.options.entityObservationSink,
+      entityObservationScope: this.options.entityObservationScope,
       ...(this.options.sessionState ? { sessionState: this.options.sessionState } : {}),
       providerHealth,
       ...(this.options.isModelAllowed ? { isModelAllowed: this.options.isModelAllowed } : {}),

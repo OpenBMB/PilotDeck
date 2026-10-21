@@ -246,6 +246,7 @@ export function createHostCapabilityToolPort(
             module: "capability",
             abortSignal: execution.abortSignal,
             payload: {
+              operation: "execute",
               name: call.name,
               arguments: call.input,
               toolCallId: call.id,

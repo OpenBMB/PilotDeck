@@ -233,10 +233,11 @@ export type SidecarEventHandlerFactoryInput = Readonly<{
 export function createAgentLoopSidecarRuntimeFactory<const P extends readonly AgentLoopExtension[] = readonly AgentLoopExtension[]>(
   options: Omit<AgentLoopSidecarRuntimeFactoryOptions, "extensions"> & { extensions?: P },
 ): AgentLoopRuntimeFactory<AgentLoopExtensionInputs<P>> {
-  return ({ config, sidecarModules, seedState, sidecarTransportContext }) => new AgentLoopSidecarRunner({
+  return ({ config, sidecarModules, seedState, pluginState, sidecarTransportContext }) => new AgentLoopSidecarRunner({
     config,
     modules: sidecarModules,
     seedState,
+    pluginState,
     connect: options.connect,
     expectedModuleId: options.expectedModuleId,
     reconcileResultUnknown: options.reconcileResultUnknown,
@@ -265,6 +266,7 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
     config: AgentRuntimeConfig;
     modules: SidecarModuleComposition;
     seedState?: AgentLoopSeedState;
+    pluginState?: LoopPluginState;
     connect: AgentLoopSidecarConnectionFactory;
     expectedModuleId?: string;
     reconcileResultUnknown?: AgentLoopSidecarResultUnknownReconciler;
@@ -277,6 +279,7 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
     uuid: () => string;
   }) {
     this.seedState = cloneSeedState(options.seedState);
+    this.pluginState = structuredClone(options.pluginState ?? {});
     this.modules = options.modules;
     this.extensionRegistry = new AgentLoopExtensionRegistry(options.extensions);
     this.turnComposition = options.turnComposition?.({
@@ -367,7 +370,7 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
         checkpoint: hostToolCheckpoint,
         manifest: dispatcher.manifest,
         bindModelUsageModes: dispatcher.bindModelUsageModes,
-        pluginState: this.pluginState,
+        pluginState: structuredClone(this.pluginState),
         loopPlugins: await describeLoopPlugins(this.options.config.agentLoop, this.options.config.cwd),
         expectedModuleId: this.options.expectedModuleId,
         uuid: this.options.uuid,
@@ -419,8 +422,12 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
         pendingNext = iterator.next();
       }
       this.seedState = result.seedState;
-      this.pluginState = result.pluginState ?? {};
-      return { result: result.result, messages: result.messages };
+      if (result.result.type === "success" && result.pluginState !== undefined) {
+        this.pluginState = structuredClone(result.pluginState);
+      }
+      return { result: result.result, messages: result.messages,
+        ...(result.result.type === "success" && result.pluginStateCandidate !== undefined
+          ? { pluginStateCandidate: structuredClone(result.pluginStateCandidate) } : {}) };
     } finally {
       // Tool code is host-owned. Retain its checkpoint even when a later
       // transcript callback rejects; that failure must not erase safe read/
@@ -1349,6 +1356,7 @@ function serializeAgentConfig(config: AgentRuntimeConfig): Record<string, unknow
     ...(config.planModeInstructions ? { planModeInstructions: config.planModeInstructions } : {}),
     ...(config.runtimeContextSurface ? { runtimeContextSurface: config.runtimeContextSurface } : {}),
     ...(config.maxOutputTokens ? { maxOutputTokens: config.maxOutputTokens } : {}),
+    ...(config.requestMaxOutputTokens !== undefined ? { requestMaxOutputTokens: config.requestMaxOutputTokens } : {}),
     ...(config.maxContextTokens ? { maxContextTokens: config.maxContextTokens } : {}),
     ...(config.thinking ? { thinking: config.thinking } : {}),
     ...(config.toolChoice ? { toolChoice: config.toolChoice } : {}),
@@ -1392,6 +1400,7 @@ function readTerminal(event: ModuleEvent, input: AgentLoopInput): SidecarTermina
     result,
     messages: messages as CanonicalMessage[],
     ...(payload?.pluginState === undefined ? {} : { pluginState: parseLoopPluginState(payload.pluginState) }),
+    ...(payload?.pluginStateCandidate === undefined ? {} : { pluginStateCandidate: parseLoopPluginState(payload.pluginStateCandidate) }),
     ...(payload?.seedState === undefined ? {} : { seedState: parseAgentLoopSeedStateProjection(payload.seedState) }),
   };
 }

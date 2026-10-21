@@ -12,6 +12,33 @@ import type { AgentTranscriptEntry } from "../../session/transcript/TranscriptEn
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import type { AgentTurnResult } from "../protocol/result.js";
 import type { SessionEventDraft } from "../../session/events/SessionEventStore.js";
+import type { FrozenBinding, LocalRelease } from "../../adapters/a2a/A2AClientAdapter.js";
+import type { A2ATerminalConsumer, A2AObservationSource, A2AObservationFacts, A2ASavedTaskContentView,
+  A2ATerminalConsumption } from "../../session/events/A2AObservation.js";
+
+export type A2AFiniteInput = Readonly<{
+  writer: AgentTranscriptWriter; consumer: A2ATerminalConsumer;
+  binding: FrozenBinding; localRelease: LocalRelease;
+  observationPersistence:
+    | Readonly<{ kind: "confirmed"; source: A2AObservationSource }>
+    | Readonly<{ kind: "unknown"; reason: "append_unconfirmed" }>;
+}>;
+export type A2AFiniteFacts = Readonly<{
+  remote: Readonly<{ kind: "validated"; facts: A2AObservationFacts }> | Readonly<{ kind: "unavailable" }>;
+  contentView: A2ASavedTaskContentView;
+  localRelease: LocalRelease;
+  observationPersistence: A2AFiniteInput["observationPersistence"];
+  usage: Readonly<{ kind: "unavailable" }>;
+}>;
+export type A2AFiniteOutcome = A2AFiniteFacts & (
+  | Readonly<{ kind: "waiting"; state: "TASK_STATE_SUBMITTED" | "TASK_STATE_WORKING"
+      | "TASK_STATE_INPUT_REQUIRED" | "TASK_STATE_AUTH_REQUIRED" }>
+  | Readonly<{ kind: "message" }>
+  | Readonly<{ kind: "unknown"; reason: "observation_unconfirmed" | "invalid_source" | "local_release_unknown"
+      | "remote_unknown" | "terminal_conflict" | "append_unconfirmed" }>
+  | Readonly<{ kind: "terminal"; state: "TASK_STATE_COMPLETED" | "TASK_STATE_FAILED" | "TASK_STATE_CANCELED" | "TASK_STATE_REJECTED";
+      consumption: Extract<A2ATerminalConsumption, { kind: "consumed" | "already_consumed" }> }>
+);
 
 /**
  * Minimal sidechain writer surface owned by the parent session. Providers may
@@ -65,6 +92,7 @@ export type SubagentRunRequest = {
   subagentSessionId: string;
   subagentId: string;
   maxTurns?: number;
+  readonly operationDeadline?: string;
   abortSignal?: AbortSignal;
   /** Read-only activity tap used by the host observer composition. */
   onActivity?: (event: import("../protocol/events.js").AgentEvent) => void;

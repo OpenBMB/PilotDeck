@@ -1,0 +1,277 @@
+{
+  "schemaVersion": 1,
+  "group": "B",
+  "asOf": "2026-10-21",
+  "purpose": "README 10:32: phase2-4 owned production-path deltas against the preserved phase1 inventory; not a regenerated full inventory",
+  "workspace": "/Users/a1/.codex/worktrees/standalone-alpha1-claen-1009/PilotDeck",
+  "baseline": {
+    "inventory": "docs/plan/phase-1/B-catch-inventory.json",
+    "manualReview": "docs/plan/phase-1/B-catch-inventory.md",
+    "generatedBodies": "docs/plan/phase-1/B-catch-handlers.generated.md",
+    "ownership": "docs/plan/phase-1/catch-scope-reconciliation.json#/files",
+    "historicalHead": "44440c9fd",
+    "historicalCountsOnly": { "ownedFiles": 226, "handlers": 234, "zeroHandlerFiles": 155 },
+    "pointerConvention": "JSON pointers below are zero-based array indices in the preserved inventory. Current line numbers are navigation only. Historical HEAD is not a clean phase1 snapshot; exact handler bodies come from the inventory."
+  },
+  "countPolicy": "Counts describe only the named incremental sites, including a changed protected operation where stated. They are not current whole-file or project totals. null means not independently recounted; no empty unresolved list is inherited from phase1.",
+  "entries": [
+    {
+      "path": "src/agent/loop/model/AgentLoopRequestBuilder.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/20",
+      "phases": [2],
+      "change": "P0-19 ordered context/normalize/policy-media input-output snapshots and explicit unavailable mapping reasons; invocation correlation passed to original observation producer.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler file remains zero; failures propagate to existing caller" },
+      "manualReview": "docs/plan/phase-2/B.md: P0-19首个独立交付 and B197新增写点只读复签; current scoped diff contains no rejection handler.",
+      "verificationRefs": ["phase2 requestProvenance"],
+      "limits": ["Opaque output provenance remains explicitly unavailable; local fixture is not provider encoding or full reconstruction evidence."]
+    },
+    {
+      "path": "src/agent/loop/model/AgentLoopRequestPreparation.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/21",
+      "phases": [2, 3],
+      "change": "P0-19 canonical/context-source separation and transformations; ME490 final routed request output cap after plugin effects.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler file remains zero; no fallback added" },
+      "manualReview": "docs/plan/phase-2/B.md: P0-19首个独立交付/B197; docs/plan/phase-3/B.md: ME490显式每请求输出与每run轮数; scoped diff checked.",
+      "verificationRefs": ["phase2 requestProvenance", "phase3 outputCap"],
+      "limits": ["No per-message opaque mapping or cumulative tree budget assertion; actual remote provider remains outside these fixtures."]
+    },
+    {
+      "path": "src/agent/runtime/observation/RuntimeObservation.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/147",
+      "phases": [2],
+      "change": "Shared producer owner count, trusted project/workspace/actor scope, lifecycle entityChange on the original record.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "original record/accept/flush failure reporting and terminal stderr guard retained" },
+      "manualReview": "docs/plan/phase-2/B.md: P0-20获批接口/B197/A119 lifecycle; scoped diff leaves four baseline handler bodies unchanged. lostRecords increments and strict delivery rejection remain original behavior.",
+      "verificationRefs": ["phase2 observation", "phase2 lifecycle", "phase2 sigkill"],
+      "limits": ["No new global trace/query owner; TraceStore and EntityTracking belong to E.", "SIGKILL only proves missing producer end is reported, not complete request reconstruction."]
+    },
+    {
+      "path": "src/agent/runtime/AgentRuntimeConfig.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/137",
+      "phases": [2, 3],
+      "change": "Trusted projectRoot and explicit requestMaxOutputTokens readonly configuration fields.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "type-only zero handler path" },
+      "manualReview": "docs/plan/phase-2/B.md: SDK统计projectRoot类型交付; docs/plan/phase-3/B.md: ME490显式每请求输出与每run轮数.",
+      "verificationRefs": ["phase2 projectRoot", "phase3 outputCap"],
+      "limits": ["Host injection/Router consumer owned by A/E/C; type existence is not remote billing acceptance."]
+    },
+    {
+      "path": "src/agent/modules/capability/hostToolPort.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/67",
+      "phases": [2],
+      "change": "Single fallback capability payload explicitly carries operation=execute.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "existing single/batch transport catches and log-level guard retained" },
+      "manualReview": "docs/plan/phase-2/B.md: single capability consumer修复/结果; exact one-field payload diff. Original signal classification, unknown cause/code and cancellation callback remain in original catch.",
+      "verificationRefs": ["phase2 singleCapability"],
+      "limits": ["No batch SDK rerun or new retry policy; safe log-level getter guard stays a baseline bottom-level exception."]
+    },
+    {
+      "path": "src/agent/loop/plugins/LoopPluginRuntime.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/25",
+      "phases": [3],
+      "change": "P0-22 restored-state isolation, explicit adjacent migration and snapshot failure retention.",
+      "handlers": { "added": 0, "modified": 1, "removed": 0, "disposition": "existing plugin-create protected operation now includes preparePluginState; handler body/logging unchanged" },
+      "sites": [{ "operation": "agent-loop:plugin-create", "kind": "existing catch protected-region change", "level": "error", "retainedFields": ["pluginId"], "semantics": "Migration rejection is wrapped by the original LoopPluginError with original cause; no new retry. pluginId is allowed by logLoopCatch." }],
+      "manualReview": "docs/plan/phase-3/B.md: 首批内部迁移与失败保留交付; scoped diff adds no catch; original snapshot throws reach AgentLoop state warn. Phase2 effects work modified tests only, not this production file.",
+      "verificationRefs": ["phase3 pluginState"],
+      "limits": ["Snapshot validation throws are not a new local catch; baseline other plugin handlers are not newly certified by this delta."]
+    },
+    {
+      "path": "src/agent/loop/AgentLoop.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/3",
+      "phases": [3],
+      "change": "P0-22 fresh pluginStateCandidate separated from compatibility cache, only after successful initialized non-aborted snapshot.",
+      "handlers": { "added": 0, "modified": 1, "removed": 0, "disposition": "existing state catch protected region changed; original warn body retained" },
+      "sites": [{ "operation": "agent-loop:state", "kind": "existing catch protected-region change", "level": "warn", "retainedFields": ["runId", "sessionId", "turnId"], "semantics": "Snapshot failure preserves old cache and business result, omits fresh candidate; no receipt fabricated." }],
+      "manualReview": "docs/plan/phase-3/B.md: 本次新候选与兼容缓存分离; exact diff and original finally ordering checked.",
+      "verificationRefs": ["phase3 pluginState"],
+      "limits": ["Candidate is not durable history confirmation; A/E own anchor save/wire consumption."]
+    },
+    {
+      "path": "src/agent/sub/SubagentContinuationManager.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/180",
+      "phases": [3],
+      "change": "Scoped process-local start reuse, validated terminal reference, maxTurns narrowing, absolute deadline and drain integration.",
+      "handlers": { "added": 2, "modified": 2, "removed": 1, "disposition": "two named new handlers; dispose body and settlement-followup protected call modified; old render-error helper removed" },
+      "sites": [
+        { "operation": "continuable-subagent:terminal-inspect", "kind": "new catch", "currentLine": 646, "level": "warn", "retainedFields": ["sessionId=childSessionId"], "semantics": "Original inspect Error logged safely; return unknown with no reference, no child rerun." },
+        { "operation": "continuable-subagent:deadline-dispose", "kind": "new Promise.catch", "currentLine": 797, "level": "warn", "retainedFields": ["sessionId=childSessionId"], "semantics": "Observe original disposal rejection; original memoized disposal remains owned by activation, no detached success receipt or retry." },
+        { "operation": "continuable-subagent:dispose", "kind": "modified existing catch", "currentLine": 472, "level": "warn", "retainedFields": ["sessionId=childSessionId"], "semantics": "Push original disposal Error into errors; then inspect durable terminal separately, so cleanup failure does not rewrite confirmed child history." },
+        { "operation": "continuable-subagent:settlement-followup", "kind": "existing catch protected-call change", "currentLine": 614, "level": "warn", "retainedFields": ["sessionId=parent.sessionId"], "semantics": "Parent followup now carries validated reference metadata; original rejected notification fallback undefined remains. childSessionId parameter is not in helper allowlist." },
+        { "operation": "continuable-subagent:render-error", "kind": "removed catch", "baselineLine": 785, "semantics": "Removed renderError helper with snapshot-derived free-text terminal detail; not a new logging omission." }
+      ],
+      "manualReview": "docs/plan/phase-3/B.md: P0-24本批实际交付/default submit修复/ME490轮数/绝对deadline; exact scoped diff and new handlers read. Existing transaction/tail and rollback logging remain baseline, including previous.then(operation, operation) continuation exception.",
+      "verificationRefs": ["phase3 continuation", "phase3 maxTurns", "phase3 deadline"],
+      "limits": ["New handler logging was source-reviewed; dedicated assertions of both new operation names/levels and throwing-log-sink behavior were not added in phase3. Do not count functional green as handler-specific log coverage.", "Native reference persistence comes from A's separate fixture-backed stdio/JSONL evidence; no cold exactly-once start or remote provider guarantee."]
+    },
+    {
+      "path": "src/agent/sub/SubagentContinuationPort.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/181",
+      "phases": [3],
+      "change": "Forward scoped request identity and absolute deadline/timeout to original Manager.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler file remains zero" },
+      "manualReview": "docs/plan/phase-3/B.md: P0-24/ME490 absolute deadline; no new rejection handling.",
+      "verificationRefs": ["phase3 continuation", "phase3 deadline"],
+      "limits": ["D owns builtin tool context/type caller; E owns remote/SDK."]
+    },
+    {
+      "path": "src/agent/loop/model/AgentLoopModelState.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/19",
+      "phases": [3],
+      "change": "Validate explicit output cap and narrow requested/restored/fallback model limits.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler file remains zero; invalid cap throws directly" },
+      "manualReview": "docs/plan/phase-3/B.md: ME490显式每请求输出与每run轮数; scoped diff read.",
+      "verificationRefs": ["phase3 outputCap"],
+      "limits": ["No cumulative tree tokens/cost reservation/refund owner introduced."]
+    },
+    {
+      "path": "src/agent/loop/plugins/createLoopComposition.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/35",
+      "phases": [3],
+      "change": "Pass existing requestMaxOutputTokens configuration to preparation.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler wiring file" },
+      "manualReview": "docs/plan/phase-3/B.md: ME490 exact output-cap write set; no new fallback.",
+      "verificationRefs": ["phase3 outputCap"],
+      "limits": ["E owns configuration parsing and sidecar whitelist."]
+    },
+    {
+      "path": "src/agent/tools/ToolContextBuilder.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/194",
+      "phases": [3],
+      "change": "Copy trusted original execution operationDeadline into tool context and fork binding.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler file remains zero" },
+      "manualReview": "docs/plan/phase-3/B.md: ME490绝对deadline; scoped diff has two conditional field copies.",
+      "verificationRefs": ["phase3 deadline"],
+      "limits": ["No deadline taken from untrusted tool arguments or added to HookExecutionIdentity."]
+    },
+    {
+      "path": "src/agent/modules/capability/executionDeadline.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/64",
+      "phases": [3],
+      "change": "Keep earliest absolute deadline while narrowing relative tool timeout; reject invalid absolute input.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler file remains zero" },
+      "manualReview": "docs/plan/phase-3/B.md: ME490绝对deadline; original no-now behavior preserved, no catch/fallback added.",
+      "verificationRefs": ["phase3 deadline"],
+      "limits": ["D scheduler/tool caller remains its original writer; no new timer owner here."]
+    },
+    {
+      "path": "src/agent/sub/OneShotSubagentPort.ts",
+      "writer": "B",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/178",
+      "phases": [3, 4],
+      "change": "ME490 deadline for fork/background/observer; phase4 isolated finite state consumption and T3 saved content view.",
+      "handlers": { "added": 2, "modified": 3, "removed": 0, "disposition": "two phase4 finite catches; both subsequently log-fixed; old run catch protected observer call receives deadline. Modified count overlaps the two added sites, not three further handlers." },
+      "phaseChanges": [
+        { "phase": 3, "added": 0, "modified": 1, "note": "Original run fallback propagates absolute deadline to observer; original error/timeout/abort distinction, disposal aggregation and existing log call retained." },
+        { "phase": 4, "batch": "finite", "added": 2, "modified": 0 },
+        { "phase": 4, "batch": "09:32 original-cause log fix", "added": 0, "modified": 2 },
+        { "phase": 4, "batch": "T3 saved content view", "added": 0, "modified": 0, "note": "Protected source load now also builds saved view; existing two catch bodies/logging unchanged. No new content handler." }
+      ],
+      "sites": [
+        { "operation": "one-shot-subagent:a2a-source", "kind": "new phase4 catch, then modified logging", "currentLine": 101, "level": "warn", "retainedFields": ["sessionId", "turnId"], "semantics": "Original cause, IDs cached only after full consumer validation and before await; invalid source returns unknown/invalid_source without retry or legacy completion." },
+        { "operation": "one-shot-subagent:a2a-consume", "kind": "new phase4 catch, then modified logging", "currentLine": 126, "level": "warn", "retainedFields": ["sessionId", "turnId"], "semantics": "Original cause; append_unconfirmed keeps validated remote and saved content view; no second consumption or borrowed-writer release." },
+        { "operation": "one-shot-subagent:run", "kind": "existing catch protected observer-call change", "currentLine": 330, "level": "error", "retainedFields": ["sessionId", "turnId"], "semantics": "Original abort reason retained at early gate; timeout/dispose/provider drain behavior follows phase3 targeted evidence. subagentId is not in logger allowlist." }
+      ],
+      "manualReview": "docs/plan/phase-3/B.md: deadline failure/fix history; docs/plan/phase-4/B.md: 09:32两finite catch补齐 and T3实施/最终strict; exact current finite bodies read.",
+      "verificationRefs": ["phase3 deadline", "phase4 finite", "phase4 finiteLogging", "phase4 taskContent"],
+      "limits": ["Finite has no AbortSignal/certain expected-cancel classifier, so both finite failures stay warn; do not claim cancellation debug coverage.", "Other baseline run/dispose/completion/lifecycle/event/observer catches were not fully reaudited in phase4."]
+    },
+    {
+      "path": "src/agent/sub/SubagentProvider.ts",
+      "writer": "B for the locked changes listed here",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/184",
+      "phases": [3, 4],
+      "change": "Readonly operationDeadline, isolated A2AFiniteInput/Facts/Outcome and required saved contentView; original sidechain/provider interfaces preserved.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "zero handler type contract file" },
+      "manualReview": "Phase3 deadline and phase4 exact README/B write locks override preliminary phase3 read-only candidate ownership wording; phase1 machine inventory lists B. No whole-file ownership transfer inferred for A composition/session paths.",
+      "verificationRefs": ["phase3 deadline", "phase4 finite", "phase4 taskContent"],
+      "limits": ["Type availability is not a public remote provider/backend or ordinary SubagentReport implementation."]
+    },
+    {
+      "path": "src/agent/sub/SubagentDeadline.ts",
+      "writer": "B",
+      "baselinePointer": null,
+      "baselineDisposition": "Absent from phase1 inventory; new phase3 helper, exact writer and path in phase3 B ME490 deadline lock.",
+      "phases": [3],
+      "change": "Pure absolute validation/min, entry-time timeout conversion and owned segmented timer/listener cleanup.",
+      "handlers": { "added": 0, "modified": 0, "removed": 0, "disposition": "new zero handler file, explicitly read; onDeadline callback invokes Manager-owned disposal handler" },
+      "manualReview": "docs/plan/phase-3/B.md: ME490绝对deadline; full helper read during this merge. Invalid values throw; no catch, Promise.catch or rejection then.",
+      "verificationRefs": ["phase3 deadline"],
+      "limits": ["Timer unref experiment was removed after liveness regression; long timers segmented at 2^31-1. No resource/registry/history owner created."]
+    }
+  ],
+  "verification": {
+    "phase2 requestProvenance": { "record": "docs/plan/phase-2/B.md#P0-19首个独立交付", "test": "tests/agent/loop/B-phase2-request-provenance.spec.ts", "result": "4/4 and focused strict exit0 after plugin-selection/readonly fixture fixes; no new execution in this merge" },
+    "phase2 observation": { "record": "docs/plan/phase-2/B.md#P0-20获批接口已消费及确切结果", "test": "tests/agent/runtime/runtime-observation.spec.ts", "result": "10/10 and focused strict exit0; earlier 22/22 joint barrier run predates scope patch, not final combined acceptance" },
+    "phase2 lifecycle": { "record": "docs/plan/phase-2/B.md#A119-lifecycle-entity最小交付与精确字段", "test": "tests/agent/runtime/B-phase2-lifecycle-entity.spec.ts", "result": "3/3 and strict exit0 after final owner=host literal; throwing sink expected diagnostics preserve business error" },
+    "phase2 sigkill": { "record": "docs/plan/phase-2/B.md#P0-29-B126最小SIGKILL联合依赖与写集", "test": "tests/agent/runtime/B-phase2-producer-sigkill.spec.ts", "result": "1/1 and strict exit0; /tmp/pilotdeck-B-phase2-sigkill-1792504978366/acceptance.json; end absent, incomplete; test-only addition" },
+    "phase2 projectRoot": { "record": "docs/plan/phase-2/B.md#SDK统计projectRoot类型交付", "result": "A-phase2-model-project-root 3/3, focused strict exit0; A host consumer evidence, B type wiring only" },
+    "phase2 singleCapability": { "record": "docs/plan/phase-2/B.md#P0-29-single-consumer结果与E交接", "test": "tests/agent/modules/B-phase2-single-capability.spec.ts", "result": "5/5 and strict exit0 after fixture readonly fix; pre-fix missing operation failure retained" },
+    "phase3 pluginState": { "record": "docs/plan/phase-3/B.md#首批内部迁移与失败保留交付/本次新候选与兼容缓存分离", "test": "tests/agent/loop/B-phase3-plugin-state.spec.ts", "result": "17/17 3074df; fixture-only fix affected4/4 04e47e; final strict2ee5b3 exit0; affected original independent-state1/1 4d39a8; fixture/red/cross-owner strict failures retained" },
+    "phase3 continuation": { "record": "docs/plan/phase-3/B.md#P0-24本批实际交付/default-submit-options修复", "test": "tests/agent/sub/B-phase3-subagent-composition.spec.ts", "result": "20/20 d432d3 (6 top-level +14 children), strict3ef61b; affected old1/1 38909e; extra default-options red66cdb5 then1/1 54ed4a and strict643d93; no full21 rerun asserted" },
+    "phase3 outputCap": { "record": "docs/plan/phase-3/B.md#ME490显式每请求输出与每run轮数", "test": "tests/agent/loop/B-phase3-request-output-cap.spec.ts", "result": "Initial real red2/9 cb1b21; new10+old3=13/13 19a6b6, extra invalid1/1 1e945b; final joint strict9f46ae exit0; 11 new counted cases, not accumulated reruns" },
+    "phase3 maxTurns": { "record": "docs/plan/phase-3/B.md#ME490显式每请求输出与每run轮数", "result": "Real initial/warm reded8b31; new initial/warm/cold5/5 4db116, affected extra1/1 da71ae; old cold fixture rede4108b then affected5/5 c24a7c; final joint strict9f46ae exit0" },
+    "phase3 deadline": { "record": "docs/plan/phase-3/B.md#ME490绝对deadline本轮实施与证据", "test": "tests/agent/sub/B-phase3-subagent-deadline.spec.ts", "result": "13/13 6e4b4d; affected OneShot3/3 6c135d, capability1/1 462679, adjacent6/6 e58c49; final strict815399 exit0. unref cancellation b0041c/f94a98 and parent reason7dd175 failures preserved" },
+    "phase4 finite": { "record": "docs/plan/phase-4/B.md#09:32-B条款与日志逐项收口复核", "test": "tests/agent/sub/B-phase4-a2a-finite-outcome.spec.ts", "result": "Initial9/9 f7ca37; six-field guard affected1/1 4e22e2; final stricta533b2 exit0; not final full9 rerun" },
+    "phase4 finiteLogging": { "record": "docs/plan/phase-4/B.md#09:32-A/B日志实施锁：B两finite-catch补齐", "test": "tests/agent/sub/B-phase4-a2a-finite-outcome.spec.ts --test-name-pattern=finite catch", "result": "session48678/9c0408 2/2 exit0, strict session65247/223796 exit0; asserts original name/code, validated session/turn or no forged IDs, logger and stderr failure isolation, unknown remote/zero legacy effects" },
+    "phase4 taskContent": { "record": "docs/plan/phase-4/B.md#T3正式锁及收取C最终实际内容复核", "test": "tests/agent/sub/B-phase4-a2a-finite-outcome.spec.ts --test-name-pattern=task content view", "result": "4/4 b6c588; fixture affected1/1 41ecfb; final strict19c3e7 exit0 after own fixture and A narrowing fixes. C closed exact artifacts P2; no new content handler or external delivery acceptance" }
+  },
+  "sharedLoggingDependency": {
+    "path": "src/agent/loop/catchLogging.ts",
+    "writer": "B",
+    "changeInPhases2to4": "not modified by these batches; dependency only, not counted as changed production path",
+    "review": "Phase1 helper contract and phase4 B 09:32 full helper read: allowlisted scalar IDs only; bounded error name/code/thrownType without message/stack. Observation logger or stderr, fixed stderr on logger/serialization failure, final stderr failure stops. Getter guards drop bad fields and continue same outer attempt; no stdout or recursive logger.",
+    "dynamicReference": "phase4 finiteLogging covers both new finite handlers under logger failure and logger+stderr failure, not every helper caller"
+  },
+  "crossOwnerBaselineClarifications": [
+    {
+      "path": "src/agent/sub/SubagentSessionHost.ts",
+      "historicalLoggingWriter": "B phase1",
+      "phase3ChangedOperationWriter": "A for locked maxTurns/resume behavior; no lifecycle/logging ownership transfer",
+      "baselinePointer": "docs/plan/phase-1/B-catch-inventory.json#/187/handlers/3",
+      "operation": "subagent-session-host:handle-rollback",
+      "baselineLine": 249,
+      "currentLine": 252,
+      "baselineKindLabel": "catch",
+      "actualSyntax": "Promise.catch already present in the baseline enclosing create-handler body at #/187/handlers/2/body",
+      "disposition": "Historical inventory category label differs from actual syntax; same existing site, not phase3 A/B added handler. Baseline body, warn/sessionId and onCleanupError callback match current source. Preserve generated baseline unchanged.",
+      "evidence": ["docs/plan/phase-1/B.md:324 configured/composition/storage/handle rollback logging", "docs/plan/phase-1/B-catch-inventory.json#/187", "Current scoped diff only adds resume definitionMaxTurns guard/value; no catch change"],
+      "validation": "Read only; no new dynamic assertion or whole-Host recertification. A's own delta retains its locked behavior and original baseline pointers."
+    }
+  ],
+  "excludedOrUnchangedPaths": [
+    { "paths": ["src/agent/runtime/observation/ObservationBuffer.ts", "src/agent/runtime/context/ContextStore.ts", "src/agent/runtime/context/loopContext.ts", "src/agent/loop/model/modelRequestAssembly.ts"], "reason": "phase2 inspected/candidate paths; actual phase2 B records did not modify them. Do not attribute pre-existing dirty changes or phase1 work to phase2 delta." },
+    { "paths": ["src/agent/turn/TurnSteerDelivery.ts", "src/agent/modules/steer/HostSteerCommit.ts", "src/agent/session/SteerMailbox.ts"], "reason": "phase3 steer task was test-only; no production edits, existing confirmation-only fixture limits preserved." },
+    { "path": "src/tool/scheduler/ConcurrentToolScheduler.ts", "writer": "B", "reason": "No phase2-4 B production change recorded; keep phase1 explicit zero-catch finally/allSettled drain exception, not a per-rejection logging claim." },
+    { "paths": ["src/agent/runtime/observation/TraceStore.ts", "src/agent/runtime/observation/EntityTracking.ts"], "writer": "E", "reason": "Exact phase1 owner exceptions and phase2 handoff override B directory roots; B reviewed sinks/query only." },
+    { "paths": ["src/cli/ProjectSessionFactory.ts", "src/session/events/A2AObservation.ts", "src/session/transcript/TranscriptEntry.ts", "src/agent/sub/SubAgentSession.ts", "src/agent/sub/SubagentRuntimeComposition.ts", "src/agent/sub/SubagentSessionHost.ts"], "writer": "A for its locked phase2-4 changes", "reason": "A writes the locked lifecycle/receipt/composition/limit operations; B finite/wait-boundary review is not a B production delta. Historical B Host logging provenance is separately resolved in crossOwnerBaselineClarifications, not transferred or double-counted." },
+    { "paths": ["src/adapters/acp/AcpGatewayAdapter.ts", "src/adapters/acp/AcpStdioTransport.ts", "src/adapters/a2a/A2AClientAdapter.ts", "src/adapters/a2a/A2AContentMapper.ts", "src/cli/SessionA2AOperation.ts", "src/cli/pilotdeck-acp.ts", "src/gateway/client/InProcessGateway.ts"], "writer": "E", "reason": "B limited source-review/mutual acceptance only; E owns production delta and handler accounting." },
+    { "paths": ["src/tool/builtin/subagentContinuation.ts", "src/tool/protocol/types.ts", "src/mcp/runtime/McpRuntime.ts", "src/mcp/client/McpClient.ts"], "writer": "D", "reason": "Exact tool/type/MCP writer; no B cross-write. Models/router/budget implementation remains C or exact A/E exception." },
+    { "paths": ["tests/**", "docs/**", "dist/**", "lib/**", "node_modules/**"], "reason": "Tests and evidence are references, not production-handler paths; generated artifacts/dependencies excluded and not rebuilt." }
+  ],
+  "knownUnverifiedPoints": [
+    "Phase3 terminal-inspect and deadline-dispose have source-reviewed safe warn calls but no dedicated dynamic log-level/correlation/sink-failure assertions for those exact new handlers. Functional tests do not erase this limit.",
+    "This merge does not independently replay every baseline handler in changed files; unchanged handler semantics stay at the recorded phase1 review scope, not a fresh all-handler dynamic certification.",
+    "No new full-repository generator/AST recount or clean phase1 Git snapshot. Reconciliation should merge exact paths/owners, not subtract current git diff from historical HEAD as if all dirty changes were this phase.",
+    "Official ACP client/A2A peer, real remote provider, frozen old-release interoperability, Linux isolation/Windows dynamic behavior and remote resource release remain outside B native/controlled localhost/fixture evidence.",
+    "No cumulative tree token/cost reservation/refund or external content exactly-once claim; saved view and one-time terminal-state consumption remain separate."
+  ],
+  "goal": {
+    "historical": { "status": "blocked", "tokensUsed": 1997978, "timeUsedSeconds": 9804, "action": "Historical state only; user subsequently deleted old goals. Not the current goal." },
+    "current": { "objective": "完成B组阶段4及阶段2–4日志增量剩余交付核对与最终归并交接，按autonomous-continuation最新授权和原唯一writer自主处理已定位本地缺口及适用最小验证；复用已有实现、测试与清单，不搜新bug，保留外部缺证，并向协调给一次最终可收口清单。", "statusAtCreation": "active", "status": "complete", "createdAt": 1792552112, "updatedAt": 1792552194, "tokensUsed": 16944, "timeUsedSeconds": 81, "tokenBudget": null, "basis": "get_goal returned null; create_goal succeeded; after the bounded delivery/check/handoff, update_goal returned complete. Not inferred from the deleted historical goal." }
+  },
+  "mergeValidation": { "jsonParse": "First check 9bc0fa failed only on excluded Gateway path spelling; corrected. 11aa46 and final-goal check4175ab exit0:16 unique paths/15 baseline pointers/one cross-owner clarification, issues=[].", "scope": "Only this file and docs/plan/phase-4/B.md; no production changes, tests, generator, installation, shared build, commit, push or deploy" }
+}

@@ -1,6 +1,7 @@
 import type { PilotDeckToolRuntimeContext } from "../../../tool/index.js";
 import { DEFAULT_SUBAGENT_TIMEOUT_MS } from "../../../tool/protocol/subagentTimeout.js";
 import type { AgentExecutionContext } from "../protocol.js";
+import { earliestSubagentDeadline } from "../../sub/SubagentDeadline.js";
 
 /**
  * Narrows the full-fork child budget to the remaining operation lifetime.
@@ -13,9 +14,9 @@ export function withOperationDeadlineBudget(
   context: PilotDeckToolRuntimeContext,
   execution: AgentExecutionContext,
 ): PilotDeckToolRuntimeContext {
-  if (!execution.operationDeadline) return context;
-  const deadlineAt = Date.parse(execution.operationDeadline);
-  if (!Number.isFinite(deadlineAt)) return context;
+  const operationDeadline = earliestSubagentDeadline(context.operationDeadline, execution.operationDeadline);
+  if (operationDeadline === undefined) return context;
+  const deadlineAt = Date.parse(operationDeadline);
 
   const now = context.now?.().getTime() ?? Date.now();
   if (!Number.isFinite(now)) return context;
@@ -28,7 +29,8 @@ export function withOperationDeadlineBudget(
     configuredTimeout ?? DEFAULT_SUBAGENT_TIMEOUT_MS,
     remainingMs,
   );
-  if (effectiveTimeout === configuredTimeout) return context;
-  if (configuredTimeout === undefined && effectiveTimeout === DEFAULT_SUBAGENT_TIMEOUT_MS) return context;
-  return { ...context, subagentTimeoutMs: effectiveTimeout };
+  return { ...context, operationDeadline,
+    ...(configuredTimeout === undefined && effectiveTimeout === DEFAULT_SUBAGENT_TIMEOUT_MS
+      ? {} : { subagentTimeoutMs: effectiveTimeout }),
+  };
 }

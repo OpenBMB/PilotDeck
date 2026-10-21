@@ -1,6 +1,7 @@
 import { priceUsage } from "../usage/cost.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { randomUUID } from "node:crypto";
 import type { CanonicalUsage } from "../../model/index.js";
 import type { RouterStatsConfig } from "../config/schema.js";
 import { resolvePilotHome } from "../../pilot/paths.js";
@@ -101,6 +102,7 @@ export class TokenStatsCollector {
   /** Present only when retention is configured, and contains every retained record. */
   private retainedRecords: RouterStatsRecord[] | undefined;
   private expiredRecordsLoaded = false;
+  private entityJournalGeneration = randomUUID();
 
   constructor(config: RouterStatsConfig | undefined) {
     this.enabled = config?.enabled ?? false;
@@ -237,6 +239,19 @@ export class TokenStatsCollector {
     return allLogs.slice(-limit);
   }
 
+  /** Original persisted projection, without pruning, aggregation or a second history cache. */
+  readEntityJournal(): { enabled: boolean; generation?: string; lines: readonly string[]; retentionMs?: number } {
+    if (!this.enabled || !this.jsonlPath) return { enabled: false, lines: [] };
+    const descriptor = fs.openSync(this.jsonlPath, "r");
+    try {
+      const stat = fs.fstatSync(descriptor);
+      return { enabled: true, generation: `${this.entityJournalGeneration}:${stat.dev}:${stat.ino}:${stat.birthtimeMs}`,
+        lines: fs.readFileSync(descriptor, "utf8").split("\n"), retentionMs: this.retentionMs };
+    } finally {
+      fs.closeSync(descriptor);
+    }
+  }
+
   async flush(): Promise<void> {
     // With JSONL append-only writes, there is nothing to batch-flush.
     // This method is kept for API compatibility (called by shutdown).
@@ -246,6 +261,7 @@ export class TokenStatsCollector {
     if (this.jsonlPath) {
       this.withRetentionJournalLock(() => fs.writeFileSync(this.jsonlPath!, "", "utf-8"));
     }
+    this.entityJournalGeneration = randomUUID();
     this.data = createPersistedData();
     this.recentRecords = [];
     if (this.retainedRecords) this.retainedRecords = [];

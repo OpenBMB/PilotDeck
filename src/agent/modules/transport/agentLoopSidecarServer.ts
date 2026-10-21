@@ -454,6 +454,8 @@ export class AgentLoopSidecarServer {
         payload: {
           result: result.result,
           messages: result.messages,
+          ...(result.result.type === "success" && result.pluginStateCandidate !== undefined
+            ? { pluginStateCandidate: structuredClone(result.pluginStateCandidate) } : {}),
           ...(terminalModuleFailure ? { moduleFailure: terminalModuleFailure } : {}),
           // Test/integration runners may implement only the public run surface.
           // Seed state is an optional checkpoint projection, never a reason to

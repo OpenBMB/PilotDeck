@@ -76,15 +76,14 @@ test("native capability provider bounds one-shot child budget by operation deadl
 
   const shorterConfigured = { ...runtimeContext, now: () => new Date(now), subagentTimeoutMs: 500 };
   await port.executeAll(call, shorterConfigured, { ...executionContext, operationDeadline: deadline });
-  assert.strictEqual(observed.pop(), shorterConfigured);
+  assert.deepEqual(observed.pop(), { ...shorterConfigured, operationDeadline: deadline });
 
   const defaultBudget = { ...runtimeContext, now: () => new Date(now) };
   await port.executeAll(call, defaultBudget, { ...executionContext, operationDeadline: "2026-09-11T02:00:00.000Z" });
-  assert.strictEqual(observed.pop(), defaultBudget);
+  assert.deepEqual(observed.pop(), { ...defaultBudget, operationDeadline: "2026-09-11T02:00:00.000Z" });
 
   const malformed = { ...runtimeContext, now: () => new Date(now), subagentTimeoutMs: 10_000 };
-  await port.executeAll(call, malformed, { ...executionContext, operationDeadline: "not-a-date" });
-  assert.strictEqual(observed.pop(), malformed);
+  await assert.rejects(async () => port.executeAll(call, malformed, { ...executionContext, operationDeadline: "not-a-date" }), /absolute date/);
 
   const expired = { ...runtimeContext, now: () => new Date(now), subagentTimeoutMs: 10_000 };
   await port.executeAll(call, expired, { ...executionContext, operationDeadline: "2026-09-10T23:59:59.999Z" });

@@ -1,11 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import type { LifecycleUnitEvent } from "../../lifecycle/lifecycleUnits.js";
+import type { EntityChange } from "./EntityTracking.js";
 
 export interface RuntimeCorrelation {
   readonly traceId: string;
   readonly spanId: string;
   readonly parentSpanId?: string;
+  readonly projectId?: string;
+  readonly workspaceId?: string;
+  readonly actorId?: string;
   readonly sessionId?: string;
   readonly turnId?: string;
   readonly runId?: string;
@@ -70,15 +74,14 @@ export class RuntimeObservation {
   readonly correlation: RuntimeCorrelation;
   private readonly unitSpans = new Map<string, string>();
   private readonly seenUnitEvents = new Set<string>();
-  private producerOwners = 0;
 
   retainProducer(): () => void {
-    if (this.producerOwners++ === 0) this.record("lifecycle", "producer.started");
+    if (this.producer.owners++ === 0) this.record("lifecycle", "producer.started");
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      if (--this.producerOwners === 0) {
+      if (--this.producer.owners === 0) {
         this.record("lifecycle", "producer.ended", { droppedRecords: this.droppedRecords });
         void this.flush();
       }
@@ -86,7 +89,7 @@ export class RuntimeObservation {
   }
 
   constructor(correlation: Partial<RuntimeCorrelation> = {}, private readonly sink?: RuntimeObservationSink,
-    private readonly producer = { id: `${processProducerId}-${randomUUID()}`, sequence: 0, lostRecords: 0 }) {
+    private readonly producer = { id: `${processProducerId}-${randomUUID()}`, sequence: 0, lostRecords: 0, owners: 0 }) {
     this.correlation = Object.freeze({ ...correlation, traceId: correlation.traceId ?? randomUUID(), spanId: correlation.spanId ?? randomUUID() });
   }
 
@@ -100,11 +103,17 @@ export class RuntimeObservation {
   run<T>(callback: () => T): T { return scopes.run(this, callback); }
 
   child(fields: Partial<Omit<RuntimeCorrelation, "traceId" | "spanId" | "parentSpanId">> = {}): RuntimeObservation {
-    return new RuntimeObservation({ ...this.correlation, ...fields, spanId: randomUUID(), parentSpanId: this.correlation.spanId }, this.sink, this.producer);
+    return new RuntimeObservation({ ...this.correlation, ...fields, ...this.trustedScope(),
+      spanId: randomUUID(), parentSpanId: this.correlation.spanId }, this.sink, this.producer);
   }
 
   remote(correlation: RuntimeCorrelation, fields: Partial<RuntimeCorrelation> = {}): RuntimeObservation {
-    return new RuntimeObservation({ ...correlation, ...fields, parentSpanId: correlation.spanId, spanId: randomUUID() }, this.sink, this.producer);
+    return new RuntimeObservation({ ...correlation, ...fields, ...this.trustedScope(),
+      parentSpanId: correlation.spanId, spanId: randomUUID() }, this.sink, this.producer);
+  }
+
+  private trustedScope(): Pick<RuntimeCorrelation, "projectId" | "workspaceId" | "actorId"> {
+    return { projectId: this.correlation.projectId, workspaceId: this.correlation.workspaceId, actorId: this.correlation.actorId };
   }
 
   record(kind: RuntimeRecord["kind"], name: string, data: Readonly<Record<string, unknown>> = {}, correlation = this.correlation): void {
@@ -159,7 +168,15 @@ export class RuntimeObservation {
     const spanId = this.unitSpans.get(event.invocationId) ?? randomUUID();
     if (event.type === "started") this.unitSpans.set(event.invocationId, spanId);
     else this.unitSpans.delete(event.invocationId);
-    this.record("lifecycle", `unit.${event.type}`, { ...event }, {
+    const entityChange: EntityChange = {
+      entity: { type: "host.unit.invocation", id: event.invocationId, owner: "host", scope: "session" },
+      related: [{ type: "host.unit", id: event.unitId, owner: "host", scope: "session" }],
+      action: event.type,
+      phase: event.type === "started" ? "started" : event.type === "completed" ? "confirmed" : "failed",
+      ...(event.type === "cancelled" || event.type === "failed" ? { reason: event.type }
+        : event.type === "skipped" ? { reason: event.reason } : {}),
+    };
+    this.record("lifecycle", `unit.${event.type}`, { ...event, entityChange }, {
       ...this.correlation, sessionId: event.sessionId, turnId: event.turnId, runId: event.runId,
       parentSpanId: this.correlation.spanId, spanId, unitId: event.unitId, unitInvocationId: event.invocationId,
     });
