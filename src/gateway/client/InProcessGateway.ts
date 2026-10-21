@@ -287,6 +287,7 @@ export type InProcessGatewayOptions = {
   readSessionMessages?: (input: WebReadSessionMessagesInput) => Promise<WebReadSessionMessagesResult>;
   readSubagentMessages?: (input: WebReadSubagentMessagesInput) => Promise<WebReadSubagentMessagesResult>;
   forkSession?: (input: WebForkSessionInput) => Promise<WebForkSessionResult>;
+  queryForkOperation?: (input: import("../protocol/types.js").WebForkOperationInput) => Promise<import("../protocol/types.js").WebForkOperationResult>;
   replaceLastTurn?: (input: WebReplaceLastTurnInput) => Promise<WebReplaceLastTurnResult>;
   finalizeLastTurnReplacement?: (
     input: WebFinalizeLastTurnReplacementInput,
@@ -2186,6 +2187,7 @@ export class InProcessGateway implements Gateway {
 
   async describeServer(): Promise<GatewayServerInfo> {
     const capabilities = [
+      ...(this.options.queryForkOperation ? ["query_fork_operation" as const] : []),
       ...(this.options.uploadLifecycle
         ? ["upload_create" as const, "upload_get" as const, "upload_part" as const, "upload_complete" as const, "upload_cancel" as const]
         : []),
@@ -3019,6 +3021,11 @@ export class InProcessGateway implements Gateway {
     } finally {
       this.turnReplacementCoordinator.releaseTranscriptWrite(input.sessionKey);
     }
+  }
+
+  async queryForkOperation(input: import("../protocol/types.js").WebForkOperationInput): Promise<import("../protocol/types.js").WebForkOperationResult> {
+    if (!this.options.queryForkOperation) throw new DialogGatewayError("CAPABILITY_UNAVAILABLE", "Fork operation queries are unavailable.");
+    return this.options.queryForkOperation(input);
   }
 
   async replaceLastTurn(input: WebReplaceLastTurnInput): Promise<WebReplaceLastTurnResult> {

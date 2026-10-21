@@ -1,7 +1,7 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import type { A2AHostSelectionFactory } from "./SessionA2AOperation.js";
-import { validateAgentProjectSessionLoad, type ProjectSessionLoadScope } from "../session/storage/ProjectSessionStorage.js";
-import { admitServerTask, appendServerTaskEvent, readServerTask, type A2AServerTaskBinding,
+import { initializeAgentProjectSessionScope, validateAgentProjectSessionLoad, type ProjectSessionLoadScope } from "../session/storage/ProjectSessionStorage.js";
+import { admitServerTask, appendServerTaskEvent, readServerTask, publishServerTaskWait, consumeServerTaskWait, releaseServerTaskWait, type A2AServerTaskBinding,
   type A2AServerTaskFact, type A2AServerTaskScope } from "../session/events/A2AObservation.js";
 
 import { randomUUID } from "node:crypto";
@@ -23,6 +23,7 @@ import { createPublicModelInvokerPort } from "../agent/modules/llm/publicModelIn
 import type { WithPublicModelOperation } from "../composition/activeRuntimeModelPorts.js";
 import { createRouterModelInvokerPort } from "../agent/modules/llm/routerModelInvokerAdapter.js";
 import { JsonlRuntimeTraceSink } from "../agent/runtime/observation/TraceStore.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 import { JsonlInvocationLogSink, resolveInvocationStorageConfig, type ModelInvocationLogSink } from "../storage/invocationStorage.js";
 import type { IndependentMemoryScope, WithIndependentMemoryOperation } from "../context/memory/MemoryResolver.js";
 import { loadPluginFromPath, type PilotDeckLoadedPlugin } from "../extension/index.js";
@@ -263,6 +264,7 @@ export class ProjectRuntimeRegistry {
   private nextA2AGeneration = 0;
   private readonly acpLoadRequirements = new Map<string, ProjectSessionLoadScope>();
   private readonly a2aServerPreparations = new Set<string>();
+  private readonly serverFactTails = new Map<string, Promise<unknown>>();
   private readonly serverFactWriters = new Map<string, {
     storage: Parameters<typeof admitServerTask>[0]; tail: Promise<unknown>; active(): boolean;
   }>();
@@ -330,6 +332,10 @@ export class ProjectRuntimeRegistry {
       buildArgs: options.buildBrowserUseArgs,
     });
     this.sessionFactory = new ProjectSessionFactory<ProjectRuntime>({
+      handleObservationForSession: (context, runtime) => options.entityObservationSink
+        ? new RuntimeObservation({ ...options.entityObservationScopeForProject?.(runtime.projectRoot),
+          projectId: runtime.projectRoot, sessionId: context.sessionKey }, options.entityObservationSink)
+        : undefined,
       sessionAdmission: options.sessionAdmission,
       getSessionLoadRequirement: sessionKey => this.acpLoadRequirements.get(sessionKey),
       registerServerTaskFacts: (sessionKey, storage, handle) => {
@@ -461,6 +467,7 @@ export class ProjectRuntimeRegistry {
     this.disposePromise = this.reloadTail
       .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.disposeProjectRuntimes:387", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; })
       .then(async () => {
+        await Promise.all([...this.serverFactTails.values()]);
         const runtimes = [...this.runtimes.values()];
         this.runtimes.clear();
         try {
@@ -1471,10 +1478,13 @@ export class ProjectRuntimeRegistry {
     prepare: () => Promise<{ sessionKey: string }>) {
     if (!this.gateway) throw new Error("Gateway is unavailable");
     if (this.a2aServerPreparations.has(input.sessionKey)) throw new Error("A2A session is already preparing");
-    this.gateway.assertSessionCanPrepare(input.sessionKey);
-    await this.setSdkSessionConfig(input.sessionKey, { skills: [...input.skills] }, input.projectKey);
     this.a2aServerPreparations.add(input.sessionKey);
-    try { return await prepare(); }
+    try {
+      await this.serverFactTails.get(input.sessionKey);
+      this.gateway.assertSessionCanPrepare(input.sessionKey);
+      await this.setSdkSessionConfig(input.sessionKey, { skills: [...input.skills] }, input.projectKey);
+      return await prepare();
+    }
     catch (cause) {
       const cleanup = await Promise.allSettled([this.gateway.closeSession({ sessionKey: input.sessionKey, reason: "a2a_prepare_failed" })]);
       this.clearSdkSessionState(input.sessionKey);
@@ -1484,6 +1494,7 @@ export class ProjectRuntimeRegistry {
   }
 
   async readA2AServerTask(scope: A2AServerTaskScope, historyLength?: number) {
+    await this.serverFactTails.get(scope.sessionId);
     const active = this.serverFactWriters.get(scope.sessionId);
     if (active) {
       await active.tail;
@@ -1501,18 +1512,50 @@ export class ProjectRuntimeRegistry {
   }
 
   admitA2AServerTask(input: { binding: A2AServerTaskBinding; eventId: string; message: Record<string, unknown> }) {
-    return this.writeA2AServerFact(input.binding.sessionId, storage => admitServerTask(storage, input));
+    return this.writeA2AServerFact(input.binding, storage => admitServerTask(storage, input));
   }
 
   appendA2AServerTaskEvent(fact: A2AServerTaskFact) {
-    return this.writeA2AServerFact(fact.binding.sessionId, storage => appendServerTaskEvent(storage, fact));
+    return this.writeA2AServerFact(fact.binding, storage => appendServerTaskEvent(storage, fact));
   }
 
-  private writeA2AServerFact<T>(sessionKey: string, write: (storage: Parameters<typeof admitServerTask>[0]) => Promise<T>): Promise<T> {
-    const entry = this.serverFactWriters.get(sessionKey);
-    if (!entry || !entry.active()) return Promise.reject(new Error("Original server task writer is unavailable"));
-    const result = entry.tail.then(() => write(entry.storage));
-    entry.tail = result;
+  suspendA2AServerTask(input: Parameters<typeof publishServerTaskWait>[1]) {
+    return this.writeA2AServerFact(input.binding, storage => publishServerTaskWait(storage, input));
+  }
+
+  consumeA2AServerTask(input: Parameters<typeof consumeServerTaskWait>[1]) {
+    return this.writeA2AServerFact(input.binding, storage => consumeServerTaskWait(storage, input));
+  }
+
+  releaseA2AServerTaskWait(input: Parameters<typeof releaseServerTaskWait>[1]) {
+    return this.writeA2AServerFact(input.binding, storage => releaseServerTaskWait(storage, input));
+  }
+
+  private writeA2AServerFact<T>(binding: A2AServerTaskBinding, write: (storage: Parameters<typeof admitServerTask>[0]) => Promise<T>): Promise<T> {
+    const sessionKey = binding.sessionId;
+    if (this.disposed) return Promise.reject(new Error("Registry is disposed"));
+    if (this.a2aServerPreparations.has(sessionKey)) return Promise.reject(new Error("Server task is preparing"));
+    const result = (this.serverFactTails.get(sessionKey) ?? Promise.resolve()).then(async () => {
+      const entry = this.serverFactWriters.get(sessionKey);
+      if (entry) {
+        if (!entry.active()) throw new Error("Original server task writer is retiring");
+        const writing = entry.tail.then(() => write(entry.storage));
+        entry.tail = writing;
+        return writing;
+      }
+      const storage = this.createPersistentSessionStorage(binding.projectKey, sessionKey);
+      try {
+        const fresh = await initializeAgentProjectSessionScope(storage, { sessionId: sessionKey, projectRoot: binding.projectKey, workspaceCwd: binding.projectKey });
+        if (fresh) {
+          const admission = await this.options.sessionAdmission?.(this.resolve(binding.projectKey));
+          if (admission) await storage.transcript.recordSessionMetadata(sessionKey, "host-admission", { staffDeckAdmission: admission });
+        }
+        return await write(storage);
+      } finally { await storage.dispose(); }
+    });
+    const settled = result.then(() => {}, () => {});
+    this.serverFactTails.set(sessionKey, settled);
+    void settled.then(() => { if (this.serverFactTails.get(sessionKey) === settled) this.serverFactTails.delete(sessionKey); });
     return result;
   }
 

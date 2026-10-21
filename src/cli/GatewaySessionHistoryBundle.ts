@@ -74,6 +74,7 @@ export type GatewaySessionHistoryProviders = {
 };
 
 export type GatewaySessionHistoryBundleOptions = {
+  restoreForkFiles?: ForkWebSessionOptions["restoreForkFiles"];
   executionStorageFork?: ForkWebSessionOptions["executionStorageFork"];
   retargetExecutionEntry?: ForkWebSessionOptions["retargetExecutionEntry"];
   fallbackProjectRoot: string;
@@ -149,6 +150,7 @@ export class GatewaySessionHistoryBundle {
   async forkSession(input: WebForkSessionInput): Promise<WebForkSessionResult> {
     const projectRoot = this.projectRoot(input.projectKey);
     return this.providers.forkSession(input, {
+      restoreForkFiles: this.options.restoreForkFiles,
       executionStorageFork: this.options.executionStorageFork,
       retargetExecutionEntry: this.options.retargetExecutionEntry,
       projectRoot,
@@ -161,6 +163,15 @@ export class GatewaySessionHistoryBundle {
           }),
       now: this.options.now,
     });
+  }
+
+  async queryForkOperation(input: import("../gateway/protocol/types.js").WebForkOperationInput): Promise<import("../gateway/protocol/types.js").WebForkOperationResult> {
+    const query = this.options.sessionForkPort?.queryOperation;
+    if (!query) throw new Error("Fork operation queries are unavailable for the selected persistence provider.");
+    const state = await query({ projectRoot: this.projectRoot(input.projectKey), pilotHome: this.options.pilotHome,
+      sourceSessionId: input.sessionKey, operationId: input.operationId });
+    return { operationId: state.operationId, status: state.status,
+      ...(state.result ? { result: state.result as WebForkSessionResult } : {}) };
   }
 
   async replaceLastTurn(input: WebReplaceLastTurnInput): Promise<WebReplaceLastTurnResult> {

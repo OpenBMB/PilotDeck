@@ -204,6 +204,40 @@ test("compatibility query preserves a missing producer sequence without inventin
   assert.equal(assertSameSource(tracking).completeness, "process_local");
 });
 
+test("compatibility query reports incomplete execution records without inventing typed identity", async () => {
+  const source = new SessionExecutionTracking(new RuntimeEntityStore());
+  await source.wrap(fixture().provider).createSession(binding);
+  const original = source.store.query({ sessionId: binding.sessionKey }).records[0]!;
+  const confirmed = source.store.query({ sessionId: binding.sessionKey }).records[1]!;
+  for (const malformed of [
+    { ...original, data: { ...original.data, identity: undefined } },
+    { ...original, correlation: { ...original.correlation, operationId: undefined } },
+    { ...original, data: { ...original.data, entityChange: {
+      ...original.data.entityChange as object, action: "unsupported-operation",
+    } } },
+    { ...original, data: { ...original.data, identity: {
+      ...original.data.identity as object, sessionKey: "another-session",
+    } } },
+  ]) {
+    const store = new RuntimeEntityStore();
+    store.emit(malformed);
+    assert.equal(store.query({ sessionId: binding.sessionKey }).records.length, 1,
+      "the shared store accepts the generic entity envelope");
+    const history = new SessionExecutionTracking(store).query(binding.sessionKey);
+    assert.equal(history.completeness, "incomplete");
+    assert.deepEqual(history.reasons, ["invalid_execution_record"]);
+    assert.deepEqual(history.records, []);
+    store.emit(confirmed);
+    const mixed = new SessionExecutionTracking(store).query(binding.sessionKey);
+    assert.equal(mixed.completeness, "incomplete");
+    assert.deepEqual(mixed.reasons, ["invalid_execution_record"]);
+    assert.equal(mixed.records.length, 1, "valid records remain available beside the malformed record");
+    assert.equal(mixed.records[0]!.eventId, confirmed.eventId);
+    assert.equal(store.query({ sessionId: binding.sessionKey }).records.length, 2,
+      "the compatibility projection must not rewrite its source");
+  }
+});
+
 test("compatibility query keeps record conflict evidence and the original event", async () => {
   const tracking = new SessionExecutionTracking(new RuntimeEntityStore());
   await tracking.wrap(fixture().provider).createSession(binding);

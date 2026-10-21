@@ -8,6 +8,8 @@
 
 import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { selectBeforeTurnFileCheckpoint } from "../../session/filesystem/ForkFileCheckpoint.js";
 import { cp, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { platform } from "node:process";
@@ -33,6 +35,8 @@ import type { SessionExecutionForkCapabilities } from "../../sandbox/SessionExec
 import { retargetLoopPluginStateHistoryEntry } from "../../session/plugins/LoopPluginStateHistory.js";
 
 export type ForkWebSessionOptions = {
+  restoreForkFiles?: (input: { projectRoot: string; sourceSessionKey: string; targetSessionKey: string;
+    messageId: string; entries: readonly AgentTranscriptEntry[] }) => Promise<NonNullable<ProjectSessionForkResult["recovery"]>["files"]>;
   retargetExecutionEntry?: (entry: AgentTranscriptEntry, sourceKey: string, targetKey: string) => AgentTranscriptEntry;
   executionStorageFork?: (sourceSessionKey: string, targetSessionKey: string) => Promise<{
     commit(): Promise<void>;
@@ -371,9 +375,25 @@ export async function forkWebSession(
 ): Promise<WebForkSessionResult> {
   const effectiveProjectRoot = input.projectKey ?? options.projectRoot;
   const sourceStorage = options.storageForSession?.(input.sessionKey);
+  const operationPort = options.sessionForkPort ?? createProjectSessionForkPort({ storageProvider: options.storageProvider });
+  const operationScope = input.operationId ? { projectRoot: effectiveProjectRoot, pilotHome: options.pilotHome,
+    sourceSessionId: input.sessionKey, operationId: input.operationId } : undefined;
+  const operationPayload = { fromEntryId: input.fromEntryId, resumeAt: input.resumeAt === true, restoreFiles: input.restoreFiles === true,
+    ...(input.resumeDropsTurn ? { resumeDropsTurn: input.resumeDropsTurn } : {}), ...(input.title ? { title: input.title } : {}) };
   let targetStorage: AgentProjectSessionStorage | undefined;
   let forkFailure: { error: unknown } | undefined;
   try {
+  if (operationScope) {
+    if (!operationPort.prepareOperation || !operationPort.completeOperation || !operationPort.queryOperation) {
+      throw new ForkSessionError("fork_operation_unavailable", "The selected fork provider cannot confirm fork operations.");
+    }
+    const previous = await operationPort.queryOperation(operationScope);
+    if (previous.status !== "not_found") {
+      if (!isDeepStrictEqual(previous.payload, operationPayload)) throw new ForkSessionError("fork_operation_conflict", "Fork operation payload conflicts with its original request.");
+      if (previous.status === "completed" && typeof previous.result?.newSessionKey === "string") return previous.result as WebForkSessionResult;
+      throw new ForkSessionError("fork_result_unknown", "The original fork operation is not confirmed; query it without creating another branch.");
+    }
+  }
   const { entries } = sourceStorage
     ? await sourceStorage.restore()
     : await readAgentProjectSessionPersistence({
@@ -401,7 +421,37 @@ export async function forkWebSession(
   const sourceCut = forkPoint.preserveTarget ? forkPoint.target
     : entries.filter(entry => entry.sequence < forkPoint.acceptedInput.sequence)
       .reduce<AgentTranscriptEntry | undefined>((latest, entry) => !latest || entry.sequence > latest.sequence ? entry : latest, undefined);
-  const preservedSourceEntries = entries.filter((entry) => shouldPreserveSourceEntry(entry, forkPoint, openStep));
+  const operationReceiptIds = new Set(entries.flatMap(entry =>
+    entry.type === "session_metadata" && entry.metadata.forkOperation && entry.runtimeCommit
+      ? [entry.runtimeCommit.receiptId] : []));
+  const removedOperationEntries = new Map<string, AgentTranscriptEntry>();
+  const preservedSourceEntries = entries.filter((entry) => shouldPreserveSourceEntry(entry, forkPoint, openStep))
+    .flatMap((entry): AgentTranscriptEntry[] => {
+      let projected = entry;
+      if (entry.type === "session_metadata" && entry.metadata.forkOperation) {
+        const { forkOperation: _operation, ...metadata } = entry.metadata;
+        if (Object.keys(metadata).length === 0) {
+          if (entry.entryId) removedOperationEntries.set(entry.entryId, entry);
+          return [];
+        }
+        const { runtimeCommit: _commit, ...businessEntry } = entry;
+        projected = { ...businessEntry, metadata };
+      }
+      // An operation receipt cannot certify a rewritten event or another target's history.
+      if (projected.runtimeCommit && operationReceiptIds.has(projected.runtimeCommit.receiptId)) {
+        const { runtimeCommit: _commit, ...withoutOperationReceipt } = projected;
+        projected = withoutOperationReceipt;
+      }
+      return [projected];
+    });
+  for (let index = 0; index < preservedSourceEntries.length; index++) {
+    const entry = preservedSourceEntries[index]!;
+    let parentEntryId = entry.parentEntryId;
+    while (parentEntryId && removedOperationEntries.has(parentEntryId)) {
+      parentEntryId = removedOperationEntries.get(parentEntryId)!.parentEntryId;
+    }
+    if (parentEntryId !== entry.parentEntryId) preservedSourceEntries[index] = { ...entry, parentEntryId };
+  }
   const forkInputText = extractAcceptedInputText(forkAcceptedInput);
   const prefillText = forkPoint.preserveTarget ? "" : forkInputText;
   const carriedMessageCount = countCarriedUserAssistantMessages(preservedSourceEntries);
@@ -440,7 +490,7 @@ export async function forkWebSession(
     metadata: {
       parentSessionId: input.sessionKey,
       forkedFromTurnId: forkAcceptedInput.turnId,
-      title: forkTitle,
+      title: input.title ?? forkTitle,
       firstPrompt: forkInputText || prefillText || undefined,
       updatedAt: now().toISOString(),
     },
@@ -451,6 +501,17 @@ export async function forkWebSession(
     : createProjectSessionForkPort({
         ...(options.storageProvider ? { storageProvider: options.storageProvider } : {}),
       }));
+  const publicPlan = { newSessionKey, prefillText, carriedMessageCount,
+    ...(forkRunMode ? { runMode: forkRunMode } : {}), ...(forkMode ? { mode: forkMode } : {}) };
+  if (operationScope) {
+    const prepared = await operationPort.prepareOperation!({ ...operationScope, payload: operationPayload,
+      plan: { targetSessionId: newSessionKey, result: publicPlan,
+        ...(sourceCut?.entryId ? { sourcePosition: { entryId: sourceCut.entryId, sequence: sourceCut.sequence } } : {}) }, sourceStorage });
+    if (!prepared.created) {
+      if (prepared.status === "completed" && typeof prepared.result?.newSessionKey === "string") return prepared.result as WebForkSessionResult;
+      throw new ForkSessionError("fork_result_unknown", "The original fork operation is not confirmed; query it without repeating fork.");
+    }
+  }
   const executionFork = await options.executionStorageFork?.(input.sessionKey, newSessionKey);
   let forkResult: void | ProjectSessionForkResult;
   try {
@@ -481,7 +542,7 @@ export async function forkWebSession(
     files: { status: "unavailable", reason: "fork_recovery_unavailable" },
     world: { status: "unavailable", reason: "fork_recovery_unavailable" },
   };
-  return {
+  const result: WebForkSessionResult = {
     newSessionKey,
     prefillText,
     carriedMessageCount,
@@ -496,6 +557,25 @@ export async function forkWebSession(
     ...(forkRunMode ? { runMode: forkRunMode } : {}),
     ...(forkMode ? { mode: forkMode } : {}),
   };
+  if (input.restoreFiles) {
+    const selected = forkPoint.target.type === "accepted_input" && !input.resumeAt
+      ? selectBeforeTurnFileCheckpoint(entries, { entryId: forkAcceptedInput.entryId!, sequence: forkAcceptedInput.sequence, turnId: forkAcceptedInput.turnId })
+      : { status: "unavailable" as const, reason: "checkpoint_position_unavailable" };
+    let files: NonNullable<ProjectSessionForkResult["recovery"]>["files"];
+    if (selected.status === "unavailable") files = { status: "unavailable", reason: selected.reason };
+    else if (!options.restoreForkFiles) files = { status: "unavailable", reason: "independent_target_files_unavailable", checkpoint: selected.checkpoint };
+    else {
+      const sourceRecord = entries.find(entry => entry.type === "file_snapshot_recorded" && entry.messageId === selected.snapshot.messageId)!;
+      const record = { ...sourceRecord, ...selected.snapshot, type: "file_snapshot_recorded" as const,
+        sessionId: newSessionKey, snapshotTimestamp: selected.snapshot.timestamp } as AgentTranscriptEntry;
+      const retargeted = options.retargetExecutionEntry?.(record, input.sessionKey, newSessionKey) ?? record;
+      files = { ...await options.restoreForkFiles({ projectRoot: effectiveProjectRoot, sourceSessionKey: input.sessionKey,
+        targetSessionKey: newSessionKey, messageId: forkAcceptedInput.turnId, entries: [retargeted] }), checkpoint: selected.checkpoint };
+    }
+    result.recovery = { ...result.recovery!, files };
+  }
+  if (operationScope) await operationPort.completeOperation!({ ...operationScope, result, sourceStorage });
+  return result;
   } catch (error) {
     logCaughtError("web/server/forkSession.forkWebSession:450", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
     forkFailure = { error };

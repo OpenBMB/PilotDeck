@@ -15,6 +15,7 @@ import { validateSessionEventLog } from "../events/SessionEventLogValidation.js"
 import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
 import { readLoopPluginStateHistory } from "../plugins/LoopPluginStateHistory.js";
 import { isDeepStrictEqual } from "node:util";
+import { prepareSessionForkOperation, completeSessionForkOperation, querySessionForkOperation } from "./SessionForkOperation.js";
 
 function isNotFoundError(error: unknown): boolean {
   return Boolean(
@@ -194,6 +195,9 @@ async function copySessionAuxDirs(sourceSessionDir: string, targetSessionDir: st
 
 /** Native JSONL fork transaction, including file-aware auxiliary artifacts. */
 export const nodeProjectSessionForkPort: ProjectSessionForkPort = Object.freeze({
+  prepareOperation: prepareSessionForkOperation,
+  completeOperation: completeSessionForkOperation,
+  queryOperation: querySessionForkOperation,
   async fork(input) {
     const chatDir = getPilotProjectChatDir(input.projectRoot, input.pilotHome);
     const sourceSafeId = sanitizeSessionIdForPath(input.sourceSessionId);

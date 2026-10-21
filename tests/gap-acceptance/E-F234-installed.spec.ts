@@ -44,7 +44,7 @@ test("installed protocol commands: official ACP cold load/continue and installed
   await writeFile(join(home, "pilotdeck.yaml"), `schemaVersion: 1\nagent: { model: local/test, maxContextTokens: 16384, maxOutputTokens: 256 }\nrouter: { enabled: false }\ntelemetry: { enabled: false }\nextension: { builtinPluginsEnabled: { funasr: false } }\nmodel:\n  providers:\n    local:\n      protocol: openai\n      url: http://127.0.0.1:${address.port}\n      apiKey: local-fixture\n      models:\n        test:\n          capabilities: { supportsToolUse: true, maxContextTokens: 16384, maxOutputTokens: 256 }\n`);
   const start = (command: string, args: string[]) => {
     const child = spawn(join(consumer, "node_modules/.bin", command), args, { cwd: root,
-      env: { PATH: process.env.PATH, HOME: root, PILOT_HOME: home, PILOTDECK_A2A_TOKEN: "fixture-token" } });
+      env: { PATH: process.env.PATH, HOME: root, PILOT_HOME: home, PILOTDECK_A2A_TOKEN: "fixture-token", PILOTDECK_A2A_TASK_TOKEN: "fixture-task-proof" } });
     const evidence = { command, pid: child.pid, stdout: "", stderr: "", exit: undefined as unknown };
     child.stdout.on("data", chunk => { evidence.stdout += chunk; }); child.stderr.on("data", chunk => { evidence.stderr += chunk; });
     const exited = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("exit", (code, signal) => {
@@ -96,8 +96,8 @@ test("installed protocol commands: official ACP cold load/continue and installed
   assert.equal((await cancelling).stopReason, "cancelled");
   second.child.stdin.end(); await second.exited;
   for (const child of [first, second]) for (const line of child.evidence.stdout.trim().split("\n")) assert.equal(JSON.parse(line).jsonrpc, "2.0");
-  const launchServer = async () => {
-    const process = start("pilotdeck-a2a", ["--project-root", root, "--port", "0", "--skills", ""]);
+  const launchServer = async (waitKind?: string) => {
+    const process = start("pilotdeck-a2a", ["--project-root", root, "--port", "0", "--skills", "", ...(waitKind ? ["--wait", waitKind] : [])]);
     const endpoint = await new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error(`server start timed out: ${process.evidence.stderr}`)), 15000);
       const poll = setInterval(() => { const match = /listening at (http:\/\/[^\s]+)/.exec(process.evidence.stderr);
@@ -145,10 +145,10 @@ test("installed protocol commands: official ACP cold load/continue and installed
   assert.ok(subscriptionEvents.some(event => event.statusUpdate?.status.state === "TASK_STATE_CANCELED"));
   const waiting = await server.client.sendMessage({ message: message("a2a-deny", "F234_DENY") });
   assert.equal(waiting.task.status.state, "TASK_STATE_INPUT_REQUIRED");
-  const permission = waiting.task.status.message.parts.find((part: any) => part.data?.type === "pilotdeck.permission").data;
+  const permission = waiting.task.status.message.parts.find((part: any) => part.data?.type === "pilotdeck.wait").data;
   const followed = await server.client.sendMessage({ message: { ...message("a2a-deny-followup", "denied"), taskId: waiting.task.id, contextId: waiting.task.contextId },
     metadata: { permissionDecision: { requestId: permission.requestId, decision: "deny" } } });
-  assert.equal(followed.task.status.state, "TASK_STATE_COMPLETED");
+  assert.equal(followed.task.status.state, "TASK_STATE_REJECTED");
   await assert.rejects(access(join(root, "denied.txt")));
   await assert.rejects(server.client.sendMessage({ message: message("wrong-scope", "reject"), metadata: { projectRoot: "/" } }));
   assert.equal((await fetch(new URL("/.well-known/agent-card.json", server.endpoint))).status, 401);
@@ -156,8 +156,38 @@ test("installed protocol commands: official ACP cold load/continue and installed
   const after = await launchServer(); const sentCount = requests.length;
   const cold = await after.client.getTask({ id: taskId, historyLength: 1 }); assert.deepEqual(cold, warm); assert.equal(requests.length, sentCount);
   after.child.kill("SIGTERM"); await after.exited; after.client.dispose();
+  const coldWaits = [];
+  for (const kind of ["input", "permission", "auth"]) {
+    const initial = await launchServer(kind);
+    const beforeWait = requests.length;
+    const pending = await initial.client.sendMessage({ message: message(`cold-${kind}`, `F234_COLD_${kind}`) });
+    assert.equal(pending.task.status.state, kind === "auth" ? "TASK_STATE_AUTH_REQUIRED" : "TASK_STATE_INPUT_REQUIRED");
+    assert.equal(requests.length, beforeWait, "admission wait must not call the model");
+    const descriptor = pending.task.status.message.parts.find((part: any) => part.data?.type === "pilotdeck.wait").data;
+    initial.child.kill("SIGTERM"); await initial.exited; initial.client.dispose();
+    const restarted = await launchServer(kind);
+    assert.deepEqual(await restarted.client.getTask({ id: pending.task.id }), pending.task);
+    assert.equal(requests.length, beforeWait, "cold query must not call the model");
+    const metadata = kind === "permission" ? { permissionDecision: { requestId: descriptor.requestId, decision: "allow" } }
+      : kind === "auth" ? { challengeId: descriptor.requestId } : {};
+    const continuation = { message: { ...message(`cold-${kind}-answer`, "Continue once"), taskId: pending.task.id, contextId: pending.task.contextId }, metadata };
+    let sender = restarted.client;
+    if (kind === "auth") {
+      await assert.rejects(sender.sendMessage(continuation));
+      assert.equal(requests.length, beforeWait, "server bearer is not a task credential");
+      sender = createA2AClient({ endpoint: restarted.endpoint, headers: { Authorization: "Bearer fixture-token", "X-PilotDeck-Task-Credential": "fixture-task-proof" } });
+    }
+    const resumed = await sender.sendMessage(continuation);
+    assert.equal(resumed.task.status.state, "TASK_STATE_COMPLETED");
+    const count = requests.length;
+    await assert.rejects(sender.sendMessage(continuation), "terminal task must reject further messages");
+    assert.equal(requests.length, count);
+    coldWaits.push({ kind, oldPid: initial.child.pid, newPid: restarted.child.pid, taskId: pending.task.id,
+      noModelAtWaitOrQuery: true, completed: true, terminalDuplicateRejected: true, independentAuth: kind === "auth" });
+    sender.dispose(); restarted.client.dispose(); restarted.child.kill("SIGTERM"); await restarted.exited;
+  }
   protocols.push({ acp: { newSession: fresh.sessionId, coldLoad: true, continued: true, denied: true, cancelled: true, eof: true },
     a2a: { taskId, coldQuery: true, streamEvents: stream.length, officialMethods: ["SendMessage", "GetTask", "CancelTask", "SendStreamingMessage", "SubscribeToTask"],
-      permissionFollowup: true, scopeRejection: true, subscriptionEvents: subscriptionEvents.length },
+      permissionFollowup: true, scopeRejection: true, subscriptionEvents: subscriptionEvents.length, coldWaits },
     boundary: "installed bins without source loader; official ACP/A2A SDKs; installed public A2A SDK; localhost deterministic model" });
 });

@@ -28,8 +28,10 @@ import {
   type AgentSessionRuntimeResources,
 } from "./AgentSessionRuntimeBundle.js";
 import { readLoopPluginStateHistory } from "../../session/plugins/LoopPluginStateHistory.js";
+import type { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 
 export type CreateAgentSessionOptions = AgentSessionRuntimeBundleOptions & {
+  handleObservation?: RuntimeObservation;
   seedState?: AgentLoopSeedState;
   replayEvents?: AgentEvent[];
   /** Application-selected session-title provider. */
@@ -216,6 +218,7 @@ function buildAgentSession(
     });
     disposeSession = () => session.dispose();
     const handle = new AgentHandle(session, {
+      observation: options.handleObservation,
       uuid: dependencies.uuid,
       onDispose: async () => {
         await disposeAgentSessionLifecycle({

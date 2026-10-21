@@ -74,6 +74,7 @@ export async function createA2AServerPermissionBridge(options: {
         if (!result.delivered) throw new A2AServerPermissionBridgeError("STALE_PERMISSION");
         return result;
       });
+      // Keep the queue usable after rejection; the caller still receives pending's original error.
       decisions = pending.then(() => {}, () => {});
       return pending;
     },

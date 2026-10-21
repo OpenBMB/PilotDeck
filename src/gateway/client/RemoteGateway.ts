@@ -429,6 +429,10 @@ export class RemoteGateway implements Gateway {
     return (await this.client.request("fork_session", input)) as WebForkSessionResult;
   }
 
+  async queryForkOperation(input: import("../protocol/types.js").WebForkOperationInput): Promise<import("../protocol/types.js").WebForkOperationResult> {
+    return await this.client.request("query_fork_operation", input) as import("../protocol/types.js").WebForkOperationResult;
+  }
+
   async replaceLastTurn(input: WebReplaceLastTurnInput): Promise<WebReplaceLastTurnResult> {
     return (await this.client.request("replace_last_turn", input)) as WebReplaceLastTurnResult;
   }

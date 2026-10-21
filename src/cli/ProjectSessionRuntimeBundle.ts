@@ -306,7 +306,8 @@ export class ProjectSessionRuntimeBundle {
       if (skillsDisabled && sessionTools.has("read_skill")) {
         sessionTools.unregister("read_skill");
       }
-      if (externalSkillPort || Array.isArray(this.options.sdkSessionConfig?.skills)) {
+      if (!skillsDisabled && (externalSkillPort || Array.isArray(this.options.sdkSessionConfig?.skills)
+        || this.options.sdkSessionPlugins?.length)) {
         const skillByName = new Map(contributions.skills.map((skill) => [skill.name, skill]));
         if (!sessionTools.has("read_skill")) {
           throw new Error("read_skill is unavailable for this SDK skill-scoped session.");

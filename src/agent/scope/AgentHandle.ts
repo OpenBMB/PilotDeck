@@ -13,6 +13,7 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 export type AgentHandleState = "active" | "draining" | "disposed";
 
 export type AgentHandleOptions = {
+  observation?: RuntimeObservation;
   onDispose?: () => void | Promise<void>;
   /**
    * Runs after the handle crosses the admission cutoff and before its owned
@@ -45,6 +46,7 @@ export type AgentCompactOptions = {
 };
 
 export class AgentHandle {
+  private readonly handleId = randomUUID();
   private handleState: AgentHandleState = "active";
   private activeRuns = 0;
   private idlePromise?: Promise<void>;
@@ -62,7 +64,17 @@ export class AgentHandle {
   constructor(
     readonly session: AgentSession,
     private readonly options: AgentHandleOptions = {},
-  ) {}
+  ) {
+    this.recordState("created");
+  }
+
+  private recordState(action: string): void {
+    this.options.observation?.child({ sessionId: this.sessionId }).record("lifecycle", `agent.handle.${action}`, {
+      state: this.handleState,
+      entityChange: { entity: { type: "agent.handle", id: this.handleId, owner: "agent-handle", scope: "session" },
+        action, phase: "confirmed" },
+    });
+  }
 
   get state(): AgentHandleState {
     return this.handleState;
@@ -274,6 +286,7 @@ export class AgentHandle {
   dispose(reason = "agent_handle_disposed"): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.handleState = "draining";
+    this.recordState("draining");
     this.disposePromise = this.finishDispose(reason);
     return this.disposePromise;
   }
@@ -326,6 +339,7 @@ export class AgentHandle {
       errors.push(error);
     } finally {
       this.handleState = "disposed";
+      this.recordState("disposed");
     }
 
     if (errors.length > 0) {

@@ -306,6 +306,19 @@ export type ProjectSessionLoadScope = Readonly<{
   workspaceCwd: string;
 }>;
 
+/** Acquire the original writer and record scope only for a genuinely new history. */
+export async function initializeAgentProjectSessionScope(
+  storage: Pick<AgentProjectSessionStorage, "restore" | "transcript">,
+  scope: ProjectSessionLoadScope,
+): Promise<boolean> {
+  const original = await storage.restore();
+  if (original.entries.length !== 0 || !original.diagnostics.every(item => item.code === "transcript_missing")) return false;
+  await storage.transcript.recordSessionMetadata(scope.sessionId, "host-session-scope", {
+    sessionScope: { version: 1, projectRoot: resolve(scope.projectRoot), workspaceCwd: resolve(scope.workspaceCwd) },
+  });
+  return true;
+}
+
 /** Pure admission check. It never acquires a writer, repairs history, or starts runtime resources. */
 export async function validateAgentProjectSessionLoad(
   storage: Pick<AgentProjectSessionStorage, "persistence" | "transcript">,

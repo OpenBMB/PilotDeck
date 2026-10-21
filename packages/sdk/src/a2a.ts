@@ -62,21 +62,43 @@ function part(value: unknown): boolean {
     && ["filename", "mediaType"].every(name => value[name] === undefined || typeof value[name] === "string")
     && (value.metadata === undefined || record(value.metadata) && json(value.metadata));
 }
+function strings(value: unknown): value is string[] { return Array.isArray(value) && value.every(item => typeof item === "string"); }
+function metadata(value: unknown): boolean { return value === undefined || record(value) && json(value); }
 function message(value: unknown): value is A2AMessage {
   return record(value) && text(value.messageId) && ["ROLE_USER", "ROLE_AGENT"].includes(value.role as string)
     && Array.isArray(value.parts) && value.parts.length > 0 && value.parts.every(part)
-    && ["taskId", "contextId"].every(key => value[key] === undefined || text(value[key]));
+    && ["taskId", "contextId"].every(key => value[key] === undefined || text(value[key]))
+    && (value.role !== "ROLE_AGENT" || text(value.contextId))
+    && (value.referenceTaskIds === undefined || strings(value.referenceTaskIds))
+    && (value.extensions === undefined || strings(value.extensions)) && metadata(value.metadata);
 }
 function status(value: unknown): boolean {
-  return record(value) && states.has(value.state as string) && (value.message === undefined || message(value.message));
+  return record(value) && states.has(value.state as string) && (value.message === undefined || message(value.message))
+    && (value.timestamp === undefined || typeof value.timestamp === "string");
 }
 function artifact(value: unknown): boolean {
-  return record(value) && text(value.artifactId) && Array.isArray(value.parts) && value.parts.length > 0 && value.parts.every(part);
+  return record(value) && text(value.artifactId) && Array.isArray(value.parts) && value.parts.length > 0 && value.parts.every(part)
+    && ["name", "description"].every(key => value[key] === undefined || typeof value[key] === "string")
+    && metadata(value.metadata) && (value.extensions === undefined || strings(value.extensions));
+}
+function messageIdentity(value: unknown, taskId: unknown, contextId: unknown): boolean {
+  return value === undefined || message(value) && (value.taskId === undefined || value.taskId === taskId)
+    && (value.contextId === undefined || value.contextId === contextId);
 }
 function task(value: unknown): value is A2ATask {
   return record(value) && text(value.id) && text(value.contextId) && status(value.status)
-    && (value.history === undefined || Array.isArray(value.history) && value.history.every(message))
-    && (value.artifacts === undefined || Array.isArray(value.artifacts) && value.artifacts.every(artifact));
+    && record(value.status) && messageIdentity(value.status.message, value.id, value.contextId)
+    && (value.history === undefined || Array.isArray(value.history) && value.history.every(item => message(item) && messageIdentity(item, value.id, value.contextId)))
+    && (value.artifacts === undefined || Array.isArray(value.artifacts) && value.artifacts.every(artifact)) && metadata(value.metadata);
+}
+function agentCard(value: unknown): value is A2AAgentCard {
+  return record(value) && text(value.name) && typeof value.description === "string" && typeof value.version === "string"
+    && record(value.capabilities) && (value.capabilities.streaming === undefined || typeof value.capabilities.streaming === "boolean")
+    && Array.isArray(value.supportedInterfaces) && value.supportedInterfaces.every(item => record(item)
+      && text(item.url) && text(item.protocolBinding) && text(item.protocolVersion))
+    && Array.isArray(value.skills) && value.skills.every(item => record(item) && text(item.id) && text(item.name)
+      && typeof item.description === "string" && strings(item.tags))
+    && strings(value.defaultInputModes) && strings(value.defaultOutputModes);
 }
 function sendResult(value: unknown): value is A2ASendResult {
   return record(value) && Object.keys(value).length === 1 && (task(value.task) || message(value.message));
@@ -85,8 +107,8 @@ function streamEvent(value: unknown): value is A2AStreamEvent {
   if (sendResult(value)) return true;
   if (!record(value) || Object.keys(value).length !== 1) return false;
   const item = value.statusUpdate ?? value.artifactUpdate;
-  return record(item) && text(item.taskId) && text(item.contextId)
-    && (value.statusUpdate !== undefined ? status(item.status) : artifact(item.artifact)
+  return record(item) && text(item.taskId) && text(item.contextId) && metadata(item.metadata)
+    && (value.statusUpdate !== undefined ? status(item.status) && record(item.status) && messageIdentity(item.status.message, item.taskId, item.contextId) : artifact(item.artifact)
       && ["append", "lastChunk"].every(key => item[key] === undefined || typeof item[key] === "boolean"));
 }
 function historyLength(value: unknown): void {
@@ -229,11 +251,11 @@ export function createA2AClient(options: { endpoint: string; cardUrl?: string; h
   return {
     async getCard(call: A2ACallOptions = {}): Promise<A2AAgentCard> {
       const value = await request(undefined, undefined, call);
-      if (!record(value) || !text(value.name) || !record(value.capabilities) || !Array.isArray(value.supportedInterfaces)
-        || !value.supportedInterfaces.some(item => record(item) && item.url === endpoint.href && item.protocolBinding === "JSONRPC" && item.protocolVersion === "1.0")) {
+      if (!agentCard(value)
+        || !value.supportedInterfaces.some(item => item.url === endpoint.href && item.protocolBinding === "JSONRPC" && item.protocolVersion === "1.0")) {
         throw new A2ARequestError("Unsupported A2A card/interface", "attempted", "rejected");
       }
-      card = structuredClone(value) as A2AAgentCard; return structuredClone(card);
+      card = structuredClone(value); return structuredClone(card);
     },
     async sendMessage(input: A2ASendRequest, call: A2ACallOptions = {}): Promise<A2ASendResult> {
       validateSend(input); const value = await request("SendMessage", input, call);

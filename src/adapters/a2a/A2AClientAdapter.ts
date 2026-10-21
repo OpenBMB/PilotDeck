@@ -5,7 +5,8 @@ import { prepareLiveA2ASend, appendA2ASendObservation, prepareLiveA2ACancel, app
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import type { CommitReceipt } from "../../agent/runtime/context/CommitReceipt.js";
 import { logCaughtError } from "../../composition/catchLogging.js";
-import { mapA2AMessage, mapA2ATaskArtifacts, type A2ATaskContent } from "./A2AContentMapper.js";
+import { isA2AFirstSendRequest, isA2AFollowupRequest, mapA2AMessage, mapA2ATaskArtifacts, type A2ATaskContent } from "./A2AContentMapper.js";
+export { isA2AFirstSendRequest, isA2AFollowupRequest } from "./A2AContentMapper.js";
 
 export type LocalIdentity = Readonly<{ projectKey: string; sessionId: string; turnId: string; operationId: string }>;
 export type FrozenBinding = Readonly<{ bindingId: string; generation: number; projectKey: string; sessionId: string;
@@ -96,6 +97,9 @@ const states: readonly string[] = ["TASK_STATE_SUBMITTED", "TASK_STATE_WORKING",
   "TASK_STATE_CANCELED", "TASK_STATE_INPUT_REQUIRED", "TASK_STATE_REJECTED", "TASK_STATE_AUTH_REQUIRED"];
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
 function record(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
+function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
 function nonempty(value: unknown): value is string { return typeof value === "string" && Boolean(value.trim()); }
 function identity(value: unknown): value is LocalIdentity { return record(value) && identityKeys.every(key => nonempty(value[key])); }
 function freeze<T>(value: T): T {
@@ -107,28 +111,6 @@ function taskContent(task: Record<string, unknown>): A2ATaskContent {
   const mapped = mapA2ATaskArtifacts(task);
   if (!mapped.ok) throw new Error("A2A task content lacks a validated task identity");
   return mapped.value;
-}
-function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
-  return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-}
-export function isA2AFirstSendRequest(value: unknown): value is FirstSendRequest {
-  if (!exact(value, ["message", "configuration"]) || !exact(value.message, ["messageId", "role", "parts"])
-    || !nonempty(value.message.messageId) || value.message.role !== "ROLE_USER" || !Array.isArray(value.message.parts)
-    || !value.message.parts.length || !mapA2AMessage(value.message).ok
-    || !exact(value.configuration, ["acceptedOutputModes", "historyLength", "returnImmediately"])) return false;
-  const config = value.configuration;
-  return Array.isArray(config.acceptedOutputModes) && config.acceptedOutputModes.length > 0
-    && config.acceptedOutputModes.every(mode => typeof mode === "string" && mode.trim())
-    && Number.isSafeInteger(config.historyLength) && (config.historyLength as number) >= 0 && config.returnImmediately === true
-    && Buffer.byteLength(JSON.stringify(value), "utf8") <= 1024 * 1024;
-}
-export function isA2AFollowupRequest(value: unknown, target: RemoteTarget): value is FollowupRequest {
-  if (!exact(value, ["message", "configuration"])) return false;
-  const keys = ["messageId", "role", "taskId", "parts", ...(target.remote.contextId === undefined ? [] : ["contextId"])];
-  if (!exact(value.message, keys) || value.message.taskId !== target.remote.taskId
-    || value.message.contextId !== target.remote.contextId) return false;
-  return isA2AFirstSendRequest({ message: { messageId: value.message.messageId, role: value.message.role, parts: value.message.parts },
-    configuration: value.configuration }) && Buffer.byteLength(JSON.stringify(value), "utf8") <= 1024 * 1024;
 }
 function url(value: string): string {
   const parsed = new URL(value);

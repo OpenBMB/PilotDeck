@@ -1,10 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { createGatewayTurnExecution, type GatewayTurnExecution } from "../../agent/runtime/GatewayTurnExecution.js";
 import type { Gateway, GatewayEvent } from "../../gateway/protocol/types.js";
 import type { A2AServerScope } from "../../permission/A2AServerScope.js";
+import type { A2AServerContinuationPolicy } from "../../permission/A2AServerContinuationPolicy.js";
+import { validateA2AServerExecutingInputContinuation, validateA2AServerExecutingPermissionContinuation } from "../../permission/A2AServerContinuationPolicy.js";
 import { createA2AServerPermissionBridge, type A2AServerPermissionBridge } from "../../permission/A2AServerPermissionBridge.js";
-import type { A2AServerTaskBinding, A2AServerTaskFact, A2AServerTaskScope, A2AServerTaskView } from "../../session/events/A2AObservation.js";
+import type { A2AServerTaskBinding, A2AServerTaskFact, A2AServerTaskScope, A2AServerTaskView, A2AServerWait, publishServerTaskWait, consumeServerTaskWait, releaseServerTaskWait } from "../../session/events/A2AObservation.js";
 import { logCaughtError } from "../../composition/catchLogging.js";
 import { mapA2AMessage } from "./A2AContentMapper.js";
 
@@ -12,15 +15,20 @@ type Facts = {
   read(scope: A2AServerTaskScope, historyLength?: number): Promise<A2AServerTaskView | undefined>;
   admit(input: { binding: A2AServerTaskBinding; eventId: string; message: Record<string, unknown> }): Promise<unknown>;
   append(fact: A2AServerTaskFact): Promise<unknown>;
+  suspend?(input: Parameters<typeof publishServerTaskWait>[1]): Promise<unknown>;
+  consume?(input: Parameters<typeof consumeServerTaskWait>[1]): ReturnType<typeof consumeServerTaskWait>;
+  release?(input: Parameters<typeof releaseServerTaskWait>[1]): Promise<unknown>;
 };
 type Subscriber = ((event: Record<string, unknown>) => Promise<void>) & { close(): void };
 type Active = { binding: A2AServerTaskBinding; execution: GatewayTurnExecution; permission: A2AServerPermissionBridge;
-  subscribers: Set<Subscriber>; start(): void; interrupted: Promise<void>; interrupt(): void; released: Promise<void> };
+  subscribers: Set<Subscriber>; start(): void; interrupted: Promise<void>; interrupt(): void; released: Promise<void>;
+  eventGate?: Promise<void>; decisionPending?: boolean; projectionFailure?: unknown };
 type Options = {
   gateway: Gateway;
   scope: A2AServerScope;
   facts: Facts;
   prepare(sessionKey: string, skills: readonly string[]): Promise<unknown>;
+  continuation?: A2AServerContinuationPolicy;
   host?: string; port?: number; name?: string;
 };
 const terminal = new Set(["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"]);
@@ -33,6 +41,7 @@ function length(value: unknown): number | undefined {
 
 /** Network/delivery adapter. Task state is always read from the original native facts. */
 export async function startA2AServer(options: Options) {
+  if (options.continuation && (!options.facts.suspend || !options.facts.consume)) throw new Error("Continuation requires original wait facts");
   const active = new Map<string, Active>();
   const requests = new Set<Promise<void>>();
   const releases = new Set<Promise<void>>();
@@ -72,16 +81,18 @@ export async function startA2AServer(options: Options) {
     try { await task.permission.close(); }
     catch (cause) { logCaughtError("a2a.server.permission_close", cause, "warn", { sessionId: task.binding.sessionId }); throw cause; }
   };
-  const execute = async (bound: A2AServerTaskBinding, message: Record<string, unknown>, authorization: string, followup = false): Promise<Active> => {
+  const execute = async (bound: A2AServerTaskBinding, message: Record<string, unknown>, authorization: string, runId = bound.runId,
+    suspendPermission = true): Promise<Active> => {
     const mapped = mapA2AMessage(message);
     if (!mapped.ok || message.role !== "ROLE_USER") throw rpcError(-32602, "Invalid user message");
-    const runId = followup ? randomUUID() : bound.runId;
     const permission = await createA2AServerPermissionBridge({ scope: options.scope,
       gateway: options.gateway as Parameters<typeof createA2AServerPermissionBridge>[0]["gateway"], sessionKey: bound.sessionId, authorization });
     let current!: Active;
     let start!: () => void; const admitted = new Promise<void>(resolve => { start = resolve; });
     let interrupt!: () => void; const interrupted = new Promise<void>(resolve => { interrupt = resolve; });
     let uncertain = false;
+    let pendingWait: A2AServerWait | undefined;
+    let waitCancellation: ReturnType<GatewayTurnExecution["cancel"]> | undefined;
     const blocks = new Map<string, string>();
     const execution = createGatewayTurnExecution({ gateway: {
       abortTurnWithConfirmation: options.gateway.abortTurnWithConfirmation?.bind(options.gateway),
@@ -90,7 +101,10 @@ export async function startA2AServer(options: Options) {
       sessionKey: bound.sessionId, projectKey: options.scope.projectRoot, workspaceCwd: options.scope.projectRoot,
       channelKey: "api_server", runId, message: mapped.value.canonical.content.map(block => "text" in block ? block.text : "").join("\n\n"),
       canPrompt: true, canElicit: false, interactionBinding: permission.binding,
+      ...(options.facts.release ? { sdkSessionConfig: { userDialogKinds: ["input"] } } : {}),
     }, onEvent: async (event: GatewayEvent) => {
+      await current?.eventGate;
+      if (current?.projectionFailure) throw current.projectionFailure;
       if (event.type === "assistant_text_delta" || event.type === "assistant_block" && event.kind === "text") {
         const id = event.blockId ?? runId;
         const prior = blocks.get(id) ?? "";
@@ -101,7 +115,29 @@ export async function startA2AServer(options: Options) {
         const append = event.type === "assistant_text_delta" && prior.length > 0;
         await save(current, { kind: "artifact", artifact, append, lastChunk: event.type === "assistant_block" }, runId,
           { artifactUpdate: { taskId: bound.taskId, contextId: bound.contextId, artifact, append, lastChunk: event.type === "assistant_block" } });
+      } else if (event.type === "user_dialog_request" && event.dialogKind === "input" && options.facts.suspend && options.facts.release) {
+        if (pendingWait) throw new Error("Only one executing input wait can be suspended");
+        const now = Date.now();
+        pendingWait = { waitId: randomUUID(), kind: "input", requestId: event.requestId,
+          sourceMessageId: message.messageId as string, sourceRunId: runId,
+          createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 15 * 60 * 1000).toISOString(),
+          request: { profile: "executing_input", prompt: event.prompt, toolCallId: event.toolCallId, toolName: event.toolName } };
+        await options.facts.suspend({ binding: bound, eventId: randomUUID(), wait: pendingWait, release: { kind: "pending" } });
+        waitCancellation = current.execution.cancel("a2a_input_suspended");
+        void waitCancellation.catch(cause => { logCaughtError("a2a.server.input_cancel", cause, "warn", { sessionId: bound.sessionId, runId }); });
       } else if (event.type === "permission_request") {
+        if (suspendPermission && options.facts.suspend && options.facts.release && event.toolCallId) {
+          if (pendingWait) throw new Error("Only one executing wait can be suspended");
+          const now = Date.now();
+          pendingWait = { waitId: randomUUID(), kind: "permission", requestId: event.requestId,
+            sourceMessageId: message.messageId as string, sourceRunId: runId,
+            createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 15 * 60 * 1000).toISOString(),
+            request: { profile: "executing_permission", prompt: `Approve a new turn for ${event.toolName}.`, toolCallId: event.toolCallId, toolName: event.toolName } };
+          await options.facts.suspend({ binding: bound, eventId: randomUUID(), wait: pendingWait, release: { kind: "pending" } });
+          waitCancellation = current.execution.cancel("a2a_permission_suspended");
+          void waitCancellation.catch(cause => { logCaughtError("a2a.server.permission_cancel", cause, "warn", { sessionId: bound.sessionId, runId }); });
+          return;
+        }
         const notice = { messageId: `permission:${event.requestId}`, role: "ROLE_AGENT", taskId: bound.taskId, contextId: bound.contextId,
           parts: [{ data: { type: "pilotdeck.permission", requestId: event.requestId, toolName: event.toolName,
             options: ["allow", "deny"] } }] };
@@ -110,6 +146,7 @@ export async function startA2AServer(options: Options) {
       } else if (event.type === "error") {
         uncertain = true;
       } else if (event.type === "turn_completed") {
+        if (pendingWait) return;
         if (uncertain) throw new Error("Gateway reported an unresolved error before completion");
         const text = [...blocks.values()].join("\n");
         const response = text ? { messageId: `response:${runId}`, role: "ROLE_AGENT", taskId: bound.taskId,
@@ -132,11 +169,26 @@ export async function startA2AServer(options: Options) {
         }
       } catch (cause) { failures.push(cause); }
       finally {
-        for (const subscriber of current.subscribers) subscriber.close();
-        current.subscribers.clear();
         const results = await Promise.allSettled([closeBridge(current), closeSession(bound.sessionId)]);
         failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
       }
+      if (pendingWait && outcome.kind === "terminal" && !failures.length && waitCancellation) {
+        try {
+          const cancellation = await waitCancellation;
+          if (cancellation.request !== "requested" || cancellation.cleanup !== "normal_path_completed") throw new Error("Input suspension cancellation is unconfirmed");
+          await options.facts.release!({ binding: bound, waitId: pendingWait.waitId, sourceRunId: runId,
+            cancellation: { ...cancellation, request: "requested", cleanup: "normal_path_completed" } });
+          const released = await get(bound.taskId);
+          await publish(current, { statusUpdate: { taskId: bound.taskId, contextId: bound.contextId, status: released.task.status } });
+          current.interrupt();
+        } catch (cause) {
+          failures.push(cause);
+          await options.facts.append({ binding: bound, eventId: randomUUID(), runId,
+            event: { kind: "result_unknown", reason: "Executing input release could not be confirmed" } });
+        }
+      }
+      for (const subscriber of current.subscribers) subscriber.close();
+      current.subscribers.clear();
       if (failures.length) throw new AggregateError(failures, "A2A task resource cleanup failed");
     }).finally(() => { if (active.get(bound.taskId) === current) active.delete(bound.taskId); });
     releases.add(current.released);
@@ -145,7 +197,7 @@ export async function startA2AServer(options: Options) {
     });
     return current;
   };
-  const sendMessage = async (params: Record<string, unknown>, authorization: string): Promise<Active> => {
+  const sendMessage = async (params: Record<string, unknown>, authorization: string, authProof?: string): Promise<{ binding: A2AServerTaskBinding; running?: Active }> => {
     if (!record(params.message)) throw rpcError(-32602, "Message required");
     const message = structuredClone(params.message);
     const mapped = mapA2AMessage(message);
@@ -155,32 +207,104 @@ export async function startA2AServer(options: Options) {
     length(record(config) ? config.historyLength : undefined);
     if (message.taskId !== undefined) {
       const view = await get(message.taskId);
+      if (terminal.has((view.task.status as Record<string, unknown>).state as string)) throw rpcError(-32004, "Terminal tasks cannot accept further messages; create a new task in the same context");
       if (view.execution.kind === "result_unknown") throw rpcError(-32004, "Task execution is unresolved; automatic continuation is disabled");
       if (message.contextId !== undefined && message.contextId !== view.binding.contextId) throw rpcError(-32602, "Task context mismatch");
       const running = active.get(view.binding.taskId);
+      const scoped = { ...message, contextId: view.binding.contextId };
+      if (view.wait?.consumed?.messageId === message.messageId) {
+        const prior = (view.task.history as Record<string, unknown>[] | undefined)?.find(item => item.messageId === message.messageId);
+        if (!prior || !isDeepStrictEqual(prior, scoped)) throw rpcError(-32602, "Conflicting continuation message");
+        return { binding: view.binding, running };
+      }
+      if (view.wait && !view.wait.consumed && options.facts.consume
+        && (options.continuation || ["executing_input", "executing_permission"].includes(view.wait.wait.request.profile as string))) {
+        const decision = view.wait.wait.request.profile === "executing_permission"
+          ? await validateA2AServerExecutingPermissionContinuation({ binding: view.binding, sourceRunId: view.currentRunId, wait: view.wait.wait,
+            message: scoped, metadata: record(params.metadata) ? params.metadata : undefined })
+          : view.wait.wait.request.profile === "executing_input"
+          ? await validateA2AServerExecutingInputContinuation({ binding: view.binding, sourceRunId: view.currentRunId, wait: view.wait.wait, message: scoped })
+          : await options.continuation!.validate({ binding: view.binding, wait: view.wait.wait,
+          message: scoped, metadata: record(params.metadata) ? params.metadata : undefined, authProof });
+        let consumed: Awaited<ReturnType<NonNullable<Facts["consume"]>>>;
+        try {
+          consumed = await options.facts.consume({ binding: view.binding, waitId: view.wait.wait.waitId,
+            resumeRunId: randomUUID(), message: scoped });
+        } catch (cause) {
+          if (record(cause) && cause.code === "AGENT_LOOP_RESULT_UNKNOWN") {
+            throw Object.assign(new Error("Continuation commit is unknown", { cause }), { taskId: view.binding.taskId });
+          }
+          throw cause;
+        }
+        if (consumed.kind === "already_consumed") return { binding: view.binding, running };
+        if (decision.action === "reject") {
+          await options.facts.append({ binding: view.binding, eventId: randomUUID(), runId: consumed.runId,
+            event: { kind: "status", status: { state: "TASK_STATE_REJECTED", timestamp: new Date().toISOString() } } });
+          return { binding: view.binding };
+        }
+        try {
+          if (running) await running.released;
+          sessionClosures.delete(view.binding.sessionId);
+          await options.prepare(view.binding.sessionId, options.scope.skills);
+          return { binding: view.binding, running: await execute(view.binding, scoped, authorization, consumed.runId,
+            view.wait.wait.request.profile !== "executing_permission") };
+        } catch (cause) {
+          const cleanup = await Promise.allSettled([
+            options.facts.append({ binding: view.binding, eventId: randomUUID(), runId: consumed.runId,
+              event: { kind: "result_unknown", reason: "Continuation was consumed but execution could not be confirmed" } }),
+            closeSession(view.binding.sessionId),
+          ]);
+          throw Object.assign(new AggregateError([cause, ...cleanup.flatMap(item => item.status === "rejected" ? [item.reason] : [])],
+            "Continuation execution is unknown", { cause }), { taskId: view.binding.taskId });
+        }
+      }
       const decision = record(params.metadata) ? params.metadata.permissionDecision : undefined;
       if (decision !== undefined) {
         if (!running || !record(decision)) throw rpcError(-32602, "Permission task is not waiting");
-        running.interrupted = new Promise<void>(resolve => { running.interrupt = resolve; });
-        await save(running, { kind: "message", message: { ...message, contextId: view.binding.contextId } }, randomUUID());
-        await setStatus(running, "TASK_STATE_WORKING", randomUUID());
-        await running.permission.decide({ authorization }, decision as { requestId: string; decision: "allow" | "deny" });
-        return running;
+        if (running.decisionPending) throw rpcError(-32602, "Permission decision is already in progress");
+        running.decisionPending = true;
+        let release!: () => void;
+        running.eventGate = new Promise<void>(resolve => { release = resolve; });
+        let delivered = false;
+        try {
+          await running.permission.decide({ authorization }, decision as { requestId: string; decision: "allow" | "deny" });
+          delivered = true;
+          await save(running, { kind: "message", message: { ...message, contextId: view.binding.contextId } }, randomUUID());
+          await setStatus(running, "TASK_STATE_WORKING", randomUUID());
+          running.interrupted = new Promise<void>(resolve => { running.interrupt = resolve; });
+        } catch (cause) {
+          if (delivered) {
+            running.projectionFailure = new Error("Permission followup facts could not be committed", { cause });
+            release();
+            const cleanup = await Promise.allSettled([running.execution.cancel("a2a_permission_commit_failed")]);
+            const released = await Promise.allSettled([running.released]);
+            throw Object.assign(new AggregateError([cause, ...[...cleanup, ...released].flatMap(result => result.status === "rejected" ? [result.reason] : [])],
+              "Permission followup result is unknown", { cause }), { taskId: running.binding.taskId });
+          }
+          throw cause;
+        } finally {
+          running.decisionPending = false;
+          running.eventGate = undefined;
+          release();
+        }
+        return { binding: running.binding, running };
       }
-      if (running || terminal.has((view.task.status as Record<string, unknown>).state as string)) throw rpcError(-32602, "Task does not accept a followup");
-      await options.prepare(view.binding.sessionId, options.scope.skills);
-      sessionClosures.delete(view.binding.sessionId);
-      await options.facts.append({ binding: view.binding, eventId: randomUUID(), event: { kind: "message", message: { ...message, contextId: view.binding.contextId } } });
-      return execute(view.binding, message, authorization, true);
+      // Persisted status cannot recreate an execution or its process-local waiting consumer.
+      throw rpcError(-32602, "Task has no live permission wait accepting this followup");
     }
     const fresh = await options.gateway.newSession({ projectKey: options.scope.projectRoot, channelKey: "api_server" });
     const bound = { projectKey: options.scope.projectRoot, sessionId: fresh.sessionKey, taskId: fresh.sessionKey,
       contextId: typeof message.contextId === "string" ? message.contextId : randomUUID(), runId: randomUUID() };
     try {
-      await options.prepare(bound.sessionId, options.scope.skills);
       const scoped = { ...message, taskId: bound.taskId, contextId: bound.contextId };
+      if (!options.continuation) await options.prepare(bound.sessionId, options.scope.skills);
       await options.facts.admit({ binding: bound, eventId: randomUUID(), message: scoped });
-      return await execute(bound, scoped, authorization);
+      if (options.continuation) {
+        const wait = options.continuation.produce({ binding: bound, message: scoped });
+        await options.facts.suspend!({ binding: bound, eventId: randomUUID(), wait, release: { kind: "not_started" } });
+        return { binding: bound };
+      }
+      return { binding: bound, running: await execute(bound, scoped, authorization) };
     } catch (cause) {
       await options.gateway.closeSession({ sessionKey: bound.sessionId, reason: "a2a_admission_failed" }); throw cause;
     }
@@ -245,6 +369,11 @@ export async function startA2AServer(options: Options) {
         }
         else if (body.method === "CancelTask") {
           const view = await get(params.id); const running = active.get(view.binding.taskId);
+          if (!running && view.wait && !view.wait.consumed && !terminal.has((view.task.status as Record<string, unknown>).state as string)) {
+            await options.facts.append({ binding: view.binding, eventId: randomUUID(),
+              event: { kind: "status", status: { state: "TASK_STATE_CANCELED", timestamp: new Date().toISOString() } } });
+            result = (await get(params.id)).task;
+          } else {
           if (!running || terminal.has((view.task.status as Record<string, unknown>).state as string)) throw rpcError(-32002, "Task is not cancelable");
           const cleanup = await Promise.allSettled([closeBridge(running), running.execution.cancel("a2a_cancel")]);
           const outcome = await running.execution.finished;
@@ -253,16 +382,20 @@ export async function startA2AServer(options: Options) {
           if (failures.length) throw new AggregateError(failures, "A2A cancellation cleanup failed");
           if (outcome.kind === "unknown") throw Object.assign(rpcError(-32603, "Task cancellation result is unknown"), { taskId: running.binding.taskId });
           result = (await get(params.id)).task;
+          }
         } else if (body.method === "SendMessage" || body.method === "SendStreamingMessage") {
-          const running = await sendMessage(params, authorization!);
+          const proof = req.headers["x-pilotdeck-task-credential"];
+          const sent = await sendMessage(params, authorization!, typeof proof === "string" ? proof : undefined);
+          const running = sent.running;
           const config = record(params.configuration) ? params.configuration : {};
-          if (body.method === "SendStreamingMessage") { await stream(res, id, await get(running.binding.taskId, length(config.historyLength)), running); running.start(); return; }
-          running.start();
-          if (config.returnImmediately !== true) {
+          if (body.method === "SendStreamingMessage") { await stream(res, id, await get(sent.binding.taskId, length(config.historyLength)), running); running?.start(); return; }
+          running?.start();
+          if (running && config.returnImmediately !== true) {
             const outcome = await Promise.race([running.execution.finished, running.interrupted]);
             if (outcome?.kind === "unknown") throw Object.assign(rpcError(-32603, "Task execution result is unknown"), { taskId: running.binding.taskId });
+            if (outcome?.kind === "terminal") await running.released;
           }
-          result = { task: (await get(running.binding.taskId, length(config.historyLength))).task };
+          result = { task: (await get(sent.binding.taskId, length(config.historyLength))).task };
         } else if (body.method === "SubscribeToTask") { await stream(res, id, await get(params.id)); return; }
         else throw rpcError(-32601, "Method not found");
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id, result }));

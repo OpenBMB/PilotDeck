@@ -1,4 +1,5 @@
 import type { CanonicalMessage } from "../../model/protocol/canonical.js";
+import type { FirstSendRequest, FollowupRequest, RemoteTarget } from "./A2AClientAdapter.js";
 
 // A2A 1.0 ProtoJSON: spec 173695755607e884aa9acf8ce4feed90e32727a1,
 // SDK codec 29417a5bb4038f804f310ce4fffd267a9375aa90. No wire or task ownership.
@@ -21,6 +22,32 @@ export type A2ATaskContent = Readonly<{
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+}
+
+export function isA2AFirstSendRequest(value: unknown): value is FirstSendRequest {
+  if (!exact(value, ["message", "configuration"]) || !exact(value.message, ["messageId", "role", "parts"])
+    || typeof value.message.messageId !== "string" || !value.message.messageId.trim()
+    || value.message.role !== "ROLE_USER" || !Array.isArray(value.message.parts)
+    || !value.message.parts.length || !mapA2AMessage(value.message).ok
+    || !exact(value.configuration, ["acceptedOutputModes", "historyLength", "returnImmediately"])) return false;
+  const config = value.configuration;
+  return Array.isArray(config.acceptedOutputModes) && config.acceptedOutputModes.length > 0
+    && config.acceptedOutputModes.every(mode => typeof mode === "string" && mode.trim())
+    && Number.isSafeInteger(config.historyLength) && (config.historyLength as number) >= 0 && config.returnImmediately === true
+    && Buffer.byteLength(JSON.stringify(value), "utf8") <= 1024 * 1024;
+}
+
+export function isA2AFollowupRequest(value: unknown, target: RemoteTarget): value is FollowupRequest {
+  if (!exact(value, ["message", "configuration"])) return false;
+  const keys = ["messageId", "role", "taskId", "parts", ...(target.remote.contextId === undefined ? [] : ["contextId"])];
+  if (!exact(value.message, keys) || value.message.taskId !== target.remote.taskId
+    || value.message.contextId !== target.remote.contextId) return false;
+  return isA2AFirstSendRequest({ message: { messageId: value.message.messageId, role: value.message.role, parts: value.message.parts },
+    configuration: value.configuration }) && Buffer.byteLength(JSON.stringify(value), "utf8") <= 1024 * 1024;
 }
 
 function invalid(path: string, reason: string): { ok: false; issue: { path: string; reason: string } } {

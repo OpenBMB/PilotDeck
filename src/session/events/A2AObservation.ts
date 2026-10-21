@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { logCaughtError } from "../../composition/catchLogging.js";
-import { isA2AMessage, isA2AArtifact, isA2ATaskStatus, mapA2AMessage, type A2ATaskContent } from "../../adapters/a2a/A2AContentMapper.js";
+import { isA2AMessage, isA2AArtifact, isA2ATaskStatus, mapA2AMessage, isA2AFirstSendRequest, isA2AFollowupRequest, type A2ATaskContent } from "../../adapters/a2a/A2AContentMapper.js";
 import type { AgentProjectSessionStorage } from "../storage/ProjectSessionStorage.js";
 import { validateSessionEventLog } from "./SessionEventLogValidation.js";
+import { validateSessionDomainLog } from "./SessionDomainValidation.js";
+import { SessionAgentLoopOperationLedger } from "../../agent/modules/transport/sessionOperationLedger.js";
 import type { LocalIdentity, FrozenBinding, RemoteTarget, QueryOutcome, FirstSendRequest, FirstSendOutcome,
   CancelTaskRequest, CancelTaskConfirmation, CancelTaskOutcome,
   FollowupRequest, FollowupConfirmation, FollowupOutcome } from "../../adapters/a2a/A2AClientAdapter.js";
-import { isA2AFirstSendRequest, isA2AFollowupRequest } from "../../adapters/a2a/A2AClientAdapter.js";
 import { commitTranscript, confirmTranscriptCommitEntries, CommitResultUnknownError,
   type CommitReceipt, type TranscriptCommitDescriptor } from "../../agent/runtime/context/CommitReceipt.js";
 import type { AgentTranscriptWriter } from "../transcript/TranscriptWriter.js";
@@ -105,16 +106,36 @@ export type A2AServerTaskBinding = Readonly<{
   projectKey: string; sessionId: string; taskId: string; contextId: string; runId: string;
 }>;
 export type A2AServerTaskScope = Pick<A2AServerTaskBinding, "projectKey" | "sessionId" | "taskId"> & { contextId?: string };
+export type A2AServerWait = Readonly<{
+  waitId: string; kind: "input" | "permission" | "auth"; requestId: string;
+  sourceMessageId: string; sourceRunId: string; createdAt: string; expiresAt: string;
+  request: Record<string, unknown>;
+}>;
+export type A2AServerRunTerminal = Readonly<{
+  sourceRunId: string; turnResultEntryId: string; operationTerminalEntryIds: readonly string[];
+}>;
+export type A2AServerWaitRelease = Readonly<{ kind: "not_started" }> | Readonly<{ kind: "pending" }>
+  | Readonly<{ kind: "terminal_drained"; terminal: A2AServerRunTerminal;
+    cancellation: { sessionKey: string; runId: string; request: "requested"; cleanup: "normal_path_completed" } }>;
+export type A2AServerWaitView = Readonly<{
+  eventId: string; wait: A2AServerWait; release: A2AServerWaitRelease;
+  consumed?: Readonly<{ resumeRunId: string; messageId: string }>;
+}>;
 export type A2AServerTaskFact = Readonly<{
   binding: A2AServerTaskBinding; eventId: string; runId?: string;
   event: Readonly<{ kind: "message"; message: Record<string, unknown> }>
     | Readonly<{ kind: "status"; status: Record<string, unknown> }>
     | Readonly<{ kind: "result_unknown"; reason: string }>
+    | Readonly<{ kind: "wait"; wait: A2AServerWait; release: A2AServerWaitRelease }>
+    | Readonly<{ kind: "wait_released"; waitId: string; release: Extract<A2AServerWaitRelease, { kind: "terminal_drained" }> }>
+    | Readonly<{ kind: "wait_consumed"; waitId: string; resumeRunId: string; message: Record<string, unknown> }>
     | Readonly<{ kind: "artifact"; artifact: Record<string, unknown>; append: boolean; lastChunk: boolean }>;
 }>;
 export type A2AServerTaskView = Readonly<{
   binding: A2AServerTaskBinding; task: Record<string, unknown>; events: readonly A2AServerTaskFact[];
   execution: Readonly<{ kind: "known" }> | Readonly<{ kind: "result_unknown"; reason: string }>;
+  currentRunId: string; currentMessageId: string;
+  wait?: A2AServerWaitView;
 }>;
 type ServerFactStorage = Pick<AgentProjectSessionStorage, "persistence" | "transcript">;
 const serverTerminalStates = ["TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED"];
@@ -140,11 +161,130 @@ function serverEvent(value: unknown): asserts value is A2AServerTaskFact {
     if (value.event.status.message !== undefined) serverMessage(value.event.status.message, value.binding);
   } else if (value.event.kind === "result_unknown") {
     shape(value.event, ["kind", "reason"]); text(value.event.reason);
+  } else if (value.event.kind === "wait") {
+    shape(value.event, ["kind", "wait", "release"]);
+    serverWait(value.event.wait);
+    shape(value.event.release, ["kind"]); requireFact(["not_started", "pending"].includes(value.event.release.kind as string));
+  } else if (value.event.kind === "wait_released") {
+    shape(value.event, ["kind", "waitId", "release"]); text(value.event.waitId);
+    shape(value.event.release, ["kind", "terminal", "cancellation"]);
+    requireFact(value.event.release.kind === "terminal_drained");
+    serverRunTerminal(value.event.release.terminal); serverCancellation(value.event.release.cancellation, value.binding,
+      value.event.release.terminal.sourceRunId);
+  } else if (value.event.kind === "wait_consumed") {
+    shape(value.event, ["kind", "waitId", "resumeRunId", "message"]);
+    text(value.event.waitId); text(value.event.resumeRunId); serverMessage(value.event.message, value.binding);
+    requireFact(value.event.message.role === "ROLE_USER");
   } else {
     shape(value.event, ["kind", "artifact", "append", "lastChunk"]);
     requireFact(value.event.kind === "artifact" && isA2AArtifact(value.event.artifact)
       && typeof value.event.append === "boolean" && typeof value.event.lastChunk === "boolean");
   }
+}
+
+function serverWait(value: unknown): asserts value is A2AServerWait {
+  shape(value, ["waitId", "kind", "requestId", "sourceMessageId", "sourceRunId", "createdAt", "expiresAt", "request"]);
+  for (const key of ["waitId", "requestId", "sourceMessageId", "sourceRunId"]) text(value[key]);
+  requireFact(["input", "permission", "auth"].includes(value.kind as string));
+  requireFact(typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt))
+    && typeof value.expiresAt === "string" && Number.isFinite(Date.parse(value.expiresAt))
+    && Date.parse(value.expiresAt) > Date.parse(value.createdAt));
+  requireFact(record(value.request));
+  snapshot(value.request);
+}
+
+function serverRunTerminal(value: unknown): asserts value is A2AServerRunTerminal {
+  shape(value, ["sourceRunId", "turnResultEntryId", "operationTerminalEntryIds"]);
+  text(value.sourceRunId); text(value.turnResultEntryId);
+  requireFact(Array.isArray(value.operationTerminalEntryIds) && value.operationTerminalEntryIds.length > 0);
+  value.operationTerminalEntryIds.forEach(text);
+}
+function serverCancellation(value: unknown, bound: A2AServerTaskBinding, runId: string): void {
+  shape(value, ["sessionKey", "runId", "request", "cleanup"]);
+  requireFact(value.sessionKey === bound.sessionId && value.runId === runId
+    && value.request === "requested" && value.cleanup === "normal_path_completed");
+}
+
+/** Reuses the original domain and operation readers; no execution or new ledger is written. */
+function serverRunTerminalFrom(entries: readonly AgentTranscriptEntry[], bound: A2AServerTaskBinding,
+  runId: string): A2AServerRunTerminal {
+  const domain = validateSessionDomainLog(entries);
+  requireFact(domain.turnInbox.size === 0 && [...domain.turns.values()].every(turn => turn.closed)
+    && domain.turns.get(runId)?.closed);
+  const results = entries.filter(entry => entry.type === "turn_result" && entry.sessionId === bound.sessionId && entry.turnId === runId);
+  requireFact(results.length === 1);
+  const result = results[0];
+  requireFact(result.type === "turn_result" && result.result.sessionId === bound.sessionId && result.result.turnId === runId);
+  requireFact(result.result.type === "aborted" && ["aborted_streaming", "aborted_tools"].includes(result.result.stopReason));
+  text(result.entryId);
+  const ledger = new SessionAgentLoopOperationLedger({ sessionId: bound.sessionId,
+    transcript: { recordSessionEvent: rejectReaderWrite, recordAcceptedInput: rejectReaderWrite,
+      recordDurableMessage: rejectReaderWrite, recordTurnResult: rejectReaderWrite }, restoredEntries: entries });
+  const sourceTerminals: string[] = [];
+  for (const entry of entries) {
+    if (entry.type !== "agent_loop_operation_started" || entry.sessionId !== bound.sessionId) continue;
+    const recovered = ledger.recover({ sessionId: entry.sessionId, turnId: entry.turnId, runId: entry.runId,
+      operationId: entry.operationId, requestId: entry.requestId, binding: entry.binding,
+      ...(entry.idempotencyKey ? { idempotencyKey: entry.idempotencyKey } : {}) });
+    requireFact(recovered?.state === "terminal");
+    if (entry.runId !== runId) continue;
+    requireFact(entry.turnId === runId && recovered.resolution.result.type === result.result.type
+      && recovered.resolution.outcome === "cancelled");
+    const terminal = [...entries].reverse().find(item => item.type === "agent_loop_operation_terminal" && item.operationId === entry.operationId);
+    requireFact(terminal?.type === "agent_loop_operation_terminal" && terminal.outcome !== "result_unknown");
+    text(terminal.entryId); sourceTerminals.push(terminal.entryId);
+  }
+  requireFact(sourceTerminals.length > 0);
+  return { sourceRunId: runId, turnResultEntryId: result.entryId, operationTerminalEntryIds: sourceTerminals };
+}
+function rejectReaderWrite(): never { throw new Error("Server terminal reader cannot write"); }
+function requireUnusedServerRun(entries: readonly AgentTranscriptEntry[], runId: string, bound: A2AServerTaskBinding): void {
+  requireFact(runId !== bound.runId && !entries.some(entry => entry.type === "turn_started" && entry.turnId === runId
+    || entry.type === "a2a_server_task_event" && entry.fact.event.kind === "wait_consumed"
+      && entry.fact.event.resumeRunId === runId));
+}
+
+function requireExecutingWait(entries: readonly AgentTranscriptEntry[], bound: A2AServerTaskBinding, wait: A2AServerWait): void {
+  validateSessionDomainLog(entries);
+  text(wait.request.toolCallId); text(wait.request.toolName);
+  requireFact(entries.some(entry => entry.type === "tool_call" && entry.sessionId === bound.sessionId
+      && entry.turnId === wait.sourceRunId && entry.call.id === wait.request.toolCallId && entry.call.name === wait.request.toolName)
+    && !entries.some(entry => entry.type === "turn_result" && entry.turnId === wait.sourceRunId));
+  if (wait.kind === "input") requireFact(wait.request.profile === "executing_input" && wait.request.toolName === "request_user_input");
+  else {
+    requireFact(wait.kind === "permission" && wait.request.profile === "executing_permission"
+      && entries.some(entry => entry.type === "permission_started" && entry.turnId === wait.sourceRunId
+        && entry.toolCallId === wait.request.toolCallId && entry.operationId === wait.request.toolCallId && entry.toolName === wait.request.toolName)
+      && !entries.some(entry => entry.turnId === wait.sourceRunId && (
+        (entry.type === "permission_completed" || entry.type === "permission_failed") && entry.toolCallId === wait.request.toolCallId
+        || entry.type === "tool_result" && entry.result.toolCallId === wait.request.toolCallId
+        || entry.type === "tool_result_message" && entry.message.content.some(block => block.type === "tool_result"
+          && block.toolCallId === wait.request.toolCallId))));
+  }
+}
+
+function requirePermissionWaitDenied(entries: readonly AgentTranscriptEntry[], wait: A2AServerWait): void {
+  if (wait.kind !== "permission") return;
+  const decisions = entries.filter(entry => entry.type === "permission_completed" && entry.turnId === wait.sourceRunId
+    && entry.toolCallId === wait.request.toolCallId && entry.toolName === wait.request.toolName);
+  requireFact(decisions.length === 1 && decisions[0].type === "permission_completed" && decisions[0].decision === "deny"
+    && !entries.some(entry => entry.type === "permission_failed" && entry.turnId === wait.sourceRunId && entry.toolCallId === wait.request.toolCallId));
+  const results = entries.flatMap(entry => entry.type === "tool_result_message" && entry.turnId === wait.sourceRunId
+    ? entry.message.content.filter(block => block.type === "tool_result" && block.toolCallId === wait.request.toolCallId) : []);
+  requireFact(results.length === 1);
+  const result = results[0];
+  requireFact(result.type === "tool_result" && result.isError === true && record(result.raw)
+    && result.raw.type === "error" && result.raw.toolCallId === wait.request.toolCallId && result.raw.toolName === wait.request.toolName
+    && record(result.raw.error) && result.raw.error.code === "permission_required");
+}
+
+function requireServerNotStarted(entries: readonly AgentTranscriptEntry[], bound: A2AServerTaskBinding): void {
+  validateSessionDomainLog(entries);
+  requireFact(!entries.some(entry => entry.sessionId === bound.sessionId && (
+    entry.type === "accepted_input" || entry.type === "agent_turn_enqueued" || entry.type === "turn_started"
+    || entry.type === "model_request" || entry.type === "tool_call" || entry.type === "tool_result"
+    || entry.type === "agent_loop_operation_started" || entry.type === "agent_loop_operation_terminal"
+    || entry.type === "turn_result")));
 }
 
 /** Projects only original committed task facts. A read never authorizes or resumes execution. */
@@ -155,6 +295,8 @@ export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: 
   let bound: A2AServerTaskBinding | undefined;
   let status: Record<string, unknown> = { state: "TASK_STATE_SUBMITTED" };
   let execution: A2AServerTaskView["execution"] = { kind: "known" };
+  let wait: A2AServerWaitView | undefined;
+  let currentRunId = ""; let currentMessageId = "";
   const history: Record<string, unknown>[] = [];
   const messages = new Map<string, Record<string, unknown>>();
   const artifacts = new Map<string, Record<string, unknown>>();
@@ -166,7 +308,7 @@ export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: 
     requireFact(prior === undefined || isDeepStrictEqual(prior, message));
     if (!prior) { messages.set(id, message); history.push(message); }
   };
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     if (entry.type !== "a2a_server_task_admitted" && entry.type !== "a2a_server_task_event") continue;
     const binding = entry.type === "a2a_server_task_admitted" ? entry.binding : entry.fact.binding;
     serverBinding(binding);
@@ -184,6 +326,7 @@ export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: 
     if (entry.type === "a2a_server_task_admitted") {
       serverMessage(entry.message, binding);
       requireFact(bound === undefined); bound = binding;
+      currentRunId = binding.runId; currentMessageId = entry.message.messageId as string;
       eventIds.set(entry.eventId, factInput); addMessage(entry.message); continue;
     }
     requireFact(bound !== undefined && isDeepStrictEqual(bound, binding));
@@ -193,9 +336,47 @@ export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: 
     requireFact(!serverTerminalStates.includes(status.state as string));
     eventIds.set(entry.fact.eventId, entry.fact); events.push(entry.fact);
     const event = entry.fact.event;
+    if (wait && !wait.consumed) requireFact(event.kind === "wait_consumed" || event.kind === "wait_released" || event.kind === "result_unknown"
+      || event.kind === "status" && ["TASK_STATE_CANCELED", "TASK_STATE_REJECTED"].includes(event.status.state as string));
     if (event.kind === "message") addMessage(event.message);
     if (event.kind === "status") { status = event.status; execution = { kind: "known" }; if (record(status.message)) addMessage(status.message); }
     if (event.kind === "result_unknown") execution = { kind: "result_unknown", reason: event.reason };
+    if (event.kind === "wait") {
+      requireFact((wait === undefined || wait.consumed) && execution.kind === "known"
+        && event.wait.sourceRunId === currentRunId && event.wait.sourceMessageId === currentMessageId
+        && !messages.has(event.wait.requestId));
+      if (event.release.kind === "not_started") {
+        requireFact(status.state === "TASK_STATE_SUBMITTED"); requireServerNotStarted(entries.slice(0, index), binding);
+      } else { requireFact(event.release.kind === "pending"); requireExecutingWait(entries.slice(0, index), binding, event.wait); }
+      wait = { eventId: entry.fact.eventId, wait: event.wait, release: event.release };
+      status = { state: event.wait.kind === "auth" ? "TASK_STATE_AUTH_REQUIRED" : "TASK_STATE_INPUT_REQUIRED",
+        timestamp: event.wait.createdAt, message: { messageId: event.wait.requestId, role: "ROLE_AGENT",
+          taskId: binding.taskId, contextId: binding.contextId,
+          parts: [{ data: { ...event.wait.request, type: "pilotdeck.wait", kind: event.wait.kind, waitId: event.wait.waitId,
+            requestId: event.wait.requestId } }] } };
+      addMessage(status.message as Record<string, unknown>);
+    }
+    if (event.kind === "wait_released") {
+      requireFact(wait && !wait.consumed && wait.release.kind === "pending" && wait.wait.waitId === event.waitId
+        && execution.kind === "known" && event.release.terminal.sourceRunId === wait.wait.sourceRunId
+        && isDeepStrictEqual(event.release.terminal, serverRunTerminalFrom(entries.slice(0, index), binding, wait.wait.sourceRunId)));
+      requirePermissionWaitDenied(entries.slice(0, index), wait.wait);
+      wait = { ...wait, release: event.release };
+    }
+    if (event.kind === "wait_consumed") {
+      requireFact(wait && !wait.consumed && wait.wait.waitId === event.waitId && execution.kind === "known"
+        && event.resumeRunId !== binding.runId && event.message.messageId !== wait.wait.sourceMessageId
+        && !messages.has(event.message.messageId as string)
+        && Date.parse(entry.createdAt) <= Date.parse(wait.wait.expiresAt));
+      requireUnusedServerRun(entries.slice(0, index), event.resumeRunId, binding);
+      if (wait.release.kind === "not_started") requireServerNotStarted(entries.slice(0, index), binding);
+      else requireFact(wait.release.kind === "terminal_drained" && isDeepStrictEqual(wait.release.terminal,
+        serverRunTerminalFrom(entries.slice(0, index), binding, wait.wait.sourceRunId)));
+      if (wait.release.kind === "terminal_drained") requirePermissionWaitDenied(entries.slice(0, index), wait.wait);
+      wait = { ...wait, consumed: { resumeRunId: event.resumeRunId, messageId: event.message.messageId as string } };
+      currentRunId = event.resumeRunId; currentMessageId = event.message.messageId as string;
+      addMessage(event.message); status = { state: "TASK_STATE_WORKING", timestamp: entry.createdAt };
+    }
     if (event.kind === "artifact") {
       const id = event.artifact.artifactId as string;
       const previous = artifacts.get(id);
@@ -207,7 +388,7 @@ export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: 
   return snapshot({ binding: bound, task: { id: bound.taskId, contextId: bound.contextId, status,
     artifacts: [...artifacts.values()], ...(historyLength === 0 ? {} : {
       history: historyLength === undefined ? history : history.slice(-historyLength),
-    }) }, events, execution });
+    }) }, events, execution, currentRunId, currentMessageId, ...(wait ? { wait } : {}) });
 }
 function serverOperation(bound: A2AServerTaskBinding, eventId: string): string {
   return JSON.stringify(["a2a-server", bound.projectKey, bound.sessionId, bound.taskId, eventId]);
@@ -250,6 +431,9 @@ export async function appendServerTaskEvent(storage: ServerFactStorage, fact: A2
   const view = readServerTask(await serverEntries(storage), fact.binding);
   requireFact(view && isDeepStrictEqual(view.binding, fact.binding)
     && !serverTerminalStates.includes((view.task.status as Record<string, unknown>).state as string));
+  if (view.wait && !view.wait.consumed) requireFact(fact.event.kind === "result_unknown"
+    || fact.event.kind === "status" && ["TASK_STATE_CANCELED", "TASK_STATE_REJECTED"].includes(fact.event.status.state as string));
+  requireFact(!["wait", "wait_consumed", "wait_released"].includes(fact.event.kind));
   const message = fact.event.kind === "message" ? fact.event.message
     : fact.event.kind === "status" ? fact.event.status.message : undefined;
   if (record(message)) {
@@ -257,6 +441,103 @@ export async function appendServerTaskEvent(storage: ServerFactStorage, fact: A2
     requireFact(priorMessage === undefined || isDeepStrictEqual(priorMessage, message));
   }
   return persistServerFact(storage, fact.binding, fact.eventId, fact, draft);
+}
+
+/** Publishes either a not-started admission wait or a pending live-tool suspension. */
+export async function publishServerTaskWait(storage: ServerFactStorage, input: Readonly<{
+  binding: A2AServerTaskBinding; eventId: string; wait: A2AServerWait; release: A2AServerWaitRelease;
+}>): Promise<CommitReceipt> {
+  const captured = snapshot(input);
+  const fact: A2AServerTaskFact = { binding: captured.binding, eventId: captured.eventId,
+    event: { kind: "wait", wait: captured.wait, release: captured.release } };
+  serverEvent(fact);
+  const prior = await saved(storage.transcript, serverOperation(fact.binding, fact.eventId));
+  const draft: SessionEventDraft = { type: "a2a_server_task_event", schemaVersion: 1, fact };
+  if (prior.length) return confirmTranscriptCommitEntries(serverOperation(fact.binding, fact.eventId), fact,
+    { sessionId: fact.binding.sessionId, turnId: fact.binding.runId, expectedEntries: [draft] }, prior);
+  const entries = await serverEntries(storage);
+  const view = readServerTask(entries, fact.binding);
+  requireFact(view && isDeepStrictEqual(view.binding, fact.binding) && (!view.wait || view.wait.consumed)
+    && view.execution.kind === "known" && !serverTerminalStates.includes((view.task.status as Record<string, unknown>).state as string)
+    && view.currentRunId === captured.wait.sourceRunId
+    && view.currentMessageId === captured.wait.sourceMessageId
+    && !(view.task.history as Record<string, unknown>[]).some(message => message.messageId === captured.wait.requestId)
+    && Date.parse(captured.wait.createdAt) <= Date.now() && Date.now() < Date.parse(captured.wait.expiresAt));
+  if (captured.release.kind === "not_started") {
+    requireFact((view.task.status as Record<string, unknown>).state === "TASK_STATE_SUBMITTED"); requireServerNotStarted(entries, captured.binding);
+  } else { requireFact(captured.release.kind === "pending"); requireExecutingWait(entries, captured.binding, captured.wait); }
+  return persistServerFact(storage, fact.binding, fact.eventId, fact, draft);
+}
+
+/** Called only after the original exact cancellation and execution EOF have both completed. */
+export async function releaseServerTaskWait(storage: ServerFactStorage, input: Readonly<{
+  binding: A2AServerTaskBinding; waitId: string; sourceRunId: string;
+  cancellation: Extract<A2AServerWaitRelease, { kind: "terminal_drained" }>["cancellation"];
+}>): Promise<CommitReceipt> {
+  const captured = snapshot(input); serverBinding(captured.binding); text(captured.waitId); text(captured.sourceRunId);
+  serverCancellation(captured.cancellation, captured.binding, captured.sourceRunId);
+  const entries = await serverEntries(storage); const view = readServerTask(entries, captured.binding);
+  requireFact(view && isDeepStrictEqual(view.binding, captured.binding) && view.wait
+    && view.wait.wait.waitId === captured.waitId && view.wait.wait.sourceRunId === captured.sourceRunId);
+  const terminal = serverRunTerminalFrom(entries, captured.binding, captured.sourceRunId);
+  requirePermissionWaitDenied(entries, view.wait.wait);
+  const fact: A2AServerTaskFact = { binding: captured.binding, eventId: JSON.stringify(["wait-released", captured.waitId]),
+    event: { kind: "wait_released", waitId: captured.waitId, release: { kind: "terminal_drained", terminal, cancellation: captured.cancellation } } };
+  const prior = await saved(storage.transcript, serverOperation(captured.binding, fact.eventId));
+  const draft: SessionEventDraft = { type: "a2a_server_task_event", schemaVersion: 1, fact };
+  if (prior.length) return confirmTranscriptCommitEntries(serverOperation(captured.binding, fact.eventId), fact,
+    { sessionId: captured.binding.sessionId, turnId: captured.binding.runId, expectedEntries: [draft] }, prior);
+  requireFact(view.execution.kind === "known" && !view.wait.consumed && view.wait.release.kind === "pending"
+    && !serverTerminalStates.includes((view.task.status as Record<string, unknown>).state as string));
+  return persistServerFact(storage, captured.binding, fact.eventId, fact, draft);
+}
+
+/** Only a fresh confirmed consumption grants this caller permission to start its new run. */
+export async function consumeServerTaskWait(storage: ServerFactStorage, input: Readonly<{
+  binding: A2AServerTaskBinding; waitId: string; resumeRunId: string; message: Record<string, unknown>;
+}>): Promise<Readonly<{ kind: "consumed" | "already_consumed"; receipt: CommitReceipt; runId: string }>> {
+  const captured = snapshot(input);
+  serverBinding(captured.binding); text(captured.waitId); text(captured.resumeRunId);
+  serverMessage(captured.message, captured.binding); requireFact(captured.message.role === "ROLE_USER");
+  const entries = await serverEntries(storage);
+  const view = readServerTask(entries, captured.binding);
+  requireFact(view && isDeepStrictEqual(view.binding, captured.binding) && view.wait
+    && view.wait.wait.waitId === captured.waitId);
+  const eventId = JSON.stringify(["wait-consumed", captured.waitId]);
+  const id = serverOperation(captured.binding, eventId);
+  const previous = await saved(storage.transcript, id);
+  if (previous.length) {
+    const entry = previous[0];
+    requireFact(previous.length === 1 && entry.type === "a2a_server_task_event" && entry.fact.event.kind === "wait_consumed"
+      && entry.fact.event.waitId === captured.waitId && isDeepStrictEqual(entry.fact.event.message, captured.message));
+    const receipt = confirmTranscriptCommitEntries(id, entry.fact,
+      { sessionId: captured.binding.sessionId, turnId: captured.binding.runId,
+        expectedEntries: [{ type: "a2a_server_task_event", schemaVersion: 1, fact: entry.fact }] }, previous);
+    return { kind: "already_consumed", receipt, runId: entry.fact.event.resumeRunId };
+  }
+  requireFact(view.execution.kind === "known"
+    && !serverTerminalStates.includes((view.task.status as Record<string, unknown>).state as string)
+    && !view.wait.consumed && captured.resumeRunId !== captured.binding.runId
+    && Date.now() < Date.parse(view.wait.wait.expiresAt)
+    && !(view.task.history as Record<string, unknown>[]).some(message => message.messageId === captured.message.messageId));
+  if (view.wait.release.kind === "not_started") requireServerNotStarted(entries, captured.binding);
+  else requireFact(view.wait.release.kind === "terminal_drained" && isDeepStrictEqual(view.wait.release.terminal,
+    serverRunTerminalFrom(entries, captured.binding, view.wait.wait.sourceRunId)));
+  if (view.wait.release.kind === "terminal_drained") requirePermissionWaitDenied(entries, view.wait.wait);
+  requireUnusedServerRun(entries, captured.resumeRunId, captured.binding);
+  const fact: A2AServerTaskFact = { binding: captured.binding, eventId,
+    event: { kind: "wait_consumed", waitId: captured.waitId, resumeRunId: captured.resumeRunId, message: captured.message } };
+  const draft: SessionEventDraft = { type: "a2a_server_task_event", schemaVersion: 1, fact };
+  let fresh = false;
+  const descriptor = { sessionId: captured.binding.sessionId, turnId: captured.binding.runId, expectedEntries: [draft] };
+  const receipt = await commitTranscript(storage.transcript, id, fact, async () => {
+    await storage.transcript.recordSessionEvent(captured.binding.sessionId, captured.binding.runId, draft); fresh = true;
+  }, descriptor);
+  try {
+    const confirmedReceipt = confirmTranscriptCommitEntries(id, fact, descriptor, await saved(storage.transcript, id));
+    requireFact(receipt.receiptId === confirmedReceipt.receiptId);
+    return { kind: fresh ? "consumed" : "already_consumed", receipt: confirmedReceipt, runId: captured.resumeRunId };
+  } catch (cause) { throw new CommitResultUnknownError({ ...receipt, confirmation: "unknown" }, cause); }
 }
 function requireFact(condition: unknown): asserts condition {
   if (!condition) throw new Error("Invalid or conflicting A2A query fact");

@@ -89,6 +89,7 @@ model:
   const rpc = async (method: string, params: Record<string, unknown>, token = "D-server-test") => {
     const response = await fetch(server.endpoint, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ jsonrpc: "2.0", id: ++seq, method, params }), signal: AbortSignal.timeout(5000) });
+    // The methods have different result envelopes; each branch asserts its expected wire shape below.
     return { status: response.status, body: await response.json() as any };
   };
   const message = (taskId?: string) => ({ messageId: `m-${++seq}`, role: "ROLE_USER", parts: [{ text: "effect" }], ...(taskId ? { taskId } : {}) });
@@ -187,6 +188,7 @@ test("unknown fact commit failure still closes the original session and remains 
     reconnectInteraction: coordinator.reconnect.bind(coordinator), disconnectInteraction: coordinator.disconnect.bind(coordinator),
     async listPermissions() { return { requests: [] }; },
     async permissionDecide(input: Parameters<typeof coordinator.decidePermission>[0]) { return coordinator.decidePermission(input); },
+  // This failure fixture implements only the Gateway methods used by the server under test.
   } as unknown as Gateway;
   const scope = await createA2AServerScope({ token: "D-failure", projectRoot: root, skills: [] });
   const server = await startA2AServer({ gateway, scope, async prepare() {}, facts: {
@@ -209,6 +211,7 @@ test("unknown fact commit failure still closes the original session and remains 
     assert.equal(closes, 1, "failure to persist unknown must not bypass original resource cleanup");
     await assert.rejects(server.dispose(), AggregateError);
   } finally {
+    // The shared shutdown rejection is asserted above; cleanup must still close storage after a failed assertion.
     await server.dispose().catch(() => {});
     coordinator.dispose("test_closed");
     await storage.dispose();

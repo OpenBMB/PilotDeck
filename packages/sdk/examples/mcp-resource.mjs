@@ -9,6 +9,9 @@ const client = createPilotDeckClient({
   gatewayUrl: process.env.PILOTDECK_SDK_GATEWAY_URL,
   authToken: process.env.PILOTDECK_SDK_AUTH_TOKEN,
   projectKey,
+  canUseTool: async (toolName, input) => toolName === "mcp__tickets__lookup_ticket"
+    ? { behavior: "allow", updatedInput: input }
+    : { behavior: "deny", message: "Only this example's ticket lookup is allowed." },
 });
 
 const tickets = createSdkMcpServer({
@@ -16,7 +19,7 @@ const tickets = createSdkMcpServer({
   tools: [tool(
     "lookup_ticket",
     "Read a ticket by its key.",
-    { key: "string" },
+    { type: "object", properties: { key: { type: "string" } }, required: ["key"], additionalProperties: false },
     async ({ key }) => ({ content: [{ type: "text", text: `Ticket ${key}` }] }),
   )],
 });

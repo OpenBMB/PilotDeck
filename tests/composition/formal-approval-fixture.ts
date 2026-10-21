@@ -234,6 +234,7 @@ uvicorn.run('app.main:app', host='127.0.0.1', port=int(os.environ['FORMAL_SD_POR
               yield* delegate.stream(request, options); return;
             }
             routingRequests.push(request);
+            options?.onTransportAccounting?.([]);
             yield { type: "request_started", provider: request.provider, model: request.model };
             yield { type: "message_start", role: "assistant" };
             yield { type: "text_delta", text: JSON.stringify({ decision: "start_new_task", confidence: 1, task_frames: [{ kind: "sop", decision: "start_new_task", target_skill_id: "approval" }] }) };

@@ -145,11 +145,18 @@ function createReplacementPlan(
   const preserved = replacingFirstInput
     ? removeGeneratedTitleFromPrefix(originalPrefix)
     : originalPrefix;
-  const metadataEntry = createPreservedMetadataEntry(entries, preserved, now);
+  // Replacing conversation content must retain the costs already incurred by that turn.
+  const settlements = entries.slice(latestInputIndex).filter(entry => entry.type === "model_invocation_settled");
+  const retained = [...preserved];
+  for (const entry of settlements) {
+    const previous = retained.at(-1);
+    retained.push({ ...entry, sequence: (previous?.sequence ?? 0) + 1, parentEntryId: previous?.entryId ?? null });
+  }
+  const metadataEntry = createPreservedMetadataEntry(entries, retained, now);
   return {
     replacedTurnId: latestInput.turnId,
-    removedEntryCount: entries.length - latestInputIndex,
-    rewrittenEntries: metadataEntry ? [...preserved, metadataEntry] : preserved,
+    removedEntryCount: entries.length - latestInputIndex - settlements.length,
+    rewrittenEntries: metadataEntry ? [...retained, metadataEntry] : retained,
   };
 }
 

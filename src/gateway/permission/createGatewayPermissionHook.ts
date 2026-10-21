@@ -149,6 +149,7 @@ export function createGatewayPermissionHook(
       try {
         const delivered = options.emit({
           type: "permission_request",
+          ...(toolCallId ? { toolCallId } : {}),
           requestId,
           toolName,
           payload,

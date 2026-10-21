@@ -19,6 +19,7 @@ import { validateSessionEventLog } from "../events/SessionEventLogValidation.js"
 import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
 import { sameModelInvocationAccounting, validateModelInvocationSettlementEntry } from "../events/ModelInvocationSettlement.js";
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
+import { decodeTranscriptEntry } from "../transcript/TranscriptFormat.js";
 import type {
   ProjectSessionReplacementFinalizeInput,
   ProjectSessionReplacementOwner,
@@ -402,7 +403,11 @@ async function prepareNodeProjectSessionReplacement(
   if (!Number.isFinite(Date.parse(input.preparedAt))) throw new Error("Replacement preparedAt is invalid");
   const originalBody = await readFile(transcriptPath, "utf8");
   acceptedTurnIds(originalBody, input.sessionId);
-  const originalEntries = originalBody.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line) as AgentTranscriptEntry);
+  const originalEntries = originalBody.split(/\r?\n/).filter(line => line.trim()).map(line => {
+    const entry = decodeTranscriptEntry(JSON.parse(line));
+    if (!entry) throw new Error("Replacement source contains an invalid transcript entry");
+    return entry;
+  });
   if (JSON.stringify(originalEntries) !== JSON.stringify(input.originalEntries)) {
     throw new Error("Replacement source no longer matches the original entries");
   }

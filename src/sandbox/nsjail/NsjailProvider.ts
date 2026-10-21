@@ -11,6 +11,7 @@ import { createNsjailExecutionTransportPort, createNsjailExecutionWorkspacePort,
 import { acquireNsjailCgroupLease, nsjailCgroupSessionKey } from "./NsjailCgroupLease.js";
 import { bindNsjailBackgroundTasks } from "./NsjailBackgroundTasks.js";
 import { SessionExecutionForks } from "../SessionExecutionForks.js";
+import { sessionExecutionSandboxKey } from "../SessionExecutionStorage.js";
 import { createDeniedNetworkPort } from "../../tool/execution-world/NetworkPort.js";
 import { createSessionEgressProxy, type SessionEgressLocalService, type SessionEgressObservation, type SessionEgressRule } from "../egress/SessionEgressProxy.js";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -413,7 +414,7 @@ export class NsjailSessionExecutionProvider implements SessionExecutionProvider 
   async deleteSessionStorage(sessionKey: string): Promise<void> {
     if (!sessionKey.trim()) throw new SessionExecutionProviderError("Session key is required", "session_conflict");
     const binding = [...this.bindings.values()].find((entry) => entry.sessionKey === sessionKey);
-    const sandboxKey = binding?.sandboxKey ?? Buffer.from(sessionKey).toString("base64url");
+    const sandboxKey = binding?.sandboxKey ?? sessionExecutionSandboxKey(sessionKey);
     if (this.activeSessions.has(sandboxKey) || this.deletingSessions.has(sandboxKey) || this.forks.has(sandboxKey)) {
       throw new SessionExecutionProviderError("Cannot delete active session storage", "session_conflict");
     }

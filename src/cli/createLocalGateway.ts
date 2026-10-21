@@ -3,6 +3,7 @@ import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.
 import { createStoredRuntimeObservation } from "../agent/runtime/observation/TraceStore.js";
 import { createEntityQuery, type EntityQueryAuthorizer } from "../composition/entityQuery.js";
 import { createSessionEntitySource } from "../session/events/SessionEntitySource.js";
+import { FileHistoryStore } from "../session/filesystem/FileHistoryStore.js";
 import { createModelStatsEntitySource } from "../router/stats/ModelStatsEntitySource.js";
 import { SessionExecutionTracking } from "../sandbox/SessionExecutionTracking.js";
 import { randomUUID } from "node:crypto";
@@ -14,7 +15,7 @@ import {
   stat as statAsync,
   mkdtemp,
 } from "node:fs/promises";
-import { resolve, join as joinPath, isAbsolute, relative, sep } from "node:path";
+import { resolve, join as joinPath, isAbsolute, relative, sep, dirname, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { SessionConfigOverrides } from "../always-on/runtime/SessionConfigOverrides.js";
 import { readAgentProjectSessionPersistence } from "../session/storage/ProjectSessionStorage.js";
@@ -938,6 +939,40 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     policy: new NativeSessionModelSelectionPolicy(env),
   });
   const sessionHistory = new GatewaySessionHistoryBundle({
+    restoreForkFiles: async input => {
+      const unavailable = (reason: string) => ({ status: "unavailable" as const, reason, messageId: input.messageId,
+        coverage: "tracked_only" as const, complete: false as const });
+      const runtime = registry.resolve(input.projectRoot);
+      if (!runtime.createSessionExecution || !options.sessionExecutionStorageRoot) return unavailable("independent_target_files_unavailable");
+      const lease = await runtime.createSessionExecution({ sessionKey: input.targetSessionKey, generation: 1 });
+      try {
+        const context = lease.handle.world.contextStorage;
+        if (!context?.fileHistoryFs || !context.fileHistoryRoot || !lease.handle.hostWorkspaceRoot) return unavailable("target_file_history_fs_unavailable");
+        const sourceBinding = await nextSessionExecutionBinding(options.sessionExecutionStorageRoot, input.sourceSessionKey,
+          options.sessionIsolationPolicy ?? { network: "deny" });
+        const sourceRoot = await realpath(sourceBinding.storage.workspace);
+        const targetRoot = await realpath(lease.handle.hostWorkspaceRoot);
+        const overlap = (parent: string, child: string) => {
+          const path = relative(parent, child);
+          return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path));
+        };
+        if (overlap(sourceRoot, targetRoot) || overlap(targetRoot, sourceRoot)) return unavailable("target_workspace_not_independent");
+        const snapshots = input.entries.filter(entry => entry.type === "file_snapshot_recorded");
+        const selected = [...snapshots].reverse().find(entry => entry.messageId === input.messageId);
+        if (!selected) return unavailable("selected_checkpoint_unavailable");
+        for (const path of Object.keys(selected.trackedFileBackups)) {
+          const canonicalPath = joinPath(await realpath(dirname(path)), basename(path));
+          if (!overlap(targetRoot, canonicalPath)) return unavailable("checkpoint_outside_target_workspace");
+        }
+        const history = new FileHistoryStore({ fs: context.fileHistoryFs, backupDir: context.fileHistoryRoot, now });
+        history.replayFromTranscript(snapshots.map(entry => ({ messageId: entry.messageId, trackedFileBackups: entry.trackedFileBackups,
+          expectedFileStates: entry.expectedFileStates, timestamp: entry.snapshotTimestamp })));
+        const restored = await history.rewind(input.messageId);
+        return { status: "partial" as const, reason: restored.conflicts.length ? "checkpoint_conflict"
+          : restored.missing.length ? "checkpoint_backup_missing" : "untracked_history_unknown", messageId: input.messageId,
+          ...restored, coverage: "tracked_only" as const, complete: false as const };
+      } finally { await lease.release(); }
+    },
     ...(options.sessionExecutionProvider ? {
       retargetExecutionEntry: (entry, sourceKey, targetKey) => retargetExecutionSnapshot(entry, options.sessionExecutionStorageRoot!, sourceKey, targetKey),
       executionStorageFork: async (sourceSessionKey: string, targetSessionKey: string) => {
@@ -1594,6 +1629,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     readSessionMessages: (input) => sessionHistory.readSessionMessages(input),
     readSubagentMessages: (input) => sessionHistory.readSubagentMessages(input),
     forkSession: (input) => sessionHistory.forkSession(input),
+    queryForkOperation: (input) => sessionHistory.queryForkOperation(input),
     replaceLastTurn: (input) => sessionHistory.replaceLastTurn(input),
     finalizeLastTurnReplacement: (input) => sessionHistory.finalizeLastTurnReplacement(input),
     recordAgentStatusMessage: (input) => sessionHistory.recordAgentStatusMessage(input),

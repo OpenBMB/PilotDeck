@@ -196,7 +196,11 @@ run.close();
 
 `thinking` 和已弃用兼容方法 `setMaxThinkingTokens()` 会写入 Gateway 的 session-level thinking override，并在下一个 turn 重建 session runtime；它不会修改 AgentLoop 的默认推理策略。PilotDeck 暂无 thinking summary 生成器，因此 `display: "summarized"` 显式返回 `unsupported_capability`，`display: "omitted"` 由 SDK 隐藏原始 thinking delta。
 
-`rewindFiles()` 仅在 `enableFileCheckpointing: true` 时可用，并要求当前 turn 已结束；dry-run 返回既有 diff 统计，实际 rewind 由 Gateway 调用原生恢复逻辑。file snapshot 与 post-edit fingerprint 持久化在 transcript 中，Gateway 重启后会惰性恢复索引；外部修改返回 `conflicts` 并拒绝覆盖，缺失 backup 不改动 workspace，恢复使用同目录临时文件和原子 rename。
+`rewindFiles()` 仅在 `enableFileCheckpointing: true` 时可用，并要求当前 turn 已结束；dry-run 返回既有 diff 统计，实际 rewind 由 Gateway 调用原生恢复逻辑。file snapshot 与 post-edit fingerprint 持久化在 transcript 中，Gateway 重启后会惰性恢复索引；外部修改返回 `conflicts` 并拒绝覆盖，缺失 backup 对应文件保持不变，其他可恢复文件仍列在 `filesChanged`，恢复使用同目录临时文件和原子 rename。
+
+`sessions.fork(id, { fromEntryId, operationId })` 可绑定调用方稳定操作身份。响应丢失后调用 `sessions.queryForkOperation(id, operationId)` 查询原持久结果；`pending` 或 `result_unknown` 不应重发创建。相同身份及参数返回原分支，不同参数拒绝。`restoreFiles: true` 显式请求在独立目标恢复所选 user-message 之前的 tracked checkpoint；结果单独报告 `recovery.files`，共享工作目录、无匹配 checkpoint 或不可安全隔离时明确不可恢复。tracked 文件恢复仍为 `partial`，不保证未跟踪历史文件或执行世界，不声明完整恢复或 ready。assistant/post-turn 位置不能静默使用 pre-edit checkpoint。
+
+通用实体查询的 `agent.handle` 来自实际 Handle 生命周期，使用进程内共享查询源。它不持久化 Handle 历史；重启或保留窗口丢失会明确报告缺口，不能从 Session 历史推断旧资源已经释放。
 
 `seedReadState(path, mtime)` 对应 Claude 的“已从 context 移除的 Read 仍可允许后续 Edit”控制。它仅能在 query 的 turn 已结束后调用，并由 Gateway 在同一 session 的原生 AgentLoop 中验证路径和当前 mtime；mtime 一致时写入既有 `readFileState` 与 write snapshot，mtime 不一致时静默跳过，后续 Edit 仍要求重新 Read。它不绕过工作区路径、安全检查或写入 freshness 约束。
 

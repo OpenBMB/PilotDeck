@@ -105,6 +105,7 @@ export type WsGatewayMethod =
   | "read_session_messages"
   | "read_subagent_messages"
   | "fork_session"
+  | "query_fork_operation"
   | "replace_last_turn"
   | "finalize_last_turn_replacement"
   | "list_projects"

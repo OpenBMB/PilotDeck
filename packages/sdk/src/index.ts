@@ -21,6 +21,7 @@ export {
   renameSession,
   tagSession,
   forkSession,
+  queryForkOperation,
   resolveSettings,
   updateSettings,
   defineTool,

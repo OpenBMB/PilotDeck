@@ -165,7 +165,21 @@ ${sidecarAddress ? `  agentLoop:
       assert.ok(requests.every(e => e.type === "model_request" && e.request.provider === "test" && e.request.model === model));
     }
     assert.notEqual(a.persisted.entries[0].sessionId, b.persisted.entries[0].sessionId);
-    assert.ok(b.replay.messages.some(m => m.role === "assistant"));
+    assert.ok(b.replay.messages.some(m => m.role === "assistant"), JSON.stringify({
+      entries: b.persisted.entries.map(entry => ({ type: entry.type, turnId: entry.turnId,
+        ...(entry.type === "assistant_message" ? { message: entry.message } : {}),
+        ...(entry.type === "turn_result" ? { result: entry.result } : {}),
+        ...(entry.type === "control_boundary" ? { boundary: entry } : {}),
+      })), diagnostics: b.replay.diagnostics,
+    }));
+    const parent = await readAgentProjectSessionPersistence({ projectRoot: root, pilotHome: root, sessionId: main });
+    for (const entry of parent.entries) {
+      if (entry.type !== "assistant_message" && entry.type !== "tool_result_message") continue;
+      assert.ok(entry.message.content.every(part => part.type !== "tool_call" || !part.id.startsWith("node-call-")),
+        "node assistant calls must be committed by the node writer");
+      assert.ok(entry.message.content.every(part => part.type !== "tool_result" || !part.toolCallId.startsWith("node-call-")),
+        "node results must be committed by the node writer");
+    }
     const waiting = await store.status(main);
     assert.equal(waiting?.state.status, waitStatus);
     const listed = await local.gateway.listSessions({ projectKey: root });

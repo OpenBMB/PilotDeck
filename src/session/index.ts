@@ -3,6 +3,7 @@ export {
   createSubagentProjectSessionStorage,
   readAgentProjectSessionPersistence,
   validateAgentProjectSessionLoad,
+  initializeAgentProjectSessionScope,
   type ProjectSessionLoadScope,
   type ProjectSessionLoadResult,
   type ProjectSessionLoadUnresolved,

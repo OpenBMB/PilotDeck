@@ -173,3 +173,24 @@ test("replacement recovery requires writer release and a valid journal before ro
   assert.deepEqual(result.failures, []);
   assert.equal(await readFile(storage.transcriptPath, "utf8"), original);
 });
+
+test("replacement compares logical native entries while retaining original format bytes and rejecting changed content", async t => {
+  const root = await mkdtemp(join(tmpdir(), "a-native-format-replacement-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { projectRoot: root, pilotHome: root, sessionId: "format" };
+  const storage = createAgentProjectSessionStorage(options);
+  await storage.transcript.recordSessionMetadata("format", "turn", { title: "original" });
+  const originalEntries = (await storage.persistence.load()).entries;
+  await storage.dispose();
+  const original = await readFile(storage.transcriptPath, "utf8");
+  assert.equal(JSON.parse(original).transcriptFormatVersion, 1);
+  const input = { ...options, transactionId: randomUUID(), replacementTurnId: "next", preparedAt: new Date().toISOString(),
+    originalEntries, replacementEntries: [] };
+  await nodeProjectSessionReplacementPort.prepare(input);
+  assert.equal(await readFile(join(storage.chatDir, `.format.${input.transactionId}.replace.bak`), "utf8"), original);
+  await nodeProjectSessionReplacementPort.finalize({ ...options, transactionId: input.transactionId, action: "rollback" });
+  const changed = JSON.parse(original); changed.metadata.title = "changed";
+  await writeFile(storage.transcriptPath, JSON.stringify(changed) + "\n");
+  await assert.rejects(nodeProjectSessionReplacementPort.prepare({ ...input, transactionId: randomUUID() }), /no longer matches/);
+  assert.equal(JSON.parse(await readFile(storage.transcriptPath, "utf8")).metadata.title, "changed");
+});

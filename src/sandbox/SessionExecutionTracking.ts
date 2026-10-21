@@ -1,6 +1,6 @@
 import { logCatch } from "../tool/catchLogging.js";
-import { RuntimeObservation, type RuntimeCorrelation } from "../agent/runtime/observation/RuntimeObservation.js";
-import { RuntimeEntityStore, type EntityHistory } from "../agent/runtime/observation/EntityTracking.js";
+import { RuntimeObservation, type RuntimeCorrelation, type RuntimeRecord } from "../agent/runtime/observation/RuntimeObservation.js";
+import { RuntimeEntityStore, isEntityChange, type EntityHistory } from "../agent/runtime/observation/EntityTracking.js";
 import { validateSessionExecutionModule } from "./SessionExecutionModule.js";
 import { randomUUID } from "node:crypto";
 import type { SessionExecutionHandle, SessionExecutionProvider, TrustedSessionBinding } from "./SessionExecutionProvider.js";
@@ -46,17 +46,17 @@ export class SessionExecutionTracking {
   /** Compatibility projection; there is no module-local record buffer. */
   query(sessionKey: string, projectId?: string): ExecutionEntityHistory {
     const history = this.store.query({ projectId, sessionId: sessionKey, entityType: "session.execution" });
+    const records: ExecutionEntityRecord[] = [];
+    const reasons = new Set(history.reasons);
+    for (const record of history.records) {
+      const projected = projectExecutionRecord(record);
+      if (projected) records.push(projected);
+      else reasons.add("invalid_execution_record");
+    }
     return {
       schemaVersion: 1, durability: "memory",
-      completeness: history.completeness,
-      reasons: [...history.reasons],
-      records: history.records.map((record) => {
-        const identity = record.data.identity as Pick<ExecutionEntityRecord, "entityId" | "sessionKey" | "generation" | "providerId">;
-        const change = record.data.entityChange as { action: ExecutionEntityRecord["operation"]; phase: ExecutionEntityRecord["phase"] };
-        return { ...identity, schemaVersion: 1, eventId: record.eventId, producerId: record.producerId,
-          producerSequence: record.producerSequence, operationId: record.correlation.operationId!,
-          operation: change.action, phase: change.phase };
-      }),
+      completeness: reasons.size ? "incomplete" : history.completeness,
+      reasons: [...reasons], records,
     };
   }
 
@@ -134,4 +134,26 @@ export class SessionExecutionTracking {
       throw error;
     }
   }
+}
+
+function projectExecutionRecord(record: RuntimeRecord): ExecutionEntityRecord | undefined {
+  const identity = record.data.identity;
+  const change = record.data.entityChange;
+  const operationId = record.correlation.operationId;
+  if (!identity || typeof identity !== "object" || Array.isArray(identity)
+    || !("entityId" in identity) || typeof identity.entityId !== "string" || !identity.entityId
+    || !("sessionKey" in identity) || typeof identity.sessionKey !== "string" || !identity.sessionKey
+    || !("generation" in identity) || typeof identity.generation !== "number"
+    || !Number.isSafeInteger(identity.generation) || identity.generation < 0
+    || !("providerId" in identity) || typeof identity.providerId !== "string" || !identity.providerId
+    || !operationId || !isEntityChange(change)
+    || change.entity.owner !== "session-execution-provider"
+    || change.entity.id !== identity.entityId || change.entity.scope !== identity.sessionKey
+    || record.correlation.sessionId !== identity.sessionKey
+    || (change.action !== "create" && change.action !== "stop" && change.action !== "dispose")
+    || (change.phase !== "started" && change.phase !== "confirmed" && change.phase !== "result_unknown")) return undefined;
+  return { schemaVersion: 1, eventId: record.eventId, producerId: record.producerId,
+    producerSequence: record.producerSequence, entityId: identity.entityId, sessionKey: identity.sessionKey,
+    generation: identity.generation, providerId: identity.providerId, operationId,
+    operation: change.action, phase: change.phase };
 }

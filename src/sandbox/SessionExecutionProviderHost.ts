@@ -8,6 +8,7 @@ import {
 } from "./SessionExecutionProvider.js";
 import { logCatch } from "../tool/catchLogging.js";
 import { SessionExecutionForks } from "./SessionExecutionForks.js";
+import { sessionExecutionSandboxKey } from "./SessionExecutionStorage.js";
 
 /** Host configuration updates affect future leases; existing handles retain their provider. */
 export class SessionExecutionProviderHost implements SessionExecutionProvider {
@@ -97,7 +98,7 @@ export class SessionExecutionProviderHost implements SessionExecutionProvider {
 
   async deleteSessionStorage(sessionKey: string): Promise<void> {
     this.assertActive();
-    const key = Buffer.from(sessionKey).toString("base64url");
+    const key = sessionExecutionSandboxKey(sessionKey);
     if (this.active.has(key) || this.forks.has(key)) throw new SessionExecutionProviderError("Cannot delete active session storage", "session_conflict");
     const provider = this.owners.get(key) ?? this.current.provider;
     if (!provider.deleteSessionStorage) throw new SessionExecutionProviderError("Provider does not support storage deletion", "provider_unavailable");

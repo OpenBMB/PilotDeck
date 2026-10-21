@@ -455,6 +455,8 @@ export type AgentControlBoundaryTranscriptEntry = AgentTranscriptEntryBase & {
 };
 
 export type SessionMetadataValue = {
+  /** Original fork operation fact; listing snapshots never republish it. */
+  forkOperation?: import("../fork/ProjectSessionForkPort.js").ForkOperationFact;
   /** Original host scope for explicit cold loads; never inferred from a filename. */
   sessionScope?: Readonly<{ version: 1; projectRoot: string; workspaceCwd: string }>;
   /** One confirmed plugin snapshot, owned by its original transcript event. */

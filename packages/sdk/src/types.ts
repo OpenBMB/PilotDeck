@@ -1019,7 +1019,9 @@ export type PilotDeckForkSessionResult = PilotDeckSessionInfo & {
   recovery: {
     history: { status: "restored" | "unavailable"; entryId?: string; sequence?: number; reason?: string };
     plugins: { status: "restored" | "unavailable"; entryId?: string; sequence?: number; reason?: string };
-    files: { status: "current" | "unavailable"; reason?: string };
+    files: { status: "current" | "partial" | "unavailable"; reason?: string; messageId?: string;
+      filesChanged?: readonly string[]; missing?: readonly string[]; conflicts?: readonly string[]; coverage?: "tracked_only"; complete?: false;
+      checkpoint?: { semantics: "before_turn"; sourceTurnId: string; sourceEntryId: string; sourceSequence: number } };
     world: { status: "unavailable"; reason?: string };
   };
 };
@@ -1093,6 +1095,8 @@ export type GetSessionMessagesOptions = { projectKey?: string; limit?: number; c
 export type GetSessionInfoOptions = { projectKey?: string };
 export type ForkSessionOptions = {
   projectKey?: string;
+  operationId?: string;
+  restoreFiles?: boolean;
   fromEntryId?: string;
   upToMessageId?: string;
   title?: string;
@@ -1100,6 +1104,12 @@ export type ForkSessionOptions = {
   resumeAt?: boolean;
   /** Guard that all discarded entries belong to one accepted-input turn. */
   resumeDropsTurn?: string;
+};
+
+export type PilotDeckForkOperationResult = {
+  operationId: string;
+  status: "not_found" | "pending" | "completed" | "result_unknown";
+  result?: PilotDeckForkSessionResult;
 };
 
 /** Identifies the Gateway session that owns an SDK MCP configuration. */
@@ -1591,6 +1601,7 @@ export type PilotDeckClient = {
     /** Restores a portable archive into a freshly allocated Gateway session. */
     restoreTranscript(archive: PilotDeckSessionTranscript, options?: RestoreSessionTranscriptOptions): Promise<PilotDeckSession>;
     fork(sessionId: string, options?: ForkSessionOptions): Promise<PilotDeckForkSessionResult>;
+    queryForkOperation(sessionId: string, operationId: string, options?: SessionMutationOptions): Promise<PilotDeckForkOperationResult>;
     /** Prepares one Gateway-owned replacement of the latest accepted transcript turn. */
     prepareLastTurnReplacement(
       sessionId: string,

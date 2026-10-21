@@ -524,6 +524,9 @@ export class GatewayWsConnection {
         return this.options.gateway.readSubagentMessages(frame.params as never);
       case "fork_session":
         return this.options.gateway.forkSession(frame.params as never);
+      case "query_fork_operation":
+        if (this.options.gateway.queryForkOperation) return this.options.gateway.queryForkOperation(frame.params as never);
+        return Promise.reject(Object.assign(new Error("query_fork_operation is unavailable."), { code: "CAPABILITY_UNAVAILABLE" }));
       case "replace_last_turn":
         return this.options.gateway.replaceLastTurn(frame.params as never);
       case "finalize_last_turn_replacement":

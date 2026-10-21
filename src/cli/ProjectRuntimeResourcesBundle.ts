@@ -1,4 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import { sessionExecutionSandboxKey } from "../sandbox/SessionExecutionStorage.js";
 import { A2AClientAdapter } from "../adapters/a2a/A2AClientAdapter.js";
 import type { A2AHostGeneration, A2AHostSelectionFactory } from "./SessionA2AOperation.js";
 import {
@@ -348,7 +349,7 @@ export class ProjectRuntimeResourcesBundle {
             "provider_unavailable",
           );
         }
-        const sandboxKey = Buffer.from(sessionKey, "utf8").toString("base64url");
+        const sandboxKey = sessionExecutionSandboxKey(sessionKey);
         const nextGeneration = Math.max(
           generation,
           (this.sessionGenerations.get(sessionKey) ?? 0) + 1,

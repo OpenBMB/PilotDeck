@@ -1,6 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import {
   createAgentSessionWithStorageAsync,
@@ -20,6 +19,7 @@ import type { McpRuntimeFactory } from "../mcp/index.js";
 import type { AgentRuntimeScope } from "../agent/scope/AgentRuntimeScope.js";
 import {
   createAgentProjectSessionStorage,
+  initializeAgentProjectSessionScope,
   resumeAgentSession,
 } from "../session/index.js";
 import type { PilotDeckMcpServerSpec } from "../mcp/protocol/types.js";
@@ -73,6 +73,7 @@ type SessionA2AAssembly = { host?: SessionA2AHost; error?: unknown; failed?: boo
 export type ProjectSessionFactoryRuntime = ProjectSessionRuntime;
 
 export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRuntime> = {
+  handleObservationForSession?(context: GatewaySessionContext, runtime: Runtime): import("../agent/runtime/observation/RuntimeObservation.js").RuntimeObservation | undefined;
   registerServerTaskFacts?(sessionKey: string,
     storage: Pick<import("../session/storage/ProjectSessionStorage.js").AgentProjectSessionStorage, "persistence" | "transcript">,
     handle: AgentHandle): () => void | Promise<void>;
@@ -169,19 +170,15 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         ?? (options?.requireExisting ? { sessionId: context.sessionKey, projectRoot: prepared.runtime.projectRoot,
           workspaceCwd: this.options.getSessionOverride(context.sessionKey)?.cwd ?? prepared.runtime.projectRoot } : undefined);
       if (!requireExisting) {
-        const original = await storage.restore();
-        // Only new original sessions receive admission facts. Never backfill old histories.
-        if (original.entries.length === 0 && original.diagnostics.every(diagnostic => diagnostic.code === 'transcript_missing')) {
-          await storage.transcript.recordSessionMetadata(context.sessionKey, 'host-session-scope', {
-            sessionScope: { version: 1, projectRoot: resolve(prepared.runtime.projectRoot),
-              workspaceCwd: resolve(this.options.getSessionOverride(context.sessionKey)?.cwd ?? prepared.runtime.projectRoot) },
-          });
+        if (await initializeAgentProjectSessionScope(storage, { sessionId: context.sessionKey, projectRoot: prepared.runtime.projectRoot,
+          workspaceCwd: this.options.getSessionOverride(context.sessionKey)?.cwd ?? prepared.runtime.projectRoot })) {
           const admission = await this.options.sessionAdmission?.(prepared.runtime);
           if (admission) await storage.transcript.recordSessionMetadata(context.sessionKey, 'host-admission', { staffDeckAdmission: admission });
         }
       }
       const resumeOptions: Parameters<typeof resumeAgentSession>[0] = {
         sessionId: context.sessionKey,
+        handleObservation: this.options.handleObservationForSession?.(context, prepared.runtime),
         config: prepared.agentConfig,
         dependencies: prepared.baseDependencies,
         storage,
@@ -254,6 +251,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       const extensionDependencies = await prepared.extendDependencies(storage, readResult.entries);
       const { handle } = await createAgentSessionWithStorageAsync({
         sessionId: context.sessionKey,
+        handleObservation: this.options.handleObservationForSession?.(context, prepared.runtime),
         config: prepared.agentConfig,
         dependencies: mergeSessionDependencies(prepared.baseDependencies, extensionDependencies),
         storage,

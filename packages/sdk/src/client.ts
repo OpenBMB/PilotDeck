@@ -3168,8 +3168,11 @@ export async function forkSession(sessionId: string, options: PilotDeckOptions &
       fromEntryId,
       ...(options.resumeAt ? { resumeAt: true } : {}),
       ...(options.resumeDropsTurn ? { resumeDropsTurn: options.resumeDropsTurn } : {}),
+      ...(options.operationId ? { operationId: options.operationId } : {}),
+      ...(options.restoreFiles ? { restoreFiles: true } : {}),
+      ...(options.title ? { title: options.title } : {}),
     }) as any;
-    if (options.title && result.newSessionKey) {
+    if (options.title && !options.operationId && result.newSessionKey) {
       await transport.request("rename_session", { sessionKey: result.newSessionKey, value: options.title, projectKey: options.projectKey });
     }
     return {
@@ -3179,6 +3182,24 @@ export async function forkSession(sessionId: string, options: PilotDeckOptions &
     };
   }
   finally { transport.close(); }
+}
+
+export async function queryForkOperation(sessionId: string, operationId: string, options: PilotDeckOptions & SessionMutationOptions): Promise<import("./types.js").PilotDeckForkOperationResult> {
+  const transport = await connectedTransport(options);
+  try {
+    return parseForkOperation(await transport.request("query_fork_operation", { sessionKey: sessionId, operationId, projectKey: options.projectKey }));
+  } finally { transport.close(); }
+}
+
+function parseForkOperation(value: unknown): import("./types.js").PilotDeckForkOperationResult {
+  const operation = value as { operationId: string; status: import("./types.js").PilotDeckForkOperationResult["status"]; result?: { newSessionKey: string; auxiliary?: import("./types.js").PilotDeckForkAuxiliary; recovery?: import("./types.js").PilotDeckForkSessionResult["recovery"] } };
+  if (!operation || typeof operation.operationId !== "string" || !["not_found", "pending", "completed", "result_unknown"].includes(operation.status)
+    || (operation.status === "completed" && typeof operation.result?.newSessionKey !== "string")) {
+    throw new PilotDeckError({ code: "server_error", message: "Gateway returned an invalid fork operation result." });
+  }
+  return { operationId: operation.operationId, status: operation.status,
+    ...(operation.result ? { result: { ...operation.result, sessionId: operation.result.newSessionKey, sessionKey: operation.result.newSessionKey,
+      auxiliary: operation.result.auxiliary ?? unavailableForkAuxiliary(), recovery: operation.result.recovery ?? unavailableForkRecovery() } } : {}) };
 }
 
 function unavailableForkAuxiliary(): import("./types.js").PilotDeckForkAuxiliary {
@@ -3629,14 +3650,20 @@ export function createPilotDeckClientWithTransportFactory(
           fromEntryId,
           ...(options.resumeAt ? { resumeAt: true } : {}),
           ...(options.resumeDropsTurn ? { resumeDropsTurn: options.resumeDropsTurn } : {}),
+          ...(options.operationId ? { operationId: options.operationId } : {}),
+          ...(options.restoreFiles ? { restoreFiles: true } : {}),
+          ...(options.title ? { title: options.title } : {}),
         }) as { newSessionKey?: string; auxiliary?: import("./types.js").PilotDeckForkAuxiliary;
           recovery?: import("./types.js").PilotDeckForkSessionResult["recovery"] };
         if (!forked.newSessionKey) throw new PilotDeckError({ code: "server_error", message: "Gateway did not return a forked session id." });
-        if (options.title) await request("rename_session", { sessionKey: forked.newSessionKey, projectKey: options.projectKey ?? defaults.projectKey, value: options.title });
+        if (options.title && !options.operationId) await request("rename_session", { sessionKey: forked.newSessionKey, projectKey: options.projectKey ?? defaults.projectKey, value: options.title });
         return { sessionId: forked.newSessionKey, sessionKey: forked.newSessionKey,
           auxiliary: forked.auxiliary ?? unavailableForkAuxiliary(),
           recovery: forked.recovery ?? unavailableForkRecovery(), ...(options.title ? { customTitle: options.title } : {}) };
       },
+      queryForkOperation: async (id, operationId, options = {}) => parseForkOperation(await request("query_fork_operation", {
+        sessionKey: id, operationId, projectKey: options.projectKey ?? defaults.projectKey,
+      })),
       prepareLastTurnReplacement: async (id, options) => {
         if (!id.trim()) {
           throw new PilotDeckError({ code: "validation_error", message: "sessionId is required." });

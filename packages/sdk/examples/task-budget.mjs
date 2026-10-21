@@ -9,5 +9,9 @@ const run = query({
     hooks: createBudgetHooks(Number(process.env.PILOTDECK_SDK_TASK_BUDGET_USD ?? "0.25")),
   },
 });
-for await (const message of run) console.log(message.type, message);
-console.log(await run.result());
+try {
+  for await (const message of run) console.log(message.type, message);
+  console.log(await run.result());
+} finally {
+  await run.close();
+}

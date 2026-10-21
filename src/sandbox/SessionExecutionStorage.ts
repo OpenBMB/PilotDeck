@@ -1,4 +1,5 @@
 import { logCatch } from "../tool/catchLogging.js";
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -7,9 +8,17 @@ import type { AgentTranscriptEntry } from "../session/transcript/TranscriptEntry
 import type { CanonicalMessage } from "../model/protocol/canonical.js";
 import { readCompactSnapshot } from "../session/transcript/CompactSnapshot.js";
 
+/** Preserve existing short storage names and bound long host session identities. */
+export function sessionExecutionSandboxKey(sessionKey: string): string {
+  if (typeof sessionKey !== "string" || !sessionKey.trim()) throw new Error("Session key is required");
+  const encoded = Buffer.from(sessionKey, "utf8").toString("base64url");
+  // This prefix cannot be a base64url encoding of a valid UTF-8 session key.
+  return encoded.length <= 128 ? encoded : `session_${createHash("sha512").update(sessionKey, "utf8").digest("base64url")}`;
+}
+
 /** Host-only layout shared by session creation and execution-storage fork. */
 export async function nextSessionExecutionBinding(root: string, sessionKey: string, policy: SessionIsolationPolicy): Promise<TrustedSessionBinding> {
-  const sandboxKey = Buffer.from(sessionKey).toString("base64url");
+  const sandboxKey = sessionExecutionSandboxKey(sessionKey);
   const sessionRoot = join(root, sandboxKey);
   const control = join(sessionRoot, ".pilotdeck", "control");
   let generation = 1;
@@ -30,8 +39,8 @@ export async function nextSessionExecutionBinding(root: string, sessionKey: stri
 }
 
 export function retargetExecutionSnapshot(entry: AgentTranscriptEntry, root: string, sourceKey: string, targetKey: string): AgentTranscriptEntry {
-  const source = join(root, Buffer.from(sourceKey).toString("base64url"));
-  const target = join(root, Buffer.from(targetKey).toString("base64url"));
+  const source = join(root, sessionExecutionSandboxKey(sourceKey));
+  const target = join(root, sessionExecutionSandboxKey(targetKey));
   const retarget = (path: string) => {
     const child = relative(source, resolve(path));
     if (child === ".." || child.startsWith("../") || isAbsolute(child)) throw new Error("Fork snapshot path is outside its source session");

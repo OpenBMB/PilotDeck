@@ -152,6 +152,7 @@ export type WebGatewayMethod =
   | "read_session_messages"
   | "read_subagent_messages"
   | "fork_session"
+  | "query_fork_operation"
   | "replace_last_turn"
   | "finalize_last_turn_replacement"
   | "rename_session"
@@ -390,6 +391,11 @@ export type WebReadSubagentMessagesResult = {
 export type WebForkSessionInput = {
   sessionKey: string;
   projectKey?: string;
+  /** Stable caller identity; timeout recovery queries this operation without repeating fork. */
+  operationId?: string;
+  title?: string;
+  /** Explicit restoration into the independent target, never the source workspace. */
+  restoreFiles?: boolean;
   /** Transcript entry id of the user turn to fork from (accepted_input entryId). */
   fromEntryId: string;
   /** Preserve the target accepted-input entry for a truncating SDK resume. */
@@ -408,6 +414,18 @@ export type WebForkSessionResult = {
   auxiliary?: import("../../session/fork/ProjectSessionForkPort.js").ProjectSessionForkResult["auxiliary"];
   /** Missing on older peers; auxiliary copies do not establish recovery. */
   recovery?: import("../../session/fork/ProjectSessionForkPort.js").ProjectSessionForkResult["recovery"];
+};
+
+export type WebForkOperationInput = {
+  sessionKey: string;
+  projectKey?: string;
+  operationId: string;
+};
+
+export type WebForkOperationResult = {
+  operationId: string;
+  status: "not_found" | "pending" | "completed" | "result_unknown";
+  result?: WebForkSessionResult;
 };
 
 export type WebReplaceLastTurnInput = {

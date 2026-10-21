@@ -17,13 +17,19 @@ try {
       gatewayUrl: process.env.PILOTDECK_SDK_GATEWAY_URL,
       authToken: process.env.PILOTDECK_SDK_AUTH_TOKEN,
       mcpServers: { "example-tools": server },
+      canUseTool: async (toolName, input) => toolName === "mcp__example-tools__lookup_status"
+        ? { behavior: "allow", updatedInput: input }
+        : { behavior: "deny", message: "Only the example status tool is allowed." },
     },
   });
-  for await (const event of run) {
-    if (event.type === "tool.completed") console.error("tool completed", event.toolName);
+  try {
+    for await (const event of run) {
+      if (event.type === "tool.completed") console.error("tool completed", event.toolName);
+    }
+    console.log(JSON.stringify(await run.result(), null, 2));
+  } finally {
+    await run.close();
   }
-  console.log(JSON.stringify(await run.result(), null, 2));
-  run.close();
 } finally {
   await server.close();
 }

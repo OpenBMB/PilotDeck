@@ -12,6 +12,14 @@
 
 先原条款到实际符号/owner/证据映射，再定向追踪与必要验证。复用未受影响green；不以目录或tsc冒全验，不重跑全suite、不做全仓风格化。按主计划V0–V7闭环；纳入范围必需项缺证不得PASS，外部条件与实现缺口分开。适用AGENTS.md及Google TS/Clean Code按相关章节实际核。
 
-保留未提交F2–F4及原pnpm-lock dirty；不写原安装/shared dist，不自动提交推送发布部署，不计算文件校验值。F1不做、Windows/旧sidecar暂缓、UI/模型remote Provider不做。优先零live；具体必要缺证才由E唯一发送，沿原100元累计15POST/未知费用，不重置预算。
+F2–F4已随cb71a0b68提交并推送codearts；当前保留阶段5未提交改动及原pnpm-lock dirty；不写原安装/shared dist，不自动提交推送发布部署，不计算文件校验值。F1不做、Windows/旧sidecar暂缓、UI/模型remote Provider不做。优先零live；具体必要缺证才由E唯一发送，沿原100元累计15POST/未知费用，不重置预算。
 
 所有授权内可执行项归并后出准确总报告并删除心跳；只剩外部条件时报告一次并停止轮询，不假通过。
+
+## 本轮结束
+
+五组实际goal complete，最终包与有限复签已齐；协调结论见closeout.md，为限定复核完成而非整体最终验收通过。冷未决/普通文本/AUTH续接未实现及P0-31剩余证据明确保留。停止本轮心跳，不自动重开目标或提交推送。
+
+## 用户新授权：缺口补齐
+
+原轮收口保留为历史；用户已授权实施剩余缺口并恢复10分钟心跳。当前执行入口见remediation/README.md，原A–E建立新有界goal；不重跑已绿或覆盖旧结论。

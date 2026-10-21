@@ -17,8 +17,11 @@ const run = query({
   },
 });
 
-for await (const message of run) {
-  if (message.type === "assistant.message") process.stdout.write(String(message.text ?? ""));
+try {
+  for await (const message of run) {
+    if (message.type === "assistant.message") process.stdout.write(String(message.text ?? ""));
+  }
+  console.log(await run.result());
+} finally {
+  await run.close();
 }
-
-console.log(await run.result());

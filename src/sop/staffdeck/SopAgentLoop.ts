@@ -3,6 +3,7 @@ import { NullContextRuntime } from "../../context/NullContextRuntime.js";
 import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../../agent/modules/transport/AgentLoopDeploymentProfile.js";
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isDeepStrictEqual } from "node:util";
 
 import type { AgentLoopSeedState } from "../../agent/modules/checkpoint/ToolCheckpointState.js";
 import type {
@@ -183,15 +184,13 @@ export class SopAgentLoop implements AgentLoopRunner {
             ...parent,
             turn: {
               ...parent.turn,
-              messages: nodeInput.turn.messages
+              messages: nodeInput.turn.messages,
+              messageEntries: nodeInput.turn.messageEntries,
+              savedSteer: nodeInput.turn.savedSteer
             },
             host: {
               ...parent.host,
-              persistence: {
-                ...parent.host?.persistence,
-                onDurableMessage: nodeInput.host?.persistence?.onDurableMessage,
-                onCompactPersisted: nodeInput.host?.persistence?.onCompactPersisted
-              }
+              persistence: nodeInput.host?.persistence
             }
           };
           let corrected = false;
@@ -277,7 +276,8 @@ export class SopAgentLoop implements AgentLoopRunner {
         ...input,
         turn: {
           ...input.turn,
-          messages: recovered.messages
+          messages: recovered.messages,
+          messageEntries: continuedMessageEntries(input, recovered.messages)
         }
       };
     }
@@ -1191,13 +1191,19 @@ function continueNodeInput(input: AgentLoopInput, completed: AgentLoopRunResult)
     ...input,
     turn: {
       ...input.turn,
-      messages: completed.messages
+      messages: completed.messages,
+      messageEntries: continuedMessageEntries(input, completed.messages)
     },
     policy: {
       ...input.policy,
       maxTurns: input.policy?.maxTurns === undefined ? undefined : Math.max(0, input.policy?.maxTurns - completed.result.turns),
     }
   };
+}
+
+function continuedMessageEntries(input: AgentLoopInput, messages: CanonicalMessage[]): AgentLoopInput["turn"]["messageEntries"] {
+  return messages.map((message, index) => isDeepStrictEqual(input.turn.messages[index], message)
+    ? input.turn.messageEntries?.[index] ?? null : null);
 }
 
 function mergeNodeResults(previous: AgentLoopRunResult["result"] | undefined, current: AgentLoopRunResult["result"]) {

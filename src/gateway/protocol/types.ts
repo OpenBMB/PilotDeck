@@ -635,7 +635,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
       data?: Record<string, unknown>;
     }
   | { type: "tool_result_detail_available"; toolCallId: string; resultPath?: string; fullText?: string }
-  | { type: "permission_request"; requestId: string; toolName: string; payload: unknown }
+  | { type: "permission_request"; requestId: string; toolName: string; toolCallId?: string; payload: unknown }
   /**
    * Native permission resolution after a tool is denied. Unlike
    * `permission_request`, this has no Gateway request id because the
@@ -1122,6 +1122,8 @@ export type WebReadSubagentMessagesInput = WebUiReadSubagentMessagesInput;
 export type WebReadSubagentMessagesResult = WebUiReadSubagentMessagesResult;
 export type WebForkSessionInput = WebUiForkSessionInput;
 export type WebForkSessionResult = WebUiForkSessionResult;
+export type WebForkOperationInput = import("../../web/client/protocol.js").WebForkOperationInput;
+export type WebForkOperationResult = import("../../web/client/protocol.js").WebForkOperationResult;
 export type WebReplaceLastTurnInput = WebUiReplaceLastTurnInput;
 export type WebReplaceLastTurnResult = WebUiReplaceLastTurnResult;
 export type WebFinalizeLastTurnReplacementInput = WebUiFinalizeLastTurnReplacementInput;
@@ -1237,6 +1239,7 @@ export type GatewayServerInfo = {
 };
 
 export type GatewayCapability =
+  | "query_fork_operation"
   | "upload_create"
   | "upload_get"
   | "upload_part"
@@ -1648,6 +1651,7 @@ export interface Gateway {
    * Fork a session transcript at a prior user turn into a new session file.
    */
   forkSession(input: WebForkSessionInput): Promise<WebForkSessionResult>;
+  queryForkOperation?(input: WebForkOperationInput): Promise<WebForkOperationResult>;
   /** Abort any active run and atomically remove the latest turn from the transcript. */
   replaceLastTurn(input: WebReplaceLastTurnInput): Promise<WebReplaceLastTurnResult>;
   /** Commit a durable replacement input or restore the transcript when submission failed. */

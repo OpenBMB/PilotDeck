@@ -168,7 +168,7 @@ export class RuntimeEntityStore implements RuntimeObservationSink {
   source(scope: EntitySourceScope): RuntimeEntitySource {
     const bound = Object.freeze({ ...scope });
     return { id: "runtime-live", scope: bound,
-      entityTypes: ["session.execution", "model.attempt", "model.stats.source", "model.stats.producer", "host.unit.invocation", "session.commit"], read: async request => {
+      entityTypes: ["agent.handle", "session.execution", "model.attempt", "model.stats.source", "model.stats.producer", "host.unit.invocation", "session.commit"], read: async request => {
       if (!isDeepStrictEqual(request.scope, bound)) throw new Error("Live entity source scope mismatch");
       const history = this.query({ ...request, projectId: bound.projectId, sessionId: bound.sessionId });
       const binding = JSON.stringify([bound, request.entityType, request.entityId, request.operationId, request.limit]);

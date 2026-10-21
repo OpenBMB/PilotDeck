@@ -1,4 +1,5 @@
 import { createPilotDeckClient } from "@pilotdeck/sdk";
+import { randomUUID } from "node:crypto";
 
 const projectKey = process.env.PILOTDECK_PROJECT_KEY;
 const client = createPilotDeckClient({
@@ -9,20 +10,13 @@ const client = createPilotDeckClient({
 
 try {
   const session = await client.sessions.create({ projectKey });
+  const expectedTurnId = randomUUID();
   const original = client.runs.start({
     sessionId: session.id,
+    runId: expectedTurnId,
     input: { type: "text", text: "这是需要更正的原始请求。" },
   });
   await original.result();
-
-  const messages = await client.sessions.messages(session.id, { projectKey });
-  const expectedTurnId = [...messages]
-    .reverse()
-    .map((message) => message.entryId ?? message.id)
-    .find((entryId) => typeof entryId === "string" && entryId.length > 0);
-  if (typeof expectedTurnId !== "string") {
-    throw new Error("Gateway did not return a replaceable transcript entry id.");
-  }
 
   const replacement = await client.sessions.prepareLastTurnReplacement(session.id, {
     projectKey,

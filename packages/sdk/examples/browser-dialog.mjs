@@ -30,7 +30,7 @@ const run = query({
 });
 
 for await (const message of run) {
-  if (message.type === "assistant") console.log(message.text);
+  if (message.type === "assistant.message") console.log(message.text);
 }
 
 console.log(await run.result());

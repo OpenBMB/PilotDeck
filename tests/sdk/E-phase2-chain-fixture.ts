@@ -17,6 +17,9 @@ import type { SessionExecutionProvider } from "../../src/sandbox/SessionExecutio
 import type { GatewayUserDialogStore } from "../../src/gateway/user-dialog/GatewayUserDialogStore.js";
 import { createExecutionWorldBundleWithOwner, createNodeExecutionWorldBundle } from "../../src/tool/execution-world/ExecutionWorldBundle.js";
 
+const publicClientFactory: typeof createPilotDeckClient = process.env.E_INSTALLED_SDK_ENTRY
+  ? (await import(process.env.E_INSTALLED_SDK_ENTRY)).createPilotDeckClient : createPilotDeckClient;
+
 export function gate() {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
@@ -59,7 +62,8 @@ export async function* toolResponse(name: string, input: Record<string, unknown>
 }
 
 export async function createChainFixture(name: string, model: ChainModel, useProvider = true,
-  dialogOptions: { userDialogStore?: GatewayUserDialogStore } = {}) {
+  dialogOptions: { userDialogStore?: GatewayUserDialogStore; sessionExecutionProvider?: SessionExecutionProvider;
+    sessionExecutionProviderFactory?: (root: string) => SessionExecutionProvider } = {}) {
   const root = await mkdtemp(join(tmpdir(), `E-sdk-${name}-`));
   const pilotHome = join(root, "pilot-home");
   const registration = join(pilotHome, "projects", createProjectId(root));
@@ -108,15 +112,18 @@ model:
     async dispose() {},
   };
   const clients: ReturnType<typeof createPilotDeckClient>[] = [];
+  const selectedProvider = dialogOptions.sessionExecutionProviderFactory?.(join(root, "execution")) ?? dialogOptions.sessionExecutionProvider ?? provider;
   const transports: GatewayTransport[] = [];
   let local = createLocalGateway(localOptions());
   function localOptions() {
     return { projectRoot: root, pilotHome, fallbackProjectRoot: root, permissionTimeoutMs: 10_000,
       ...dialogOptions,
-      ...(useProvider ? { sessionExecutionProvider: provider, sessionExecutionStorageRoot: join(root, "execution") } : {}),
+      ...(useProvider ? { sessionExecutionProvider: selectedProvider, sessionExecutionStorageRoot: join(root, "execution") } : {}),
       __testModelFactory: () => model, env: { ...process.env, PILOTDECK_TELEMETRY_DISABLED: "1" } };
   }
   const submitSockets = new Set<WebSocket>();
+  let dropForkReply = false;
+  let droppedForkReply = false;
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
   server.on("connection", socket => new GatewayWsConnection({
     onMessage: handler => socket.on("message", data => {
@@ -125,18 +132,29 @@ model:
       handler(message);
     }),
     onClose: handler => socket.on("close", handler),
-    sendText: message => socket.send(message), close: (code, reason) => socket.close(code, reason),
+    sendText: message => {
+      const frame = JSON.parse(message);
+      if (dropForkReply && frame.type === "response" && frame.ok && frame.result?.newSessionKey) {
+        dropForkReply = false;
+        droppedForkReply = true;
+        socket.terminate();
+        return;
+      }
+      socket.send(message);
+    }, close: (code, reason) => socket.close(code, reason),
   }, { token: "local-fixture", serverVersion: "local-source", gateway: local.gateway }));
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const url = `ws://127.0.0.1:${address.port}`;
   function client() {
-    const value = createPilotDeckClient({ gatewayUrl: url, authToken: "local-fixture", projectKey: root, cwd: root });
+    const value = publicClientFactory({ gatewayUrl: url, authToken: "local-fixture", projectKey: root, cwd: root });
     clients.push(value);
     return value;
   }
-  return { root, pilotHome, model, effects, workspaces, client,
+  return { root, pilotHome, model, effects, workspaces, client, gatewayUrl: url,
+    dropNextForkReply() { dropForkReply = true; },
+    get droppedForkReply() { return droppedForkReply; },
     get local() { return local; },
     entityTransport() { const value = new GatewayTransport({ url, token: "local-fixture" }); transports.push(value); return value; },
     disconnectSubmit() { assert.equal(submitSockets.size, 1); for (const socket of submitSockets) socket.terminate(); submitSockets.clear(); },

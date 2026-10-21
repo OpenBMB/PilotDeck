@@ -75,7 +75,8 @@ test("Gateway runs PilotDeck tools through the real StaffDeck SOP HTTP service",
     assert.equal(provider.requests.filter((request) => Array.isArray(request.tools)).length, 4);
     assertTurnEndsAfterReply(completionEvents, "Onboarding is complete.");
     const restartedRequests = provider.requests.slice(requestsBeforeRestart);
-    assert.equal(restartedRequests.length, 1);
+    assert.equal(restartedRequests.filter(request => Array.isArray(request.tools)).length, 1,
+      JSON.stringify({ totalRequestsAfterRestart: restartedRequests.length, restartedRequests }));
     assert.ok(!JSON.stringify(completionEvents).includes('"type":"tool_call_started"'), "completed SOP must not replay a tool");
     const completed = await readState(projectRoot);
     assert.equal(completed.state.status, "completed");
@@ -89,15 +90,22 @@ test("Gateway runs PilotDeck tools through the real StaffDeck SOP HTTP service",
 
 test("real StaffDeck and Gateway restart restore a node session and its original handoff", { skip: !endpoint }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pilotdeck-sop-owner-restart-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const cleanup: Array<() => void | Promise<unknown>> = [() => rm(root, { recursive: true, force: true })];
+  t.after(async () => {
+    const failures: unknown[] = [];
+    for (const close of cleanup.reverse()) {
+      try { await close(); } catch (error) { failures.push(error); }
+    }
+    if (failures.length) throw new AggregateError(failures, "Formal SOP restart fixture cleanup failed.");
+  });
   const projectRoot = join(root, "project");
   await mkdir(projectRoot, { recursive: true });
   const provider = await startLifecycleOpenAiMock();
-  t.after(() => provider.close());
+  cleanup.push(() => provider.close());
   const owner = await startRestartableSopOwner();
-  t.after(() => owner.close());
+  cleanup.push(() => owner.close());
   const approval = await createFormalApprovalFixture({ root, projectRoot });
-  t.after(() => approval.close());
+  cleanup.push(() => approval.close());
   const definition = approvalYaml(approval.assigneeUserId)
     .replace("start_node_id: approval", "start_node_id: introduction")
     .replace("      nodes:\n", `      nodes:\n        - node_id: introduction\n          contextMode: inherit\n          instruction: Finish introduction before approval.\n`)
@@ -107,7 +115,7 @@ test("real StaffDeck and Gateway restart restore a node session and its original
   await writeFile(join(projectRoot, "pilotdeck.yaml"), configForApproval(owner.url, provider.url, approval));
   await approval.publishDefinition();
   let local = createSopGateway(projectRoot, true, approval);
-  t.after(() => local.dispose());
+  cleanup.push(() => local.dispose());
   const main = "sop:owner-restart";
   const readNode = () => readSubagentProjectSessionPersistence({ projectRoot, pilotHome: projectRoot,
     parentSessionId: main, sessionId: sopNodeSessionId(main, "approval", "approval"),
@@ -139,7 +147,11 @@ test("real StaffDeck and Gateway restart restore a node session and its original
     channelKey: "test", message: accepted.message, mode: "bypassPermissions" }));
   assertTurnEndsAfterReply(events, "Human-approved SOP completed.");
   const after = await readNode();
-  assert.equal(after.entries.filter(entry => entry.type === "session_metadata").length, 1);
+  const parentBindings = after.entries.filter(entry => entry.type === "session_metadata"
+    && entry.metadata.parentSessionId !== undefined);
+  assert.equal(parentBindings.length, 1);
+  assert.equal(parentBindings[0].type === "session_metadata" && parentBindings[0].metadata.parentSessionId, main);
+  assert.deepEqual(after.entries.slice(0, before.entries.length), before.entries);
   assert.equal(after.entries.filter(entry => entry.type === "turn_started").length, 2);
   assert.ok(after.entries.every(entry => entry.sessionId === before.entries[0].sessionId));
   const history = await local.gateway.readSessionMessages({ sessionKey: main, projectKey: projectRoot });

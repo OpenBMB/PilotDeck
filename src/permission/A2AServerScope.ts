@@ -46,6 +46,7 @@ export async function createA2AServerScope(configuration: A2AServerScopeConfigur
     projectRoot = await realpath(configuration.projectRoot);
     if (!(await stat(projectRoot)).isDirectory()) throw new Error("Not a directory");
   } catch {
+    // Configuration failures share a public code without exposing filesystem details.
     throw new A2AServerScopeError("INVALID_SERVER_SCOPE");
   }
   const credential = Buffer.from(`Bearer ${configuration.token}`, "utf8");
@@ -67,6 +68,7 @@ export async function createA2AServerScope(configuration: A2AServerScopeConfigur
             throw new Error("Project mismatch");
           }
         } catch {
+          // Missing paths and mismatched roots are the same denied scope to the caller.
           throw new A2AServerScopeError("PROJECT_SCOPE_DENIED");
         }
       }
