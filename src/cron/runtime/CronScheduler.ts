@@ -94,6 +94,7 @@ export class CronScheduler {
     const tasks = await this.deps.store.listTasks();
     const dueTasks = tasks.filter((task) => isDue(task, now));
     for (const task of dueTasks) {
+      if (this.stopped) return;
       if (this.deps.activeRunCount() >= this.deps.config.maxConcurrentRuns) {
         await this.delayTask(task, now);
         continue;
@@ -111,6 +112,7 @@ export class CronScheduler {
     const tasks = await this.deps.store.listTasks();
     await Promise.all(
       tasks.map(async (task) => {
+        if (task.status !== "scheduled") return;
         if (task.schedule.type === "once") {
           if (task.nextRunAt) {
             return;
@@ -185,7 +187,7 @@ export class CronScheduler {
 }
 
 function isDue(task: CronTask, now: Date): boolean {
-  if (task.status === "running") {
+  if (task.status !== "scheduled") {
     return false;
   }
   if (!task.nextRunAt) {

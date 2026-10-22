@@ -118,14 +118,14 @@ test("dispose captures in-flight allocation and preparation, awaits cleanup, and
     const disposal = adapter.dispose(); const second = adapter.dispose(); assert.equal(disposal, second);
     let disposed = false; const result = disposal.then(() => { disposed = true; return undefined; }, error => { disposed = true; return error; });
     assert.equal(disposed, false); release.resolve();
-    if (phase !== "prepare-failure") { await closing.promise; assert.equal(disposed, false); closeRelease.resolve(); }
+    await closing.promise; assert.equal(disposed, false); closeRelease.resolve();
     const newOutcome = await newResult; assert.ok("error" in newOutcome);
     const error = await result;
     if (phase === "prepare-failure" || phase === "close-failure") {
       assert.equal(newOutcome.error, original); assert.equal(error.code, "result_unknown");
       assert.ok(error.cause instanceof AggregateError); assert.ok(error.cause.errors.includes(original));
     } else assert.equal(error, undefined);
-    assert.equal(prepares, phase === "allocation" ? 0 : 1); assert.equal(closes, phase === "prepare-failure" ? 0 : 1);
+    assert.equal(prepares, phase === "allocation" ? 0 : 1); assert.equal(closes, 1);
     await assert.rejects(adapter.prompt({ sessionId: "new", prompt }), { code: "INVALID_STATE" });
   }
 });

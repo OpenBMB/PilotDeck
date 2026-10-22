@@ -1,6 +1,7 @@
 import { createNativeGoalRuntime, type GoalPort } from "../goal/index.js";
 import type { SessionProjectionDriver } from "../session/projection/SessionProjectionDriver.js";
 import type { AgentTranscriptWriter } from "../session/transcript/TranscriptWriter.js";
+import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 
 export type SessionGoalBundleOptions = {
   sessionKey: string;
@@ -9,6 +10,7 @@ export type SessionGoalBundleOptions = {
     projections: SessionProjectionDriver;
   };
   uuid?: () => string;
+  observation?: RuntimeObservation;
 };
 
 export type SessionGoalBundleResult = { goalManager: GoalPort };
@@ -24,6 +26,7 @@ export class SessionGoalBundle {
         transcript: this.options.storage.transcript,
         projections: this.options.storage.projections,
         uuid: this.options.uuid,
+        observation: this.options.observation,
       }),
     };
   }

@@ -8,7 +8,8 @@ import { InMemoryTranscriptWriter } from "../../src/session/transcript/InMemoryT
 import { validateSessionDomainLog, SessionDomainValidationError } from "../../src/session/events/index.js";
 
 const request = {
-  toolCallId: "turn-1",
+  turnId: "turn-1",
+  toolCallId: "call-1",
   toolName: "ask_user_question",
   questions: [{ question: "Which?", header: "Choice", options: [
     { label: "A", description: "A" },

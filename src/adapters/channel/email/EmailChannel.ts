@@ -63,7 +63,7 @@ export class EmailChannel implements ChannelAdapter {
 
     if (!ImapFlow || !nodemailer) {
       this.logger?.error?.("email: imapflow and/or nodemailer not installed; run `npm install imapflow nodemailer`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.ownAddress = String(this.extra.address ?? process.env.EMAIL_ADDRESS ?? "");
@@ -79,7 +79,7 @@ export class EmailChannel implements ChannelAdapter {
 
     if (!this.ownAddress || !password || !imapHost || !smtpHost) {
       this.logger?.error?.("email: missing config; need extra.address, password, imapHost, smtpHost (or env equivalents)");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -128,7 +128,7 @@ export class EmailChannel implements ChannelAdapter {
 
       await this.cleanupImap();
       this.transporter = null;
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {

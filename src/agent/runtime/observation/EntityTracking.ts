@@ -67,6 +67,8 @@ export interface EntitySourcePage {
 /** A read-only adapter over an existing domain owner, never a second history store. */
 export interface RuntimeEntitySource {
   readonly id: string;
+  /** Stable public alias; private source IDs must never be exposed. */
+  readonly publicId?: string;
   readonly entityTypes: readonly string[];
   readonly scope: EntitySourceScope;
   read(request: EntitySourceRead): Promise<EntitySourcePage>;
@@ -167,8 +169,8 @@ export class RuntimeEntityStore implements RuntimeObservationSink {
 
   source(scope: EntitySourceScope): RuntimeEntitySource {
     const bound = Object.freeze({ ...scope });
-    return { id: "runtime-live", scope: bound,
-      entityTypes: ["agent.handle", "session.execution", "model.attempt", "model.stats.source", "model.stats.producer", "host.unit.invocation", "session.commit"], read: async request => {
+    return { id: "runtime-live", publicId: "runtime-live", scope: bound,
+      entityTypes: ["*"], read: async request => {
       if (!isDeepStrictEqual(request.scope, bound)) throw new Error("Live entity source scope mismatch");
       const history = this.query({ ...request, projectId: bound.projectId, sessionId: bound.sessionId });
       const binding = JSON.stringify([bound, request.entityType, request.entityId, request.operationId, request.limit]);

@@ -383,11 +383,12 @@ export class ProjectRuntimeRegistry {
         this.registerSessionHookHandler(sessionKey, handler),
       organizationToolPolicy: options.organizationToolPolicy,
       organizationPolicy: options.organizationPolicy,
-      createStorage: ({ runtime, sessionKey, now }) => this.isEphemeralSession(sessionKey)
+      createStorage: ({ runtime, sessionKey, now, observation }) => this.isEphemeralSession(sessionKey)
         ? this.getOrCreateEphemeralStorage(sessionKey, now)
         : createGatewayNativeSessionStorage({
             ...runtime.projectStorage,
             sessionId: sessionKey,
+            observation,
             now,
           }, options.nativeSessionStorage),
       permissionMode: options.permissionMode,
@@ -618,6 +619,7 @@ export class ProjectRuntimeRegistry {
   private retireRuntime(runtime: ProjectRuntime): void {
     if (runtime.runtimeState !== "active") return;
     runtime.runtimeState = "retired";
+    this.observeRuntime(runtime, "retire", "confirmed");
     runtime.memoryMaintenanceAbort.abort();
     runtime.publicModelAbort.abort();
     void this.trackRuntimeDispose(runtime).catch((error) => {
@@ -645,12 +647,23 @@ export class ProjectRuntimeRegistry {
         }
         await runtime.backgroundSubagents.shutdown();
         await runtime.resourcesBundle.dispose();
-      } finally {
         this.backgroundRuntimes.delete(runtime.backgroundSubagents);
         runtime.runtimeState = "disposed";
+        this.observeRuntime(runtime, "dispose", "confirmed");
+      } catch (error) {
+        this.observeRuntime(runtime, "dispose", "result_unknown");
+        throw error;
       }
     })();
     return runtime.disposePromise;
+  }
+
+  private observeRuntime(runtime: ProjectRuntime, action: string, phase: "confirmed" | "result_unknown"): void {
+    new RuntimeObservation({ ...this.options.entityObservationScopeForProject?.(runtime.projectRoot),
+      projectId: runtime.projectRoot, sessionId: "$project", operationId: runtime.generationId }, this.options.entityObservationSink)
+      .record("lifecycle", "project.generation", { entityChange: {
+        entity: { type: "project.generation", id: runtime.generationId, owner: "ProjectRuntimeRegistry", scope: "project" }, action, phase,
+      } });
   }
 
   updateSubsystems(config: {
@@ -702,7 +715,10 @@ export class ProjectRuntimeRegistry {
       }
       throw error;
     }
-    for (const [projectRoot, runtime] of staged) this.runtimes.set(projectRoot, runtime);
+    for (const [projectRoot, runtime] of staged) {
+      this.runtimes.set(projectRoot, runtime);
+      this.observeRuntime(runtime, "publish", "confirmed");
+    }
     for (const [, runtime] of current) this.retireRuntime(runtime);
     return [...staged].map(([projectKey, runtime]) => ({ projectKey, generationId: runtime.generationId }));
   }
@@ -1621,7 +1637,9 @@ export class ProjectRuntimeRegistry {
         await gateway.closeSession({ sessionKey: input.sessionKey, reason: "acp_preparation_failed" });
       } catch (cleanupError) {
         logCaughtError("cli.acpSession.rollback", cleanupError, "warn", { sessionId: input.sessionKey });
-        throw Object.assign(new AggregateError([error, cleanupError], "ACP session rollback could not be confirmed.", { cause: error }), { code: "result_unknown" });
+        throw Object.assign(new AggregateError([error, cleanupError], "ACP session rollback could not be confirmed.", { cause: error }), {
+          code: "result_unknown", sessionCleanupAttempted: input.sessionKey,
+        });
       } finally {
         if (this.sdkSessionMcpServers.get(input.sessionKey) === entry) {
           this.sdkSessionMcpServers.delete(input.sessionKey);
@@ -1630,7 +1648,10 @@ export class ProjectRuntimeRegistry {
         if (previousOverride) this._sessionOverrides?.set(input.sessionKey, previousOverride);
         else this._sessionOverrides?.delete(input.sessionKey);
       }
-      throw error;
+      throw Object.assign(new Error("ACP preparation failed; allocated session was closed.", { cause: error }), {
+        code: (error as { code?: unknown } | null)?.code ?? "ACP_PREPARATION_FAILED",
+        sessionCleanupConfirmed: input.sessionKey,
+      });
     }
   }
 
@@ -1815,6 +1836,7 @@ export class ProjectRuntimeRegistry {
 
     const runtime = this.buildRuntime(projectRoot);
     this.runtimes.set(projectRoot, runtime);
+    this.observeRuntime(runtime, "publish", "confirmed");
     return runtime;
   }
 
@@ -1946,7 +1968,9 @@ export class ProjectRuntimeRegistry {
     });
     try {
       const resources = bundle.stage();
-      const backgroundSubagents = new BackgroundSubagentRuntime();
+      const backgroundSubagents = new BackgroundSubagentRuntime({
+        entityObservationSink: this.options.entityObservationSink, projectId: projectRoot,
+      });
       const memoryMaintenanceAbort = new AbortController();
       const publicModelAbort = new AbortController();
       if (this.stoppingBackground || this.disposed) publicModelAbort.abort();
@@ -1973,6 +1997,7 @@ export class ProjectRuntimeRegistry {
       if (runtime.memoryMaintenanceRequiresScope) {
         runtime.withIndependentMemoryOperation = (input, run) => this.withIndependentMemoryOperation(runtime, input, run);
       }
+      this.observeRuntime(runtime, "stage", "confirmed");
       return runtime;
     } catch (error) {
       logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.buildRuntime:1493", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});

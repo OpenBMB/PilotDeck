@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { logCaughtError } from "../composition/catchLogging.js";
+import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 import { resolve } from "node:path";
 import { connectRemoteGatewayIfAvailable, type Gateway, type GatewayEvent, type GatewaySubmitTurnInput } from "../gateway/index.js";
 import { CliChannel, TuiChannel } from "../adapters/index.js";
@@ -57,7 +59,9 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
 
     let deferredBroadcast: ((name: string, payload?: unknown) => void) | undefined;
     let serverRef: Awaited<ReturnType<typeof startPilotDeckServer>> | undefined;
-    const sessionDataPlane = createProjectSessionDataPlane();
+    const entityStore = new RuntimeEntityStore();
+    const sessionDataPlane = createProjectSessionDataPlane({ projectId: projectRoot,
+      observation: new RuntimeObservation({ projectId: projectRoot }, entityStore) });
     const sessionCatalog = sessionDataPlane.catalog;
     const sessionSearch = sessionDataPlane.search;
     const sessionTranscriptReader = createProjectSessionTranscriptReader({
@@ -67,6 +71,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       config: snapshot.config,
       pilotHome,
       telemetry,
+      entityObservationSink: entityStore,
       alwaysOnLogger: {
         info: (message, data) =>
           console.log(`[always-on] ${message}${data ? ` ${JSON.stringify(data)}` : ""}`),
@@ -120,6 +125,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       telemetry,
       sessionCatalog,
       sessionDataPlane,
+      entityStore,
     });
 
     let knowledge: Awaited<ReturnType<typeof startLocalKnowledgeRuntime>> | undefined;
@@ -234,6 +240,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       const allowRemoteHost = env.PILOTDECK_GATEWAY_ALLOW_REMOTE === "1";
       const startupChannels = await channelAdapters.createStartupAdapters(snapshot.config);
       const nextServer = await startPilotDeckServer({
+        entityObservationSink: entityStore, projectId: projectRoot,
         publicHostCapabilities: (principal) => getPublicHostCapabilities(principal),
         publicApprovals: getPublicApprovals(),
         gateway,

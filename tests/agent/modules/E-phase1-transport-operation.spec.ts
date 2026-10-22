@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import { getEventListeners } from "node:events";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -80,7 +81,7 @@ for (const state of ["terminal", "result_unknown", "incomplete"] as const) {
           router: {} as never,
           ports: { model: { async prepare({ request }) { return { request, provider: request.provider, model: request.model }; }, async *stream() {} },
             tools: { list: () => [], executeAll: async () => [] } },
-          tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+          tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
         },
         agentLoopFactory: factory,
       });

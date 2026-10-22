@@ -49,11 +49,11 @@ export class DiscordChannel implements ChannelAdapter {
 
     if (!DiscordLib) {
       this.logger?.error?.("discord: discord.js not installed; run `npm install discord.js`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.token) {
       this.logger?.error?.("discord: DISCORD_BOT_TOKEN not set");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     const { Client, GatewayIntentBits, Partials } = DiscordLib;
@@ -89,14 +89,14 @@ export class DiscordChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.start:86", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {
       stop: async (reason?: string) => {
         this.logger?.info?.(`discord: stopping (${reason ?? "no reason"})`);
         if (this.client) {
-          try { this.client.destroy(); } catch (caughtError) { logCaughtError("adapters/channel/discord/DiscordChannel.DiscordChannel.start:95", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
+          await this.client.destroy();
           this.client = null;
         }
         this.botUserId = null;

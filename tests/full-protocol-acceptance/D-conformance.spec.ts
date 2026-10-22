@@ -1,0 +1,14 @@
+import "../tool/D-phase1-tool-permission.spec.js";
+import "../tool/D-phase1-world-port-matrix.spec.js";
+import "../tool/execution-world-bundle.spec.js";
+import "../tool/session-execution-provider.spec.js";
+import "../permission/sdk-adapter-modes.spec.js";
+import "../permission/mcp-override.spec.js";
+import "../interaction/interaction-profile.spec.js";
+import "../interaction/interaction-deadline-policy.spec.js";
+import "../interaction/interaction-reconnect.spec.js";
+import "../gateway/elicitation-channel-lifecycle.spec.js";
+import "../gateway/durable-elicitation-audit.spec.js";
+import "../mcp/D-feature-recovery-lifecycle.spec.js";
+import "../lsp/lsp-service.spec.js";
+import "../lsp/node-stdio-provider.spec.js";

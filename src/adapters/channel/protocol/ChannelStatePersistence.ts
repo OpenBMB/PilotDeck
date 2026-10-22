@@ -19,7 +19,7 @@ export class ChannelStatePersistence {
   private readonly stateDir: string;
   private readonly debounceMs: number;
   private readonly pending = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly dirty = new Map<string, unknown>();
+  private readonly dirty = new Map<string, { state: unknown }>();
   private readonly inFlight = new Map<string, Promise<void>>();
 
   constructor(options: ChannelStatePersistenceOptions) {
@@ -39,7 +39,7 @@ export class ChannelStatePersistence {
   }
 
   save(channelKey: string, state: unknown): void {
-    this.dirty.set(channelKey, state);
+    this.dirty.set(channelKey, { state: structuredClone(state) });
     const existing = this.pending.get(channelKey);
     if (existing) clearTimeout(existing);
     this.pending.set(
@@ -83,9 +83,8 @@ export class ChannelStatePersistence {
   }
 
   private async writeToDisk(channelKey: string): Promise<void> {
-    const state = this.dirty.get(channelKey);
-    if (state === undefined) return;
-    this.dirty.delete(channelKey);
+    const pending = this.dirty.get(channelKey);
+    if (pending === undefined) return;
 
     const filePath = this.filePath(channelKey);
     const dir = dirname(filePath);
@@ -93,8 +92,9 @@ export class ChannelStatePersistence {
 
     const tmpPath = resolve(dir, `.${channelKey}.state.${randomUUID().slice(0, 8)}.tmp`);
     try {
-      await writeFile(tmpPath, JSON.stringify(state, null, 2), "utf8");
+      await writeFile(tmpPath, JSON.stringify(pending.state, null, 2), "utf8");
       await rename(tmpPath, filePath);
+      if (this.dirty.get(channelKey) === pending) this.dirty.delete(channelKey);
     } catch (err) {
       logCaughtError("adapters/channel/protocol/ChannelStatePersistence.ChannelStatePersistence.writeToDisk:97", err, () => err instanceof Error && (err.name === "AbortError" || err.name === "SidecarAbortError") ? "debug" : "warn", {});
       await unlink(tmpPath).catch((caughtError: unknown) => { logCaughtError("adapters/channel/protocol/ChannelStatePersistence.ChannelStatePersistence.writeToDisk:98", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});});

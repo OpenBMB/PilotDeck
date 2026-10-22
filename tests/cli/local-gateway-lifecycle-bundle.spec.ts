@@ -31,17 +31,17 @@ test("local Gateway lifecycle stops watchers during drain and disposes each prov
   const first = bundle.dispose();
   const second = bundle.dispose();
   assert.equal(first, second);
-  assert.deepEqual(events, ["gateway", "manager:start", "config-watch", "extension-watch"]);
+  assert.deepEqual(events, ["gateway", "config-watch", "extension-watch"]);
 
   releaseManager();
   await first;
   assert.deepEqual(events, [
-    "gateway", "manager:start", "config-watch", "extension-watch", "manager:end",
+    "gateway", "config-watch", "extension-watch", "manager:start", "manager:end",
     "providers", "router", "session-mcp", "project-runtimes", "telemetry",
   ]);
 });
 
-test("local Gateway lifecycle continues every teardown step after earlier failures", async () => {
+test("local Gateway lifecycle propagates admission failures and retains dependent resources", async () => {
   const events: string[] = [];
   const warnings: string[] = [];
   const bundle = new LocalGatewayLifecycleBundle({
@@ -59,20 +59,14 @@ test("local Gateway lifecycle continues every teardown step after earlier failur
     warn: (message) => { warnings.push(message); },
   });
 
-  await bundle.dispose();
+  await assert.rejects(bundle.dispose(), (error: unknown) => error instanceof AggregateError && error.errors.length === 3);
 
   assert.deepEqual(events, [
-    "gateway", "manager", "config-watch", "extension-watch", "providers", "router", "session-mcp", "project-runtimes", "telemetry",
+    "gateway", "config-watch", "extension-watch",
   ]);
   assert.deepEqual(warnings, [
     "[pilotdeck] failed to dispose local Gateway:",
     "[pilotdeck] failed to stop config watching:",
     "[pilotdeck] failed to stop extension watching:",
-    "[pilotdeck] failed to dispose continuable subagents:",
-    "[pilotdeck] failed to dispose subagent providers:",
-    "[pilotdeck] failed to shut down session router:",
-    "[pilotdeck] failed to dispose per-session MCP runtimes:",
-    "[pilotdeck] failed to dispose project runtimes:",
-    "[pilotdeck] failed to dispose Gateway telemetry:",
   ]);
 });

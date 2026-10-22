@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
 import { logLoopCatch } from "../../loop/catchLogging.js";
 import type { AgentSessionEventRecorder } from "../../session/AgentSessionEventRecorder.js";
 import type {
@@ -12,6 +13,7 @@ const DURABLE_ELICITATION_DELEGATE = Symbol("pilotdeck.durable-elicitation-deleg
 export type DurableElicitationChannelOptions = {
   sessionId: string;
   uuid?: () => string;
+  observation?: RuntimeObservation;
 };
 
 /**
@@ -32,13 +34,24 @@ export function createDurableElicitationChannel(
     async askUser(request: PilotDeckElicitationRequest): Promise<PilotDeckElicitationAnswer> {
       const operationId = uuid();
       const sessionId = options.sessionId;
-      const turnId = request.toolCallId;
+      const turnId = request.turnId;
+      if (!turnId?.trim()) throw new Error("Durable elicitation requires its parent turnId.");
+      const current = RuntimeObservation.current();
+      const root = options.observation ?? current;
+      const fields = { sessionId, turnId, operationId,
+        parentOperationId: current?.correlation.operationId, logicalCallId: request.toolCallId };
+      const observation = current ? root?.remote(current.correlation, fields) : root?.child(fields);
+      const record = (phase: "started" | "confirmed" | "failed" | "result_unknown", reason?: string) => observation?.record("lifecycle", "interaction.question", {
+        toolCallId: request.toolCallId, entityChange: { entity: { type: "interaction.question", id: operationId,
+          owner: "session.transcript", scope: sessionId }, action: "ask", phase, ...(reason ? { reason } : {}) },
+      });
       await recorder.recordQuestionStarted(sessionId, turnId, {
         operationId,
         toolCallId: request.toolCallId,
         toolName: request.toolName,
         questionCount: request.questions.length,
       });
+      record("started");
       try {
         const answer = await delegate.askUser(request);
         await recorder.recordQuestionCompleted(sessionId, turnId, {
@@ -47,15 +60,21 @@ export function createDurableElicitationChannel(
           questionCount: request.questions.length,
           ...(answer.type === "cancelled" && answer.reason ? { reason: answer.reason } : {}),
         });
+        record("confirmed", answer.type);
         return answer;
       } catch (error) {
         logLoopCatch("elicitation:ask-user", error, "warn", { sessionId, turnId, operationId });
-        await Promise.resolve(recorder.recordQuestionFailed(sessionId, turnId, {
-          operationId,
-          error: error instanceof Error ? error.message : String(error),
-        })).catch((receiptError) => {
+        try {
+          await recorder.recordQuestionFailed(sessionId, turnId, {
+            operationId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        } catch (receiptError) {
           logLoopCatch("elicitation:failure-receipt", receiptError, "warn", { sessionId, turnId, operationId });
-        });
+          record("result_unknown", "failure_receipt_rejected");
+          throw new AggregateError([error, receiptError], "Question failed and its failure receipt was rejected.");
+        }
+        record("failed");
         throw error;
       }
     },

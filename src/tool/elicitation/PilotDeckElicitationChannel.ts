@@ -31,6 +31,8 @@ export type PilotDeckElicitationQuestion = {
 };
 
 export type PilotDeckElicitationRequest = {
+  /** Parent turn identity, independent of the underlying tool call. */
+  turnId?: string;
   /** Stable identifier of the underlying tool call. */
   toolCallId: string;
   toolName: string;
@@ -69,10 +71,15 @@ export function createElicitationChannelFromAnswerer(
 ): PilotDeckElicitationChannel {
   let state: "active" | "draining" | "disposed" = "active";
   const pending = new Set<Promise<PilotDeckElicitationAnswer>>();
+  const controllers = new Set<AbortController>();
+  let disposal: Promise<void> | undefined;
   return {
     askUser: (request) => {
       if (state !== "active") {
         return Promise.reject(new Error(`Elicitation channel is ${state}.`));
+      }
+      if (request.signal?.aborted) {
+        return Promise.resolve({ type: "cancelled", reason: "elicitation_request_aborted" });
       }
       const decision = options.policy?.decide({
         kind: "question",
@@ -83,21 +90,33 @@ export function createElicitationChannelFromAnswerer(
       if (decision && decision.outcome !== "ask") {
         return Promise.resolve({ type: "cancelled", reason: decision.reason });
       }
-      const result = Promise.resolve().then(() => answerer.answer(request));
+      const controller = new AbortController();
+      const abort = () => controller.abort(request.signal?.reason);
+      request.signal?.addEventListener("abort", abort, { once: true });
+      controllers.add(controller);
+      const result = Promise.resolve().then((): Promise<PilotDeckElicitationAnswer> | PilotDeckElicitationAnswer => {
+        if (controller.signal.aborted) return { type: "cancelled", reason: "elicitation_request_aborted" };
+        return answerer.answer({ ...request, signal: controller.signal });
+      }).then(answer => controller.signal.aborted
+        ? { type: "cancelled" as const, reason: "elicitation_request_aborted" } : answer);
       pending.add(result);
-      const cleanup = () => pending.delete(result);
+      const cleanup = () => {
+        pending.delete(result);
+        controllers.delete(controller);
+        request.signal?.removeEventListener("abort", abort);
+      };
       void result.then(cleanup, (error) => {
         logCatch("warn", "tool.elicitation.settleAnswer", error);
         cleanup();
       });
       return result;
     },
-    dispose: async (reason = "elicitation_channel_disposed") => {
-      if (state === "disposed") return;
+    dispose: (reason = "elicitation_channel_disposed") => {
+      if (disposal) return disposal;
       state = "draining";
-      await Promise.allSettled([...pending]);
-      state = "disposed";
-      void reason;
+      for (const controller of controllers) controller.abort(new Error(reason));
+      disposal = Promise.allSettled([...pending]).then(() => { state = "disposed"; });
+      return disposal;
     },
   };
 }

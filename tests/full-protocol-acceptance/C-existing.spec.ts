@@ -1,0 +1,23 @@
+// These original assertions are reexecuted against the frozen candidate source.
+import "../cli/E-phase1-model-assembly.spec.js";
+import "../cli/project-model-runtime-bundle.spec.js";
+import "../cli/model-provider-runtime-lifecycle.spec.js";
+import "../cli/E-phase1-native-usage-projection.spec.js";
+import "../cli/E-phase1-native-judge-projection.spec.js";
+import "../router/C-phase1-transport-accounting.spec.js";
+import "../router/C-phase1-unknown-accounting.spec.js";
+import "../router/C-phase1-transport-retry.spec.js";
+import "../router/C-phase1-subagent-budget.spec.js";
+import "../router/C-phase1-judge-owner.spec.js";
+import "../router/C-phase1-judge-lifecycle.spec.js";
+import "../router/C-phase2-model-entity-producer.spec.js";
+import "../router/C-phase2-model-stats-entity-source.spec.js";
+import "../router/C-phase2-model-attribution.spec.js";
+import "../agent/modules/C-phase1-native-usage-bridge.spec.js";
+import "../agent/modules/C-phase1-model-facts.spec.js";
+import "../agent/modules/E-phase1-usage-transport-settlement.spec.js";
+import "../model/streaming/C-phase2-provider-transform.spec.js";
+import "../model/streaming/C-phase2-request-body.spec.js";
+import "../model/streaming/C-phase1-stream-lifecycle.spec.js";
+import "../model/streaming/C-phase1-transport-retry.spec.js";
+import "../session/A-phase1-model-settlement.spec.js";

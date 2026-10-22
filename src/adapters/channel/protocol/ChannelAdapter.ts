@@ -1,6 +1,8 @@
 export type {
   ChannelAdapter,
   ChannelHandle,
+  ChannelDeliveryResult,
+  ChannelRegistration,
   ChannelLogger,
   ChannelMessage,
   ChannelStartDeps,

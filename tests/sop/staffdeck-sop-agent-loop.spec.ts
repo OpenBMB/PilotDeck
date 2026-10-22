@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 import { HookRuntime } from "../../src/extension/hooks/execution/HookRuntime.js";
 import { LifecycleRuntime } from "../../src/lifecycle/index.js";
 import assert from "node:assert/strict";
@@ -120,7 +121,7 @@ test("SOP loop admits a completed step only after a PilotDeck tool result", asyn
       dependencies: {
         router: {} as never,
         ports: { model, tools: toolPort(lookup) },
-        tools: { registry: { list: () => [lookup] } as never, scheduler: { executeAll: async () => [] } as never },
+        tools: { registry: Object.assign(new ToolRegistry(), { list: () => [lookup] }), scheduler: { executeAll: async () => [] } as never },
       },
       agentLoopFactory: (input) => new SopAgentLoop(input.config, input.sidecarModules, input.seedState, {
         profile,
@@ -632,7 +633,10 @@ test("a model retry reuses the same real node session and durable turn", async (
     assert.ok(events.some(event => event.type === "turn_continued"));
     const child = await readRealNode(root, "model-retry", "lookup");
     assert.equal(child.filter(entry => entry.type === "turn_started").length, 1);
-    assert.equal(child.filter(entry => entry.type === "session_metadata").length, 1);
+    const creation = child.filter(entry => entry.type === "session_metadata" && entry.turnId === "sop-node-created");
+    assert.equal(creation.length, 1);
+    assert.equal(replayTranscriptEntries(creation).metadata.parentSessionId, "model-retry");
+    assert.ok(child.some(entry => entry.type === "session_metadata" && entry.metadata.loopPluginStateHistory));
     assert.equal((await new SopStateStore(join(root, "sessions")).status("model-retry"))?.state.status, "completed");
     await session.dispose();
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -1430,7 +1434,7 @@ test("SOP glue decorates an externally supplied AgentLoop runner through sidecar
           yield* yieldText("unused");
         }), tools: toolPort(lookupTool()) },
         context: new DefaultContextRuntime(),
-        tools: { registry: { list: () => [lookupTool()] } as never, scheduler: { executeAll: async () => [] } as never },
+        tools: { registry: Object.assign(new ToolRegistry(), { list: () => [lookupTool()] }), scheduler: { executeAll: async () => [] } as never },
       },
       agentLoopFactory: (input) => new SopAgentLoop(input.config, input.sidecarModules, input.seedState, {
         profile,
@@ -2272,7 +2276,7 @@ function createSopSession(input: {
       ports: { model: input.model, tools: input.tools ?? toolPort(lookup) },
       lifecycle: input.lifecycle,
       ...(input.context ? { context: input.context } : {}),
-      tools: { registry: { list: () => [lookup] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [lookup] }), scheduler: { executeAll: async () => [] } as never },
     },
     transcript: input.transcript,
     agentLoopFactory: (factoryInput) => new SopAgentLoop(factoryInput.config, factoryInput.sidecarModules, factoryInput.seedState, {

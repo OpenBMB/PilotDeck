@@ -1,4 +1,7 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import { RuntimeObservation, type RuntimeObservationSink } from "../agent/runtime/observation/RuntimeObservation.js";
+import { channelRegistration } from "../adapters/channel/protocol/registration.js";
+import type { ChannelDeliveryResult } from "../adapters/channel/protocol/types.js";
 
 import type { ChannelAdapter, ChannelHandle } from "../adapters/index.js";
 import type { PublicHostProviderResolver } from "../composition/publicHostHttpTransport.js";
@@ -27,6 +30,8 @@ import type {
 
 export type StartPilotDeckServerOptions = {
   gateway: Gateway;
+  entityObservationSink?: RuntimeObservationSink;
+  projectId?: string;
   publicHostCapabilities?: PublicHostProviderResolver;
   publicApprovals?: PublicApprovalBridge;
   port?: number;
@@ -59,6 +64,7 @@ export type PilotDeckServer = GatewayServer & ChannelLifecyclePort & {
    * Stops any previously running instance of the same channelKey first.
    */
   deliverCronResult(delivery: CronResultDelivery): Promise<boolean>;
+  deliverCronResultWithResult(delivery: CronResultDelivery): Promise<ChannelDeliveryResult>;
 };
 
 export async function startPilotDeckServer(options: StartPilotDeckServerOptions): Promise<PilotDeckServer> {
@@ -88,35 +94,60 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
   const runningChannels = new Map<string, ChannelAdapter>();
   const channelStarts = new Map<string, Promise<void>>();
   const channelOperations = new Map<string, Promise<void>>();
+  const pendingChannelOperations = new Set<Promise<unknown>>();
   let activeFeishu: FeishuChannel | undefined = options.feishu;
   let closing = false;
   let closePromise: Promise<void> | undefined;
+  const deliveries = new Set<Promise<ChannelDeliveryResult>>();
+  const channelDeliveries = new Map<ChannelAdapter, Set<Promise<ChannelDeliveryResult>>>();
+  const observe = (type: string, id: string, action: string, phase: "started" | "confirmed" | "failed" | "result_unknown") => {
+    new RuntimeObservation({ projectId: options.projectId, sessionId: "$project", operationId: id }, options.entityObservationSink)
+      .record("lifecycle", type, { entityChange: { entity: { type, id, owner: "pilotdeckServer", scope: "project" }, action, phase } });
+  };
 
   async function startAndTrack(ch: ChannelAdapter): Promise<void> {
+    channelRegistration(ch);
     if (closing) {
-      throw new Error("channel server is closing");
+      throw Object.assign(new Error("channel server is closing"), { code: "CHANNEL_SERVER_CLOSING" });
     }
     reportChannelStatus(ch.channelKey, {
       state: "starting",
       message: `${ch.channelKey}: starting in background`,
     });
-    const handle = await ch.start(baseDeps);
+    observe("channel", ch.channelKey, "start", "started");
+    let handle: ChannelHandle;
+    try { handle = await ch.start(baseDeps); }
+    catch (error) {
+      observe("channel", ch.channelKey, "start", "result_unknown");
+      throw error;
+    }
+    if (handle.readiness?.state === "failed") {
+      runningHandles.set(ch.channelKey, handle);
+      runningChannels.set(ch.channelKey, ch);
+      await stopRunningChannel(ch.channelKey, "startup-failed");
+      observe("channel", ch.channelKey, "start", "failed");
+      throw Object.assign(new Error(handle.readiness.reason ?? `${ch.channelKey}: startup failed`), { code: "CHANNEL_NOT_READY" });
+    }
     if (closing) {
-      await handle.stop("server-shutdown");
+      runningHandles.set(ch.channelKey, handle);
+      runningChannels.set(ch.channelKey, ch);
+      await stopRunningChannel(ch.channelKey, "server-shutdown");
       reportChannelStatus(ch.channelKey, {
         state: "stopped",
         message: `${ch.channelKey}: startup completed after server shutdown`,
       });
-      throw new Error("channel server is closing");
+      throw Object.assign(new Error("channel server is closing"), { code: "CHANNEL_SERVER_CLOSING" });
     }
     runningHandles.set(ch.channelKey, handle);
     runningChannels.set(ch.channelKey, ch);
+    observe("channel", ch.channelKey, "start", "confirmed");
     if (isFeishuChannel(ch)) {
       activeFeishu = ch;
     }
     reportChannelStatus(ch.channelKey, {
-      state: "connected",
-      message: `${ch.channelKey}: started`,
+      state: handle.readiness?.state === "waiting_for_login" ? "waiting_for_login"
+        : handle.readiness?.state === "starting" ? "starting" : "connected",
+      message: handle.readiness?.reason ?? `${ch.channelKey}: started`,
     });
   }
 
@@ -128,9 +159,12 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
     // server close cannot stop it twice.
     runningHandles.delete(channelKey);
     runningChannels.delete(channelKey);
+    observe("channel", channelKey, "stop", "started");
     try {
+      if (channel) await Promise.all(channelDeliveries.get(channel) ?? []);
       await handle.stop(reason);
     } catch (error) {
+      observe("channel", channelKey, "stop", "result_unknown");
       logCaughtError("cli/pilotdeckServer.startPilotDeckServer.stopRunningChannel:131", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       if (!runningHandles.has(channelKey) && channel) {
         runningHandles.set(channelKey, handle);
@@ -144,6 +178,7 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
       });
       throw error;
     }
+    observe("channel", channelKey, "stop", "confirmed");
     if (reason !== "hot-reload" && activeFeishu === channel) {
       activeFeishu = undefined;
     }
@@ -173,7 +208,7 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
         message: `${channel.channelKey}: startup failed`,
         error: message,
       });
-      if (previousChannel) {
+      if (previousChannel && !runningHandles.has(channel.channelKey)) {
         try {
           await startAndTrack(previousChannel);
 
@@ -198,12 +233,14 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
       logCaughtError("cli.channel.previousOperation", error, "debug");
       return operation();
     });
+    pendingChannelOperations.add(current);
     const settled = current.then(
       () => undefined,
       (caughtError: unknown) => { logCaughtError("cli/pilotdeckServer.startPilotDeckServer.enqueueChannelOperation.settled:197", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; },
     );
     channelOperations.set(channelKey, settled);
     void settled.finally(() => {
+      pendingChannelOperations.delete(current);
       if (channelOperations.get(channelKey) === settled) {
         channelOperations.delete(channelKey);
       }
@@ -244,6 +281,7 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
     closing = true;
     activeFeishu = undefined;
     closePromise = (async () => {
+      const operationResults = await Promise.allSettled([...pendingChannelOperations, ...channelStarts.values(), ...deliveries]);
       const stopResults = await Promise.allSettled(
         [...runningHandles.keys()].map((channelKey) => stopRunningChannel(channelKey as GatewayChannelKey, "server-shutdown")),
       ).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/pilotdeckServer.ts.settle:247", result.reason); return results; });
@@ -254,12 +292,14 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
         logCaughtError("cli/pilotdeckServer.startPilotDeckServer.closeServer:245", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         closeError = error;
       }
-      const stopErrors = stopResults
+      const stopErrors = [...operationResults, ...stopResults]
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .map((result) => result.reason);
-      if (closeError || stopErrors.length > 0) {
+      const failures = stopErrors.filter(error => !(error instanceof Error
+        && (error as Error & { code?: string }).code === "CHANNEL_SERVER_CLOSING"));
+      if (closeError || failures.length > 0) {
         throw new AggregateError(
-          [...stopErrors, ...(closeError ? [closeError] : [])],
+          [...failures, ...(closeError ? [closeError] : [])],
           "PilotDeck server shutdown failed",
         );
       }
@@ -305,6 +345,39 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
     startChannelInBackground(channel);
   }
 
+  function deliverWithResult(delivery: CronResultDelivery): Promise<ChannelDeliveryResult> {
+    if (closing) return Promise.resolve({ outcome: "failed", reason: "channel server is closing" });
+    const channel = runningChannels.get(delivery.originChannelKey ?? delivery.channelKey);
+    if (!channel) return Promise.resolve({ outcome: "unsupported", reason: "No active channel owns this delivery." });
+    const id = `${delivery.runId}:${delivery.taskId}`;
+    const operation = (async (): Promise<ChannelDeliveryResult> => {
+      observe("channel.delivery", id, "send", "started");
+      let result: ChannelDeliveryResult;
+      try {
+        result = channel.deliverCronResultWithResult ? await channel.deliverCronResultWithResult(delivery)
+          : !channel.deliverCronResult ? { outcome: "unsupported", reason: "Channel has no cron delivery port." }
+          : await channel.deliverCronResult(delivery) ? { outcome: "accepted", reason: "Legacy boolean confirms local acceptance only." }
+          : { outcome: "result_unknown", reason: "Legacy false does not distinguish rejection from uncertain send." };
+      } catch (error) {
+        logCaughtError("channel.delivery", error);
+        result = { outcome: "result_unknown", reason: "Admitted channel delivery failed without a platform receipt." };
+      }
+      observe("channel.delivery", id, "send", result.outcome === "accepted" || result.outcome === "delivered" ? "confirmed"
+        : result.outcome === "result_unknown" ? "result_unknown" : "failed");
+      return result;
+    })();
+    deliveries.add(operation);
+    const admitted = channelDeliveries.get(channel) ?? new Set<Promise<ChannelDeliveryResult>>();
+    channelDeliveries.set(channel, admitted);
+    admitted.add(operation);
+    void operation.finally(() => {
+      deliveries.delete(operation);
+      admitted.delete(operation);
+      if (!admitted.size) channelDeliveries.delete(channel);
+    });
+    return operation;
+  }
+
   return Object.assign(gwServer, {
     close: closeServer,
     hotStartChannel(channel: ChannelAdapter) {
@@ -312,10 +385,10 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
       return enqueueChannelOperation(channel.channelKey, () => replaceChannel(channel));
     },
     reconcileChannels,
+    deliverCronResultWithResult: deliverWithResult,
     async deliverCronResult(delivery: CronResultDelivery) {
-      const channel = runningChannels.get(delivery.originChannelKey ?? delivery.channelKey);
-      if (!channel?.deliverCronResult) return false;
-      return channel.deliverCronResult(delivery);
+      const result = await deliverWithResult(delivery);
+      return result.outcome === "accepted" || result.outcome === "delivered";
     },
   });
 }

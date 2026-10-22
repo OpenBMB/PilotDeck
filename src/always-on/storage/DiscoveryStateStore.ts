@@ -41,7 +41,7 @@ export class DiscoveryStateStore {
       parsed = JSON.parse(raw);
     } catch (caughtError) {
       logCaughtError("src/always-on/storage/DiscoveryStateStore.ts:40 DiscoveryStateStore.read", caughtError, {  });
-      return defaultDiscoveryState(now);
+      throw new Error("Invalid Always-On state JSON; recovery is required.", { cause: caughtError });
     }
     return resetDailyBudgetIfNeeded(normalizeState(parsed, now), now);
   }
@@ -132,11 +132,11 @@ export class DiscoveryStateStore {
 
 function normalizeState(value: unknown, now: Date): AlwaysOnDiscoveryState {
   if (!value || typeof value !== "object") {
-    return defaultDiscoveryState(now);
+    throw new Error("Invalid Always-On state schema; recovery is required.");
   }
   const candidate = value as Partial<AlwaysOnDiscoveryState> & Record<string, unknown>;
   if (candidate.schemaVersion !== 1) {
-    return defaultDiscoveryState(now);
+    throw new Error("Unsupported Always-On state schema; recovery is required.");
   }
   return {
     schemaVersion: 1,
@@ -188,6 +188,7 @@ function normalizeOutcome(value: unknown): AlwaysOnDiscoveryState["lastFireOutco
     value === "executed" ||
     value === "no_plan" ||
     value === "failed" ||
+    value === "result_unknown" ||
     value === "aborted"
   ) {
     return value;

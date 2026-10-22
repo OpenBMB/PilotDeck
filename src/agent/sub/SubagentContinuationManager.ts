@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { constructionScope, domainModuleAssembly } from "../runtime/DomainModuleAssembly.js";
+import { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 import { isDeepStrictEqual } from "node:util";
 import type { AgentInput, AgentSubmitOptions } from "../protocol/input.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
@@ -116,6 +118,7 @@ export type SubagentContinuationAgentDirectory = {
 };
 
 type Activation = {
+  observation?: RuntimeObservation;
   childSessionId: string;
   parent: AgentHandle;
   provider: string;
@@ -157,6 +160,7 @@ type SubagentResultReference = {
  * data; all initial and later turns enter the child Agent's durable inbox.
  */
 export class SubagentContinuationManager {
+  readonly moduleAssembly;
   private managerState: SubagentContinuationManagerState = "active";
   private readonly activations = new Map<string, Activation>();
   private readonly transactions = new Set<Promise<unknown>>();
@@ -164,7 +168,13 @@ export class SubagentContinuationManager {
   private starts = new WeakMap<AgentHandle, Map<string, StartRecord>>();
   private disposePromise?: Promise<void>;
 
-  constructor(private readonly options: SubagentContinuationManagerOptions) {}
+  constructor(private readonly options: SubagentContinuationManagerOptions) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "SubagentContinuationManager", implementation: this, scope: constructionScope(), methods: ["start", "followup", "disposeChild", "dispose"],
+      dependencies: [{ port: "SubagentProviderRegistry", value: options.providers, methods: ["prepareContinuable"] },
+        { port: "SubagentContinuationHost", value: options.host, methods: ["create", "inspect", "resume"] }, { port: "AgentDirectory", value: options.agents, methods: ["get"] }],
+      state: [{ entity: "subagent.activation", field: "residency", kind: "ephemeral", source: "original child handles and generation leases", revision: "child session identity", persistenceOwner: "original session descriptor and inbox" }], entities: ["subagent.activation"],
+      lifecycle: { activate: "constructor", ready: "borrowed structural dependencies validated", stopAccepting: "manager draining guard", drain: "transactions and descendants", dispose: "original handle disposal", rollback: "rollbackActivation before parent admission" } });
+  }
 
   get state(): SubagentContinuationManagerState {
     return this.managerState;
@@ -302,6 +312,7 @@ export class SubagentContinuationManager {
           throw new Error(`Continuable subagent already exists: ${childSessionId}`);
         }
         const activation: Activation = {
+          observation: RuntimeObservation.current(),
           childSessionId,
           parent: request.parent,
           provider: prepared.provider,
@@ -311,6 +322,9 @@ export class SubagentContinuationManager {
           ownedChildren: new Set(),
         };
         this.activations.set(childSessionId, activation);
+        activation.observation?.record("lifecycle", "subagent.activation.created", { entityChange: {
+          entity: { type: "subagent.activation", id: childSessionId, owner: "subagent-continuation", scope: "session" }, action: "materialized", phase: "started",
+        } });
         this.acquireOwnership(activation);
         this.narrowDeadline(activation, request.operationDeadline);
         if (typeof handle.addDisposeStartListener === "function") {
@@ -474,6 +488,10 @@ export class SubagentContinuationManager {
       errors.push(error);
     }
     const terminal = await this.readTerminal(activation);
+    activation.observation?.record("lifecycle", "subagent.activation.settled", { entityChange: {
+      entity: { type: "subagent.activation", id: activation.childSessionId, owner: "subagent-continuation", scope: "session" },
+      action: terminal.state, phase: terminal.state === "unknown" ? "result_unknown" : "confirmed",
+    } });
 
     // Keep the activation's ownership edge until after the parent notice is
     // admitted. Otherwise the parent's watcher could observe itself childless
@@ -712,6 +730,7 @@ export class SubagentContinuationManager {
         throw new Error(`Continuable subagent already exists: ${childSessionId}`);
       }
       const activation: Activation = {
+        observation: RuntimeObservation.current(),
         childSessionId,
         parent: request.parent,
         provider: descriptor.provider,
@@ -720,6 +739,9 @@ export class SubagentContinuationManager {
         ownedChildren: new Set(),
       };
       this.activations.set(childSessionId, activation);
+      activation.observation?.record("lifecycle", "subagent.activation.resumed", { entityChange: {
+        entity: { type: "subagent.activation", id: childSessionId, owner: "subagent-continuation", scope: "session" }, action: "resumed", phase: "started",
+      } });
       this.acquireOwnership(activation);
       this.narrowDeadline(activation, operationDeadline);
       if (typeof handle.addDisposeStartListener === "function") {

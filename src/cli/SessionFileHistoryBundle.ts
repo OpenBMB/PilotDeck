@@ -6,8 +6,10 @@ import {
   type FileHistorySnapshotProjectionResult,
 } from "../session/index.js";
 import type { FileHistoryFsPort } from "../session/filesystem/FileHistoryFsPort.js";
+import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 
 export type SessionFileHistoryBundleOptions = {
+  observation?: RuntimeObservation;
   fs?: FileHistoryFsPort;
   backupRoot?: string;
   sessionKey: string;
@@ -27,6 +29,8 @@ export class SessionFileHistoryBundle {
 
   compose(): FileHistoryStore {
     const fileHistory = new FileHistoryStore({
+      observation: this.options.observation,
+      sessionId: this.options.sessionKey,
       backupDir: this.options.backupRoot ?? this.options.storage.fileHistoryDir,
       fs: this.options.fs,
       now: this.options.now,

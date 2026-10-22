@@ -26,6 +26,7 @@ import {
 } from "../session/index.js";
 import type { PilotDeckMcpServerSpec } from "../mcp/protocol/types.js";
 import { SessionMcpRuntimeRegistry } from "../mcp/runtime/SessionMcpRuntimeRegistry.js";
+import { validateAgentProjectSessionRecovery } from "../session/storage/ProjectSessionStorage.js";
 import type { GatewaySessionResourceLeaseBundle } from "./GatewaySessionResourceLeaseBundle.js";
 import {
   ProjectSessionRuntimeBundle,
@@ -108,6 +109,7 @@ export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRu
   organizationToolPolicy?: { allow: readonly string[]; deny: readonly string[] };
   organizationPolicy?: ResolvedGatewayOrganizationPolicy;
   createStorage(input: {
+    observation?: import("../agent/runtime/observation/RuntimeObservation.js").RuntimeObservation;
     runtime: Runtime;
     sessionKey: string;
     now: () => Date;
@@ -164,6 +166,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
     let storageTransferred = false;
     try {
       storage = await this.options.createStorage({
+        observation: this.options.handleObservationForSession?.(context, prepared.runtime),
         runtime: prepared.runtime,
         sessionKey: context.sessionKey,
         now: this.options.now,
@@ -246,11 +249,17 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       await releasePrevious();
       prepared = await this.prepare(context);
       storage = await this.options.createStorage({
+        observation: this.options.handleObservationForSession?.(context, prepared.runtime),
         runtime: prepared.runtime,
         sessionKey: context.sessionKey,
         now: this.options.now,
       });
       const readResult = await storage.restore();
+      const admission = validateAgentProjectSessionRecovery(readResult, storage.transcript, context.sessionKey);
+      if (!admission.canContinue) {
+        throw Object.assign(new Error("Session history contains unresolved execution; continuation requires explicit resolution."),
+          { code: "session_execution_unresolved", unresolved: admission.unresolved });
+      }
       const extensionDependencies = await prepared.extendDependencies(storage, readResult.entries);
       const { handle } = await createAgentSessionWithStorageAsync({
         sessionId: context.sessionKey,
@@ -355,6 +364,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         }
       : undefined;
     const prepared = await new ProjectSessionRuntimeBundle({
+      entityObservation: this.options.handleObservationForSession?.(context, runtime),
       context,
       runtime,
       sdkSessionConfig: this.options.getSdkSessionConfig(context.sessionKey, runtime),

@@ -19,6 +19,7 @@ export class SessionProjectionCheckpointBinding {
   private readonly subscription: SessionCommittedEventSubscription;
   private writeTail: Promise<void> = Promise.resolve();
   private activeValue = true;
+  private disposePromise?: Promise<void>;
 
   constructor(private readonly options: SessionProjectionCheckpointBindingOptions) {
     this.subscription = options.runtime.subscribe((entry) => {
@@ -36,11 +37,12 @@ export class SessionProjectionCheckpointBinding {
     await this.writeTail;
   }
 
-  async dispose(): Promise<void> {
-    if (!this.activeValue) return;
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
     this.activeValue = false;
     this.subscription.dispose();
-    await this.writeTail;
+    this.disposePromise = this.writeTail;
+    return this.disposePromise;
   }
 
   private schedule(): void {

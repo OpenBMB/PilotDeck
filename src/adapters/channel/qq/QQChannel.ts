@@ -55,7 +55,7 @@ export class QQChannel implements ChannelAdapter {
 
     if (!this.credentials.appId || !this.credentials.clientSecret) {
       this.logger?.info?.("qq: QQ_BOT_APPID or QQ_BOT_SECRET not set, QQ channel disabled.");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.botGateway = new QQBotGateway(this.credentials);
@@ -98,15 +98,18 @@ export class QQChannel implements ChannelAdapter {
       void this.handleC2CMessage(event);
     });
 
+    let startupFailed = false;
     try {
       await this.botGateway.connect();
       this.logger?.info?.(`qq: connecting to QQ Official Bot Gateway (appId=${this.credentials.appId})...`);
     } catch (e) {
       logCaughtError("adapters/channel/qq/QQChannel.QQChannel.start:103", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-
+      startupFailed = true;
     }
 
     return {
+      readiness: startupFailed ? { state: "failed", reason: "QQ Gateway connection failed." }
+        : { state: "starting", reason: "QQ Gateway connection started; authentication is reported by the ready event." },
       stop: async (reason?: string) => {
         this.logger?.info?.(`qq: stopping (${reason ?? "no reason"})`);
         this.botGateway?.close();

@@ -1,0 +1,11 @@
+import "../cli/local-gateway-lifecycle-bundle.spec.js";
+import "../cli/local-gateway-boot-resources.spec.js";
+import "../cli/local-gateway-bootstrap-bundle.spec.js";
+import "../telemetry/telemetry-observer-registry.spec.js";
+import "../composition/E-phase1-trace-assembly.spec.js";
+import "../composition/E-phase2-reload-observation.spec.js";
+import "../composition/E-phase2-tool-provider-trace.spec.js";
+import "../sdk/B-remediation-plugin-skill.spec.js";
+import "../agent/modules/E-phase1-transport-operation.spec.js";
+import "../agent/modules/E-phase1-saved-steer-transport.spec.js";
+import "../agent/modules/E-phase1-native-saved-steer-stdio.spec.js";

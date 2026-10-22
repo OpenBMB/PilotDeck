@@ -5,6 +5,8 @@ import { computeNextRunAt } from "./CronSchedule.js";
 import type { CronAgentGatewayPort, GatewayEvent } from "./CronAgentGatewayPort.js";
 import type { CronTaskStorePort } from "./CronProjectStorageProvider.js";
 import { CRON_SCHEDULE_COMPUTATION_VERSION } from "./CronSchedule.js";
+import { classifyGatewayTurn } from "../../agent/runtime/GatewayTurnOutcome.js";
+import { RuntimeObservation, type RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 
 export type CronActiveRun = {
   runId: string;
@@ -27,6 +29,7 @@ export type CronPhaseEventCallback = (event: {
 export type CronTurnEventHandler = (sessionKey: string, channelKey: string, event: GatewayEvent) => void;
 
 export type CronFireDependencies = {
+  entityObservationSink?: RuntimeObservationSink;
   gateway: CronAgentGatewayPort;
   store: CronTaskStorePort;
   now: () => Date;
@@ -45,9 +48,37 @@ export type CronFireDependencies = {
 };
 
 export class CronFire {
+  private accepting = true;
+  private readonly pending = new Map<string, Promise<void>>();
   constructor(private readonly deps: CronFireDependencies) {}
 
-  async runTask(taskSnapshot: CronTask, runId: string): Promise<void> {
+  private emitPhase(event: Parameters<CronPhaseEventCallback>[0]): void {
+    try { this.deps.onPhaseEvent?.(event); }
+    catch (error) { logCaughtError("cron.phase-observer", error, { runId: event.runId }, { logger: this.deps.logger }); }
+  }
+
+  stopAccepting(): void { this.accepting = false; }
+  async drain(): Promise<void> {
+    const results = await Promise.allSettled([...this.pending.values()]);
+    const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map(result => result.reason);
+    if (errors.length) throw new AggregateError(errors, "Cron runs failed to settle.");
+  }
+  waitFor(runId: string): Promise<void> { return this.pending.get(runId) ?? Promise.resolve(); }
+
+  runTask(taskSnapshot: CronTask, runId: string): Promise<void> {
+    if (!this.accepting) return Promise.reject(new Error("Cron fire is draining."));
+    const run = this.executeTask(taskSnapshot, runId);
+    this.pending.set(runId, run);
+    void run.then(() => this.pending.delete(runId), () => this.pending.delete(runId));
+    return run;
+  }
+
+  private async executeTask(taskSnapshot: CronTask, runId: string): Promise<void> {
+    try { await this.executeAdmittedTask(taskSnapshot, runId); }
+    finally { this.deps.unregisterActiveRun(runId); }
+  }
+
+  private async executeAdmittedTask(taskSnapshot: CronTask, runId: string): Promise<void> {
     const startedAt = this.deps.now();
     const activeRun: CronActiveRun = {
       runId,
@@ -57,9 +88,15 @@ export class CronFire {
       stopRequested: false,
     };
     this.deps.registerActiveRun(activeRun);
+    const observation = this.deps.entityObservationSink ? new RuntimeObservation({ projectId: taskSnapshot.projectKey, sessionId: taskSnapshot.sessionKey, runId }, this.deps.entityObservationSink) : RuntimeObservation.current();
+    const observe = (action: string, phase: "started" | "confirmed" | "failed" | "result_unknown") => observation?.record("lifecycle", "cron.run.changed", {
+      entityChange: { entity: { type: "cron.run", id: runId, owner: "cron", scope: "project" }, action, phase,
+        related: [{ type: "cron.task", id: taskSnapshot.taskId, owner: "cron", scope: "project" }] },
+    });
 
     let task = taskSnapshot;
-    let outcome: CronRunOutcome = "completed";
+    let outcome: CronRunOutcome = "result_unknown";
+    const resultEvents: GatewayEvent[] = [];
     let error: CronRunRecord["error"];
     let forcedFailure = false;
     let abortRequested = false;
@@ -86,7 +123,8 @@ export class CronFire {
       }
       task = currentTask;
       startedRun = true;
-      this.deps.onPhaseEvent?.({
+      observe("running", "started");
+      this.emitPhase({
         phase: "cron_started",
         runId,
         taskId: task.taskId,
@@ -103,6 +141,7 @@ export class CronFire {
         runId,
         timeoutMs: this.deps.runTimeoutMs,
       })) {
+        if (event.type === "error" || event.type === "turn_completed") resultEvents.push(event);
         await this.deps.store.appendRunEvent(runId, event);
         this.forwardTurnEvent(task, event);
         if (event.type === "assistant_text_delta") {
@@ -140,21 +179,20 @@ export class CronFire {
           error = { code: event.code ?? "cron_run_failed", message: event.message };
         }
       }
+      const classified = classifyGatewayTurn(resultEvents);
+      if (!forcedFailure || classified.outcome === "result_unknown") {
+        outcome = classified.outcome;
+        error = classified.error;
+      }
     } catch (caught) {
       logCaughtError("src/cron/runtime/CronFire.ts:142 CronFire.runTask", caught, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
-      if (!forcedFailure) {
-        outcome = "failed";
-        error = {
-          code: "cron_run_failed",
-          message: caught instanceof Error ? caught.message : String(caught),
-        };
-      }
+      outcome = "result_unknown";
+      error = { code: "result_unknown", message: caught instanceof Error ? caught.message : String(caught) };
     } finally {
       const currentActive = this.deps.getActiveRun(runId);
-      if (currentActive?.stopRequested) {
+      if (currentActive?.stopRequested && outcome === "aborted") {
         outcome = "stopped";
       }
-      this.deps.unregisterActiveRun(runId);
       if (!startedRun) {
         return;
       }
@@ -170,12 +208,9 @@ export class CronFire {
           finishedAt: finishedAt.toISOString(),
           outcome,
           error,
-        })
-        .catch((persistError: unknown) => {
-          logCaughtError("src/cron/runtime/CronFire.ts:160 CronFire.runTask", persistError, { runId: runId, sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
-
-        });
-      this.deps.onPhaseEvent?.({
+        }).catch(error => { observe("commit_unconfirmed", "result_unknown"); throw error; });
+      observe(outcome, outcome === "result_unknown" ? "result_unknown" : outcome === "failed" ? "failed" : "confirmed");
+      this.emitPhase({
         phase: outcome === "completed" ? "cron_completed" : "cron_failed",
         runId,
         taskId: task.taskId,
@@ -230,6 +265,12 @@ export class CronFire {
   }
 
   private async updateTaskAfterRun(task: CronTask, runId: string, finishedAt: Date, outcome: CronRunOutcome): Promise<void> {
+    if (outcome === "result_unknown") {
+      await this.deps.store.updateTask(task.taskId, current => matchesRunningTask(current, task, runId)
+        ? { ...current, status: "result_unknown", updatedAt: finishedAt.toISOString(), revision: (current.revision ?? 0) + 1 }
+        : current);
+      return;
+    }
     if (task.schedule.type === "once") {
       let deleted = false;
       await this.deps.store.updateTask(task.taskId, (current) => {

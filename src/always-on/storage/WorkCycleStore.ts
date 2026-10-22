@@ -41,9 +41,9 @@ export class WorkCycleStore {
       }
     } catch (caughtError) {
       logCaughtError("src/always-on/storage/WorkCycleStore.ts:40 WorkCycleStore.readIndex", caughtError, {  });
-      // fall through
+      throw new Error("Invalid Always-On cycle index JSON; recovery is required.", { cause: caughtError });
     }
-    return cloneIndex(DEFAULT_INDEX);
+    throw new Error("Unsupported Always-On cycle index schema; recovery is required.");
   }
 
   async writeIndex(index: WorkCycleIndex): Promise<void> {

@@ -22,6 +22,8 @@
 
 export type FileHistoryBackup = {
   backupFileName: string | null;
+  /** An existing target could not be captured; null must not mean absent. */
+  unavailableReason?: "oversize" | "not_file";
   version: number;
   backupTime: Date;
   /** Original file mode bits (permission preservation, F10). */

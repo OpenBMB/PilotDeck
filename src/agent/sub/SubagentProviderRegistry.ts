@@ -7,6 +7,8 @@ import type {
 } from "./SubagentProvider.js";
 import { snapshotSubagentDescriptor } from "./SubagentDescriptor.js";
 import { logLoopCatch } from "../loop/catchLogging.js";
+import { domainModuleAssembly } from "../runtime/DomainModuleAssembly.js";
+import { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 
 export type SubagentProviderRegistryState = "active" | "draining" | "disposed";
 
@@ -67,6 +69,7 @@ export type PreparedContinuableSubagent = {
  * drains the old provider independently.
  */
 export class SubagentProviderRegistry {
+  constructor(private readonly observation = RuntimeObservation.current()) {}
   private readonly providers = new Map<string, RegistrationImpl>();
   private readonly lifecycleSubscribers = new Set<LifecycleSubscriptionImpl>();
   private nextGeneration = 0;
@@ -282,6 +285,9 @@ export class SubagentProviderRegistry {
     provider: SubagentProvider,
     options: SubagentProviderRegistrationOptions,
   ): RegistrationImpl {
+    const methods = [...(provider.start ? ["start"] : provider.run ? ["run"] : []), ...(provider.capabilities.continuation ? ["prepareContinuable"] : [])];
+    domainModuleAssembly({ moduleId: "SubagentProvider", implementation: provider, scope: { kind: "operation", id: `${name}:${this.nextGeneration + 1}` }, methods, dependencies: [],
+      state: [], entities: ["subagent.provider"], lifecycle: { activate: "publish registration after validation", ready: "required methods and continuation capability validated", stopAccepting: "registration.stop", drain: "generation leases", dispose: "original registration disposal callback", rollback: "invalid provider never published" } });
     const dispose = options.dispose ?? ((owned: SubagentProvider) => owned.dispose?.());
     return new RegistrationImpl(name, provider, ++this.nextGeneration, dispose, (event) => {
       this.emitLifecycle(event);
@@ -290,6 +296,10 @@ export class SubagentProviderRegistry {
   }
 
   private emitLifecycle(event: SubagentProviderLifecycleEvent): void {
+    (RuntimeObservation.current() ?? this.observation)?.record("lifecycle", "subagent.provider.changed", { entityChange: {
+      entity: { type: "subagent.provider", id: `${event.name}:${event.generation}`, owner: "subagent-registry", scope: "session" },
+      action: event.type, phase: event.type === "draining" ? "started" : "confirmed", afterRevision: event.generation,
+    } });
     for (const subscription of this.lifecycleSubscribers) {
       try {
         subscription.notify(event);

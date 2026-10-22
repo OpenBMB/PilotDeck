@@ -1,5 +1,8 @@
 import { logCaughtError } from "../diagnostics/catchLog.js";
 import { resolve } from "node:path";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import type { ModuleAssemblyRecord } from "../../composition/moduleAssembly.js";
+import { sessionModuleAssembly } from "./SessionModuleAssembly.js";
 import type { CanonicalMessage } from "../../model/index.js";
 import { replayTranscriptEntries } from "../transcript/TranscriptReplay.js";
 import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
@@ -41,6 +44,7 @@ import {
 } from "./ProjectSessionStorageProvider.js";
 
 export type AgentProjectSessionStorageOptions = {
+  observation?: RuntimeObservation;
   projectRoot: string;
   pilotHome: string;
   sessionId: string;
@@ -159,6 +163,7 @@ export type AgentProjectToolResultArtifactFork = Readonly<{
 }>;
 
 export type AgentProjectSessionStorage = {
+  readonly moduleAssemblyRecords?: readonly ModuleAssemblyRecord[];
   chatDir: string;
   transcriptPath: string;
   projectionCheckpointPath: string;
@@ -429,6 +434,30 @@ function createProjectSessionStorage(
     persistence: backendPersistence,
     projectionCheckpointStore,
   } = selectProjectSessionStorageBackends(options, paths, kind, parentSessionId);
+  const observe = (type: string, id: string, action: string,
+    phase: "started" | "confirmed" | "failed" | "result_unknown", reason?: string) => {
+    const current = RuntimeObservation.current();
+    const sink = current && options.observation ? options.observation.remote(current.correlation) : options.observation ?? current;
+    sink?.child({ sessionId: options.sessionId }).record("lifecycle", `${type}.${action}`, { entityChange: {
+      entity: { type, id, owner: "ProjectSessionStorage", scope: "session" }, action, phase, ...(reason ? { reason } : {}),
+    } });
+  };
+  const lifecycle = { activate: "Select backend once before original bindings.", ready: "Restore validates original history before runtime publication.",
+    stopAccepting: "Session Handle cutoff precedes storage close.", drain: "Close transcript and flush admitted persistence/checkpoint work.",
+    dispose: "Release original subscriptions and selected backend; aggregate failures.", rollback: "Same original disposer; no fallback backend." };
+  const moduleAssemblyRecords = Object.freeze([
+    sessionModuleAssembly({ moduleId: "session.persistence", scope: { kind: "session", id: options.sessionId },
+      implementationId: options.storageProvider && options.storageProvider !== nodeProjectSessionStorageProvider ? "injected-persistence-port" : "JsonlSessionPersistence",
+      owner: "ProjectSessionStorage", port: backendPersistence, requiredMethods: ["load", "append", "flush"],
+      optionalMethods: ["acquireWriter", "close", "upgradeFormat"], lifecycle, entities: ["session.storage", "session.storage.writer"],
+      state: [{ entity: "session.transcript", field: "durable-bytes", kind: "authority", source: "selected persistence",
+        revision: "original entryId/sequence", persistenceOwner: "selected backend" }] }),
+    sessionModuleAssembly({ moduleId: "session.projection-checkpoint", scope: { kind: "session", id: options.sessionId },
+      implementationId: options.storageProvider && options.storageProvider !== nodeProjectSessionStorageProvider ? "injected-checkpoint-port" : "JsonFileSessionProjectionCheckpointStore",
+      owner: "ProjectSessionStorage", port: projectionCheckpointStore, requiredMethods: ["load", "save"], lifecycle,
+      entities: ["session.projection.cache", "session.projection.definition"], state: [{ entity: "session.projection.cache", field: "rows",
+        kind: "cache", source: "original transcript projection", revision: "definition version/source anchor", persistenceOwner: "selected checkpoint store" }] }),
+  ]);
   let initialized = false;
   let restoring = false;
   let disposed = false;
@@ -436,7 +465,15 @@ function createProjectSessionStorage(
     load: () => backendPersistence.load(),
     flush: () => backendPersistence.flush(),
     ...(backendPersistence.acquireWriter ? { acquireWriter: () => backendPersistence.acquireWriter!() } : {}),
-    ...(backendPersistence.close ? { close: () => backendPersistence.close!() } : {}),
+    ...(backendPersistence.close ? { close: async () => {
+      try { await backendPersistence.close!(); observe("session.storage.writer", options.sessionId, "released", "confirmed"); }
+      catch (error) { observe("session.storage.writer", options.sessionId, "release", "failed", "writer_release_failed"); throw error; }
+    } } : {}),
+    ...(backendPersistence.upgradeFormat ? { upgradeFormat: async () => {
+      observe("session.storage.format", options.sessionId, "upgrade", "started");
+      try { const result = await backendPersistence.upgradeFormat!(); observe("session.storage.format", options.sessionId, result.status, "confirmed"); return result; }
+      catch (error) { observe("session.storage.format", options.sessionId, "upgrade", "result_unknown", "upgrade_unconfirmed"); throw error; }
+    } } : {}),
     append: async entry => {
       if (disposed) throw new Error("Project session storage is disposed");
       if (entry.sessionId !== options.sessionId) throw new Error("Session transcript identity conflict");
@@ -445,7 +482,8 @@ function createProjectSessionStorage(
         validateSessionHistory(await backendPersistence.load(), options.sessionId);
         initialized = true;
       }
-      await backendPersistence.append(entry);
+      try { await backendPersistence.append(entry); }
+      catch (error) { observe("session.storage", options.sessionId, "append", "result_unknown", "append_unconfirmed"); throw error; }
     },
   };
   const subagentTranscriptPath = (subagentId: string): string =>
@@ -466,7 +504,13 @@ function createProjectSessionStorage(
     sessionId: options.sessionId,
     runtime: events,
     projections,
-    store: projectionCheckpointStore,
+    store: {
+      load: sessionId => projectionCheckpointStore.load(sessionId),
+      save: async envelope => {
+        try { await projectionCheckpointStore.save(envelope); observe("session.projection.cache", options.sessionId, "saved", "confirmed"); }
+        catch (error) { observe("session.projection.cache", options.sessionId, "save", "failed", "checkpoint_cache_save_failed"); throw error; }
+      },
+    },
   });
   let disposePromise: Promise<void> | undefined;
 
@@ -474,9 +518,11 @@ function createProjectSessionStorage(
     if (disposed) throw new Error("Project session storage is disposed");
     if (restoring) throw new Error("Project session storage is already restoring");
     restoring = true;
+    observe("session.storage", options.sessionId, "restore", "started");
     try {
       await events.flush();
       await persistence.acquireWriter?.();
+      if (persistence.acquireWriter) observe("session.storage.writer", options.sessionId, "acquired", "confirmed");
       const readResult = await persistence.load();
       validateSessionHistory(readResult, options.sessionId);
       // Validate every consumer before publishing either runtime or projection.
@@ -492,7 +538,15 @@ function createProjectSessionStorage(
       );
       events.restore(readResult.entries);
       initialized = true;
+      observe("session.storage", options.sessionId, "restore", "confirmed");
+      for (const definition of projectionRegistry.list()) {
+        observe("session.projection.definition", definition.name, "registered", "confirmed");
+      }
+      observe("session.projection.cache", options.sessionId, checkpoint && checkpointMatchesLog(checkpoint, readResult.entries) ? "hydrated" : "rebuilt", "confirmed");
       return readResult;
+    } catch (error) {
+      observe("session.storage", options.sessionId, "restore", "failed", "restore_failed");
+      throw error;
     } finally { restoring = false; }
   };
   const flush = async (): Promise<void> => {
@@ -519,12 +573,21 @@ function createProjectSessionStorage(
             logCaughtError("src/session/storage/ProjectSessionStorage.ts:413 createProjectSessionStorage.dispose", error, { sessionId: options.sessionId }); errors.push(error); }
         }
       }
+      observe("session.storage", options.sessionId, "dispose", errors.length ? "failed" : "confirmed", errors.length ? "cleanup_failed" : undefined);
       if (errors.length) throw new AggregateError(errors, "Failed to dispose project session storage");
     })();
     return disposePromise;
   };
   const transcript = new JsonlTranscriptWriter({
     path: transcriptPath, now: options.now, subagentTranscriptPath, eventStore: events,
+  });
+  const runtimeRecord = sessionModuleAssembly({ moduleId: "session.storage-runtime", scope: { kind: "session", id: options.sessionId },
+    implementationId: "ProjectSessionStorage", owner: "ProjectSessionStorage", port: { restore, flush, dispose },
+    requiredMethods: ["restore", "flush", "dispose"], dependencies: moduleAssemblyRecords,
+    requires: moduleAssemblyRecords.map(record => ({ providerId: record.instanceId, port: record.provides[0].port,
+      version: record.provides[0].version, methods: record.provides[0].methods })), lifecycle,
+    state: [{ entity: "session.runtime", field: "event-sequence", kind: "authority", source: "original SessionRuntime", revision: "entryId/sequence",
+      persistenceOwner: "session.persistence" }], entities: ["session.storage", "session.projection.cache", "session.projection.definition"],
   });
   transcript.queryCommitEntries = async operationId => {
     await events.flush();
@@ -547,6 +610,7 @@ function createProjectSessionStorage(
     return { state: "settled", accounting: structuredClone(first.accounting) };
   };
   return {
+    moduleAssemblyRecords: Object.freeze([...moduleAssemblyRecords, runtimeRecord]),
     chatDir,
     transcriptPath,
     projectionCheckpointPath,
@@ -636,9 +700,9 @@ function selectProjectSessionStorageBackends(
   parentSessionId?: string,
 ): ProjectSessionStorageBackendsSelection {
   const projectionCheckpointPath = `${paths.transcriptPath}.projections.json`;
-  const { persistence, projectionCheckpointStore } = (
-    options.storageProvider ?? nodeProjectSessionStorageProvider
-  ).create({
+  const provider = options.storageProvider ?? nodeProjectSessionStorageProvider;
+  if (typeof provider.create !== "function") throw new TypeError("Session persistence provider requires create.");
+  const { persistence, projectionCheckpointStore } = provider.create({
     kind,
     sessionId: options.sessionId,
     ...(parentSessionId ? { parentSessionId } : {}),

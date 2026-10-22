@@ -63,6 +63,7 @@ import { createSessionAuxiliaryModelOwner } from "./SessionAuxiliaryModelOwner.j
  * providers they already own; host defaults are created only when absent.
  */
 export type AgentSessionRuntimeBundleOptions = {
+  entityObservation?: RuntimeObservation;
   agentLoopFactory?: AgentLoopRuntimeFactory;
   sessionId: string;
   config: AgentRuntimeConfig;
@@ -108,10 +109,11 @@ export type AgentSessionRuntimeResources = {
  * createAgentSession.
  */
 export class AgentSessionRuntimeBundle {
-  readonly moduleAssemblyRecords: readonly ModuleAssemblyRecord[];
+  private selectedModuleAssemblyRecords: readonly ModuleAssemblyRecord[];
+  get moduleAssemblyRecords(): readonly ModuleAssemblyRecord[] { return this.selectedModuleAssemblyRecords; }
 
   constructor(private readonly options: AgentSessionRuntimeBundleOptions) {
-    this.moduleAssemblyRecords = validateModuleAssembly(sessionRecordingAssemblyRecords(options));
+    this.selectedModuleAssemblyRecords = validateModuleAssembly(sessionRecordingAssemblyRecords(options));
   }
 
   compose(onRollback?: (rollback: Promise<void>) => void): AgentSessionRuntimeResources {
@@ -132,6 +134,7 @@ export class AgentSessionRuntimeBundle {
           ? createAgentProjectSessionStorage({
               ...this.options.projectStorage,
               sessionId: this.options.sessionId,
+              observation: this.options.entityObservation,
               now: this.options.dependencies.now,
             })
           : undefined
@@ -153,6 +156,12 @@ export class AgentSessionRuntimeBundle {
           ownsProjections = true;
         }
       }
+      for (const method of ["recordSessionEvent", "recordAcceptedInput", "recordDurableMessage", "recordTurnResult"] as const) {
+        if (typeof transcript[method] !== "function") throw new TypeError(`Transcript writer requires ${method}.`);
+      }
+      this.selectedModuleAssemblyRecords = validateModuleAssembly([
+        ...sessionRecordingAssemblyRecords(this.options, transcript), ...(storage?.moduleAssemblyRecords ?? []),
+      ]);
       const eventRecorder = new AgentSessionEventRecorder(transcript, {
         restoredEntries: this.options.restoredEntries,
         uuid: this.options.dependencies.uuid,
@@ -168,7 +177,7 @@ export class AgentSessionRuntimeBundle {
       const auditRecorder = createDurablePermissionAuditRecorder(
         unwrapDurablePermissionAuditRecorder(this.options.dependencies.auditRecorder),
         eventRecorder,
-        { sessionId: this.options.sessionId },
+        { sessionId: this.options.sessionId, observation: this.options.entityObservation },
       );
       const externalPorts = createRuntimeModulePorts(this.options.config.moduleBindings, this.options.sessionId);
       const selectedContext = externalPorts.context ?? this.options.dependencies.context ?? new NullContextRuntime();
@@ -181,10 +190,12 @@ export class AgentSessionRuntimeBundle {
       const elicitation = this.options.dependencies.elicitation
         ? createDurableElicitationChannel(this.options.dependencies.elicitation, eventRecorder, {
             sessionId: this.options.sessionId,
+            observation: this.options.entityObservation,
             uuid: this.options.dependencies.uuid,
           })
         : undefined;
       const sessionScope = new AgentSessionScopeBundle({
+        observation: this.options.entityObservation,
         sessionId: this.options.sessionId,
         dependencies: this.options.dependencies,
         context,
@@ -195,6 +206,7 @@ export class AgentSessionRuntimeBundle {
         ownedInteractionReconnect: this.options.ownedInteractionReconnect,
       }).compose();
       scope = sessionScope.scope;
+      this.selectedModuleAssemblyRecords = validateModuleAssembly([...this.selectedModuleAssemblyRecords, ...sessionScope.moduleAssemblyRecords]);
       ownsScope = sessionScope.ownsScope;
       const scopedElicitation = scope.services.elicitation ?? elicitation;
       const scopedLifecycle = scope.services.lifecycle ?? this.options.dependencies.lifecycle;
@@ -455,7 +467,8 @@ async function disposeAgentSessionRuntimeResources(input: {
   }
 }
 
-function sessionRecordingAssemblyRecords(options: AgentSessionRuntimeBundleOptions): ModuleAssemblyRecord[] {
+function sessionRecordingAssemblyRecords(options: AgentSessionRuntimeBundleOptions,
+  selectedTranscript = options.transcript): ModuleAssemblyRecord[] {
   const transcriptId = "session:transcript";
   const base = {
     scope: { kind: "session" as const, id: options.sessionId },
@@ -463,15 +476,19 @@ function sessionRecordingAssemblyRecords(options: AgentSessionRuntimeBundleOptio
     requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
     owner: "AgentSessionRuntimeBundle",
     observation: {
-      tracking: "incomplete" as const, producer: "RuntimeObservation", entities: ["transcript.commit"],
-      queryScope: "session/turn/operation", gaps: "No real-provider or cross-process acceptance implied.",
+      tracking: "runtime-record" as const, producer: "SessionEntitySource/RuntimeObservation", entities: ["session.commit", "session.metadata"],
+      queryScope: "authorized session/turn/operation", gaps: "Only original saved facts are durable; lifecycle without sink and old history retain gaps.",
     },
   };
   return [{
     ...base, moduleId: "M04", instanceId: transcriptId,
     contract: "host.transcript-writer", implementationId: options.transcript
       ? "caller-owned-transcript-port" : options.storage || options.projectStorage ? "project-storage-transcript" : "InMemoryTranscriptWriter",
-    provides: [{ port: "transcript", version: "1", methods: ["recordSessionEvent", "recordAcceptedInput", "recordDurableMessage", "recordTurnResult"], capabilities: [] }],
+    provides: [{ port: "transcript", version: "1", methods: ["recordSessionEvent", "recordAcceptedInput", "recordDurableMessage", "recordTurnResult",
+      ...["recordSessionMetadata", "recordFileHistorySnapshot", "queryCommitEntries", "queryInvocationAccounting", "close"]
+        .filter(method => selectedTranscript && typeof Reflect.get(selectedTranscript, method) === "function")],
+      capabilities: ["recordSessionMetadata", "recordFileHistorySnapshot", "queryCommitEntries", "queryInvocationAccounting", "close"]
+        .filter(method => selectedTranscript && typeof Reflect.get(selectedTranscript, method) === "function") }],
     requires: [],
     state: [{ entity: "session.transcript", field: "events", kind: "authority", source: "Host Transcript", revision: "entryId/sequence", persistenceOwner: "selected transcript backend" }],
     lifecycle: {
@@ -485,6 +502,8 @@ function sessionRecordingAssemblyRecords(options: AgentSessionRuntimeBundleOptio
     contract: "host.session-metadata", implementationId: "SessionMetadataStore",
     provides: [{ port: "metadata", version: "1", methods: ["record", "reappendTail", "getSnapshot"], capabilities: ["serialized-tail"] }],
     requires: [{ providerId: transcriptId, port: "transcript", version: "1", methods: ["recordSessionEvent"] }],
+    optionalCapabilities: [{ providerId: transcriptId, port: "transcript", capability: "recordSessionMetadata",
+      defaultBehavior: "Metadata commands explicitly reject if the selected writer lacks metadata append; replay queries remain read-only." }],
     state: [{ entity: "session.metadata", field: "snapshot", kind: "projection", source: "session_metadata entries", revision: "serialized owner tail", persistenceOwner: "Host Transcript" }],
     lifecycle: {
       activate: "Create metadata owner after transcript selection.", ready: "Seed from the validated replay projection.",

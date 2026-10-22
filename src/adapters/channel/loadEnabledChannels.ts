@@ -125,6 +125,7 @@ export async function loadEnabledChannels(
 ): Promise<ChannelAdapter[]> {
   if (!adapters) return [];
   const channels: ChannelAdapter[] = [];
+  const failures: Error[] = [];
 
   for (const [key, loader] of Object.entries(CHANNEL_LOADERS)) {
     const cfg = (adapters as Record<string, unknown>)[key] as PilotPlatformAdapterConfig | undefined;
@@ -134,9 +135,10 @@ export async function loadEnabledChannels(
       channels.push(await loader(cfg, options));
     } catch (e) {
       logCaughtError("adapters/channel/loadEnabledChannels.loadEnabledChannels:134", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {});
-
+      failures.push(new Error(`Enabled channel ${key} failed to load.`, { cause: e }));
     }
   }
 
+  if (failures.length) throw new AggregateError(failures, "Enabled channel loading failed.");
   return channels;
 }

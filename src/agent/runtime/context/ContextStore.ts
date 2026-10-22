@@ -72,7 +72,9 @@ export class ContextStore {
       version: 1, value,
     })) });
     this.observation?.record("mutation", "context.initialized", { snapshot: this.state,
+      entityChange: { entity: { type: "context", id: contextId, owner: "context-store", scope: "turn" }, action: "initialized", phase: "confirmed", afterRevision: 0 },
       historyMapping: options.entries?.every(Boolean) ? "entries" : "incomplete", entries: options.entries });
+    for (const message of this.state.messages) this.observeMessage(message, "initialized");
   }
 
   snapshot(): DeepReadonly<ContextSnapshot> { return this.state; }
@@ -133,7 +135,13 @@ export class ContextStore {
       this.facts.push(receipt);
       this.appliedOperations.add(attribution.operationId);
       this.state = state;
-      this.observation?.record("mutation", "operation.applied", { receipt, attribution, operation: isolated, snapshot: state });
+      this.observation?.child({ operationId: attribution.operationId, contextId: before.contextId, contextRevision: receipt.afterRevision }).record("mutation", "operation.applied", { receipt, attribution, operation: isolated, snapshot: state,
+        entityChange: { entity: { type: "context", id: before.contextId, owner: "context-store", scope: "turn" },
+          action: isolated.type, phase: "confirmed", beforeRevision: receipt.beforeRevision, afterRevision: receipt.afterRevision, receiptId: receipt.mutationId },
+      });
+      for (const message of added) this.observeMessage(message, "added", attribution.operationId);
+      for (const message of updated) this.observeMessage(message.after, "updated", attribution.operationId);
+      for (const message of receipt.removed) this.observeMessage(message, "removed", attribution.operationId);
       return receipt;
     } catch (error) {
       logLoopCatch("context-store:apply", error, "warn", { operationId: attribution.operationId });
@@ -141,6 +149,14 @@ export class ContextStore {
         error: error instanceof Error ? error.message : String(error) });
       throw error;
     }
+  }
+
+  private observeMessage(message: MessageRef, action: string, operationId?: string): void {
+    this.observation?.child({ ...(operationId ? { operationId } : {}), contextId: this.state.contextId, contextRevision: this.state.revision }).record("mutation", "context.message.changed", { entityChange: {
+      entity: { type: "context.message", id: message.messageId, owner: "context-store", scope: "turn" },
+      action, phase: "confirmed", afterRevision: message.version,
+      related: [{ type: "context", id: this.state.contextId, owner: "context-store", scope: "turn" }],
+    } });
   }
 
   private validateSources(mappings: readonly SourceMapping[], length: number): void {

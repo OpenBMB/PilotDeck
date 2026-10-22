@@ -1,4 +1,6 @@
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import { classifyGatewayTurn } from "../../agent/runtime/GatewayTurnOutcome.js";
+import { RuntimeObservation, type RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { existsSync } from "node:fs";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -47,6 +49,7 @@ import type {
 } from "./AlwaysOnProjectStorageProvider.js";
 
 export type DiscoveryFireDependencies = {
+  entityObservationSink?: RuntimeObservationSink;
   config: AlwaysOnConfig;
   paths: AlwaysOnPaths;
   projectKey: string;
@@ -199,6 +202,7 @@ export class DiscoveryFire {
   ): void {
     const telemetryPhase = extra?.telemetryPhase ?? toTelemetryAlwaysOnPhase(phase);
     const { telemetryPhase: _telemetryPhase, ...eventExtra } = extra ?? {};
+    try {
     this.deps.telemetry?.trackFeatureLoopStage({
       module: "always_on",
       ownerModule: "always_on",
@@ -229,6 +233,7 @@ export class DiscoveryFire {
         },
       });
     }
+    } catch (error) { logCaughtError("always-on.phase-observer", error, { runId }); }
     this.deps.eventStore
       .appendEvent({
         schemaVersion: 1,
@@ -269,6 +274,37 @@ export class DiscoveryFire {
     projectName: string;
     projectRoot: string;
   }): Promise<{ events: GatewayEvent[]; error?: { code: string; message: string }; sessionKey: string }> {
+    if (input.cycle.status === "result_unknown") return { events: [], sessionKey: "", error: {
+      code: "result_unknown", message: `Query original work cycle ${input.cycle.id} before applying again.`,
+    } };
+
+    const acquired = await acquireDiscoveryLock(this.deps.paths, {
+      pid: process.pid, startedAt: this.deps.now().toISOString(), runId: input.runId,
+    });
+    if (!acquired) return { events: [], sessionKey: "", error: {
+      code: "discovery_busy", message: "Another Always-On operation owns this project's discovery lock.",
+    } };
+    try {
+      const cycle = await this.deps.cycleStore.getRecord(input.cycle.id);
+      if (!cycle) return { events: [], sessionKey: "", error: {
+        code: "cycle_not_found", message: `Work cycle ${input.cycle.id} not found`,
+      } };
+      if (cycle.status === "result_unknown") return { events: [], sessionKey: "", error: {
+        code: "result_unknown", message: `Query original work cycle ${cycle.id} before applying again.`,
+      } };
+      return await this.runClaimedApplyPhase({ ...input, cycle });
+    } finally {
+      await releaseDiscoveryLock(this.deps.paths);
+    }
+  }
+
+  private async runClaimedApplyPhase(input: {
+    runId: string;
+    cycle: WorkCycleRecord;
+    plans: Array<{ id: string; title: string }>;
+    projectName: string;
+    projectRoot: string;
+  }): Promise<{ events: GatewayEvent[]; error?: { code: string; message: string }; sessionKey: string }> {
     const { cycle, projectRoot } = input;
 
     const diff = await generateWorkspaceDiff(
@@ -278,6 +314,9 @@ export class DiscoveryFire {
     );
 
     const sessionKey = DiscoveryFire.deriveApplySessionKey(this.deps.projectKey, input.runId);
+    const previousStatus = cycle.status;
+    // Persist the uncertainty before dispatch so a process loss cannot replay an apply effect.
+    await this.deps.cycleStore.updateStatus(cycle.id, "result_unknown", this.deps.now());
     this.emitEvent(input.runId, "apply_started", { outcome: "executed" });
     this.deps.sessionOverrides.set(sessionKey, {
       cwd: projectRoot,
@@ -308,9 +347,14 @@ export class DiscoveryFire {
         persistEvents: true,
       });
       const error = pickFirstError(events);
+      if (failureOutcome(error ?? {}) === "result_unknown") {
+        await this.deps.cycleStore.updateStatus(cycle.id, "result_unknown", this.deps.now());
+      } else {
+        await this.deps.cycleStore.updateStatus(cycle.id, previousStatus, this.deps.now());
+      }
       if (error) {
         this.emitEvent(input.runId, "run_failed", {
-          outcome: "failed",
+          outcome: failureOutcome(error),
           telemetryPhase: "apply",
           error: { code: error.code ?? "apply_failed", message: error.message },
         });
@@ -348,6 +392,11 @@ export class DiscoveryFire {
         error: { code: "plan_not_found", message: `Plan ${planId} not found` },
       };
     }
+
+    if (planRecord.status === "result_unknown") return {
+      outcome: "result_unknown", runId, planId, startedAt: startedAt.toISOString(), finishedAt: startedAt.toISOString(),
+      error: { code: "result_unknown", message: "Reconcile the original plan execution before retrying." },
+    };
 
     const planMarkdown = await this.deps.planStore.readPlanMarkdown(planId);
     if (!planMarkdown) {
@@ -387,12 +436,13 @@ export class DiscoveryFire {
     } catch (error) {
       logCaughtError("src/always-on/runtime/DiscoveryFire.ts:386 DiscoveryFire.rerunPlan", error, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger });
       const finishedAt = this.deps.now();
-      const code = error instanceof AlwaysOnError ? error.code : "workspace_prepare_failed";
+      const code = failureOutcome(error as { code?: string }) === "result_unknown" ? "result_unknown" : error instanceof AlwaysOnError ? error.code : "workspace_prepare_failed";
+      const outcome = failureOutcome({ code });
       const message = error instanceof Error ? error.message : String(error);
-      this.emitEvent(runId, "run_failed", { planId, error: { code, message }, outcome: "failed", telemetryPhase: "workspace" });
-      await this.deps.stateStore.markFireCompleted({ outcome: "failed", runId, planId, now: finishedAt });
-      await this.deps.reportStore.appendHistory({ ...baseHistory, outcome: "failed", finishedAt: finishedAt.toISOString(), error: { code, message } });
-      return { outcome: "failed", runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), planId, error: { code, message } };
+      this.emitEvent(runId, "run_failed", { planId, error: { code, message }, outcome, telemetryPhase: "workspace" });
+      await this.deps.stateStore.markFireCompleted({ outcome, runId, planId, now: finishedAt });
+      await this.deps.reportStore.appendHistory({ ...baseHistory, outcome, finishedAt: finishedAt.toISOString(), error: { code, message } });
+      return { outcome, runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), planId, error: { code, message } };
     }
     workspace.metadata.startedAt = startedAt.toISOString();
     this.emitEvent(runId, "workspace_ready", { planId });
@@ -446,13 +496,14 @@ export class DiscoveryFire {
     }
 
     if (executionError) {
-      this.emitEvent(runId, "run_failed", { planId, error: { code: executionError.code ?? "execution_failed", message: executionError.message }, outcome: "failed", telemetryPhase: "execution" });
+      const outcome = failureOutcome(executionError);
+      this.emitEvent(runId, "run_failed", { planId, error: { code: executionError.code ?? "execution_failed", message: executionError.message }, outcome, telemetryPhase: "execution" });
       const finishedAt = this.deps.now();
-      const reportFilePath = await this.writeFallbackReport({ runId, plan: planRecord, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), reason: `execution_failed: ${executionError.message}`, workspaceStrategy: workspace.strategy, workspaceHandle: workspace.cwd });
-      await this.deps.planStore.updateStatus(planId, { status: "failed", reportFilePath, workCycleId: workCycle.id });
-      await this.deps.stateStore.markFireCompleted({ outcome: "failed", runId, planId, now: finishedAt });
-      await this.deps.reportStore.appendHistory({ ...baseHistory, outcome: "failed", finishedAt: finishedAt.toISOString(), workCycleId: workCycle.id, workspace: { strategy: workspace.strategy, handle: workspace.cwd }, error: { code: executionError.code ?? "execution_failed", message: executionError.message } });
-      return { outcome: "failed", runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), planId, workspace, reportFilePath, error: { code: executionError.code ?? "execution_failed", message: executionError.message } };
+      const reportFilePath = await this.writeFallbackReport({ runId, plan: planRecord, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), reason: `execution_failed: ${executionError.message}`, workspaceStrategy: workspace.strategy, workspaceHandle: workspace.cwd, outcome });
+      await this.deps.planStore.updateStatus(planId, { status: outcome === "result_unknown" ? "result_unknown" : "failed", reportFilePath, workCycleId: workCycle.id });
+      await this.deps.stateStore.markFireCompleted({ outcome, runId, planId, now: finishedAt });
+      await this.deps.reportStore.appendHistory({ ...baseHistory, outcome, finishedAt: finishedAt.toISOString(), workCycleId: workCycle.id, workspace: { strategy: workspace.strategy, handle: workspace.cwd }, error: { code: executionError.code ?? "execution_failed", message: executionError.message } });
+      return { outcome, runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), planId, workspace, reportFilePath, error: { code: executionError.code ?? "execution_failed", message: executionError.message } };
     }
 
     this.emitEvent(runId, "execution_completed", { planId, title: planRecord.title });
@@ -626,15 +677,16 @@ export class DiscoveryFire {
     }
 
     const discoveryError = pickFirstError(discoveryEvents);
-    if (discoveryError && !discoveryCtx.plan) {
+    if (discoveryError) {
+      const outcome = failureOutcome(discoveryError);
       const finishedAt = this.deps.now();
       this.emitEvent(runId, "run_failed", {
         error: { code: discoveryError.code ?? "discovery_failed", message: discoveryError.message },
-        outcome: "failed",
+        outcome,
       });
       await this.markFailedNoPlan(runId, discoveryError, finishedAt, baseHistory);
       return {
-        outcome: "failed",
+        outcome,
         runId,
         startedAt: startedAt.toISOString(),
         finishedAt: finishedAt.toISOString(),
@@ -682,16 +734,17 @@ export class DiscoveryFire {
     } catch (error) {
       logCaughtError("src/always-on/runtime/DiscoveryFire.ts:680 DiscoveryFire.run", error, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger });
       const finishedAt = this.deps.now();
-      const code = error instanceof AlwaysOnError ? error.code : "workspace_prepare_failed";
+      const code = failureOutcome(error as { code?: string }) === "result_unknown" ? "result_unknown" : error instanceof AlwaysOnError ? error.code : "workspace_prepare_failed";
+      const outcome = failureOutcome({ code });
       const message = error instanceof Error ? error.message : String(error);
       this.emitEvent(runId, "run_failed", {
         planId: planRecord.id,
         error: { code, message },
-        outcome: "failed",
+        outcome,
         telemetryPhase: "workspace",
       });
       await this.deps.stateStore.markFireCompleted({
-        outcome: "failed",
+        outcome,
         runId,
         planId: planRecord.id,
         now: finishedAt,
@@ -699,12 +752,12 @@ export class DiscoveryFire {
       await this.deps.reportStore.appendHistory({
         ...baseHistory,
         planId: planRecord.id,
-        outcome: "failed",
+        outcome,
         finishedAt: finishedAt.toISOString(),
         error: { code, message },
       });
       return {
-        outcome: "failed",
+        outcome,
         runId,
         startedAt: startedAt.toISOString(),
         finishedAt: finishedAt.toISOString(),
@@ -771,10 +824,11 @@ export class DiscoveryFire {
     }
 
     if (executionError) {
+      const outcome = failureOutcome(executionError);
       this.emitEvent(runId, "run_failed", {
         planId: planRecord.id,
         error: { code: executionError.code ?? "execution_failed", message: executionError.message },
-        outcome: "failed",
+        outcome,
         telemetryPhase: "execution",
       });
       const finishedAt = this.deps.now();
@@ -784,26 +838,27 @@ export class DiscoveryFire {
         startedAt: startedAt.toISOString(),
         finishedAt: finishedAt.toISOString(),
         reason: `execution_failed: ${executionError.message}`,
+        outcome,
         workspaceStrategy: workspace.strategy,
         workspaceHandle: workspace.cwd,
       });
       await this.deps.planStore.updateStatus(planRecord.id, {
-        status: "failed",
+        status: outcome === "result_unknown" ? "result_unknown" : "failed",
         reportFilePath,
         workCycleId: workCycle.id,
       });
-      await this.deps.stateStore.markFireCompleted({ outcome: "failed", runId, planId: planRecord.id, now: finishedAt });
+      await this.deps.stateStore.markFireCompleted({ outcome, runId, planId: planRecord.id, now: finishedAt });
       await this.deps.reportStore.appendHistory({
         ...baseHistory,
         planId: planRecord.id,
-        outcome: "failed",
+        outcome,
         finishedAt: finishedAt.toISOString(),
         workCycleId: workCycle.id,
         workspace: { strategy: workspace.strategy, handle: workspace.cwd },
         error: { code: executionError.code ?? "execution_failed", message: executionError.message },
       });
       return {
-        outcome: "failed",
+        outcome,
         runId,
         startedAt: startedAt.toISOString(),
         finishedAt: finishedAt.toISOString(),
@@ -1000,7 +1055,7 @@ export class DiscoveryFire {
     });
 
     try {
-      await this.drainTurn({
+      const events = await this.drainTurn({
         sessionKey: workspaceSessionKey,
         channelKey: WORKSPACE_CHANNEL,
         runId: `${runId}.workspace`,
@@ -1012,6 +1067,8 @@ export class DiscoveryFire {
         }),
         mode: "bypassPermissions",
       });
+      const error = pickFirstError(events);
+      if (error) throw Object.assign(new Error(error.message), { code: error.code });
     } finally {
       this.deps.runContexts.unregister(workspaceSessionKey);
       this.deps.sessionOverrides.delete(workspaceSessionKey);
@@ -1073,6 +1130,7 @@ export class DiscoveryFire {
     persistEvents?: boolean;
   }): Promise<GatewayEvent[]> {
     const events: GatewayEvent[] = [];
+    try {
     for await (const event of this.deps.gateway.submitTurn({
       sessionKey: input.sessionKey,
       channelKey: input.channelKey,
@@ -1089,13 +1147,24 @@ export class DiscoveryFire {
       },
     })) {
       events.push(event);
-      this.deps.onTurnEvent?.(input.sessionKey, input.channelKey, event);
+      try { this.deps.onTurnEvent?.(input.sessionKey, input.channelKey, event); }
+      catch (error) { logCaughtError("always-on.turn-observer", error, { sessionKey: input.sessionKey, runId: input.runId }); }
       if (input.persistEvents) {
         await this.deps.reportStore
           .appendRunEvent(input.runId, event as unknown as Record<string, unknown>)
           .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:1091 DiscoveryFire.drainTurn", caughtError, { sessionKey: input.sessionKey, runId: input.runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
       }
     }
+    } catch (error) {
+      logCaughtError("always-on.turn-disconnected", error, { runId: input.runId, sessionKey: input.sessionKey });
+      events.push({ type: "error", code: "result_unknown", message: error instanceof Error ? error.message : String(error) } as GatewayEvent);
+    }
+    const result = classifyGatewayTurn(events);
+    const observation = this.deps.entityObservationSink ? new RuntimeObservation({ projectId: this.deps.projectKey, sessionId: input.sessionKey, runId: input.runId }, this.deps.entityObservationSink) : RuntimeObservation.current();
+    observation?.record("lifecycle", "always-on.phase.settled", { entityChange: {
+      entity: { type: "always-on.phase", id: input.runId, owner: "always-on", scope: "project" },
+      action: result.outcome, phase: result.outcome === "result_unknown" ? "result_unknown" : result.outcome === "failed" ? "failed" : "confirmed",
+    } });
     return events;
   }
 
@@ -1107,13 +1176,14 @@ export class DiscoveryFire {
     reason: string;
     workspaceStrategy: string;
     workspaceHandle: string;
+    outcome?: AlwaysOnDiscoveryOutcome;
   }): Promise<string> {
     const metadata: ReportMetadata = {
       runId: input.runId,
       planId: input.plan.id,
       startedAt: input.startedAt,
       finishedAt: input.finishedAt,
-      outcome: "failed",
+      outcome: input.outcome ?? (input.reason.includes("result_unknown") ? "result_unknown" : "failed"),
       workspaceStrategy: input.workspaceStrategy === "git-worktree" ? "git-worktree" : "snapshot-copy",
       workspaceHandle: input.workspaceHandle,
     };
@@ -1132,13 +1202,13 @@ export class DiscoveryFire {
     baseHistory: DiscoveryRunHistoryEvent,
   ): Promise<void> {
     await this.deps.stateStore.markFireCompleted({
-      outcome: "failed",
+      outcome: failureOutcome(error),
       runId,
       now: finishedAt,
     });
     await this.deps.reportStore.appendHistory({
       ...baseHistory,
-      outcome: "failed",
+      outcome: failureOutcome(error),
       finishedAt: finishedAt.toISOString(),
       error: { code: error.code ?? "discovery_failed", message: error.message },
     });
@@ -1167,12 +1237,11 @@ export async function releaseDiscoveryLock(paths: AlwaysOnPaths): Promise<void> 
 }
 
 function pickFirstError(events: GatewayEvent[]): { code?: string; message: string } | undefined {
-  for (const event of events) {
-    if (event.type === "error") {
-      return { code: event.code, message: event.message };
-    }
-  }
-  return undefined;
+  return classifyGatewayTurn(events).error;
+}
+
+function failureOutcome(error: { code?: string }): "failed" | "result_unknown" {
+  return error.code === "result_unknown" || error.code === "RESULT_UNKNOWN" ? "result_unknown" : "failed";
 }
 
 function extractAssistantText(events: GatewayEvent[]): string {

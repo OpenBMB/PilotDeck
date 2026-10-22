@@ -6,6 +6,7 @@
  * Session、权限判定、文件 checkpoint 和持久化由宿主负责；内核通过能力端口协调这些行为。
  */
 import { isDeepStrictEqual } from "node:util";
+import { constructionScope, domainModuleAssembly } from "../runtime/DomainModuleAssembly.js";
 import {
   createFinishReasonStatus,
   createMaxTurnsStatus,
@@ -85,6 +86,7 @@ export type AgentLoopRunResult = {
  * runOrdered 持有工作消息窗口；插件实例各自持有本次提交的策略状态。
  */
 export class AgentLoop {
+  readonly moduleAssembly;
   private readonly tools: ToolExecution;
   private readonly toolContextBuilder: ToolContextPort;
   private readonly eventPump: AgentEventPump;
@@ -100,6 +102,14 @@ export class AgentLoop {
     private readonly plugins: readonly LoopPlugin[] = [],
     private pluginState: LoopPluginState = {},
   ) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "AgentLoop", implementation: this, scope: constructionScope(), methods: ["run"],
+      dependencies: [{ port: "ModelInvokerPort", value: capabilities.model.execution, methods: ["prepare", "stream"] },
+        { port: "ToolPort", value: capabilities.toolExecution, methods: ["list", "executeAll"] },
+        { port: "ContextRuntime", value: capabilities.context, methods: ["prepareForModel"] },
+        { port: "RequestPolicyPort", value: capabilities.requestPolicy, methods: ["prepare", "finalize"] },
+        { port: "ToolContextPort", value: capabilities.toolContext, methods: ["build"] }],
+      state: [{ entity: "loop", field: "plugin-state", kind: "ephemeral", source: "accepted plugin state candidates", revision: "turn boundary", persistenceOwner: "host checkpoint owner" }], entities: [],
+      lifecycle: { activate: "constructor", ready: "structural capabilities checked before execution helpers", stopAccepting: "owning runner", drain: "generator return/finally", dispose: "borrowed ports retained by host", rollback: "constructor acquires no external resources" } });
     this.pluginState = structuredClone(pluginState);
     this.capabilities = capabilities;
     this.eventPump = new AgentEventPump(capabilities.events);

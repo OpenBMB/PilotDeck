@@ -126,7 +126,8 @@ function buildAgentSession(
     const agentLoopFactory = options.agentLoopFactory ?? options.dependencies.agentLoopFactory ?? createAgentLoopDeploymentFactory(
       resolveAgentLoopDeploymentProfile({ env: process.env, cwd: options.config.cwd }),
     );
-    const runtimeResources = new AgentSessionRuntimeBundle({ ...options, agentLoopFactory }).compose(onRollback);
+    const runtimeResources = new AgentSessionRuntimeBundle({ ...options,
+      entityObservation: options.entityObservation ?? options.handleObservation, agentLoopFactory }).compose(onRollback);
     resources = runtimeResources;
     const { context, dependencies, eventRecorder, projections, scope, storage, transcript, sidecarModules, sidecarTransportContext } = runtimeResources;
     const restoredEntries = options.restoredEntries ?? [];

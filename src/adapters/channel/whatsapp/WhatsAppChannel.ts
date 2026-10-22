@@ -61,7 +61,7 @@ export class WhatsAppChannel implements ChannelAdapter {
 
     if (!this.bridgePath) {
       this.logger?.error?.("whatsapp: bridgePath / WHATSAPP_BRIDGE_PATH is required");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.pollAbort = new AbortController();
@@ -96,7 +96,7 @@ export class WhatsAppChannel implements ChannelAdapter {
       if (!ready) {
         await this.cleanupChild();
         this.logger?.error?.("whatsapp: bridge HTTP did not become ready");
-        return { stop: async () => undefined };
+        return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
       }
 
       this.running = true;
@@ -107,7 +107,7 @@ export class WhatsAppChannel implements ChannelAdapter {
       logCaughtError("adapters/channel/whatsapp/WhatsAppChannel.WhatsAppChannel.start:105", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
       await this.cleanupChild();
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {

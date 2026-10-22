@@ -1,6 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { isDeepStrictEqual } from "node:util";
 import { logLoopCatch } from "../../agent/loop/catchLogging.js";
 import { PortableSopRuntimeClient, PortableSopRuntimeError, projectRuntimeState, type PortableSopState, type PortableSopReceipt } from "./PortableSopRuntimeClient.js";
@@ -428,6 +429,10 @@ export class SopStateStore {
     try {
       await writeFile(temporary, `${JSON.stringify(value)}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
       await rename(temporary, target);
+      RuntimeObservation.current()?.child({ sessionId: value.sessionId }).record("mutation", "sop.state.persisted", { entityChange: {
+        entity: { type: "sop.session", id: value.sessionId, owner: "sop-state-store", scope: "session" },
+        action: value.state.status ?? "initialized", phase: value.resumeIntent ? "result_unknown" : "confirmed", afterRevision: value.revision,
+      } });
     } catch (error) {
       logLoopCatch("sop-state:write", error, "error", { sessionId: value.sessionId });
       throw new Error(`Failed to persist StaffDeck SOP state for '${value.sessionId}': ${messageOf(error)}`);

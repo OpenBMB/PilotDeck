@@ -46,7 +46,7 @@ export type DiscoveryPlanStorePort = Pick<
 /** Durable work-cycle operations used by scheduler, runtime, and workspace flow. */
 export type WorkCycleStorePort = Pick<
   WorkCycleStore,
-  "getRecord" | "create" | "addPlan"
+  "getRecord" | "create" | "addPlan" | "updateStatus"
 >;
 
 /** Durable report operations used by turn projection and report-tool consumers. */

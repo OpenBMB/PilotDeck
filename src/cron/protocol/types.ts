@@ -21,7 +21,7 @@ export type CronCreateSchedule =
 
 export type CronSchedule = CronCreateSchedule;
 
-export type CronTaskStatus = "scheduled" | "running";
+export type CronTaskStatus = "scheduled" | "running" | "result_unknown";
 
 export type CronTask = {
   schemaVersion: 1;
@@ -62,7 +62,7 @@ export type CronResultDelivery = {
 
 export type CronResultDeliveryHandler = (delivery: CronResultDelivery) => Promise<void> | void;
 
-export type CronRunOutcome = "completed" | "failed" | "aborted" | "stopped";
+export type CronRunOutcome = "completed" | "failed" | "aborted" | "stopped" | "result_unknown";
 
 export type CronRunRecord = {
   schemaVersion: 1;
@@ -158,7 +158,7 @@ export type CronRunNowResult = {
   taskId?: string;
 };
 
-export type CronRunOutcomeStatus = "completed" | "failed" | "running";
+export type CronRunOutcomeStatus = "completed" | "failed" | "running" | "result_unknown";
 
 /**
  * Map a gateway `CronRunOutcome` (+ finishedAt presence) to a
@@ -169,7 +169,8 @@ export function mapCronRunOutcome(
   outcome: CronRunOutcome | undefined | null,
   finishedAt: string | undefined | null,
 ): CronRunOutcomeStatus {
-  if (!outcome) return finishedAt ? "completed" : "running";
+  if (!outcome) return finishedAt ? "result_unknown" : "running";
+  if (outcome === "result_unknown") return "result_unknown";
   if (outcome === "completed") return "completed";
   if (outcome === "failed" || outcome === "aborted" || outcome === "stopped") return "failed";
   return "completed";

@@ -75,7 +75,7 @@ export class ApiServerChannel implements ChannelAdapter {
       logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.start:73", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
       this.server = null;
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {

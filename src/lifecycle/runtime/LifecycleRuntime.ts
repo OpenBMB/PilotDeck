@@ -8,9 +8,15 @@ import type {
 import { copyHookExecutionIdentity, createHookInput } from "../../extension/hooks/protocol/input.js";
 import type { LifecycleDispatchInput, LifecycleDispatchResult } from "../protocol/payloads.js";
 import { emptyLifecycleDispatchResult } from "../protocol/payloads.js";
+import { constructionScope, domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 
 export class LifecycleRuntime {
-  constructor(private readonly hooks = new HookRuntime()) {}
+  readonly moduleAssembly;
+  constructor(private readonly hooks = new HookRuntime()) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "LifecycleRuntime", implementation: this, scope: constructionScope(), methods: ["dispatch", "dispose"],
+      dependencies: [{ port: "HookRuntime", value: hooks, methods: ["run", "dispose"] }], state: [], entities: [],
+      lifecycle: { activate: "constructor", ready: "borrowed HookRuntime validated", stopAccepting: "HookRuntime disposal", drain: "HookRuntime disposal", dispose: "original HookRuntime disposal", rollback: "no additional resources" } });
+  }
 
   dispose(): Promise<void> {
     return this.hooks.dispose();

@@ -32,6 +32,7 @@ export async function listWebProjects(
     projectIds = await readdir(projectsDir);
   } catch (caughtError) {
     logCaughtError("web/server/listProjects.listWebProjects:32", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
+    if ((caughtError as NodeJS.ErrnoException)?.code !== "ENOENT") throw caughtError;
     projectIds = [];
   }
 
@@ -193,7 +194,7 @@ async function summarizeProject(
     lastActivity = sessions[0]?.lastModified;
   } catch (caughtError) {
     logCaughtError("web/server/listProjects.summarizeProject:186", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
-    sessionCount = 0;
+    throw caughtError;
   }
   return {
     projectKey: projectRoot,

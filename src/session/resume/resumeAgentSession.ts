@@ -15,6 +15,7 @@ import {
   type AgentProjectSessionStorage,
   type AgentProjectSessionStorageOptions,
   validateAgentProjectSessionLoadResult,
+  validateAgentProjectSessionRecovery,
   type ProjectSessionLoadScope,
 } from "../storage/ProjectSessionStorage.js";
 import { replayTranscriptEntries } from "../transcript/TranscriptReplay.js";
@@ -68,18 +69,21 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
   const storage = options.storage ?? (options.__storageFactory ?? createAgentProjectSessionStorage)({
     ...requireProjectStorage(options.projectStorage),
     sessionId: options.sessionId,
+    observation: options.entityObservation ?? options.handleObservation,
     now: options.dependencies.now,
   });
   let handle: AgentHandle | undefined;
   try {
     const readResult = await storage.restore();
-    if (options.requireExisting) {
-      if (options.requireExisting.sessionId !== options.sessionId) throw new Error("Session load identity must match the resumed session.");
-      const admission = validateAgentProjectSessionLoadResult(readResult, storage.transcript, options.requireExisting);
-      if (!admission.canContinue) {
-        throw Object.assign(new Error("Session history contains unresolved execution; continuation requires explicit resolution."),
-          { code: "session_execution_unresolved", unresolved: admission.unresolved });
-      }
+    if (options.requireExisting && options.requireExisting.sessionId !== options.sessionId) {
+      throw new Error("Session load identity must match the resumed session.");
+    }
+    const admission = options.requireExisting
+      ? validateAgentProjectSessionLoadResult(readResult, storage.transcript, options.requireExisting)
+      : validateAgentProjectSessionRecovery(readResult, storage.transcript, options.sessionId);
+    if (!admission.canContinue) {
+      throw Object.assign(new Error("Session history contains unresolved execution; continuation requires explicit resolution."),
+        { code: "session_execution_unresolved", unresolved: admission.unresolved });
     }
 
     const replay = replayTranscriptEntries(readResult.entries);

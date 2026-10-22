@@ -62,7 +62,7 @@ export class SmsChannel implements ChannelAdapter {
 
     if (!twilioFactory) {
       this.logger?.error?.("sms: twilio not installed; run `npm install twilio`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.accountSid = String(this.extra.accountSid ?? process.env.TWILIO_ACCOUNT_SID ?? "");
@@ -77,7 +77,7 @@ export class SmsChannel implements ChannelAdapter {
 
     if (!this.accountSid || !this.authToken || !this.fromNumber) {
       this.logger?.error?.("sms: missing config; need TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_PHONE_NUMBER");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -85,7 +85,7 @@ export class SmsChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.start:83", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -107,7 +107,7 @@ export class SmsChannel implements ChannelAdapter {
       logCaughtError("adapters/channel/sms/SmsChannel.SmsChannel.start:103", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
       this.server = null;
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {

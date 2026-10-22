@@ -58,11 +58,11 @@ export class MattermostChannel implements ChannelAdapter {
 
     if (!this.serverUrl || !this.token) {
       this.logger?.error?.("mattermost: serverUrl and token are required (MATTERMOST_URL, MATTERMOST_TOKEN)");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!WebSocketImpl) {
       this.logger?.error?.("mattermost: WebSocket implementation unavailable; run `npm install ws`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.apiBase = this.serverUrl.replace(/\/$/, "");
@@ -73,7 +73,7 @@ export class MattermostChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/mattermost/MattermostChannel.MattermostChannel.start:71", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.closed = false;

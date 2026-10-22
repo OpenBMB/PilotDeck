@@ -227,7 +227,8 @@ export function createExitPlanModeTool(): PilotDeckToolDefinition<ExitPlanModeIn
         );
       }
       const request: PilotDeckElicitationRequest = {
-        toolCallId: context.turnId,
+        turnId: context.turnId,
+        toolCallId: context.currentToolCallId ?? context.turnId,
         toolName: "exit_plan_mode",
         previewFormat: "markdown",
         questions: [

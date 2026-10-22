@@ -195,7 +195,7 @@ export class ToolRegistry {
   clone(): ToolRegistry {
     this.assertActive("clone a tool registry");
     const copy = new ToolRegistry();
-    for (const tool of this.list()) {
+    for (const tool of this.listAll()) {
       copy.register(tool);
     }
     for (const { diagnostic, aliases } of this.listUnavailableEntries()) {
@@ -235,6 +235,15 @@ export class ToolRegistry {
     const existing = this.toolsByName.get(tool.name);
     if (!existing) {
       throw new Error(`Tool ${tool.name} is not registered — cannot replace.`);
+    }
+    for (const alias of tool.aliases ?? []) {
+      if (this.toolsByName.has(alias) && alias !== existing.name) {
+        throw new Error(`Alias ${alias} conflicts with an existing tool name.`);
+      }
+      const owner = this.aliases.get(alias);
+      if (owner !== undefined && owner !== existing.name) {
+        throw new Error(`Alias ${alias} is already registered.`);
+      }
     }
     this.removeLocalTool(existing);
     this.toolsByName.set(tool.name, tool);

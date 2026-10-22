@@ -1,5 +1,7 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.js";
+import { validatePortAssembly } from "../composition/portAssembly.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 import { createStoredRuntimeObservation } from "../agent/runtime/observation/TraceStore.js";
 import { createEntityQuery, type EntityQueryAuthorizer } from "../composition/entityQuery.js";
 import { createSessionEntitySource } from "../session/events/SessionEntitySource.js";
@@ -196,6 +198,8 @@ import {
 export type CreateLocalGatewayOptions = {
   /** Host authorization for entity queries outside the boot project. Never a wire callback. */
   entityQueryAuthorizer?: EntityQueryAuthorizer;
+  /** Original process-local store shared with host-owned automation producers. */
+  entityStore?: RuntimeEntityStore;
   projectRoot?: string;
   pilotHome?: string;
   /** Injected host clock for deterministic lifecycle and retention tests. */
@@ -628,7 +632,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const bootConfig = resolveLocalGatewayBootConfig(options);
   localGatewayAssemblyRecords({ ...bootConfig, runRegistry: options.runRegistry });
   options = { ...options, requiredSessionExecutionCapabilities: Object.freeze([...(options.requiredSessionExecutionCapabilities ?? [])]) };
-  const entityStore = new RuntimeEntityStore();
+  const entityStore = options.entityStore ?? new RuntimeEntityStore();
   const executionTracking = options.sessionExecutionProvider ? new SessionExecutionTracking(entityStore) : undefined;
   if (options.nativeArchiveRetentionMs !== undefined
     && (!Number.isSafeInteger(options.nativeArchiveRetentionMs) || options.nativeArchiveRetentionMs <= 0)) {
@@ -680,6 +684,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     return selectedFactory(input);
   };
   const sessionDataPlane = options.sessionDataPlane ?? createProjectSessionDataPlane({
+    projectId: projectRoot,
+    observation: new RuntimeObservation({ projectId: projectRoot }, entityStore),
     ...(options.persistenceProvider ? { persistenceProvider: options.persistenceProvider } : {}),
     ...(options.storageProvider ? { storageProvider: options.storageProvider } : {}),
     ...(options.sessionCatalog ? { catalog: options.sessionCatalog } : {}),
@@ -722,6 +728,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       ? createGatewayNativeSessionCatalog(options.nativeSessionStorage)
       : sessionDataPlane.catalog);
   const telemetryBundle = new GatewayTelemetryBundle({
+    observation: new RuntimeObservation({ projectId: projectRoot, sessionId: "$project" }, entityStore),
     env,
     pilotHome,
     telemetry: options.telemetry,
@@ -729,6 +736,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const telemetryObservers = telemetryBundle.observers;
   const telemetry = telemetryBundle.client;
   const bootResources = new LocalGatewayBootResources({
+    observation: new RuntimeObservation({ projectId: projectRoot, sessionId: "$project", operationId: randomUUID() }, entityStore),
     warn: (message, error) => console.warn(message, error),
   });
   bootResources.ownTelemetry(telemetryBundle);
@@ -932,7 +940,24 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   });
   bootResources.ownRouter(router);
   const nativeSkillManager = new SkillManager({ pilotHome, builtinSkillsRoot });
+  validatePortAssembly({ contract: "SkillManagementPort", version: "1", implementationId: "SkillManager", owner: "createLocalGateway",
+    scope: { kind: "project", id: projectRoot }, port: nativeSkillManager,
+    methods: ["list", "read", "write", "create", "delete", "import", "validate", "scan"], entities: ["skill"],
+    lifecycle: { activate: "Validate native filesystem manager before publication.", ready: "Methods available; individual path/config validation occurs on call.",
+      stopAccepting: "Gateway root seals admission.", drain: "Caller awaits original CRUD promises.", dispose: "No manager-owned background resources.", rollback: "No automatic retry or second filesystem history." },
+    gaps: "Original SkillManager files are authoritative; root projects mutation results to the shared process-local sink, not durable commit receipts." });
   const disabledSkillManager = createDisabledSkillManagementPort();
+  const observeSkillMutation = async <T>(operation: string, input: { projectKey?: string | null; scope?: string; slug?: string }, run: () => Promise<T>): Promise<T> => {
+    const trustedRoot = registry.resolve(input.projectKey ?? projectRoot).projectRoot;
+    const operationId = randomUUID();
+    const observation = new RuntimeObservation({ projectId: trustedRoot, sessionId: "$project", operationId }, entityStore);
+    const record = (phase: "started" | "confirmed" | "result_unknown") => observation.record("mutation", "skill.operation", { entityChange: {
+      entity: { type: "skill", id: `${input.scope ?? "import"}:${input.slug ?? operationId}`, owner: "SkillManagementPort", scope: "project" }, action: operation, phase,
+    } });
+    record("started");
+    try { const result = await observation.run(run); record("confirmed"); return result; }
+    catch (error) { record("result_unknown"); throw error; }
+  };
   const resolveSkillManager = (projectKey?: string | null): SkillManagementPort => {
     const skillsBinding = registry.resolve(projectKey ?? projectRoot).snapshot.config.modules?.skills;
     return isDisabledModuleBinding(skillsBinding)
@@ -944,10 +969,10 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const skillManager: SkillManagementPort = Object.freeze({
     list: (input) => resolveSkillManager(input.projectKey).list(input),
     read: (input) => resolveSkillManager(input.projectKey).read(input),
-    write: (input) => resolveSkillManager(input.projectKey).write(input),
-    create: (input) => resolveSkillManager(input.projectKey).create(input),
-    delete: (input) => resolveSkillManager(input.projectKey).delete(input),
-    import: (input) => resolveSkillManager(input.projectKey).import(input),
+    write: (input) => observeSkillMutation("write", input, () => resolveSkillManager(input.projectKey).write(input)),
+    create: (input) => observeSkillMutation("create", input, () => resolveSkillManager(input.projectKey).create(input)),
+    delete: (input) => observeSkillMutation("delete", input, () => resolveSkillManager(input.projectKey).delete(input)),
+    import: (input) => observeSkillMutation("import", input, () => resolveSkillManager(input.projectKey).import(input)),
     validate: (input) => resolveSkillManager().validate(input),
     scan: (input) => resolveSkillManager().scan(input),
   });
@@ -1787,7 +1812,9 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         allowedTools: ["structured_output", ...(call.node.tools ?? [])],
       }),
       defaultModel: scope => registry.resolve(scope).snapshot.config.agent.model,
-    }), error => console.warn("SOP v4 host:", error instanceof Error ? error.message : String(error)));
+    }), error => console.warn("SOP v4 host:", error instanceof Error ? error.message : String(error)), 32, 10000,
+    call => new RuntimeObservation({ projectId: call.scope, sessionId: `sop-v4:${call.runId}:${call.id}:${call.attempt}`,
+      runId: call.runId, operationId: call.id }, entityStore));
     ready = (async () => {
       if (v4Binding?.localRuntime?.enabled && env.PILOTDECK_SOP_MANAGED_EXTERNALLY !== "1") {
         managedSop = await startLocalSopV4({ endpoint: v4Binding.endpoint, token: token!, env,

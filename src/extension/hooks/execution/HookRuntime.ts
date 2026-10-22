@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
+import { RuntimeObservation } from "../../../agent/runtime/observation/RuntimeObservation.js";
+import { validatePortAssembly } from "../../../composition/portAssembly.js";
 import type { PilotDeckHookEffect, PilotDeckLifecycleError } from "../../../lifecycle/protocol/effects.js";
 import { matchHookMatcher } from "../config/matchHook.js";
 import { matchHookCondition } from "../config/matchHookCondition.js";
@@ -66,6 +69,14 @@ export class HookRuntime {
     private readonly callbackExecutor = new CallbackHookExecutor(),
     private readonly onAsyncHookRegistered?: AsyncHookRegistrationHandler,
   ) {
+    for (const [name, executor] of Object.entries({ commandExecutor, promptExecutor, httpExecutor, agentExecutor, callbackExecutor })) {
+      validatePortAssembly({ contract: "HookExecutor", version: "1", implementationId: name,
+        owner: "HookRuntime", scope: { kind: "session", id: `hook-runtime:${randomUUID()}` }, port: executor, methods: ["execute"],
+        lifecycle: { activate: "Select original executor before hook dispatch.", ready: "Required execute method validated.",
+          stopAccepting: "HookRuntime seals admission.", drain: "HookRuntime waits for admitted executions and async registrations.",
+          dispose: "Callback and async registry owners release their original resources.", rollback: "Caller retains injected executors; no external work starts during validation." },
+        entities: ["hook.execution"], gaps: "Original execution is observed through ambient host sink; external hook effects and pending async completion are not business receipts." });
+    }
     this.eventBus = eventBus ?? new HookExecutionEventBus();
     this.ownsEventBus = eventBus === undefined;
   }
@@ -133,6 +144,9 @@ export class HookRuntime {
     }
     const execution = copyHookExecutionIdentity(input.execution, input.hookInput);
     const admittedInput = execution ? { ...input, execution } : input;
+    const observation = RuntimeObservation.current()?.child({ sessionId: input.hookInput.sessionId,
+      ...(execution ? { turnId: execution.turnId, runId: execution.runId, parentOperationId: execution.operationId,
+        requestId: execution.requestId } : {}) });
     const previous = this.runTail;
     let release!: () => void;
     this.runTail = new Promise<void>(resolve => { release = resolve; });
@@ -143,7 +157,7 @@ export class HookRuntime {
       const context = { active: true };
       return await this.runContext.run(context, async () => {
         try {
-          return await this.runActive(admittedInput);
+          return observation ? await observation.run(() => this.runActive(admittedInput)) : await this.runActive(admittedInput);
         } finally {
           context.active = false;
         }
@@ -168,6 +182,11 @@ export class HookRuntime {
     for (const { matcher, hook } of this.matchHooks(input)) {
       if (input.signal?.aborted || this.state !== "active") break;
       const hookName = matcher.pluginName ? `${matcher.pluginName}:${hook.type}` : hook.type;
+      const invocationId = randomUUID();
+      const observation = RuntimeObservation.current()?.child({ operationId: invocationId });
+      const observe = (phase: "started" | "confirmed" | "failed" | "result_unknown", action: string) => observation?.record("lifecycle", "hook.execution", {
+        entityChange: { entity: { type: "hook.execution", id: invocationId, owner: "HookRuntime", scope: "session" }, phase, action },
+      });
       const started: PilotDeckHookExecutionEvent = {
         type: "started",
         sessionId: input.hookInput.sessionId,
@@ -176,8 +195,12 @@ export class HookRuntime {
       };
       events.push(started);
       this.eventBus.emit(started);
-
-      const result = await this.executeHook(hook, input, matcher.pluginRoot);
+      observe("started", "execute");
+      let result: Awaited<ReturnType<HookRuntime["executeHook"]>>;
+      try { result = await this.executeHook(hook, input, matcher.pluginRoot); }
+      catch (error) { observe("result_unknown", "execute"); throw error; }
+      observe(result.output.type === "async" || result.outcome === "timeout" || result.outcome === "cancelled" ? "result_unknown"
+        : result.outcome === "non_blocking_error" ? "failed" : "confirmed", "response");
       const response: PilotDeckHookExecutionEvent = {
         type: "response",
         sessionId: input.hookInput.sessionId,

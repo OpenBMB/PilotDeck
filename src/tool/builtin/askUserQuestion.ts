@@ -315,7 +315,8 @@ export function createAskUserQuestionTool(): PilotDeckToolDefinition<
       }
 
       const request: PilotDeckElicitationRequest = {
-        toolCallId: context.turnId,
+        turnId: context.turnId,
+        toolCallId: context.currentToolCallId ?? context.turnId,
         toolName: ASK_USER_QUESTION_TOOL_NAME,
         questions: input.questions,
         ...(input.metadata && { metadata: input.metadata }),

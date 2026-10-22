@@ -1,6 +1,8 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import type { ExtensionResolver } from "../context/extension/ExtensionResolver.js";
 import type { ExecutionWorldBundle } from "../tool/execution-world/ExecutionWorldBundle.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
 import {
   filterAvailableTools,
   registerAvailableExtensionToolContributions,
@@ -15,6 +17,7 @@ export type SessionToolCompositionResult = {
 };
 
 export type SessionToolCompositionBundleOptions = {
+  sessionKey?: string;
   sessionExecutionWorld?: ExecutionWorldBundle;
   /** Builds the one session-local registry with shared and per-session MCP tools. */
   composeMcpTools: () => Promise<ToolRegistry>;
@@ -35,7 +38,24 @@ export type SessionToolCompositionBundleOptions = {
  * AgentRuntimeScope; intermediate registries are disposed on every path.
  */
 export class SessionToolCompositionBundle {
-  constructor(private readonly options: SessionToolCompositionBundleOptions) {}
+  readonly moduleAssemblyRecords: readonly ModuleAssemblyRecord[];
+
+  constructor(private readonly options: SessionToolCompositionBundleOptions) {
+    this.moduleAssemblyRecords = validateModuleAssembly([{
+      moduleId: "session-tool-catalogue", instanceId: "session-tool-catalogue", contract: "host.tool-registry", contractVersion: "1",
+      implementationId: "ToolRegistry", scope: { kind: "session", id: options.sessionKey ?? RuntimeObservation.current()?.correlation.sessionId ?? "standalone" },
+      instancePolicy: "single", owner: "SessionToolCompositionBundle/AgentRuntimeScope",
+      provides: [{ port: "tools", version: "1", methods: ["register", "replace", "unregister", "get", "listAll", "dispose"], capabilities: [] }],
+      requires: [], requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
+      state: [{ entity: "tool.registry", field: "definitions", kind: "authority", source: "retained MCP and extension contributions plus session policy",
+        revision: "session composition", persistenceOwner: "none" }],
+      lifecycle: { activate: "Validate before composing MCP and extension tools.", ready: "Await contribution availability and reject aliases before publication.",
+        stopAccepting: "Agent scope seals execution and then disposes registry.", drain: "ToolRuntime owner drains execution; catalogue owns no running work.",
+        dispose: "Transfer final registry to Agent scope; clear intermediate registries.", rollback: "Dispose intermediate and final registries on composition failure." },
+      observation: { tracking: "runtime-record", producer: "ToolRuntime", entities: ["tool.execution"],
+        queryScope: "Original session shared sink.", gaps: "Catalogue entries are definitions, not separate business entity histories. MCP and extension lifetimes remain with their original leases." },
+    }]);
+  }
 
   async compose(): Promise<SessionToolCompositionResult> {
     let working: ToolRegistry | undefined;

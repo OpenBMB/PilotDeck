@@ -126,7 +126,7 @@ for (const failure of ["none", "entity", "trace", "ack"] as const) {
     const store = host[0].store;
     const queries = [];
     for (const entityType of ["host.unit.invocation", "session.commit"]) {
-      const query = { projectId: root, sessionId: "session", entityType };
+      const query = { projectId: root, sessionId: "session", entityType, sourceId: "runtime-live" };
       const before = entityRecords.length;
       const first = await local.gateway.entitiesQuery!(query);
       assert.deepEqual((await local.gateway.entitiesQuery!(query)).records, first.records);
@@ -144,9 +144,12 @@ for (const failure of ["none", "entity", "trace", "ack"] as const) {
     const inputCommit = commits.find(({ record }) => change(record)!.entity.id.endsWith(":accepted-input"))!.record;
     if (failure !== "entity") {
       const byId = await local.gateway.entitiesQuery!({ projectId: root, sessionId: "session", entityType: "session.commit",
-        entityId: change(inputCommit)!.entity.id });
+        entityId: change(inputCommit)!.entity.id, sourceId: "runtime-live" });
       assert.deepEqual(byId.records.map(record => record.eventId), [inputCommit.eventId]);
     }
+    const durable = await local.gateway.entitiesQuery!({ projectId: root, sessionId: "session", entityType: "session.commit" });
+    assert.equal(durable.durability, "durable");
+    assert.ok(durable.records.some(record => change(record)?.entity.id === change(inputCommit)!.entity.id));
     if (failure === "ack") {
       assert.equal(sends, 0);
       assert.equal(change(inputCommit)!.phase, "result_unknown");

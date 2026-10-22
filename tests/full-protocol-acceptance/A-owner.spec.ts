@@ -1,0 +1,12 @@
+import "../session/A-phase1-persistence.spec.js";
+import "../session/A-phase1-projection.spec.js";
+import "../session/A-phase1-read-admission.spec.js";
+import "../agent/session/A-phase1-recorder.spec.js";
+import "../agent/session/A-remediation-handle-history.spec.js";
+import "../session/A-phase2-artifact-attribution.spec.js";
+import "../session/A-phase2-artifact-finish.spec.js";
+import "../agent/session/A-phase1-input.spec.js";
+import "../agent/session/A-phase1-cold-steer-seed.spec.js";
+import "../agent/session/A-phase1-hook-identity.spec.js";
+import "../session/A-persistence-contract.spec.js";
+import "../session/session-projection-registry.spec.js";

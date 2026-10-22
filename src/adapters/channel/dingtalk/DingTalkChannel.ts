@@ -57,11 +57,11 @@ export class DingTalkChannel implements ChannelAdapter {
 
     if (!DingStream) {
       this.logger?.error?.("dingtalk: dingtalk-stream not installed; run `npm install dingtalk-stream`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.clientId || !this.clientSecret) {
       this.logger?.error?.("dingtalk: clientId and clientSecret are required");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -84,14 +84,14 @@ export class DingTalkChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.start:81", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {
       stop: async (reason?: string) => {
         this.logger?.info?.(`dingtalk: stopping (${reason ?? "no reason"})`);
         if (this.client) {
-          try { this.client.disconnect(); } catch (caughtError) { logCaughtError("adapters/channel/dingtalk/DingTalkChannel.DingTalkChannel.start:90", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
+          await this.client.disconnect();
           this.client = null;
         }
         this.sessionWebhooks.clear();

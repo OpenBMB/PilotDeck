@@ -1,4 +1,5 @@
 import type { AgentSessionEventRecorder } from "../../session/AgentSessionEventRecorder.js";
+import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
 import type {
   PilotDeckPermissionAuditFailureRecord,
   PilotDeckPermissionAuditRecord,
@@ -32,6 +33,7 @@ export function unwrapDurablePermissionAuditRecorder(
 export type DurablePermissionAuditOptions = {
   /** Only events for this session may be appended to the session transcript. */
   sessionId: string;
+  observation?: RuntimeObservation;
 };
 
 /**
@@ -49,6 +51,20 @@ export function createDurablePermissionAuditRecorder(
   }
 
   const belongsToSession = (sessionId: string): boolean => sessionId === options.sessionId;
+  const observe = (record: PilotDeckPermissionAuditRecord | PilotDeckPermissionAuditStartRecord | PilotDeckPermissionAuditFailureRecord,
+    phase: "started" | "confirmed" | "failed") => {
+    if (!belongsToSession(record.sessionId)) return;
+    const current = RuntimeObservation.current();
+    const operationId = record.operationId ?? record.toolCallId;
+    const root = options.observation ?? current;
+    const fields = { sessionId: record.sessionId, turnId: record.turnId, operationId,
+      parentOperationId: current?.correlation.operationId, logicalCallId: record.toolCallId };
+    const observation = current ? root?.remote(current.correlation, fields) : root?.child(fields);
+    observation?.record("lifecycle", "permission.decision", {
+      toolCallId: record.toolCallId, entityChange: { entity: { type: "permission.decision", id: operationId,
+        owner: "session.transcript", scope: record.sessionId }, action: "decide", phase },
+    });
+  };
   const durable: PilotDeckToolAuditRecorder = {
     async recordPermission(record: PilotDeckPermissionAuditRecord): Promise<void> {
       if (belongsToSession(record.sessionId)) {
@@ -62,6 +78,7 @@ export function createDurablePermissionAuditRecorder(
           reason: record.reason,
         });
       }
+      observe(record, "confirmed");
       await delegate?.recordPermission(record);
     },
     async recordPermissionStarted(record: PilotDeckPermissionAuditStartRecord): Promise<void> {
@@ -74,6 +91,7 @@ export function createDurablePermissionAuditRecorder(
           mode: record.mode,
         });
       }
+      observe(record, "started");
       await delegate?.recordPermissionStarted?.(record);
     },
     async recordPermissionFailed(record: PilotDeckPermissionAuditFailureRecord): Promise<void> {
@@ -87,6 +105,7 @@ export function createDurablePermissionAuditRecorder(
           error: record.error,
         });
       }
+      observe(record, "failed");
       await delegate?.recordPermissionFailed?.(record);
     },
     async recordTool(record: PilotDeckToolAuditRecord): Promise<void> {

@@ -241,11 +241,11 @@ export class WeComChannel implements ChannelAdapter {
 
     if (!this.webSocketCtor) {
       this.logger?.error?.("wecom: `ws` package not installed; run `npm install ws`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.botId || !this.botSecret) {
       this.logger?.error?.("wecom: botKey (bot_id) and secret are required");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -258,7 +258,7 @@ export class WeComChannel implements ChannelAdapter {
       this.intentionalStop = true;
       this.failPending(new Error("WeCom startup failed"));
       await this.cleanupWs();
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {

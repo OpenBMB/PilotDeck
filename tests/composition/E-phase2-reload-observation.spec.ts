@@ -93,7 +93,7 @@ model:
     assert.deepEqual(records.filter(record => record.producerId === oldProducer).slice(0, oldSnapshot.length), oldSnapshot);
     for (const record of attempts) assert.equal(record.correlation.projectId, root);
     const query = { projectId: root, sessionId: "same", entityType: "model.attempt",
-      sourceId: "host.unit.invocation+model.attempt+model.stats.producer+model.stats.source+session.commit+session.execution" };
+      sourceId: "runtime-live" };
     const before = records.length;
     const first = await local.gateway.entitiesQuery!(query);
     const second = await local.gateway.entitiesQuery!(query);

@@ -33,7 +33,7 @@ test("session compaction binding is single assignment and rejects before model u
   assert.throws(() => binding.resolveModelPort(), { code: COMPACTION_ACCOUNTING_CONSUMER_REQUIRED });
   assert.throws(() => binding.bind({ modelPort: port() }), /already bound/);
   await assert.rejects(
-    binding.consumeAccounting({ invocationId: "i", coverage: "attempts", attempts: [], knownCostUsd: 0 }, context),
+    async () => binding.consumeAccounting({ invocationId: "i", coverage: "attempts", attempts: [], knownCostUsd: 0 }, context),
     { code: COMPACTION_ACCOUNTING_CONSUMER_REQUIRED },
   );
 });
@@ -51,7 +51,7 @@ test("binding preserves the selected plain port, awaits its real consumer, and r
   binding.dispose();
   assert.throws(() => binding.resolveModelPort(), { code: COMPACTION_MODEL_DISPOSED });
   await assert.rejects(
-    binding.consumeAccounting({ invocationId: "child", coverage: "attempts", attempts: [], knownCostUsd: 0 }, context),
+    async () => binding.consumeAccounting({ invocationId: "child", coverage: "attempts", attempts: [], knownCostUsd: 0 }, context),
     { code: COMPACTION_MODEL_DISPOSED },
   );
   assert.throws(() => binding.bind({ modelPort: selected }), { code: COMPACTION_MODEL_DISPOSED });

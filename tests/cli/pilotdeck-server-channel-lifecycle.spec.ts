@@ -16,7 +16,7 @@ type ChannelFixture = {
 
 function createChannel(
   channelKey: ChannelAdapter["channelKey"],
-  options: { failStart?: boolean; deliver?: boolean; stuckStart?: boolean } = {},
+  options: { failStart?: boolean; deliver?: boolean; startGate?: Promise<void> } = {},
 ): ChannelFixture {
   const fixture: ChannelFixture = {
     starts: 0,
@@ -28,7 +28,7 @@ function createChannel(
     async start() {
       fixture.starts += 1;
       if (options.failStart) throw new Error(`${channelKey} candidate failed`);
-      if (options.stuckStart) return new Promise(() => undefined);
+      await options.startGate;
       return {
         async stop(reason) {
           fixture.stops.push(reason ?? "");
@@ -120,7 +120,9 @@ test("Feishu webhook follows replacement and rejects requests after removal", as
 });
 
 test("initial Feishu webhook remains available while its background start is pending", async (t) => {
-  const initial = createChannel("feishu", { stuckStart: true });
+  let releaseStart!: () => void;
+  const startGate = new Promise<void>(resolve => { releaseStart = resolve; });
+  const initial = createChannel("feishu", { startGate });
   const feishu = Object.assign(initial.channel, {
     async handleWebhook(_request: unknown, response: { end(value: string): void }, body: string) {
       response.end(`initial:${body}`);
@@ -132,9 +134,10 @@ test("initial Feishu webhook remains available while its background start is pen
   const response = await fetch(`${server.url}/feishu/webhook`, { method: "POST", body: "ready" });
   assert.equal(await response.text(), "initial:ready");
   assert.equal(initial.starts, 1);
+  releaseStart();
 });
 
-test("server close stops active adapters and cleans a late startup without blocking shutdown", async (t) => {
+test("server close waits for accepted startup and its late handle cleanup", async (t) => {
   const server = await withServer(t);
   const active = createChannel("telegram");
   let resolveLateHandle!: (handle: { stop(reason?: string): Promise<void> }) => void;
@@ -151,12 +154,15 @@ test("server close stops active adapters and cleans a late startup without block
 
   await server.hotStartChannel(active.channel);
   const pendingStart = server.hotStartChannel(late);
+  const rejectedStart = assert.rejects(pendingStart, /channel server is closing/);
   await lateStart;
   const firstClose = server.close();
   const secondClose = server.close();
   assert.equal(firstClose, secondClose);
-  await firstClose;
-  assert.deepEqual(active.stops, ["server-shutdown"]);
+  let closed = false;
+  void firstClose.then(() => { closed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(closed, false);
   await assert.rejects(server.hotStartChannel(createChannel("telegram").channel), /channel server is closing/);
 
   resolveLateHandle({
@@ -164,6 +170,73 @@ test("server close stops active adapters and cleans a late startup without block
       lateStops.push(reason ?? "");
     },
   });
-  await assert.rejects(pendingStart, /channel server is closing/);
+  await rejectedStart;
+  await firstClose;
+  assert.deepEqual(active.stops, ["server-shutdown"]);
   assert.deepEqual(lateStops, ["server-shutdown"]);
+});
+
+test("failed readiness is never registered and structured delivery retains platform identity", async (t) => {
+  const server = await withServer(t);
+  let stopped = 0;
+  await assert.rejects(server.hotStartChannel({ channelKey: "telegram", async start() {
+    return { readiness: { state: "failed", reason: "token unavailable" }, async stop() { stopped++; } };
+  } }), /token unavailable/);
+  assert.equal(stopped, 1);
+  await server.hotStartChannel({ channelKey: "telegram", async start() { return { async stop() {} }; },
+    deliverCronResultWithResult: () => ({ outcome: "accepted", platformMessageId: "platform-1" }) });
+  assert.deepEqual(await server.deliverCronResultWithResult({ channelKey: "telegram", runId: "r", taskId: "t" } as never),
+    { outcome: "accepted", platformMessageId: "platform-1" });
+});
+
+test("close waits for admitted cron delivery before stopping its channel", async (t) => {
+  const server = await withServer(t);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const events: string[] = [];
+  await server.hotStartChannel({ channelKey: "telegram", async start() { return { async stop() { events.push("stop"); } }; },
+    async deliverCronResultWithResult() { events.push("send"); await gate; events.push("accepted"); return { outcome: "accepted" }; } });
+  const delivery = server.deliverCronResultWithResult({ channelKey: "telegram", runId: "r", taskId: "t" } as never);
+  const closed = server.close();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ["send"]);
+  release();
+  await delivery;
+  await closed;
+  assert.deepEqual(events, ["send", "accepted", "stop"]);
+});
+
+test("hot replacement drains the old adapter delivery and seals its sends before stop", async (t) => {
+  const server = await withServer(t);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const events: string[] = [];
+  await server.hotStartChannel({ channelKey: "telegram", async start() { return { async stop() { events.push("stop"); } }; },
+    async deliverCronResultWithResult() { events.push("send"); await gate; events.push("accepted"); return { outcome: "accepted" }; } });
+  const delivery = server.deliverCronResultWithResult({ channelKey: "telegram", runId: "r", taskId: "t" } as never);
+  const replacement = server.hotStartChannel({ channelKey: "telegram", async start() {
+    events.push("start-new"); return { async stop() {} };
+  } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ["send"]);
+  assert.equal((await server.deliverCronResultWithResult({ channelKey: "telegram" } as never)).outcome, "unsupported");
+  release();
+  await Promise.all([delivery, replacement]);
+  assert.deepEqual(events, ["send", "accepted", "stop", "start-new"]);
+});
+
+test("failed candidate cleanup retains its handle without starting rollback over live resources", async (t) => {
+  const server = await withServer(t);
+  const previous = createChannel("telegram");
+  await server.hotStartChannel(previous.channel);
+  let stops = 0;
+  await assert.rejects(server.hotStartChannel({ channelKey: "telegram", async start() {
+    return { readiness: { state: "failed", reason: "candidate not ready" }, async stop() {
+      stops++; if (stops === 1) throw new Error("candidate cleanup unconfirmed");
+    } };
+  } }), /candidate cleanup unconfirmed/);
+  assert.equal(previous.starts, 1);
+  assert.equal(stops, 1);
+  await server.close();
+  assert.equal(stops, 2);
 });

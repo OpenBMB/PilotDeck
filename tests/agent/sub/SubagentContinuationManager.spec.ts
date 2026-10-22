@@ -17,9 +17,14 @@ import {
 } from "../../../src/agent/sub/index.js";
 
 const DEFAULT_PARENT = fakeParent("parent-1");
+import { RuntimeObservation } from "../../../src/agent/runtime/observation/RuntimeObservation.js";
+import { RuntimeEntityStore } from "../../../src/agent/runtime/observation/EntityTracking.js";
+import { createEntityQuery } from "../../../src/composition/entityQuery.js";
 const DEFAULT_AGENTS = agentDirectory(DEFAULT_PARENT);
 
 test("continuation manager materializes through a detached provider spec and admits through AgentHandle", async () => {
+  const entities = new RuntimeEntityStore();
+  const observation = new RuntimeObservation({ projectId: "project", sessionId: DEFAULT_PARENT.sessionId }, entities);
   const providers = providerRegistry([{ type: "seed" } as never]);
   const handle = fakeHandle();
   let materialized: ContinuableSubagentMaterializeRequest | undefined;
@@ -35,7 +40,7 @@ test("continuation manager materializes through a detached provider spec and adm
     }),
   });
 
-  const started = await manager.start({ ...startRequest(), provider: "  continuable  " });
+  const started = await observation.run(() => manager.start({ ...startRequest(), provider: "  continuable  " }));
   assert.deepEqual(started, {
     childSessionId: "child-1",
     itemId: "item-1",
@@ -53,6 +58,7 @@ test("continuation manager materializes through a detached provider spec and adm
     label: "Inspect the runtime",
     agentProvider: "parent-provider",
     agentModel: "parent-model",
+    definitionMaxTurns: null,
   });
   assert.deepEqual(materialized?.spec, { seedEntries: [{ type: "seed" }] });
   assert.deepEqual(handle.order, ["descriptor:turn-1", "followup:turn-1"]);
@@ -75,6 +81,13 @@ test("continuation manager materializes through a detached provider spec and adm
   assert.deepEqual(handle.followups.map((call) => call.text), ["initial", "later"]);
 
   await manager.dispose();
+  const query = createEntityQuery({ async authorize(input) {
+    if (input.projectId !== "project" || input.sessionId !== DEFAULT_PARENT.sessionId) throw new Error("forbidden");
+    return { projectId: "project", sessionId: DEFAULT_PARENT.sessionId };
+  }, async resolve(scope) { return [entities.source(scope)]; } });
+  const page = await query({ projectId: "project", sessionId: DEFAULT_PARENT.sessionId, entityType: "subagent.activation" });
+  assert.equal(page.records.length, 2);
+  await assert.rejects(query({ projectId: "project", sessionId: "foreign", entityType: "subagent.activation" }), /forbidden/);
   assert.deepEqual(handle.disposals, ["subagent_continuation_manager_disposed"]);
   await providers.dispose();
 });
@@ -706,7 +719,7 @@ test("followup that loses the final-disposal race waits, then cold-resumes inste
     itemId: "item-2",
     turnId: "turn-2",
   });
-  assert.equal(inspectCalls, 1);
+  assert.equal(inspectCalls, 2);
   assert.equal(resumeCalls, 1);
   assert.deepEqual(cold.followups, [{ text: "raced", itemId: "item-2", turnId: "turn-2" }]);
   assert.deepEqual(warm.disposals, ["continuable_subagent_settled"]);

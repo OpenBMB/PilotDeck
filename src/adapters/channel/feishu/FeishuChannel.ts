@@ -208,11 +208,13 @@ export class FeishuChannel implements ChannelAdapter {
         "feishu: appId/appSecret not configured; outbound replies will not be sent. " +
           "Configure adapters.feishu.appId/appSecret in pilotdeck.yaml.",
       );
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
+    let readinessReason = "Feishu webhook handler is ready; platform callback configuration remains external.";
     if (this.connectionMode === "stream") {
       const ok = await this.startStreamMode();
+      readinessReason = ok ? "Feishu stream connected." : "Feishu stream unavailable; webhook-only fallback is ready.";
       if (!ok) {
         this.logger?.warn?.(
           "feishu: stream mode failed to start; falling back to webhook-only " +
@@ -226,10 +228,14 @@ export class FeishuChannel implements ChannelAdapter {
     }
 
     return {
+      readiness: { state: "ready", reason: readinessReason },
       stop: async (reason?: string) => {
         this.logger?.info?.(`feishu: stopping (${reason ?? "no reason"})`);
         if (this.wsClient && typeof this.wsClient.stop === "function") {
-          try { this.wsClient.stop(); } catch (caughtError) { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.start:230", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
+          try { await this.wsClient.stop(); } catch (caughtError) {
+            logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.start:230", caughtError, "warn");
+            throw caughtError;
+          }
         }
         this.wsClient = null;
       },

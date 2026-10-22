@@ -138,7 +138,9 @@ test("reload consumes the validated log cursor without restoring an older writer
   let releases = 0;
   let disposals = 0;
   let restoredSnapshots = 0;
-  const entries = [{ sequence: 2 }];
+  const entries = [1, 2].map(sequence => ({ type: "session_metadata" as const, sessionId: "validated-cursor", turnId: "metadata",
+    sequence, createdAt: "2026-09-18T00:00:00.000Z", entryId: `entry-${sequence}`,
+    parentEntryId: sequence === 1 ? null : "entry-1", metadata: {} }));
   const storage = {
     restore: async () => ({ entries, diagnostics: [] }),
     events: {

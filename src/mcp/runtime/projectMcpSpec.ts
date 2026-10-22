@@ -2,6 +2,7 @@ import { logCatch } from "../../tool/catchLogging.js";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import type { PilotDeckMcpServerSpec } from "../protocol/types.js";
 
 export const PILOTDECK_PROJECT_ROOT_MARKER = "__PILOTDECK_PROJECT_ROOT__";
@@ -44,15 +45,12 @@ function funasrEntrypoint(): string {
 }
 
 function playwrightMcpEntrypoint(): string {
-  const candidates = [
-    process.env.PILOTDECK_RUNTIME_ROOT
-      ? resolve(process.env.PILOTDECK_RUNTIME_ROOT, "node_modules", "@playwright", "mcp", "cli.js")
-      : "",
-    resolve(MODULE_DIR, "../../../node_modules/@playwright/mcp/cli.js"),
-    resolve(MODULE_DIR, "../../../../node_modules/@playwright/mcp/cli.js"),
-    resolve(process.cwd(), "node_modules/@playwright/mcp/cli.js"),
-  ].filter(Boolean);
-  return candidates.find((candidate) => existsSync(candidate)) ?? candidates[0];
+  if (process.env.PILOTDECK_RUNTIME_ROOT) {
+    const bundled = resolve(process.env.PILOTDECK_RUNTIME_ROOT, "node_modules", "@playwright", "mcp", "cli.js");
+    if (existsSync(bundled)) return bundled;
+  }
+  const packageFile = createRequire(import.meta.url).resolve("@playwright/mcp/package.json");
+  return join(dirname(packageFile), "cli.js");
 }
 
 /** Resolve placeholders used only by the built-in project-scoped FunASR MCP. */

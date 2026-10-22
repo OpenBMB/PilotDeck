@@ -6,6 +6,7 @@
  */
 import { ModelRequestError, ModelProviderError } from "../model/protocol/errors.js";
 import { logCaughtError } from "./catchLogging.js";
+import { validatePortAssembly } from "./portAssembly.js";
 import type { PublicCapabilityResponse, PublicHostCapabilityProvider, PublicHostPrincipal } from "./nativeHostCapabilityProvider.js";
 
 type AbortOptions = { signal?: AbortSignal; principal: PublicHostPrincipal };
@@ -94,6 +95,13 @@ export const PUBLIC_RUNTIME_HOST_OPERATIONS = Object.freeze(Object.keys(METHOD_P
 /** Compose the selected runtime Ports into the bounded public provider. */
 export function createRuntimeHostCapabilityProvider(selection: PublicRuntimePortSelection): PublicHostCapabilityProvider {
   const operations = PUBLIC_RUNTIME_HOST_OPERATIONS.filter((operation) => Boolean(methodFor(selection, operation).method));
+  const selectedMethods = Object.fromEntries(operations.map(operation => [operation, methodFor(selection, operation).method]));
+  validatePortAssembly({ contract: "PublicRuntimePortSelection", version: "1", implementationId: selection.profile.id,
+    owner: "createRuntimeHostCapabilityProvider", scope: { kind: "process", id: selection.profile.id }, port: selectedMethods, methods: operations,
+    gaps: "Delegated domain facts remain with selected ports; callback transport has no independent entity history.",
+    lifecycle: { activate: "Validate selected callable operations before publishing provider.", ready: "Synchronous provider selection.",
+      stopAccepting: "Caller unpublishes provider; per-call signal controls transport.", drain: "Await original port call or stream owner.",
+      dispose: "Borrowed ports retain caller lifetime.", rollback: "No automatic retries or domain rollback." } });
   const call = async (operation: string, rawInput: unknown, options: AbortOptions): Promise<PublicCapabilityResponse> => {
     const { method, port } = methodFor(selection, operation);
     if (!method) return unavailable(operation, port);

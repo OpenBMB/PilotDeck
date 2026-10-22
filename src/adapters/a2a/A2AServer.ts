@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { validatePortAssembly } from "../../composition/portAssembly.js";
 import { createServer, type ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
 import { createGatewayTurnExecution, type GatewayTurnExecution } from "../../agent/runtime/GatewayTurnExecution.js";
@@ -41,6 +42,12 @@ function length(value: unknown): number | undefined {
 
 /** Network/delivery adapter. Task state is always read from the original native facts. */
 export async function startA2AServer(options: Options) {
+  validatePortAssembly({ contract: "A2AServer.facts", version: "1", implementationId: "host-selected A2A native facts",
+    owner: "A2AServer", scope: { kind: "project", id: options.scope.projectRoot }, port: options.facts,
+    methods: ["read", "admit", "append"], optionalMethods: ["suspend", "consume", "release"], entities: ["a2a.server.task"],
+    gaps: "A2A 1.0 subset; canonical task and wait facts remain native session owner; network delivery is not a task receipt.",
+    lifecycle: { activate: "Validate original facts port before binding listener.", ready: "Await HTTP listen.", stopAccepting: "Seal requests before aborting active projections.",
+      drain: "Await requests, releases and session closures.", dispose: "Close original listener and active tasks.", rollback: "Failed preparation closes allocated original session; native facts retain recovery identity." } });
   if (options.continuation && (!options.facts.suspend || !options.facts.consume)) throw new Error("Continuation requires original wait facts");
   const active = new Map<string, Active>();
   const requests = new Set<Promise<void>>();

@@ -32,6 +32,8 @@ import { requiresPromptCapability } from "../userInteractionConstraints.js";
 import { buildToolErrorRecovery } from "./errorRecovery.js";
 import { repairToolName } from "./repairToolName.js";
 import { copyHookExecutionIdentity } from "../../extension/hooks/protocol/input.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { randomUUID } from "node:crypto";
 
 export class ToolRuntime {
   private readonly fileChangedNotifiers = new WeakSet<PilotDeckFileUpdateNotifier>();
@@ -41,6 +43,7 @@ export class ToolRuntime {
     private readonly permissionRuntime: PermissionDecisionPort,
     private readonly lifecycle?: LifecycleRuntime,
     private readonly eventEmitter?: AgentEventEmitter,
+    private readonly observation?: RuntimeObservation,
   ) {}
 
   async execute(call: PilotDeckToolCall, context: PilotDeckToolRuntimeContext): Promise<PilotDeckToolResult> {
@@ -388,8 +391,22 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
       return this.errorResult(call.id, tool.name, "tool_aborted", "Tool execution was aborted.", startedAt, context);
     }
     let executedResult: PilotDeckToolSuccessResult | undefined;
+    const current = RuntimeObservation.current();
+    const root = this.observation ?? current;
+    const fields = { sessionId: context.sessionId, turnId: context.turnId,
+      operationId: randomUUID(), parentOperationId: current?.correlation.operationId, logicalCallId: call.id };
+    const observation = current ? root?.remote(current.correlation, fields) : root?.child(fields);
+    const recordExecution = (phase: "started" | "confirmed" | "failed" | "result_unknown") => observation?.record("lifecycle", "tool.execution", {
+      toolName: tool.name, toolCallId: call.id, entityChange: {
+        entity: { type: "tool.execution", id: JSON.stringify([context.sessionId, context.turnId, call.id]), owner: "ToolRuntime", scope: context.sessionId },
+        action: "execute", phase,
+      },
+    });
+    recordExecution("started");
     try {
-      const output = await tool.execute(executeInput, executeContext);
+      const output = await (observation ? observation.run(() => tool.execute(executeInput, executeContext))
+        : tool.execute(executeInput, executeContext));
+      recordExecution("confirmed");
       executedResult = {
         type: "success", toolCallId: call.id, toolName: tool.name,
         content: output.content, supplementalMessages: output.supplementalMessages,
@@ -436,6 +453,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
         return executedResult;
       }
       const normalized = normalizeToolError(error);
+      recordExecution(normalized.code === "result_unknown" ? "result_unknown" : "failed");
       await this.dispatchLifecycle("PostToolUseFailure", tool.name, call.id, executeInput, context, {
         error: normalized.message,
         isInterrupt: normalized.code === "tool_aborted",

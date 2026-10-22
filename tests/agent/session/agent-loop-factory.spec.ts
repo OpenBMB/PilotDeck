@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -49,7 +50,7 @@ test("createAgentSession can run a turn through an injected AgentLoop transport"
     dependencies: {
       router: {} as never,
       permission,
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     },
     seedState,
     transcript,
@@ -118,6 +119,7 @@ test("the storage-backed agent handle releases projection and persistence subscr
     pilotHome: root,
     sessionId: "session-owned-storage",
   });
+  await storage.restore();
   const { handle } = createAgentSessionWithStorage({
     sessionId: "session-owned-storage",
     config: {
@@ -136,7 +138,7 @@ test("the storage-backed agent handle releases projection and persistence subscr
     },
     dependencies: {
       router: {} as never,
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     },
     storage,
     __agentLoopFactory: () => ({
@@ -187,7 +189,7 @@ test("the session factory rolls back bundle-owned resources when configuration f
       },
       dependencies: {
         router: {} as never,
-        tools: { registry: { list: () => [] } as never },
+        tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
       },
       storage,
       __agentLoopFactory: () => ({
@@ -229,7 +231,7 @@ test("the agent handle disposes an owned prompt contribution registry", async ()
     dependencies: {
       router: {} as never,
       promptContributions: { registry: promptContributions, owned: true },
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     },
     __agentLoopFactory: () => ({
       snapshotFileState: () => ({}),
@@ -272,7 +274,7 @@ test("the agent handle disposes an owned lifecycle runtime through its scope", a
       router: {} as never,
       lifecycle,
       ownedLifecycle: true,
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     },
     agentLoopFactory: ({ sidecarModules }) => {
       captured = sidecarModules.lifecycle;
@@ -325,7 +327,7 @@ test("the session scope owns an explicitly marked subagent provider", async () =
       router: {} as never,
       subagentProvider: provider,
       ownedSubagentProvider: true,
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     },
     __configure: ({ dependencies }) => {
       capturedProvider = dependencies.scope?.services.subagentProvider;
@@ -365,7 +367,7 @@ test("the session composition selects a sidecar subagent provider by default", a
     },
     dependencies: {
       router: {} as never,
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     },
     __configure: ({ dependencies }) => {
       capturedProvider = dependencies.scope?.services.subagentProvider;
@@ -447,7 +449,7 @@ test("AgentSession reads cumulative usage and permission denials from the live p
     },
     dependencies: {
       router: {} as never,
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     },
     storage,
     initialState: {

@@ -36,6 +36,7 @@ export async function restoreBackup(
 ): Promise<RestoreBackupResult> {
   const { filePath, backup, backupDir } = options;
   const fs = options.fs ?? globalFs;
+  if (backup.unavailableReason) return { outcome: "missing" };
   if (backup.backupFileName === null) {
     try {
       await fs.unlink(filePath);

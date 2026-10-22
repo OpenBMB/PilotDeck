@@ -1,0 +1,13 @@
+import "../session/session-event-store.spec.js";
+import "../session/session-projection-driver.spec.js";
+import "../session/A-phase1-metadata.spec.js";
+import "../session/turn-metadata-tail.spec.js";
+import "../agent/runtime/commit-receipt.spec.js";
+import "../agent/session/agent-session-runtime-bundle.spec.js";
+import "../session/A-phase1-record-kind.spec.js";
+import "../session/session-projection-checkpoint.spec.js";
+import "../session/project-session-search-port.spec.js";
+import "../cli/chat-search-port.spec.js";
+import "../cli/pilotdeck-server-session-search.spec.js";
+import "../always-on/session-catalog-consumers.spec.js";
+import "../web/session-catalog-consumers.spec.js";

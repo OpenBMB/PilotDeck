@@ -62,15 +62,15 @@ export class MatrixChannel implements ChannelAdapter {
 
     if (!MatrixSdk) {
       this.logger?.error?.("matrix: matrix-bot-sdk not installed; run `npm install matrix-bot-sdk`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.homeserver) {
       this.logger?.error?.("matrix: homeserver not set (MATRIX_HOMESERVER)");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.accessToken) {
       this.logger?.error?.("matrix: access token not set (MATRIX_ACCESS_TOKEN)");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     const { MatrixClient, SimpleFsStorageProvider } = MatrixSdk;
@@ -107,14 +107,14 @@ export class MatrixChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.start:102", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {
       stop: async (reason?: string) => {
         this.logger?.info?.(`matrix: stopping (${reason ?? "no reason"})`);
         if (this.client) {
-          try { this.client.stop(); } catch (caughtError) { logCaughtError("adapters/channel/matrix/MatrixChannel.MatrixChannel.start:111", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
+          await this.client.stop();
           this.client = null;
         }
         this.userId = null;

@@ -3,7 +3,7 @@ import { AgentHandle, asAgentHandle } from "./AgentHandle.js";
 import { AgentRegistry, type AgentReplacement } from "./AgentRegistry.js";
 import { logLoopCatch } from "../loop/catchLogging.js";
 
-export type AgentFactoryProviderState = "active" | "draining" | "disposed";
+export type AgentFactoryProviderState = "active" | "draining" | "disposed" | "dispose_failed";
 
 export type AgentPublicationOptions = {
   setup?: (handle: AgentHandle) => void | Promise<void>;
@@ -142,16 +142,16 @@ export class AgentFactoryProvider {
         handle.dispose("agent_factory_provider_disposed")
       ),
     );
-    this.publishedHandles.clear();
-    this.ownedHandles.clear();
-    this.providerState = "disposed";
-
     const errors = [...removalResults, ...handleResults]
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
     if (errors.length > 0) {
+      this.providerState = "dispose_failed";
       throw new AggregateError(errors, "Failed to dispose agent factory provider.");
     }
+    this.publishedHandles.clear();
+    this.ownedHandles.clear();
+    this.providerState = "disposed";
   }
 
   private assertActive(action: string): void {

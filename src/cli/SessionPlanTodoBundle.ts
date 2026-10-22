@@ -9,6 +9,7 @@ import {
   type PlanFileManager,
   type PlanStoragePort,
 } from "../tool/index.js";
+import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 
 export type SessionPlanTodoBundleOptions = {
   sessionKey: string;
@@ -18,6 +19,7 @@ export type SessionPlanTodoBundleOptions = {
     projections: SessionProjectionDriver;
   };
   planStorage: PlanStoragePort;
+  observation?: RuntimeObservation;
 };
 
 export type SessionPlanTodoBundleResult = {
@@ -43,6 +45,7 @@ export class SessionPlanTodoBundle {
         sessionId: this.options.sessionKey,
         transcript: this.options.storage.transcript,
         projections: this.options.storage.projections,
+        observation: this.options.observation,
       }),
     };
   }

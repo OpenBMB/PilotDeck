@@ -20,6 +20,6 @@ test("D: a synchronous dispose-start failure cannot skip cancellation and resour
   handle.addDisposeStartListener(() => { calls.push("second"); });
   await assert.rejects(handle.dispose(), error => error instanceof AggregateError && error.errors.includes(failure));
   assert.deepEqual(calls, ["first", "second", "resources"]);
-  assert.equal(handle.state, "disposed");
+  assert.equal(handle.state, "dispose_failed");
   assert.equal(handle.inFlight, 0);
 });

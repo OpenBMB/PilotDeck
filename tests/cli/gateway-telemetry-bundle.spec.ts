@@ -62,7 +62,7 @@ test("Gateway telemetry bundle drains observers but never closes an injected cli
   assert.deepEqual(events, ["observer:dispose"]);
 });
 
-test("Gateway telemetry bundle still closes an owned collector when observer disposal fails", async () => {
+test("Gateway telemetry bundle retains an owned collector when observer disposal fails", async () => {
   const events: string[] = [];
   const bundle = new GatewayTelemetryBundle({
     env: {},
@@ -78,7 +78,7 @@ test("Gateway telemetry bundle still closes an owned collector when observer dis
   });
 
   await assert.rejects(bundle.dispose(), /observer dispose failed/);
-  assert.deepEqual(events, ["observer:dispose", "base:shutdown"]);
+  assert.deepEqual(events, ["observer:dispose"]);
 });
 
 function createTelemetry(events: string[]): TelemetryClient {

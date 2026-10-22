@@ -9,8 +9,9 @@ import type { ManualCompactionResult } from "../session/ManualCompactionControll
 import { createTurnObservation } from "../runtime/observation/TraceStore.js";
 import type { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import { sessionModuleAssembly } from "../../session/storage/SessionModuleAssembly.js";
 
-export type AgentHandleState = "active" | "draining" | "disposed";
+export type AgentHandleState = "active" | "draining" | "disposed" | "dispose_failed";
 
 export type AgentHandleOptions = {
   observation?: RuntimeObservation;
@@ -46,6 +47,7 @@ export type AgentCompactOptions = {
 };
 
 export class AgentHandle {
+  readonly moduleAssemblyRecords;
   private readonly handleId = randomUUID();
   private handleState: AgentHandleState = "active";
   private activeRuns = 0;
@@ -65,6 +67,15 @@ export class AgentHandle {
     readonly session: AgentSession,
     private readonly options: AgentHandleOptions = {},
   ) {
+    this.moduleAssemblyRecords = Object.freeze([sessionModuleAssembly({ moduleId: "session.handle",
+      scope: { kind: "session", id: this.sessionId }, implementationId: "AgentHandle", owner: "AgentHandle",
+      port: this, requiredMethods: ["submit", "dispose", "abort", "followup"],
+      state: [{ entity: "agent.handle", field: "admission", kind: "authority", source: "AgentHandle",
+        revision: "handle instance", persistenceOwner: "process-local lifecycle" }], entities: ["agent.handle"],
+      lifecycle: { activate: "Constructor opens admission.", ready: "Session must already be constructed.",
+        stopAccepting: "dispose synchronously enters draining.", drain: "Wait admitted commands and active iterators.",
+        dispose: "Confirm disposed only after successful owned cleanup.", rollback: "Retain dispose_failed and original rejection." },
+    })]);
     this.recordState("created");
   }
 
@@ -72,7 +83,8 @@ export class AgentHandle {
     this.options.observation?.child({ sessionId: this.sessionId }).record("lifecycle", `agent.handle.${action}`, {
       state: this.handleState,
       entityChange: { entity: { type: "agent.handle", id: this.handleId, owner: "agent-handle", scope: "session" },
-        action, phase: "confirmed" },
+        action, phase: this.handleState === "dispose_failed" ? "failed" : this.handleState === "draining" ? "started" : "confirmed",
+        ...(this.handleState === "dispose_failed" ? { reason: "owned_cleanup_failed" } : {}) },
     });
   }
 
@@ -219,7 +231,7 @@ export class AgentHandle {
   }
 
   abort(reason?: string): void {
-    if (this.handleState === "disposed") return;
+    if (this.handleState === "disposed" || this.handleState === "dispose_failed") return;
     this.maintenanceController?.abort(reason);
     this.session.abort(reason);
   }
@@ -287,7 +299,11 @@ export class AgentHandle {
     if (this.disposePromise) return this.disposePromise;
     this.handleState = "draining";
     this.recordState("draining");
-    this.disposePromise = this.finishDispose(reason);
+    this.disposePromise = this.finishDispose(reason).catch((error: unknown) => {
+      this.handleState = "dispose_failed";
+      this.recordState("dispose_failed");
+      throw error;
+    });
     return this.disposePromise;
   }
 
@@ -337,14 +353,13 @@ export class AgentHandle {
     } catch (error) {
       logCaughtError("src/agent/scope/AgentHandle.ts:314 onDispose", error, { sessionId: this.sessionId });
       errors.push(error);
-    } finally {
-      this.handleState = "disposed";
-      this.recordState("disposed");
     }
 
     if (errors.length > 0) {
       throw new AggregateError(errors, "Failed to dispose agent handle.");
     }
+    this.handleState = "disposed";
+    this.recordState("disposed");
   }
 
   private startQueuedPump(): void {

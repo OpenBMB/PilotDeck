@@ -29,7 +29,7 @@ function provider(id = "test", dispose?: () => void | Promise<void>): ModelInvoc
   return { ...createNativeModelInvocationProvider({ ...config, id }), ...(dispose ? { dispose } : {}) };
 }
 
-test("model assembly describes all three selected branches without calling factories or claiming numeric versions", () => {
+test("model assembly describes all three selected branches with the host contract version", () => {
   const config = snapshot();
   let calls = 0;
   for (const options of [
@@ -41,9 +41,10 @@ test("model assembly describes all three selected branches without calling facto
     assert.equal(calls, 0);
     assert.equal(records.length, 2);
     assert.deepEqual(records[0]!.scope, { kind: "project", id: "project-generation" });
-    assert.equal(records[0]!.contractVersion, "unversioned");
-    assert.equal(records[0]!.provides[0]!.version, "unversioned");
+    assert.equal(records[0]!.contractVersion, "1");
+    assert.equal(records[0]!.provides[0]!.version, "1");
     assert.equal(records[0]!.observation.tracking, "incomplete");
+    assert.equal(records[0]!.observation.producer, "RouterUsageObserver");
     assert.equal(records[0]!.safetyCapabilities.length, 0);
     assert.equal(Object.isFrozen(records[0]!.lifecycle), true);
     assert.equal(records[0]!.contract, "ModelInvocationProviderRegistry");
@@ -51,6 +52,17 @@ test("model assembly describes all three selected branches without calling facto
     assert.equal(records[0]!.state[0]!.entity, "model.provider-registry");
     assert.equal(records.some(record => record.state.some(state => ["Context", "Transcript", "stats"].includes(state.entity))), false);
   }
+});
+
+test("model assembly marks the existing RouterUsageObserver projection when a shared sink is supplied", () => {
+  const records = projectModelAssemblyRecords({ snapshot: snapshot(), entityObservationSink: { emit() {} },
+    entityObservationScope: { projectId: "/project/a", workspaceId: "workspace-a" } }, "project-generation");
+  assert.equal(records[0]!.observation.tracking, "runtime-record");
+  assert.equal(records[0]!.observation.entities[0], "model.attempt");
+  assert.equal(records.some(record => record.implementationId.includes("identity undeclared")), false);
+  assert.equal(records.some(record => record.provides.some(port => port.version === "unversioned")), false);
+  const missingScope = projectModelAssemblyRecords({ snapshot: snapshot(), entityObservationSink: { emit() {} } }, "project-generation");
+  assert.equal(missingScope[0]!.observation.tracking, "incomplete");
 });
 
 test("invalid selected factory is rejected without touching configuration or constructing routes", async () => {

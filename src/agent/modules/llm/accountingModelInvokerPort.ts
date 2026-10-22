@@ -66,7 +66,7 @@ export function withInvocationAccounting(
       : typeof delegate.queryInvocationAccounting === "function"
         ? { queryInvocationAccounting: delegate.queryInvocationAccounting.bind(delegate) } : {}),
     async prepare(input) {
-      const prepared: UsageBoundPrepared = await delegate.prepare(input);
+      const prepared: UsageBoundPrepared = { ...await delegate.prepare(input) };
       if (prepared.usageMode && delegate.usageMode && prepared.usageMode !== delegate.usageMode) {
         throw Object.assign(new Error("Prepared and fixed usage modes conflict."), { code: "MODEL_USAGE_MODE_MISMATCH" });
       }

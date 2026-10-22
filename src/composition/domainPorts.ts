@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
+import { validateModuleAssembly } from "./moduleAssembly.js";
 import type { PluginSkillContribution } from "../extension/plugins/runtime/PluginRuntime.js";
 import type {
   SkillAddressInput,
@@ -24,7 +26,7 @@ import { HttpModuleClient } from "./HttpModuleClient.js";
 import { validateExternalContract } from "./registry.js";
 import type { ExternalModuleBinding } from "./types.js";
 import { currentKnowledgeAuthority } from "./sopCapabilityAuthority.js";
-import { knowledgeCoreRequest, knowledgeCoreCapabilities } from './knowledgeCoreOperations.mjs';
+import { knowledgeCoreRequest, knowledgeCoreCapabilities, KNOWLEDGE_CORE_OPERATIONS } from './knowledgeCoreOperations.mjs';
 
 export type { SkillManagementPort } from "../extension/skills/types.js";
 
@@ -48,6 +50,7 @@ export function createSkillModulePort(binding: ExternalModuleBinding): SkillModu
       operationId: "skills",
       requestId: `skills-${operation}-${++sequence}`,
       module: "skills",
+      readOnly: true,
       payload: { operation, input },
     });
     if (!response.ok) throw moduleFailure(response, `Skill module ${operation} failed.`);
@@ -84,9 +87,10 @@ export function createSkillManagementPort(binding: ExternalModuleBinding): Skill
     assertDeclaredMethod(binding, operation, "Skill");
     const response = await client.call({
       runId: "skills-management",
-      operationId: "skills-management",
+      operationId: RuntimeObservation.current()?.correlation.operationId ?? `skills-management-${operation}-${randomUUID()}`,
       requestId: `skills-management-${operation}-${++sequence}`,
       module: "skills",
+      readOnly: !["create", "write", "delete", "import"].includes(operation),
       payload: { operation, input },
     });
     if (!response.ok) throw moduleFailure(response, `Skill module ${operation} failed.`);
@@ -111,10 +115,10 @@ export function createSkillManagementPort(binding: ExternalModuleBinding): Skill
 
 export function createKnowledgeModulePort(binding: ExternalModuleBinding): KnowledgeModulePort {
   assertBinding("knowledge", binding);
-  if (binding.contract === "knowledge-core/v1") return createIndependentKnowledgePort(binding);
+  if (binding.contract === "knowledge-core/v1") return observeKnowledgePort(createIndependentKnowledgePort(binding));
   const client = new HttpModuleClient(binding);
   let sequence = 0;
-  return Object.freeze({
+  return observeKnowledgePort(Object.freeze({
     async call(operation, input, signal) {
       if (!binding.methods.includes(operation)) throw protocolFailure(`Knowledge operation '${operation}' is not declared.`);
       const response = await client.call({
@@ -122,13 +126,33 @@ export function createKnowledgeModulePort(binding: ExternalModuleBinding): Knowl
         operationId: `knowledge-${operation}-${randomUUID()}`,
         requestId: `knowledge-${operation}-${++sequence}`,
         module: "knowledge",
+        readOnly: /^(?:list_|get_|query$|resolve_|export_|lint_)/.test(operation),
         payload: { operation, input, ...(currentKnowledgeAuthority() ? { authorityContext: currentKnowledgeAuthority() } : {}) },
         ...(signal ? { abortSignal: signal } : {}),
       });
       if (!response.ok) throw moduleFailure(response, `Knowledge module ${operation} failed.`);
       return response.payload?.result;
     },
-  });
+  }));
+}
+
+function observeKnowledgePort(port: KnowledgeModulePort): KnowledgeModulePort {
+  return Object.freeze({ async call(operation: string, input: Record<string, unknown>, signal?: AbortSignal) {
+    const operationId = `knowledge-${operation}-${randomUUID()}`;
+    const observation = RuntimeObservation.current()?.child({ operationId });
+    const record = (phase: "started" | "confirmed" | "failed" | "result_unknown") => observation?.record("request", "knowledge.operation", {
+      entityChange: { entity: { type: "knowledge.operation", id: operationId, owner: "KnowledgeModulePort", scope: "operation" }, action: operation, phase },
+    });
+    record("started");
+    try {
+      const result = await (observation ? observation.run(() => port.call(operation, input, signal)) : port.call(operation, input, signal));
+      record("confirmed");
+      return result;
+    } catch (error) {
+      record(isRecord(error) && error.outcome === "result_unknown" ? "result_unknown" : "failed");
+      throw error;
+    }
+  } });
 }
 
 function assertBinding(slot: "skills" | "knowledge", binding: ExternalModuleBinding): void {
@@ -137,6 +161,18 @@ function assertBinding(slot: "skills" | "knowledge", binding: ExternalModuleBind
     slot, contract: binding.contract, transport: binding.transport, methods: binding.methods,
   });
   if (error) throw new Error(error);
+  const version = binding.contract.slice(binding.contract.lastIndexOf("/v") + 2);
+  validateModuleAssembly([{
+    moduleId: slot, instanceId: `${slot}:${binding.implementationId}`, contract: binding.contract, contractVersion: version,
+    implementationId: binding.implementationId, scope: { kind: "operation", id: randomUUID() }, instancePolicy: "parallel",
+    provides: [{ port: slot, version, methods: binding.methods, capabilities: [] }], requires: [], requiredCapabilities: [],
+    optionalCapabilities: [], safetyCapabilities: [], alternatives: [], owner: "domainPorts",
+    state: [{ entity: slot, field: "binding", kind: "projection", source: "Selected ExternalModuleBinding", revision: "frozen binding identity", persistenceOwner: "External module; adapter owns no domain history" }],
+    lifecycle: { activate: "Validate host selection before constructing HTTP port.", ready: "Validate remote manifest/capabilities before call dispatch.",
+      stopAccepting: "Caller owns port admission.", drain: "Await admitted call and response body.", dispose: "Each HTTP request releases its local controller.", rollback: "No automatic command replay or domain rollback." },
+    observation: { tracking: "runtime-record", producer: "domainPorts", entities: slot === "knowledge" ? ["knowledge.operation"] : ["skill"],
+      queryScope: "Trusted ambient project/session only.", gaps: "Process-local operation copies; remote domain history and delivery are not certified." },
+  }]);
 }
 
 function createIndependentKnowledgePort(binding: ExternalModuleBinding): KnowledgeModulePort {
@@ -170,7 +206,8 @@ function createIndependentKnowledgePort(binding: ExternalModuleBinding): Knowled
       } catch (error) {
         const code = signal?.aborted ? "MODULE_ABORTED" : timeout.aborted ? "MODULE_TIMEOUT" : "MODULE_TRANSPORT_UNAVAILABLE";
         throw Object.assign(new Error(error instanceof Error ? error.message : "Knowledge request could not be completed", { cause: error }),
-          { name: error instanceof Error ? error.name : "Error", code, outcome: "result_unknown" as const });
+          { name: error instanceof Error ? error.name : "Error", code,
+            ...(KNOWLEDGE_CORE_OPERATIONS[operation as keyof typeof KNOWLEDGE_CORE_OPERATIONS]?.write ? { outcome: "result_unknown" as const } : {}) });
       }
       if (!response.ok) throw Object.assign(new Error(typeof body.detail === 'string' ? body.detail : 'Knowledge request failed'), { status: response.status });
       if (operation === 'list_spaces') {

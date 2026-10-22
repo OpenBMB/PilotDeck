@@ -10,7 +10,7 @@ export type CreateBackupOptions = {
   filePath: string;
   version: number;
   backupDir: string;
-  /** Files larger than this are skipped (returns null backup with `oversize: true`). */
+  /** Files larger than this return an explicitly unavailable backup. */
   maxFileBytes?: number;
   now?: () => Date;
   /** Optional host-owned byte store. Omitting it preserves filesystem backup files. */
@@ -29,9 +29,8 @@ export type CreateBackupResult = {
  *   1. `stat` the file. ENOENT → return a "null backup" marker (F11). The
  *      file genuinely doesn't exist; rewind will translate this into an
  *      `unlink`.
- *   2. Files exceeding `maxFileBytes` are skipped (returned as null backup
- *      with `oversize: true` so the store can warn — keeps disk usage in
- *      check on big binary blobs).
+ *   2. Files exceeding `maxFileBytes` are marked unavailable; rewind skips
+ *      them without treating their existing contents as originally absent.
  *   3. Lazy `mkdir` the backup directory.
  *   4. `copyFile` (async) to `<backupDir>/<sha16(filePath)>@v<version>`.
  *   5. Preserve the original mode via explicit `chmod` (F10).
@@ -55,13 +54,13 @@ export async function createBackup(
   }
   if (!stat.isFile()) {
     return {
-      backup: { backupFileName: null, version: options.version, backupTime: now() },
+      backup: { backupFileName: null, unavailableReason: "not_file", version: options.version, backupTime: now() },
     };
   }
   const cap = options.maxFileBytes ?? 10 * 1024 * 1024;
   if (stat.size > cap) {
     return {
-      backup: { backupFileName: null, version: options.version, backupTime: now() },
+      backup: { backupFileName: null, unavailableReason: "oversize", version: options.version, backupTime: now() },
       oversize: true,
     };
   }

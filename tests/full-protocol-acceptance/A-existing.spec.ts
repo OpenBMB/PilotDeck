@@ -1,0 +1,20 @@
+// Re-execute these assertions against the fixed candidate; historical logs are not acceptance.
+import "../session/A-module-protocol-fixes.spec.js";
+import "../session/A-module-protocol-entities.spec.js";
+import "../session/A-phase1-native-recovery.spec.js";
+import "../session/A-phase3-transcript-format.spec.js";
+import "../session/A-phase3-plugin-state-history.spec.js";
+import "../session/A-phase2-fork-auxiliary.spec.js";
+import "../session/A-remediation-fork-operation.spec.js";
+import "../session/A-remediation-fork-checkpoint.spec.js";
+import "../session/A-phase2-fork-step-closure.spec.js";
+import "../session/A-phase2-session-entity-source.spec.js";
+import "../session/A-phase1-query-recovery-compat.spec.js";
+import "../session/project-session-storage-provider.spec.js";
+import "../session/project-session-data-plane.spec.js";
+import "../session/session-projection-checkpoint.spec.js";
+import "../session/file-history-restart.spec.js";
+import "../session/file-history-durable-event.spec.js";
+import "../agent/session/A-phase1-lifecycle.spec.js";
+import "../agent/session/A-phase1-compaction-binding.spec.js";
+import "../cli/project-session-factory.spec.js";

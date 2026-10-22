@@ -86,10 +86,14 @@ export { createWebStaticMount, type WebStaticMountOptions } from "./web/static-m
 export type {
   ChannelAdapter,
   ChannelHandle,
+  ChannelDeliveryResult,
+  ChannelRegistration,
   ChannelLogger,
   ChannelMessage,
   ChannelStartDeps,
 } from "./channel/protocol/ChannelAdapter.js";
+
+export { channelRegistration } from "./channel/protocol/registration.js";
 
 export {
   executeChannelCommand,

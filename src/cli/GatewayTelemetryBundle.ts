@@ -1,4 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 import {
   TelemetryObserverRegistry,
   createObservingTelemetryClient,
@@ -17,6 +18,7 @@ export type GatewayTelemetryBundleOptions = {
   /** An injected client remains owned by the caller. */
   telemetry?: TelemetryClient;
   createCollector?: GatewayTelemetryCollectorFactory;
+  observation?: RuntimeObservation;
 };
 
 /**
@@ -25,13 +27,14 @@ export type GatewayTelemetryBundleOptions = {
  * collector that it created itself.
  */
 export class GatewayTelemetryBundle {
-  readonly observers = new TelemetryObserverRegistry();
+  readonly observers: TelemetryObserverRegistry;
   readonly client: TelemetryClient;
   private readonly base: TelemetryClient;
   private readonly ownsBase: boolean;
   private disposePromise?: Promise<void>;
 
   constructor(options: GatewayTelemetryBundleOptions) {
+    this.observers = new TelemetryObserverRegistry({ observation: options.observation });
     this.ownsBase = options.telemetry === undefined;
     this.base = options.telemetry
       ?? (options.createCollector ?? createTelemetryCollector)({
@@ -53,7 +56,7 @@ export class GatewayTelemetryBundle {
       await this.observers.dispose();
     } catch (error) {
       logCaughtError("cli/GatewayTelemetryBundle.GatewayTelemetryBundle.disposeResources:53", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-      failures.push(error);
+      throw error;
     }
     if (this.ownsBase) {
       try {

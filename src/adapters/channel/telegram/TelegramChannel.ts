@@ -51,11 +51,11 @@ export class TelegramChannel implements ChannelAdapter {
 
     if (!Bot) {
       this.logger?.error?.("telegram: grammy not installed; run `npm install grammy`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.token) {
       this.logger?.error?.("telegram: TELEGRAM_BOT_TOKEN not set");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -80,14 +80,14 @@ export class TelegramChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.start:77", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {
       stop: async (reason?: string) => {
         this.logger?.info?.(`telegram: stopping (${reason ?? "no reason"})`);
         if (this.bot) {
-          try { await this.bot.stop(); } catch (caughtError) { logCaughtError("adapters/channel/telegram/TelegramChannel.TelegramChannel.start:86", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
+          await this.bot.stop();
           this.bot = null;
         }
       },

@@ -922,6 +922,7 @@ type InvocationAttempt = {
   model: string;
   stream: boolean;
   finished: boolean;
+  auditStaged?: boolean;
   outcome?: string;
   error?: unknown;
   usage?: import("../protocol/canonical.js").CanonicalUsage;
@@ -938,6 +939,9 @@ function transportAccountingScope(options: ModelRuntimeOptions) {
     options: { ...options, [transportAccounting]: state } as AccountingOptions,
     failed(error: unknown) { state.failed = true; primaryError = error; },
     publish() {
+      if (state.current?.auditStaged && !state.current.finished) {
+        finishInvocation(state.current, options, "incomplete", undefined, undefined, primaryError);
+      }
       const attempts: ModelAttemptAccounting[] = state.sent.map((attempt, index) => {
         const usage = attempt.usage && Object.values(attempt.usage).some(value =>
           typeof value === "number" && Number.isFinite(value) && value >= 0) ? attempt.usage : undefined;
@@ -1057,6 +1061,7 @@ function beginInvocation(
     startedAt,
     completedAt: startedAt,
   });
+  state.auditStaged = true;
   observation?.record("request", "provider.attempt.started", {
     requestLogId: state.requestLogId, provider: provider.id, model, logicalCallId: invocation.context.logicalCallId,
   }, correlation as import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation);

@@ -1,0 +1,14 @@
+import "../composition/module-assembly.spec.js";
+import "../tool/registry/tool-capability-policy.spec.js";
+import "../tool/registry/extension-tool-contributions.spec.js";
+import "../tool/D-phase1-tool-receipt-projection.spec.js";
+import "../tool/D-phase1-execution-lifecycle.spec.js";
+import "../tool/D-phase1-execution-fork.spec.js";
+import "../tool/session-provider-hot-update.spec.js";
+import "../tool/D-phase1-gateway-import-drain.spec.js";
+import "../mcp/mcp-runtime-port.spec.js";
+import "../mcp/project-mcp-runtime-provider.spec.js";
+import "../composition/knowledge-core.spec.js";
+import "../composition/knowledge-core-operations.spec.js";
+import "../composition/knowledge-modular.spec.js";
+import "../composition/local-knowledge-runtime.spec.js";

@@ -9,6 +9,7 @@ import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemo
 import { LifecycleRuntime, type LifecycleDispatchInput } from "../../../src/lifecycle/index.js";
 import type { AgentTurnResult } from "../../../src/agent/protocol/result.js";
 import type { AgentEvent } from "../../../src/agent/protocol/events.js";
+import { RuntimeObservation, type RuntimeRecord } from "../../../src/agent/runtime/observation/RuntimeObservation.js";
 
 type HostEvent = LifecycleUnitEvent<HostTurnStage>;
 const inputIds = ["accept-input", "commit-input", "input-metadata", "input-hooks"].map(id => `host.turn.${id}`);
@@ -147,24 +148,21 @@ test("direct TurnRunner omits Session units and assigns one fresh identity per r
 test("host observers cannot mutate events or interrupt execution", async () => {
   const f = fixture();
   const events: HostEvent[] = [];
-  const warnings: unknown[] = [];
-  const warn = console.warn;
-  console.warn = (...args) => { warnings.push(args); };
-  try {
-    f.session.subscribeUnitEvents(event => {
-      assert.equal(Object.isFrozen(event), true);
-      throw new Error("sync observer");
-    });
-    f.session.subscribeUnitEvents(async () => { throw new Error("async observer"); });
-    f.session.subscribeUnitEvents(event => { events.push(event); });
-    for await (const _event of f.handle.submit({ type: "text", text: "hello" })) {}
-    await Promise.resolve();
-    assert.equal(f.saves(), 1);
-    assert.equal(f.session.snapshot().status, "idle");
-    assert.equal(events.length, 18);
-    assert.equal(warnings.length, 36);
-    assertPaired(events);
-  } finally { console.warn = warn; }
+  const records: RuntimeRecord[] = [];
+  const observation = new RuntimeObservation({ sessionId: "session", turnId: "observer" }, { emit(record) { records.push(record); } });
+  f.session.subscribeUnitEvents(event => {
+    assert.equal(Object.isFrozen(event), true);
+    throw new Error("sync observer");
+  });
+  f.session.subscribeUnitEvents(async () => { throw new Error("async observer"); });
+  f.session.subscribeUnitEvents(event => { events.push(event); });
+  for await (const _event of f.handle.submit({ type: "text", text: "hello" }, { observation })) {}
+  await Promise.resolve();
+  assert.equal(f.saves(), 1);
+  assert.equal(f.session.snapshot().status, "idle");
+  assert.equal(events.length, 18);
+  assert.equal(records.filter(record => record.name === "lifecycle-unit:observer").length, 36);
+  assertPaired(events);
 });
 
 for (const hook of ["SessionStart", "Setup", "SessionEnd"]) test(`${hook} failure is observed once and preserves host recovery`, async () => {
@@ -333,7 +331,9 @@ test("input persistence failure skips metadata and never enters input hooks", as
   const f = fixture({ failInput: true });
   const events: HostEvent[] = [];
   f.session.subscribeUnitEvents(event => { events.push(event); });
-  for await (const _event of f.session.submit({ type: "text", text: "unsaved" })) {}
+  await assert.rejects(async () => {
+    for await (const _event of f.session.submit({ type: "text", text: "unsaved" })) {}
+  }, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
   assert.deepEqual(events.filter(event => event.stage === "hostInput" && event.type !== "started")
     .map(event => [event.unitId, event.type]), [
     ["host.turn.accept-input", "completed"], ["host.turn.commit-input", "failed"], ["host.turn.input-metadata", "skipped"],

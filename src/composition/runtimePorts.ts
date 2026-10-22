@@ -11,6 +11,7 @@ import {
 import type { AgentContextRuntime } from "../context/index.js";
 import type { PilotDeckToolDefinition } from "../tool/index.js";
 import { HttpModuleClient } from "./HttpModuleClient.js";
+import { validatePortAssembly } from "./portAssembly.js";
 import { validateExternalContract } from "./registry.js";
 import { isExternalModuleBinding, type CoreModuleBinding, type ExternalModuleBinding } from "./types.js";
 
@@ -113,27 +114,41 @@ export function createRuntimeModulePorts(
 
 function createExternalModelPort(binding: ExternalModuleBinding): ModelInvokerPort {
   const client = new HttpModuleClient(binding);
-  return createHostModelInvokerPort(client.call, {
+  const port = createHostModelInvokerPort(client.call, {
     methods: binding.methods as readonly HostModelModuleMethod[],
   });
+  validateExternalPort(binding, port, ["prepare", "stream"]);
+  return port;
 }
 
 function createExternalToolPort(binding: ExternalModuleBinding): ToolPort {
   const client = new HttpModuleClient(binding);
   const tools = (binding.tools ?? []).map(toToolDefinition);
-  return createHostCapabilityToolPort(client.call, {
+  const port = createHostCapabilityToolPort(client.call, {
     methods: binding.methods as readonly HostCapabilityModuleMethod[],
     tools,
   });
+  validateExternalPort(binding, port, ["list", "executeAll"]);
+  return port;
 }
 
 function createExternalContextPort(binding: ExternalModuleBinding, sessionId: string): AgentContextRuntime {
   const client = new HttpModuleClient(binding);
-  return createHostContextRuntime(
+  const port = createHostContextRuntime(
     client.call,
     { runId: sessionId, operationId: `context-${sessionId}` },
     binding.methods as readonly HostContextModuleMethod[],
   );
+  validateExternalPort(binding, port, ["prepareForModel"]);
+  return port;
+}
+
+function validateExternalPort(binding: ExternalModuleBinding, port: object, methods: readonly string[]): void {
+  validatePortAssembly({ contract: binding.contract, version: binding.contract.slice(binding.contract.lastIndexOf("/v") + 2),
+    implementationId: binding.implementationId, owner: "createRuntimeModulePorts", scope: { kind: "session", id: "selected-runtime-binding" }, port, methods,
+    gaps: "HTTP adapter delegates original domain state; external capabilities are checked by the original manifest before dispatch.",
+    lifecycle: { activate: "Validate configured contract before constructing adapter; validate structural port before publication.", ready: "Validate remote manifest before first dispatch.",
+      stopAccepting: "Original caller controls operation admission.", drain: "Each call awaits HTTP response body and cleanup.", dispose: "Request-local controller released in finally.", rollback: "No automatic command replay or domain rollback." } });
 }
 
 function toToolDefinition(descriptor: NonNullable<ExternalModuleBinding["tools"]>[number]): PilotDeckToolDefinition {

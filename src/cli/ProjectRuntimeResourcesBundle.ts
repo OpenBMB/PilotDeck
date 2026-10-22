@@ -42,6 +42,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { SessionExecutionLease } from "../sandbox/SessionExecutionLease.js";
 import { SESSION_EXECUTION_MODULE_CONTRACT, validateSessionExecutionModule } from "../sandbox/SessionExecutionModule.js";
 import { validateModuleAssembly, type ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 import {
   SessionExecutionProviderError,
   type SessionIsolationPolicy,
@@ -53,6 +54,7 @@ import {
   type SessionTitlePort,
 } from "../session/index.js";
 import { LspService, type LspServicePort } from "../lsp/index.js";
+import { lspServiceAssemblyRecords } from "../lsp/runtime/LspService.js";
 import type { TelemetryClient } from "../telemetry/index.js";
 import { ProjectModelRuntimeBundle } from "./ProjectModelRuntimeBundle.js";
 import { ProjectExecutionWorldBundle } from "./ProjectExecutionWorldBundle.js";
@@ -132,6 +134,9 @@ export type ProjectRuntimeResourcesBundleOptions = {
   modelFactory?: (snapshot: PilotConfigSnapshot) => ModelRuntime;
   modelInvocationProviderFactory?: (snapshot: PilotConfigSnapshot) => readonly ModelInvocationProvider[];
   executionWorldBundleFactory?: (input: {
+    observation?: RuntimeObservation;
+    entityObservationSink?: import("../agent/runtime/observation/RuntimeObservation.js").RuntimeObservationSink;
+    projectId?: string;
     projectRoot: string;
     now: () => Date;
     sandboxMode: SandboxMode;
@@ -213,6 +218,13 @@ export class ProjectRuntimeResourcesBundle {
   }
 
   stage(): ProjectRuntimeResources {
+    const scope = this.options.entityObservationScopeForProject?.(this.options.projectRoot);
+    const observation = this.options.entityObservationSink && scope
+      ? new RuntimeObservation({ ...scope, sessionId: "$project" }, this.options.entityObservationSink) : RuntimeObservation.current();
+    return observation ? observation.run(() => this.stageObserved()) : this.stageObserved();
+  }
+
+  private stageObserved(): ProjectRuntimeResources {
     if (this.staged) {
       throw new Error("ProjectRuntimeResourcesBundle.stage called more than once.");
     }
@@ -255,6 +267,8 @@ export class ProjectRuntimeResourcesBundle {
       snapshot,
       modelFactory: this.options.modelFactory,
       modelInvocationProviderFactory: this.options.modelInvocationProviderFactory,
+      entityObservationSink: this.options.entityObservationSink,
+      entityObservationScope: this.options.entityObservationScopeForProject?.(this.options.projectRoot),
     });
     this.modelRuntime = modelRuntime;
     const { model, modelProviders, judgeInvoker } = modelRuntime.stage();
@@ -262,6 +276,7 @@ export class ProjectRuntimeResourcesBundle {
     this.resources.judgeInvoker = judgeInvoker;
 
     const pluginRuntime = new PluginRuntime({
+      observation: RuntimeObservation.current(),
       projectRoot: this.options.projectRoot,
       pilotHome: this.options.pilotHome,
       builtinSkillsRoot: this.options.builtinSkillsRoot,
@@ -298,13 +313,19 @@ export class ProjectRuntimeResourcesBundle {
     const { tokenAccounting, router } = routerRuntime.stage();
     this.resources.router = router;
 
+    lspServiceAssemblyRecords(this.options.projectRoot, this.options.lspServiceFactory ? "application.lspServiceFactory" : "LspService");
     const lspService = this.options.lspServiceFactory?.({
       projectRoot: this.options.projectRoot,
       now: this.options.now,
     }) ?? new LspService();
     this.lspService = lspService;
+    for (const method of ["registerProvider", "query", "dispose"] as const) {
+      if (typeof lspService?.[method] !== "function") throw new TypeError(`LspService is missing ${method}.`);
+    }
 
     const executionWorldBundle = new ProjectExecutionWorldBundle({
+      entityObservationSink: this.options.entityObservationSink,
+      projectId: this.options.entityObservationScopeForProject?.(this.options.projectRoot).projectId,
       projectRoot: this.options.projectRoot,
       snapshot,
       profile,

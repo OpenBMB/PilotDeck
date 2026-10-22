@@ -130,7 +130,7 @@ test("BackgroundTaskRuntime enforces the task limit and stops by agent", async (
   await assert.rejects(() => runtime.start({ command: "two", cwd: "/tmp" }), /max tasks/);
   children[0].finish(null, "SIGTERM");
   await stopPromise;
-  assert.equal(first.status, "cancelled");
+  assert.equal(runtime.get(first.taskId)?.status, "cancelled");
 
   const second = await runtime.start({ command: "two", cwd: "/tmp" });
   assert.equal(second.status, "running");

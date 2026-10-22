@@ -3,6 +3,7 @@ import { NullContextRuntime } from "../../context/NullContextRuntime.js";
 import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../../agent/modules/transport/AgentLoopDeploymentProfile.js";
 import { join } from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { constructionScope, domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 import { isDeepStrictEqual } from "node:util";
 
 import type { AgentLoopSeedState } from "../../agent/modules/checkpoint/ToolCheckpointState.js";
@@ -76,6 +77,7 @@ type SopAgentLoopOptions = Readonly<{
  * remain on the PilotDeck side of the boundary.
  */
 export class SopAgentLoop implements AgentLoopRunner {
+  readonly moduleAssembly;
   private readonly stateStore: SopStateStore;
   private readonly client: StaffDeckSopRuntimeClient;
   private readonly submissions = new Map<string, SopSubmission>();
@@ -104,6 +106,11 @@ export class SopAgentLoop implements AgentLoopRunner {
     seedState: AgentLoopSeedState | undefined,
     private readonly options: SopAgentLoopOptions,
   ) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "SopAgentLoop", implementation: this, scope: constructionScope(), methods: ["run", "dispose"],
+      dependencies: [{ port: "ToolPort", value: modules.capability.execution, methods: ["list", "executeAll"] }, ...(modules.context ? [{ port: "ContextRuntime", value: modules.context.execution, methods: ["prepareForModel"] }] : []),
+        ...(options.client ? [{ port: "StaffDeckSopRuntimeClient", value: options.client, methods: ["prepare", "submit"] }] : [])],
+      state: [{ entity: "sop.adapter", field: "prepared steps", kind: "cache", source: "original SOP runtime responses", revision: "run/step identity", persistenceOwner: "original SOP Runtime" }], entities: [],
+      lifecycle: { activate: "constructor", ready: "profile and required tools checked before runner", stopAccepting: "runner owner", drain: "original runner disposal", dispose: "original node sessions and runner", rollback: "factory owns partial acquisition" } });
     if ("contract" in options.profile && options.profile.contract === "sop.lifecycle/v4") throw new Error("SOP v4 uses the execution host, not the legacy AgentLoop");
     config.stopOnStructuredOutput = true;
     config.agentLoop = withLoopPlugin(config.agentLoop, "pilotdeck.structured-output");

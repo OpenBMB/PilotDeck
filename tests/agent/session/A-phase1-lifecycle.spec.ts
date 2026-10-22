@@ -6,6 +6,10 @@ import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemo
 import type { CreateAgentSessionOptions } from "../../../src/agent/session/createAgentSession.js";
 import { SessionMetadataStore } from "../../../src/session/metadata/SessionMetadataStore.js";
 import { TurnRunner } from "../../../src/agent/turn/TurnRunner.js";
+import { AgentSessionScopeBundle } from "../../../src/agent/session/AgentSessionScopeBundle.js";
+import { AgentRuntimeScope } from "../../../src/agent/scope/AgentRuntimeScope.js";
+import { createNativeInteractionReconnectPort } from "../../../src/interaction/index.js";
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 
 function options(dispose: () => Promise<void>): CreateAgentSessionOptions {
   return {
@@ -14,7 +18,7 @@ function options(dispose: () => Promise<void>): CreateAgentSessionOptions {
       permissionContext: { mode: "default", cwd: process.cwd(), additionalWorkingDirectories: [],
         canPrompt: false, bypassAvailable: false, rules: { allow: [], deny: [], ask: [] } },
     },
-    dependencies: { router: {} as never, tools: { registry: { list: () => [] } as never } },
+    dependencies: { router: {} as never, tools: { registry: new ToolRegistry() } },
     __agentLoopFactory: () => ({
       snapshotFileState: () => ({}), dispose,
       async *run() { throw new Error("not called"); },
@@ -64,18 +68,48 @@ test("a failed Loop disposal still releases other owned session resources", asyn
   const { handle } = createAgentSessionWithStorage(config);
   await assert.rejects(handle.dispose(), /Failed to dispose/);
   assert.equal(disposed, 1);
-  assert.equal(handle.state, "disposed");
+  assert.equal(handle.state, "dispose_failed");
 });
 
-test("host recording owner declarations are validated before composing resources", () => {
+test("host recording owner declarations are validated before composing resources", async () => {
   const config = options(async () => {});
   const bundle = new AgentSessionRuntimeBundle(config);
   assert.deepEqual(bundle.moduleAssemblyRecords.map(record => record.moduleId), ["M04", "M18"]);
   assert.equal(bundle.moduleAssemblyRecords[0].state[0].source, "Host Transcript");
   assert.equal(Object.isFrozen(bundle.moduleAssemblyRecords), true);
+  const composed = bundle.compose();
+  assert.ok(bundle.moduleAssemblyRecords.some(record => record.moduleId === "session.tool-runtime"));
+  const reconnect = bundle.moduleAssemblyRecords.find(record => record.moduleId === "session.interaction-reconnect");
+  assert.equal(reconnect?.implementationId, "createNativeInteractionReconnectPort");
+  assert.ok(reconnect?.provides[0].methods.includes("disposeOwner"));
+  assert.equal(reconnect?.observation.tracking, "incomplete");
+  await composed.dispose();
   const writer = new InMemoryTranscriptWriter();
   assert.throws(() => new AgentSessionRuntimeBundle({ ...config, sessionId: "", transcript: writer }), /scope.id/);
   assert.equal(writer.entries.length, 0);
+});
+
+test("reconnect assembly validates the original effective scope selection without taking caller ownership", async () => {
+  const config = options(async () => {});
+  const reconnect = createNativeInteractionReconnectPort();
+  const selected = new AgentSessionScopeBundle({ sessionId: "caller", dependencies: config.dependencies }).compose();
+  const scope = AgentRuntimeScope.createRoot({ ...selected.scope.services, interactionReconnect: reconnect });
+  const resources = new AgentSessionScopeBundle({ sessionId: "s", dependencies: {
+    ...config.dependencies, scope, interactionReconnect: {} as never,
+  } }).compose();
+  assert.equal(resources.scope.services.interactionReconnect, reconnect);
+  const record = resources.moduleAssemblyRecords.find(item => item.moduleId === "session.interaction-reconnect");
+  assert.equal(record?.implementationId, "selected-interaction-reconnect-port");
+  assert.match(record!.lifecycle.dispose, /caller retains/);
+  assert.equal(resources.ownsScope, false);
+  await scope.dispose();
+  await selected.scope.dispose();
+  assert.throws(() => new AgentSessionScopeBundle({ sessionId: "s", dependencies: {
+    ...config.dependencies, interactionReconnect: {} as never,
+  } }).compose(), /session.interaction-reconnect requires method reconnect/);
+  assert.throws(() => new AgentSessionScopeBundle({ sessionId: "s", dependencies: {
+    ...config.dependencies, tools: { registry: { list: () => [] } as never },
+  } }).compose(), /session.tool-registry requires method get/);
 });
 
 test("TurnRunner disposal drains queued metadata and still releases Loop after transcript close failure", async () => {

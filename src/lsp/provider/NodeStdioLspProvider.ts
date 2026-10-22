@@ -1,4 +1,6 @@
 import { logCatch } from "../../tool/catchLogging.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
@@ -8,6 +10,7 @@ import type { FsPort } from "../../tool/execution-world/FsPort.js";
 import type { SandboxedCommand } from "../../tool/execution-world/SandboxPort.js";
 import { LspError } from "../protocol/errors.js";
 import type { LspLocation, LspOperation, LspProvider, LspProviderQuery, LspQueryResult, LspRange } from "../protocol/types.js";
+import { lspProviderAssemblyRecords } from "../runtime/LspService.js";
 
 export type NodeStdioLspServerConfig = {
   command: string;
@@ -39,6 +42,11 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Native stdio language-server provider. One short-lived process is owned per query. */
 export function createNodeStdioLspProvider(options: NodeStdioLspProviderOptions): LspProvider {
+  const correlation = RuntimeObservation.current()?.correlation;
+  lspProviderAssemblyRecords({ id: options.id, extensionToLanguage: normalizeExtensions(options.extensionToLanguage) },
+  correlation?.sessionId && correlation.sessionId !== "$project" ? { kind: "session", id: correlation.sessionId }
+    : correlation?.projectId ? { kind: "project", id: correlation.projectId } : { kind: "process", id: "standalone" },
+  ["query", "bindSession", "dispose"], "createNodeStdioLspProvider");
   const maxDocumentBytes = options.maxDocumentBytes ?? DEFAULT_MAX_DOCUMENT_BYTES;
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -46,19 +54,20 @@ export function createNodeStdioLspProvider(options: NodeStdioLspProviderOptions)
   if (!Number.isInteger(shutdownTimeoutMs) || shutdownTimeoutMs < 1) throw new Error("LSP shutdownTimeoutMs must be a positive integer");
   if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1) throw new Error("LSP requestTimeoutMs must be a positive integer");
   const active = new Set<LspProcess>();
+  const pending = new Set<Promise<LspQueryResult>>();
   let disposed = false;
+  let disposePromise: Promise<void> | undefined;
+  const rootObservation = RuntimeObservation.current();
 
-  const provider: LspProvider = {
-    id: options.id,
-    extensionToLanguage: normalizeExtensions(options.extensionToLanguage),
-    bindSession: (sessionExecution) => createNodeStdioLspProvider({ ...options, sessionExecution }),
-    query: async (request, signal) => {
+  const query: LspProvider["query"] = async (request, signal) => {
       if (disposed) throw new LspError("LSP provider is disposed", "LSP_DISPOSED");
       const source = await readSource(request, maxDocumentBytes, signal, options.sessionExecution);
       const command = options.sessionExecution ? await options.sessionExecution.prepareSubprocess({
         executable: options.command, args: options.args ?? [], cwd: source.workspaceRoot,
         env: { ...globalThis.process.env, ...options.env },
       }) : { executable: options.command, args: options.args ?? [], cwd: source.workspaceRoot, env: options.env };
+      if (disposed) throw new LspError("LSP provider is disposed", "LSP_DISPOSED");
+      throwIfAborted(signal);
       const lspProcess = new LspProcess({
         command: command.executable,
         args: command.args,
@@ -85,18 +94,43 @@ export function createNodeStdioLspProvider(options: NodeStdioLspProviderOptions)
         }
         return result;
       } finally {
-        active.delete(lspProcess);
-        await lspProcess.dispose();
+        try { await lspProcess.dispose(); }
+        finally { active.delete(lspProcess); }
       }
+  };
+  const provider: LspProvider = {
+    id: options.id,
+    extensionToLanguage: normalizeExtensions(options.extensionToLanguage),
+    bindSession: (sessionExecution) => createNodeStdioLspProvider({ ...options, sessionExecution }),
+    query: (request, signal) => {
+      const current = RuntimeObservation.current();
+      const root = rootObservation ?? current;
+      const operationId = randomUUID();
+      const observation = current ? root?.remote(current.correlation, { operationId,
+        parentOperationId: current.correlation.operationId }) : root?.child({ operationId });
+      const record = (phase: "started" | "confirmed" | "failed") => observation?.record("lifecycle", "lsp.query", {
+        operation: request.operation, entityChange: { entity: { type: "lsp.query", id: operationId,
+          owner: "NodeStdioLspProvider", scope: observation.correlation.sessionId ?? "project" }, action: "query", phase },
+      });
+      record("started");
+      const result = query(request, signal).then(value => { record("confirmed"); return value; }, error => {
+        record("failed"); throw error;
+      });
+      pending.add(result);
+      void result.then(() => pending.delete(result), () => pending.delete(result));
+      return result;
     },
-    dispose: async () => {
-      if (disposed) return;
+    dispose: () => {
+      if (disposePromise) return disposePromise;
       disposed = true;
-      const results = await Promise.allSettled([...active].map((process) => process.dispose()));
-      const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason);
-      for (const error of errors) logCatch("warn", "lsp.nodeProvider.dispose", error);
-      if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) throw new AggregateError(errors, "Failed to dispose LSP processes.");
+      return disposePromise = (async () => {
+        const results = await Promise.allSettled([...active].map((process) => process.dispose()));
+        await Promise.allSettled([...pending]);
+        const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => result.reason);
+        for (const error of errors) logCatch("warn", "lsp.nodeProvider.dispose", error);
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) throw new AggregateError(errors, "Failed to dispose LSP processes.");
+      })();
     },
   };
   return provider;
@@ -240,6 +274,7 @@ class LspProcess {
       if (!this.settledClosed) this.kill();
       this.failAll(new LspError("LSP process disposed", "LSP_DISPOSED"));
       this.disposed = true;
+      await this.closed;
     }
   }
 

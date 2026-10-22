@@ -368,6 +368,7 @@ export type FileHistorySnapshotRecord = {
     string,
     {
       backupFileName: string | null;
+      unavailableReason?: "oversize" | "not_file";
       version: number;
       mode?: number;
       backupTime: string;

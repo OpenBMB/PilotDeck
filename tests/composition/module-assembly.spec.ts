@@ -89,7 +89,7 @@ test("module assembly rollback awaits reverse drains and preserves primary plus 
   assert.equal(error.cause, primary);
   assert.equal(error.errors[0], primary);
   assert.deepEqual((error.errors[1] as AggregateError).errors, [cleanup]);
-  assert.deepEqual(events.slice(3), ["dispose:consumer", "drain:provider", "dispose:provider"]);
+  assert.deepEqual(events.slice(3), ["dispose:consumer"]);
 });
 
 test("module assembly freezes validated selections and exposes only declared dependencies", async () => {

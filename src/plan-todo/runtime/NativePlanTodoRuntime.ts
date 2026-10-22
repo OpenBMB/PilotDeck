@@ -1,4 +1,6 @@
 import type { SessionProjectionDriver } from "../../session/projection/SessionProjectionDriver.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 import { requireSessionProjectionValue } from "../../session/projection/SessionProjection.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import type {
@@ -23,19 +25,26 @@ export type NativePlanTodoRuntimeOptions = {
   sessionId: string;
   transcript: AgentTranscriptWriter;
   projections: SessionProjectionDriver;
+  observation?: RuntimeObservation;
 };
 
 /** Native provider backed exclusively by the SessionRuntime event projection. */
 export class NativePlanTodoRuntime implements PlanTodoPort {
+  readonly moduleAssembly;
   private readonly handle: PilotDeckPlanTodoStateHandle;
+  private mutationTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: NativePlanTodoRuntimeOptions) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "PlanTodoPort", implementation: this, scope: { kind: "session", id: options.sessionId }, methods: ["forSession"],
+      dependencies: [{ port: "AgentTranscriptWriter", value: options.transcript, methods: ["recordSessionEvent"] }, { port: "SessionProjectionDriver", value: options.projections, methods: ["snapshot"] }],
+      state: [{ entity: "plan-todo", field: "snapshot", kind: "projection", source: "plan_todo events", revision: "session event order", persistenceOwner: "shared session transcript" }], entities: ["plan-todo"],
+      lifecycle: { activate: "constructor", ready: "session projection already bound", stopAccepting: "session owner closes tool admission", drain: "mutationTail awaited by admitted mutations", dispose: "no owned resources; transcript borrowed", rollback: "no resource acquired" } });
     this.handle = {
       getSnapshot: () => this.snapshot(),
-      markPlanApproved: (plan, mutation) => this.markPlanApproved(plan, mutation),
-      recordTodoWrite: (markdown, todos, mutation) => this.recordTodoWrite(markdown, todos, mutation),
-      writeTodos: (todos, mutation) => this.writeTodos(todos, mutation),
-      markToolProgressChanged: (toolName, mutation) => this.markToolProgressChanged(toolName, mutation),
+      markPlanApproved: (plan, mutation) => this.enqueue(() => this.markPlanApproved(plan, mutation)),
+      recordTodoWrite: (markdown, todos, mutation) => this.enqueue(() => this.recordTodoWrite(markdown, todos, mutation)),
+      writeTodos: (todos, mutation) => this.enqueue(() => this.writeTodos(todos, mutation)),
+      markToolProgressChanged: (toolName, mutation) => this.enqueue(() => this.markToolProgressChanged(toolName, mutation)),
       buildPromptAddendum: () => buildPlanTodoPromptAddendum(this.snapshot()),
       blockingMessageFor: (toolName, isReadOnly) => planTodoBlockingMessageFor(this.snapshot(), toolName, isReadOnly),
     };
@@ -55,11 +64,18 @@ export class NativePlanTodoRuntime implements PlanTodoPort {
     );
   }
 
+  private enqueue<Result>(operation: () => Promise<Result>): Promise<Result> {
+    const run = this.mutationTail.then(operation, operation);
+    this.mutationTail = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
   private async markPlanApproved(plan: string, mutation: PilotDeckPlanTodoMutationOptions): Promise<void> {
     await this.options.transcript.recordSessionEvent(this.options.sessionId, requireTurnId(mutation), {
       type: "plan_todo_plan_changed",
       plan: plan.trim() || null,
     });
+    this.observe("plan_approved", mutation.turnId);
   }
 
   private async recordTodoWrite(
@@ -103,6 +119,7 @@ export class NativePlanTodoRuntime implements PlanTodoPort {
       type: "plan_todo_progressed",
       toolName,
     });
+    this.observe("progressed", mutation.turnId);
   }
 
   private async recordTodoWriteEvent(
@@ -122,6 +139,13 @@ export class NativePlanTodoRuntime implements PlanTodoPort {
       ...(input.markdown !== undefined ? { markdown: input.markdown } : {}),
       ...(input.reason?.trim() ? { reason: input.reason.trim() } : {}),
       todos: todos.map((todo) => ({ ...todo })),
+    });
+    this.observe("todos_written", input.turnId);
+  }
+
+  private observe(action: string, turnId: string): void {
+    (RuntimeObservation.current() ?? this.options.observation)?.child({ sessionId: this.options.sessionId, turnId }).record("mutation", "plan-todo.changed", {
+      entityChange: { entity: { type: "plan-todo", id: this.options.sessionId, owner: "session.plan-todo", scope: "session" }, action, phase: "confirmed" },
     });
   }
 }

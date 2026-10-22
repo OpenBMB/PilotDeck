@@ -237,6 +237,7 @@ function validateTranscriptEntryPayload(entry: Record<string, unknown>, label: s
           (backup.backupFileName !== null && typeof backup.backupFileName !== "string") ||
           !Number.isSafeInteger(backup.version) ||
           typeof backup.backupTime !== "string" ||
+          (backup.unavailableReason !== undefined && backup.unavailableReason !== "oversize" && backup.unavailableReason !== "not_file") ||
           (backup.mode !== undefined && !Number.isSafeInteger(backup.mode))
         ) {
           throw new TypeError(`${label}.trackedFileBackups.${path} checkpoint is invalid.`);

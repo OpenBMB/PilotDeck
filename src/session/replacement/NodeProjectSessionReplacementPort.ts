@@ -26,6 +26,7 @@ import type {
   ProjectSessionReplacementPort,
   ProjectSessionReplacementPrepareInput,
   ProjectSessionReplacementRecoveryResult,
+  ProjectSessionReplacementRecoveryOutcome,
 } from "./ProjectSessionReplacementPort.js";
 
 type ReplacementJournal = {
@@ -34,6 +35,7 @@ type ReplacementJournal = {
   sessionKey: string;
   replacementTurnId: string;
   preparedAt: string;
+  projectRoot?: string;
   owner?: ProjectSessionReplacementOwner;
 };
 
@@ -43,6 +45,8 @@ export type RecoverNodeProjectSessionReplacementsResult = {
   cleaned: number;
   skipped: number;
   failures: Array<{ transcriptPath: string; message: string }>;
+  outcomes?: ProjectSessionReplacementRecoveryOutcome[];
+  reasons?: string[];
 };
 
 export type RecoverNodeProjectSessionReplacementsOptions = {
@@ -105,6 +109,7 @@ function readReplacementJournalSync(
       || typeof parsed.replacementTurnId !== "string"
       || !parsed.replacementTurnId.trim()
       || typeof parsed.preparedAt !== "string" || !Number.isFinite(Date.parse(parsed.preparedAt))
+      || (parsed.projectRoot !== undefined && (typeof parsed.projectRoot !== "string" || !parsed.projectRoot.trim()))
     ) {
       throw new Error(`Invalid replacement journal at ${journalPath}`);
     }
@@ -252,6 +257,8 @@ export function recoverNodeProjectSessionReplacements(
     cleaned: 0,
     skipped: 0,
     failures: [],
+    outcomes: [],
+    reasons: [],
   };
   const processIsAlive = options.isProcessAlive ?? isProcessAlive;
   const groups = new Map<string, { transcriptPath: string; artifacts: ReplacementArtifact[] }>();
@@ -289,16 +296,28 @@ export function recoverNodeProjectSessionReplacements(
 
   for (const group of groups.values()) {
     let release: (() => void) | undefined;
+    let outcome: ProjectSessionReplacementRecoveryOutcome | undefined;
     try {
       const states = group.artifacts
         .map(replacementArtifactState)
         .sort((left, right) => right.order - left.order);
       const latest = states[0];
       if (!latest) continue;
+      if (group.artifacts.length > 1) result.reasons!.push("superseded_replacement_artifacts_have_no_individual_outcome");
+      const journal = latest.journal;
+      if (journal?.projectRoot
+        && resolve(getPilotProjectChatDir(journal.projectRoot, pilotHome)) === dirname(group.transcriptPath)) {
+        outcome = { projectRoot: journal.projectRoot, sessionId: journal.sessionKey,
+          transactionId: journal.transactionId, action: "recover", status: "result_unknown" };
+      } else {
+        result.reasons!.push(journal ? "replacement_journal_project_scope_unavailable" : "replacement_journal_identity_unavailable");
+      }
 
       const owner = latest.journal?.owner;
       if (owner && processIsAlive(owner.pid)) {
         result.skipped += 1;
+        result.reasons!.push("replacement_owner_still_active");
+        outcome = undefined;
         continue;
       }
       release = acquireRecoveryWriter(group.transcriptPath);
@@ -314,6 +333,7 @@ export function recoverNodeProjectSessionReplacements(
           const validatedCurrent = readAcceptedTurnIdsSync(group.transcriptPath, originalIdentity);
           committed = [...validatedCurrent].some((turnId) => !originalTurnIds.has(turnId));
       }
+      if (outcome) outcome.action = committed ? "commit" : "rollback";
       if (committed) {
         for (const artifact of group.artifacts) {
           rmSync(artifact.backupPath, { force: true });
@@ -321,6 +341,7 @@ export function recoverNodeProjectSessionReplacements(
         }
         result.committed += 1;
         result.cleaned += group.artifacts.length;
+        if (outcome) outcome.status = "confirmed";
         continue;
       }
 
@@ -346,17 +367,22 @@ export function recoverNodeProjectSessionReplacements(
       }
       result.rolledBack += 1;
       result.cleaned += group.artifacts.length;
+      if (outcome) outcome.status = "confirmed";
     } catch (error) {
       logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:314 recoverNodeProjectSessionReplacements", error, {  });
       result.failures.push({
         transcriptPath: group.transcriptPath,
         message: error instanceof Error ? error.message : String(error),
       });
+      if (outcome) outcome.status = "result_unknown";
+      else result.reasons!.push("replacement_recovery_identity_unavailable");
     } finally {
       try { release?.(); } catch (error) {
         logCaughtError("src/session/replacement/NodeProjectSessionReplacementPort.ts:320 recoverNodeProjectSessionReplacements", error, {  });
         result.failures.push({ transcriptPath: group.transcriptPath, message: String(error) });
+        if (outcome) outcome.status = "result_unknown";
       }
+      if (outcome) result.outcomes!.push(outcome);
     }
   }
 
@@ -424,6 +450,7 @@ async function prepareNodeProjectSessionReplacement(
       sessionKey: input.sessionId,
       replacementTurnId: input.replacementTurnId,
       preparedAt: input.preparedAt,
+      projectRoot: input.projectRoot,
       ...(input.owner ? { owner: input.owner } : {}),
     };
     await writeFile(journalPath, `${JSON.stringify(journal)}\n`, {

@@ -107,7 +107,14 @@ function buildToolDefinition(
       } catch (err) {
         logCatch("warn", "mcp.tool.call_failed", err, { serverId: spec.serverId, toolName: spec.toolName });
         if (err instanceof PilotDeckToolRuntimeError) throw err;
-        const e = err as { code?: string; message?: string };
+        const e = err as { code?: string; message?: string; outcome?: string };
+        if (e.outcome === "result_unknown") {
+          throw new PilotDeckToolRuntimeError(
+            "result_unknown",
+            e.message ?? `MCP tool outcome is unknown (${spec.serverId}/${spec.toolName})`,
+            { outcome: "result_unknown", errorCode: e.code, serverId: spec.serverId, toolName: spec.toolName },
+          );
+        }
         if (e.code === "mcp_call_timeout") {
           throw new PilotDeckToolRuntimeError(
             "tool_execution_failed",

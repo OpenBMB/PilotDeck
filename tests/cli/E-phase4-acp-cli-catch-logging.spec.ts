@@ -9,6 +9,12 @@ import { RuntimeObservation, type RuntimeRecord } from "../../src/agent/runtime/
 import { runAcpCli } from "../../src/cli/pilotdeck-acp.js";
 import { AcpStdioTransport } from "../../src/adapters/acp/AcpStdioTransport.js";
 
+const unusedGateway = () => ({
+  newSession: async () => { throw new Error("unused newSession"); },
+  submitTurn: async () => { throw new Error("unused submitTurn"); },
+  closeSession: async () => {},
+});
+
 test("imported CLI logs original run and root failures and keeps independent causes with no protocol pollution", async t => {
   const root = await mkdtemp(join(tmpdir(), "e-cli-log-")); t.after(() => rm(root, { recursive: true, force: true }));
   const original = new Error("private-root-acquire"); const cleanup = new Error("private-root-release");
@@ -47,7 +53,7 @@ test("signal stop and finally stop diagnostics preserve the same cleanup error a
   const observation = new RuntimeObservation({}, { emit(record) { records.push(record); } });
   await observation.run(async () => {
     const running = runAcpCli({ cwd: root, input, output, signals, createRoot: () => ({
-      gateway: {} as never, prepareAcpSession: async () => { throw new Error("unused"); }, dispose: async () => { releases++; },
+      gateway: unusedGateway() as never, prepareAcpSession: async () => { throw new Error("unused"); }, dispose: async () => { releases++; },
     }) });
     const rejected = assert.rejects(running, error => error === failure);
     input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } })}\n`);
@@ -68,7 +74,7 @@ test("signal received during root acquisition logs interrupted-stop failure with
   const observation = new RuntimeObservation({}, { emit(record) { records.push(record); } });
   await observation.run(async () => {
     const running = runAcpCli({ cwd: root, input: new PassThrough(), output: new PassThrough(), signals, createRoot: async () => {
-      entered(); await gate; return { gateway: {} as never, prepareAcpSession: async () => { throw new Error("unused"); }, dispose: async () => { releases++; } };
+      entered(); await gate; return { gateway: unusedGateway() as never, prepareAcpSession: async () => { throw new Error("unused"); }, dispose: async () => { releases++; } };
     } });
     const rejected = assert.rejects(running, error => error === failure);
     await acquiring; signals.emit("SIGINT"); release(); await rejected;

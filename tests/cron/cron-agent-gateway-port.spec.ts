@@ -41,6 +41,7 @@ test("CronFire runs through the narrow agent gateway facade and persists its ter
       submitted.push(input.sessionKey);
       yield { type: "turn_started", runId: input.runId };
       yield { type: "assistant_text_delta", text: "Cron result" };
+      yield { type: "turn_completed", usage: {}, resultType: "success", finishReason: "completed" };
     },
     async abortTurn() {
       assert.fail("CronFire must not abort a successful run.");

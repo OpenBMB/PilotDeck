@@ -54,6 +54,8 @@ import type {
   FileHistoryBackupStorage,
 } from "./types.js";
 import type { FileHistorySnapshotRecord } from "../transcript/TranscriptEntry.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { sessionModuleAssembly } from "../storage/SessionModuleAssembly.js";
 
 export type FileHistorySnapshotRecordedEntry = Omit<FileHistorySnapshotRecord, "timestamp"> & {
   timestamp?: string;
@@ -62,6 +64,8 @@ export type FileHistorySnapshotRecordedEntry = Omit<FileHistorySnapshotRecord, "
 };
 
 export type FileHistoryStoreOptions = {
+  observation?: RuntimeObservation;
+  sessionId?: string;
   fs?: FileHistoryFsPort;
   /** Absolute path under which `<sha16>@v<version>` files live. */
   backupDir: string;
@@ -83,6 +87,8 @@ export type FileHistoryStoreOptions = {
 };
 
 export class FileHistoryStore {
+  readonly moduleAssemblyRecords;
+  private readonly observation?: RuntimeObservation;
   private readonly fs: FileHistoryFsPort;
   private readonly state: FileHistoryState = {
     snapshots: [],
@@ -103,9 +109,32 @@ export class FileHistoryStore {
    * `Promise.race` foot-gun of cancellable mutexes.
    */
   private mutex: Promise<void> = Promise.resolve();
+  private persistenceFailure?: Error;
+  private mutationPending = false;
 
   constructor(options: FileHistoryStoreOptions) {
-    this.fs = options.fs ?? fs;
+    const selectedFs = options.fs ?? fs;
+    for (const method of ["stat", "readFile", "mkdir", "copyFile", "chmod", "unlink", "rename", "access", "writeFile"] as const) {
+      if (typeof selectedFs[method] !== "function") throw new TypeError(`FileHistoryFsPort requires method ${method}.`);
+    }
+    if (options.backupStorage) {
+      for (const method of ["write", "read", "delete"] as const) {
+        if (typeof options.backupStorage[method] !== "function") throw new TypeError(`FileHistoryBackupStorage requires method ${method}.`);
+      }
+    }
+    this.observation = options.observation;
+    this.fs = selectedFs;
+    this.moduleAssemblyRecords = Object.freeze([sessionModuleAssembly({ moduleId: "session.file-history",
+      scope: { kind: "session", id: options.sessionId ?? "standalone-file-history" },
+      implementationId: "FileHistoryStore", owner: "FileHistoryStore", port: this,
+      requiredMethods: ["trackEdit", "makeSnapshot", "rewind", "getState", "replayFromTranscript"],
+      state: [{ entity: "session.file.snapshot", field: "snapshots", kind: "projection", source: "original file_snapshot_recorded",
+        revision: "messageId and backup version", persistenceOwner: "selected transcript and backup storage" }],
+      entities: ["session.file.snapshot", "session.file.rewind"], lifecycle: {
+        activate: "Compose over selected fs and backup storage.", ready: "Replay original projection before publication.",
+        stopAccepting: "Session Handle owns command cutoff.", drain: "Await serialized mutations and transcript append.",
+        dispose: "No independent connection; backup retention follows original snapshots.", rollback: "Fence uncertain persistence until original-history reconstruction." },
+    })]);
     this.options = {
       backupDir: options.backupDir,
       maxFileBytes: options.maxFileBytes ?? 10 * 1024 * 1024,
@@ -118,7 +147,9 @@ export class FileHistoryStore {
   }
 
   getState(): FileHistoryState {
-    return this.state;
+    if (this.persistenceFailure) throw this.persistenceFailure;
+    if (this.mutationPending) throw new Error("File history mutation has not settled.");
+    return structuredClone(this.state);
   }
 
   /**
@@ -157,7 +188,7 @@ export class FileHistoryStore {
         );
       }
       snapshot.trackedFileBackups[absPath] = result.backup;
-      this.cacheMtime(absPath);
+      await this.cacheMtime(absPath);
 
       await this.recordTranscript(snapshot, "update");
     });
@@ -264,27 +295,38 @@ export class FileHistoryStore {
         throw new Error(`No snapshot for messageId ${messageId}`);
       }
       const conflicts = await this.findConflictPaths(snapshot);
-      if (conflicts.length > 0) return { filesChanged: [], missing: [], conflicts };
+      if (conflicts.length > 0) {
+        this.recordEntity("session.file.rewind", messageId, "rewind", "failed", "workspace_conflict");
+        return { filesChanged: [], missing: [], conflicts };
+      }
+      this.recordEntity("session.file.rewind", messageId, "rewind", "started");
       const filesChanged: string[] = [];
       const missing: string[] = [];
-      for (const [absPath, backup] of Object.entries(snapshot.trackedFileBackups)) {
-        const result = await restoreBackup({
-          fs: this.fs,
-          filePath: absPath,
-          backup,
-          backupDir: this.options.backupDir,
-          backupStorage: this.options.backupStorage,
-        });
-        if (result.outcome === "missing") {
-          missing.push(absPath);
-          this.options.warn?.(
-            `file-history: backup ${backup.backupFileName} for ${absPath} is missing on disk; skipping`,
-          );
-          continue;
+      try {
+        for (const [absPath, backup] of Object.entries(snapshot.trackedFileBackups)) {
+          const result = await restoreBackup({
+            fs: this.fs,
+            filePath: absPath,
+            backup,
+            backupDir: this.options.backupDir,
+            backupStorage: this.options.backupStorage,
+          });
+          if (result.outcome === "missing") {
+            missing.push(absPath);
+            this.options.warn?.(
+              `file-history: backup ${backup.backupFileName} for ${absPath} is unavailable; skipping`,
+            );
+            continue;
+          }
+          filesChanged.push(absPath);
         }
-        filesChanged.push(absPath);
+        this.recordEntity("session.file.rewind", messageId, "rewind", missing.length ? "failed" : "confirmed",
+          missing.length ? "backup_unavailable_partial_restore" : undefined);
+        return { filesChanged, missing, conflicts: [] };
+      } catch (error) {
+        this.recordEntity("session.file.rewind", messageId, "rewind", "result_unknown", "restore_effect_unconfirmed");
+        throw error;
       }
-      return { filesChanged, missing, conflicts: [] };
     });
   }
 
@@ -295,6 +337,7 @@ export class FileHistoryStore {
    * appropriate column.
    */
   async getDiffStats(messageId: string): Promise<FileHistoryDiffStats> {
+    if (this.persistenceFailure) throw this.persistenceFailure;
     const snapshot = this.findSnapshot(messageId);
     if (!snapshot) {
       throw new Error(`No snapshot for messageId ${messageId}`);
@@ -304,6 +347,7 @@ export class FileHistoryStore {
     let filesChanged = 0;
 
     for (const [absPath, backup] of Object.entries(snapshot.trackedFileBackups)) {
+      if (backup.unavailableReason) continue;
       const before = backup.backupFileName
         ? await this.readBackupText(backup.backupFileName)
         : null;
@@ -342,6 +386,7 @@ export class FileHistoryStore {
       for (const [filePath, backup] of Object.entries(entry.trackedFileBackups)) {
         trackedFileBackups[filePath] = {
           backupFileName: backup.backupFileName,
+          ...(backup.unavailableReason ? { unavailableReason: backup.unavailableReason } : {}),
           version: backup.version,
           backupTime: new Date(backup.backupTime),
           mode: backup.mode,
@@ -354,7 +399,7 @@ export class FileHistoryStore {
       const snapshot: FileHistorySnapshot = {
         messageId: entry.messageId,
         trackedFileBackups,
-        ...(entry.expectedFileStates ? { expectedFileStates: { ...entry.expectedFileStates } } : {}),
+        ...(entry.expectedFileStates ? { expectedFileStates: structuredClone(entry.expectedFileStates) } : {}),
         timestamp: new Date(
           entry.timestamp
             ?? ("snapshotTimestamp" in entry ? entry.snapshotTimestamp : undefined)
@@ -423,6 +468,7 @@ export class FileHistoryStore {
           file,
           {
             backupFileName: backup.backupFileName,
+            ...(backup.unavailableReason ? { unavailableReason: backup.unavailableReason } : {}),
             version: backup.version,
             mode: backup.mode,
             backupTime: backup.backupTime.toISOString(),
@@ -430,11 +476,30 @@ export class FileHistoryStore {
         ]),
       ),
       ...(snapshot.expectedFileStates && Object.keys(snapshot.expectedFileStates).length > 0
-        ? { expectedFileStates: { ...snapshot.expectedFileStates } }
+        ? { expectedFileStates: structuredClone(snapshot.expectedFileStates) }
         : {}),
       timestamp: snapshot.timestamp.toISOString(),
     };
-    await this.options.onSnapshotRecorded(entry, kind);
+    try {
+      await this.options.onSnapshotRecorded(entry, kind);
+      this.recordEntity("session.file.snapshot", snapshot.messageId, kind, "confirmed");
+    } catch (error) {
+      // The writer may have committed before losing its acknowledgement. Keep
+      // backups intact and require reconstruction from the original history.
+      this.persistenceFailure = Object.assign(new Error("File history persistence is unresolved; reload original history before further changes.", { cause: error }),
+        { code: "file_history_persistence_unresolved" });
+      this.recordEntity("session.file.snapshot", snapshot.messageId, kind, "result_unknown", "snapshot_persistence_unresolved");
+      throw error;
+    }
+  }
+
+  private recordEntity(type: string, id: string, action: string,
+    phase: "started" | "confirmed" | "failed" | "result_unknown", reason?: string): void {
+    const current = RuntimeObservation.current();
+    const observation = current && this.observation ? this.observation.remote(current.correlation) : this.observation ?? current;
+    observation?.record("mutation", `${type}.${action}`, { entityChange: {
+      entity: { type, id, owner: "FileHistoryStore", scope: "session" }, action, phase, ...(reason ? { reason } : {}),
+    } });
   }
 
   private async findConflictPaths(snapshot: FileHistorySnapshot): Promise<string[]> {
@@ -477,7 +542,11 @@ export class FileHistoryStore {
   }
 
   private run<T>(task: () => Promise<T>): Promise<T> {
-    const next = this.mutex.then(task, (caughtError: unknown) => { logCaughtError("src/session/filesystem/FileHistoryStore.ts:478 FileHistoryStore.run.next rejection continuation", caughtError, {  }); return task(); });
+    const next = this.mutex.then(() => {
+      if (this.persistenceFailure) throw this.persistenceFailure;
+      this.mutationPending = true;
+      return task().finally(() => { this.mutationPending = false; });
+    });
     this.mutex = next.then(
       () => undefined,
       (caughtError: unknown) => { logCaughtError("src/session/filesystem/FileHistoryStore.ts:479 FileHistoryStore.run rejection continuation", caughtError, {  }); return undefined; },

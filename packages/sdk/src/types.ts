@@ -1523,8 +1523,8 @@ export type PilotDeckCronCreateSchedule = PilotDeckCronTaskSchedule | {
   amount: number;
   unit: "second" | "minute" | "hour" | "day";
 };
-export type PilotDeckCronTaskStatus = "scheduled" | "running";
-export type PilotDeckCronRunOutcome = "completed" | "failed" | "aborted" | "stopped";
+export type PilotDeckCronTaskStatus = "scheduled" | "running" | "result_unknown";
+export type PilotDeckCronRunOutcome = "completed" | "failed" | "aborted" | "stopped" | "result_unknown";
 export type PilotDeckCronTask = {
   schemaVersion: 1;
   taskId: string;

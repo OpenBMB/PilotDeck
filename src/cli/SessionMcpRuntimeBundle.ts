@@ -10,7 +10,7 @@ import type { ToolRegistry } from "../tool/index.js";
 import { SessionMcpRuntimeRegistry } from "../mcp/runtime/SessionMcpRuntimeRegistry.js";
 import { GatewaySessionResourceLeaseBundle } from "./GatewaySessionResourceLeaseBundle.js";
 import { join } from "node:path";
-import { McpRuntime } from "../mcp/runtime/McpRuntime.js";
+import { McpRuntime, mcpPortAssemblyRecords, assertMcpRuntimePort } from "../mcp/runtime/McpRuntime.js";
 import { createMcpToolDefinitionsFromSpecs } from "../mcp/runtime/PluginToToolBridge.js";
 
 export type SessionMcpRuntimeBundleOptions = {
@@ -131,9 +131,19 @@ export class SessionMcpRuntimeBundle {
         env: prepared.env as Record<string, string>,
       };
     }));
+    mcpPortAssemblyRecords({ kind: "session", id: this.options.sessionKey },
+      confined && this.options.networkFetch || !this.options.createRuntime ? "McpRuntime" : "application.mcpRuntimeFactory");
     const runtime = confined && this.options.networkFetch
       ? new McpRuntime(specs, { clientOptions: { fetch: this.options.networkFetch } })
       : (this.options.createRuntime ?? createNativeMcpRuntime)(specs);
+    try { assertMcpRuntimePort(runtime); }
+    catch (error) {
+      if (typeof runtime?.stop === "function") {
+        try { await runtime.stop(); }
+        catch (cleanupError) { throw new AggregateError([error, cleanupError], "Invalid session MCP runtime and cleanup failed."); }
+      }
+      throw error;
+    }
     const registration = this.options.perSessionRuntimes.register(this.options.sessionKey, runtime);
     try {
       this.options.resources.add("per-session MCP runtime", registration.dispose);

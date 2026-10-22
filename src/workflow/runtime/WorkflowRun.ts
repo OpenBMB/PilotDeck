@@ -1,4 +1,5 @@
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import { domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 import type {
   WorkflowDefinition,
   WorkflowEvent,
@@ -14,6 +15,7 @@ import type {
   WorkflowEventObserver,
 } from "../protocol/types.js";
 import { cloneWorkflowDefinition, validateWorkflowDefinition } from "./WorkflowDefinition.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 
 const TERMINAL: ReadonlySet<WorkflowStatus> = new Set(["completed", "failed", "cancelled", "unknown"]);
 
@@ -30,6 +32,7 @@ export type WorkflowRunOptions = {
   adapter: WorkflowExecutionAdapter;
   /** Optional live observer. It receives committed event snapshots only. */
   eventObserver?: WorkflowEventObserver;
+  observation?: RuntimeObservation;
 };
 
 export type WorkflowRunRestoreOptions = Omit<WorkflowRunOptions, "definition" | "input"> & {
@@ -47,6 +50,7 @@ export class WorkflowRunBindingError extends Error {
 }
 
 export class WorkflowRun implements WorkflowRunHandle {
+  readonly moduleAssembly;
   private readonly definition: WorkflowDefinition;
   private readonly steps: MutableStep[];
   private status: WorkflowStatus = "created";
@@ -61,10 +65,15 @@ export class WorkflowRun implements WorkflowRunHandle {
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   private deadlineRequested = false;
   private disposed = false;
+  private disposePromise?: Promise<void>;
   private pauseRequested = false;
   private cancelRequested = false;
 
   private constructor(private readonly options: WorkflowRunOptions, restoredEvents: readonly WorkflowEvent[] = []) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "WorkflowRunHandle", implementation: this, scope: { kind: "operation", id: options.runId }, methods: ["start", "getSnapshot", "cancel", "dispose"],
+      dependencies: [{ port: "WorkflowEventStore", value: options.eventStore, methods: ["create", "append", "read"] }, { port: "WorkflowExecutionAdapter", value: options.adapter, methods: ["execute"] }],
+      state: [{ entity: "workflow.run", field: "state", kind: "projection", source: "committed WorkflowEventStore events", revision: "event sequence", persistenceOwner: "injected event store" }], entities: ["workflow.run", "workflow.step"],
+      lifecycle: { activate: "create or restore", ready: "durable binding confirmed", stopAccepting: "dispose marks disposed", drain: "shared disposePromise awaits original execution", dispose: "cancel, drain, clear deadline", rollback: "uncommitted create is not published" } });
     this.definition = cloneWorkflowDefinition(options.definition);
     this.deadlineAt = normalizeDeadline(options.deadlineAt);
     this.steps = this.definition.steps.map((step) => ({ id: step.id, status: "pending" }));
@@ -168,15 +177,19 @@ export class WorkflowRun implements WorkflowRunHandle {
     return this.start();
   }
 
-  async dispose(): Promise<void> {
-    if (this.disposed) return;
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
-    if (!TERMINAL.has(this.status)) {
-      await this.cancel();
-      await this.execution;
-      await this.startPromise;
-    }
-    if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
+    this.disposePromise = (async () => {
+      try {
+        if (!TERMINAL.has(this.status)) await this.cancel();
+        await this.execution;
+        await this.startPromise;
+      } finally {
+        if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
+      }
+    })();
+    return this.disposePromise;
   }
 
   cancel(): Promise<void> {
@@ -225,15 +238,8 @@ export class WorkflowRun implements WorkflowRunHandle {
         result = await this.options.adapter.execute(next, this.executionContext());
       } catch (error) {
         logCaughtError("src/workflow/runtime/WorkflowRun.ts:223 WorkflowRun.executeLoop", error, { runId: this.options.runId });
-        result = { outcome: "failed" as const, code: "WORKFLOW_STEP_ERROR", message: error instanceof Error ? error.message : String(error) };
-      }
-      if (this.deadlineRequested) {
-        await this.settle("failed", "WORKFLOW_DEADLINE_EXCEEDED", "Workflow deadline exceeded.");
-        return;
-      }
-      if (this.cancelRequested || this.abortController.signal.aborted) {
-        await this.settle("cancelled");
-        return;
+        const unknown = !!error && typeof error === "object" && "code" in error && (error.code === "result_unknown" || error.code === "RESULT_UNKNOWN");
+        result = { outcome: unknown ? "unknown" as const : "failed" as const, code: unknown ? "result_unknown" : "WORKFLOW_STEP_ERROR", message: error instanceof Error ? error.message : String(error) };
       }
       if (result.outcome === "completed") {
         stepState.status = "completed";
@@ -253,6 +259,15 @@ export class WorkflowRun implements WorkflowRunHandle {
         await this.append("step_failed", next, undefined, result.code, result.message);
         this.activeStepId = undefined;
         await this.settle("failed", result.code, result.message);
+        return;
+      }
+      // Settle the admitted step before stopping successors on cancellation/deadline.
+      if (this.deadlineRequested) {
+        await this.settle("failed", "WORKFLOW_DEADLINE_EXCEEDED", "Workflow deadline exceeded.");
+        return;
+      }
+      if (this.cancelRequested || this.abortController.signal.aborted) {
+        await this.settle("cancelled");
         return;
       }
       if (this.pauseRequested) {
@@ -317,6 +332,10 @@ export class WorkflowRun implements WorkflowRunHandle {
   }
 
   private notify(event: WorkflowEvent): void {
+    (RuntimeObservation.current() ?? this.options.observation)?.child({ runId: event.runId }).record("lifecycle", "workflow.changed", { entityChange: {
+      entity: { type: event.stepId ? "workflow.step" : "workflow.run", id: event.stepId ? `${event.runId}:${event.stepId}` : event.runId, owner: event.ownerId, scope: "operation" },
+      action: event.type, phase: event.type.endsWith("unknown") ? "result_unknown" : event.type.endsWith("failed") ? "failed" : event.type.endsWith("started") ? "started" : "confirmed",
+    } });
     const observer = this.options.eventObserver;
     if (!observer) return;
     try {

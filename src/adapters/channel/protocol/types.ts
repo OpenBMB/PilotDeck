@@ -22,13 +22,31 @@ export type ChannelStartDeps = {
 };
 
 export type ChannelHandle = {
+  /** Omitted by legacy providers; this only declares local startup readiness. */
+  readiness?: { state: "ready" | "starting" | "waiting_for_login" | "failed"; reason?: string };
   stop(reason?: string): Promise<void>;
 };
 
+export type ChannelDeliveryResult = Readonly<{
+  outcome: "accepted" | "delivered" | "failed" | "result_unknown" | "unsupported";
+  platformMessageId?: string;
+  reason?: string;
+}>;
+
+export type ChannelRegistration = Readonly<{
+  id: GatewayChannelKey;
+  configKey: string;
+  capabilities: readonly string[];
+  delivery: "legacy_boolean" | "structured";
+  deduplication: { key: string; retention: string; restart: "none" | "durable" | "platform"; gaps: string };
+}>;
+
 export interface ChannelAdapter {
   readonly channelKey: GatewayChannelKey;
+  readonly registration?: ChannelRegistration;
   start(deps: ChannelStartDeps): Promise<ChannelHandle>;
   deliverCronResult?(delivery: CronResultDelivery): Promise<boolean> | boolean;
+  deliverCronResultWithResult?(delivery: CronResultDelivery): Promise<ChannelDeliveryResult> | ChannelDeliveryResult;
 }
 
 export type ChannelMessage = {

@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -169,7 +170,7 @@ test("session bundle binds its actual recorder per prepare and preserves usage n
     sessionId: "bundle-judge",
     config: { provider: "p", model: "m", cwd: "/tmp", permissionMode: "default",
       permissionContext: createDefaultPermissionContext({ cwd: "/tmp", mode: "default", canPrompt: false }) },
-    dependencies: { tools: { registry: { list: () => [] } as never }, router: {
+    dependencies: { tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) }, router: {
       async decide(input) {
         assert.ok(input.resolveJudgeAccounting);
         const child = { ...input.execution!, invocationId: "bundle-child" };
@@ -207,7 +208,7 @@ test("selected plain and durable wrappers forward each prepare's allowed modes u
   const resources = new AgentSessionRuntimeBundle({
     sessionId: "usage-wrapper", config: { provider: "p", model: "m", cwd: "/tmp", permissionMode: "default",
       permissionContext: createDefaultPermissionContext({ cwd: "/tmp", mode: "default", canPrompt: false }) },
-    dependencies: { router: {} as never, tools: { registry: { list: () => [] } as never }, ports: { model: {
+    dependencies: { router: {} as never, tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) }, ports: { model: {
       preparedUsageModes: ["snapshot", "delta"],
       async prepare(input) {
         calls.push(input.usageModes);
@@ -249,7 +250,7 @@ for (const phase of ["stream", "record", "consumer"] as const) {
     const resources = new AgentSessionRuntimeBundle({ sessionId: "bundle", storage,
       config: { provider: "p", model: "m", cwd: root, permissionMode: "default",
         permissionContext: createDefaultPermissionContext({ cwd: root, mode: "default", canPrompt: false }) },
-      dependencies: { tools: { registry: { list: () => [] } as never }, router: {
+      dependencies: { tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) }, router: {
         async decide(input) {
           const child = { ...input.execution!, operationId: input.execution!.operationId!, invocationId: "child" };
           const scope = input.resolveJudgeAccounting!(child);
@@ -306,7 +307,7 @@ test("native judge joins bundle, classifier, scoped sender, original collector a
     const resources = new AgentSessionRuntimeBundle({ sessionId, storage,
       config: { provider: "p", model: "m", cwd: root, permissionMode: "default",
         permissionContext: createDefaultPermissionContext({ cwd: root, mode: "default", canPrompt: false }) },
-      dependencies: { tools: { registry: { list: () => [] } as never }, router },
+      dependencies: { tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) }, router },
     }).compose();
     const delivered: string[] = [];
     const context = { sessionId, turnId: "t", runId: "r", operationId: "o", invocationId: "parent" };

@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -72,7 +73,7 @@ test("native snapshots require both confirmed anchor and append at cut, and surv
         dependencies: { router: { async decide() { throw new Error("No routing during recovery"); },
           async *execute() { throw new Error("No model call during recovery"); },
           async *stream() { throw new Error("No model call during recovery"); } },
-          tools: { registry: { list: () => [] } as never } },
+          tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) } },
         agentLoopFactory: input => {
           restoredFactoryState = input.pluginState;
           return { snapshotFileState: () => ({}), async *run() { throw new Error("No model call during recovery"); } };

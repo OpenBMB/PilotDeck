@@ -1,5 +1,7 @@
 import { fetch as undiciFetch } from "undici";
 import { logCatch } from "../tool/catchLogging.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
+import { randomUUID } from "node:crypto";
 
 export type NetworkErrorCode =
   | "network_timeout"
@@ -54,52 +56,84 @@ export async function networkFetch(
   init: RequestInit = {},
   options: NetworkFetchOptions = {},
 ): Promise<Response> {
+  return networkFetchResponse(input, init, options, async (response) => response);
+}
+
+async function networkFetchResponse<T>(
+  input: string | URL | Request,
+  init: RequestInit,
+  options: NetworkFetchOptions,
+  consume: (response: Response) => Promise<T>,
+): Promise<T> {
   const retry = options.retry ?? {};
   const maxRetries = Math.max(0, retry.maxRetries ?? 0);
   const method = resolveMethod(input, init);
   const canRetryMethod = SAFE_METHODS.has(method) || retry.retryOnPost === true;
   const parentSignal = options.signal ?? (init.signal instanceof AbortSignal ? init.signal : undefined);
+  const current = RuntimeObservation.current();
+  const operationId = randomUUID();
+  const observation = current?.child({ operationId, parentOperationId: current.correlation.operationId });
+  const record = (phase: "started" | "confirmed" | "failed" | "result_unknown") => observation?.record("lifecycle", "network.request", {
+    method, entityChange: { entity: { type: "network.request", id: operationId, owner: "networkFetch",
+      scope: observation.correlation.sessionId ?? "process" }, action: "fetch", phase },
+  });
+  record("started");
   let lastError: unknown;
+  let dispatched = false;
+  const controller = new AbortController();
+  const detachAbort = parentSignal ? forwardAbort(parentSignal, controller) : undefined;
+  const timeout = options.timeoutMs && options.timeoutMs > 0
+    ? setTimeout(() => controller.abort(new NetworkFetchError("network_timeout", `Network request timed out after ${options.timeoutMs}ms.`)), options.timeoutMs)
+    : undefined;
 
-  for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
-    const controller = new AbortController();
-    const detachAbort = parentSignal ? forwardAbort(parentSignal, controller) : undefined;
-    const timeout = options.timeoutMs && options.timeoutMs > 0
-      ? setTimeout(() => controller.abort(new NetworkFetchError("network_timeout", `Network request timed out after ${options.timeoutMs}ms.`)), options.timeoutMs)
-      : undefined;
+  try {
+    for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+      let consuming = false;
 
-    try {
-      const response = await performFetch(input, {
-        ...init,
-        signal: controller.signal,
-      }, options.fetchImpl);
+      try {
+        controller.signal.throwIfAborted();
+        dispatched = true;
+        const response = await performFetch(input, {
+          ...init,
+          signal: controller.signal,
+        }, options.fetchImpl);
 
-      if (
-        canRetryMethod &&
-        attempt < maxRetries &&
-        shouldRetryStatus(response.status, retry.retryStatuses)
-      ) {
-        await response.body?.cancel().catch((caughtError) => { logCatch("warn", "network.fetch.networkFetch.catch82", caughtError); return undefined; });
-        await delay(resolveRetryDelay(attempt, retry, response.headers.get("retry-after")), parentSignal);
-        continue;
+        if (
+          canRetryMethod &&
+          attempt < maxRetries &&
+          shouldRetryStatus(response.status, retry.retryStatuses)
+        ) {
+          await response.body?.cancel().catch((caughtError) => { logCatch("warn", "network.fetch.networkFetch.catch82", caughtError); return undefined; });
+          await delay(resolveRetryDelay(attempt, retry, response.headers.get("retry-after")), controller.signal);
+          continue;
+        }
+
+        consuming = true;
+        const result = await consume(response);
+        controller.signal.throwIfAborted();
+        record("confirmed");
+        return result;
+      } catch (error) {
+        lastError = error;
+        const normalized = normalizeNetworkError(error, controller.signal, parentSignal);
+        logCatch(normalized.code === "network_abort" ? "debug" : "warn", "network.fetch.failed", error, { method, attempt });
+        if (controller.signal.aborted || consuming || !canRetryMethod || attempt >= maxRetries || !isRetryableNetworkCode(normalized.code)) {
+          record(!dispatched || SAFE_METHODS.has(method) ? "failed" : "result_unknown");
+          throw normalized;
+        }
+        try { await delay(resolveRetryDelay(attempt, retry), controller.signal); }
+        catch (delayError) {
+          record(!dispatched || SAFE_METHODS.has(method) ? "failed" : "result_unknown");
+          throw normalizeNetworkError(delayError, controller.signal, parentSignal);
+        }
       }
-
-      return response;
-    } catch (error) {
-      lastError = error;
-      const normalized = normalizeNetworkError(error, controller.signal, parentSignal);
-      logCatch(normalized.code === "network_abort" ? "debug" : "warn", "network.fetch.failed", error, { method, attempt });
-      if (!canRetryMethod || attempt >= maxRetries || !isRetryableNetworkCode(normalized.code)) {
-        throw normalized;
-      }
-      await delay(resolveRetryDelay(attempt, retry), parentSignal);
-    } finally {
-      if (timeout) clearTimeout(timeout);
-      detachAbort?.();
     }
-  }
 
-  throw normalizeNetworkError(lastError);
+    throw normalizeNetworkError(lastError);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+    detachAbort?.();
+  }
 }
 
 export async function networkFetchJson<T = unknown>(
@@ -107,8 +141,9 @@ export async function networkFetchJson<T = unknown>(
   init: RequestInit = {},
   options: NetworkJsonOptions = {},
 ): Promise<{ response: Response; json: T; text: string }> {
-  const response = await networkFetch(input, init, options);
-  const text = await response.text();
+  const { response, text } = await networkFetchResponse(input, init, options, async (response) => ({
+    response, text: await response.text(),
+  }));
   const okStatus = options.expectedStatuses?.includes(response.status) ?? response.ok;
   if (!okStatus) {
     throw new NetworkFetchError(

@@ -1,5 +1,7 @@
 import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { PilotDeckLoadedPlugin } from "../protocol/plugin.js";
+import { RuntimeObservation } from "../../../agent/runtime/observation/RuntimeObservation.js";
+import { validateModuleAssembly } from "../../../composition/moduleAssembly.js";
 
 export type PluginRegistryState = "active" | "draining" | "disposed";
 
@@ -34,6 +36,15 @@ export class PluginRegistry {
   private generation = 0;
   private disposalPromise?: Promise<void>;
 
+  constructor(private readonly observation?: RuntimeObservation) {}
+
+  private observe(id: string, action: string, phase: "started" | "confirmed" | "result_unknown", beforeRevision = this.generation): void {
+    (this.observation ?? RuntimeObservation.current())?.record("lifecycle", "plugin.generation", {
+      entityChange: { entity: { type: "plugin.generation", id, owner: "PluginRegistry", scope: "project" }, action, phase,
+        beforeRevision, afterRevision: this.generation },
+    });
+  }
+
   get state(): PluginRegistryState {
     return this.registryState;
   }
@@ -60,6 +71,18 @@ export class PluginRegistry {
 
   replaceAll(plugins: PilotDeckLoadedPlugin[]): PluginRegistryReplacement {
     this.assertActive("replace plugins");
+    validateModuleAssembly(plugins.map(plugin => ({
+      moduleId: `plugin:${plugin.name}`, instanceId: `${plugin.name}@${plugin.source}`, contract: "PilotDeckLoadedPlugin", contractVersion: "1",
+      implementationId: plugin.name, scope: { kind: "project" as const, id: this.observation?.correlation.projectId ?? plugin.path }, instancePolicy: "parallel" as const,
+      provides: [{ port: "plugin-contributions", version: "1", methods: ["snapshot", "acquire", "release"], capabilities: [] }],
+      requires: [], requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [], owner: "PluginRegistry",
+      state: [{ entity: "plugin.generation", field: "contributions", kind: "projection" as const, source: "Loaded plugin manifest and original contribution objects",
+        revision: "Registry generation and exact plugin identity", persistenceOwner: "Plugin files; registry holds no durable activation history" }],
+      lifecycle: { activate: "Validate loaded contribution identity before publication.", ready: "Published generation available for new leases.",
+        stopAccepting: "Registry draining rejects new leases and replacement.", drain: "Retired callbacks wait for original leases.", dispose: "Await original plugin.dispose.", rollback: "Staging failure retains original published generation." },
+      observation: { tracking: "runtime-record" as const, producer: "PluginRegistry", entities: ["plugin.generation"], queryScope: "Trusted host project namespace $project.",
+        gaps: "Process-local generation/retirement observations; loaded plugin package version is optional and not a contract version." },
+    })));
     const previous = this.list();
     const next = [...plugins];
     const nextKeys = new Set(next.map((plugin) => `${plugin.name}@${plugin.source}`));
@@ -78,6 +101,7 @@ export class PluginRegistry {
     this.notifyLeaseWaiters();
     for (const plugin of retired) this.retiredPlugins.add(plugin);
     const generation = ++this.generation;
+    this.observe(String(generation), "publish", "confirmed", generation - 1);
     let disposeRetired: Promise<void> | undefined;
     return {
       generation,
@@ -149,7 +173,10 @@ export class PluginRegistry {
       while (this.isPluginReferenced(plugin)) {
         await this.waitForLeaseChange();
       }
-      await plugin.dispose?.();
+      const id = `${plugin.name}@${plugin.source}`;
+      this.observe(id, "retire", "started");
+      try { await plugin.dispose?.(); this.observe(id, "retire", "confirmed"); }
+      catch (error) { this.observe(id, "retire", "result_unknown"); throw error; }
     })();
     this.pendingDisposals.set(plugin, disposal);
     // A caller may intentionally defer retirement disposal until a session

@@ -16,8 +16,9 @@ export function createSessionEntitySource(options: {
   const scope = Object.freeze({ ...options.scope });
   if (!scope.projectId.trim() || !scope.sessionId.trim()) throw new Error("Session entity source requires a bound scope");
   const id = `session-transcript:${JSON.stringify([scope.projectId, scope.sessionId])}`;
-  const entityTypes = Object.freeze(["session.entry", "session.turn"]);
-  return Object.freeze({ id, scope, entityTypes, async read(request: EntitySourceRead): Promise<EntitySourcePage> {
+  const entityTypes = Object.freeze(["session.entry", "session.turn", "session.metadata", "session.fork.operation",
+    "session.plugin.snapshot", "session.file.snapshot", "session.commit", "interaction.question", "permission.decision"]);
+  return Object.freeze({ id, publicId: "session.entry+session.turn", scope, entityTypes, async read(request: EntitySourceRead): Promise<EntitySourcePage> {
     if (!isDeepStrictEqual(request.scope, scope)) throw new Error("Session entity source scope mismatch");
     if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 1000) throw new Error("Invalid source page limit");
     const empty = (completeness: "unavailable" | "incomplete", reason: string): EntitySourcePage => ({
@@ -31,6 +32,10 @@ export function createSessionEntitySource(options: {
     if (loaded.entries.some(entry => entry.sessionId !== scope.sessionId)) throw new Error("Session entity source contains foreign scope");
     validateSessionEventLog(loaded.entries);
     const reasons = new Set<string>();
+    if (request.entityType === "session.commit") reasons.add("commit_batch_completeness_unavailable");
+    if (request.entityType === "session.plugin.snapshot" || request.entityType === "session.fork.operation") {
+      reasons.add("persisted_fact_only_business_recovery_not_verified");
+    }
     if (loaded.diagnostics.length) reasons.add("session_read_diagnostics");
     if (loaded.entries.some(entry => !entry.entryId || !Number.isFinite(Date.parse(entry.createdAt)))) reasons.add("session_entry_mapping_gap");
     if (loaded.entries.some((entry, index) => entry.sequence !== (loaded.entries[index - 1]?.sequence ?? 0) + 1)) {
@@ -45,7 +50,8 @@ export function createSessionEntitySource(options: {
       completeness: reasons.size ? "incomplete" : options.durability === "durable" ? "complete" : "process_local",
       reasons: [...reasons], records: [] };
     const records = loaded.entries.filter(entry => entry.sequence <= anchor.sequence && entry.entryId && Number.isFinite(Date.parse(entry.createdAt)))
-      .map(entry => projectEntry(entry, scope, id))
+      .map(entry => projectEntry(entry, scope, id, request.entityType, loaded.entries))
+      .filter((record): record is RuntimeRecord => record !== undefined)
       .filter(record => record.producerSequence > (cursor?.after ?? 0)
         && (!request.entityType || record.data.entityType === request.entityType)
         && (!request.entityId || record.data.entityId === request.entityId)
@@ -68,16 +74,42 @@ function decodeCursor(value: string, binding: string): Cursor {
   return parsed;
 }
 
-function projectEntry(entry: AgentTranscriptEntry, scope: EntitySourceScope, producerId: string): RuntimeRecord {
-  const entityType = entry.type === "turn_started" || entry.type === "turn_result" ? "session.turn" : "session.entry";
-  const entityId = entityType === "session.turn" ? entry.turnId : entry.entryId!;
+function projectEntry(entry: AgentTranscriptEntry, scope: EntitySourceScope, producerId: string, requestedType?: string,
+  entries: readonly AgentTranscriptEntry[] = []): RuntimeRecord | undefined {
+  let entityType = entry.type === "turn_started" || entry.type === "turn_result" ? "session.turn" : "session.entry";
+  let entityId = entityType === "session.turn" ? entry.turnId : entry.entryId!;
+  let operationId = "operationId" in entry && typeof entry.operationId === "string" ? entry.operationId : entry.runtimeCommit?.operationId;
+  let phase: "started" | "confirmed" | "failed" | "result_unknown" = "confirmed";
+  let toolCallId: string | undefined;
+  if (requestedType === "session.metadata" && entry.type === "session_metadata"
+    && Object.keys(entry.metadata).some(key => key !== "forkOperation" && key !== "loopPluginStateHistory")) {
+    entityType = requestedType; entityId = entry.sessionId;
+  } else if (requestedType === "session.fork.operation" && entry.type === "session_metadata" && entry.metadata.forkOperation) {
+    entityType = requestedType; entityId = operationId = entry.metadata.forkOperation.operationId;
+    phase = entry.metadata.forkOperation.phase === "planned" ? "started" : "confirmed";
+  } else if (requestedType === "session.plugin.snapshot" && entry.type === "session_metadata" && entry.metadata.loopPluginStateHistory) {
+    entityType = requestedType; entityId = entry.entryId!;
+  } else if (requestedType === "session.file.snapshot" && entry.type === "file_snapshot_recorded") {
+    entityType = requestedType; entityId = entry.messageId;
+  } else if (requestedType === "session.commit" && entry.runtimeCommit) {
+    entityType = requestedType; entityId = entry.runtimeCommit.operationId;
+  } else if (requestedType === "interaction.question" && (entry.type === "question_started" || entry.type === "question_completed" || entry.type === "question_failed")) {
+    entityType = requestedType; entityId = entry.operationId;
+    const started = entries.find(candidate => candidate.type === "question_started" && candidate.operationId === entry.operationId
+      && candidate.turnId === entry.turnId && candidate.sequence <= entry.sequence);
+    toolCallId = "toolCallId" in entry ? entry.toolCallId : started?.type === "question_started" ? started.toolCallId : undefined;
+    phase = entry.type === "question_started" ? "started" : entry.type === "question_failed" ? "failed" : "confirmed";
+  } else if (requestedType === "permission.decision" && (entry.type === "permission_started" || entry.type === "permission_completed" || entry.type === "permission_failed")) {
+    entityType = requestedType; entityId = entry.operationId; toolCallId = entry.toolCallId;
+    phase = entry.type === "permission_started" ? "started" : entry.type === "permission_failed" ? "failed" : "confirmed";
+  }
+  if (requestedType && requestedType !== entityType) return undefined;
   return { schemaVersion: 1, eventId: `${producerId}:entry:${entry.entryId}`, producerId, producerSequence: entry.sequence,
     timestamp: entry.createdAt, kind: "commit", name: "session.entry.persisted",
     correlation: { ...scope, traceId: producerId, spanId: entry.entryId!, turnId: entry.turnId,
-      ...("operationId" in entry && typeof entry.operationId === "string" ? { operationId: entry.operationId }
-        : entry.runtimeCommit ? { operationId: entry.runtimeCommit.operationId } : {}) },
+      ...(operationId ? { operationId } : {}), ...(toolCallId ? { logicalCallId: toolCallId } : {}) },
     data: { entityType, entityId, source: { entryId: entry.entryId, sequence: entry.sequence, recordKind: entry.type },
       entityChange: { entity: { type: entityType, id: entityId, owner: "session.transcript", scope: JSON.stringify(scope) },
-        action: entry.type, phase: "confirmed", ...(entry.runtimeCommit ? { receiptId: entry.runtimeCommit.receiptId } : {}) } },
+        action: entry.type, phase, afterRevision: entry.sequence, ...(entry.runtimeCommit ? { receiptId: entry.runtimeCommit.receiptId } : {}) } },
   };
 }

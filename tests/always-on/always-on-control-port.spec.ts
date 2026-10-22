@@ -334,6 +334,7 @@ test("runtime and standalone apply control consume the selected Always-On projec
           },
           create: unexpectedStorageCall,
           addPlan: unexpectedStorageCall,
+          updateStatus: unexpectedStorageCall,
         },
         reportStore: {
           writeReport: unexpectedStorageCall,

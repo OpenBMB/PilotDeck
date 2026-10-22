@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -670,7 +671,7 @@ function sessionDependencies(input: {
   return {
     router: {} as never,
     context: input.context,
-    tools: { registry: { list: () => [] } as never },
+    tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
     ports: {
       model: {
         async prepare({ request }: { request: CanonicalModelRequest }) {

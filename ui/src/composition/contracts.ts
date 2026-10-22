@@ -59,7 +59,7 @@ export type SurfaceProps = {
   onClose?: () => void;
 };
 export type ModuleLifecycle = {
-  init?: (host: unknown) => void | (() => void) | Promise<void | (() => void)>;
+  init?: (host: unknown) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
   dispose?: () => void | Promise<void>;
 };
 export type Contribution = {

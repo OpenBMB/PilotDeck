@@ -1191,6 +1191,9 @@ export class InProcessGateway implements Gateway {
       return;
     }
     const releaseObservation = observation.retainProducer();
+    observation.record("lifecycle", "gateway.run.started", { entityChange: {
+      entity: { type: "gateway.run", id: runId, owner: "InProcessGateway", scope: "session" }, action: "execute", phase: "started",
+    } });
 
     const queue = new AsyncQueue<GatewayEvent>();
     const pendingRunRegistryWrites = new Set<Promise<void>>();
@@ -1866,7 +1869,15 @@ export class InProcessGateway implements Gateway {
       this.turnReplacementCoordinator.releaseSubmitClaim(input.sessionKey, runId);
       releaseWorkspace();
       observation.record("lifecycle", pumpFinished ? "delivery.drained" : "delivery.detached", {
-        timedOut, registryPersistenceFailed: !!registryPersistenceFailure });
+        timedOut, registryPersistenceFailed: !!registryPersistenceFailure, entityChange: {
+          entity: { type: "gateway.delivery", id: runId, owner: "InProcessGateway", scope: "session" }, action: "drain",
+          phase: pumpFinished && !registryPersistenceFailure ? "confirmed" : "result_unknown",
+        } });
+      observation.record("lifecycle", "gateway.run.finished", { entityChange: {
+        entity: { type: "gateway.run", id: runId, owner: "InProcessGateway", scope: "session" }, action: "execute",
+        phase: consumedNaturally && pumpFinished && !timedOut && !confirmationFailed && !registryPersistenceFailure
+          && !statusPersistenceFailure && replacementClaim === "none" ? "confirmed" : "result_unknown",
+      } });
       releaseObservation();
       if (consumedNaturally && pumpFinished && !timedOut && !confirmationFailed
         && !registryPersistenceFailure && !statusPersistenceFailure && replacementClaim === "none") {

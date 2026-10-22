@@ -66,7 +66,7 @@ describe('active composition consumers', () => {
     expect(getActiveAssembly()).toBe(active);
     expect(getPermissionPanel('operator_approval')).toBe(Panel);
     expect(init).toHaveBeenCalledOnce();
-    stop();
+    await stop();
     expect(getPermissionPanel('operator_approval')).toBeNull();
     expect(dispose).toHaveBeenCalledOnce();
   });
@@ -82,6 +82,36 @@ describe('active composition consumers', () => {
     expect(getPermissionPanel('operator_approval')).toBeNull();
     stop();
     expect(getActiveAssembly()).toBeNull();
+  });
+
+  it('drains pending initialization and cleanup exactly once', async () => {
+    let complete!: (cleanup: () => Promise<void>) => void;
+    const events: string[] = [];
+    const active = assembly({ selections: [{ slot: 'sop', binding: { enabled: true }, frontend: {
+      id: 'test.pending', slot: 'sop', contract: 'sop.lifecycle/v2', lifecycle: {
+        init: () => new Promise<() => Promise<void>>(resolve => { complete = resolve; }),
+        dispose: async () => { events.push('dispose'); },
+      },
+    } }] });
+    const stop = activateAssembly(active);
+    const pending = stop();
+    expect(stop()).toBe(pending);
+    expect(events).toEqual([]);
+    complete(async () => { events.push('cleanup'); });
+    await pending;
+    expect(events).toEqual(['cleanup', 'dispose']);
+  });
+
+  it('rolls back synchronous initialization failure and unregisters contributions', async () => {
+    const dispose = vi.fn();
+    const failure = new Error('init failed');
+    const active = assembly({ permissionPanels: [{ id: 'failed', label: 'Failed', toolNames: ['failed_init'], component: () => <div /> }],
+      selections: [{ slot: 'sop', binding: { enabled: true }, frontend: {
+        id: 'test.failed', slot: 'sop', contract: 'sop.lifecycle/v2', lifecycle: { init: () => { throw failure; }, dispose },
+      } }] });
+    expect(() => activateAssembly(active)).toThrow(failure);
+    expect(getPermissionPanel('failed_init')).toBeNull();
+    await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
   });
 
   it('keeps the newer active assembly and permission panel when an older assembly disposes', () => {

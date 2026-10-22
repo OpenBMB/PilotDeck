@@ -113,6 +113,7 @@ export class SessionInteractionBundle {
   private attached = false;
 
   constructor(private readonly options: SessionInteractionBundleOptions) {
+    const interactionRecords = interactionAssemblyRecords(options);
     this.policy = createDefaultInteractionPolicy();
     this.deadlinePolicy = createStaticInteractionDeadlinePolicy({
       permissionTimeoutMs: options.permissionTimeoutMs,
@@ -148,10 +149,10 @@ export class SessionInteractionBundle {
           ],
         }
       : mergedHookSettings;
-    this.moduleAssemblyRecords = validateModuleAssembly(hookAssemblyRecords(options.sessionKey, {
+    this.moduleAssemblyRecords = validateModuleAssembly([...interactionRecords, ...hookAssemblyRecords(options.sessionKey, {
       configChange: Boolean(sdkConfigChangeHooks?.length),
       fileChanged: Boolean(sdkFileChangedHooks?.length),
-    }));
+    })]);
     const hookEventBus = new HookExecutionEventBus();
     this.hookEventBus = hookEventBus;
     const gatewayAsyncHookRegistration = options.gateway?.registerAsyncHook;
@@ -409,6 +410,35 @@ function hookAssemblyRecords(
     });
   }
   return records;
+}
+
+function interactionAssemblyRecords(options: SessionInteractionBundleOptions): readonly ModuleAssemblyRecord[] {
+  // These are the local host Port contracts, independent of Gateway wire versions.
+  return validateModuleAssembly([
+    { id: "permission", implementation: "createProfiledPermissionDecisionPort/PermissionRuntime", methods: ["decide"], entities: ["permission.decision"] },
+    { id: "interaction-policy", implementation: "createDefaultInteractionPolicy", methods: ["decide"], entities: [] },
+    { id: "interaction-deadline", implementation: "createStaticInteractionDeadlinePolicy", methods: ["resolve"], entities: [] },
+    ...(options.profile.questionProvider === "deterministic" || (options.profile.questionProvider === "gateway" && options.gateway) ? [{ id: "interaction-question",
+      implementation: options.profile.questionProvider === "gateway" ? "GatewayElicitationChannel" : "createElicitationChannelFromAnswerer/createDeterministicElicitationAnswerer",
+      methods: ["askUser", "dispose"], entities: ["interaction.question"] }] : []),
+  ].map(selection => ({
+    moduleId: selection.id, instanceId: selection.id, contract: `host.${selection.id}`, contractVersion: "1",
+    implementationId: selection.implementation, scope: { kind: "session" as const, id: options.sessionKey }, instancePolicy: "single" as const,
+    provides: [{ port: selection.id, version: "1", methods: selection.methods, capabilities: [] }],
+    requires: selection.id === "permission" || selection.id === "interaction-question" ? [
+      { providerId: "interaction-policy", port: "interaction-policy", version: "1", methods: ["decide"] },
+      ...(selection.id === "interaction-question" && options.profile.questionProvider === "gateway"
+        ? [{ providerId: "interaction-deadline", port: "interaction-deadline", version: "1", methods: ["resolve"] }] : []),
+    ] : [],
+    requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [], owner: "SessionInteractionBundle",
+    state: [{ entity: selection.id, field: "binding", kind: "ephemeral" as const, source: "host-selected profile and session rules",
+      revision: "session binding", persistenceOwner: "session.transcript for durable decisions/questions; host for rules" }],
+    lifecycle: { activate: "Construct the selected local Port after validating this record.", ready: "Synchronous policy binding; question gateway is borrowed.",
+      stopAccepting: "Session scope closes tool admission before releasing interaction providers.", drain: "Session waits admitted tool/question operations and hook cleanup.",
+      dispose: "Owned question channel is disposed by Agent scope; policies own no external resources.", rollback: "Failed session composition releases its original resource lease." },
+    observation: { tracking: "runtime-record" as const, producer: "durablePermissionAudit/durableElicitationChannel", entities: selection.entities,
+      queryScope: "Bound session shared sink plus original transcript source.", gaps: "No fabricated past decisions; no business effect receipt. Pure policies have no independent entity." },
+  })));
 }
 
 function createSdkHookSettings(

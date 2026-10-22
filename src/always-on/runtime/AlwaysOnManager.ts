@@ -1,4 +1,6 @@
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
+import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { constructionScope, domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
 import {
   createProjectSessionReadSideBundle,
@@ -32,6 +34,7 @@ import type {
 import type { AlwaysOnAgentGatewayPort } from "./AlwaysOnAgentGatewayPort.js";
 
 export type CreateAlwaysOnManagerOptions = {
+  entityObservationSink?: RuntimeObservationSink;
   config: AlwaysOnConfig;
   pilotHome: string;
   sessionOverrides?: SessionConfigOverrides;
@@ -70,6 +73,7 @@ type ResolvedAlwaysOnManagerOptions = Omit<CreateAlwaysOnManagerOptions, "sessio
  * projects and the gateway only sees one set of tool definitions.
  */
 export class AlwaysOnManager implements AlwaysOnControlPort {
+  readonly moduleAssembly;
   private readonly runtimes: AlwaysOnRuntime[] = [];
   private readonly runContexts = new AlwaysOnRunContextRegistry();
   private readonly sessionOverrides: SessionConfigOverrides;
@@ -79,6 +83,9 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
   private readonly logger: AlwaysOnRuntimeLogger;
 
   constructor(private readonly options: ResolvedAlwaysOnManagerOptions) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "AlwaysOnManager", implementation: this, scope: constructionScope(), methods: ["applyCycle", "rerunPlan", "abortRun", "start", "stop"],
+      dependencies: [{ port: "SessionCatalogPort", value: options.sessionCatalog, methods: ["list"] }, { port: "SessionTranscriptReaderPort", value: options.sessionTranscriptReader, methods: ["read", "readUserPromptDigest"] }], state: [], entities: [],
+      lifecycle: { activate: "constructor composes project runtimes; start activates", ready: "original runtimes ready", stopAccepting: "original runtime stopping guards", drain: "runtime.stop", dispose: "original project runtime owners", rollback: "original factory ownership" } });
     const now = options.now ?? (() => new Date());
     const uuid = options.uuid;
     this.sessionOverrides = options.sessionOverrides ?? new SessionConfigOverrides();
@@ -111,6 +118,7 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
       if (!project.enabled) continue;
       this.runtimes.push(
         new AlwaysOnRuntime({
+          entityObservationSink: options.entityObservationSink,
           config: options.config,
           pilotHome: options.pilotHome,
           projectKey,

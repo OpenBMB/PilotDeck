@@ -151,7 +151,7 @@ test("Always-On runtime derives its chat-history readers from the selected stora
   const pilotHome = join(root, "pilot-home");
   const sessionId = "memory-session";
   const persistence = new InMemorySessionPersistence();
-  persistence.entries.push({
+  await persistence.append({
     type: "accepted_input",
     sessionId,
     turnId: "turn-1",

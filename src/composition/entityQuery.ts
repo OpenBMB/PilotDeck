@@ -36,11 +36,14 @@ export function createEntityQuery(options: { authorize: EntityQueryAuthorizer; r
     const available = await options.resolve(scope);
     if (available.some(source => !isDeepStrictEqual(source.scope, scope))
       || new Set(available.map(source => source.id)).size !== available.length) throw new Error("Entity source scope or identity conflict");
-    const sources = available.map(source => ({ ...source, id: [...source.entityTypes].sort().join("+") }))
-      .filter(source => !query.entityType || source.entityTypes.includes(query.entityType));
+    const sources = available.map(source => ({ ...source, id: source.publicId ?? [...source.entityTypes].sort().join("+") }))
+      .filter(source => !query.entityType || source.entityTypes.includes("*") || source.entityTypes.includes(query.entityType));
+    if (sources.some(source => !/^[a-zA-Z0-9_.:+*-]{1,200}$/.test(source.id))) throw new Error("Invalid public entity source alias");
     if (new Set(sources.map(source => source.id)).size !== sources.length) throw new Error("Entity source aliases conflict");
     const selectedId = query.sourceId ?? cursor?.sourceId;
-    const selected = selectedId ? sources.find(source => source.id === selectedId) : sources.length === 1 ? sources[0] : undefined;
+    const exact = query.entityType ? sources.filter(source => source.entityTypes.includes(query.entityType!)) : [];
+    const selected = selectedId ? sources.find(source => source.id === selectedId)
+      : exact.length === 1 ? exact[0] : sources.length === 1 ? sources[0] : undefined;
     if (!selected) return { schemaVersion: 1, durability: "memory", completeness: "unavailable",
       reasons: [sources.length > 1 && !selectedId ? "entity_source_required" : "entity_source_unavailable"],
       records: [], sources: sources.map(source => source.id) };
@@ -51,13 +54,17 @@ export function createEntityQuery(options: { authorize: EntityQueryAuthorizer; r
       logCaughtError("entity_query.source", error);
       throw Object.assign(new Error("Entity source read is unavailable.", { cause: error }), { code: "ENTITY_SOURCE_UNAVAILABLE" });
     }
-    if (page.schemaVersion !== 1 || page.records.length > limit
+    if (page.schemaVersion !== 1 || !Array.isArray(page.records) || page.records.length > limit
+      || !Array.isArray(page.reasons) || !page.reasons.every(reason => typeof reason === "string")
       || !["memory", "durable"].includes(page.durability)
       || !["complete", "process_local", "incomplete", "unavailable"].includes(page.completeness)) throw new Error("Invalid entity source page");
     for (const record of page.records) {
       if (!isRuntimeRecord(record) || !isEntityChange(record.data.entityChange)
         || record.correlation.projectId !== scope.projectId || record.correlation.sessionId !== scope.sessionId
         || (scope.actorId !== undefined && record.correlation.actorId !== scope.actorId)) throw new Error("Entity source returned foreign scope");
+      const change = record.data.entityChange as unknown as import("../agent/runtime/observation/EntityTracking.js").EntityChange;
+      if (query.entityType && change.entity.type !== query.entityType || query.entityId && change.entity.id !== query.entityId
+        || query.operationId && record.correlation.operationId !== query.operationId) throw new Error("Entity source returned a record outside the requested filter");
     }
     const records = [...new Map(page.records.map(record => [JSON.stringify([record.eventId, record.producerId, record.producerSequence]), project(record, scope)])).values()];
     let nextCursor: string | undefined;
@@ -78,14 +85,16 @@ export function createEntityQuery(options: { authorize: EntityQueryAuthorizer; r
 function project(record: RuntimeRecord, scope: EntitySourceScope): RuntimeRecord {
   const change = record.data.entityChange as unknown as import("../agent/runtime/observation/EntityTracking.js").EntityChange;
   const safeId = (value: string) => {
-    const scoped = value.replaceAll(scope.projectId, "[project]");
+    const scoped = /^(?:\/|[A-Za-z]:\\)/.test(scope.projectId) ? value.replaceAll(scope.projectId, "[project]") : value;
     return /(?:\/Users\/|\/home\/|\/tmp\/|[A-Za-z]:\\)|bearer\s|(?:token|password|api[_-]?key)=/i.test(scoped) ? "[redacted]" : scoped;
   };
   return { schemaVersion: 1, eventId: safeId(record.eventId), producerId: safeId(record.producerId),
     producerSequence: record.producerSequence, timestamp: record.timestamp, kind: record.kind, name: safeId(record.name),
     correlation: { traceId: safeId(record.correlation.traceId), spanId: safeId(record.correlation.spanId),
       sessionId: safeId(record.correlation.sessionId!), turnId: record.correlation.turnId && safeId(record.correlation.turnId),
-      operationId: record.correlation.operationId && safeId(record.correlation.operationId) },
+      operationId: record.correlation.operationId && safeId(record.correlation.operationId),
+      parentOperationId: record.correlation.parentOperationId && safeId(record.correlation.parentOperationId),
+      logicalCallId: record.correlation.logicalCallId && safeId(record.correlation.logicalCallId) },
     data: { entityChange: { entity: { type: safeId(change.entity.type), id: safeId(change.entity.id), owner: safeId(change.entity.owner),
       scope: "authorized-session" }, action: safeId(change.action), phase: change.phase,
       beforeRevision: change.beforeRevision, afterRevision: change.afterRevision,

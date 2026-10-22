@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { validatePortAssembly } from "../../composition/portAssembly.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { prepareLiveA2ASend, appendA2ASendObservation, prepareLiveA2ACancel, appendA2ACancelObservation,
   prepareLiveA2AFollowup, appendA2AFollowupObservation,
   type A2AConfirmedFact, type A2AFactRef, type A2ACancelTargetSource, type A2AFollowupTargetSource } from "../../session/events/A2AObservation.js";
@@ -151,6 +153,12 @@ export class A2AClientAdapter {
     const checked = new Headers(headers);
     for (const name of ["content-type", "accept", "a2a-version", "host"]) checked.delete(name);
     this.headers = Object.freeze(Object.fromEntries(checked)); this.fetchImpl = options.fetchImpl ?? fetch;
+    validatePortAssembly({ contract: "A2AClientAdapter", version: "1", implementationId: "A2AClientAdapter",
+      owner: "A2AClientAdapter", scope: { kind: "session", id: b.sessionId }, port: this,
+      methods: ["readCard", "query", "prepareFirstSend", "prepareCancelTask", "prepareFollowup", "dispose"], entities: ["a2a.operation"],
+      gaps: "A2A 1.0 JSONRPC subset; task facts are original session transcript, remote response is observation only.",
+      lifecycle: { activate: "Validate frozen host binding and credentials before request.", ready: "Each call checks allowed action and remaining deadline.",
+        stopAccepting: "dispose seals new requests.", drain: "Await original pending HTTP requests and body cleanup.", dispose: "Abort pending local requests and await completion.", rollback: "No replay after uncertain dispatch; admitted native facts remain original owner." } });
   }
 
   private admission(input: CallInput, action: "card" | "query" | "send" | "cancel" | "followup"): CallFailure | undefined {
@@ -452,7 +460,14 @@ export class A2AClientAdapter {
     const controller = new AbortController();
     const captured = { call: this.scope.call, operationDeadline: input.operationDeadline, signal: input.signal };
     let entry!: Pending;
-    const task = Promise.resolve().then(() => this.perform(captured, endpoint, controller, body)).finally(() => { this.pending.delete(entry); });
+    const observation = RuntimeObservation.current()?.child({ operationId: this.scope.call.operationId });
+    const observe = (phase: "started" | "confirmed" | "result_unknown") => observation?.record("request", "a2a.operation", { entityChange: {
+      entity: { type: "a2a.operation", id: this.scope.call.operationId, owner: "A2AClientAdapter", scope: "operation" }, action: String(body?.method ?? "card"), phase,
+    } });
+    observe("started");
+    const task = Promise.resolve().then(() => this.perform(captured, endpoint, controller, body)).then(result => {
+      observe(result.failure ? "result_unknown" : "confirmed"); return result;
+    }, error => { observe("result_unknown"); throw error; }).finally(() => { this.pending.delete(entry); });
     entry = { controller, task }; this.pending.add(entry); return task;
   }
 

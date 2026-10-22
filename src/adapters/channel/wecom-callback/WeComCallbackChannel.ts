@@ -113,11 +113,11 @@ export class WeComCallbackChannel implements ChannelAdapter {
 
     if (!this.corpId || !this.callbackToken || !this.encodingAesKey) {
       this.logger?.error?.("wecom_callback: corpId, token, and encodingAesKey are required");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.corpSecret || !this.agentId) {
       this.logger?.error?.("wecom_callback: secret and agentId are required for outbound send");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -130,7 +130,7 @@ export class WeComCallbackChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/wecom-callback/WeComCallbackChannel.WeComCallbackChannel.start:129", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {

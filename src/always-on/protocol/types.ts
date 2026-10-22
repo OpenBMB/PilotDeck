@@ -10,6 +10,7 @@ export type AlwaysOnDiscoveryOutcome =
   | "executed"
   | "no_plan"
   | "failed"
+  | "result_unknown"
   | "aborted";
 
 export type AlwaysOnDormantState = {
@@ -59,9 +60,10 @@ export type DiscoveryPlanStatus =
   | "completed"
   | "completed_no_report"
   | "failed"
+  | "result_unknown"
   | "archived";
 
-export type WorkCycleStatus = "active" | "applying" | "applied" | "archived";
+export type WorkCycleStatus = "active" | "applying" | "applied" | "archived" | "result_unknown";
 
 export type WorkspaceStrategyId = "git-worktree" | "snapshot-copy";
 
@@ -185,7 +187,7 @@ export type DiscoveryFireResult =
       finishedAt: string;
     }
   | {
-      outcome: "executed" | "failed" | "aborted";
+      outcome: "executed" | "failed" | "aborted" | "result_unknown";
       runId: string;
       startedAt: string;
       finishedAt: string;

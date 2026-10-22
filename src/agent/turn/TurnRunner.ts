@@ -1,5 +1,6 @@
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
+import { constructionScope, domainModuleAssembly } from "../runtime/DomainModuleAssembly.js";
 import { AgentRuntimeError, agentError, normalizeAgentError } from "../protocol/errors.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentModelOverride } from "../protocol/input.js";
@@ -140,6 +141,7 @@ interface TurnInputState {
 const SESSION_LISTING_PROMPT_MAX_CHARS = 1_200;
 
 export class TurnRunner {
+  readonly moduleAssembly;
   private disposed = false;
   private disposePromise?: Promise<void>;
   private pendingSessionTitle: PendingSessionTitle | undefined;
@@ -160,6 +162,10 @@ export class TurnRunner {
     },
     private readonly turnDependencies: TurnRunnerDependencies = {},
   ) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "AgentLoopRunnerHost", implementation: this, scope: constructionScope(), methods: ["run", "dispose"],
+      dependencies: [{ port: "AgentLoopRunner", value: loop, methods: ["run"] }, { port: "AgentTranscriptWriter", value: transcript, methods: ["recordTurnResult", "recordDurableMessage"] }],
+      state: [{ entity: "turn", field: "result", kind: "projection", source: "host turn settlement and transcript", revision: "turn identity", persistenceOwner: "original transcript writer" }], entities: [],
+      lifecycle: { activate: "constructor", ready: "borrowed loop/transcript validated", stopAccepting: "disposed guard", drain: "host execution owner and shared disposal", dispose: "original runner disposal", rollback: "no writer ownership transfer" } });
     this.sessionEventRecorder = turnDependencies.eventRecorder ?? new AgentSessionEventRecorder(transcript);
   }
 

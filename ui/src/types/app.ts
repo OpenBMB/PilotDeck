@@ -66,6 +66,7 @@ export type DiscoveryPlanStatus =
   | 'completed'
   | 'completed_no_report'
   | 'failed'
+  | 'result_unknown'
   | 'archived';
 
 export interface DiscoveryPlanOverview {

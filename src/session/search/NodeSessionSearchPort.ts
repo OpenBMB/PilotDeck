@@ -3,6 +3,10 @@ import { createReadStream } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { decodeTranscriptEntry } from "../transcript/TranscriptFormat.js";
+import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
+import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
+import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
 import { getPilotProjectChatDir } from "../../pilot/paths.js";
 import { sanitizeSessionIdForPath } from "../storage/ProjectSessionStorage.js";
 import { readSessionInfo, type SessionInfo } from "../storage/SessionList.js";
@@ -133,7 +137,8 @@ async function collectSessionFiles(options: {
     projectIds = await readdir(resolve(options.pilotHome, "projects"));
   } catch (caughtError) {
     logCaughtError("src/session/search/NodeSessionSearchPort.ts:133 collectSessionFiles", caughtError, { sessionId: options.sessionId });
-    return [];
+    if ((caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
+    throw caughtError;
   }
 
   const files: SessionFileTarget[] = [];
@@ -157,7 +162,8 @@ async function listJsonlFiles(
     names = await readdir(chatDir);
   } catch (caughtError) {
     logCaughtError("src/session/search/NodeSessionSearchPort.ts:156 listJsonlFiles", caughtError, { projectKey: projectKey });
-    return [];
+    if ((caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
+    throw caughtError;
   }
 
   return names.flatMap((name): SessionFileTarget[] => {
@@ -194,17 +200,14 @@ async function searchSessionFile(
   const reader = createInterface({ input: stream, crlfDelay: Infinity });
   let lineNumber = 0;
   let durableSessionId = file.expectedSessionId;
+  const entries: AgentTranscriptEntry[] = [];
 
   for await (const line of reader) {
     lineNumber += 1;
     if (!line.trim()) continue;
-    let entry: Record<string, unknown>;
-    try {
-      entry = JSON.parse(line) as Record<string, unknown>;
-    } catch (caughtError) {
-      logCaughtError("src/session/search/NodeSessionSearchPort.ts:201 searchSessionFile", caughtError, {  });
-      continue;
-    }
+    const entry = decodeTranscriptEntry(JSON.parse(line));
+    if (!entry) throw new Error(`Session search transcript entry is invalid at line ${lineNumber}`);
+    entries.push(entry);
 
     const sessionId = typeof entry.sessionId === "string" ? entry.sessionId : file.path;
     durableSessionId ??= sessionId;
@@ -226,6 +229,8 @@ async function searchSessionFile(
     }
   }
 
+  validateSessionEventLog(entries);
+  validateSessionDomainLog(entries);
   return matches;
 }
 

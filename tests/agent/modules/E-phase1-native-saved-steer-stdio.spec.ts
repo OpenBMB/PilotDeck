@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -74,7 +75,7 @@ test("native cold saved Steer reaches the default stdio Context before new accep
         },
         async *stream() { sends++; yield { type: "text_delta", text: "new result" }; yield { type: "message_end", finishReason: "stop" }; },
       }, tools: { list: () => [], executeAll: async () => [] } },
-        tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never } } });
+        tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never } } });
     session = created.session;
     disposeSession = () => created.handle.dispose();
     const events: AgentEvent[] = [];

@@ -5,6 +5,7 @@ import { generatedFrontendModules, generatedFrontendProfile, generatedProjectBin
 import { slots, type Assembly, type Binding, type CompositionProfile, type Slot } from './contracts';
 import { registerPermissionPanels } from '../components/chat/tools/configs/permissionPanelRegistry';
 import { authenticatedFetch } from '../utils/api';
+import type { ModuleAssemblyRecord } from '../../../src/composition/moduleAssembly';
 
 let activeAssembly: Assembly | null = null;
 
@@ -17,7 +18,8 @@ export function setActiveAssembly(next: Assembly | null): void {
 }
 
 /** Activate registry-backed contributions and return their deterministic cleanup. */
-export function activateAssembly(assembly: Assembly, runtime?: RuntimeCapabilities | null): () => void {
+export function activateAssembly(assembly: Assembly, runtime?: RuntimeCapabilities | null): () => Promise<void> {
+  frontendAssemblyRecords(assembly);
   const runtimeUnavailable = runtime !== null && runtime !== undefined
     && (runtime.gatewayState !== 'ready' || (runtime.unavailableSlots?.length ?? 0) > 0);
   const registeredAssembly = runtimeUnavailable
@@ -29,25 +31,78 @@ export function activateAssembly(assembly: Assembly, runtime?: RuntimeCapabiliti
     : assembly;
   setActiveAssembly(registeredAssembly);
   let disposed = false;
+  let disposal: Promise<void> | undefined;
+  const pending: Promise<void>[] = [];
+  const initialized: typeof assembly.selections = [];
   const cleanups: Array<() => void | Promise<void>> = [];
   cleanups.push(registerPermissionPanels(registeredAssembly.permissionPanels.map((panel) => ({
     toolNames: panel.toolNames,
     component: panel.component as any,
   }))));
-  for (const selection of [...assembly.selections, ...(assembly.businessSelections ?? [])]) {
-    const init = selection.frontend.lifecycle?.init;
-    if (!init) continue;
-    Promise.resolve(init({ assembly })).then((cleanup) => {
-      if (typeof cleanup === 'function') cleanups.push(cleanup);
-      if (disposed && typeof cleanup === 'function') void cleanup();
-    }).catch((cause) => console.warn(`[composition] lifecycle init failed for ${selection.frontend.id}`, cause));
-  }
-  return () => {
+  const stop = (): Promise<void> => {
+    if (disposal) return disposal;
     disposed = true;
     if (getActiveAssembly() === registeredAssembly) setActiveAssembly(null);
-    for (const cleanup of cleanups) void cleanup();
-    for (const selection of [...assembly.selections, ...(assembly.businessSelections ?? [])]) void selection.frontend.lifecycle?.dispose?.();
+    const unregister = cleanups.shift();
+    let unregistered: Promise<void>;
+    try { unregistered = Promise.resolve(unregister?.()); }
+    catch (error) { unregistered = Promise.reject(error); }
+    disposal = (async () => {
+      const failures = (await Promise.allSettled([...pending, unregistered]))
+        .flatMap(result => result.status === 'rejected' ? [result.reason] : []);
+      for (const cleanup of [...cleanups].reverse()) {
+        try { await cleanup(); } catch (error) { failures.push(error); }
+      }
+      for (const selection of [...initialized].reverse()) {
+        try { await selection.frontend.lifecycle?.dispose?.(); } catch (error) { failures.push(error); }
+      }
+      if (failures.length) throw new AggregateError(failures, 'Frontend assembly cleanup failed.');
+    })();
+    return disposal;
   };
+  try {
+    for (const selection of [...assembly.selections, ...(assembly.businessSelections ?? [])]) {
+      initialized.push(selection as typeof assembly.selections[number]);
+      const result = selection.frontend.lifecycle?.init?.({ assembly });
+      if (result && typeof (result as Promise<unknown>).then === 'function') {
+        const task = Promise.resolve(result).then(cleanup => { if (typeof cleanup === 'function') cleanups.push(cleanup); });
+        pending.push(task);
+        void task.catch(cause => {
+          logUiCatch('composition.lifecycle.init', cause);
+          if (!disposed) void stop().catch(error => logUiCatch('composition.lifecycle.rollback', error));
+        });
+      } else if (typeof result === 'function') cleanups.push(result);
+    }
+  } catch (cause) {
+    void stop().catch(error => logUiCatch('composition.lifecycle.rollback', error));
+    throw cause;
+  }
+  return stop;
+}
+
+/** Browser-local equivalent records, checked before publishing any contributions. */
+export function frontendAssemblyRecords(assembly: Assembly): readonly ModuleAssemblyRecord[] {
+  const selections = [...assembly.selections, ...(assembly.businessSelections ?? [])];
+  const ids = new Set<string>();
+  for (const { frontend } of selections) {
+    if (!frontend.id?.trim() || !frontend.contract?.trim() || ids.has(frontend.id)) throw new Error('Invalid frontend assembly identity.');
+    ids.add(frontend.id);
+    if (frontend.frontendApiVersion && frontend.frontendApiVersion !== 'frontend-module/v1') throw new Error('Unsupported frontend module API.');
+    for (const slot of frontend.requires ?? []) if (!assembly.selections.some(selection => selection.slot === slot)) throw new Error(`Missing frontend dependency: ${slot}`);
+    for (const method of ['init', 'dispose'] as const) if (frontend.lifecycle?.[method] !== undefined && typeof frontend.lifecycle[method] !== 'function') throw new Error(`Invalid frontend lifecycle ${method}.`);
+  }
+  return selections.map(({ frontend }) => ({
+    moduleId: frontend.id, instanceId: frontend.id, contract: 'FrontendModule', contractVersion: '1',
+    implementationId: frontend.id, owner: 'activateAssembly', scope: { kind: 'process', id: 'browser-assembly' }, instancePolicy: 'single',
+    provides: [{ port: 'frontend-module', version: '1', methods: ['init', 'dispose'].filter(method => typeof frontend.lifecycle?.[method as 'init' | 'dispose'] === 'function'), capabilities: frontend.requiresCapabilities ?? [] }],
+    requires: (frontend.requires ?? []).map(slot => ({ providerId: assembly.selections.find(selection => selection.slot === slot)!.frontend.id, port: 'frontend-module', version: '1', methods: [] })),
+    requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
+    state: [{ entity: 'frontend.assembly', field: 'contributions', kind: 'projection', source: 'Selected frontend catalog', revision: 'Exact assembly object identity', persistenceOwner: 'none; browser process only' }],
+    lifecycle: { activate: 'Validate before publishing contributions.', ready: 'Await optional lifecycle init.', stopAccepting: 'Synchronously unregister this exact generation.',
+      drain: 'Await admitted init and returned cleanup.', dispose: 'Await cleanup and reverse lifecycle dispose once.', rollback: 'Initialization failure removes contributions and drains acquired resources.' },
+    observation: { tracking: 'incomplete', producer: 'activateAssembly', entities: ['frontend.assembly'], queryScope: 'Browser local only.',
+      gaps: 'Browser has no authenticated host entity sink; this is an explicit local projection, not persisted host history.' },
+  }));
 }
 
 export type RuntimeModule = {
@@ -235,7 +290,8 @@ export function useModuleComposition(): ModuleCompositionState {
       setActiveAssembly(null);
       return;
     }
-    return activateAssembly(state.assembly, state.runtime);
+    const stop = activateAssembly(state.assembly, state.runtime);
+    return () => { void stop().catch(cause => logUiCatch('composition.lifecycle.dispose', cause)); };
   }, [state.assembly, state.error, state.runtime]);
 
   return state;

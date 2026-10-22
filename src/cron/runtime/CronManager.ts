@@ -1,5 +1,7 @@
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { resolve } from "node:path";
+import { constructionScope, domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 import type { SessionConfigOverrides } from "../../always-on/runtime/SessionConfigOverrides.js";
 import type { TelemetryClient } from "../../telemetry/index.js";
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
@@ -32,6 +34,7 @@ import {
 } from "./CronProjectStorageProvider.js";
 
 export type CreateCronManagerOptions = {
+  entityObservationSink?: RuntimeObservationSink;
   config: CronConfig;
   pilotHome: string;
   sessionOverrides?: SessionConfigOverrides;
@@ -47,6 +50,7 @@ export type CreateCronManagerOptions = {
 
 /** Native multi-project CronControlPort provider and lifecycle owner. */
 export class CronManager implements CronControlPort {
+  readonly moduleAssembly;
   readonly config: CronConfig;
 
   private readonly pilotHome: string;
@@ -56,11 +60,16 @@ export class CronManager implements CronControlPort {
   private readonly cronStorageProvider: CronProjectStorageProvider;
   private agentGateway?: CronAgentGatewayPort;
   private started = false;
+  private stopPromise?: Promise<void>;
 
   constructor(private readonly options: CreateCronManagerOptions) {
+    const provider = options.cronStorageProvider ?? createNativeCronProjectStorageProvider();
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "CronManager", implementation: this, scope: constructionScope(), methods: ["createTask", "listTasks", "start", "stop"],
+      dependencies: [{ port: "CronProjectStorageProvider", value: provider, methods: ["create", "migrateLegacy", "listProjectKeys", "recordProjectKey"] }], state: [], entities: [],
+      lifecycle: { activate: "start", ready: "original projects discovered and started", stopAccepting: "cached stopPromise", drain: "starting then runtimes", dispose: "runtime.stop then maps cleared", rollback: "original runtime owner" } });
     this.config = options.config;
     this.pilotHome = resolve(options.pilotHome);
-    this.cronStorageProvider = options.cronStorageProvider ?? createNativeCronProjectStorageProvider();
+    this.cronStorageProvider = provider;
     this.tools = createCronToolDefinitions(this);
   }
 
@@ -81,6 +90,7 @@ export class CronManager implements CronControlPort {
   }
 
   async start(): Promise<void> {
+    if (this.stopPromise) throw new Error("Cron manager is draining.");
     if (!this.config.enabled) {
       this.options.logger?.info("cron disabled in config; manager is a no-op.");
       return;
@@ -103,7 +113,11 @@ export class CronManager implements CronControlPort {
     this.options.logger?.info("cron manager started", { projectCount: this.runtimes.size });
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    return this.stopPromise ??= this.drain();
+  }
+
+  private async drain(): Promise<void> {
     this.started = false;
     await Promise.all([...this.starting.values()].map((pending) => pending.catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronManager.ts:107 CronManager.stop", caughtError, {  }, { logger: this.options.logger }); return undefined; })));
     for (const runtime of this.runtimes.values()) {
@@ -180,6 +194,7 @@ export class CronManager implements CronControlPort {
   }
 
   private async ensureRuntime(projectKeyInput: string): Promise<CronRuntime> {
+    if (this.stopPromise) throw new Error("Cron manager is draining.");
     const projectKey = resolve(projectKeyInput);
     const existing = this.runtimes.get(projectKey);
     if (existing) {
@@ -188,6 +203,7 @@ export class CronManager implements CronControlPort {
     }
 
     const runtime = new CronRuntime({
+      entityObservationSink: this.options.entityObservationSink,
       config: this.config,
       pilotHome: this.pilotHome,
       projectKey,

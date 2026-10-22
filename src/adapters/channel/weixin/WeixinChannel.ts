@@ -171,6 +171,7 @@ export class WeixinChannel implements ChannelAdapter {
     }
 
     return {
+      readiness: { state: creds ? "starting" : "waiting_for_login" },
       stop: async (reason?: string) => {
         this.logger?.info?.(`weixin: stopping (${reason ?? "no reason"})`);
         this.startGeneration++;

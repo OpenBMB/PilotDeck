@@ -5,19 +5,27 @@ import { GoalConflictError } from "../protocol/errors.js";
 import { GOAL_PROJECTION_NAME } from "../projection/GoalProjection.js";
 import type { GoalPort, GoalSessionPort, GoalSnapshot, GoalStateSnapshot, GoalUpdate } from "../protocol/types.js";
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 
 export type NativeGoalRuntimeOptions = {
   sessionId: string;
   transcript: AgentTranscriptWriter;
   projections: SessionProjectionDriver;
   uuid?: () => string;
+  observation?: RuntimeObservation;
 };
 
 export class NativeGoalRuntime implements GoalPort {
+  readonly moduleAssembly;
   private readonly handle: GoalSessionPort;
   private mutationTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: NativeGoalRuntimeOptions) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "GoalPort", implementation: this, scope: { kind: "session", id: options.sessionId }, methods: ["forSession"],
+      dependencies: [{ port: "AgentTranscriptWriter", value: options.transcript, methods: ["recordSessionEvent"] }, { port: "SessionProjectionDriver", value: options.projections, methods: ["snapshot"] }],
+      state: [{ entity: "goal", field: "snapshot", kind: "projection", source: "goal_changed", revision: "goal revision", persistenceOwner: "shared session transcript" }], entities: ["goal"],
+      lifecycle: { activate: "constructor", ready: "session projection already bound", stopAccepting: "session owner closes tool admission", drain: "mutationTail awaited by admitted mutations", dispose: "no owned resources; transcript borrowed", rollback: "no resource acquired" } });
     this.handle = {
       getSnapshot: () => this.snapshot(),
       create: (objective, createOptions) => this.enqueue(() => this.create(objective, createOptions)),
@@ -104,11 +112,16 @@ export class NativeGoalRuntime implements GoalPort {
   }
 
   private async append(goal: GoalSnapshot | null, turnId: string): Promise<void> {
-    const revision = this.snapshot().revision + 1;
+    const previous = this.snapshot();
+    const revision = previous.revision + 1;
     await this.options.transcript.recordSessionEvent(this.options.sessionId, turnId, {
       type: "goal_changed",
       goal,
       revision,
+    });
+    (RuntimeObservation.current() ?? this.options.observation)?.child({ sessionId: this.options.sessionId, turnId }).record("mutation", "goal.changed", {
+      entityChange: { entity: { type: "goal", id: goal?.id ?? previous.goal?.id ?? this.options.sessionId, owner: "session.goal", scope: "session" },
+        action: goal?.phase ?? "cleared", phase: "confirmed", beforeRevision: previous.revision, afterRevision: revision },
     });
   }
 

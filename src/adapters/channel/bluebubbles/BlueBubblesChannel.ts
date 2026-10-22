@@ -64,7 +64,7 @@ export class BlueBubblesChannel implements ChannelAdapter {
       this.logger?.error?.(
         "bluebubbles: serverUrl and password (or BLUEBUBBLES_SERVER_URL / BLUEBUBBLES_PASSWORD) are required",
       );
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.pollAbort = new AbortController();

@@ -211,24 +211,37 @@ export async function assembleModules<T>(definitions: readonly ModuleAssemblyDef
   const records = validateModuleAssembly(definitions.map((definition) => definition.record));
   const factories = new Map(definitions.map((definition) => [definition.record.instanceId, definition.create]));
   const instances = new Map<string, T>();
-  const acquired: ModuleAssemblyInstance<T>[] = [];
+  const acquired: { id: string; dependencies: ReadonlySet<string>; instance: ModuleAssemblyInstance<T> }[] = [];
   let disposal: Promise<void> | undefined;
   const dispose = (): Promise<void> => {
     if (disposal) return disposal;
     disposal = Promise.resolve().then(async () => {
       const failures: unknown[] = [];
       const reversed = [...acquired].reverse();
-      const stopped = await Promise.allSettled(reversed.map(async (instance) => instance.stopAccepting()));
-      for (const result of stopped) if (result.status === "rejected") {
+      const retained = new Set<string>();
+      const retain = (id: string): void => {
+        if (retained.has(id)) return;
+        retained.add(id);
+        for (const dependency of acquired.find(entry => entry.id === id)?.dependencies ?? []) retain(dependency);
+      };
+      const stopped = await Promise.allSettled(reversed.map(async entry => entry.instance.stopAccepting()));
+      for (const [index, result] of stopped.entries()) if (result.status === "rejected") {
         logCaughtError("module.assembly.stopAccepting", result.reason);
         failures.push(result.reason);
+        retain(reversed[index]!.id);
       }
-      for (const instance of reversed) {
-        for (const release of [() => instance.drain(), () => instance.dispose()]) {
-          try { await release(); } catch (error) { logCaughtError("module.assembly.release", error); failures.push(error); }
+      for (const entry of reversed) {
+        if (retained.has(entry.id)) continue;
+        try {
+          await entry.instance.drain();
+          await entry.instance.dispose();
+          instances.delete(entry.id);
+        } catch (error) {
+          logCaughtError("module.assembly.release", error);
+          failures.push(error);
+          retain(entry.id);
         }
       }
-      instances.clear();
       if (failures.length) throw new AggregateError(failures, "Failed to dispose module assembly.");
     });
     return disposal;
@@ -246,7 +259,7 @@ export async function assembleModules<T>(definitions: readonly ModuleAssemblyDef
       ]);
       const dependencies = new Map([...instances].filter(([id]) => dependencyIds.has(id)));
       const instance = await factories.get(record.instanceId)!(dependencies);
-      acquired.push(instance);
+      acquired.push({ id: record.instanceId, dependencies: dependencyIds, instance });
       await instance.activate();
       await instance.ready();
       instances.set(record.instanceId, instance.value);

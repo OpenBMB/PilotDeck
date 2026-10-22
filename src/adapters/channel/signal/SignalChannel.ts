@@ -93,7 +93,7 @@ export class SignalChannel implements ChannelAdapter {
 
     if (!this.account) {
       this.logger?.error?.("signal: SIGNAL_ACCOUNT / account not set");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.abort = new AbortController();

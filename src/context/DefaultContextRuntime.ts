@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { constructionScope, domainModuleAssembly } from "../agent/runtime/DomainModuleAssembly.js";
 import type { CanonicalMessage } from "../model/index.js";
 import {
   LEGACY_RUNTIME_CONTEXT_SURFACE,
@@ -105,6 +106,7 @@ const DEFAULT_TRUNCATE_FIRST_RATIO = 0.5;
 const DEFAULT_TRUNCATE_SECOND_RATIO = 0.25;
 const DEFAULT_MEMORY_RETRIEVAL_TIMEOUT_MS = 30_000;
 export class DefaultContextRuntime implements ContextRuntime {
+  readonly moduleAssembly;
   private readonly extension: ExtensionResolver;
   private readonly includeExtensionsWithCustomSystemPrompt: boolean;
   private readonly promptAssembler: PromptAssembler;
@@ -136,6 +138,16 @@ export class DefaultContextRuntime implements ContextRuntime {
   private readonly now: () => Date;
 
   constructor(options: DefaultContextRuntimeOptions = {}) {
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "ContextRuntime", implementation: this, scope: constructionScope(), methods: ["prepareForModel", "captureTurn", "dispose"],
+      dependencies: [
+        ...(options.extension ? [{ port: "ExtensionResolver", value: options.extension, methods: ["listCommands", "listSkills", "listMcpInstructions"] }] : []),
+        ...(options.promptAssembler ? [{ port: "PromptAssembler", value: options.promptAssembler, methods: ["assemble"] }] : []),
+        ...(options.messageProjector ? [{ port: "MessageProjector", value: options.messageProjector, methods: ["project"] }] : []),
+        ...(options.promptCacheCoordinator ? [{ port: "PromptCacheCoordinatorPort", value: options.promptCacheCoordinator, methods: ["createPlan", "reset", "release"] }] : []),
+        ...(options.compaction ? [{ port: "CompactionPort", value: options.compaction, methods: ["buildPostCompactMessages", "truncateHeadPreservingCheckpoint"] }] : []),
+        ...(options.memoryResolver ? [{ port: "MemoryResolver", value: options.memoryResolver, methods: ["retrieve", "captureTurn"] }] : []),
+      ], state: [{ entity: "context.policy", field: "prompt-cache", kind: "ephemeral", source: "prepared model requests", revision: "session cache generation", persistenceOwner: "no durable state; ContextStore owns messages" }], entities: [],
+      lifecycle: { activate: "constructor", ready: "pure strategies bound", stopAccepting: "session owner", drain: "turn owner awaits prepare/capture", dispose: "release prompt cache sessions", rollback: "no external resource acquisition" } });
     this.extension = options.extension ?? new NullExtensionResolver();
     this.includeExtensionsWithCustomSystemPrompt = options.includeExtensionsWithCustomSystemPrompt ?? false;
     this.promptAssembler = options.promptAssembler ?? new PromptAssembler(this.extension);

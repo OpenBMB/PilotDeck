@@ -1,5 +1,7 @@
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
+import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { randomUUID } from "node:crypto";
+import { domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
 import { resolve } from "node:path";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
 import {
@@ -58,6 +60,7 @@ export type AlwaysOnRuntimeLogger = {
 };
 
 export type CreateAlwaysOnRuntimeOptions = {
+  entityObservationSink?: RuntimeObservationSink;
   config: AlwaysOnConfig;
   pilotHome: string;
   /** Absolute path of a project that this server hosts. */
@@ -132,6 +135,7 @@ type ActiveControlRun = {
  * channel adapter would observe.
  */
 export class AlwaysOnRuntime implements AlwaysOnControlPort {
+  readonly moduleAssembly;
   readonly config: AlwaysOnConfig;
   readonly projectKey: string;
   readonly paths: AlwaysOnPaths;
@@ -156,6 +160,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
   private readonly onWorktreeRemoved?: (cwd: string) => void;
   private readonly onTurnEvent?: DiscoveryFireDependencies["onTurnEvent"];
   private readonly telemetry?: TelemetryClient;
+  private readonly entityObservationSink?: RuntimeObservationSink;
 
   private agentGateway?: AlwaysOnAgentGatewayPort;
   private fire?: DiscoveryFire;
@@ -165,9 +170,16 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
   private readonly activeControlRuns = new Map<string, ActiveControlRun>();
 
   constructor(options: ResolvedAlwaysOnRuntimeOptions) {
+    const provider = options.alwaysOnStorageProvider ?? createNativeAlwaysOnProjectStorageProvider();
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "AlwaysOnControlPort", implementation: this, scope: { kind: "project", id: resolve(options.projectKey) }, methods: ["applyCycle", "rerunPlan", "abortRun", "start", "stop"],
+      dependencies: [{ port: "AlwaysOnProjectStorageProvider", value: provider, methods: ["create"] },
+        { port: "SessionCatalogPort", value: options.sessionCatalog, methods: ["list"] }, { port: "SessionTranscriptReaderPort", value: options.sessionTranscriptReader, methods: ["read", "readUserPromptDigest"] }],
+      state: [{ entity: "always-on", field: "plans/cycles/discovery", kind: "authority", source: "original project storage", revision: "run and cycle identity", persistenceOwner: "AlwaysOnProjectStorageProvider" }], entities: ["always-on.phase"],
+      lifecycle: { activate: "bindAgentGateway then start", ready: "storage migration before scheduler", stopAccepting: "stopping guard", drain: "scheduler plus activeControlRuns", dispose: "original session overrides and contexts", rollback: "original provider acquisition ownership" } });
+    this.entityObservationSink = options.entityObservationSink;
     this.config = options.config;
     this.projectKey = resolve(options.projectKey);
-    const storage = (options.alwaysOnStorageProvider ?? createNativeAlwaysOnProjectStorageProvider()).create({
+    const storage = provider.create({
       pilotHome: options.pilotHome,
       projectKey: this.projectKey,
     });
@@ -237,12 +249,16 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     agentGateway: AlwaysOnAgentGatewayPort,
     hooks?: { isSessionInFlight?: () => boolean },
   ): void {
+    domainModuleAssembly({ moduleId: "AlwaysOnAgentGatewayBinding", implementation: this, scope: { kind: "project", id: this.projectKey }, methods: ["bindAgentGateway"],
+      dependencies: [{ port: "AlwaysOnAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }], state: [], entities: [],
+      lifecycle: { activate: "bind once", ready: "gateway methods checked before scheduler", stopAccepting: "runtime.stop", drain: "original control run promises", dispose: "gateway borrowed", rollback: "no assignment before validation" } });
     if (this.agentGateway) {
       throw new Error("AlwaysOnRuntime.bindAgentGateway already called.");
     }
     this.agentGateway = agentGateway;
     const isSessionInFlight = hooks?.isSessionInFlight ?? this.isSessionInFlight;
     this.fire = new DiscoveryFire({
+      entityObservationSink: this.entityObservationSink,
       config: this.config,
       paths: this.paths,
       projectKey: this.projectKey,
@@ -287,6 +303,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
   }
 
   async start(): Promise<void> {
+    if (this.stopping) throw new Error("Always-On runtime is draining.");
     if (!this.scheduler) {
       throw new Error("AlwaysOnRuntime.start called before bindGateway.");
     }
@@ -384,10 +401,15 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     }
 
     const runId = context?.runId ?? controlRun?.runId;
+    const phase = context?.kind === "execution" ? "execute" : context?.kind
+      ?? (runId && input.sessionKey === DiscoveryFire.deriveApplySessionKey(this.projectKey, runId) ? "apply"
+        : runId && input.sessionKey === DiscoveryFire.deriveWorkspaceSessionKey(this.projectKey, runId) ? "workspace"
+          : runId && input.sessionKey === DiscoveryFire.deriveExecutionSessionKey(this.projectKey, runId) ? "execute"
+            : runId && input.sessionKey === DiscoveryFire.deriveReportSessionKey(this.projectKey, runId) ? "report" : undefined);
     try {
       await gateway.abortTurn({
         sessionKey: input.sessionKey,
-        ...(runId ? { runId } : {}),
+        ...(runId && phase ? { runId: `${runId}.${phase}` } : runId ? { runId } : {}),
         reason: input.reason ?? "always-on/abort_requested",
       });
       return { aborted: true, sessionKey: input.sessionKey, ...(runId ? { runId } : {}) };

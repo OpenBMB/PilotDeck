@@ -194,19 +194,14 @@ test("external Tool timeout is fail-closed and does not retry a potentially side
       }],
     },
   }, "session-timeout");
-  const [result] = await ports.tools!.executeAll(
+  await assert.rejects(ports.tools!.executeAll(
     [{ id: "tool-timeout", name: "write_remote_record", input: { value: "one" } }],
     toolContext("session-timeout"),
     { sessionId: "session-timeout", turnId: "turn-timeout", runId: "run-timeout" },
-  );
+  ), (error: unknown) => (error as { code?: string }).code === "RESULT_UNKNOWN"
+    && ((error as Error).cause as { code?: string; outcome?: string }).code === "MODULE_TIMEOUT"
+    && ((error as Error).cause as { outcome?: string }).outcome === "result_unknown");
   assert.equal(toolCalls, 1, "transport uncertainty must not automatically replay a side effect");
-  assert.equal(result?.type, "error");
-  assert.equal(result?.type === "error" && result.error.code, "tool_timeout");
-  assert.deepEqual(result?.type === "error" ? result.error.details : undefined, {
-    moduleCode: "MODULE_TIMEOUT",
-    outcome: "result_unknown",
-    retryability: "unsafe",
-  });
 });
 
 test("external Tool disconnect after dispatch is fail-closed and does not replay a side effect", async (t) => {
@@ -234,19 +229,14 @@ test("external Tool disconnect after dispatch is fail-closed and does not replay
       }],
     },
   }, "session-disconnect");
-  const [result] = await ports.tools!.executeAll(
+  await assert.rejects(ports.tools!.executeAll(
     [{ id: "tool-disconnect", name: "write_remote_record", input: { value: "one" } }],
     toolContext("session-disconnect"),
     { sessionId: "session-disconnect", turnId: "turn-disconnect", runId: "run-disconnect" },
-  );
+  ), (error: unknown) => (error as { code?: string }).code === "RESULT_UNKNOWN"
+    && ((error as Error).cause as { code?: string; outcome?: string }).code === "MODULE_TRANSPORT_UNAVAILABLE"
+    && ((error as Error).cause as { outcome?: string }).outcome === "result_unknown");
   assert.equal(toolCalls, 1, "a disconnect after dispatch must not replay a side effect");
-  assert.equal(result?.type, "error");
-  assert.equal(result?.type === "error" && result.error.code, "tool_execution_failed");
-  assert.deepEqual(result?.type === "error" ? result.error.details : undefined, {
-    moduleCode: "MODULE_TRANSPORT_UNAVAILABLE",
-    outcome: "result_unknown",
-    retryability: "unsafe",
-  });
 });
 
 test("external Tool request observes caller cancellation without projecting a completed result", async (t) => {
@@ -282,7 +272,8 @@ test("external Tool request observes caller cancellation without projecting a co
   );
   await waitFor(() => toolCalls === 1);
   abort.abort();
-  await assert.rejects(executing, /Tool execution cancelled/);
+  await assert.rejects(executing, (error: unknown) => (error as { code?: string }).code === "RESULT_UNKNOWN"
+    && ((error as Error).cause as { outcome?: string }).outcome === "result_unknown");
   assert.equal(toolCalls, 1);
 });
 
@@ -612,7 +603,7 @@ test("knowledge_query injects the configured identity and agent scope", async (t
 test("external Skill write disconnect after dispatch remains an unknown transport outcome", async (t) => {
   let writeCalls = 0;
   const server = createServer(async (request, response) => {
-    if (request.method === "GET") return json(response, manifest("unknown.skills", "pilotdeck.skills/v1", ["write"]));
+    if (request.method === "GET") return json(response, manifest("unknown.skills", "pilotdeck.skills/v1", ["list", "read", "write"]));
     writeCalls += 1;
     request.socket.destroy();
     response.destroy();
@@ -625,7 +616,7 @@ test("external Skill write disconnect after dispatch remains an unknown transpor
     "unknown.skills",
     "pilotdeck.skills/v1",
     `http://127.0.0.1:${address.port}`,
-    ["write"],
+    ["list", "read", "write"],
   ));
 
   await assert.rejects(

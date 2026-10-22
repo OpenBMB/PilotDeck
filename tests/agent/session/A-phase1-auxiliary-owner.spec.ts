@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createSessionAuxiliaryModelOwner } from "../../../src/agent/session/SessionAuxiliaryModelOwner.js";
@@ -241,7 +242,7 @@ test("bundle host auxiliary uses native model accounting and each original cold 
     const storage = createAgentProjectSessionStorage({ projectRoot: root, pilotHome: root, sessionId });
     await storage.restore();
     const resources = new AgentSessionRuntimeBundle({ sessionId, storage, config: config(root),
-      dependencies: { tools: { registry: { list: () => [] } as never }, router },
+      dependencies: { tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) }, router },
     }).compose();
     const delivered: string[] = [];
     const observation = new RuntimeObservation({ ...parent, sessionId }, { emit() {}, deliver(record) { delivered.push(record.name); } });
@@ -303,7 +304,7 @@ for (const phase of ["stream", "record", "consumer"] as const) {
     const dispose = storage.dispose.bind(storage);
     storage.dispose = async () => { closed = true; await dispose(); };
     const resources = new AgentSessionRuntimeBundle({ sessionId: "s", storage, config: config(root),
-      dependencies: { tools: { registry: { list: () => [] } as never }, router: {
+      dependencies: { tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) }, router: {
         async decide() { throw new Error("Auxiliary must use its explicit model"); },
         async *stream() { throw new Error("Direct router stream bypass"); },
         async *execute(_decision, _request, context) {
@@ -355,7 +356,7 @@ test("compose rollback closes native storage after constructing an auxiliary own
   } });
   let rollback: Promise<void> | undefined;
   const bundle = new AgentSessionRuntimeBundle({ sessionId: "s", storage, config: config(root),
-    dependencies: { router: {} as never, tools: { registry: { list: () => [] } as never }, memoryModelBinding },
+    dependencies: { router: {} as never, tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) }, memoryModelBinding },
   });
   assert.throws(() => bundle.compose(pending => { rollback = pending; }), /already bound/);
   assert.ok(rollback);
@@ -372,7 +373,7 @@ test("bundle preserves explicit external auxiliary and rejects supplied models w
       async *stream() { sends++; },
     };
     const resources = new AgentSessionRuntimeBundle({ sessionId: "s", config: config(process.cwd()),
-      dependencies: { router: {} as never, tools: { registry: { list: () => [] } as never },
+      dependencies: { router: {} as never, tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) },
         ports: { model: supplied, ...(external ? { auxiliaryModel: { async *stream() { sends++; } } } : {}) },
       },
     }).compose();

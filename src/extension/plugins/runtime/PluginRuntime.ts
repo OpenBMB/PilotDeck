@@ -43,6 +43,7 @@ export type PilotDeckMcpInstructionEntry = {
 };
 
 export type PluginRuntimeOptions = {
+  observation?: import("../../../agent/runtime/observation/RuntimeObservation.js").RuntimeObservation;
   projectRoot: string;
   pilotHome: string;
   /** Read-only skills shipped with the active PilotDeck build. */
@@ -237,13 +238,15 @@ export type PluginContributionLease = {
 };
 
 export class PluginRuntime {
-  private readonly registry = new PluginRegistry();
+  private readonly registry: PluginRegistry;
   private readonly outputStyleRegistry = new Map<string, OutputStyleContribution>();
   private refreshPromise?: Promise<PluginRefreshResult>;
   private disposalPromise?: Promise<void>;
   private disposalRequested = false;
 
-  constructor(private readonly options: PluginRuntimeOptions) {}
+  constructor(private readonly options: PluginRuntimeOptions) {
+    this.registry = new PluginRegistry(options.observation);
+  }
 
   snapshot(): PilotDeckLoadedPlugin[] {
     return this.registry.list();
@@ -553,8 +556,20 @@ export class PluginRuntime {
     }
     const plugins = [
       ...enabledBuiltinPlugins(loadedBuiltins, this.options.builtinPluginsEnabled ?? {}),
-      ...attempts.flatMap((attempt) => attempt.plugin ? [attempt.plugin] : []),
+      ...pluginAttempts.flatMap((attempt) => attempt.plugin ? [attempt.plugin] : []),
     ];
+    // A standalone skill can share a name/source with a real plugin. Keep its
+    // contribution on that plugin instead of overwriting the plugin's ports.
+    for (const attempt of skillAttempts) {
+      if (!attempt.plugin) continue;
+      const skill = attempt.plugin;
+      const existing = plugins.findIndex(plugin => plugin.name === skill.name && plugin.source === skill.source);
+      if (existing < 0) plugins.push(skill);
+      else {
+        const plugin = plugins[existing]!;
+        plugins[existing] = { ...plugin, skills: [...(plugin.skills ?? []), ...(skill.skills ?? [])] };
+      }
+    }
     const replacement = this.registry.replaceAll(plugins);
     const retirement = replacement.disposeRemoved();
     if (replacement.retiringLeaseCount === 0) {

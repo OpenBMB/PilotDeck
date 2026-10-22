@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { validatePortAssembly } from "../../composition/portAssembly.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { isAbsolute } from "node:path";
 import type { Gateway, GatewayEvent, GatewayMcpServerConfig } from "../../gateway/protocol/types.js";
 import { logCaughtError } from "../../composition/catchLogging.js";
@@ -18,6 +20,7 @@ type ActivePrompt = { runId: string; promise: Promise<PromptResult>; started: bo
 type Binding = { cwd: string; permissionPrompt: boolean; interaction?: InteractionConnectionBinding;
   uncertain?: boolean; active?: ActivePrompt };
 type Options = {
+  observation?: RuntimeObservation;
   gateway: Pick<Gateway, "newSession" | "submitTurn" | "closeSession" | "abortTurnWithConfirmation">
     & Partial<Pick<Gateway, "listPermissions" | "permissionDecide" | "reconnectInteraction">>;
   projectKey: string;
@@ -73,7 +76,22 @@ export class AcpGatewayAdapter {
   private readonly options: Options;
   private readonly connectionId = randomUUID();
 
-  constructor(options: Options) { this.options = { ...options }; }
+  private observe(sessionId: string, action: string, phase: "confirmed" | "result_unknown"): void {
+    const observation = this.options.observation ?? RuntimeObservation.current();
+    observation?.child({ sessionId }).record("lifecycle", "acp.session", { entityChange: {
+      entity: { type: "acp.session", id: sessionId, owner: "AcpGatewayAdapter", scope: "session" }, action, phase,
+    } });
+  }
+
+  constructor(options: Options) {
+    validatePortAssembly({ contract: "AcpGatewayAdapter.Gateway", version: "1", implementationId: "host-selected Gateway",
+      owner: "AcpGatewayAdapter", scope: { kind: "project", id: options.projectKey }, port: options.gateway,
+      methods: ["newSession", "submitTurn", "closeSession"], optionalMethods: ["abortTurnWithConfirmation", "listPermissions", "permissionDecide", "reconnectInteraction"],
+      entities: ["acp.session"], gaps: "ACP stable-v1 subset; host turn facts remain canonical, local binding history is process-local.",
+      lifecycle: { activate: "Validate selected Gateway before initializing connection.", ready: "initialize accepts stable-v1 subset.", stopAccepting: "Closed connection rejects new operations.",
+        drain: "Await preparing, active prompts and permission callbacks.", dispose: "Close allocated sessions exactly once where confirmed.", rollback: "Prepare failure closes its allocated session; uncertain cleanup is not blindly repeated." } });
+    this.options = { ...options };
+  }
 
   initialize(input: { protocolVersion: number }) {
     if (this.closed || this.initialized) throw failure("INVALID_STATE", "Connection cannot initialize again");
@@ -114,6 +132,7 @@ export class AcpGatewayAdapter {
           if (this.closed) throw failure("INVALID_STATE", "Connection closed during history delivery");
         }
         this.bindings.set(input.sessionId, { cwd: input.cwd, permissionPrompt: prepared.permissionPrompt?.available === true });
+        this.observe(input.sessionId, "load", "confirmed");
       } catch (error) {
         logCaughtError("acp.load.rollback", error, "warn", { sessionId: input.sessionId });
         try { await this.options.gateway.closeSession({ sessionKey: input.sessionId, reason: "acp_load_failed" }); }
@@ -140,14 +159,27 @@ export class AcpGatewayAdapter {
         await this.options.gateway.closeSession({ sessionKey, reason: "acp_connection_closed" });
         return undefined;
       }
-      const prepared = await this.options.prepareSession({ sessionKey, projectKey: this.options.projectKey,
-        workspaceCwd: cwd, channelKey: "api_server", servers });
-      if (prepared.sessionKey !== sessionKey) throw failure("result_unknown", "Preparation returned a different session identity");
+      let prepared: Awaited<ReturnType<Options["prepareSession"]>>;
+      try {
+        prepared = await this.options.prepareSession({ sessionKey, projectKey: this.options.projectKey,
+          workspaceCwd: cwd, channelKey: "api_server", servers });
+        if (prepared.sessionKey !== sessionKey) throw failure("result_unknown", "Preparation returned a different session identity");
+      } catch (error) {
+        if ((error as { sessionCleanupAttempted?: unknown } | null)?.sessionCleanupAttempted !== sessionKey
+          && (error as { sessionCleanupConfirmed?: unknown } | null)?.sessionCleanupConfirmed !== sessionKey) {
+          try { await this.options.gateway.closeSession({ sessionKey, reason: "acp_preparation_failed" }); }
+          catch (cleanupError) {
+            throw Object.assign(new AggregateError([error, cleanupError], "ACP preparation cleanup is unknown.", { cause: error }), { code: "result_unknown" });
+          }
+        }
+        throw error;
+      }
       if (this.closed) {
         await this.options.gateway.closeSession({ sessionKey, reason: "acp_connection_closed" });
         return undefined;
       }
       this.bindings.set(sessionKey, { cwd, permissionPrompt: prepared.permissionPrompt?.available === true });
+      this.observe(sessionKey, "prepare", "confirmed");
       return { sessionId: sessionKey };
     });
     this.preparing.add(preparation);

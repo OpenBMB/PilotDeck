@@ -71,6 +71,18 @@ test("an unavailable replacement MCP generation does not stop a still-leased pre
   await provider.dispose();
 });
 
+test("shared MCP startup cannot hide a rejected cleanup", async () => {
+  const provider = new ProjectMcpRuntimeProvider({
+    projectRoot: "/tmp/pilotdeck-project-mcp-rejected-cleanup",
+    pilotHome: "/tmp/pilotdeck-project-mcp-home",
+    createRuntime: servers => ({ ...runtimeFor(servers, [], { failStartFor: "broken_server" }),
+      stop: async () => { throw new Error("stop rejected"); } }),
+  });
+  await assert.rejects(provider.acquireSharedRuntime({ broken_server: { url: "http://127.0.0.1:1/broken" } }),
+    error => error instanceof AggregateError && error.errors.some(cause => cause.message === "stop rejected"));
+  await provider.dispose();
+});
+
 function runtimeFor(
   servers: PilotDeckMcpServerSpec[],
   lifecycle: string[],

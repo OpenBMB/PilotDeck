@@ -55,6 +55,8 @@ export class WebhookChannel implements ChannelAdapter {
   private seenDeliveries = new Map<string, number>();
   private rateCounts = new Map<string, number[]>();
   private activeChats = new Set<string>();
+  private accepting = false;
+  private readonly inFlight = new Set<Promise<void>>();
 
   constructor(options: WebhookChannelOptions = {}) {
     this.mapper = options.mapper ?? new WebhookSessionMapper();
@@ -77,7 +79,7 @@ export class WebhookChannel implements ChannelAdapter {
           `webhook: route '${name}' has no HMAC secret. Set 'secret' on the route or globally. ` +
             `For testing without auth, set secret to '${INSECURE_NO_AUTH}'.`,
         );
-        return { stop: async () => undefined };
+        return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
       }
     }
 
@@ -92,24 +94,34 @@ export class WebhookChannel implements ChannelAdapter {
           resolve();
         });
       });
+      this.accepting = true;
       const routeNames = Object.keys(this.routes).join(", ") || "(none configured)";
       this.logger?.info?.(`webhook: listening on http://${this.host}:${this.port} — routes: ${routeNames}`);
     } catch (e) {
       logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.start:96", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
       this.server = null;
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
+    let stopping: Promise<void> | undefined;
+    const server = this.server;
     return {
-      stop: async (reason?: string) => {
-        this.logger?.info?.(`webhook: stopping (${reason ?? "no reason"})`);
-        if (this.server) {
-          await new Promise<void>((resolve) => {
-            this.server!.close(() => resolve());
-          });
-          this.server = null;
-        }
+      stop: (reason?: string) => {
+        if (stopping) return stopping;
+        this.accepting = false;
+        stopping = (async () => {
+          this.logger?.info?.(`webhook: stopping (${reason ?? "no reason"})`);
+          if (server) {
+            await new Promise<void>((resolve, reject) => {
+              server.close(error => error ? reject(error) : resolve());
+            });
+            if (this.server === server) this.server = null;
+          }
+          // HTTP acknowledges inbound deliveries before their Gateway work completes.
+          await Promise.allSettled([...this.inFlight]);
+        })();
+        return stopping;
       },
     };
   }
@@ -137,6 +149,10 @@ export class WebhookChannel implements ChannelAdapter {
   }
 
   private async handleWebhook(req: IncomingMessage, res: ServerResponse, routeName: string): Promise<void> {
+    if (!this.accepting) {
+      sendJson(res, 503, { status: "unavailable", reason: "channel_stopping" });
+      return;
+    }
     const route = this.routes[routeName];
     if (!route) {
       sendJson(res, 404, createWebhookErrorBody({
@@ -231,9 +247,11 @@ export class WebhookChannel implements ChannelAdapter {
 
     sendJson(res, 200, { status: "accepted", delivery_id: deliveryId });
 
-    void this.handleIncoming(chatId, text).catch((e) =>
+    const pending = this.handleIncoming(chatId, text);
+    this.inFlight.add(pending);
+    void pending.catch((e) =>
       { logCaughtError("adapters/channel/webhook/WebhookChannel.WebhookChannel.handleWebhook:230", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger); return undefined; },
-    );
+    ).finally(() => { this.inFlight.delete(pending); });
   }
 
   private async handleIncoming(chatId: string, text: string): Promise<void> {

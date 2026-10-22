@@ -4,6 +4,15 @@ import { LspError, LspService } from "../../src/lsp/index.js";
 import { createLspTool } from "../../src/tool/builtin/lsp.js";
 import { createDefaultPermissionContext } from "../../src/permission/index.js";
 
+test("LSP registration rejects an invalid callable Port before publishing extensions", async () => {
+  const service = new LspService();
+  assert.throws(() => service.registerProvider({ id: "invalid", extensionToLanguage: { ".ts": "typescript" } } as never),
+    { code: "LSP_INVALID_PROVIDER" });
+  await assert.rejects(service.query({ operation: "hover", filePath: "a.ts", position: { line: 0, character: 0 }, workspaceRoot: "/workspace" }),
+    { code: "LSP_UNAVAILABLE" });
+  await service.dispose();
+});
+
 test("LSP service selects providers by extension and releases exact provider ownership", async () => {
   const service = new LspService();
   let disposed = 0;

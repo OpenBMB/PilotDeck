@@ -69,6 +69,7 @@ export class McpClientError extends Error {
       | "mcp_call_failed"
       | "mcp_unsupported_transport",
     public readonly serverId?: string,
+    public readonly outcome?: "result_unknown",
   ) {
     super(message);
     this.name = "McpClientError";
@@ -89,6 +90,10 @@ export class McpClient {
   private connectPromise: Promise<void> | null = null;
   private reconnectInFlight = false;
   private perSessionDir: string | null = null;
+  private closePromise?: Promise<void>;
+  private closing = false;
+  private readonly retiredCleanup = new Set<Promise<void>>();
+  private readonly cleanupFailures: unknown[] = [];
 
   constructor(
     public readonly spec: PilotDeckMcpServerSpec,
@@ -105,6 +110,7 @@ export class McpClient {
 
   /** M1 — memoized connect. */
   async start(): Promise<void> {
+    if (this.closing) throw new McpClientError("MCP client is closing", "mcp_handshake_failed", this.spec.id);
     if (this.connectPromise) return this.connectPromise;
     this.connectPromise = this.runConnect();
     try {
@@ -136,13 +142,20 @@ export class McpClient {
       );
     } catch (err) { logCatch("warn", "mcp.client.McpClient.runConnect.catch136", err, { serverId: this.spec.id });
       this.status = "error";
-      throw err instanceof McpClientError
+      const failure = err instanceof McpClientError
         ? err
         : new McpClientError(
-            `MCP handshake failed: ${(err as Error).message}`,
+            `MCP handshake failed: ${err instanceof Error ? err.message : String(err)}`,
             "mcp_handshake_failed",
             this.spec.id,
           );
+      try { await client.close(); }
+      catch (cleanupError) {
+        logCatch("warn", "mcp.client.handshake_cleanup_failed", cleanupError, { serverId: this.spec.id });
+        this.cleanupFailures.push(cleanupError);
+        throw new AggregateError([failure, cleanupError], "MCP handshake and cleanup failed.");
+      }
+      throw failure;
     }
     this.client = client;
     this.transport = transport;
@@ -254,27 +267,42 @@ export class McpClient {
     return tools;
   }
 
-  /** M3 + M5 + M14 + M15 — call a tool with timeout + auto-reconnect once. */
+  /** Tool dispatch is never replayed: a failed response cannot disprove an effect. */
   async callTool(
     toolName: string,
     args: unknown,
     options: { signal?: AbortSignal; timeoutMs?: number } = {},
   ): Promise<{ content: unknown; isError?: boolean }> {
+    options.signal?.throwIfAborted();
     await this.start();
+    options.signal?.throwIfAborted();
     if (!this.client) {
       throw new McpClientError("Client not connected", "mcp_handshake_failed", this.spec.id);
     }
     const timeoutMs = options.timeoutMs ?? this.options.callTimeoutMs ?? this.spec.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS;
-    const result = await this.callWithReconnect(() =>
-      this.client!.callTool(
+    let result;
+    try {
+      result = await this.client.callTool(
         { name: toolName, arguments: (args ?? {}) as Record<string, unknown> },
         undefined,
         {
           timeout: timeoutMs,
           signal: options.signal,
         },
-      ),
-    );
+      );
+    } catch (error) {
+      logCatch(options.signal?.aborted ? "debug" : "warn", "mcp.client.tool_outcome_unknown", error, { serverId: this.spec.id });
+      const cause = (error ?? {}) as { code?: number; message?: string };
+      const expired = this.isSessionExpired(error);
+      const timedOut = cause.code === -32001 || /timed out|timeout/i.test(cause.message ?? "");
+      if (expired || timedOut) this.recycleTransportAfterTimeout();
+      throw new McpClientError(
+        `MCP tool outcome is unknown (server=${this.spec.id}): ${cause.message ?? String(error)}`,
+        expired ? "mcp_session_expired" : timedOut ? "mcp_call_timeout" : "mcp_call_failed",
+        this.spec.id,
+        "result_unknown",
+      );
+    }
     return {
       content: recursivelySanitizeUnicode(result.content),
       isError: typeof result.isError === "boolean" ? result.isError : undefined,
@@ -342,20 +370,27 @@ export class McpClient {
     this.listToolsCache = null;
     this.perSessionDir = null;
     this.status = "error";
-    void (async () => {
+    const cleanup = (async () => {
+      const errors: unknown[] = [];
       try {
         await oldClient?.close();
       } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.recycleTransportAfterTimeout.catch333", caughtError, { serverId: this.spec.id });
-        // best effort — the subprocess may already be wedged
+        errors.push(caughtError);
       }
       if (oldDir) {
         try {
           rmSync(oldDir, { recursive: true, force: true });
         } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.recycleTransportAfterTimeout.catch339", caughtError, { serverId: this.spec.id });
-          // best effort cleanup
+          errors.push(caughtError);
         }
       }
+      if (errors.length) throw new AggregateError(errors, "Failed to recycle MCP transport.");
     })();
+    this.retiredCleanup.add(cleanup);
+    void cleanup.then(() => this.retiredCleanup.delete(cleanup), error => {
+      this.retiredCleanup.delete(cleanup);
+      this.cleanupFailures.push(error);
+    });
   }
 
   /** M5 — close the existing client and reconnect. */
@@ -365,7 +400,8 @@ export class McpClient {
     try {
       await this.client?.close();
     } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.reconnect.catch352", caughtError, { serverId: this.spec.id });
-      // ignore close errors during reconnect
+      this.cleanupFailures.push(caughtError);
+      throw caughtError;
     }
     this.client = null;
     this.transport = null;
@@ -373,11 +409,20 @@ export class McpClient {
     await this.start();
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    this.closing = true;
+    return this.closePromise ??= this.closeOwnedResources();
+  }
+
+  private async closeOwnedResources(): Promise<void> {
+    await this.connectPromise?.catch(error => {
+      logCatch("warn", "mcp.client.close.connect_failed", error, { serverId: this.spec.id });
+    });
+    const errors: unknown[] = [];
     try {
       await this.client?.close();
     } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.close.catch364", caughtError, { serverId: this.spec.id });
-      // best effort
+      errors.push(caughtError);
     }
     this.client = null;
     this.transport = null;
@@ -387,9 +432,12 @@ export class McpClient {
     if (this.perSessionDir) {
       try {
         rmSync(this.perSessionDir, { recursive: true, force: true });
-      } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.close.catch375", caughtError, { serverId: this.spec.id });  /* best effort cleanup */ }
+      } catch (caughtError) { logCatch("warn", "mcp.client.McpClient.close.catch375", caughtError, { serverId: this.spec.id }); errors.push(caughtError); }
       this.perSessionDir = null;
     }
+    await Promise.allSettled([...this.retiredCleanup]);
+    errors.push(...this.cleanupFailures);
+    if (errors.length) throw new AggregateError(errors, "Failed to close MCP client resources.");
   }
 
   private toToolSpec(raw: unknown): PilotDeckMcpToolSpec {

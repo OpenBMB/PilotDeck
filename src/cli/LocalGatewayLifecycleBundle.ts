@@ -1,4 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 /**
  * Application-owned shutdown composition for a local Gateway process.
  *
@@ -7,6 +8,7 @@ import { logCaughtError } from "../composition/catchLogging.js";
  * remain owned by ProjectRuntimeRegistry.
  */
 export type LocalGatewayLifecycleBundleOptions = {
+  observation?: RuntimeObservation;
   gateway: { dispose?: (reason: string) => void };
   subagentManager: { dispose(reason: string): Promise<void> };
   subagentProviders: { dispose(): Promise<void> };
@@ -32,31 +34,30 @@ export class LocalGatewayLifecycleBundle {
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
 
-    // Preserve the existing behavior: Gateway stops admission before watcher
-    // cleanup, while watcher callbacks are stopped before async drains finish.
     this.disposePromise = this.disposeResources();
-    this.disposeStep("[pilotdeck] failed to stop config watching:", this.options.stopConfigWatching);
-    this.disposeStep("[pilotdeck] failed to stop extension watching:", this.options.stopExtensionWatching);
-    this.disposeStep("[pilotdeck] failed to dispose Gateway runtime refresh:", () => this.options.disposeRuntimeRefresh?.());
     return this.disposePromise;
   }
 
   private async disposeResources(): Promise<void> {
-    // Gateway.dispose() is synchronous. Start the first async drain before
-    // returning to dispose(), so watcher shutdown still overlaps that drain.
-    void this.disposeStep(
+    // Admission and watcher failures retain dependent resources for diagnosis.
+    const stopResults = await Promise.allSettled([
+      this.disposeStep(
       "[pilotdeck] failed to dispose local Gateway:",
       () => this.options.gateway.dispose?.("local_gateway_disposed"),
-    );
-    const backgroundDrain = this.disposeStep(
+      ),
+      this.disposeStep("[pilotdeck] failed to stop config watching:", this.options.stopConfigWatching),
+      this.disposeStep("[pilotdeck] failed to stop extension watching:", this.options.stopExtensionWatching),
+      this.disposeStep("[pilotdeck] failed to dispose Gateway runtime refresh:", () => this.options.disposeRuntimeRefresh?.()),
+    ]);
+    this.requireSuccess(stopResults);
+    const drains = await Promise.allSettled([this.disposeStep(
       "[pilotdeck] failed to stop background subagents:",
       () => this.options.registry.stopBackgroundSubagents?.(),
-    );
-    await this.disposeStep(
+    ), this.disposeStep(
       "[pilotdeck] failed to dispose continuable subagents:",
       () => this.options.subagentManager.dispose("local_gateway_disposed"),
-    );
-    await backgroundDrain;
+    )]);
+    this.requireSuccess(drains);
     await this.disposeStep(
       "[pilotdeck] failed to dispose subagent providers:",
       () => this.options.subagentProviders.dispose(),
@@ -87,10 +88,23 @@ export class LocalGatewayLifecycleBundle {
     message: string,
     dispose: () => void | Promise<void>,
   ): Promise<void> {
+    const observation = this.options.observation;
+    const observe = (phase: "started" | "confirmed" | "result_unknown") => observation?.record("lifecycle", "gateway.shutdown", { entityChange: {
+      entity: { type: "gateway.shutdown", id: message, owner: "LocalGatewayLifecycleBundle", scope: "process" }, action: "dispose", phase,
+    } });
+    observe("started");
     try {
       await dispose();
+      observe("confirmed");
     } catch (error) {
+      observe("result_unknown");
       logCaughtError("cli/LocalGatewayLifecycleBundle.ts:92", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, { warn: () => this.options.warn(message, error) });
+      throw error;
     }
+  }
+
+  private requireSuccess(results: readonly PromiseSettledResult<void>[]): void {
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length) throw new AggregateError(failures, "Local Gateway shutdown could not be confirmed.");
   }
 }

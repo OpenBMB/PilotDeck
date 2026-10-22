@@ -31,10 +31,10 @@ test("local Gateway boot resources use one inventory for rollback and steady-sta
 
   assert.deepEqual(shutdownEvents, [
     "gateway",
-    "subagent-manager",
     "config-watch",
     "extension-watch",
     "runtime-refresh",
+    "subagent-manager",
     "subagent-providers",
     "router",
     "session-mcp",

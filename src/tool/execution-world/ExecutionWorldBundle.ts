@@ -1,4 +1,6 @@
 import { logCatch } from "../catchLogging.js";
+import { RuntimeObservation, type RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { randomUUID } from "node:crypto";
 import { BackgroundTaskRuntime } from "../../task/runtime/BackgroundTaskRuntime.js";
 import type { BackgroundTaskPort } from "../../task/runtime/BackgroundTaskPort.js";
 import type {
@@ -86,6 +88,9 @@ export type ExecutionWorldBundle = {
 export type ExecutionWorldBundleParts = Omit<ExecutionWorldBundle, "dispose">;
 
 export type CreateNodeExecutionWorldBundleOptions = {
+  observation?: RuntimeObservation;
+  entityObservationSink?: RuntimeObservationSink;
+  projectId?: string;
   now?: () => Date;
   onBackgroundTaskCompletion?: BackgroundTaskCompletionHandler;
   /** File-effect policy selected by the project profile for process execution. */
@@ -107,17 +112,27 @@ export type CreateNodeExecutionWorldBundleOptions = {
 };
 
 /** Compose selected execution providers into one lifecycle owner. */
-export function createExecutionWorldBundle(parts: ExecutionWorldBundleParts): ExecutionWorldBundle {
-  return createExecutionWorldBundleWithOwner(parts, () => disposeOwnedProviders(parts));
+export function createExecutionWorldBundle(parts: ExecutionWorldBundleParts, observation = RuntimeObservation.current()): ExecutionWorldBundle {
+  return createExecutionWorldBundleWithOwner(parts, () => disposeOwnedProviders(parts), observation);
 }
 
 /** Internal composition for session overrides that retain their native lifecycle owner. */
 export function createExecutionWorldBundleWithOwner(
   parts: ExecutionWorldBundleParts,
   disposeProviders: () => Promise<void>,
+  rootObservation = RuntimeObservation.current(),
 ): ExecutionWorldBundle {
   let disposePromise: Promise<void> | undefined;
   let closed = false;
+  const worldId = randomUUID();
+  const observe = (action: string, phase: "started" | "confirmed" | "result_unknown", operationId: string) => {
+    const current = RuntimeObservation.current();
+    const root = rootObservation ?? current;
+    const fields = { operationId, parentOperationId: current?.correlation.operationId };
+    const observation = current ? root?.remote(current.correlation, fields) : root?.child(fields);
+    observation?.record("lifecycle", "execution.world", { entityChange: { entity: { type: "execution.world", id: worldId,
+      owner: "ExecutionWorldBundle", scope: observation.correlation.sessionId ?? observation.correlation.projectId ?? "process" }, action, phase } });
+  };
   const active = new Set<Promise<unknown>>();
   const assertActive = () => {
     if (closed) throw new Error("Execution world is closed; refusing new work.");
@@ -153,6 +168,7 @@ export function createExecutionWorldBundleWithOwner(
       return fence(workspace, [], ["cleanup"]);
     }),
   };
+  observe("create", "confirmed", randomUUID());
   return {
     ...parts,
     fs: fence(parts.fs),
@@ -185,13 +201,16 @@ export function createExecutionWorldBundleWithOwner(
     dispose: () => {
       closed = true;
       disposePromise ??= (async () => {
+        const operationId = randomUUID();
+        observe("dispose", "started", operationId);
         // Provider shutdown must unblock task waiters before the call drain can finish.
         const results = await Promise.allSettled([
           Promise.allSettled([...active]),
           Promise.resolve().then(disposeProviders),
         ]);
         const failure = results.find((result) => result.status === "rejected");
-        if (failure?.status === "rejected") { logCatch("warn", "tool.executionWorld.dispose", failure.reason); throw failure.reason; }
+        if (failure?.status === "rejected") { observe("dispose", "result_unknown", operationId); logCatch("warn", "tool.executionWorld.dispose", failure.reason); throw failure.reason; }
+        observe("dispose", "confirmed", operationId);
       })();
       return disposePromise;
     },
@@ -309,13 +328,16 @@ export function createNodeExecutionWorldBundle(
       }),
     },
     backgroundTasks: new BackgroundTaskRuntime({
+      observation: options.observation ?? RuntimeObservation.current(),
+      entityObservationSink: options.entityObservationSink,
+      projectId: options.projectId,
       now: options.now,
       shell: detachedShell,
       onCompletion: options.onBackgroundTaskCompletion,
       ...(backgroundTaskStateDir ? { diskSpillDir: join(backgroundTaskStateDir, "output") } : {}),
       ...(snapshotStore ? { snapshotStore } : {}),
     }),
-  });
+  }, options.observation ?? RuntimeObservation.current());
   let disposal: Promise<void> | undefined;
   return {
     ...world,

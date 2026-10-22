@@ -7,6 +7,8 @@ import type {
   TelemetryTrackContext,
 } from "./types.js";
 import { logCatch } from "./catchLog.js";
+import { validatePortAssembly } from "../composition/portAssembly.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 
 /**
  * Live telemetry is intentionally distinct from durable Session events. An
@@ -67,6 +69,7 @@ export type TelemetryObserverRegistrationOptions = {
 
 export type TelemetryObserverRegistryOptions = {
   onObserverFailure?: (failure: TelemetryObserverFailure) => void;
+  observation?: RuntimeObservation;
 };
 
 /**
@@ -76,6 +79,7 @@ export type TelemetryObserverRegistryOptions = {
  */
 export class TelemetryObserverRegistry {
   private readonly registrations = new Map<string, RegistrationImpl>();
+  private readonly ownedRegistrations = new Set<RegistrationImpl>();
   private nextGeneration = 0;
   private registryState: TelemetryObserverRegistryState = "active";
   private disposePromise?: Promise<void>;
@@ -151,17 +155,17 @@ export class TelemetryObserverRegistry {
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.registryState = "draining";
-    const registrations = [...this.registrations.values()].reverse();
+    const registrations = [...this.ownedRegistrations].reverse();
     for (const registration of registrations) registration.stop();
     this.disposePromise = (async () => {
       const results = await Promise.allSettled(registrations.map((registration) => registration.dispose()));
       this.registrations.clear();
-      this.registryState = "disposed";
       const errors = results
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .map((result) => result.reason);
       if (errors.length === 1) throw errors[0];
       if (errors.length > 1) throw new AggregateError(errors, "Failed to dispose telemetry observers.");
+      this.registryState = "disposed";
     })();
     return this.disposePromise;
   }
@@ -171,6 +175,12 @@ export class TelemetryObserverRegistry {
     observer: TelemetryObserver,
     options: TelemetryObserverRegistrationOptions,
   ): RegistrationImpl {
+    validatePortAssembly({ contract: "TelemetryObserver", version: "1", implementationId: name,
+      owner: "TelemetryObserverRegistry", scope: { kind: "process", id: name }, port: observer,
+      methods: ["observe"], optionalMethods: ["dispose"], entities: ["telemetry.observer"],
+      gaps: "Non-authoritative process-local observer registration; transport/backend remains original TelemetryClient owner.",
+      lifecycle: { activate: "Validate observer before publishing registration.", ready: "Registration synchronously active.", stopAccepting: "stop seals this exact registration.",
+        drain: "Await in-flight callbacks, including retired registrations.", dispose: "Await original optional observer disposer.", rollback: "Failed replacement does not replay telemetry calls." } });
     let registration: RegistrationImpl;
     registration = new RegistrationImpl({
       name,
@@ -182,7 +192,19 @@ export class TelemetryObserverRegistry {
           this.registrations.delete(name);
         }
       },
+      onDisposed: (failed) => {
+        if (!failed) this.ownedRegistrations.delete(registration);
+        this.options.observation?.record("lifecycle", "telemetry.observer", { entityChange: {
+          entity: { type: "telemetry.observer", id: `${name}:${registration.generation}`, owner: "TelemetryObserverRegistry", scope: "process" },
+          action: "dispose", phase: failed ? "result_unknown" : "confirmed",
+        } });
+      },
     });
+    this.ownedRegistrations.add(registration);
+    this.options.observation?.record("lifecycle", "telemetry.observer", { entityChange: {
+      entity: { type: "telemetry.observer", id: `${name}:${registration.generation}`, owner: "TelemetryObserverRegistry", scope: "process" },
+      action: "register", phase: "confirmed",
+    } });
     return registration;
   }
 
@@ -256,6 +278,7 @@ type RegistrationImplOptions = {
   generation: number;
   dispose?: (observer: TelemetryObserver) => void | Promise<void>;
   onStopped: () => void;
+  onDisposed: (failed: boolean) => void;
 };
 
 class RegistrationImpl implements TelemetryObserverRegistration {
@@ -333,10 +356,11 @@ class RegistrationImpl implements TelemetryObserverRegistration {
         await (this.options.dispose ?? ((observer) => observer.dispose?.()))(this.options.observer);
       } catch (error) {
         logCatch("warn", "telemetry.observer.dispose", error);
+        this.options.onDisposed(true);
         throw error;
-      } finally {
-        this.registrationState = "disposed";
       }
+      this.registrationState = "disposed";
+      this.options.onDisposed(false);
     })();
     return this.disposePromise;
   }

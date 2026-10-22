@@ -89,6 +89,7 @@ export type ProjectAutomationBundleOptions = {
   pilotHome: string;
   sessionOverrides?: SessionConfigOverrides;
   telemetry?: TelemetryClient;
+  entityObservationSink?: import("../agent/runtime/observation/RuntimeObservation.js").RuntimeObservationSink;
   alwaysOnLogger?: CreateAlwaysOnManagerOptions["logger"];
   cronLogger?: CreateCronManagerOptions["logger"];
   onWorktreeCreated?: CreateAlwaysOnManagerOptions["onWorktreeCreated"];
@@ -296,6 +297,7 @@ export class ProjectAutomationBundle {
       sessionOverrides: this.sessionOverrides,
       logger: this.options.alwaysOnLogger,
       telemetry: this.options.telemetry,
+      entityObservationSink: this.options.entityObservationSink,
       onWorktreeCreated: this.options.onWorktreeCreated,
       onWorktreeRemoved: this.options.onWorktreeRemoved,
       onTurnEvent: this.options.onAlwaysOnTurnEvent,
@@ -313,6 +315,7 @@ export class ProjectAutomationBundle {
       sessionOverrides: this.sessionOverrides,
       logger: this.options.cronLogger,
       telemetry: this.options.telemetry,
+      entityObservationSink: this.options.entityObservationSink,
       onTurnEvent: this.options.onCronTurnEvent,
       onResultDelivery: this.options.onCronResultDelivery,
       cronStorageProvider: this.options.cronStorageProvider,
@@ -384,6 +387,7 @@ export class ProjectAutomationBundle {
   private createFallbackAlwaysOnControl(config: ProjectAutomationConfig): AlwaysOnControlPort {
     const attachment = this.requireAttachment();
     return this.makeStandaloneAlwaysOnControl({
+      entityObservationSink: this.options.entityObservationSink,
       agentGateway: attachment.agentGateway,
       pilotHome: this.options.pilotHome,
       sessionOverrides: this.sessionOverrides,

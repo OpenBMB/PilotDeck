@@ -1,12 +1,13 @@
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
 import { loadMcpServerConfig } from "../config/loadMcpServerConfig.js";
 import type { PilotDeckMcpServerSpec } from "../protocol/types.js";
-import { createNativeMcpRuntime } from "./McpRuntime.js";
+import { createNativeMcpRuntime, mcpPortAssemblyRecords, assertMcpRuntimePort } from "./McpRuntime.js";
 import type { McpRuntimeFactory, McpRuntimePort } from "./McpRuntimePort.js";
 import { createMcpToolDefinitionsFromRuntime } from "./PluginToToolBridge.js";
 import { parsePluginMcpServers } from "./parsePluginMcpServers.js";
 import { patchProjectScopedMcpSpec } from "./projectMcpSpec.js";
 import { logCatch } from "../../tool/catchLogging.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 
 export type ProjectMcpRuntimeProviderState = "active" | "draining" | "disposed";
 
@@ -42,6 +43,7 @@ type SharedRuntimeEntry = {
  * AgentHandle resource lease.
  */
 export class ProjectMcpRuntimeProvider {
+  private readonly observation = RuntimeObservation.current();
   private state_: ProjectMcpRuntimeProviderState = "active";
   private disposePromise?: Promise<void>;
   private readonly sharedEntries = new Map<string, SharedRuntimeEntry>();
@@ -84,7 +86,18 @@ export class ProjectMcpRuntimeProvider {
     const signature = stableServerSignature(servers);
     let entry = this.sharedEntries.get(signature);
     if (!entry) {
-      const runtime = (this.options.createRuntime ?? createNativeMcpRuntime)(servers);
+      mcpPortAssemblyRecords({ kind: "project", id: this.options.projectRoot },
+        this.options.createRuntime ? "application.mcpRuntimeFactory" : "McpRuntime");
+      const create = () => (this.options.createRuntime ?? createNativeMcpRuntime)(servers);
+      const runtime = this.observation ? this.observation.run(create) : create();
+      try { assertMcpRuntimePort(runtime); }
+      catch (error) {
+        if (typeof runtime?.stop === "function") {
+          try { await runtime.stop(); }
+          catch (cleanupError) { throw new AggregateError([error, cleanupError], "MCP factory returned an invalid runtime and cleanup failed."); }
+        }
+        throw error;
+      }
       entry = {
         signature,
         runtime,
@@ -101,10 +114,12 @@ export class ProjectMcpRuntimeProvider {
       await entry.ready;
     } catch (error) {
       logCatch("warn", "mcp.runtime.acquire_start_failed", error, { projectRoot: this.options.projectRoot, signature });
-      await this.releaseEntry(entry).catch((releaseError) => {
+      try { await this.releaseEntry(entry); }
+      catch (releaseError) {
         logCatch("error", "mcp.runtime.acquire_cleanup_failed", releaseError, { projectRoot: this.options.projectRoot, signature });
         this.options.onDiagnostic?.("Failed to clean up unavailable MCP runtime", releaseError);
-      });
+        throw new AggregateError([error, releaseError], "MCP startup and cleanup failed.");
+      }
       this.options.onDiagnostic?.("MCP runtime startup partial-failed", error);
       return EMPTY_SHARED_RUNTIME_LEASE;
     }

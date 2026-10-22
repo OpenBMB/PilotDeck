@@ -17,6 +17,7 @@ import type { JudgeAccountingScope, ScopedJudgeInvoker } from "../router/provide
 import { invocationAccounting, type ModelAttemptAccounting, type ModelInvocationAccounting } from "../model/protocol/accounting.js";
 import { sameModelInvocationAccounting } from "../session/events/ModelInvocationSettlement.js";
 import { modelExecutionDeadline } from "../agent/modules/llm/modelExecutionDeadline.js";
+import type { RuntimeCorrelation, RuntimeObservationSink } from "../agent/runtime/observation/RuntimeObservation.js";
 
 export type ProjectModelRuntimeResources = {
   model: ModelRuntime;
@@ -31,6 +32,10 @@ export type ProjectModelRuntimeBundleOptions = {
   modelFactory?: (snapshot: PilotConfigSnapshot) => ModelRuntime;
   /** Native/provider-profile injection. The bundle owns registered provider disposal. */
   modelInvocationProviderFactory?: (snapshot: PilotConfigSnapshot) => readonly ModelInvocationProvider[];
+  /** Shared host observation sink used by the Router usage producer. */
+  entityObservationSink?: RuntimeObservationSink;
+  /** Trusted project scope carried into the Router usage producer. */
+  entityObservationScope?: Readonly<Pick<RuntimeCorrelation, "projectId" | "workspaceId" | "actorId">>;
 };
 
 /**
@@ -61,7 +66,7 @@ export class ProjectModelRuntimeBundle {
     if (this.options.modelInvocationProviderFactory) {
       const providers = this.options.modelInvocationProviderFactory(this.options.snapshot);
       this.pendingProviders = [...new Set(providers)];
-      providerAssemblyRecords(providers, this.scopeId);
+      providerAssemblyRecords(providers, this.scopeId, hasTrustedEntityObservation(this.options));
       while (this.pendingProviders.length) {
         registry.register(this.pendingProviders[0]!);
         this.pendingProviders.shift();
@@ -238,7 +243,10 @@ function createScopedJudgeInvoker(model: ModelRuntime, child: ModelExecutionCont
   };
 }
 
+const MODEL_CONTRACT_VERSION = "1";
 const MODEL_METHODS = ["stream", "complete", "getCapabilities", "getMultimodal", "getProviderProtocol", "getProviderBaseUrl"] as const;
+const REGISTRY_METHODS = ["register", "replace", "unregister", "acquire", "stream", "complete", "getCapabilities", "getMultimodal",
+  "getProviderProtocol", "getProviderBaseUrl", "getProviderGeneration", "getSupportedUsageModes", "dispose"] as const;
 
 function assertModelMethods(value: ModelRuntime | ModelInvocationProvider, contract: string): void {
   for (const method of MODEL_METHODS) {
@@ -249,12 +257,22 @@ function assertModelMethods(value: ModelRuntime | ModelInvocationProvider, contr
   }
 }
 
-function modelRecord(scopeId: string, instanceId: string, implementationId: string, borrowed: boolean): ModuleAssemblyRecord {
+function modelRecord(scopeId: string, instanceId: string, implementationId: string, borrowed: boolean,
+  hasObservationSink = false): ModuleAssemblyRecord {
+  const observation = {
+    tracking: hasObservationSink ? "runtime-record" as const : "incomplete" as const,
+    producer: "RouterUsageObserver",
+    entities: ["model.attempt"],
+    queryScope: "project-generation model selection; session/invocation/attempt identity is attached by RouterRuntime",
+    gaps: hasObservationSink
+      ? "Provider attempts are projected through the native RouterUsageObserver into the supplied shared sink; custom usage observers and process-local retention remain outside this record."
+      : "The shared RuntimeObservation sink is optional; provider attempts are only queryable when the native RouterUsageObserver is installed with the host sink and trusted project scope.",
+  };
   return {
     moduleId: "M12", instanceId, contract: borrowed ? "ModelRuntime" : "ModelInvocationProvider",
-    contractVersion: "unversioned", implementationId, scope: { kind: "project", id: scopeId }, instancePolicy: "parallel",
-    provides: [{ port: borrowed ? "model-runtime" : "model-invocation", version: "unversioned", methods: [...MODEL_METHODS], capabilities: [] }],
-    requires: borrowed ? [] : [{ providerId: "model:registry", port: "model-registry", version: "unversioned", methods: ["register", "acquire", "dispose"] }],
+    contractVersion: MODEL_CONTRACT_VERSION, implementationId, scope: { kind: "project", id: scopeId }, instancePolicy: "parallel",
+    provides: [{ port: borrowed ? "model-runtime" : "model-invocation", version: MODEL_CONTRACT_VERSION, methods: [...MODEL_METHODS], capabilities: [] }],
+    requires: borrowed ? [] : [{ providerId: "model:registry", port: "model-registry", version: MODEL_CONTRACT_VERSION, methods: ["register", "acquire", "dispose"] }],
     requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
     owner: borrowed ? "modelFactory caller" : "ProjectModelRuntimeBundle / ModelInvocationProviderRegistry",
     state: [{ entity: instanceId, field: "route/leases", kind: "ephemeral", source: borrowed ? "Caller-selected ModelRuntime" : "Original provider registry",
@@ -268,17 +286,16 @@ function modelRecord(scopeId: string, instanceId: string, implementationId: stri
       rollback: borrowed ? "Caller retains the borrowed runtime on validation failure; bundle only releases its own empty registry."
         : "Factory owns partial resources until return; bundle releases returned unregistered providers in reverse order, then original registry.",
     },
-    observation: { tracking: "incomplete", producer: implementationId, entities: ["model.invocation"], queryScope: "This project-generation model selection only",
-      gaps: "Contract has no declared numeric version; provider capabilities/security and invocation sink coverage are not inferred. Factory internals are outside pre-create validation." },
+    observation,
   };
 }
 
-function registryRecord(scopeId: string): ModuleAssemblyRecord {
+function registryRecord(scopeId: string, hasObservationSink = false): ModuleAssemblyRecord {
   return {
-    ...modelRecord(scopeId, "model:registry", "ModelInvocationProviderRegistry", false),
+    ...modelRecord(scopeId, "model:registry", "ModelInvocationProviderRegistry", false, hasObservationSink),
     contract: "ModelInvocationProviderRegistry",
     requires: [],
-    provides: [{ port: "model-registry", version: "unversioned", methods: ["register", "replace", "acquire", "stream", "complete", "dispose"], capabilities: [] }],
+    provides: [{ port: "model-registry", version: MODEL_CONTRACT_VERSION, methods: [...REGISTRY_METHODS], capabilities: [] }],
     state: [{ entity: "model.provider-registry", field: "routes/generations/leases", kind: "authority", source: "Original ModelInvocationProviderRegistry",
       revision: "Registry-assigned generation", persistenceOwner: "none; process-local route ownership only" }],
     lifecycle: {
@@ -293,17 +310,18 @@ function registryRecord(scopeId: string): ModuleAssemblyRecord {
 }
 
 export function projectModelAssemblyRecords(options: ProjectModelRuntimeBundleOptions, scopeId: string): readonly ModuleAssemblyRecord[] {
-  const registry = registryRecord(scopeId);
+  const hasObservationSink = hasTrustedEntityObservation(options);
+  const registry = registryRecord(scopeId, hasObservationSink);
   const factoryRecord = (borrowed: boolean): ModuleAssemblyRecord => ({
-    ...modelRecord(scopeId, borrowed ? "model:runtime-factory" : "model:provider-factory", borrowed ? "caller-supplied:ModelRuntimeFactory(identity undeclared)" : "caller-supplied:ModelInvocationProviderFactory(identity undeclared)", borrowed),
+    ...modelRecord(scopeId, borrowed ? "model:runtime-factory" : "model:provider-factory", borrowed ? "caller-supplied:ModelRuntimeFactory" : "caller-supplied:ModelInvocationProviderFactory", borrowed, hasObservationSink),
     contract: borrowed ? "(PilotConfigSnapshot) => ModelRuntime" : "(PilotConfigSnapshot) => readonly ModelInvocationProvider[]",
     requires: [],
     owner: "Caller supplies factory; ProjectModelRuntimeBundle owns selection only",
-    provides: [{ port: "model-factory", version: "unversioned", methods: ["call"], capabilities: [] }],
+    provides: [{ port: "model-factory", version: MODEL_CONTRACT_VERSION, methods: ["call"], capabilities: [] }],
     state: [{ entity: "model.factory", field: "selection", kind: "ephemeral", source: "Host-selected factory and configuration snapshot",
       revision: "This bundle instance", persistenceOwner: "Caller owns factory internals; no persistent state declared" }],
     lifecycle: {
-      ...modelRecord(scopeId, "unused", "factory", borrowed).lifecycle,
+      ...modelRecord(scopeId, "unused", "factory", borrowed, hasObservationSink).lifecycle,
       activate: "Invoke the selected caller-supplied factory once with the original configuration snapshot.",
       ready: "Validate returned methods and route identities before publication; factory internals are undeclared.",
     },
@@ -318,14 +336,20 @@ export function projectModelAssemblyRecords(options: ProjectModelRuntimeBundleOp
   }
   return validateModuleAssembly([registry, ...Object.values(options.snapshot.config.model.providers).map(provider => {
     if (typeof provider.id !== "string" || !provider.id.trim()) throw new TypeError("Native model provider requires a non-empty route id.");
-    return modelRecord(scopeId, `model:provider:${provider.id}`, "createNativeModelInvocationProvider", false);
+    return modelRecord(scopeId, `model:provider:${provider.id}`, "createNativeModelInvocationProvider", false, hasObservationSink);
   })]);
 }
 
-function providerAssemblyRecords(providers: readonly ModelInvocationProvider[], scopeId: string): readonly ModuleAssemblyRecord[] {
-  return validateModuleAssembly([registryRecord(scopeId), ...providers.map(provider => {
+function hasTrustedEntityObservation(options: ProjectModelRuntimeBundleOptions): boolean {
+  return typeof options.entityObservationSink?.emit === "function"
+    && typeof options.entityObservationScope?.projectId === "string"
+    && options.entityObservationScope.projectId.trim().length > 0;
+}
+
+function providerAssemblyRecords(providers: readonly ModelInvocationProvider[], scopeId: string, hasObservationSink = false): readonly ModuleAssemblyRecord[] {
+  return validateModuleAssembly([registryRecord(scopeId, hasObservationSink), ...providers.map(provider => {
     assertModelMethods(provider, "ModelInvocationProvider");
     if (typeof provider.providerId !== "string" || !provider.providerId.trim()) throw new TypeError("ModelInvocationProvider requires a non-empty route id.");
-    return modelRecord(scopeId, `model:provider:${provider.providerId}`, "host-selected:ModelInvocationProvider", false);
+    return modelRecord(scopeId, `model:provider:${provider.providerId}`, "host-selected:ModelInvocationProvider", false, hasObservationSink);
   })]);
 }

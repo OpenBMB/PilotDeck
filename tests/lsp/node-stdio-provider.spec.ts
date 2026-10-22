@@ -5,8 +5,14 @@ import { join } from "node:path";
 import { execPath } from "node:process";
 import test from "node:test";
 import { createNodeStdioLspProvider } from "../../src/lsp/index.js";
+import { RuntimeObservation } from "../../src/agent/runtime/observation/RuntimeObservation.js";
+import { RuntimeEntityStore } from "../../src/agent/runtime/observation/EntityTracking.js";
+import { createEntityQuery } from "../../src/composition/entityQuery.js";
 
 test("node stdio provider initializes, opens a document, normalizes locations, and tears down", async () => {
+  const scope = { projectId: "project", sessionId: "lsp-session", actorId: "actor" };
+  const store = new RuntimeEntityStore();
+  const observation = new RuntimeObservation(scope, store);
   const root = await mkdtemp(join(tmpdir(), "pilotdeck-lsp-"));
   const server = join(root, "server.mjs");
   const source = join(root, "index.ts");
@@ -59,19 +65,23 @@ process.stdin.on('data', chunk => {
     configuration: { typescript: { strict: true } },
   });
   try {
-    const result = await provider.query({
+    const result = await observation.run(() => provider.query({
       operation: "goToDefinition",
       filePath: source,
       position: { line: 0, character: 6 },
       workspaceRoot: root,
       languageId: "typescript",
-    });
+    }));
     assert.equal(result.kind, "locations");
     if (result.kind === "locations") {
       assert.equal(result.locations.length, 1);
       assert.match(result.locations[0]!.uri, /^file:/u);
       assert.equal(result.resolvedWorkspaceUri, `file://${root}`);
     }
+    const page = await createEntityQuery({ authorize: async () => scope, resolve: async bound => [store.source(bound)] })
+      ({ ...scope, entityType: "lsp.query" });
+    assert.equal(page.records.length, 2);
+    assert.equal((page.records[1]?.data.entityChange as any).phase, "confirmed");
   } finally {
     await provider.dispose?.();
     await rm(root, { recursive: true, force: true });

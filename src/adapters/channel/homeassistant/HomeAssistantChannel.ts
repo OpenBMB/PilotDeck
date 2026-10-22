@@ -77,11 +77,11 @@ export class HomeAssistantChannel implements ChannelAdapter {
 
     if (!this.token) {
       this.logger?.error?.("homeassistant: HASS_TOKEN not set");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!WebSocketImpl) {
       this.logger?.error?.("homeassistant: WebSocket unavailable; run `npm install ws`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.closed = false;
@@ -106,7 +106,7 @@ export class HomeAssistantChannel implements ChannelAdapter {
     if (!authOk) {
       this.logger?.error?.("homeassistant: WebSocket auth failed or timed out");
       await this.cleanupWs();
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     this.logger?.info?.(`homeassistant: WebSocket ${httpToWs(this.url)}`);

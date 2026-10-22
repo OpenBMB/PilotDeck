@@ -7,6 +7,8 @@ import { pathToFileURL } from "node:url";
 import type { Readable, Writable } from "node:stream";
 import type { AcpGatewayAdapter } from "../adapters/acp/AcpGatewayAdapter.js";
 import type { CreateLocalGatewayOptions, CreateLocalGatewayResult } from "./createLocalGateway.js";
+import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.js";
+import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 import { logCaughtError } from "../composition/catchLogging.js";
 
 type Root = Pick<CreateLocalGatewayResult, "gateway" | "prepareAcpSession" | "dispose">
@@ -43,14 +45,16 @@ export async function runAcpCli(options: Options = {}): Promise<void> {
   signals.on("SIGINT", sigint); signals.on("SIGTERM", sigterm);
   try {
     const createRoot = options.createRoot ?? (await import("./createLocalGateway.js")).createLocalGateway;
+    const entityStore = new RuntimeEntityStore();
     root = await createRoot({ projectRoot, fallbackProjectRoot: projectRoot,
-      env: options.env ?? process.env, interactionProfile: "interactive" });
+      env: options.env ?? process.env, interactionProfile: "interactive", entityStore });
     const [{ AcpGatewayAdapter: Adapter }, { AcpStdioTransport: Transport }] = await Promise.all([
       import("../adapters/acp/AcpGatewayAdapter.js"), import("../adapters/acp/AcpStdioTransport.js"),
     ]);
     const ownedRoot = root;
     transport = new Transport({ input: options.input ?? process.stdin, output: options.output ?? process.stdout,
       createAdapter: callbacks => new Adapter({ ...callbacks, projectKey: projectRoot, gateway: ownedRoot.gateway,
+        observation: new RuntimeObservation({ projectId: projectRoot }, entityStore),
         prepareSession: input => ownedRoot.prepareAcpSession({ ...input, projectKey: projectRoot }),
         ...(ownedRoot.loadAcpSession ? { loadSession: input => ownedRoot.loadAcpSession!({ ...input, projectKey: projectRoot }) } : {}),
       } satisfies ConstructorParameters<typeof AcpGatewayAdapter>[0]) });

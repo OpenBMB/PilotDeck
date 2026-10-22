@@ -1,6 +1,7 @@
 import { LocalGatewayBootstrapBundle } from "./LocalGatewayBootstrapBundle.js";
 import { LocalGatewayLifecycleBundle } from "./LocalGatewayLifecycleBundle.js";
 import type { SessionExecutionProvider } from "../sandbox/SessionExecutionProvider.js";
+import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 
 type LocalGatewayTelemetry = {
   dispose(): Promise<void>;
@@ -29,6 +30,7 @@ type LocalGatewayRuntimeRefresh = {
 export type LocalGatewayBootResourcesOptions = {
   bootstrap?: LocalGatewayBootstrapBundle;
   warn: (message: string, error: unknown) => void;
+  observation?: RuntimeObservation;
 };
 
 /**
@@ -52,8 +54,11 @@ export class LocalGatewayBootResources {
   private stopConfigWatching?: () => void;
   private stopExtensionWatching?: () => void;
   private committed = false;
+  private readonly observation?: RuntimeObservation;
 
   constructor(options: LocalGatewayBootResourcesOptions) {
+    this.observation = options.observation;
+    this.observe("boot", "started");
     this.bootstrap = options.bootstrap ?? new LocalGatewayBootstrapBundle();
     this.warn = options.warn;
   }
@@ -107,8 +112,10 @@ export class LocalGatewayBootResources {
     this.router = router;
   }
 
-  rollback(): Promise<void> {
-    return this.bootstrap.rollback();
+  async rollback(): Promise<void> {
+    this.observe("rollback", "started");
+    try { await this.bootstrap.rollback(); this.observe("rollback", "confirmed"); }
+    catch (error) { this.observe("rollback", "result_unknown"); throw error; }
   }
 
   commit(input: { gateway: { dispose?: (reason: string) => void } }): LocalGatewayLifecycleBundle {
@@ -118,7 +125,9 @@ export class LocalGatewayBootResources {
     const resources = this.requireCompleteInventory();
     this.bootstrap.commit();
     this.committed = true;
+    this.observe("boot", "confirmed");
     return new LocalGatewayLifecycleBundle({
+      observation: this.observation,
       gateway: input.gateway,
       subagentManager: resources.subagentRuntime.manager,
       subagentProviders: resources.subagentRuntime.providers,
@@ -131,6 +140,13 @@ export class LocalGatewayBootResources {
       disposeRuntimeRefresh: () => resources.runtimeRefresh.dispose(),
       warn: this.warn,
     });
+  }
+
+  private observe(action: string, phase: "started" | "confirmed" | "result_unknown"): void {
+    this.observation?.record("lifecycle", "gateway.boot", { entityChange: {
+      entity: { type: "gateway.boot", id: this.observation.correlation.operationId ?? this.observation.correlation.traceId,
+        owner: "LocalGatewayBootResources", scope: "process" }, action, phase,
+    } });
   }
 
   private assertVacant(name: string, resource: unknown): void {

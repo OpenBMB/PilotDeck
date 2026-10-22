@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentSessionRuntimeBundle } from "../../../src/agent/session/AgentSessionRuntimeBundle.js";
@@ -43,7 +44,7 @@ for (const selected of [
     const transcript = new InMemoryTranscriptWriter();
     const resources = new AgentSessionRuntimeBundle({
       sessionId: "session", config, transcript,
-      dependencies: { router, tools: { registry: { list: () => [] } as never } },
+      dependencies: { router, tools: { registry: Object.assign(new ToolRegistry(), { list: () => [] }) } },
     }).compose();
     const context = { sessionId: "session", turnId: "turn", runId: "run", operationId: "operation", invocationId: "main-call" };
     try {

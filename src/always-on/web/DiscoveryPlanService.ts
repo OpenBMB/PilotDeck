@@ -494,7 +494,7 @@ export class DiscoveryPlanService {
     const now = new Date().toISOString();
 
     if (cycle.status === "applying") {
-      const finalStatus = normalizedStatus === "completed" ? "applied" : "active";
+      const finalStatus = normalizedStatus === "completed" ? "applied" : normalizedStatus === "result_unknown" ? "result_unknown" : "active";
 
       if (finalStatus === "applied" && cycle.workspace?.cwd && this.deps.workspace) {
         try {

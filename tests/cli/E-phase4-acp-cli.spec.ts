@@ -203,7 +203,7 @@ test("default subprocess parse errors stay protocol-only and SIGTERM exits after
   f.child.stdin.write("{bad}\n"); f.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } });
   await f.wait(1); assert.equal(f.messages.find(item => item.id === null).error.code, -32700);
   f.child.kill("SIGTERM"); assert.deepEqual(await f.exited, { code: 1, signal: null });
-  assert.deepEqual(f.inspect().invalid, []); assert.match(f.inspect().stderr, /SIGTERM/); assert.equal(f.counts(), 0);
+  assert.deepEqual(f.inspect().invalid, []); assert.match(f.inspect().stderr, /acp.cli.failed/); assert.equal(f.counts(), 0);
 });
 
 test("default subprocess broken stdout exits with failure without abandoning root cleanup", async t => {

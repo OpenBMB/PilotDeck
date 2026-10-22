@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
 import {
   createProjectSessionReadSideBundle,
@@ -27,6 +28,7 @@ import type {
 import type { AlwaysOnAgentGatewayPort, GatewayEvent } from "./AlwaysOnAgentGatewayPort.js";
 
 export type CreateApplyHandlerDeps = {
+  entityObservationSink?: RuntimeObservationSink;
   /** Narrow turn facade; a full Gateway structurally satisfies this type. */
   agentGateway: AlwaysOnAgentGatewayPort;
   pilotHome: string;
@@ -101,6 +103,7 @@ export function createApplyHandler(
 
     const baseConfig = deps.alwaysOnConfig ?? defaultAlwaysOnConfig();
     const minimalDeps: DiscoveryFireDependencies = {
+      entityObservationSink: deps.entityObservationSink,
       config: baseConfig,
       paths,
       projectKey: input.projectKey,

@@ -1,4 +1,5 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
 import type { A2AHostGeneration } from "./SessionA2AOperation.js";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import {
@@ -164,6 +165,7 @@ export type ProjectSessionRuntimeBundleResult = {
 };
 
 export type ProjectSessionRuntimeBundleOptions = {
+  entityObservation?: RuntimeObservation;
   context: GatewaySessionContext;
   runtime: ProjectSessionRuntime;
   sdkSessionConfig?: GatewaySessionSdkConfig;
@@ -218,6 +220,11 @@ export class ProjectSessionRuntimeBundle {
   constructor(private readonly options: ProjectSessionRuntimeBundleOptions) {}
 
   async compose(): Promise<ProjectSessionRuntimeBundleResult> {
+    return this.options.entityObservation
+      ? this.options.entityObservation.run(() => this.composeObserved()) : this.composeObserved();
+  }
+
+  private async composeObserved(): Promise<ProjectSessionRuntimeBundleResult> {
     const { context, runtime } = this.options;
     const resources = new GatewaySessionResourceLeaseBundle();
     resources.add("project runtime lease", this.options.acquireRuntimeLease());
@@ -276,6 +283,7 @@ export class ProjectSessionRuntimeBundle {
       resources.add("session custom-router registration", async () => routerRegistration.release());
 
       const sessionToolComposition = await new SessionToolCompositionBundle({
+        sessionKey: context.sessionKey,
         ...(sessionExecution ? { sessionExecutionWorld: executionWorld } : {}),
         composeMcpTools: () => new SessionMcpRuntimeBundle({
           strictPreparation: this.options.strictMcpPreparation,
@@ -574,6 +582,7 @@ export class ProjectSessionRuntimeBundle {
           eventEmitter: eventBuf.emitter,
         }).compose();
         const fileHistory = new SessionFileHistoryBundle({
+          observation: this.options.entityObservation,
           fs: executionWorld.contextStorage?.fileHistoryFs,
           backupRoot: executionWorld.contextStorage?.fileHistoryRoot,
           sessionKey: context.sessionKey,
@@ -661,12 +670,14 @@ export class ProjectSessionRuntimeBundle {
           },
         };
         const planTodo = new SessionPlanTodoBundle({
+          observation: this.options.entityObservation,
           sessionKey: context.sessionKey,
           projectRoot: sessionExecution?.handle.hostWorkspaceRoot ?? runtime.projectRoot,
           storage,
           planStorage: executionWorld.planStorage,
         }).compose();
         const goal = new SessionGoalBundle({
+          observation: this.options.entityObservation,
           sessionKey: context.sessionKey,
           storage,
           uuid: () => `${this.options.now().getTime()}-${++goalSequence}`,

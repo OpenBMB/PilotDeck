@@ -209,7 +209,8 @@ test("E-08 composition keeps shared observers until every hook runtime drains", 
   });
   const effects: Array<() => void | Promise<void>> = [];
   bundle.attach({ own(dispose) { effects.push(dispose); } });
-  assert.deepEqual(bundle.moduleAssemblyRecords.map((record) => record.instanceId), [
+  assert.deepEqual(bundle.moduleAssemblyRecords.filter(record => record.instanceId.startsWith("session-hooks:"))
+    .map((record) => record.instanceId), [
     "session-hooks:event-bus", "session-hooks:main", "session-hooks:config-change", "session-hooks:file-changed",
   ]);
   assert.ok(bundle.moduleAssemblyRecords.every((record) => record.scope.id === "session-interactive"));

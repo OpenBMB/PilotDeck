@@ -22,6 +22,8 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
  */
 
 import { randomUUID } from "node:crypto";
+import { constructionScope, domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
+import { RuntimeObservation, type RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { TaskOutputStore } from "../storage/TaskOutputStore.js";
 import type {
   BackgroundTaskSnapshotStore,
@@ -69,6 +71,9 @@ export type {
 } from "./BackgroundTaskCompletionEvents.js";
 
 export type BackgroundTaskRuntimeOptions = {
+  observation?: RuntimeObservation;
+  entityObservationSink?: RuntimeObservationSink;
+  projectId?: string;
   /** Optional dir under which to spill output (default: in-memory only). */
   diskSpillDir?: string;
   /** Override `now()` for deterministic tests. */
@@ -92,6 +97,7 @@ export type BackgroundTaskRuntimeOptions = {
 };
 
 type RuntimeEntry = {
+  observation?: RuntimeObservation;
   task: PilotDeckBackgroundBashTask;
   child?: DetachedShellHandle;
   output: TaskOutputStore;
@@ -111,6 +117,7 @@ export class BackgroundTaskStateUnknownError extends Error {
 }
 
 export class BackgroundTaskRuntime implements BackgroundTaskPort {
+  readonly moduleAssembly;
   private readonly entries = new Map<string, RuntimeEntry>();
   private readonly completionEvents: BackgroundTaskCompletionEventBus;
   private state: "active" | "draining" | "disposed" = "active";
@@ -123,21 +130,33 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   > &
     Pick<
       BackgroundTaskRuntimeOptions,
-      "diskSpillDir" | "onCompletion" | "completionPreviewBytes" | "snapshotStore" | "onDiagnostic"
+      "diskSpillDir" | "onCompletion" | "completionPreviewBytes" | "snapshotStore" | "onDiagnostic" | "entityObservationSink" | "projectId" | "observation"
     >;
 
   constructor(options: BackgroundTaskRuntimeOptions = {}) {
+    if (options.projectId && options.observation?.correlation.projectId && options.projectId !== options.observation.correlation.projectId) {
+      throw new Error("Background task observation belongs to another project.");
+    }
+    const shell = options.shell ?? createNodeDetachedShellPort(options.spawn);
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "BackgroundTaskPort", implementation: this,
+      scope: options.projectId ? { kind: "project", id: options.projectId } : constructionScope(), methods: ["start", "list", "get", "getOutput", "wait", "stop"],
+      dependencies: [{ port: "DetachedShellPort", value: shell, methods: ["start"] }, ...(options.snapshotStore ? [{ port: "BackgroundTaskSnapshotStore", value: options.snapshotStore, methods: ["load", "write", "flush"] }] : [])],
+      state: [{ entity: "task", field: "lifecycle", kind: "authority", source: "child exit and restored snapshots", revision: "task status", persistenceOwner: options.snapshotStore ? "injected snapshot store" : "process-local runtime" }], entities: ["task"],
+      lifecycle: { activate: "initialize then start", ready: "restorePromise before start", stopAccepting: "dispose sets disposed", drain: "dispose awaits starts and exits", dispose: "killAll and flush snapshot store", rollback: "start failure settles original entry" } });
     if (options.snapshotStore && !options.diskSpillDir) {
       throw new TypeError("Background task durable recovery requires diskSpillDir for output recovery.");
     }
     this.options = {
       now: options.now ?? (() => new Date()),
-      shell: options.shell ?? createNodeDetachedShellPort(options.spawn),
+      shell,
       maxTasks: options.maxTasks ?? DEFAULT_MAX_TASKS,
       diskSpillDir: options.diskSpillDir,
       onCompletion: options.onCompletion,
       completionPreviewBytes: options.completionPreviewBytes ?? DEFAULT_COMPLETION_PREVIEW_BYTES,
       snapshotStore: options.snapshotStore,
+      entityObservationSink: options.entityObservationSink,
+      projectId: options.projectId ?? options.observation?.correlation.projectId,
+      observation: options.observation,
       onDiagnostic: options.onDiagnostic,
     };
     this.completionEvents = new BackgroundTaskCompletionEventBus({
@@ -167,13 +186,14 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
         const wanted = Array.isArray(filter.status) ? filter.status : [filter.status];
         if (!wanted.includes(entry.task.status)) continue;
       }
-      result.push(entry.task);
+      result.push(structuredClone(entry.task));
     }
     return result;
   }
 
   get(taskId: string, access?: BackgroundTaskAccess): PilotDeckBackgroundBashTask | undefined {
-    return this.findEntry(taskId, access)?.task;
+    const task = this.findEntry(taskId, access)?.task;
+    return task && structuredClone(task);
   }
 
   async wait(
@@ -187,7 +207,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     const startedAt = Date.now();
     if (entry.task.status === "unknown") {
       return {
-        task: entry.task,
+        task: structuredClone(entry.task),
         timedOut: false,
         outcome: "unknown",
         waitedMs: Date.now() - startedAt,
@@ -225,7 +245,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
         ? "aborted"
         : "completed";
     return {
-      task: entry.task,
+      task: structuredClone(entry.task),
       timedOut: outcome === "timeout" || outcome === "aborted",
       outcome,
       waitedMs: Date.now() - startedAt,
@@ -293,11 +313,15 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       resolveDone = resolve;
     });
 
-    const entry: RuntimeEntry = { task, output, done };
+    const parent = RuntimeObservation.current();
+    const observation = parent && parent.correlation.projectId === this.options.projectId && parent.correlation.sessionId === task.sessionId
+      ? parent.child({ sessionId: task.sessionId }) : this.options.observation?.child({ sessionId: task.sessionId });
+    const entry: RuntimeEntry = { task, output, done, observation };
     this.entries.set(taskId, entry);
     try {
       // Admission becomes durable before a provider can create a child.
       await this.persistEntry(entry);
+      this.observeTask(entry, "admitted");
     } catch (error) {
       logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:300 BackgroundTaskRuntime.startTask", error, { taskId: taskId, sessionId: task.sessionId });
       this.entries.delete(taskId);
@@ -328,11 +352,12 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       this.appendOutput(entry, Buffer.from(`spawn error: ${message}\n`));
       await this.settleEntry(entry);
       resolveDone();
-      return task;
+      return structuredClone(task);
     }
 
     entry.child = child;
     task.status = "running";
+    this.observeTask(entry, "running");
     task.pid = typeof child.pid === "number" ? child.pid : undefined;
 
     child.exit.then(
@@ -377,7 +402,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       }
       throw error;
     }
-    return task;
+    return structuredClone(task);
   }
 
   /**
@@ -477,7 +502,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     const entry = this.entries.get(taskId);
     if (!entry) throw new Error(`Unknown taskId: ${taskId}`);
     await keepEventLoopAlive(entry.done);
-    return entry.task;
+    return structuredClone(entry.task);
   }
 
   private whenStartsDrained(): Promise<void> {
@@ -513,8 +538,9 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
         diskSpillDir: this.options.diskSpillDir,
         restore: { expectedTotalBytes: snapshot.output.totalBytes },
       });
-      const entry: RuntimeEntry = { task, output, done: Promise.resolve() };
+      const entry: RuntimeEntry = { task, output, done: Promise.resolve(), observation: this.options.observation?.child({ sessionId: task.sessionId }) };
       this.entries.set(task.taskId, entry);
+      this.observeTask(entry, "restored");
       if (wasUnsettled) {
         // The live runtime never exposes the old running state. Persisting the
         // reconciliation is best effort here; a later successful write keeps
@@ -539,7 +565,18 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       this.reportDiagnostic(error);
       return;
     }
+    this.observeTask(entry, entry.task.status);
     this.notifyCompletion(entry.task, entry.output);
+  }
+
+  private observeTask(entry: RuntimeEntry, action: string): void {
+    const observation = entry.observation ?? (this.options.entityObservationSink
+      ? new RuntimeObservation({ projectId: this.options.projectId, sessionId: entry.task.sessionId }, this.options.entityObservationSink)
+      : undefined);
+    observation?.record("lifecycle", "task.changed", { entityChange: {
+      entity: { type: "task", id: entry.task.taskId, owner: "background-task", scope: "session" }, action,
+      phase: entry.task.status === "unknown" ? "result_unknown" : entry.task.status === "failed" ? "failed" : entry.task.status === "running" ? "started" : "confirmed",
+    } });
   }
 
   private async persistEntry(

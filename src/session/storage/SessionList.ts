@@ -31,7 +31,8 @@ export async function listProjectSessions(options: ListProjectSessionsOptions): 
     names = await readdir(chatDir);
   } catch (caughtError) {
     logCaughtError("src/session/storage/SessionList.ts:31 listProjectSessions", caughtError, {  });
-    return [];
+    if ((caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
+    throw caughtError;
   }
 
   const sessions: SessionInfo[] = [];
@@ -43,16 +44,34 @@ export async function listProjectSessions(options: ListProjectSessionsOptions): 
     if (!options.includeInternal && isInternalSession(sessionId)) {
       continue;
     }
-    const info = await readSessionInfo(join(chatDir, name), sessionId, options.projectRoot);
-    if (info) {
-      sessions.push(info);
-    }
+    const info = await readListedSessionInfo(join(chatDir, name), sessionId, options.projectRoot);
+    if (info) sessions.push(info);
   }
 
   sessions.sort((left, right) => right.lastModified - left.lastModified);
   const offset = Math.max(0, options.offset ?? 0);
   const limit = options.limit ?? sessions.length;
   return sessions.slice(offset, limit === 0 ? undefined : offset + limit);
+}
+
+async function readListedSessionInfo(path: string, sessionId: string, projectRoot?: string): Promise<SessionInfo | null> {
+  const info = await readSessionInfo(path, sessionId, projectRoot);
+  if (info) return info;
+  const history = await readTranscript(path);
+  if (history.entries.length === 0 && history.diagnostics.length === 0) return null;
+  const durableId = history.entries[0]?.sessionId;
+  if (history.diagnostics.some(item => item.severity === "error")
+    || !durableId || history.entries.some(entry => entry.sessionId !== durableId)) {
+    throw new Error(`Session catalog history is invalid or unavailable: ${sessionId}`);
+  }
+  try {
+    validateSessionEventLog(history.entries);
+    validateSessionDomainLog(history.entries);
+  } catch (cause) {
+    throw new Error(`Session catalog history is invalid or unavailable: ${sessionId}`, { cause });
+  }
+  // Valid histories may be outside the filename scope or have no display summary.
+  return null;
 }
 
 export async function readSessionInfo(
@@ -421,7 +440,8 @@ export async function listAllSessions(options: ListAllSessionsOptions): Promise<
     projectIds = await readdir(projectsDir);
   } catch (caughtError) {
     logCaughtError("src/session/storage/SessionList.ts:413 listAllSessions", caughtError, {  });
-    return [];
+    if ((caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
+    throw caughtError;
   }
 
   const all: SessionInfo[] = [];
@@ -432,18 +452,18 @@ export async function listAllSessions(options: ListAllSessionsOptions): Promise<
       names = await readdir(chatDir);
     } catch (caughtError) {
       logCaughtError("src/session/storage/SessionList.ts:423 listAllSessions", caughtError, {  });
-      continue;
+      if ((caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT") continue;
+      throw caughtError;
     }
 
     for (const name of names) {
       if (!name.endsWith(".jsonl")) continue;
       const sessionId = name.slice(0, -".jsonl".length);
       if (!options.includeInternal && isInternalSession(sessionId)) continue;
-      const info = await readSessionInfo(join(chatDir, name), sessionId);
-      if (info) {
-        info.cwd = projectId;
-        all.push(info);
-      }
+      const info = await readListedSessionInfo(join(chatDir, name), sessionId);
+      if (!info) continue;
+      info.cwd = projectId;
+      all.push(info);
     }
   }
 
@@ -474,7 +494,8 @@ export async function searchSessionsByTitle(options: SearchSessionsByTitleOption
     names = await readdir(chatDir);
   } catch (caughtError) {
     logCaughtError("src/session/storage/SessionList.ts:464 searchSessionsByTitle", caughtError, {  });
-    return [];
+    if ((caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
+    throw caughtError;
   }
 
   const needle = options.query.toLowerCase();
@@ -483,7 +504,7 @@ export async function searchSessionsByTitle(options: SearchSessionsByTitleOption
     if (!name.endsWith(".jsonl")) continue;
     const sessionId = name.slice(0, -".jsonl".length);
     if (!options.includeInternal && isInternalSession(sessionId)) continue;
-    const info = await readSessionInfo(join(chatDir, name), sessionId, options.projectRoot);
+    const info = await readListedSessionInfo(join(chatDir, name), sessionId, options.projectRoot);
     if (!info) continue;
     const haystack = [info.customTitle, info.aiTitle, info.firstPrompt]
       .filter(Boolean)

@@ -27,9 +27,9 @@ export class DiscoveryPlanStore {
       }
     } catch (caughtError) {
       logCaughtError("src/always-on/storage/DiscoveryPlanStore.ts:26 DiscoveryPlanStore.readIndex", caughtError, {  });
-      // fall through
+      throw new Error("Invalid Always-On plan index JSON; recovery is required.", { cause: caughtError });
     }
-    return cloneIndex(DEFAULT_INDEX);
+    throw new Error("Unsupported Always-On plan index schema; recovery is required.");
   }
 
   async writeIndex(index: DiscoveryPlanIndex): Promise<void> {

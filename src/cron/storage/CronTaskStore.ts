@@ -210,7 +210,7 @@ function normalizeTask(value: unknown): CronTask | undefined {
     taskId: candidate.taskId,
     message: candidate.message,
     schedule: candidate.schedule,
-    status: candidate.status === "running" ? "running" : "scheduled",
+    status: candidate.status === "result_unknown" ? "result_unknown" : candidate.status === "running" ? "running" : "scheduled",
     sessionKey: candidate.sessionKey,
     channelKey: candidate.channelKey,
     projectKey: typeof candidate.projectKey === "string" ? candidate.projectKey : undefined,

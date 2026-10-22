@@ -50,15 +50,15 @@ export class SlackChannel implements ChannelAdapter {
 
     if (!BoltApp) {
       this.logger?.error?.("slack: @slack/bolt not installed; run `npm install @slack/bolt`");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.botToken) {
       this.logger?.error?.("slack: SLACK_BOT_TOKEN not set");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
     if (!this.appToken) {
       this.logger?.error?.("slack: SLACK_APP_TOKEN not set (required for Socket Mode)");
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     try {
@@ -88,14 +88,14 @@ export class SlackChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.start:85", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      return { stop: async () => undefined };
+      return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
     return {
       stop: async (reason?: string) => {
         this.logger?.info?.(`slack: stopping (${reason ?? "no reason"})`);
         if (this.app) {
-          try { await this.app.stop(); } catch (caughtError) { logCaughtError("adapters/channel/slack/SlackChannel.SlackChannel.start:94", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* best effort */ }
+          await this.app.stop();
           this.app = null;
         }
         this.botUserId = null;

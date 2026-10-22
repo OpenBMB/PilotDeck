@@ -46,6 +46,18 @@ export type ProjectSessionReplacementRecoveryResult = {
   cleaned: number;
   skipped: number;
   failures: Array<{ scope: string; message: string }>;
+  /** Original journal facts, not a durable transaction history or a new receipt. */
+  outcomes?: ProjectSessionReplacementRecoveryOutcome[];
+  /** Missing identity/scope or superseded artifacts cannot certify full history. */
+  reasons?: string[];
+};
+
+export type ProjectSessionReplacementRecoveryOutcome = {
+  projectRoot: string;
+  sessionId: string;
+  transactionId: string;
+  action: "commit" | "rollback" | "recover";
+  status: "confirmed" | "result_unknown";
 };
 
 /**
