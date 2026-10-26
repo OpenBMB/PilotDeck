@@ -42,3 +42,29 @@ test("W3 trusted transition owner keeps native and sidecar enter/restore equival
     [sidecar.permissionMode, sidecar.permissionContext.mode, sidecar.permissionModeBeforePlan]);
   assert.equal(applyTrustedPlanModeResult(native, nativeExit.data), undefined);
 });
+
+test("W3 authenticated default selection does not restore a trusted plan base", () => {
+  const host = config("bypassPermissions");
+  const state = new HostPermissionModeState(host);
+  state.applyTurnInput({ permissionMode: "plan", basePermissionMode: "bypassPermissions" });
+  state.applyTurnInput({ permissionMode: "default" });
+  assert.equal(host.permissionMode, "default");
+  assert.equal(host.permissionContext.mode, "default");
+  assert.equal(host.permissionModeBeforePlan, undefined);
+});
+
+test("W3 trusted plan entry replaces stale saved base after a turn override", async () => {
+  const host = config("default");
+  const state = new HostPermissionModeState(host);
+  state.applyTurnInput({ permissionMode: "plan", basePermissionMode: "default" });
+  state.applyTurnInput({ permissionMode: "bypassPermissions" });
+  const enter = await createEnterPlanModeTool().execute({}, { permissionMode: "bypassPermissions" } as never);
+  const exit = await createExitPlanModeTool().execute({ plan_file_path: "plan.md" }, {
+    permissionMode: "plan",
+    planDirectory: { path: "/plans", resolve: () => "/plans/plan.md", read: () => "# Plan" },
+    elicitation: { askUser: async () => ({ type: "answered", answers: { action: "execute_plan" } }) },
+  } as never);
+  assert.equal(applyTrustedPlanModeResult(host, enter.data), "plan");
+  assert.equal(applyTrustedPlanModeResult(host, exit.data), "bypassPermissions");
+  assert.equal(host.permissionModeBeforePlan, undefined);
+});

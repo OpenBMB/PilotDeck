@@ -17,11 +17,9 @@ export class HostPermissionModeState {
   applyTurnInput(input: Pick<AgentLoopPolicy, "permissionMode" | "basePermissionMode">): void {
     const requestedMode = input.permissionMode;
     if (!requestedMode) return;
-
-    if (requestedMode === "plan" && this.config.permissionMode !== "plan") {
-      this.config.permissionModeBeforePlan = input.basePermissionMode ?? this.config.permissionMode;
-    }
-    applyPermissionModeTransition(this.config, requestedMode);
+    applyPermissionModeTransition(this.config, requestedMode, {
+      planBase: input.basePermissionMode,
+    });
   }
 
   applyCapabilityResults(results: readonly PilotDeckToolResult[]): void {
@@ -48,23 +46,29 @@ export function applyTrustedPlanModeResult(
   const requestedMode = consumeTrustedPlanModeRequest(value);
   if (!requestedMode) return undefined;
 
-  return applyPermissionModeTransition(config, requestedMode);
+  return applyPermissionModeTransition(config, requestedMode, { restorePlanBase: true });
 }
 
 /** Apply an already-authenticated mode request to the live host config. */
 export function applyPermissionModeTransition(
   config: AgentRuntimeConfig,
   requestedMode: AgentRuntimeConfig["permissionMode"],
+  options: {
+    /** Trusted builtin exit may restore the saved mode; turn input never does. */
+    restorePlanBase?: boolean;
+    /** Explicit turn policy can supply the base for a newly entered plan cycle. */
+    planBase?: AgentRuntimeConfig["permissionMode"];
+  } = {},
 ): AgentRuntimeConfig["permissionMode"] {
   let effectiveMode = requestedMode;
-  if (requestedMode === "plan" && config.permissionMode !== "plan" && config.permissionModeBeforePlan === undefined) {
-    config.permissionModeBeforePlan = config.permissionMode;
-  } else if (config.permissionMode === "plan" && requestedMode === "default") {
-    if (config.permissionModeBeforePlan) {
-      effectiveMode = config.permissionModeBeforePlan;
-      config.permissionModeBeforePlan = undefined;
-    }
+  if (requestedMode === "plan" && config.permissionMode !== "plan") {
+    config.permissionModeBeforePlan = options.planBase ?? config.permissionMode;
+  } else if (options.restorePlanBase && config.permissionMode === "plan" && requestedMode === "default") {
+    effectiveMode = config.permissionModeBeforePlan ?? requestedMode;
   }
+  // A direct authenticated turn choice is a new policy selection. It must not
+  // inherit a saved base from an older plan cycle.
+  if (requestedMode !== "plan") config.permissionModeBeforePlan = undefined;
   config.permissionMode = effectiveMode;
   config.permissionContext.mode = effectiveMode;
   return effectiveMode;
