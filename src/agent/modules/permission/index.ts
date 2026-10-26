@@ -10,5 +10,7 @@ export {
 } from "./durablePermissionAudit.js";
 export {
   HostPermissionModeState,
+  applyPermissionModeTransition,
+  applyTrustedPlanModeResult,
   createHostPermissionModeResultObserver,
 } from "./hostPermissionModeState.js";
