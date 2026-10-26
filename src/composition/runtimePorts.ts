@@ -9,11 +9,15 @@ import {
   type ToolPort,
 } from "../agent/modules/index.js";
 import type { AgentContextRuntime } from "../context/index.js";
-import type { PilotDeckToolDefinition } from "../tool/index.js";
+import type {
+  PilotDeckToolDefinition,
+  PilotDeckToolInputSchema,
+  PilotDeckToolRuntimeCapability,
+} from "../tool/index.js";
 import { HttpModuleClient } from "./HttpModuleClient.js";
-import { validatePortAssembly } from "./portAssembly.js";
+import { retainSelectedPortAssembly } from "./portAssembly.js";
 import { validateExternalContract } from "./registry.js";
-import { isExternalModuleBinding, type CoreModuleBinding, type ExternalModuleBinding } from "./types.js";
+import { MODULE_DOMAIN_IDS, isExternalModuleBinding, type CoreModuleBinding, type ExternalModuleBinding, type ModulePortSelection } from "./types.js";
 
 export type RuntimeModuleBindings = Readonly<{
   modelProvider?: CoreModuleBinding;
@@ -83,6 +87,7 @@ export function composeToolPorts(primary: ToolPort, fallback: ToolPort): ToolPor
 export function createRuntimeModulePorts(
   bindings: RuntimeModuleBindings | undefined,
   sessionId: string,
+  selection: ModulePortSelection = { scope: { kind: "session", id: sessionId } },
 ): ResolvedRuntimeModulePorts {
   if (!bindings) return {};
   for (const slot of ["modelProvider", "tools", "context"] as const) {
@@ -102,9 +107,9 @@ export function createRuntimeModulePorts(
   const modelBinding = external(bindings.modelProvider);
   const toolBinding = external(bindings.tools);
   const contextBinding = external(bindings.context);
-  const model = modelBinding ? createExternalModelPort(modelBinding) : undefined;
-  const tools = toolBinding ? createExternalToolPort(toolBinding) : undefined;
-  const context = contextBinding ? createExternalContextPort(contextBinding, sessionId) : undefined;
+  const model = modelBinding ? createExternalModelPort(modelBinding, selection) : undefined;
+  const tools = toolBinding ? createExternalToolPort(toolBinding, selection) : undefined;
+  const context = contextBinding ? createExternalContextPort(contextBinding, sessionId, selection) : undefined;
   return Object.freeze({
     ...(model ? { model } : {}),
     ...(tools ? { tools } : {}),
@@ -112,46 +117,51 @@ export function createRuntimeModulePorts(
   });
 }
 
-function createExternalModelPort(binding: ExternalModuleBinding): ModelInvokerPort {
+function createExternalModelPort(binding: ExternalModuleBinding, selection: ModulePortSelection): ModelInvokerPort {
   const client = new HttpModuleClient(binding);
   const port = createHostModelInvokerPort(client.call, {
     methods: binding.methods as readonly HostModelModuleMethod[],
   });
-  validateExternalPort(binding, port, ["prepare", "stream"]);
+  validateExternalPort("modelProvider", binding, port, ["prepare", "stream"], selection);
   return port;
 }
 
-function createExternalToolPort(binding: ExternalModuleBinding): ToolPort {
+function createExternalToolPort(binding: ExternalModuleBinding, selection: ModulePortSelection): ToolPort {
   const client = new HttpModuleClient(binding);
   const tools = (binding.tools ?? []).map(toToolDefinition);
   const port = createHostCapabilityToolPort(client.call, {
     methods: binding.methods as readonly HostCapabilityModuleMethod[],
     tools,
+    deserializeTools: readRequiredExternalToolDefinitions,
   });
-  validateExternalPort(binding, port, ["list", "executeAll"]);
+  validateExternalPort("tools", binding, port, ["list", "executeAll"], selection);
   return port;
 }
 
-function createExternalContextPort(binding: ExternalModuleBinding, sessionId: string): AgentContextRuntime {
+function createExternalContextPort(binding: ExternalModuleBinding, sessionId: string, selection: ModulePortSelection): AgentContextRuntime {
   const client = new HttpModuleClient(binding);
   const port = createHostContextRuntime(
     client.call,
     { runId: sessionId, operationId: `context-${sessionId}` },
     binding.methods as readonly HostContextModuleMethod[],
   );
-  validateExternalPort(binding, port, ["prepareForModel"]);
+  validateExternalPort("context", binding, port, ["prepareForModel"], selection);
   return port;
 }
 
-function validateExternalPort(binding: ExternalModuleBinding, port: object, methods: readonly string[]): void {
-  validatePortAssembly({ contract: binding.contract, version: binding.contract.slice(binding.contract.lastIndexOf("/v") + 2),
-    implementationId: binding.implementationId, owner: "createRuntimeModulePorts", scope: { kind: "session", id: "selected-runtime-binding" }, port, methods,
+function validateExternalPort(slot: "modelProvider" | "tools" | "context", binding: ExternalModuleBinding,
+  port: object, methods: readonly string[], selection: ModulePortSelection): void {
+  retainSelectedPortAssembly(port, { moduleId: MODULE_DOMAIN_IDS[slot], adapterId: `${binding.transport}:${slot}`,
+    contract: binding.contract, version: binding.contract.slice(binding.contract.lastIndexOf("/v") + 2),
+    implementationId: binding.implementationId, owner: "createRuntimeModulePorts", scope: selection.scope,
+    instancePolicy: selection.instancePolicy, methods,
     gaps: "HTTP adapter delegates original domain state; external capabilities are checked by the original manifest before dispatch.",
     lifecycle: { activate: "Validate configured contract before constructing adapter; validate structural port before publication.", ready: "Validate remote manifest before first dispatch.",
       stopAccepting: "Original caller controls operation admission.", drain: "Each call awaits HTTP response body and cleanup.", dispose: "Request-local controller released in finally.", rollback: "No automatic command replay or domain rollback." } });
 }
 
 function toToolDefinition(descriptor: NonNullable<ExternalModuleBinding["tools"]>[number]): PilotDeckToolDefinition {
+  descriptor = structuredClone(descriptor);
   return {
     name: descriptor.name,
     description: descriptor.description,
@@ -166,6 +176,96 @@ function toToolDefinition(descriptor: NonNullable<ExternalModuleBinding["tools"]
       throw new Error("External tool definitions execute through the configured ToolPort.");
     },
   };
+}
+
+type ExternalToolCatalogDescriptor = {
+  name: string;
+  description: string;
+  kind: PilotDeckToolDefinition["kind"];
+  inputSchema: PilotDeckToolInputSchema;
+  readOnly: boolean;
+  concurrencySafe: boolean;
+  requiresUserInteraction: boolean;
+  requiredRuntimeCapabilities: PilotDeckToolRuntimeCapability[];
+};
+
+/** Decode live host catalog input using the same descriptor rules as the host factory. */
+function readRequiredExternalToolDefinitions(value: unknown): PilotDeckToolDefinition[] {
+  const record = asRecord(value);
+  const entries = Array.isArray(value) ? value : record?.available;
+  if (!Array.isArray(entries)) {
+    throw new Error("Host tool catalog response must contain a tools array.");
+  }
+  const descriptors = readExternalToolDescriptors(entries);
+  if (descriptors.length !== entries.length
+    || new Set(descriptors.map((tool) => tool.name)).size !== descriptors.length) {
+    throw new Error("Host tool catalog response contains an invalid or duplicate tool descriptor.");
+  }
+  return descriptors.map((descriptor) => ({
+    name: descriptor.name,
+    description: descriptor.description,
+    kind: descriptor.kind,
+    requiredRuntimeCapabilities: descriptor.requiredRuntimeCapabilities,
+    inputSchema: descriptor.inputSchema,
+    isReadOnly: () => descriptor.readOnly,
+    isConcurrencySafe: () => descriptor.concurrencySafe,
+    requiresUserInteraction: () => descriptor.requiresUserInteraction,
+    execute: async () => ({ content: [{ type: "text", text: "Capability is executed by the host module." }] }),
+  } satisfies PilotDeckToolDefinition));
+}
+
+function readExternalToolDescriptors(value: unknown): ExternalToolCatalogDescriptor[] {
+  const record = asRecord(value);
+  const items = Array.isArray(value) ? value : Array.isArray(record?.available) ? record.available : [];
+  return items.flatMap((item) => {
+    const descriptor = asRecord(item);
+    const name = asString(descriptor?.name);
+    if (!descriptor || !name) return [];
+    const kind = isToolKind(descriptor.kind) ? descriptor.kind : "custom";
+    const requiresUserInteraction = descriptor.requiresUserInteraction === true;
+    const requiredRuntimeCapabilities = new Set(
+      readExternalToolRuntimeCapabilities(descriptor.requiredRuntimeCapabilities),
+    );
+    if (kind === "agent") requiredRuntimeCapabilities.add("subagent_fork");
+    if (requiresUserInteraction) requiredRuntimeCapabilities.add("user_interaction");
+    return [{
+      name,
+      description: asString(descriptor.description) ?? "Host capability",
+      kind,
+      inputSchema: asInputSchema(descriptor.inputSchema ?? descriptor.input_schema),
+      readOnly: descriptor.readOnly === true,
+      concurrencySafe: descriptor.concurrencySafe === true,
+      requiresUserInteraction,
+      requiredRuntimeCapabilities: [...requiredRuntimeCapabilities],
+    }];
+  });
+}
+
+function readExternalToolRuntimeCapabilities(value: unknown): PilotDeckToolRuntimeCapability[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((capability): capability is PilotDeckToolRuntimeCapability =>
+    capability === "always_on_run_context"
+    || capability === "plan_workflow"
+    || capability === "subagent_fork"
+    || capability === "user_interaction");
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
+function asInputSchema(value: unknown): PilotDeckToolInputSchema {
+  const schema = asRecord(value);
+  return schema?.type === "object" ? schema as PilotDeckToolInputSchema : { type: "object" };
+}
+
+function isToolKind(value: unknown): value is PilotDeckToolDefinition["kind"] {
+  return value === "filesystem" || value === "shell" || value === "network" || value === "mcp"
+    || value === "session" || value === "agent" || value === "structured_output" || value === "custom";
 }
 
 function external(binding: CoreModuleBinding | undefined): ExternalModuleBinding | undefined {
