@@ -268,8 +268,11 @@ export class GatewayUserDialogBus {
   rejectSession(sessionKey: string, reason: string): void {
     const bucket = this.bySession.get(sessionKey);
     if (!bucket) return;
-    for (const entry of bucket.values()) {
-      if (entry.terminal) continue;
+    const pending = [...bucket.values()].filter(entry => !entry.terminal);
+    for (const entry of pending) entry.terminal = { settledAt: this.now().getTime() };
+    this.leases.delete(sessionKey);
+    const errors: unknown[] = [];
+    for (const entry of pending) {
       try {
         entry.onSettled?.();
       } catch (caughtError) {
@@ -277,21 +280,24 @@ export class GatewayUserDialogBus {
         // Turn cleanup must still release a blocked native tool. A stale
         // journal is later surfaced as a conservative restart termination.
       }
-      entry.reject(new Error(reason));
+      try { entry.reject(new Error(reason)); }
+      catch (error) { errors.push(error); }
       this.emitChange({ type: "settled", sessionKey, requestId: entry.requestId, reason });
     }
-    for (const entry of bucket.values()) {
-      entry.terminal ??= { settledAt: this.now().getTime() };
-    }
     this.prune(sessionKey);
-    this.leases.delete(sessionKey);
+    if (errors.length) throw new AggregateError(errors, "Failed to reject user dialogs.");
   }
 
   dispose(reason: string): void {
     this.closed = true;
-    for (const key of this.bySession.keys()) this.rejectSession(key, reason);
+    const errors: unknown[] = [];
+    for (const key of [...this.bySession.keys()]) {
+      try { this.rejectSession(key, reason); }
+      catch (error) { errors.push(error); }
+    }
     this.bySession.clear();
     this.leases.clear();
+    if (errors.length) throw new AggregateError(errors, "Failed to dispose user dialogs.");
   }
 
   pendingCount(sessionKey: string): number {
@@ -299,9 +305,17 @@ export class GatewayUserDialogBus {
   }
 
   private remove(sessionKey: string, requestId: string, entry: GatewayUserDialogPending, reason: string): void {
-    entry.onSettled?.();
     const owned = entry as DialogEntry;
-    owned.terminal = { settledAt: this.now().getTime(), lease: this.activeLease(sessionKey, requestId) };
+    const terminal = { settledAt: this.now().getTime() } as NonNullable<DialogEntry["terminal"]>;
+    owned.terminal = terminal;
+    try {
+      terminal.lease = this.activeLease(sessionKey, requestId);
+      entry.onSettled?.();
+    } catch (error) {
+      // A failed durable settlement remains retryable, with its original lease.
+      if (owned.terminal === terminal) owned.terminal = undefined;
+      throw error;
+    }
     this.deleteLease(sessionKey, requestId);
     this.emitChange({ type: "settled", sessionKey, requestId, reason });
     this.prune(sessionKey);

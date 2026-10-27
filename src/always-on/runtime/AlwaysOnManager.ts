@@ -1,6 +1,10 @@
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
+import { resolve } from "node:path";
 import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { constructionScope, domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
+import { bindNativeAutomationStorageAssembly } from "./NativeAutomationStorageAssembly.js";
+import { bindDomainGatewayAssembly, combineDomainModuleAssemblySnapshots, domainModuleAssemblySnapshot,
+  type DomainModuleAssemblySnapshot } from "../../agent/runtime/DomainModuleAssembly.js";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
 import {
   createProjectSessionReadSideBundle,
@@ -34,6 +38,10 @@ import type {
 import type { AlwaysOnAgentGatewayPort } from "./AlwaysOnAgentGatewayPort.js";
 
 export type CreateAlwaysOnManagerOptions = {
+  /** Lazily compose project runtimes for persisted-cycle apply without discovery scheduling. */
+  applyOnly?: boolean;
+  skipToolCreation?: boolean;
+  moduleAssembly?: DomainModuleAssemblySnapshot;
   entityObservationSink?: RuntimeObservationSink;
   config: AlwaysOnConfig;
   pilotHome: string;
@@ -74,6 +82,7 @@ type ResolvedAlwaysOnManagerOptions = Omit<CreateAlwaysOnManagerOptions, "sessio
  */
 export class AlwaysOnManager implements AlwaysOnControlPort {
   readonly moduleAssembly;
+  private readonly storageAssembly: DomainModuleAssemblySnapshot;
   private readonly runtimes: AlwaysOnRuntime[] = [];
   private readonly runContexts = new AlwaysOnRunContextRegistry();
   private readonly sessionOverrides: SessionConfigOverrides;
@@ -81,11 +90,20 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
   private readonly sessionTranscriptReader: SessionTranscriptReaderPort;
   private readonly tools: PilotDeckToolDefinition[];
   private readonly logger: AlwaysOnRuntimeLogger;
+  private gatewayAssembly?: DomainModuleAssemblySnapshot;
+  private boundGateway?: AlwaysOnAgentGatewayPort;
+  private stopping = false;
+  private stopPromise?: Promise<void>;
 
   constructor(private readonly options: ResolvedAlwaysOnManagerOptions) {
     this.moduleAssembly = domainModuleAssembly({ moduleId: "AlwaysOnManager", implementation: this, scope: constructionScope(), methods: ["applyCycle", "rerunPlan", "abortRun", "start", "stop"],
       dependencies: [{ port: "SessionCatalogPort", value: options.sessionCatalog, methods: ["list"] }, { port: "SessionTranscriptReaderPort", value: options.sessionTranscriptReader, methods: ["read", "readUserPromptDigest"] }], state: [], entities: [],
       lifecycle: { activate: "constructor composes project runtimes; start activates", ready: "original runtimes ready", stopAccepting: "original runtime stopping guards", drain: "runtime.stop", dispose: "original project runtime owners", rollback: "original factory ownership" } });
+    this.storageAssembly = bindNativeAutomationStorageAssembly(domainModuleAssemblySnapshot(this.moduleAssembly, this, [
+      { port: "SessionCatalogPort", value: options.sessionCatalog, methods: ["list"] },
+      { port: "SessionTranscriptReaderPort", value: options.sessionTranscriptReader, methods: ["read", "readUserPromptDigest"] },
+    ]), options.moduleAssembly ? [options.moduleAssembly] : []);
+    this.moduleAssembly = this.storageAssembly.records;
     const now = options.now ?? (() => new Date());
     const uuid = options.uuid;
     this.sessionOverrides = options.sessionOverrides ?? new SessionConfigOverrides();
@@ -93,7 +111,7 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
     this.sessionTranscriptReader = options.sessionTranscriptReader;
     this.logger = options.logger ?? { info: () => undefined, warn: () => undefined };
 
-    this.tools = [
+    this.tools = options.skipToolCreation ? [] : [
       createAlwaysOnDiscoveryPlanTool({
         runContexts: this.runContexts,
         contract: options.toolContractOptions,
@@ -115,6 +133,7 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
     ];
 
     for (const [projectKey, project] of Object.entries(options.config.projects)) {
+      if (options.applyOnly) break;
       if (!project.enabled) continue;
       this.runtimes.push(
         new AlwaysOnRuntime({
@@ -134,6 +153,7 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
           sessionCatalog: this.sessionCatalog,
           sessionTranscriptReader: this.sessionTranscriptReader,
           alwaysOnStorageProvider: options.alwaysOnStorageProvider,
+          moduleAssembly: options.moduleAssembly,
           skipToolCreation: true,
         }),
       );
@@ -142,6 +162,13 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
 
   getTools(): PilotDeckToolDefinition[] {
     return [...this.tools];
+  }
+
+  getModuleAssemblySnapshot(): DomainModuleAssemblySnapshot {
+    return combineDomainModuleAssemblySnapshots([
+      this.storageAssembly, ...(this.gatewayAssembly ? [this.gatewayAssembly] : []),
+      ...this.runtimes.map(runtime => runtime.getModuleAssemblySnapshot()),
+    ]);
   }
 
   getSessionOverrides(): SessionConfigOverrides {
@@ -154,12 +181,25 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
    */
   bindAgentGateway(
     agentGateway: AlwaysOnAgentGatewayPort,
-    hooks?: { isProjectBusy?: (projectKey: string) => boolean },
+    hooks?: { isProjectBusy?: (projectKey: string) => boolean; moduleAssembly?: DomainModuleAssemblySnapshot },
   ): void {
+    if (this.stopping) throw new Error("Always-On manager is draining.");
+    if (this.gatewayAssembly) throw new Error("AlwaysOnManager.bindAgentGateway already called.");
+    const records = domainModuleAssembly({ moduleId: "AlwaysOnManagerGatewayBinding", implementation: this,
+      scope: this.moduleAssembly.find(record => record.moduleId === "AlwaysOnManager")!.scope, methods: ["bindAgentGateway"],
+      dependencies: [{ port: "AlwaysOnAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }],
+      state: [], entities: [], lifecycle: { activate: "bind once before start", ready: "original facade validated",
+        stopAccepting: "manager stop", drain: "project runtime owners", dispose: "facade borrowed", rollback: "no assignment before validation" } });
+    const gatewayAssembly = bindDomainGatewayAssembly(records, this,
+      { port: "AlwaysOnAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }, hooks?.moduleAssembly);
+    combineDomainModuleAssemblySnapshots([this.getModuleAssemblySnapshot(), gatewayAssembly]);
+    this.gatewayAssembly = gatewayAssembly;
+    this.boundGateway = agentGateway;
     const isProjectBusy = hooks?.isProjectBusy;
     for (const runtime of this.runtimes) {
       const projectKey = runtime.projectKey;
       runtime.bindAgentGateway(agentGateway, {
+        moduleAssembly: this.gatewayAssembly,
         isSessionInFlight: isProjectBusy
           ? () => isProjectBusy(projectKey)
           : undefined,
@@ -176,7 +216,11 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
   }
 
   async start(): Promise<void> {
+    if (this.stopping) throw new Error("Always-On manager is draining.");
+    this.getModuleAssemblySnapshot();
+    if (this.options.applyOnly) return;
     for (const runtime of this.runtimes) {
+      if (this.stopping) throw new Error("Always-On manager is draining.");
       await runtime.start();
     }
     if (this.runtimes.length === 0) {
@@ -184,13 +228,22 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
     }
   }
 
-  async stop(): Promise<void> {
-    for (const runtime of this.runtimes) {
-      await runtime.stop();
-    }
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
+    this.stopping = true;
+    // Seal every original runtime before waiting for any project's drain.
+    const pending = this.runtimes.map(runtime => runtime.stop());
+    this.stopPromise = Promise.allSettled(pending).then(results => {
+      const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected")
+        .flatMap(result => result.reason instanceof AggregateError ? result.reason.errors : [result.reason]);
+      if (errors.length) throw new AggregateError(errors, "Always-On projects failed to stop.");
+      if (this.options.applyOnly) this.runtimes.splice(0);
+    });
+    return this.stopPromise;
   }
 
   async rerunPlan(input: AlwaysOnRerunPlanInput): Promise<AlwaysOnRerunPlanResult> {
+    if (this.stopping) return { runId: "", error: { code: "not_ready", message: "Always-On manager is draining." } };
     const runtime = this.runtimes.find((r) => r.projectKey === input.projectKey);
     if (!runtime) {
       return { runId: "", error: { code: "project_not_found", message: `No Always-On runtime for project ${input.projectKey}` } };
@@ -199,7 +252,16 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
   }
 
   async applyCycle(input: AlwaysOnApplyInput): Promise<AlwaysOnApplyResult> {
-    const runtime = this.runtimes.find((r) => r.projectKey === input.projectKey);
+    if (this.stopping) return { sessionKey: "", error: { code: "not_ready", message: "Always-On manager is draining." } };
+    const projectKey = this.options.applyOnly ? resolve(input.projectKey) : input.projectKey;
+    let runtime = this.runtimes.find((r) => r.projectKey === projectKey);
+    if (!runtime && this.options.applyOnly) {
+      if (!this.boundGateway) return { sessionKey: "", error: { code: "not_ready", message: "Always-On manager is not bound." } };
+      runtime = new AlwaysOnRuntime({ ...this.options, projectKey,
+        runContexts: this.runContexts, sessionOverrides: this.sessionOverrides, skipToolCreation: true });
+      runtime.bindAgentGateway(this.boundGateway, { moduleAssembly: this.gatewayAssembly });
+      this.runtimes.push(runtime);
+    }
     if (!runtime) {
       return { sessionKey: "", error: { code: "project_not_found", message: `No Always-On runtime for project ${input.projectKey}` } };
     }
@@ -211,15 +273,21 @@ export class AlwaysOnManager implements AlwaysOnControlPort {
   }
 
   async abortRun(input: AlwaysOnAbortInput): Promise<AlwaysOnAbortResult> {
-    const runtime = this.runtimes.find((entry) => entry.projectKey === input.projectKey);
+    const command = {
+      projectKey: input.projectKey,
+      sessionKey: input.sessionKey,
+      reason: input.reason,
+    };
+    if (this.stopping) return { aborted: false, sessionKey: command.sessionKey, error: { code: "not_ready", message: "Always-On manager is draining." } };
+    const runtime = this.runtimes.find((entry) => entry.projectKey === command.projectKey);
     if (!runtime) {
       return {
         aborted: false,
-        sessionKey: input.sessionKey,
-        error: { code: "project_not_found", message: `No Always-On runtime for project ${input.projectKey}` },
+        sessionKey: command.sessionKey,
+        error: { code: "project_not_found", message: `No Always-On runtime for project ${command.projectKey}` },
       };
     }
-    return runtime.abortRun(input);
+    return runtime.abortRun(command);
   }
 }
 

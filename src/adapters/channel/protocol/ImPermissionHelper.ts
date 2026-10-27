@@ -206,7 +206,7 @@ export class ImPermissionHelper {
     this.inFlight.add(chatId);
     const answerToken = this.nextAnswerToken++;
     this.answerTokens.set(chatId, answerToken);
-    const generation = (this.generations.get(chatId) ?? 0) + 1;
+    const generation = answerToken;
     this.generations.set(chatId, generation);
     const entry = entries.shift();
     if (!entry) {

@@ -91,6 +91,7 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
       let abortHandler: (() => void) | undefined;
       let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
       let registration: GatewayElicitationRegistration | undefined;
+      let settled = false;
       const clearDeadline = (): void => {
         if (timeoutHandle !== undefined) {
           clearTimeout(timeoutHandle);
@@ -103,6 +104,7 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
         toolCallId: request.toolCallId,
         toolName: request.toolName,
         resolve: (answer: PilotDeckElicitationAnswer) => {
+          settled = true;
           clearDeadline();
           if (abortHandler && request.signal) {
             request.signal.removeEventListener("abort", abortHandler);
@@ -110,6 +112,7 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
           resolve(answer);
         },
         reject: (error: Error) => {
+          settled = true;
           clearDeadline();
           if (abortHandler && request.signal) {
             request.signal.removeEventListener("abort", abortHandler);
@@ -179,6 +182,7 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
         }
       };
 
+      if (settled) return;
       if (request.signal) {
         if (request.signal.aborted) {
           // Already-aborted: synthesize a cancelled answer immediately.
@@ -194,10 +198,16 @@ export class GatewayElicitationChannel implements PilotDeckElicitationChannel {
         };
         request.signal.addEventListener("abort", abortHandler, { once: true });
       }
-      const timeoutMs = this.options.deadlinePolicy
-        ? normalizeInteractionTimeout(this.options.deadlinePolicy.resolve({ kind: "question" }))
-        : normalizeInteractionTimeout(this.options.timeoutMs);
-      if (timeoutMs !== undefined) {
+      let timeoutMs: number | undefined;
+      try {
+        timeoutMs = this.options.deadlinePolicy
+          ? normalizeInteractionTimeout(this.options.deadlinePolicy.resolve({ kind: "question" }))
+          : normalizeInteractionTimeout(this.options.timeoutMs);
+      } catch (error) {
+        bus.consume(sessionKey, requestId)?.reject(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+      if (!settled && timeoutMs !== undefined) {
         timeoutHandle = setTimeout(() => {
           const consumed = bus.consume(sessionKey, requestId);
           consumed?.resolve({ type: "cancelled", reason: interactionTimeoutOutcome() });

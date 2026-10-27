@@ -477,6 +477,8 @@ function shouldAutoOpenUrlFromOutput(value = '') {
 // Single WebSocket server that handles both paths
 const wss = new WebSocketServer({
     server,
+    // Finish owned socket retirement within the supervisor's shutdown grace.
+    closeTimeout: 5_000,
     verifyClient: (info) => {
         console.log('WebSocket connection attempt to:', info.req.url);
 
@@ -2278,6 +2280,7 @@ app.post('/api/projects/:projectName/files/upload', authenticateToken, requireRe
  * Auth is enforced by verifyClient before this function is reached.
  */
 function handlePluginWsProxy(clientWs, pathname) {
+    if (clientWs.readyState !== WebSocket.OPEN) return;
     const pluginName = pathname.replace('/plugin-ws/', '');
     if (!pluginName || /[^a-zA-Z0-9_-]/.test(pluginName)) {
         clientWs.close(4400, 'Invalid plugin name');
@@ -2291,8 +2294,13 @@ function handlePluginWsProxy(clientWs, pathname) {
     }
 
     const upstream = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const closeUpstream = () => {
+        if (upstream.readyState === WebSocket.CONNECTING) upstream.terminate();
+        else if (upstream.readyState === WebSocket.OPEN) upstream.close();
+    };
 
     upstream.on('open', () => {
+        if (clientWs.readyState !== WebSocket.OPEN) { closeUpstream(); return; }
         console.log(`[Plugins] WS proxy connected to "${pluginName}" on port ${port}`);
     });
 
@@ -2306,15 +2314,13 @@ function handlePluginWsProxy(clientWs, pathname) {
 
     // Propagate close in both directions
     upstream.on('close', () => { if (clientWs.readyState === WebSocket.OPEN) clientWs.close(); });
-    clientWs.on('close', () => { if (upstream.readyState === WebSocket.OPEN) upstream.close(); });
+    clientWs.on('close', closeUpstream);
 
     upstream.on('error', (err) => {
         console.error(`[Plugins] WS proxy error for "${pluginName}":`, err.message);
         if (clientWs.readyState === WebSocket.OPEN) clientWs.close(4502, 'Upstream error');
     });
-    clientWs.on('error', () => {
-        if (upstream.readyState === WebSocket.OPEN) upstream.close();
-    });
+    clientWs.on('error', closeUpstream);
 }
 
 // WebSocket connection handler that routes based on URL path
@@ -3685,14 +3691,65 @@ async function ensureLocalUserWhenAuthDisabled() {
 async function startServer() {
     let knowledge;
     let knowledgeStarting;
+    let pluginsStarting;
+    let httpAcquired = false;
+    let listenerClosing;
+    const closeListeners = () => {
+        if (listenerClosing) return listenerClosing;
+        listenerClosing = (async () => {
+            const closingHttp = new Promise((resolve, reject) => {
+                server.close(error => error ? reject(error) : resolve());
+            });
+            const closingWebSocket = new Promise((resolve, reject) => {
+                wss.close(error => error ? reject(error) : resolve());
+                for (const client of wss.clients) client.close(1001, 'Server shutting down');
+            });
+            const results = await Promise.allSettled([closingHttp, closingWebSocket]);
+            const errors = results.filter(result => result.status === 'rejected').map(result => result.reason);
+            if (errors.length === 1) throw errors[0];
+            if (errors.length) throw new AggregateError(errors, 'Web listener cleanup failed');
+        })();
+        return listenerClosing;
+    };
     let startupStopped = false;
     const knowledgeAbort = new AbortController();
-    const stopDuringStartup = async () => {
+    const stopDuringStartup = () => {
         startupStopped = true;
         knowledgeAbort.abort();
-        try { await knowledgeStarting; } catch {}
-        await knowledge?.stop();
-        process.exit(0);
+    };
+    let resourceCleanup;
+    const cleanupResources = () => {
+        if (resourceCleanup) return resourceCleanup;
+        resourceCleanup = (async () => {
+            knowledgeAbort.abort();
+            const failures = [];
+            const release = async (operation) => {
+                try { await operation(); } catch (error) { failures.push(error); }
+            };
+            if (httpAcquired) await release(closeListeners);
+            await release(() => terminalSessions.dispose());
+            await release(() => stopPilotDeckConfigWatcher());
+            await release(() => stopAllPlugins());
+            await release(() => pluginsStarting);
+            await release(() => stopMemoryScheduler());
+            await release(() => closeMemoryServices());
+            await release(() => projectUpdateScheduler?.dispose());
+            for (const watcher of [...projectsWatchers].reverse()) {
+                await release(async () => {
+                    await watcher.close();
+                    projectsWatchers = projectsWatchers.filter(active => active !== watcher);
+                });
+            }
+            await release(async () => {
+                const { shutdownGlobalChrome, stopChromeHealthCheck } = await import('./utils/globalChrome.js');
+                stopChromeHealthCheck();
+                await shutdownGlobalChrome();
+            });
+            await release(() => knowledge?.stop());
+            if (failures.length === 1) throw failures[0];
+            if (failures.length) throw new AggregateError(failures, 'Web resource cleanup is unconfirmed');
+        })();
+        return resourceCleanup;
     };
     process.once('SIGTERM', stopDuringStartup);
     process.once('SIGINT', stopDuringStartup);
@@ -3704,6 +3761,7 @@ async function startServer() {
                     ensureLocalUserWhenAuthDisabledFn: ensureLocalUserWhenAuthDisabled,
                     configureWebPushFn: configureWebPush
                 });
+                if (startupStopped) throw knowledgeAbort.signal.reason;
                 knowledgeStarting = process.env.PILOTDECK_KM_MANAGED_EXTERNALLY === '1' ? Promise.resolve(undefined) : startLocalKnowledgeRuntime(readModuleConfig()?.modules?.knowledge, {
                     signal: knowledgeAbort.signal,
                     onExit: error => {
@@ -3712,7 +3770,7 @@ async function startServer() {
                     },
                 });
                 knowledge = await knowledgeStarting;
-                if (startupStopped) throw new Error('Startup cancelled');
+                if (startupStopped) throw knowledgeAbort.signal.reason;
             },
             listenFn: async () => {
                 // Check if running in production mode (dist folder exists)
@@ -3729,6 +3787,8 @@ async function startServer() {
                 }
 
                 const boundPort = await listenWithPortFallback(server, Number(SERVER_PORT), HOST);
+                httpAcquired = boundPort !== null;
+                if (startupStopped) throw knowledgeAbort.signal.reason;
                 if (boundPort === null) {
                     console.error(`${c.warn('[ERROR]')} Could not bind a port after ${PORT_FALLBACK_ATTEMPTS} attempts (preferred ${SERVER_PORT}). All tried ports were in use. Set SERVER_PORT to a free port and retry.`);
                     throw new Error('Could not bind PilotDeck web server port');
@@ -3737,7 +3797,6 @@ async function startServer() {
                 // that self-reference SERVER_PORT (e.g. routes/taskmaster.js) hit
                 // the right port after a fallback.
                 process.env.SERVER_PORT = String(boundPort);
-                runtimeCoordination.publishConfigurationState();
                 {
                     const appInstallPath = path.join(__dirname, '..');
 
@@ -3770,12 +3829,13 @@ async function startServer() {
 
                     // Start watching the projects folder for changes
                     await setupProjectsWatcher();
+                    if (startupStopped) throw knowledgeAbort.signal.reason;
 
                     // Start background memory scheduler for auto index/dream.
                     startMemoryScheduler();
 
                     // Start server-side plugin processes for enabled plugins
-                    startEnabledPluginServers().catch(err => {
+                    pluginsStarting = startEnabledPluginServers({ signal: knowledgeAbort.signal }).catch(err => {
                         console.error('[Plugins] Error during startup:', err.message);
                     });
 
@@ -3787,6 +3847,10 @@ async function startServer() {
                             process.emit('pilotdeck:config-broadcast', payload);
                         },
                     });
+                    if (startupStopped) throw knowledgeAbort.signal.reason;
+                    // Subscribe before publishing readiness so a configuration
+                    // edit during the first Gateway launch cannot be missed.
+                    runtimeCoordination.publishConfigurationState();
                 }
             }
         });
@@ -3798,37 +3862,37 @@ async function startServer() {
             }
 
             shutdownPromise = (async () => {
-                try {
-                    terminalSessions.dispose();
-                    stopMemoryScheduler();
-                    closeMemoryServices();
-                    stopPilotDeckConfigWatcher();
-                    await stopAllPlugins();
-                    // helpers were retired with the four-provider runtime.
-                    try {
-                        const { shutdownGlobalChrome, stopChromeHealthCheck } = await import('./utils/globalChrome.js');
-                        stopChromeHealthCheck();
-                        shutdownGlobalChrome();
-                    } catch (__pilotdeckCaught) {
-      logUiServerCatch("ui.ui/server/index.js:3749", __pilotdeckCaught); /* Chrome may not have been started */ }
-                    // PilotDeck cron is owned by `pilotdeck server` and shuts
-                    // down with it; ui/server never spawns its own daemon.
-                } finally {
-                    await knowledge?.stop();
-                    process.exit(0);
-                }
+                await cleanupResources();
+                process.exit(0);
             })();
 
             return shutdownPromise;
         };
-        process.on('SIGTERM', () => void gracefulShutdown());
-        process.on('SIGINT', () => void gracefulShutdown());
+        const requestGracefulShutdown = () => {
+            void gracefulShutdown().catch(error => {
+                process.exitCode = 1;
+                logUiServerCatch('ui.server.http-shutdown', error);
+            });
+        };
+        process.on('SIGTERM', requestGracefulShutdown);
+        process.on('SIGINT', requestGracefulShutdown);
         process.removeListener('SIGTERM', stopDuringStartup);
         process.removeListener('SIGINT', stopDuringStartup);
     } catch (error) {
-        await knowledge?.stop();
-        console.error('[ERROR] Failed to start server:', error);
-        process.exit(1);
+        try {
+            await cleanupResources();
+        } catch (cleanupError) {
+            process.exitCode = 1;
+            console.error('[ERROR] Web resource cleanup is unconfirmed after startup failure:', cleanupError);
+            console.error('[ERROR] Failed to start server:', error);
+            return;
+        }
+        const cancelled = startupStopped && error === knowledgeAbort.signal.reason;
+        if (!cancelled) console.error('[ERROR] Failed to start server:', error);
+        process.exit(cancelled ? 0 : 1);
+    } finally {
+        process.removeListener('SIGTERM', stopDuringStartup);
+        process.removeListener('SIGINT', stopDuringStartup);
     }
 }
 

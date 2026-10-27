@@ -413,6 +413,25 @@ function hookAssemblyRecords(
 }
 
 function interactionAssemblyRecords(options: SessionInteractionBundleOptions): readonly ModuleAssemblyRecord[] {
+  const gatewayPermission = Boolean(options.gateway && options.profile.permissionProvider === "gateway" && options.canPrompt);
+  const gatewayQuestion = Boolean(options.gateway && options.profile.questionProvider === "gateway");
+  const gatewayMethods = {
+    "gateway-emitter": { value: options.gateway, methods: ["emit"] },
+    "gateway-permission-bus": { value: options.gateway?.permissionBus, methods: ["register", "hasPending"] },
+    "gateway-question-bus": { value: options.gateway?.elicitationBus, methods: ["register", "hasPending"] },
+    "interaction-reconnect": { value: options.gateway?.interactionReconnect,
+      methods: ["reconnect", "register", "snapshot", "isCurrent", "disconnect", "currentBinding", "disposeOwner", "dispose"] },
+  };
+  const borrowedIds = options.gateway && (gatewayPermission || gatewayQuestion)
+    ? ["gateway-emitter", "interaction-reconnect", ...(gatewayPermission ? ["gateway-permission-bus"] : []), ...(gatewayQuestion ? ["gateway-question-bus"] : [])] : [];
+  for (const id of borrowedIds) {
+    const selection = gatewayMethods[id as keyof typeof gatewayMethods];
+    for (const method of selection.methods) {
+      if (typeof (selection.value as unknown as Record<string, unknown> | undefined)?.[method] !== "function") {
+        throw new TypeError(`Selected interaction dependency ${id} is missing ${method}.`);
+      }
+    }
+  }
   // These are the local host Port contracts, independent of Gateway wire versions.
   return validateModuleAssembly([
     { id: "permission", implementation: "createProfiledPermissionDecisionPort/PermissionRuntime", methods: ["decide"], entities: ["permission.decision"] },
@@ -421,6 +440,8 @@ function interactionAssemblyRecords(options: SessionInteractionBundleOptions): r
     ...(options.profile.questionProvider === "deterministic" || (options.profile.questionProvider === "gateway" && options.gateway) ? [{ id: "interaction-question",
       implementation: options.profile.questionProvider === "gateway" ? "GatewayElicitationChannel" : "createElicitationChannelFromAnswerer/createDeterministicElicitationAnswerer",
       methods: ["askUser", "dispose"], entities: ["interaction.question"] }] : []),
+    ...borrowedIds.map(id => ({ id, implementation: id === "interaction-reconnect" ? "Gateway selected InteractionReconnectPort" : `Gateway selected ${id}`,
+      methods: gatewayMethods[id as keyof typeof gatewayMethods].methods, entities: [] })),
   ].map(selection => ({
     moduleId: selection.id, instanceId: selection.id, contract: `host.${selection.id}`, contractVersion: "1",
     implementationId: selection.implementation, scope: { kind: "session" as const, id: options.sessionKey }, instancePolicy: "single" as const,
@@ -429,8 +450,13 @@ function interactionAssemblyRecords(options: SessionInteractionBundleOptions): r
       { providerId: "interaction-policy", port: "interaction-policy", version: "1", methods: ["decide"] },
       ...(selection.id === "interaction-question" && options.profile.questionProvider === "gateway"
         ? [{ providerId: "interaction-deadline", port: "interaction-deadline", version: "1", methods: ["resolve"] }] : []),
+      ...((selection.id === "permission" && gatewayPermission) || (selection.id === "interaction-question" && gatewayQuestion)
+        ? ["gateway-emitter", "interaction-reconnect", selection.id === "permission" ? "gateway-permission-bus" : "gateway-question-bus"]
+          .map(id => ({ providerId: id, port: id, version: "1", methods: gatewayMethods[id as keyof typeof gatewayMethods].methods })) : []),
     ] : [],
-    requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [], owner: "SessionInteractionBundle",
+    requiredCapabilities: [], optionalCapabilities: selection.id === "permission" && !options.gateway ? [{
+      providerId: "gateway-emitter", port: "gateway-emitter", capability: "answerer", defaultBehavior: "Fail closed for approval; no Gateway question provider is created.",
+    }] : [], safetyCapabilities: [], alternatives: [], owner: borrowedIds.includes(selection.id) ? "Gateway owner; borrowed by SessionInteractionBundle" : "SessionInteractionBundle",
     state: [{ entity: selection.id, field: "binding", kind: "ephemeral" as const, source: "host-selected profile and session rules",
       revision: "session binding", persistenceOwner: "session.transcript for durable decisions/questions; host for rules" }],
     lifecycle: { activate: "Construct the selected local Port after validating this record.", ready: "Synchronous policy binding; question gateway is borrowed.",

@@ -435,7 +435,8 @@ class AgentLoopSidecarRunner implements AgentLoopRunner {
       if (hostToolCheckpoint) this.seedState = hostToolCheckpoint.snapshot();
       this.activeCheckpoint = undefined;
       try {
-        await protocol?.close("agent_loop_turn_finished") ?? connection?.close?.("agent_loop_turn_finished");
+        if (protocol) await protocol.close("agent_loop_turn_finished");
+        else await connection?.close?.("agent_loop_turn_finished");
       } finally {
         try {
           await dispatcher?.dispose();
@@ -1301,13 +1302,15 @@ function moduleResponse(
       ...(payload ? { payload } : {}),
     };
   }
+  const code = errorCode(error) ?? "HOST_MODULE_FAILED";
   return {
     kind: "response",
     messageId: `host-module-${uuid()}`,
     inReplyTo: call.messageId,
     requestId: call.requestId,
     ok: false,
-    code: errorCode(error) ?? "HOST_MODULE_FAILED",
+    code,
+    ...(code === "RESULT_UNKNOWN" ? { outcome: "result_unknown" as const } : {}),
     error: {
       message: error instanceof Error ? error.message : String(error),
       ...(canonicalModelError(error) ? { canonical: canonicalModelError(error) } : {}),

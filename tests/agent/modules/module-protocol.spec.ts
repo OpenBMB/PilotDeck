@@ -51,6 +51,7 @@ test("Module Protocol defines and normalizes advertised host module operations",
     "stream_next",
     "close_stream",
     "settle_invocation",
+    "query_invocation_accounting",
     "get_metadata",
   ]);
   assert.deepEqual(HOST_BUDGET_MODULE_METHODS, [

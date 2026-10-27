@@ -54,6 +54,9 @@ export type GatewayNativeSessionStorageAdapter = {
 /**
  * Resolves one native session storage instance. With no adapter it produces
  * the historical PilotDeck project layout exactly as before.
+ * @deprecated Use createGatewayNativeSessionStorageAsync for owned acquisition.
+ * This synchronous compatibility entry cannot await rollback after validation
+ * fails; callers using it retain responsibility for invalid acquired resources.
  */
 export function createGatewayNativeSessionStorage(
   input: AgentProjectSessionStorageOptions,
@@ -65,6 +68,29 @@ export function createGatewayNativeSessionStorage(
     ? adapter.createSessionStorage(normalized)
     : createAgentProjectSessionStorage(normalized);
   validateNativeSessionStorage(storage, expectedChatDir);
+  return storage;
+}
+
+/** Acquires owned native storage and awaits rollback before validation rejects. */
+export async function createGatewayNativeSessionStorageAsync(
+  input: AgentProjectSessionStorageOptions,
+  adapter?: GatewayNativeSessionStorageAdapter,
+): Promise<AgentProjectSessionStorage> {
+  const normalized: GatewayNativeSessionStorageInput = Object.freeze({ ...input });
+  const expectedChatDir = resolveGatewayNativeProjectChatDir(normalized, adapter);
+  const storage = adapter
+    ? adapter.createSessionStorage(normalized)
+    : createAgentProjectSessionStorage(normalized);
+  try {
+    validateNativeSessionStorage(storage, expectedChatDir);
+  } catch (error) {
+    try {
+      if (storage != null && typeof storage.dispose === "function") await storage.dispose();
+    } catch (cleanupError) {
+      throw new AggregateError([error, cleanupError], "Native session storage validation and rollback failed.", { cause: error });
+    }
+    throw error;
+  }
   return storage;
 }
 

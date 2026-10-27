@@ -46,6 +46,7 @@ export function createHostPlanTodoPort(
 ): HostPlanTodoPort {
   const uuid = options.uuid ?? (() => Math.random().toString(36).slice(2));
   const snapshots = new Map<string, PilotDeckPlanTodoStateSnapshot>();
+  const publishedRequests = new Map<string, number>();
   const handles = new Map<string, PilotDeckPlanTodoStateHandle>();
   let requestSequence = 0;
 
@@ -55,11 +56,12 @@ export function createHostPlanTodoPort(
     method: string,
     payload: Record<string, unknown> = {},
   ): Promise<PilotDeckPlanTodoStateSnapshot> => {
+    const sequence = ++requestSequence;
     const response = await callModule({
       runId: options.runId,
       operationId: options.operationId,
       ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
-      requestId: `plan-todo-${uuid()}-${++requestSequence}`,
+      requestId: `plan-todo-${uuid()}-${sequence}`,
       module: "capability",
       payload: {
         operation: "plan_todo",
@@ -71,7 +73,11 @@ export function createHostPlanTodoPort(
     });
     if (!response.ok) throw moduleFailure(response);
     const snapshot = parsePlanTodoSnapshot(response.payload?.snapshot);
-    snapshots.set(sessionId, snapshot);
+    // A delayed response must not replace a newer validated session projection.
+    if (sequence > (publishedRequests.get(sessionId) ?? 0)) {
+      snapshots.set(sessionId, snapshot);
+      publishedRequests.set(sessionId, sequence);
+    }
     return clonePlanTodoSnapshot(snapshot);
   };
 

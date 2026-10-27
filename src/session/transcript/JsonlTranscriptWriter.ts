@@ -58,6 +58,8 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
   private readonly now: () => Date;
   private writeTail: Promise<void> = Promise.resolve();
   private closed = false;
+  private closePromise?: Promise<void>;
+  private writeFailure?: { error: unknown };
 
   constructor(private readonly options: JsonlTranscriptWriterOptions) {
     this.now = options.now ?? (() => new Date());
@@ -232,11 +234,23 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
     return this.append(sessionId, turnId, { type: "file_snapshot_recorded", ...snapshot });
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
     this.closed = true;
-    await this.writeTail.catch((caughtError: unknown) => { logCaughtError("src/session/transcript/JsonlTranscriptWriter.ts:217 JsonlTranscriptWriter.close", caughtError, {  }); return undefined; });
-    try { await this.eventStore.flush(); }
-    finally { await this.eventStore.close?.(); }
+    this.closePromise = (async () => {
+      await this.writeTail;
+      const errors: unknown[] = this.writeFailure ? [this.writeFailure.error] : [];
+      for (const cleanup of [() => this.eventStore.flush(), () => this.eventStore.close?.()]) {
+        try { await cleanup(); }
+        catch (error) {
+          logCaughtError("transcript.close", error, {});
+          if (!errors.includes(error)) errors.push(error);
+        }
+      }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Failed to close transcript writer");
+    })();
+    return this.closePromise;
   }
 
   /**
@@ -248,6 +262,7 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
     sessionId: string,
     turnId: string,
     args: {
+      toolCallId?: string;
       subagentId: string;
       subagentType: string;
       prompt: string;
@@ -258,6 +273,7 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
     const { preview, truncated } = truncatePreview(args.prompt, SUBAGENT_PROMPT_PREVIEW_BYTES);
     return this.append(sessionId, turnId, {
       type: "subagent_started",
+      ...(args.toolCallId !== undefined ? { toolCallId: args.toolCallId } : {}),
       subagentId: args.subagentId,
       subagentType: args.subagentType,
       promptPreview: preview,
@@ -334,15 +350,18 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
 
   private enqueueWrite(operation: () => Promise<void>): Promise<void> {
     if (this.closed) {
-      try { rejectSkippedCommit(this); return Promise.resolve(); }
+      try {
+        rejectSkippedCommit(this);
+        throw new Error("Transcript writer is closed; append was not persisted");
+      }
       catch (error) {
         logCaughtError("src/session/transcript/JsonlTranscriptWriter.ts:318 JsonlTranscriptWriter.enqueueWrite", error, {  }); return Promise.reject(error); }
     }
-    const write = this.writeTail.then(() => {
-      if (this.closed) { rejectSkippedCommit(this); return; }
-      return operation();
+    const write = this.writeTail.then(operation);
+    this.writeTail = write.then(() => undefined, (caughtError: unknown) => {
+      if (this.closed) this.writeFailure ??= { error: caughtError };
+      logCaughtError("src/session/transcript/JsonlTranscriptWriter.ts:326 JsonlTranscriptWriter.enqueueWrite rejection continuation", caughtError, {  });
     });
-    this.writeTail = write.then(() => undefined, (caughtError: unknown) => { logCaughtError("src/session/transcript/JsonlTranscriptWriter.ts:326 JsonlTranscriptWriter.enqueueWrite rejection continuation", caughtError, {  }); return undefined; });
     return write;
   }
 }

@@ -1232,6 +1232,13 @@ NODE_DIST_MIRROR="${PILOTDECK_NODE_DIST_MIRROR:-https://nodejs.org/dist}"
 fail() { printf "pilotdeck: %s\n" "$1" >&2; exit 1; }
 warn() { printf "pilotdeck: %s\n" "$1" >&2; }
 diagnostic() { if [[ "${PILOTDECK_DEBUG:-0}" == "1" ]]; then printf "[pilotdeck:debug] %s\n" "$1" >&2 || :; fi; }
+node_supports_sqlite() {
+  if node -e "import('node:sqlite').then(() => {}, () => process.exit(1))" >/dev/null 2>&1; then
+    return 0
+  fi
+  diagnostic "node:sqlite probe failed"
+  return 1
+}
 
 version_at_least() {
   local version="${1#v}"

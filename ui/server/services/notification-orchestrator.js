@@ -37,9 +37,10 @@ function shouldSendPush(preferences, event) {
   return webPushEnabled && eventEnabled;
 }
 
-function isDuplicate(event) {
+function isDuplicate(userId, event) {
   cleanupOldEventKeys();
-  const key = event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`;
+  const eventKey = event.dedupeKey || `${event.provider}:${event.kind || 'info'}:${event.code || 'generic'}:${event.sessionId || 'none'}`;
+  const key = JSON.stringify([userId, eventKey]);
   if (recentEventKeys.has(key)) {
     return true;
   }
@@ -181,7 +182,7 @@ function notifyUserIfEnabled({ userId, event }) {
   if (!shouldSendPush(preferences, event)) {
     return;
   }
-  if (isDuplicate(event)) {
+  if (isDuplicate(userId, event)) {
     return;
   }
 

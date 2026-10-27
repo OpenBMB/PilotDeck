@@ -204,12 +204,13 @@ export class TokenStatsCollector {
 
   hourlySnapshots(): HourlyBucket[] {
     this.pruneExpiredRecords();
-    return Object.values(this.data.hourly).sort((a, b) => a.hour.localeCompare(b.hour));
+    return structuredClone(Object.values(this.data.hourly).sort((a, b) => a.hour.localeCompare(b.hour)));
   }
 
   sessionSnapshot(sessionId: string): SessionBucket | undefined {
     this.pruneExpiredRecords();
-    return this.data.sessions[sessionId];
+    const session = this.data.sessions[sessionId];
+    return session ? structuredClone(session) : undefined;
   }
 
   /**
@@ -229,14 +230,14 @@ export class TokenStatsCollector {
   recent(limit = 50): RouterStatsRecord[] {
     this.pruneExpiredRecords();
     if (this.recentRecords.length > 0) {
-      return this.recentRecords.slice(-limit);
+      return structuredClone(this.recentRecords.slice(-limit));
     }
     const allLogs: RouterStatsRecord[] = [];
     for (const sess of Object.values(this.data.sessions)) {
       allLogs.push(...sess.requestLog);
     }
     allLogs.sort((a, b) => a.startedAt.localeCompare(b.startedAt));
-    return allLogs.slice(-limit);
+    return structuredClone(allLogs.slice(-limit));
   }
 
   /** Original persisted projection, without pruning, aggregation or a second history cache. */

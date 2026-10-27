@@ -28,7 +28,7 @@ model:
           capabilities: { supportsToolUse: true, maxContextTokens: 8192, maxOutputTokens: 1024 }
 `);
   const contexts: PermissionContext[] = [];
-  const runtimes: { stops: number; commands: string[] }[] = [];
+  const runtimes: { stops: number; serverIds: string[]; commands: string[] }[] = [];
   let failDiscovery = false;
   let blocked: ReturnType<typeof deferred> | undefined;
   let stopping: ReturnType<typeof deferred> | undefined;
@@ -38,7 +38,7 @@ model:
       return { snapshotFileState: () => ({}), async *run() { assert.fail("preparation must not execute effects"); } };
     },
     mcpRuntimeFactory: specs => {
-      const record = { stops: 0, commands: specs.map(spec => spec.transport === "stdio" ? spec.command : spec.url) };
+      const record = { stops: 0, serverIds: specs.map(spec => spec.id), commands: specs.map(spec => spec.transport === "stdio" ? spec.command : spec.url) };
       runtimes.push(record);
       return {
         async start() { return specs.map(spec => ({ serverId: spec.id, status: "ready" as const })); },
@@ -67,13 +67,21 @@ model:
     blocked.resolve();
     await loading;
     assert.equal(runtimes[0]!.stops, 1);
-    assert.deepEqual(runtimes[1]!.commands, ["current"]);
+    const currentId = `acp_${Buffer.from("load").toString("hex")}_${Buffer.from("current").toString("hex")}`;
+    const originalId = `acp_${Buffer.from("load").toString("hex")}_${Buffer.from("original").toString("hex")}`;
+    assert.ok(runtimes[1]!.serverIds.includes(currentId));
+    assert.ok(!runtimes[1]!.serverIds.includes(originalId));
+    assert.equal(runtimes[1]!.commands[runtimes[1]!.serverIds.indexOf(currentId)], "current");
     assert.notEqual(contexts[1]!.rules, oldRules);
     assert.equal(contexts[1]!.rules.allow.some(rule => rule.source === "session"), false);
     assert.equal(contexts[1]!.mode, "default");
     assert.equal(local.registry.resolve(root).sessionLeases, 1);
     failDiscovery = true;
-    await assert.rejects(local.loadAcpSession(input), /MCP/);
+    await assert.rejects(local.loadAcpSession(input), error => {
+      assert.match((error as Error).message, /ACP preparation failed/);
+      assert.match(String((error as Error).cause), /MCP/);
+      return true;
+    });
     assert.equal(runtimes[1]!.stops, 1);
     assert.equal(runtimes[2]!.stops, 1);
     assert.equal(local.registry.resolve(root).sessionLeases, 0);

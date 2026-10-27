@@ -60,13 +60,41 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
     : await ensureGatewayAuthToken();
 
   const connections = new Set<GatewayWsConnection>();
+  const sockets = new Map<Socket, { responses: number }>();
+  let stopping = false;
+  let closePromise: Promise<void> | undefined;
 
   const server = createServer((request, response) => {
+    if (stopping) {
+      response.writeHead(503, { connection: "close" });
+      response.end();
+      return;
+    }
+    const socket = request.socket;
+    const state = sockets.get(socket)!;
+    state.responses++;
+    let settled = false;
+    const complete = () => {
+      if (settled) return;
+      settled = true;
+      state.responses--;
+      // Flush admitted responses before retiring their keep-alive connection.
+      if (stopping && state.responses === 0) socket.destroySoon();
+    };
+    response.once("finish", complete);
+    response.once("close", complete);
     void handleHttpRequest(request, response, options, auth.token, loopback);
   });
-  server.on("upgrade", (request, socket) =>
-    handleUpgrade(request, socket, options, auth.token, connections),
-  );
+  server.on("connection", socket => {
+    if (stopping) { socket.destroy(); return; }
+    sockets.set(socket, { responses: 0 });
+    socket.once("close", () => sockets.delete(socket));
+  });
+  server.on("upgrade", (request, socket) => {
+    if (stopping) { socket.destroy(); return; }
+    sockets.delete(socket as Socket);
+    handleUpgrade(request, socket, options, auth.token, connections);
+  });
 
   await listen(server, options.port ?? 18789, host);
   const address = server.address();
@@ -77,8 +105,13 @@ export async function startGatewayServer(options: GatewayServerOptions): Promise
     token: auth.token,
     tokenPath: auth.tokenPath,
     close: () => {
+      if (closePromise) return closePromise;
+      stopping = true;
+      closePromise = close(server);
       for (const connection of connections) connection.close();
-      return close(server);
+      // Node's idle HTTP cleanup does not include sockets with no parsed request.
+      for (const [socket, state] of sockets) if (state.responses === 0) socket.destroy();
+      return closePromise;
     },
     broadcastNotification(name: string, payload?: unknown) {
       for (const conn of connections) {

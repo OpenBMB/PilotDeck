@@ -2,7 +2,7 @@ import { logCaughtError } from "../diagnostics/catchLog.js";
 import { appendFile, mkdir, open, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
-import { readTranscript } from "../transcript/TranscriptReader.js";
+import { readTranscript, type ReadTranscriptOptions } from "../transcript/TranscriptReader.js";
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
 import { encodeTranscriptEntry } from "../transcript/TranscriptFormat.js";
 import { validateSessionEventLog, validateSessionEventAppend } from "../events/SessionEventLogValidation.js";
@@ -110,9 +110,9 @@ export class JsonlSessionPersistence implements SessionPersistence {
     return write;
   }
 
-  async load(): Promise<SessionPersistenceReadResult> {
+  async load(options?: ReadTranscriptOptions): Promise<SessionPersistenceReadResult> {
     await this.flush();
-    return readTranscript(this.options.path);
+    return readTranscript(this.options.path, options);
   }
 
   upgradeFormat(): Promise<SessionFormatUpgradeResult> {

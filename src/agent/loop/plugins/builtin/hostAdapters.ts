@@ -1,10 +1,25 @@
 import type { LoopPlugin, LoopHandler, LoopStage, LoopAction } from "../protocol.js";
 import type { ModelRecoveryDependencies } from "../../recovery/ModelRecoveryContext.js";
 import { findLifecycleBlock, findToolLifecycleBlock } from "../../lifecycleDispatch.js";
-import { readRequestedMode } from "../../tools/toolExecution.js";
+import { applyTrustedPlanModeResult } from "../../../modules/permission/index.js";
+import type { PilotDeckToolResult } from "../../../../tool/index.js";
+import type { AgentRuntimeConfig } from "../../../runtime/AgentRuntimeConfig.js";
+import type { PermissionMode } from "../../../../permission/index.js";
 import { createModelRequestFailedStatus, createLifecycleBlockedStatus } from "../../../status/agentLoopStatus.js";
 import { agentError } from "../../../protocol/errors.js";
 import { hostLifecycleHook } from "./hostLifecycleBinding.js";
+
+/** Called by the native execution owner on original results, before snapshot cloning. */
+export function applyTrustedPlanModeResults(config: AgentRuntimeConfig, results: readonly PilotDeckToolResult[]): PermissionMode[] {
+  const applied: PermissionMode[] = [];
+  for (const result of results) {
+    if (result.type !== "success") continue;
+    const mode = applyTrustedPlanModeResult(config, result.data);
+    if (!mode) continue;
+    applied.push(mode);
+  }
+  return applied;
+}
 
 export function hostAdapters(env: ModelRecoveryDependencies, ids: string[]): LoopPlugin[] {
   const lifecycle = (stage: LoopStage, event: Parameters<typeof env.lifecycle.dispatchLifecycle>[1], payload: (view: Parameters<LoopHandler<LoopStage>>[0]) => Record<string, unknown>): LoopHandler<LoopStage> => hostLifecycleHook(stage, async (view, input) => {
@@ -52,16 +67,6 @@ export function hostAdapters(env: ModelRecoveryDependencies, ids: string[]): Loo
       afterToolCommit: async function* (view) {
         for (const result of view.results ?? []) {
           if (result.type === "success" && result.metadata?.structuredOutput) yield { type: "structuredOutput", value: result.data };
-          const mode = readRequestedMode(result.type === "success" ? result.data : undefined);
-          if (mode) {
-            let effective = mode;
-            if (mode === "plan" && env.config.permissionMode !== "plan") env.config.permissionModeBeforePlan = env.config.permissionMode;
-            else if (env.config.permissionMode === "plan" && mode !== "plan" && env.config.permissionModeBeforePlan) {
-              effective = env.config.permissionModeBeforePlan; env.config.permissionModeBeforePlan = undefined;
-            }
-            env.config.permissionMode = effective; env.config.permissionContext.mode = effective;
-            yield { type: "event", event: { type: "mode_change_requested", sessionId: view.sessionId, turnId: view.turnId, mode: effective } };
-          }
         }
         const block = findToolLifecycleBlock(view.results as never ?? []);
         if (block) {

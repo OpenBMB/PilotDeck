@@ -4,8 +4,9 @@ import test from "node:test";
 import { createDefaultPermissionContext } from "../../../src/permission/index.js";
 import { HostPermissionModeState } from "../../../src/agent/modules/permission/hostPermissionModeState.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
+import { createEnterPlanModeTool, createExitPlanModeTool } from "../../../src/tool/builtin/planMode.js";
 
-test("host permission mode state mirrors native enter/exit semantics and ignores failed results", () => {
+test("host permission mode state mirrors native enter/exit semantics and ignores failed results", async () => {
   const config: AgentRuntimeConfig = {
     provider: "test",
     model: "test",
@@ -23,13 +24,27 @@ test("host permission mode state mirrors native enter/exit semantics and ignores
   state.applyCapabilityResults([toolFailure({ requestedMode: "default" })]);
   assert.equal(config.permissionMode, "plan");
 
-  state.applyCapabilityResults([toolSuccess({ requestedMode: "default" })]);
+  const exit = await createExitPlanModeTool().execute({ plan_file_path: "plan.md" }, {
+    permissionMode: "plan", turnId: "turn", cwd: "/workspace",
+    planDirectory: { path: "/plans", resolve: () => "/plans/plan.md", read: () => "# Plan\nImplement." },
+    elicitation: { askUser: async () => ({ type: "answered", answers: { action: "execute_plan" } }) },
+  } as never);
+  state.applyCapabilityResults([toolSuccess(structuredClone(exit.data)), toolSuccess({ requestedMode: "default" })]);
+  assert.equal(config.permissionMode, "plan");
+  state.applyCapabilityResults([toolSuccess(exit.data)]);
   assert.equal(config.permissionMode, "bypassPermissions");
   assert.equal(config.permissionContext.mode, "bypassPermissions");
   assert.equal(config.permissionModeBeforePlan, undefined);
 
   state.applyCapabilityResults([toolSuccess({ requestedMode: "not-a-mode" })]);
   assert.equal(config.permissionMode, "bypassPermissions");
+  const enter = await createEnterPlanModeTool().execute({}, { permissionMode: "default" } as never);
+  state.applyCapabilityResults([toolSuccess(structuredClone(enter.data))]);
+  assert.equal(config.permissionMode, "bypassPermissions");
+  state.applyCapabilityResults([toolSuccess(enter.data)]);
+  assert.equal(config.permissionMode, "plan");
+  state.applyCapabilityResults([toolSuccess(exit.data)]);
+  assert.equal(config.permissionMode, "plan", "consumed exit cannot be replayed");
 });
 
 function toolSuccess(data: unknown) {

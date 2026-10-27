@@ -41,7 +41,8 @@ import type {
   AgentSubagentStartedTranscriptEntry,
   AgentTranscriptEntry,
 } from "../../session/transcript/TranscriptEntry.js";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { realpath } from "node:fs/promises";
 import { getPilotProjectChatDir } from "../../pilot/index.js";
 import { sanitizeSessionIdForPath } from "../../session/storage/ProjectSessionStorage.js";
 import type {
@@ -88,7 +89,9 @@ export async function readWebSessionMessages(
         sessionId: input.sessionKey,
         storageProvider: options.storageProvider,
       })
-      : await readTranscript(transcriptPath);
+      : await readTranscript(isBackgroundTask
+        ? await resolveNativeTranscriptPath(transcriptPath, chatDir)
+        : transcriptPath);
   const sessionInfo = isBackgroundTask ? undefined : await locateSession(input.sessionKey, entries, {
     ...options,
     projectRoot: effectiveProjectRoot,
@@ -209,7 +212,8 @@ function tokenUsageFromProjection(
     effectiveTotal,
     reservedOutputTokens,
     source: "history",
-    exact: true,
+    // Turn usage can aggregate multiple model calls; it is not a context snapshot.
+    exact: false,
     breakdown: {
       input: inputTokens ?? 0,
       cacheRead: cacheReadTokens,
@@ -291,7 +295,9 @@ export async function readSubagentWebMessages(
         sessionId: parentSessionId,
         storageProvider: options.storageProvider,
       })
-      : await readTranscript(parentTranscriptPath);
+      : await readTranscript(isBackgroundTask
+        ? await resolveNativeTranscriptPath(parentTranscriptPath, chatDir)
+        : parentTranscriptPath);
   const sidechainReference = projectSubagentReferences(parentEntries).startedById.get(input.subagentId);
   const sidechainRelative = sidechainReference?.transcriptRelativePath;
 
@@ -315,11 +321,11 @@ export async function readSubagentWebMessages(
         storageProvider: options.storageProvider,
       })
       : sidechainRelative
-        ? await readTranscript(resolveRelativeTranscriptPath(
+        ? await readTranscript(await resolveNativeTranscriptPath(resolveRelativeTranscriptPath(
           sidechainRelative,
           dirname(parentTranscriptPath),
           chatDir,
-        ))
+        ), chatDir))
         : { entries: [] };
   const webReplay = extractSubagentExecutionMessages(entries);
 
@@ -388,9 +394,27 @@ function resolveRelativeTranscriptPath(
   return candidate;
 }
 
+async function resolveNativeTranscriptPath(candidate: string, allowedRoot: string): Promise<string> {
+  const canonicalPath = async (target: string): Promise<string> => {
+    let ancestor = target;
+    for (;;) {
+      try { return resolve(await realpath(ancestor), relative(ancestor, target)); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT" || dirname(ancestor) === ancestor) throw error;
+        ancestor = dirname(ancestor);
+      }
+    }
+  };
+  const [root, target] = await Promise.all([canonicalPath(allowedRoot), canonicalPath(candidate)]);
+  if (!isWithinDirectory(root, target)) {
+    throw new Error("relativeTranscriptPath points outside the project transcript directory.");
+  }
+  return target;
+}
+
 function isWithinDirectory(parentDir: string, candidatePath: string): boolean {
   const rel = relative(parentDir, candidatePath);
-  return Boolean(rel) && !rel.startsWith("..") && !isAbsolute(rel);
+  return Boolean(rel) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
 function createIncompleteTurnStatusMessage(
@@ -664,6 +688,7 @@ function flushBlock(
       const resultText = flattenToolResultBlockText(block);
       const errorCode = readToolResultErrorCode(block.raw);
       const toolName = readToolResultToolName(block.raw);
+      const subagentId = readToolResultSubagentId(block.raw, toolName);
       const planData = readPlanData(block.raw);
       const searchData = readSearchToolData(block.raw);
       const resultImages: NonNullable<WebMessage["images"]> = [];
@@ -682,6 +707,7 @@ function flushBlock(
         kind: "tool_result",
         toolCallId: block.toolCallId,
         ...(toolName ? { toolName } : {}),
+        ...(subagentId ? { subagentId } : {}),
         ok: !block.isError,
         text: resultText,
         ...(errorCode ? { errorCode } : {}),
@@ -1037,27 +1063,65 @@ function insertWebMessageByTranscriptOrder(
 
 /**
  * Correlate `subagent_started` transcript entries with their parent `tool_use`
- * (agent/Task) WebMessages by matching order within entries, then stamp
- * `subagentId` onto the WebMessage so the frontend can link to the sidechain.
+ * (agent/Task) WebMessages using durable started/result identity, then legacy
+ * order within the original turn only for records without exact identity.
  */
 function attachSubagentIds(
   startedEntries: readonly AgentSubagentStartedTranscriptEntry[],
   allMessages: WebMessage[],
 ): Map<string, WebMessage> {
   const toolUseBySubagentId = new Map<string, WebMessage>();
-  const subagentQueue = startedEntries.map((entry) => entry.subagentId);
-  if (subagentQueue.length === 0) return toolUseBySubagentId;
+  const subagentQueues = new Map<string, { ids: string[]; index: number }>();
+  for (const entry of startedEntries) {
+    const queue = subagentQueues.get(entry.turnId) ?? { ids: [], index: 0 };
+    queue.ids.push(entry.subagentId);
+    subagentQueues.set(entry.turnId, queue);
+  }
+  if (subagentQueues.size === 0) return toolUseBySubagentId;
 
-  let qi = 0;
+  const exactIds = new Map<string, Set<string>>();
+  const childClaims = new Map<string, Set<string>>();
+  const claim = (turnId: string, toolCallId: string, subagentId: string) => {
+    const key = `${turnId}\u0000${toolCallId}`;
+    const ids = exactIds.get(key) ?? new Set<string>();
+    ids.add(subagentId);
+    exactIds.set(key, ids);
+    const claims = childClaims.get(subagentId) ?? new Set<string>();
+    claims.add(key);
+    childClaims.set(subagentId, claims);
+  };
+  for (const entry of startedEntries) {
+    if (typeof entry.toolCallId === "string" && entry.toolCallId.length > 0) {
+      claim(entry.turnId, entry.toolCallId, entry.subagentId);
+    }
+  }
   for (const msg of allMessages) {
-    if (qi >= subagentQueue.length) break;
+    if (msg.kind !== "tool_result" || !msg.toolCallId || !msg.subagentId || msg.turnId === undefined) continue;
+    if (!subagentQueues.get(msg.turnId)?.ids.includes(msg.subagentId)) continue;
+    claim(msg.turnId, msg.toolCallId, msg.subagentId);
+  }
+
+  for (const msg of allMessages) {
     if (msg.kind !== "tool_use") continue;
     const name = String(msg.toolName ?? "").toLowerCase();
     if (name !== "agent" && name !== "task") continue;
-    const subagentId = subagentQueue[qi];
+    const queue = msg.turnId === undefined ? undefined : subagentQueues.get(msg.turnId);
+    if (!queue) continue;
+    const ids = exactIds.get(`${msg.turnId}\u0000${msg.toolCallId}`);
+    let subagentId: string | undefined;
+    if (ids) {
+      if (ids.size !== 1) continue;
+      const id = ids.values().next().value;
+      if (id === undefined || childClaims.get(id)?.size !== 1) continue;
+      subagentId = id;
+    } else {
+      // Reserve durable identities before consuming the legacy ordered queue.
+      while (queue.index < queue.ids.length && childClaims.has(queue.ids[queue.index])) queue.index += 1;
+      subagentId = queue.ids[queue.index++];
+    }
+    if (subagentId === undefined) continue;
     msg.subagentId = subagentId;
     toolUseBySubagentId.set(subagentId, msg);
-    qi += 1;
   }
   return toolUseBySubagentId;
 }
@@ -1230,6 +1294,16 @@ function readToolResultToolName(raw: unknown): string | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const toolName = (raw as { toolName?: unknown }).toolName;
   return typeof toolName === "string" && toolName.length > 0 ? toolName : undefined;
+}
+
+function readToolResultSubagentId(raw: unknown, toolName: string | undefined): string | undefined {
+  const name = toolName?.toLowerCase();
+  if (name !== "agent" && name !== "task") return undefined;
+  if (!raw || typeof raw !== "object") return undefined;
+  const metadata = (raw as { metadata?: unknown }).metadata;
+  if (!metadata || typeof metadata !== "object") return undefined;
+  const id = (metadata as { subagentId?: unknown }).subagentId;
+  return typeof id === "string" && id.length > 0 ? id : undefined;
 }
 
 function readPlanData(raw: unknown): Record<string, unknown> | undefined {

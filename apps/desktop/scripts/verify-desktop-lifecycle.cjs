@@ -28,7 +28,7 @@ async function verify(scenario) {
       const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
       fs.writeFileSync(path.join(root, 'dist', file.replace(/\.ts$/, '.js')), compiled);
     }
-    for (const file of ['processTree.js', 'processIdentity.cjs', 'processScope.cjs', 'processGuardian.cjs', 'processJobHost.cjs', 'processJob.ps1']) {
+    for (const file of ['catchLog.js', 'catchLog.cjs', 'processTree.js', 'processIdentity.cjs', 'processScope.cjs', 'processGuardian.cjs', 'processJobHost.cjs', 'processJob.ps1']) {
       fs.copyFileSync(path.resolve(desktop, '../../ui/server/utils', file), path.join(utils, file));
     }
     const treeFile = path.join(utils, 'processTree.js');
@@ -77,10 +77,24 @@ async function verify(scenario) {
     // This is the GUI under test, not a background helper. STARTUPINFO/SW_HIDE
     // from windowsHide can suppress its first native ShowWindow call, including
     // an explicit tray restore after closing a show:false startup window.
-    const result = spawnSync(require('electron'), [root], { env, windowsHide: false, encoding: 'utf8', timeout: scenario === 'manual' ? 300_000 : 120_000, killSignal: 'SIGKILL' });
-    const step = path.join(root, 'step');
-    assert.equal(result.status, 0, `${scenario}: ${fs.existsSync(step) ? fs.readFileSync(step, 'utf8') : 'before first checkpoint'}\n${result.error || ''}\n${result.stdout}\n${result.stderr}`);
-    assert.ok(fs.existsSync(path.join(root, 'passed')), 'real app reached graceful shutdown');
+    const phases = scenario === 'ipc-persist' ? ['write', 'read'] : ['single'];
+    for (const phase of phases) {
+      fs.rmSync(path.join(root, 'passed'), { force: true });
+      fs.rmSync(path.join(root, 'step'), { force: true });
+      for (const suffix of ['', '.task', '.gateway']) fs.rmSync(env.PILOTDECK_TRAY_TEST_PID + suffix, { force: true });
+      const result = spawnSync(require('electron'), [root], { env: { ...env, PILOTDECK_TEST_PHASE: phase }, windowsHide: false, encoding: 'utf8', timeout: scenario === 'manual' ? 300_000 : 120_000, killSignal: 'SIGKILL' });
+      process.stdout.write(result.stdout || '');
+      process.stderr.write(result.stderr || '');
+      const step = path.join(root, 'step');
+      assert.equal(result.status, 0, `${scenario}/${phase}: ${fs.existsSync(step) ? fs.readFileSync(step, 'utf8') : 'before first checkpoint'}\n${result.error || ''}\n${result.stdout}\n${result.stderr}`);
+      assert.ok(fs.existsSync(path.join(root, 'passed')), 'real app reached graceful shutdown');
+      if (scenario === 'ipc-persist') {
+        const saved = JSON.parse(fs.readFileSync(path.join(root, 'profile', 'appearance.json'), 'utf8'));
+        assert.equal(saved.language, 'en');
+        assert.equal(saved.themeMode, 'dark');
+        console.log(`PASS: ${scenario}/${phase}: persisted appearance and graceful process cleanup`);
+      }
+    }
     console.log(`PASS: ${process.platform} Electron lifecycle — ${scenario}`);
   } finally {
     // Also clean up owned process trees if an assertion or Electron itself failed.
@@ -98,7 +112,7 @@ async function verify(scenario) {
 }
 (async () => {
   const scenarios = process.argv.slice(2);
-  for (const scenario of scenarios.length ? scenarios : ['normal', 'slow-quit', 'startup-quit', 'stop-failure', 'update', 'update-recovery', ...(process.platform === 'darwin' ? ['shutdown'] : [])]) {
+  for (const scenario of scenarios.length ? scenarios : ['normal', 'ipc-persist', 'slow-quit', 'startup-quit', 'stop-failure', 'update', 'update-recovery', ...(process.platform === 'darwin' ? ['shutdown'] : [])]) {
     await verify(scenario);
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

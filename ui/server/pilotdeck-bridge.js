@@ -338,6 +338,7 @@ export function interactionReplayRequestToGatewayEvent(request) {
 
 function clearActiveTurnReplayPolling(state) {
     if (!state) return;
+    state.activeTurnReplayGeneration = (state.activeTurnReplayGeneration ?? 0) + 1;
     if (state.activeTurnReplayPollTimer) clearTimeout(state.activeTurnReplayPollTimer);
     state.activeTurnReplayPollTimer = null;
     state.activeTurnReplayPollPromise = null;
@@ -412,14 +413,16 @@ function scheduleActiveTurnReplayPolling(state, gateway, writer, provider) {
     if (state.activeTurnReplayGateway === gateway && state.activeTurnReplayPollTimer) return;
     clearActiveTurnReplayPolling(state);
     state.activeTurnReplayGateway = gateway;
+    const generation = state.activeTurnReplayGeneration;
 
     const poll = async () => {
-        if (state.activeTurnReplayGateway !== gateway) return;
+        if (state.activeTurnReplayGateway !== gateway || state.activeTurnReplayGeneration !== generation) return;
         try {
             const snapshot = await gateway.getActiveTurnSnapshot({
                 sessionKey: state.sessionKey,
                 includeEvents: true,
             });
+            if (state.activeTurnReplayGateway !== gateway || state.activeTurnReplayGeneration !== generation) return;
             if (!snapshot?.active) {
                 if (snapshot?.terminal === true) {
                     applyActiveTurnSnapshotReplay(
@@ -443,13 +446,14 @@ function scheduleActiveTurnReplayPolling(state, gateway, writer, provider) {
                 state.activeTurnReplayRequestIds ?? new Set(),
             );
         } catch (error) { logUiServerCatch("ui/server/pilotdeck-bridge.js:442", error);
+            if (state.activeTurnReplayGateway !== gateway || state.activeTurnReplayGeneration !== generation) return;
             if (isGatewayUnavailableError(error)) {
                 resetGatewayConnection(gateway);
                 return;
             }
             console.warn('[pilotdeck-bridge] failed to replay active turn:', error?.message || error);
         }
-        if (state.activeTurnReplayGateway !== gateway) return;
+        if (state.activeTurnReplayGateway !== gateway || state.activeTurnReplayGeneration !== generation) return;
         const timer = setTimeout(() => {
             state.activeTurnReplayPollTimer = null;
             void poll();
@@ -2589,11 +2593,12 @@ export function resumeInputQueueState(
     provider = 'pilotdeck',
     { scheduleDispatch = scheduleQueuedDispatchAfterActivityCheck } = {},
 ) {
-    for (const item of state.inputQueue) {
-        if (item.status !== 'delivery_uncertain') continue;
-        item.status = 'queued';
-        delete item.deliveryKind;
-        delete item.deliveryRunId;
+    if (state.inputQueue.some((item) => item.status === 'delivery_uncertain')) {
+        return {
+            ok: false,
+            error: 'Delivery is still uncertain; refresh the queue before resuming.',
+            state: inputQueueSnapshot(state),
+        };
     }
     state.queuePaused = false;
     state.queuePauseReason = undefined;
@@ -3083,9 +3088,10 @@ function _formatPromptTitle(text) {
 }
 
 function lookupSessionTitle(sessionId, projectKey) {
-    if (_sessionTitleCache.has(sessionId)) return _sessionTitleCache.get(sessionId);
+    const cacheKey = JSON.stringify([projectKey ?? null, sessionId]);
+    if (_sessionTitleCache.has(cacheKey)) return _sessionTitleCache.get(cacheKey);
     const title = _readFirstPrompt(sessionId, projectKey);
-    _sessionTitleCache.set(sessionId, title);
+    if (title) _sessionTitleCache.set(cacheKey, title);
     return title;
 }
 
@@ -3151,25 +3157,24 @@ function _readFirstPrompt(sessionId, projectKey) {
 /**
  * Extract all user queries from a session's transcript JSONL file.
  * Returns up to `limit` trimmed strings (truncated at 120 chars).
- * Cache is invalidated when the transcript file changes (mtime check).
+ * Cache follows the metadata of every possible transcript source.
  */
 const _userQueriesCache = new Map();
 
 function extractUserQueries(sessionId, projectKey, limit = 20) {
-    const cacheKey = `${sessionId}::${projectKey || ''}`;
+    const cacheKey = JSON.stringify([sessionId, projectKey ?? null, limit]);
+    const revision = _getTranscriptRevision(sessionId, projectKey);
     const cached = _userQueriesCache.get(cacheKey);
-    if (cached) {
-        const currentMtime = _getTranscriptMtime(sessionId, projectKey);
-        if (currentMtime && currentMtime === cached.mtime) return cached.queries;
-    }
+    if (revision !== null && cached?.revision === revision) return cached.queries;
 
     const queries = _readUserQueriesFromTranscript(sessionId, projectKey, limit);
-    const mtime = _getTranscriptMtime(sessionId, projectKey);
-    _userQueriesCache.set(cacheKey, { queries, mtime });
+    if (revision !== null && revision === _getTranscriptRevision(sessionId, projectKey)) {
+        _userQueriesCache.set(cacheKey, { queries, revision });
+    } else _userQueriesCache.delete(cacheKey);
     return queries;
 }
 
-function _getTranscriptMtime(sessionId, projectKey) {
+function _getTranscriptRevision(sessionId, projectKey) {
     const pilotHome = GENERAL_HOME;
     const safeId = sanitizeSessionIdForPath(sessionId);
     const fileVariants = safeId === sessionId ? [sessionId] : [safeId, sessionId];
@@ -3178,6 +3183,10 @@ function _getTranscriptMtime(sessionId, projectKey) {
         for (const id of fileVariants) {
             candidates.push(path.join(pilotHome, 'projects', createProjectId(projectKey), 'chats', `${id}.jsonl`));
         }
+    }
+    for (const id of fileVariants) {
+        const generalChatPath = path.join(pilotHome, 'projects', createProjectId(pilotHome), 'chats', `${id}.jsonl`);
+        if (!candidates.includes(generalChatPath)) candidates.push(generalChatPath);
     }
     try {
         const projectsDir = path.join(pilotHome, 'projects');
@@ -3191,13 +3200,17 @@ function _getTranscriptMtime(sessionId, projectKey) {
         }
     } catch (__pilotdeckCaught) {
       logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3158", __pilotdeckCaught); /* ignore */ }
+    // Readers may skip an empty selected transcript and use a fallback. Track
+    // every candidate so that replacement or fallback changes invalidate it.
+    const revisions = [];
     for (const filePath of candidates) {
         try {
-            return fs.statSync(filePath).mtimeMs;
+            const stats = fs.statSync(filePath, { bigint: true });
+            revisions.push([filePath, ...[stats.dev, stats.ino, stats.size, stats.mtimeNs, stats.ctimeNs].map(String)]);
         } catch (__pilotdeckCaught) {
       logUiServerCatch("ui.ui/server/pilotdeck-bridge.js:3162", __pilotdeckCaught); /* next */ }
     }
-    return null;
+    return revisions.length ? JSON.stringify(revisions) : null;
 }
 
 function _readUserQueriesFromTranscript(sessionId, projectKey, limit) {
@@ -3269,16 +3282,15 @@ function _readUserQueriesFromTranscript(sessionId, projectKey, limit) {
 const _toolSequenceCache = new Map();
 
 function _extractToolSequence(sessionId, projectKey) {
-    const cacheKey = `${sessionId}::${projectKey || ''}::tools`;
+    const cacheKey = JSON.stringify([sessionId, projectKey ?? null]);
+    const revision = _getTranscriptRevision(sessionId, projectKey);
     const cached = _toolSequenceCache.get(cacheKey);
-    if (cached) {
-        const currentMtime = _getTranscriptMtime(sessionId, projectKey);
-        if (currentMtime && currentMtime === cached.mtime) return cached.result;
-    }
+    if (revision !== null && cached?.revision === revision) return cached.result;
 
     const result = _readToolSequenceFromTranscript(sessionId, projectKey);
-    const mtime = _getTranscriptMtime(sessionId, projectKey);
-    _toolSequenceCache.set(cacheKey, { result, mtime });
+    if (revision !== null && revision === _getTranscriptRevision(sessionId, projectKey)) {
+        _toolSequenceCache.set(cacheKey, { result, revision });
+    } else _toolSequenceCache.delete(cacheKey);
     return result;
 }
 
@@ -3361,15 +3373,14 @@ function _readToolSequenceFromTranscript(sessionId, projectKey) {
 const _subagentPromptCache = new Map();
 
 function _extractSubagentPrompts(sessionId, projectKey) {
-    const cacheKey = `${sessionId}::${projectKey || ''}::subprompts`;
+    const cacheKey = JSON.stringify([sessionId, projectKey ?? null]);
+    const revision = _getTranscriptRevision(sessionId, projectKey);
     const cached = _subagentPromptCache.get(cacheKey);
-    if (cached) {
-        const currentMtime = _getTranscriptMtime(sessionId, projectKey);
-        if (currentMtime && currentMtime === cached.mtime) return cached.result;
-    }
+    if (revision !== null && cached?.revision === revision) return cached.result;
     const result = _readSubagentPromptsFromTranscript(sessionId, projectKey);
-    const mtime = _getTranscriptMtime(sessionId, projectKey);
-    _subagentPromptCache.set(cacheKey, { result, mtime });
+    if (revision !== null && revision === _getTranscriptRevision(sessionId, projectKey)) {
+        _subagentPromptCache.set(cacheKey, { result, revision });
+    } else _subagentPromptCache.delete(cacheKey);
     return result;
 }
 

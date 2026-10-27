@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
+import { EventEmitter } from 'node:events';
 const source = fs.readFileSync(new URL('../src/filePicker.ts', import.meta.url), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { esModuleInterop: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 function load(pathApi = path) {
@@ -23,7 +24,7 @@ const { normalizeFilePickerRequest, filePickerOptions, createFilePicker, assignS
 const request = { inputId: 'picker-1', accept: 'image/png,image/jpeg,image/webp', multiple: false, directory: false };
 const defaults = { images: path.resolve('Images'), files: path.resolve('Downloads'), directory: path.resolve('Home') };
 const photos = [path.resolve('Photos', 'one.png'), path.resolve('Photos', 'two.png')];
-const owner = { isDestroyed: () => false };
+const owner = { isDestroyed: () => false, webContents: new EventEmitter() };
 test('picker validates identifiers and uses explicit filters without registry discovery', () => {
   assert.throws(() => normalizeFilePickerRequest({ ...request, inputId: '"] script' }));
   assert.throws(() => normalizeFilePickerRequest({ ...request, accept: 'a'.repeat(4097) }));
@@ -105,10 +106,10 @@ test('native File assignment emits a private DOM operation and cleans up only it
   const debuggerApi = { isAttached: () => attached, attach: () => { attached = true; }, detach: () => { attached = false; },
     sendCommand: async (method, params) => { calls.push({ method, params }); return method === 'DOM.performSearch' ? { searchId: 's', resultCount: 1 } : method === 'DOM.getSearchResults' ? { nodeIds: [12] } : {}; },
   };
-  await assignSelectedFiles({ webContents: { debugger: debuggerApi } }, request.inputId, ['C:\\one.png']);
+  await assignSelectedFiles({ isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { debugger: debuggerApi }) }, request.inputId, ['C:\\one.png']);
   assert.equal(attached, false);
   assert.deepEqual(calls.find(c => c.method === 'DOM.setFileInputFiles').params, { nodeId: 12, files: ['C:\\one.png'] });
   attached = true;
-  await assignSelectedFiles({ webContents: { debugger: debuggerApi } }, request.inputId, ['C:\\two.png']);
+  await assignSelectedFiles({ isDestroyed: () => false, webContents: Object.assign(new EventEmitter(), { debugger: debuggerApi }) }, request.inputId, ['C:\\two.png']);
   assert.equal(attached, true);
 });

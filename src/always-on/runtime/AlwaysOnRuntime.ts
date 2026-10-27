@@ -2,6 +2,8 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { randomUUID } from "node:crypto";
 import { domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
+import { bindDomainGatewayAssembly, combineDomainModuleAssemblySnapshots, domainModuleAssemblySnapshot,
+  type DomainDependency, type DomainModuleAssemblySnapshot } from "../../agent/runtime/DomainModuleAssembly.js";
 import { resolve } from "node:path";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
 import {
@@ -10,6 +12,7 @@ import {
   type SessionTranscriptReaderPort,
 } from "../../session/index.js";
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
+import { bindNativeAutomationStorageAssembly, readNativeAutomationDependencyAssembly } from './NativeAutomationStorageAssembly.js';
 import { DEFAULT_SNAPSHOT_MAX_BYTES, type AlwaysOnConfig } from "../config/parseAlwaysOnConfig.js";
 import type { AlwaysOnPaths } from "../storage/AlwaysOnPaths.js";
 import {
@@ -60,6 +63,7 @@ export type AlwaysOnRuntimeLogger = {
 };
 
 export type CreateAlwaysOnRuntimeOptions = {
+  moduleAssembly?: DomainModuleAssemblySnapshot;
   entityObservationSink?: RuntimeObservationSink;
   config: AlwaysOnConfig;
   pilotHome: string;
@@ -136,6 +140,9 @@ type ActiveControlRun = {
  */
 export class AlwaysOnRuntime implements AlwaysOnControlPort {
   readonly moduleAssembly;
+  private readonly assemblyDependencies: readonly DomainDependency[];
+  private readonly storageAssembly: DomainModuleAssemblySnapshot;
+  private gatewayAssembly?: DomainModuleAssemblySnapshot;
   readonly config: AlwaysOnConfig;
   readonly projectKey: string;
   readonly paths: AlwaysOnPaths;
@@ -168,14 +175,25 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
   private stopping = false;
   private stopPromise?: Promise<void>;
   private readonly activeControlRuns = new Map<string, ActiveControlRun>();
+  private readonly pendingAbortRequests = new Set<Promise<AlwaysOnAbortResult>>();
 
   constructor(options: ResolvedAlwaysOnRuntimeOptions) {
     const provider = options.alwaysOnStorageProvider ?? createNativeAlwaysOnProjectStorageProvider();
+    const producers = combineDomainModuleAssemblySnapshots([
+      ...(options.moduleAssembly ? [options.moduleAssembly] : []),
+      ...(provider.getModuleAssemblySnapshot ? [provider.getModuleAssemblySnapshot()] : []),
+      ...readNativeAutomationDependencyAssembly({ port: 'SessionCatalogPort', value: options.sessionCatalog, methods: ['list'] }),
+      ...readNativeAutomationDependencyAssembly({ port: 'SessionTranscriptReaderPort', value: options.sessionTranscriptReader, methods: ['read', 'readUserPromptDigest'] }),
+    ]);
+    this.assemblyDependencies = [{ port: "AlwaysOnProjectStorageProvider", value: provider, methods: ["create"] },
+      { port: "SessionCatalogPort", value: options.sessionCatalog, methods: ["list"] },
+      { port: "SessionTranscriptReaderPort", value: options.sessionTranscriptReader, methods: ["read", "readUserPromptDigest"] }];
     this.moduleAssembly = domainModuleAssembly({ moduleId: "AlwaysOnControlPort", implementation: this, scope: { kind: "project", id: resolve(options.projectKey) }, methods: ["applyCycle", "rerunPlan", "abortRun", "start", "stop"],
-      dependencies: [{ port: "AlwaysOnProjectStorageProvider", value: provider, methods: ["create"] },
-        { port: "SessionCatalogPort", value: options.sessionCatalog, methods: ["list"] }, { port: "SessionTranscriptReaderPort", value: options.sessionTranscriptReader, methods: ["read", "readUserPromptDigest"] }],
+      dependencies: this.assemblyDependencies,
       state: [{ entity: "always-on", field: "plans/cycles/discovery", kind: "authority", source: "original project storage", revision: "run and cycle identity", persistenceOwner: "AlwaysOnProjectStorageProvider" }], entities: ["always-on.phase"],
       lifecycle: { activate: "bindAgentGateway then start", ready: "storage migration before scheduler", stopAccepting: "stopping guard", drain: "scheduler plus activeControlRuns", dispose: "original session overrides and contexts", rollback: "original provider acquisition ownership" } });
+    const consumer = bindNativeAutomationStorageAssembly(
+      domainModuleAssemblySnapshot(this.moduleAssembly, this, this.assemblyDependencies), [producers]);
     this.entityObservationSink = options.entityObservationSink;
     this.config = options.config;
     this.projectKey = resolve(options.projectKey);
@@ -194,6 +212,17 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     this.cycleStore = storage.cycleStore;
     this.reportStore = storage.reportStore;
     this.eventStore = storage.eventStore;
+    const resourceRecords = storage.moduleAssembly?.bindings.filter(binding => [storage.stateStore, storage.planStore,
+      storage.cycleStore, storage.reportStore, storage.eventStore].includes(binding.value as never)).map(binding => binding.record) ?? [];
+    const ownRecords = new Set(consumer.bindings.filter(binding => binding.value === this).map(binding => binding.record));
+    const retained = new Map(consumer.records.map(record => [record, ownRecords.has(record) && record.moduleId === 'AlwaysOnControlPort'
+      ? { ...record, requires: [...record.requires, ...resourceRecords.flatMap(resource => resource.provides.map(port => ({
+        providerId: resource.instanceId, port: port.port, version: port.version, methods: port.methods,
+      })))] } : record]));
+    this.storageAssembly = bindNativeAutomationStorageAssembly({ records: [...retained.values()], bindings: consumer.bindings.map(binding => ({
+      value: binding.value, record: retained.get(binding.record)!,
+    })) }, [producers, ...(storage.moduleAssembly ? [storage.moduleAssembly] : [])]);
+    this.moduleAssembly = this.storageAssembly.records;
     this.runContexts = options.runContexts ?? new AlwaysOnRunContextRegistry();
     this.leases = new ChannelLeaseRegistry(this.now);
     this.sessionOverrides = options.sessionOverrides ?? new SessionConfigOverrides();
@@ -233,6 +262,11 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     return [...this.tools];
   }
 
+  getModuleAssemblySnapshot(): DomainModuleAssemblySnapshot {
+    return combineDomainModuleAssemblySnapshots([this.storageAssembly,
+      ...(this.gatewayAssembly ? [this.gatewayAssembly] : [])]);
+  }
+
   getSessionOverrides(): SessionConfigOverrides {
     return this.sessionOverrides;
   }
@@ -247,14 +281,18 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
 
   bindAgentGateway(
     agentGateway: AlwaysOnAgentGatewayPort,
-    hooks?: { isSessionInFlight?: () => boolean },
+    hooks?: { isSessionInFlight?: () => boolean; moduleAssembly?: DomainModuleAssemblySnapshot },
   ): void {
-    domainModuleAssembly({ moduleId: "AlwaysOnAgentGatewayBinding", implementation: this, scope: { kind: "project", id: this.projectKey }, methods: ["bindAgentGateway"],
+    const records = domainModuleAssembly({ moduleId: "AlwaysOnAgentGatewayBinding", implementation: this, scope: { kind: "project", id: this.projectKey }, methods: ["bindAgentGateway"],
       dependencies: [{ port: "AlwaysOnAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }], state: [], entities: [],
       lifecycle: { activate: "bind once", ready: "gateway methods checked before scheduler", stopAccepting: "runtime.stop", drain: "original control run promises", dispose: "gateway borrowed", rollback: "no assignment before validation" } });
     if (this.agentGateway) {
       throw new Error("AlwaysOnRuntime.bindAgentGateway already called.");
     }
+    const gatewayAssembly = bindDomainGatewayAssembly(records, this,
+      { port: "AlwaysOnAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }, hooks?.moduleAssembly);
+    combineDomainModuleAssemblySnapshots([this.getModuleAssemblySnapshot(), gatewayAssembly]);
+    this.gatewayAssembly = gatewayAssembly;
     this.agentGateway = agentGateway;
     const isSessionInFlight = hooks?.isSessionInFlight ?? this.isSessionInFlight;
     this.fire = new DiscoveryFire({
@@ -304,6 +342,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
 
   async start(): Promise<void> {
     if (this.stopping) throw new Error("Always-On runtime is draining.");
+    this.getModuleAssemblySnapshot();
     if (!this.scheduler) {
       throw new Error("AlwaysOnRuntime.start called before bindGateway.");
     }
@@ -311,12 +350,21 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     this.logger.info("always-on runtime started", { projectKey: this.projectKey });
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.stopping = true;
+    // Settlement handlers remove active entries, so retain cutoff obligations before scheduler drain.
+    const admittedControls = [...this.activeControlRuns.values()].map((run) => run.promise);
+    const admittedAborts = [...this.pendingAbortRequests];
     this.stopPromise = (async () => {
-      await this.scheduler?.stop();
-      await Promise.allSettled([...this.activeControlRuns.values()].map((run) => run.promise));
+      const obligations = await Promise.allSettled([
+        (async () => { await this.scheduler?.stop(); })(),
+        ...admittedControls,
+        ...admittedAborts,
+      ]);
+      const events = await Promise.allSettled([(async () => { await this.fire?.drainEvents(); })()]);
+      const errors = [...obligations, ...events].filter((result): result is PromiseRejectedResult => result.status === "rejected").map(result => result.reason);
+      if (errors.length) throw new AggregateError(errors, "Always-On controls failed to settle.");
       this.scheduler = undefined;
       this.fire = undefined;
       for (const context of this.runContexts.list()) {
@@ -349,6 +397,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
   }
 
   async applyCycle(input: AlwaysOnApplyInput): Promise<AlwaysOnApplyResult> {
+    const command = { projectKey: input.projectKey, projectName: input.projectName, workCycleId: input.workCycleId };
     const fire = this.fire;
     if (!fire || this.stopping) {
       return { sessionKey: "", error: { code: "not_ready", message: "AlwaysOnRuntime.bindGateway not called" } };
@@ -358,73 +407,94 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
       runId,
       sessionKeys: [DiscoveryFire.deriveApplySessionKey(this.projectKey, runId)],
     }, (async () => {
-      const cycle = await this.cycleStore.getRecord(input.workCycleId);
+      const cycle = await this.cycleStore.getRecord(command.workCycleId);
       if (!cycle) {
-        return { sessionKey: "", error: { code: "cycle_not_found", message: `Work cycle ${input.workCycleId} not found` } };
+        return { sessionKey: "", error: { code: "cycle_not_found", message: `Work cycle ${command.workCycleId} not found` } };
       }
+
+      if (!cycle.workspace?.cwd) return { sessionKey: "", error: {
+        code: "missing_workspace", message: "Cycle has no associated workspace to apply",
+      } };
 
       const planIndex = await this.planStore.readIndex();
       const cyclePlans = planIndex.plans
         .filter((p) => cycle.planIds.includes(p.id))
         .map((p) => ({ id: p.id, title: p.title }));
 
-      const result = await fire.runApplyPhase({
-        runId,
-        cycle,
-        plans: cyclePlans,
-        projectName: input.projectName,
-        projectRoot: input.projectKey,
-      });
+      try {
+        const result = await fire.runApplyPhase({
+          runId,
+          cycle,
+          plans: cyclePlans,
+          projectName: command.projectName,
+          projectRoot: command.projectKey,
+        });
 
-      return { sessionKey: result.sessionKey, error: result.error };
+        return { sessionKey: result.sessionKey, error: result.error };
+      } finally { await fire.drainEvents(); }
     })());
   }
 
   async abortRun(input: AlwaysOnAbortInput): Promise<AlwaysOnAbortResult> {
+    // Capture the admitted command before any validation or asynchronous work.
+    // Callers may reuse/mutate their input object while the abort is pending.
+    const command = {
+      projectKey: input.projectKey,
+      sessionKey: input.sessionKey,
+      reason: input.reason,
+    };
     const gateway = this.agentGateway;
     if (!gateway || !this.fire || this.stopping) {
       return {
         aborted: false,
-        sessionKey: input.sessionKey,
+        sessionKey: command.sessionKey,
         error: { code: "not_ready", message: "AlwaysOnRuntime.bindGateway not called" },
       };
     }
 
-    const context = this.runContexts.get(input.sessionKey);
-    const controlRun = [...this.activeControlRuns.values()].find((run) => run.sessionKeys.has(input.sessionKey));
+    const context = this.runContexts.get(command.sessionKey);
+    const controlRun = [...this.activeControlRuns.values()].find((run) => run.sessionKeys.has(command.sessionKey));
     if (context?.projectKey !== this.projectKey && !controlRun) {
       return {
         aborted: false,
-        sessionKey: input.sessionKey,
+        sessionKey: command.sessionKey,
         error: { code: "session_not_active", message: "No active Always-On run owns this session." },
       };
     }
 
     const runId = context?.runId ?? controlRun?.runId;
     const phase = context?.kind === "execution" ? "execute" : context?.kind
-      ?? (runId && input.sessionKey === DiscoveryFire.deriveApplySessionKey(this.projectKey, runId) ? "apply"
-        : runId && input.sessionKey === DiscoveryFire.deriveWorkspaceSessionKey(this.projectKey, runId) ? "workspace"
-          : runId && input.sessionKey === DiscoveryFire.deriveExecutionSessionKey(this.projectKey, runId) ? "execute"
-            : runId && input.sessionKey === DiscoveryFire.deriveReportSessionKey(this.projectKey, runId) ? "report" : undefined);
-    try {
-      await gateway.abortTurn({
-        sessionKey: input.sessionKey,
-        ...(runId && phase ? { runId: `${runId}.${phase}` } : runId ? { runId } : {}),
-        reason: input.reason ?? "always-on/abort_requested",
-      });
-      return { aborted: true, sessionKey: input.sessionKey, ...(runId ? { runId } : {}) };
-    } catch (error) {
-      logCaughtError("src/always-on/runtime/AlwaysOnRuntime.ts:393 AlwaysOnRuntime.abortRun", error, { runId: runId, sessionKey: input.sessionKey, projectKey: input.projectKey }, { logger: this.logger });
-      return {
-        aborted: false,
-        sessionKey: input.sessionKey,
-        ...(runId ? { runId } : {}),
-        error: {
-          code: "abort_failed",
-          message: error instanceof Error ? error.message : String(error),
-        },
-      };
-    }
+      ?? (runId && command.sessionKey === DiscoveryFire.deriveApplySessionKey(this.projectKey, runId) ? "apply"
+        : runId && command.sessionKey === DiscoveryFire.deriveWorkspaceSessionKey(this.projectKey, runId) ? "workspace"
+          : runId && command.sessionKey === DiscoveryFire.deriveExecutionSessionKey(this.projectKey, runId) ? "execute"
+            : runId && command.sessionKey === DiscoveryFire.deriveReportSessionKey(this.projectKey, runId) ? "report" : undefined);
+    const abort = Promise.resolve().then(async (): Promise<AlwaysOnAbortResult> => {
+      try {
+        await gateway.abortTurn({
+          sessionKey: command.sessionKey,
+          ...(runId && phase ? { runId: `${runId}.${phase}` } : runId ? { runId } : {}),
+          reason: command.reason ?? "always-on/abort_requested",
+        });
+        return { aborted: true, sessionKey: command.sessionKey, ...(runId ? { runId } : {}) };
+      } catch (error) {
+        logCaughtError("src/always-on/runtime/AlwaysOnRuntime.ts:393 AlwaysOnRuntime.abortRun", error, { runId: runId, sessionKey: command.sessionKey, projectKey: command.projectKey }, { logger: this.logger });
+        return {
+          aborted: false,
+          sessionKey: command.sessionKey,
+          ...(runId ? { runId } : {}),
+          error: {
+            code: "abort_failed",
+            message: error instanceof Error ? error.message : String(error),
+          },
+        };
+      }
+    });
+    this.pendingAbortRequests.add(abort);
+    void abort.then(
+      () => this.pendingAbortRequests.delete(abort),
+      () => this.pendingAbortRequests.delete(abort),
+    );
+    return abort;
   }
 
   private trackControlRun<T>(

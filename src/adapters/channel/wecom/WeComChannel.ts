@@ -279,27 +279,31 @@ export class WeComChannel implements ChannelAdapter {
 
   private async connectWs(): Promise<void> {
     await this.cleanupWs();
-    this.ws = new this.webSocketCtor(this.wsUrl);
+    const socket = new this.webSocketCtor(this.wsUrl);
+    this.ws = socket;
 
     await new Promise<void>((resolve, reject) => {
       const t = setTimeout(() => reject(new Error("WeCom WebSocket connect timeout")), CONNECT_TIMEOUT_MS);
-      this.ws.once("open", () => {
+      socket.once("open", () => {
         clearTimeout(t);
         resolve();
       });
-      this.ws.once("error", (err: unknown) => {
+      socket.once("error", (err: unknown) => {
         clearTimeout(t);
         reject(err);
       });
     });
 
-    this.ws.on("message", (data: any) => {
+    if (this.ws !== socket) throw new Error("WeCom connection superseded");
+    socket.on("message", (data: any) => {
+      if (this.ws !== socket) return;
       void this.onSocketData(data.toString()).catch((e: unknown) => {
         logCaughtError("adapters/channel/wecom/WeComChannel.WeComChannel.connectWs:295", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
       });
     });
-    this.ws.on("close", () => {
+    socket.on("close", () => {
+      if (this.ws !== socket) return;
       this.stopHeartbeat();
       this.failPending(new Error("WeCom connection interrupted"));
       if (!this.intentionalStop) {
@@ -307,7 +311,8 @@ export class WeComChannel implements ChannelAdapter {
         this.scheduleReconnect();
       }
     });
-    this.ws.on("error", (err: unknown) => {
+    socket.on("error", (err: unknown) => {
+      if (this.ws !== socket) return;
       this.logger?.error?.(`wecom: WebSocket error: ${err}`);
     });
 
@@ -320,6 +325,7 @@ export class WeComChannel implements ChannelAdapter {
     });
 
     const auth = await authPromise;
+    if (this.ws !== socket) throw new Error("WeCom connection superseded");
     const body = (auth as { body?: { errcode?: number; errmsg?: string } }).body;
     const errcode = body?.errcode ?? (auth as { errcode?: number }).errcode;
     if (errcode != null && errcode !== 0) {
@@ -679,8 +685,11 @@ export class WeComChannel implements ChannelAdapter {
   }
 
   private enqueueTextBatch(batch: WeComTextBatch): void {
+    const logger = this.logger;
     if (this.textBatchDelayMs <= 0) {
-      void this.dispatchTextMessage(batch);
+      void this.dispatchTextMessage(batch).catch(error => {
+        logCaughtError("adapters/channel/wecom/WeComChannel.textBatchDispatch", error, "error", {}, logger);
+      });
       return;
     }
 
@@ -702,7 +711,9 @@ export class WeComChannel implements ChannelAdapter {
     const timer = setTimeout(() => {
       if (this.pendingTextBatchTimers.get(batch.interactionKey) !== timer) return;
       this.pendingTextBatchTimers.delete(batch.interactionKey);
-      void this.flushTextBatch(batch.interactionKey);
+      void this.flushTextBatch(batch.interactionKey).catch(error => {
+        logCaughtError("adapters/channel/wecom/WeComChannel.textBatchDispatch", error, "error", {}, logger);
+      });
     }, delay);
     timer.unref?.();
     this.pendingTextBatchTimers.set(batch.interactionKey, timer);

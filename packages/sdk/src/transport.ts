@@ -141,29 +141,32 @@ export class GatewayTransport {
     }
     socket.send(JSON.stringify({ type: "hello", protocolVersion: this.options.protocolVersion ?? PILOTDECK_GATEWAY_PROTOCOL_VERSION, clientName: this.options.clientName ?? "sdk", clientVersion: this.options.clientVersion ?? "0.1.0", token: this.options.token }));
     const hello = await new Promise<WireHelloOk>((resolve, reject) => {
+      let settled = false;
+      let pollTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => { settled = true; clearTimeout(timer); clearTimeout(pollTimer); this.helloReject = undefined; };
       const timer = setTimeout(() => {
-        this.helloReject = undefined;
+        cleanup();
+        if (this.socket === socket) this.socket = undefined;
+        socket.close();
         reject(new PilotDeckError({ code: "timeout", message: "Gateway hello timed out.", retryable: true }));
       }, this.options.connectTimeoutMs ?? 10_000);
       this.helloReject = (error) => {
-        clearTimeout(timer);
-        this.helloReject = undefined;
+        cleanup();
         reject(error);
       };
       const poll = () => {
+        if (settled) return;
         if (this.hello) {
-          clearTimeout(timer);
-          this.helloReject = undefined;
+          cleanup();
           resolve(this.hello);
           return;
         }
-        if (!this.socket) {
-          clearTimeout(timer);
-          this.helloReject = undefined;
+        if (this.socket !== socket) {
+          cleanup();
           reject(new PilotDeckError({ code: "transport_error", message: "Gateway disconnected during hello.", retryable: true }));
           return;
         }
-        setTimeout(poll, 10);
+        pollTimer = setTimeout(poll, 10);
       };
       poll();
     });
@@ -184,7 +187,10 @@ export class GatewayTransport {
 
   stream(method: string, params: unknown): AsyncIterable<PilotDeckMessage> {
     const id = randomUUID();
-    const queue = new AsyncEventQueue<PilotDeckMessage>();
+    const queue = new AsyncEventQueue<PilotDeckMessage>(() => {
+      this.streams.delete(id);
+      this.lastSeq.delete(id);
+    });
     this.streams.set(id, queue);
     this.lastSeq.set(id, -1);
     try { this.send({ type: "request", id, method, params }); }
@@ -368,8 +374,21 @@ export class AsyncEventQueue<T> implements AsyncIterable<T> {
   private readonly waiters: Array<{ resolve: (result: IteratorResult<T>) => void; reject: (error: Error) => void }> = [];
   private closed = false;
   private error?: Error;
-  push(value: T): void { const waiter = this.waiters.shift(); if (waiter) waiter.resolve({ done: false, value }); else this.values.push(value); }
+  constructor(private readonly onAbandon?: () => void) {}
+  push(value: T): void { if (this.closed) return; const waiter = this.waiters.shift(); if (waiter) waiter.resolve({ done: false, value }); else this.values.push(value); }
   close(): void { this.closed = true; while (this.waiters.length) this.waiters.shift()!.resolve({ done: true, value: undefined as never }); }
   fail(error: Error): void { this.error = error; this.closed = true; while (this.waiters.length) this.waiters.shift()!.reject(error); }
-  [Symbol.asyncIterator](): AsyncIterator<T> { return { next: () => { if (this.values.length) return Promise.resolve({ done: false, value: this.values.shift()! }); if (this.error) return Promise.reject(this.error); if (this.closed) return Promise.resolve({ done: true, value: undefined as never }); return new Promise((resolve, reject) => this.waiters.push({ resolve, reject })); } }; }
+  [Symbol.asyncIterator](): AsyncIterator<T> {
+    const abandon = (): void => { this.values.length = 0; this.error = undefined; this.close(); this.onAbandon?.(); };
+    return {
+      next: () => {
+        if (this.values.length) return Promise.resolve({ done: false, value: this.values.shift()! });
+        if (this.error) return Promise.reject(this.error);
+        if (this.closed) return Promise.resolve({ done: true, value: undefined as never });
+        return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
+      },
+      return: async () => { abandon(); return { done: true, value: undefined as never }; },
+      throw: async error => { abandon(); throw error; },
+    };
+  }
 }

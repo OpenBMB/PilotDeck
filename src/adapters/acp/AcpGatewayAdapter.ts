@@ -71,6 +71,7 @@ export class AcpGatewayAdapter {
   private initialized = false;
   private closed = false;
   private readonly preparing = new Set<Promise<unknown>>();
+  private readonly loadingSessions = new Set<string>();
   private readonly bindings = new Map<string, Binding>();
   private disposal?: Promise<void>;
   private readonly options: Options;
@@ -115,34 +116,39 @@ export class AcpGatewayAdapter {
     this.requireReady();
     const load = this.options.loadSession;
     if (!load) throw failure("CAPABILITY_UNAVAILABLE", "Session loading is unavailable");
-    if (typeof input.sessionId !== "string" || !input.sessionId.trim() || typeof input.cwd !== "string" || !isAbsolute(input.cwd)) {
+    const sessionId = input.sessionId;
+    const cwd = input.cwd;
+    if (typeof sessionId !== "string" || !sessionId.trim() || typeof cwd !== "string" || !isAbsolute(cwd)) {
       throw failure("INVALID_PARAMS", "A saved session identity and absolute cwd are required");
     }
-    if (this.bindings.has(input.sessionId)) throw failure("SESSION_BUSY", "Session is already bound to this connection");
+    if (this.bindings.has(sessionId) || this.loadingSessions.has(sessionId)) {
+      throw failure("SESSION_BUSY", "Session is already bound or loading on this connection");
+    }
     if (this.bindings.size + this.preparing.size >= 128) throw failure("CAPACITY_EXCEEDED", "Connection session limit reached");
     const servers = parseServers(input.mcpServers);
+    this.loadingSessions.add(sessionId);
     const preparation = Promise.resolve().then(async () => {
-      const prepared = await load({ sessionKey: input.sessionId, projectKey: this.options.projectKey,
-        workspaceCwd: input.cwd, channelKey: "api_server", servers });
+      const prepared = await load({ sessionKey: sessionId, projectKey: this.options.projectKey,
+        workspaceCwd: cwd, channelKey: "api_server", servers });
       try {
-        if (prepared.sessionKey !== input.sessionId) throw failure("result_unknown", "Load returned a different session identity");
+        if (prepared.sessionKey !== sessionId) throw failure("result_unknown", "Load returned a different session identity");
         if (this.closed) throw failure("INVALID_STATE", "Connection closed during session loading");
         for (const update of projectAcpHistory(prepared.messages)) {
-          await this.options.sendUpdate({ sessionId: input.sessionId, update });
+          await this.options.sendUpdate({ sessionId, update });
           if (this.closed) throw failure("INVALID_STATE", "Connection closed during history delivery");
         }
-        this.bindings.set(input.sessionId, { cwd: input.cwd, permissionPrompt: prepared.permissionPrompt?.available === true });
-        this.observe(input.sessionId, "load", "confirmed");
+        this.bindings.set(sessionId, { cwd, permissionPrompt: prepared.permissionPrompt?.available === true });
+        this.observe(sessionId, "load", "confirmed");
       } catch (error) {
-        logCaughtError("acp.load.rollback", error, "warn", { sessionId: input.sessionId });
-        try { await this.options.gateway.closeSession({ sessionKey: input.sessionId, reason: "acp_load_failed" }); }
+        logCaughtError("acp.load.rollback", error, "warn", { sessionId });
+        try { await this.options.gateway.closeSession({ sessionKey: sessionId, reason: "acp_load_failed" }); }
         catch (cleanup) { throw failure("result_unknown", "Session load cleanup failed", new AggregateError([error, cleanup])); }
         throw error;
       }
     });
     this.preparing.add(preparation);
     try { await preparation; return {}; }
-    finally { this.preparing.delete(preparation); }
+    finally { this.preparing.delete(preparation); this.loadingSessions.delete(sessionId); }
   }
 
   private async admitSession(input: { cwd: string; mcpServers: unknown; additionalDirectories?: string[] }): Promise<{ sessionId: string }> {

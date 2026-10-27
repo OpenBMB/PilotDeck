@@ -35,6 +35,7 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
   private closePromise?: Promise<void>;
   private endpoint?: StreamableConfig;
   private readonly activeCalls = new Set<AbortController>();
+  private readonly activeHandlers = new Set<Promise<void>>();
   private readonly timeoutMs?: number;
 
   constructor(options: PilotDeckMcpServerOptions) {
@@ -84,18 +85,18 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    for (const controller of this.activeCalls) controller.abort();
     const starting = this.startPromise;
-    const closing = (async () => {
+    const closing = Promise.resolve().then(async () => {
+      for (const controller of this.activeCalls) controller.abort();
       await starting?.catch((caughtError: unknown) => { logCaughtError("mcp-server.PilotDeckMcpServerImpl.close.closing:87", caughtError, "debug", {}); return undefined; });
       const server = this.httpServer;
       this.httpServer = undefined;
       this.endpoint = undefined;
       this.startPromise = undefined;
       for (const controller of this.activeCalls) controller.abort();
-      this.activeCalls.clear();
       await closeHttpServer(server);
-    })();
+      await Promise.allSettled([...this.activeHandlers]);
+    });
     this.closePromise = closing;
     void closing.then(
       () => { if (this.closePromise === closing) this.closePromise = undefined; },
@@ -173,6 +174,7 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
       })),
     }));
     protocol.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
+      if (this.closePromise) return errorResult("SDK MCP endpoint is closing.");
       const tool = this.tools.find((candidate) => candidate.name === request.params.name);
       if (!tool) {
         return errorResult(`Unknown SDK MCP tool: ${request.params.name}`);
@@ -182,10 +184,16 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
       const onAbort = () => controller.abort();
       extra.signal.addEventListener("abort", onAbort, { once: true });
       try {
-        const invoke = tool.handler((request.params.arguments ?? {}) as never, {
+        // Track the original invocation even when its timeout response settles first.
+        const invoke = Promise.resolve().then(() => tool.handler((request.params.arguments ?? {}) as never, {
           signal: controller.signal,
           toolUseId: String(extra.requestId),
-        });
+        }));
+        const drained = invoke.then(
+          () => { this.activeCalls.delete(controller); this.activeHandlers.delete(drained); },
+          () => { this.activeCalls.delete(controller); this.activeHandlers.delete(drained); },
+        );
+        this.activeHandlers.add(drained);
         const result = this.timeoutMs === undefined
           ? await invoke
           : await withTimeout(invoke, this.timeoutMs, () => {
@@ -198,7 +206,6 @@ export class PilotDeckMcpServerImpl implements PilotDeckMcpServer {
         return errorResult(cause instanceof Error ? cause.message : String(cause));
       } finally {
         extra.signal.removeEventListener("abort", onAbort);
-        this.activeCalls.delete(controller);
       }
     });
     return protocol;

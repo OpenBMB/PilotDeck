@@ -22,7 +22,7 @@ test("tool-result artifact store writes a large result below its selected root",
     text: "result payload",
   });
 
-  assert.equal(path, join(root, "session-1", "turn-1", "tool-call.txt"));
+  assert.equal(path, join(root, "~730065007300730069006f006e002f003100", "~7400750072006e003a003100", "~74006f006f006c002000630061006c006c00.txt"));
   assert.equal(await readEventually(path!), "result payload");
   assert.equal(store.persist({
     sessionId: "session-1",
@@ -61,6 +61,7 @@ test("InProcessGateway honors toolResultsDir for a streamed tool result", async 
     createSession: () => fakeSession([toolResultEvent(largeOutput)]),
   });
   const gateway = new InProcessGateway(router, { toolResultsDir: root });
+  t.after(async () => { await gateway.disposeAsync(); await router.shutdown(); });
   const events = [];
   for await (const event of gateway.submitTurn({
     sessionKey: "session-1",
@@ -94,6 +95,7 @@ function toolResultEvent(text: string): AgentEvent {
 
 function fakeSession(events: AgentEvent[]): AgentSession {
   return {
+    sessionId: "session-1",
     async *submit() {
       yield { type: "turn_started", sessionId: "session-1", turnId: "turn-1" };
       for (const event of events) yield event;

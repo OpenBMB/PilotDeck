@@ -1,4 +1,5 @@
 import { logCaughtError } from "../../../composition/catchLogging.js";
+import { relative, resolve } from "node:path";
 import { resolvePluginDirectories } from "../discovery/PluginDirectoryResolver.js";
 import {
   discoverPluginPaths,
@@ -13,7 +14,12 @@ import {
 import { loadPluginHooks } from "../loading/PluginHookLoader.js";
 import type { LoadedPluginCommand } from "../loading/PluginCommandLoader.js";
 import type { PilotDeckLoadedPlugin } from "../protocol/plugin.js";
-import { PluginRegistry, type PluginRegistryLease } from "./PluginRegistry.js";
+import {
+  PluginRegistry,
+  type PluginDeletionOutcome,
+  type PluginDeletionResult,
+  type PluginRegistryLease,
+} from "./PluginRegistry.js";
 import { truncateMcpInstructionString } from "./truncateMcpString.js";
 import type { PilotDeckHooksSettings } from "../../hooks/protocol/settings.js";
 import type { PilotDeckToolDefinition } from "../../../tool/protocol/types.js";
@@ -50,7 +56,25 @@ export type PluginRuntimeOptions = {
   builtinSkillsRoot?: string;
   builtinPlugins?: PilotDeckLoadedPlugin[];
   builtinPluginsEnabled?: Record<string, boolean>;
+  /** Original host owner enrollment; parsers can be used independently without a runtime. */
+  contributionOwner?: PluginRuntimeContributionOwner;
 };
+
+export type PluginRuntimeContributionOwner = {
+  assertAdmission(input: { runtime: object; projectRoot: string; pilotHome: string }): void;
+};
+
+export type PluginDeletionOwnerBinding = Readonly<{
+  projectKey: string;
+  runtime: object;
+  pluginGeneration: number;
+}>;
+
+export type PluginDeletionOwner = Readonly<{
+  bindings: readonly PluginDeletionOwnerBinding[];
+  drain(): Promise<void>;
+  finish(outcome: PluginDeletionOutcome): Promise<void>;
+}>;
 
 export type PluginRefreshResult = {
   generation: number;
@@ -121,9 +145,15 @@ export type OutputStyleContribution = {
 
 /** Read-only contribution view over a fixed plugin generation. */
 export class PluginRuntimeView {
-  constructor(private readonly plugins: readonly PilotDeckLoadedPlugin[]) {}
+  constructor(private readonly plugins: readonly PilotDeckLoadedPlugin[], private readonly assertAdmission?: () => void) {
+    if (plugins.some(plugin => pluginResourceCallbacks(plugin).size > 0) && !assertAdmission) {
+      throw Object.assign(new Error("Executable plugin views require an enrolled contribution owner."), { code: "result_unknown" });
+    }
+    assertAdmission?.();
+  }
 
   snapshot(): PilotDeckLoadedPlugin[] {
+    this.assertAdmission?.();
     return [...this.plugins];
   }
 
@@ -136,6 +166,7 @@ export class PluginRuntimeView {
   }
 
   snapshotContributions(): PluginContributionSnapshot {
+    this.assertAdmission?.();
     return createContributionSnapshot({ generation: 0, plugins: this.plugins });
   }
 
@@ -158,6 +189,7 @@ export class PluginRuntimeView {
   }
 
   lookupRouter(extensionId: string): PilotDeckCustomRouter | undefined {
+    this.assertAdmission?.();
     return collectPluginRouterContributions(this.plugins)
       .find((entry) => entry.contribution.id === extensionId)
       ?.contribution.createCustomRouter();
@@ -241,27 +273,168 @@ export class PluginRuntime {
   private readonly registry: PluginRegistry;
   private readonly outputStyleRegistry = new Map<string, OutputStyleContribution>();
   private refreshPromise?: Promise<PluginRefreshResult>;
+  private readonly pendingStyleReloads = new Set<Promise<{ changed: string[] }>>();
   private disposalPromise?: Promise<void>;
   private disposalRequested = false;
+  private readonly pendingDeletionFinishes = new Set<Promise<void>>();
+  private readonly pendingRebuildCleanup = new Map<PilotDeckLoadedPlugin, Promise<void>>();
 
   constructor(private readonly options: PluginRuntimeOptions) {
     this.registry = new PluginRegistry(options.observation);
   }
 
   snapshot(): PilotDeckLoadedPlugin[] {
+    if (this.registry.list().length > 0) this.assertOwnerAdmission();
     return this.registry.list();
   }
 
+  describeLoadedPlugins() {
+    return this.registry.list().map(plugin => ({
+      name: plugin.name, version: plugin.manifest.version, path: plugin.path, source: plugin.source,
+    }));
+  }
+
   createView(additional: readonly PilotDeckLoadedPlugin[] = []): PluginRuntimeView {
-    return new PluginRuntimeView([...this.registry.list(), ...additional]);
+    if (this.registry.list().length > 0 || additional.length > 0) this.assertOwnerAdmission();
+    const admittedAdditional = additional.filter((plugin) => !this.registry.isDeletionFenced({
+      name: plugin.name,
+      path: plugin.path,
+      source: plugin.source,
+    }));
+    const plugins = [...this.registry.list(), ...admittedAdditional];
+    return new PluginRuntimeView(plugins, plugins.length > 0 ? () => this.assertOwnerAdmission() : undefined);
   }
 
   get lifecycleState() {
+    if (this.disposalRequested && (this.registry.state !== "disposed" || this.pendingRebuildCleanup.size > 0)) return "draining";
     return this.registry.state;
   }
 
   get generation(): number {
     return this.registry.currentGeneration;
+  }
+
+  /**
+   * Create the owner-local deletion operation consumed by the Gateway/CLI
+   * barrier. `drain()` closes new contribution admission for the exact plugin
+   * path and waits for session/catalog leases plus that instance's disposer.
+   * The fence stays installed until `finish()` records the outer file/config
+   * commit or its explicit reconciliation outcome.
+   */
+  createPluginDeletionOwner(target: { pluginName: string; pluginPath: string }): PluginDeletionOwner {
+    const binding: PluginDeletionOwnerBinding = Object.freeze({
+      projectKey: this.options.projectRoot,
+      runtime: this,
+      pluginGeneration: this.registry.currentGeneration,
+    });
+    let result: PluginDeletionResult | undefined;
+    let pending: Promise<PluginDeletionResult> | undefined;
+    let rebuildCandidates: readonly PilotDeckLoadedPlugin[] = [];
+    const drain = async (): Promise<void> => {
+      if (!pending) {
+        rebuildCandidates = this.registry.findDeletionCandidates({ name: target.pluginName, path: target.pluginPath });
+        pending = this.registry.beginDeletion({ name: target.pluginName, path: target.pluginPath });
+        if (this.registry.isDeletionFenced({ name: target.pluginName, path: target.pluginPath })) {
+          this.revokeOutputStyles(target.pluginPath);
+        }
+      }
+      result ??= await pending;
+      if (result.status !== "authorized") {
+        throw Object.assign(new Error(result.reason), { code: result.status });
+      }
+    };
+    const finish = async (
+      outcome: PluginDeletionOutcome,
+    ): Promise<void> => {
+      await drain();
+      const deletionResult = result;
+      if (!deletionResult || deletionResult.status !== "authorized") throw new Error("Plugin deletion is not authorized.");
+      if (this.disposalRequested) throw new Error("Cannot finish plugin deletion; runtime disposal has started.");
+      const completion = deletionResult.authorization.finish(
+        outcome,
+        outcome === "cancelled" ? () => this.rebuildDeletionTarget(rebuildCandidates, target.pluginName, target.pluginPath) : undefined,
+      );
+      this.pendingDeletionFinishes.add(completion);
+      try { await completion; }
+      finally { this.pendingDeletionFinishes.delete(completion); }
+      if (outcome === "cancelled") this.syncOutputStylesFromRegistry();
+    };
+    return Object.freeze({ bindings: Object.freeze([binding]), drain, finish });
+  }
+
+  private async rebuildDeletionTarget(
+    candidates: readonly PilotDeckLoadedPlugin[],
+    pluginName: string,
+    pluginPath: string,
+  ): Promise<readonly PilotDeckLoadedPlugin[]> {
+    // Failed candidate cleanup stays owned and is never replayed by another cancellation attempt.
+    await Promise.all(this.pendingRebuildCleanup.values());
+    if (this.disposalRequested) throw new Error("Cannot rebuild plugins; runtime disposal has started.");
+    this.assertOwnerAdmission();
+    const bySource = new Map<PilotDeckLoadedPlugin["source"], PilotDeckLoadedPlugin>();
+    for (const candidate of candidates) if (!bySource.has(candidate.source)) bySource.set(candidate.source, candidate);
+    const rebuilt: PilotDeckLoadedPlugin[] = [];
+    const oldCallbacks = new Set(candidates.flatMap((plugin) => [...pluginResourceCallbacks(plugin)]));
+    try {
+      for (const candidate of bySource.values()) {
+        if (candidate.source === "builtin" && !candidate.rebuild) {
+          throw new Error("Cancelled builtin deletion requires a resource rebuild factory.");
+        }
+        const reconstruction = candidate.source === "builtin" ? await candidate.rebuild!() : undefined;
+        if (candidate.source === "builtin" && !reconstruction) {
+          throw new Error("Cancelled builtin deletion resource rebuild returned no result.");
+        }
+        const fresh = reconstruction ? reconstruction.plugin : await loadPluginFromPath(candidate.path, candidate.source);
+        if (!candidates.includes(fresh) && (!fresh.dispose || !oldCallbacks.has(fresh.dispose))) rebuilt.push(fresh);
+        if (candidates.includes(fresh) || [...pluginResourceCallbacks(fresh)].some((callback) => oldCallbacks.has(callback))) {
+          throw new Error("Cancelled plugin deletion rebuild reused an original resource callback.");
+        }
+        if (fresh.name !== pluginName || resolve(fresh.path) !== resolve(pluginPath) || fresh.source !== candidate.source) {
+          throw new Error("Cancelled plugin deletion rebuild identity mismatch.");
+        }
+        if (reconstruction && await reconstruction.validate() !== true) {
+          throw new Error("Cancelled plugin deletion resource validation failed.");
+        }
+      }
+      if (this.disposalRequested) throw new Error("Cannot publish rebuilt plugins; runtime disposal has started.");
+      this.assertOwnerAdmission();
+    } catch (error) {
+      const cleanup = await Promise.allSettled(rebuilt.map((plugin) => this.cleanupRebuiltPlugin(plugin)));
+      const failures = cleanup.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length) throw new AggregateError([error, ...failures], "Cancelled plugin reconstruction cleanup is unconfirmed.");
+      throw error;
+    }
+    if (rebuilt.length === 0) throw new Error("Cancelled plugin deletion rebuild has no source candidate.");
+    return rebuilt;
+  }
+
+  private cleanupRebuiltPlugin(plugin: PilotDeckLoadedPlugin): Promise<void> {
+    const pending = this.pendingRebuildCleanup.get(plugin);
+    if (pending) return pending;
+    const cleanup = Promise.resolve().then(() => plugin.dispose?.());
+    this.pendingRebuildCleanup.set(plugin, cleanup);
+    void cleanup.then(() => this.pendingRebuildCleanup.delete(plugin), () => {});
+    return cleanup;
+  }
+
+  private syncOutputStylesFromRegistry(): void {
+    this.outputStyleRegistry.clear();
+    for (const plugin of this.registry.list()) {
+      for (const style of plugin.outputStyles ?? []) {
+        this.outputStyleRegistry.set(style.name, toOutputStyle(plugin, style));
+      }
+    }
+  }
+
+  private revokeOutputStyles(pluginPath: string): void {
+    const root = resolve(pluginPath);
+    for (const [name, style] of this.outputStyleRegistry) {
+      const stylePath = resolve(style.path);
+      const relativePath = relative(root, stylePath);
+      if (relativePath === "" || (!relativePath.startsWith("..") && !relativePath.startsWith("../"))) {
+        this.outputStyleRegistry.delete(name);
+      }
+    }
   }
 
   dispose(): Promise<void> {
@@ -270,7 +443,12 @@ export class PluginRuntime {
     const pendingRefresh = this.refreshPromise;
     this.disposalPromise = (async () => {
       await pendingRefresh?.catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.dispose:268", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
-      await this.registry.dispose();
+      await Promise.allSettled([...this.pendingStyleReloads]);
+      await Promise.allSettled([...this.pendingDeletionFinishes]);
+      const results = await Promise.allSettled([this.registry.dispose(), ...this.pendingRebuildCleanup.values()]);
+      const failures = results.flatMap((result) => result.status === "rejected" ? [result.reason] : []);
+      if (failures.length === 1) throw failures[0];
+      if (failures.length > 1) throw new AggregateError(failures, "Plugin runtime cleanup is unconfirmed.");
     })();
     return this.disposalPromise;
   }
@@ -320,6 +498,7 @@ export class PluginRuntime {
 
   /** @deprecated Use snapshotSessionContributions or snapshotCommandCatalog. */
   snapshotContributions(): PluginContributionSnapshot {
+    this.assertContributionAdmission();
     return createContributionSnapshot({
       generation: this.registry.currentGeneration,
       plugins: this.registry.list(),
@@ -327,6 +506,7 @@ export class PluginRuntime {
   }
 
   snapshotSessionContributions(): PluginSessionContributionSnapshot {
+    this.assertContributionAdmission();
     return createSessionContributionSnapshot({
       generation: this.registry.currentGeneration,
       plugins: this.registry.list(),
@@ -336,18 +516,25 @@ export class PluginRuntime {
   acquireSessionContributions(
     additionalPlugins: readonly PilotDeckLoadedPlugin[] = [],
   ): PluginSessionContributionLease {
+    this.assertContributionAdmission();
     const lease = this.registry.acquire();
+    const admittedAdditionalPlugins = additionalPlugins.filter((plugin) => !this.registry.isDeletionFenced({
+      name: plugin.name,
+      path: plugin.path,
+      source: plugin.source,
+    }));
     return {
       generation: lease.generation,
       contributions: createSessionContributionSnapshot({
         generation: lease.generation,
-        plugins: [...lease.plugins, ...additionalPlugins],
+        plugins: [...lease.plugins, ...admittedAdditionalPlugins],
       }),
       release: () => lease.release(),
     };
   }
 
   snapshotCommandCatalog(): PluginCommandCatalogSnapshot {
+    this.assertContributionAdmission();
     return createCommandCatalogSnapshot({
       generation: this.registry.currentGeneration,
       plugins: this.registry.list(),
@@ -355,6 +542,7 @@ export class PluginRuntime {
   }
 
   acquireCommandCatalog(): PluginCommandCatalogLease {
+    this.assertContributionAdmission();
     const lease = this.registry.acquire();
     return {
       generation: lease.generation,
@@ -365,12 +553,28 @@ export class PluginRuntime {
 
   /** @deprecated Use acquireSessionContributions or acquireCommandCatalog. */
   acquireContributionSnapshot(): PluginContributionLease {
+    this.assertContributionAdmission();
     const lease = this.registry.acquire();
     return {
       generation: lease.generation,
       contributions: createContributionSnapshot(lease),
       release: () => lease.release(),
     };
+  }
+
+  private assertContributionAdmission(): void {
+    if (this.disposalRequested) {
+      throw new Error("Cannot acquire contributions; plugin runtime is draining.");
+    }
+    this.assertOwnerAdmission();
+  }
+
+  private assertOwnerAdmission(): void {
+    const owner = this.options.contributionOwner;
+    if (!owner || typeof owner.assertAdmission !== "function") {
+      throw Object.assign(new Error("Plugin runtime publication requires an enrolled contribution owner."), { code: "result_unknown" });
+    }
+    owner.assertAdmission({ runtime: this, projectRoot: this.options.projectRoot, pilotHome: this.options.pilotHome });
   }
 
   listOutputStyles(): OutputStyleContribution[] {
@@ -390,6 +594,20 @@ export class PluginRuntime {
    * skills, or routers for an active project runtime.
    */
   async reloadOutputStyles(): Promise<{ changed: string[] }> {
+    if (this.disposalRequested) {
+      throw new Error("Cannot reload output styles; plugin runtime is draining.");
+    }
+    this.assertOwnerAdmission();
+    const pending = Promise.resolve().then(() => this.performOutputStyleReload());
+    this.pendingStyleReloads.add(pending);
+    try {
+      return await pending;
+    } finally {
+      this.pendingStyleReloads.delete(pending);
+    }
+  }
+
+  private async performOutputStyleReload(): Promise<{ changed: string[] }> {
     const paths = resolvePluginDirectories({
       projectRoot: this.options.projectRoot,
       pilotHome: this.options.pilotHome,
@@ -399,7 +617,8 @@ export class PluginRuntime {
       { path: paths.projectPluginsDir, source: "project" },
     ]);
     const next = new Map<string, OutputStyleContribution>();
-    for (const plugin of this.options.builtinPlugins ?? []) {
+    for (const plugin of enabledBuiltinPlugins(this.options.builtinPlugins ?? [], this.options.builtinPluginsEnabled ?? {})) {
+      if (this.registry.isDeletionFenced({ name: plugin.name, path: plugin.path, source: plugin.source })) continue;
       for (const style of plugin.outputStyles ?? []) {
         next.set(style.name, toOutputStyle(plugin, style));
       }
@@ -407,6 +626,7 @@ export class PluginRuntime {
     for (const plugin of discovered) {
       try {
         const loaded = await loadPluginOutputStylesFromPath(plugin.path, plugin.source);
+        if (this.registry.isDeletionFenced({ name: loaded.name, path: loaded.path, source: loaded.source })) continue;
         for (const style of loaded.outputStyles) {
           next.set(style.name, {
             name: style.name,
@@ -423,6 +643,10 @@ export class PluginRuntime {
         // plugin contributions remain available and are not reloaded.
       }
     }
+    for (const [key, style] of next) {
+      if (this.registry.isDeletionFencedPath(style.plugin, style.path, style.source)) next.delete(key);
+    }
+    this.assertOwnerAdmission();
     const changed = [...new Set([
       ...this.outputStyleRegistry.keys(),
       ...next.keys(),
@@ -483,6 +707,7 @@ export class PluginRuntime {
     if (this.disposalRequested) {
       throw new Error("Cannot refresh plugins; plugin runtime is draining.");
     }
+    this.assertOwnerAdmission();
     if (this.refreshPromise) return this.refreshPromise;
     const pending = this.performRefreshWithReport();
     this.refreshPromise = pending;
@@ -513,7 +738,11 @@ export class PluginRuntime {
       ]),
       Promise.all(
         (this.options.builtinPlugins ?? []).map((plugin) =>
-          loadPluginFromPath(plugin.path, "builtin").catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.performRefreshWithReport:511", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return plugin; }),
+          loadPluginFromPath(plugin.path, "builtin").catch((caughtError: unknown) => {
+            logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.performRefreshWithReport:511", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
+            const active = this.registry.findActivePlugin({ name: plugin.name, path: plugin.path, source: "builtin" });
+            return active && this.registry.isDisposed(plugin) ? active : plugin;
+          }),
         ),
       ),
     ]);
@@ -570,6 +799,7 @@ export class PluginRuntime {
         plugins[existing] = { ...plugin, skills: [...(plugin.skills ?? []), ...(skill.skills ?? [])] };
       }
     }
+    this.assertOwnerAdmission();
     const replacement = this.registry.replaceAll(plugins);
     const retirement = replacement.disposeRemoved();
     if (replacement.retiringLeaseCount === 0) {
@@ -581,17 +811,18 @@ export class PluginRuntime {
       void retirement.catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.performRefreshWithReport:564", caughtError, "debug", {}); return undefined; });
     }
     this.outputStyleRegistry.clear();
-    for (const plugin of plugins) {
+    for (const plugin of replacement.next) {
       for (const style of plugin.outputStyles ?? []) {
         this.outputStyleRegistry.set(style.name, toOutputStyle(plugin, style));
       }
     }
+    const published = replacement.next;
     return {
       generation: replacement.generation,
       previous,
-      next: plugins,
-      added: plugins.filter((plugin) => !hasPlugin(previous, plugin)),
-      removed: previous.filter((plugin) => !hasPlugin(plugins, plugin)),
+      next: published,
+      added: published.filter((plugin) => !hasPlugin(previous, plugin)),
+      removed: previous.filter((plugin) => !hasPlugin(published, plugin)),
       stagedFailures,
     };
   }
@@ -722,6 +953,18 @@ function enabledBuiltinPlugins(
   enabled: Record<string, boolean>,
 ): PilotDeckLoadedPlugin[] {
   return plugins.filter((plugin) => plugin.source !== "builtin" || enabled[plugin.name] !== false);
+}
+
+function pluginResourceCallbacks(plugin: PilotDeckLoadedPlugin): Set<Function> {
+  const callbacks = new Set<Function>(), visited = new Set<object>();
+  const visit = (value: unknown): void => {
+    if (typeof value === "function") { callbacks.add(value); return; }
+    if (!value || typeof value !== "object" || visited.has(value)) return;
+    visited.add(value);
+    for (const [key, child] of Object.entries(value)) if (key !== "rebuild") visit(child);
+  };
+  visit(plugin);
+  return callbacks;
 }
 
 function hasPlugin(plugins: PilotDeckLoadedPlugin[], plugin: PilotDeckLoadedPlugin): boolean {

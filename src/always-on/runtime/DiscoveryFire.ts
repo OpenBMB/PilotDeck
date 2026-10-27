@@ -14,6 +14,8 @@ import { buildChatDigest } from "../context/ChatDigestBuilder.js";
 import type { AlwaysOnConfig } from "../config/parseAlwaysOnConfig.js";
 import { buildFallbackReport, parseReportMarkdown, type ReportMetadata } from "../contracts/ReportContract.js";
 import { AlwaysOnError } from "../protocol/errors.js";
+import { deriveDiscoverySessionKey, deriveWorkspaceSessionKey, deriveExecutionSessionKey,
+  deriveReportSessionKey, deriveApplySessionKey } from "../protocol/phaseSessionKey.js";
 import type {
   AlwaysOnDiscoveryOutcome,
   AlwaysOnDiscoveryState,
@@ -182,11 +184,18 @@ export async function ensureActiveWorkCycle(
   return { handle: prepared.handle, cycle, reused: false };
 }
 
+const activePlanReruns = new Set<string>();
+
 export class DiscoveryFire {
   private readonly sessionTranscriptReader: SessionTranscriptReaderPort;
+  private readonly pendingEvents = new Set<Promise<void>>();
 
   constructor(private readonly deps: DiscoveryFireDependencies) {
     this.sessionTranscriptReader = deps.sessionTranscriptReader ?? createProjectSessionTranscriptReader();
+  }
+
+  async drainEvents(): Promise<void> {
+    while (this.pendingEvents.size) await Promise.all([...this.pendingEvents]);
   }
 
   private emitEvent(
@@ -234,8 +243,7 @@ export class DiscoveryFire {
       });
     }
     } catch (error) { logCaughtError("always-on.phase-observer", error, { runId }); }
-    this.deps.eventStore
-      .appendEvent({
+    const event = {
         schemaVersion: 1,
         eventId: this.deps.uuid(),
         runId,
@@ -243,28 +251,40 @@ export class DiscoveryFire {
         phase,
         timestamp: this.deps.now().toISOString(),
         ...eventExtra,
-      })
-      .catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryFire.ts:231 DiscoveryFire.emitEvent", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
+      } as const;
+    // Phase events are advisory; their failure must stay visible without changing business settlement.
+    const observation = this.deps.entityObservationSink
+      ? new RuntimeObservation({ projectId: this.deps.projectKey, runId }, this.deps.entityObservationSink)
+      : RuntimeObservation.current();
+    const pending = Promise.resolve().then(() => this.deps.eventStore.appendEvent(event))
+      .catch((caughtError: unknown) => {
+        logCaughtError("src/always-on/runtime/DiscoveryFire.ts:231 DiscoveryFire.emitEvent", caughtError, { runId: runId, projectKey: this.deps.projectKey }, { logger: this.deps.logger });
+        observation?.record("diagnostic", "always-on.phase.source-incomplete", {
+          source: this.deps.paths.eventsFile, completeness: "incomplete", reason: "advisory_append_failed", eventId: event.eventId, phase,
+        });
+      });
+    this.pendingEvents.add(pending);
+    void pending.then(() => this.pendingEvents.delete(pending));
   }
 
   static deriveDiscoverySessionKey(projectKey: string, runId: string): string {
-    return `always-on/discovery:project=${projectKey}:run=${runId}`;
+    return deriveDiscoverySessionKey(projectKey, runId);
   }
 
   static deriveWorkspaceSessionKey(projectKey: string, runId: string): string {
-    return `always-on/workspace:project=${projectKey}:run=${runId}`;
+    return deriveWorkspaceSessionKey(projectKey, runId);
   }
 
   static deriveExecutionSessionKey(projectKey: string, runId: string): string {
-    return `always-on/execute:project=${projectKey}:run=${runId}`;
+    return deriveExecutionSessionKey(projectKey, runId);
   }
 
   static deriveReportSessionKey(projectKey: string, runId: string): string {
-    return `always-on/report:project=${projectKey}:run=${runId}`;
+    return deriveReportSessionKey(projectKey, runId);
   }
 
   static deriveApplySessionKey(projectKey: string, runId: string): string {
-    return `always-on/apply:project=${projectKey}:run=${runId}`;
+    return deriveApplySessionKey(projectKey, runId);
   }
 
   async runApplyPhase(input: {
@@ -316,7 +336,10 @@ export class DiscoveryFire {
     const sessionKey = DiscoveryFire.deriveApplySessionKey(this.deps.projectKey, input.runId);
     const previousStatus = cycle.status;
     // Persist the uncertainty before dispatch so a process loss cannot replay an apply effect.
-    await this.deps.cycleStore.updateStatus(cycle.id, "result_unknown", this.deps.now());
+    const claimed = await this.deps.cycleStore.updateStatus(cycle.id, "result_unknown", this.deps.now());
+    if (!claimed) return { events: [], sessionKey: "", error: {
+      code: "cycle_not_found", message: `Work cycle ${cycle.id} not found`,
+    } };
     this.emitEvent(input.runId, "apply_started", { outcome: "executed" });
     this.deps.sessionOverrides.set(sessionKey, {
       cwd: projectRoot,
@@ -346,12 +369,14 @@ export class DiscoveryFire {
         mode: "bypassPermissions",
         persistEvents: true,
       });
-      const error = pickFirstError(events);
+      let error = pickFirstError(events);
+      let settled: WorkCycleRecord | undefined;
       if (failureOutcome(error ?? {}) === "result_unknown") {
-        await this.deps.cycleStore.updateStatus(cycle.id, "result_unknown", this.deps.now());
+        settled = await this.deps.cycleStore.updateStatus(cycle.id, "result_unknown", this.deps.now());
       } else {
-        await this.deps.cycleStore.updateStatus(cycle.id, previousStatus, this.deps.now());
+        settled = await this.deps.cycleStore.updateStatus(cycle.id, previousStatus, this.deps.now());
       }
+      if (!settled) error = { code: "result_unknown", message: `Work cycle ${cycle.id} disappeared before apply settlement` };
       if (error) {
         this.emitEvent(input.runId, "run_failed", {
           outcome: failureOutcome(error),
@@ -379,6 +404,33 @@ export class DiscoveryFire {
     runId: string;
     startedAt: Date;
   }): Promise<DiscoveryFireResult> {
+    const key = JSON.stringify([this.deps.paths.planIndexFile, input.planId]);
+    if (activePlanReruns.has(key)) return {
+      outcome: "result_unknown", runId: input.runId, planId: input.planId,
+      startedAt: input.startedAt.toISOString(), finishedAt: input.startedAt.toISOString(),
+      error: { code: "result_unknown", message: "Reconcile the original plan execution before retrying." },
+    };
+    activePlanReruns.add(key);
+    let acquired = false;
+    try {
+      acquired = await acquireDiscoveryLock(this.deps.paths, {
+        pid: process.pid,
+        startedAt: input.startedAt.toISOString(),
+        runId: input.runId,
+      });
+      if (!acquired) return {
+        outcome: "result_unknown", runId: input.runId, planId: input.planId,
+        startedAt: input.startedAt.toISOString(), finishedAt: input.startedAt.toISOString(),
+        error: { code: "discovery_busy", message: "Another Always-On operation owns this project's discovery lock." },
+      };
+      return await this.executeRerunPlan(input);
+    } finally {
+      if (acquired) await releaseDiscoveryLock(this.deps.paths);
+      activePlanReruns.delete(key);
+    }
+  }
+
+  private async executeRerunPlan(input: { planId: string; runId: string; startedAt: Date }): Promise<DiscoveryFireResult> {
     const { planId, runId, startedAt } = input;
 
     const planRecord = await this.deps.planStore.getRecord(planId);
@@ -393,7 +445,7 @@ export class DiscoveryFire {
       };
     }
 
-    if (planRecord.status === "result_unknown") return {
+    if (planRecord.status === "result_unknown" || planRecord.status === "executing") return {
       outcome: "result_unknown", runId, planId, startedAt: startedAt.toISOString(), finishedAt: startedAt.toISOString(),
       error: { code: "result_unknown", message: "Reconcile the original plan execution before retrying." },
     };
@@ -468,27 +520,35 @@ export class DiscoveryFire {
       plan: planRecord,
     };
     this.deps.runContexts.register(executionCtx);
-    await this.deps.planStore.updateStatus(planId, { status: "executing", workCycleId: workCycle.id });
-    await this.deps.cycleStore.addPlan(workCycle.id, planId);
-    this.emitEvent(runId, "execution_started", { planId, title: planRecord.title });
 
     let executionError: { code?: string; message: string } | undefined;
     try {
-      const events = await this.drainTurn({
-        sessionKey: executionSessionKey,
-        channelKey: EXECUTION_CHANNEL,
-        runId: `${runId}.execute`,
-        message: buildExecutionPrompt({
-          plan: planRecord,
-          planMarkdown,
-          workspaceCwd: workspace.cwd,
-          workspaceStrategy: workspace.strategy,
-          language: this.deps.config.language,
-        }),
-        mode: "bypassPermissions",
-        persistEvents: true,
-      });
-      executionError = pickFirstError(events);
+      const claimed = await this.deps.planStore.updateStatus(planId, { status: "executing", workCycleId: workCycle.id });
+      if (!claimed) {
+        executionError = { code: "plan_not_found", message: `Plan ${planId} disappeared before execution claim` };
+      } else {
+        await this.deps.cycleStore.addPlan(workCycle.id, planId);
+        if (!await this.deps.cycleStore.getRecord(workCycle.id)) {
+          executionError = { code: "cycle_not_found", message: `Work cycle ${workCycle.id} disappeared before execution claim` };
+        } else {
+          this.emitEvent(runId, "execution_started", { planId, title: planRecord.title });
+          const events = await this.drainTurn({
+            sessionKey: executionSessionKey,
+            channelKey: EXECUTION_CHANNEL,
+            runId: `${runId}.execute`,
+            message: buildExecutionPrompt({
+              plan: planRecord,
+              planMarkdown,
+              workspaceCwd: workspace.cwd,
+              workspaceStrategy: workspace.strategy,
+              language: this.deps.config.language,
+            }),
+            mode: "bypassPermissions",
+            persistEvents: true,
+          });
+          executionError = pickFirstError(events);
+        }
+      }
     } finally {
       this.deps.runContexts.unregister(executionSessionKey);
       this.deps.sessionOverrides.delete(executionSessionKey);
@@ -629,27 +689,27 @@ export class DiscoveryFire {
       excludeTools: [...UNATTENDED_SESSION_EXCLUDED_TOOLS],
     });
 
-    const chatDigest = await buildChatDigest({
-      projectRoot: this.deps.projectKey,
-      pilotHome: this.deps.paths.pilotHome,
-      sessionCatalog: this.deps.sessionCatalog,
-      sessionTranscriptReader: this.sessionTranscriptReader,
-      maxSessions: 10,
-      maxPromptsPerSession: 8,
-      maxPromptLength: 500,
-    });
-    discoveryCtx.chatSessionAliases = chatDigest.aliasMap;
-
-    const planIndex = await this.deps.planStore.readIndex();
-    const existingPlans = planIndex.plans.map((p) => ({
-      id: p.id,
-      title: p.title,
-      dedupeKey: p.dedupeKey,
-      status: p.status,
-    }));
-
     let discoveryEvents: GatewayEvent[];
     try {
+      const chatDigest = await buildChatDigest({
+        projectRoot: this.deps.projectKey,
+        pilotHome: this.deps.paths.pilotHome,
+        sessionCatalog: this.deps.sessionCatalog,
+        sessionTranscriptReader: this.sessionTranscriptReader,
+        maxSessions: 10,
+        maxPromptsPerSession: 8,
+        maxPromptLength: 500,
+      });
+      discoveryCtx.chatSessionAliases = chatDigest.aliasMap;
+
+      const planIndex = await this.deps.planStore.readIndex();
+      const existingPlans = planIndex.plans.map((p) => ({
+        id: p.id,
+        title: p.title,
+        dedupeKey: p.dedupeKey,
+        status: p.status,
+      }));
+
       discoveryEvents = await this.drainTurn({
         sessionKey: discoverySessionKey,
         channelKey: DISCOVERY_CHANNEL,
@@ -791,30 +851,38 @@ export class DiscoveryFire {
       plan: planRecord,
     };
     this.deps.runContexts.register(executionCtx);
-    await this.deps.planStore.updateStatus(planRecord.id, {
-      status: "executing",
-      workCycleId: workCycle.id,
-    });
-    await this.deps.cycleStore.addPlan(workCycle.id, planRecord.id);
-    this.emitEvent(runId, "execution_started", { planId: planRecord.id, title: planRecord.title });
 
     let executionError: { code?: string; message: string } | undefined;
     try {
-      const events = await this.drainTurn({
-        sessionKey: executionSessionKey,
-        channelKey: EXECUTION_CHANNEL,
-        runId: `${runId}.execute`,
-        message: buildExecutionPrompt({
-          plan: planRecord,
-          planMarkdown: discoveryCtx.plan.markdown,
-          workspaceCwd: workspace.cwd,
-          workspaceStrategy: workspace.strategy,
-          language: this.deps.config.language,
-        }),
-        mode: "bypassPermissions",
-        persistEvents: true,
+      const claimed = await this.deps.planStore.updateStatus(planRecord.id, {
+        status: "executing",
+        workCycleId: workCycle.id,
       });
-      executionError = pickFirstError(events);
+      if (!claimed) {
+        executionError = { code: "plan_not_found", message: `Plan ${planRecord.id} disappeared before execution claim` };
+      } else {
+        await this.deps.cycleStore.addPlan(workCycle.id, planRecord.id);
+        if (!await this.deps.cycleStore.getRecord(workCycle.id)) {
+          executionError = { code: "cycle_not_found", message: `Work cycle ${workCycle.id} disappeared before execution claim` };
+        } else {
+          this.emitEvent(runId, "execution_started", { planId: planRecord.id, title: planRecord.title });
+          const events = await this.drainTurn({
+            sessionKey: executionSessionKey,
+            channelKey: EXECUTION_CHANNEL,
+            runId: `${runId}.execute`,
+            message: buildExecutionPrompt({
+              plan: planRecord,
+              planMarkdown: discoveryCtx.plan.markdown,
+              workspaceCwd: workspace.cwd,
+              workspaceStrategy: workspace.strategy,
+              language: this.deps.config.language,
+            }),
+            mode: "bypassPermissions",
+            persistEvents: true,
+          });
+          executionError = pickFirstError(events);
+        }
+      }
     } finally {
       this.deps.runContexts.unregister(executionSessionKey);
       this.deps.sessionOverrides.delete(executionSessionKey);
@@ -1240,8 +1308,9 @@ function pickFirstError(events: GatewayEvent[]): { code?: string; message: strin
   return classifyGatewayTurn(events).error;
 }
 
-function failureOutcome(error: { code?: string }): "failed" | "result_unknown" {
-  return error.code === "result_unknown" || error.code === "RESULT_UNKNOWN" ? "result_unknown" : "failed";
+function failureOutcome(error: unknown): "failed" | "result_unknown" {
+  const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  return code === "result_unknown" || code === "RESULT_UNKNOWN" ? "result_unknown" : "failed";
 }
 
 function extractAssistantText(events: GatewayEvent[]): string {

@@ -41,19 +41,35 @@ export class DiscoveryScheduler {
   private watcher: SignalWatcher | undefined;
   private running = false;
   private stopped = false;
-  private tickInProgress: Promise<void> | undefined;
+  private starting: Promise<void> | undefined;
+  private stopPromise: Promise<void> | undefined;
+  private readonly pendingTicks = new Set<Promise<unknown>>();
+  private readonly pendingSignals = new Set<Promise<void>>();
 
   constructor(private readonly deps: DiscoverySchedulerDependencies) {}
 
-  async start(): Promise<void> {
-    if (this.stopped) return;
-    if (this.running) return;
+  start(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    if (this.starting) return this.starting;
+    if (this.running) return Promise.resolve();
     this.running = true;
-    await this.maybeRestoreDormancy();
-    this.scheduleNextTick();
+    const starting = (async () => {
+      try {
+        await this.maybeRestoreDormancy();
+        this.scheduleNextTick();
+      } catch (error) {
+        this.running = false;
+        this.disposeWatcher();
+        throw error;
+      }
+    })();
+    this.starting = starting;
+    void starting.then(() => { this.starting = undefined; }, () => { this.starting = undefined; });
+    return starting;
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
     this.stopped = true;
     this.running = false;
     if (this.timer) {
@@ -62,15 +78,22 @@ export class DiscoveryScheduler {
     }
     this.watcher?.stop();
     this.watcher = undefined;
-    if (this.tickInProgress) {
-      await this.tickInProgress.catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryScheduler.ts:65 DiscoveryScheduler.stop", caughtError, { projectKey: this.deps.projectKey }, { logger: this.deps.logger }); return undefined; });
-    }
+    this.stopPromise = (async () => {
+      await this.starting?.catch((caughtError: unknown) => { logCaughtError("DiscoveryScheduler.stop startup", caughtError, { projectKey: this.deps.projectKey }, { logger: this.deps.logger }); });
+      await Promise.all([...this.pendingTicks].map(tick => tick.catch((caughtError: unknown) => { logCaughtError("src/always-on/runtime/DiscoveryScheduler.ts:65 DiscoveryScheduler.stop", caughtError, { projectKey: this.deps.projectKey }, { logger: this.deps.logger }); })));
+      await Promise.all([...this.pendingSignals]);
+      this.disposeWatcher();
+    })();
+    return this.stopPromise;
   }
 
   /** Public for tests; runs a single tick synchronously. */
-  async runTickOnce(): Promise<{ outcome: "fired" | "blocked"; reason?: GateBlockReason }> {
-    if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
-    return this.tick();
+  runTickOnce(): Promise<{ outcome: "fired" | "blocked"; reason?: GateBlockReason }> {
+    if (this.stopped) return Promise.resolve({ outcome: "blocked", reason: "project_disabled" });
+    const tick = Promise.resolve().then(() => this.tick());
+    this.pendingTicks.add(tick);
+    void tick.then(() => this.pendingTicks.delete(tick), () => this.pendingTicks.delete(tick));
+    return tick;
   }
 
   private scheduleNextTick(): void {
@@ -78,20 +101,21 @@ export class DiscoveryScheduler {
     const intervalMs = Math.max(1_000, this.deps.config.trigger.tickIntervalMinutes * 60_000);
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      this.tickInProgress = this.tick().catch((error: unknown) => {
+      const tick = this.runTickOnce().catch((error: unknown) => {
         logCaughtError("src/always-on/runtime/DiscoveryScheduler.ts:80 DiscoveryScheduler.scheduleNextTick", error, { projectKey: this.deps.projectKey }, { logger: this.deps.logger });
 
       }) as Promise<void>;
-      void this.tickInProgress.then(() => {
-        this.tickInProgress = undefined;
+      void tick.then(() => {
         this.scheduleNextTick();
       });
     }, intervalMs);
   }
 
   private async tick(): Promise<{ outcome: "fired" | "blocked"; reason?: GateBlockReason }> {
+    if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
     const now = this.deps.now();
     const state = await this.deps.stateStore.read(now);
+    if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
     const fresh = this.deps.leases.listFresh({
       projectKey: this.deps.projectKey,
       staleSeconds: this.deps.config.trigger.heartbeatStaleSeconds,
@@ -119,6 +143,7 @@ export class DiscoveryScheduler {
 
     if (state.activeWorkCycleId) {
       const activeCycle = await this.deps.cycleStore.getRecord(state.activeWorkCycleId);
+      if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
       if (
         activeCycle &&
         activeCycle.status === "active" &&
@@ -130,7 +155,7 @@ export class DiscoveryScheduler {
     }
 
     const runId = this.deps.uuid();
-    const startedAt = this.deps.now();
+    let startedAt = this.deps.now();
 
     const acquired = await acquireDiscoveryLock(this.deps.paths, {
       pid: process.pid,
@@ -143,8 +168,42 @@ export class DiscoveryScheduler {
     }
 
     try {
+      if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
+      // Another tick may have committed after the pre-lock state snapshot.
+      startedAt = this.deps.now();
+      const lockedState = await this.deps.stateStore.read(startedAt);
+      if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
+      // Busy is sampled at admission; later user activity does not revoke this accepted tick.
+      const lockedEvaluation = evaluateAlwaysOnDiscoveryGates({
+        projectKey: this.deps.projectKey,
+        config: this.deps.config,
+        state: lockedState,
+        leases: this.deps.leases.listFresh({
+          projectKey: this.deps.projectKey,
+          staleSeconds: this.deps.config.trigger.heartbeatStaleSeconds,
+          now: startedAt,
+        }),
+        now: startedAt,
+        projectExists: existsSync(this.deps.projectKey),
+        lockHeld: false,
+        sessionInFlight: this.deps.isSessionInFlight(),
+      });
+      if (!lockedEvaluation.ok) {
+        this.deps.logger.info("always-on gate blocked", { reason: lockedEvaluation.reason });
+        if (lockedEvaluation.reason === "dormant_no_signal") this.ensureDormancyWatcher();
+        return { outcome: "blocked", reason: lockedEvaluation.reason };
+      }
+      if (lockedState.activeWorkCycleId) {
+        const activeCycle = await this.deps.cycleStore.getRecord(lockedState.activeWorkCycleId);
+        if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
+        if (activeCycle?.status === "active" && activeCycle.planIds.length >= DEFAULT_MAX_PLANS_PER_CYCLE) {
+          this.deps.logger.info("always-on gate blocked", { reason: "cycle_full" });
+          return { outcome: "blocked", reason: "cycle_full" as GateBlockReason };
+        }
+      }
       await this.deps.stateStore.markFireStarted(runId, startedAt);
       await this.deps.stateStore.clearDormant(startedAt);
+      if (this.stopped) return { outcome: "blocked", reason: "project_disabled" };
       this.disposeWatcher();
       const result = await this.deps.fire.run({ runId, startedAt });
       this.deps.logger.info("always-on fire complete", {
@@ -169,7 +228,7 @@ export class DiscoveryScheduler {
   }
 
   private ensureDormancyWatcher(): void {
-    if (this.watcher) return;
+    if (this.stopped || this.watcher) return;
     this.watcher = new SignalWatcher({
       projectRoot: this.deps.projectKey,
       ignoreGlobs: DEFAULT_IGNORE_GLOBS,
@@ -177,7 +236,12 @@ export class DiscoveryScheduler {
       baselineAt: this.deps.now(),
       now: this.deps.now,
       onSignal: () => {
-        void this.handleSignal();
+        const signal = this.handleSignal().catch((error: unknown) => {
+          logCaughtError("DiscoveryScheduler signal state update", error,
+            { projectKey: this.deps.projectKey }, { logger: this.deps.logger });
+        });
+        this.pendingSignals.add(signal);
+        void signal.then(() => this.pendingSignals.delete(signal));
       },
       onError: (error) => {
         logCaughtError("DiscoveryScheduler signal watcher error", error,

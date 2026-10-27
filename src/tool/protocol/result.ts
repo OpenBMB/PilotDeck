@@ -2,8 +2,9 @@ import type {
   CanonicalToolResultBlock,
   CanonicalToolResultContentBlock,
 } from "../../model/index.js";
-import type { PilotDeckToolError } from "./errors.js";
-import type { PilotDeckToolResultContent, PilotDeckToolSupplementalMessage } from "./types.js";
+import { isPilotDeckToolError, type PilotDeckToolError } from "./errors.js";
+import { isToolResultRecord as isRecord, isToolResultCount as isByteCount, isToolResultImage } from "./resultFields.js";
+import type { PilotDeckToolCall, PilotDeckToolResultContent, PilotDeckToolSupplementalMessage } from "./types.js";
 
 export type PilotDeckToolSuccessResult = {
   type: "success";
@@ -37,6 +38,66 @@ export type PilotDeckToolResultSizeMetadata = {
   returnedBytes?: number;
   persistedPath?: string;
 };
+
+export function isPilotDeckToolResultContent(value: unknown): value is PilotDeckToolResultContent {
+  if (!isRecord(value)) return false;
+  switch (value.type) {
+    case "text": return typeof value.text === "string";
+    case "json": return "value" in value;
+    case "image":
+      return isToolResultImage(value);
+    case "pdf":
+      return value.mimeType === "application/pdf" && typeof value.data === "string" && isByteCount(value.bytes)
+        && (value.pages === undefined || isByteCount(value.pages));
+    case "file":
+      return typeof value.path === "string"
+        && (value.mimeType === undefined || typeof value.mimeType === "string")
+        && (value.description === undefined || typeof value.description === "string");
+    default: return false;
+  }
+}
+
+export function isPilotDeckToolResult(value: unknown): value is PilotDeckToolResult {
+  if (!isRecord(value) || (value.type !== "success" && value.type !== "error")) return false;
+  if (typeof value.toolCallId !== "string" || typeof value.toolName !== "string"
+    || typeof value.startedAt !== "string" || typeof value.completedAt !== "string"
+    || !Array.isArray(value.content) || !Array.from(value.content).every(isPilotDeckToolResultContent)) return false;
+  if (value.type === "error" && !isPilotDeckToolError(value.error)) return false;
+  if (value.supplementalMessages !== undefined && (!Array.isArray(value.supplementalMessages)
+    || !Array.from(value.supplementalMessages).every(message => isRecord(message) && message.role === "user"
+      && Array.isArray(message.content) && Array.from(message.content).every(isPilotDeckToolResultContent)
+      && (message.isMeta === undefined || typeof message.isMeta === "boolean")))) return false;
+  if (value.metadata !== undefined) {
+    if (!isRecord(value.metadata)) return false;
+    const metadata = value.metadata;
+    if ((metadata.originalBytes !== undefined && !isByteCount(metadata.originalBytes))
+      || (metadata.returnedBytes !== undefined && !isByteCount(metadata.returnedBytes))
+      || (metadata.truncated !== undefined && typeof metadata.truncated !== "boolean")
+      || (metadata.persistedPath !== undefined && typeof metadata.persistedPath !== "string")) return false;
+  }
+  return true;
+}
+
+/** Validate declared payload fields; data, cause and extension metadata remain opaque. */
+export function assertPilotDeckToolResult(
+  value: unknown,
+  call?: Pick<PilotDeckToolCall, "id">,
+): asserts value is PilotDeckToolResult {
+  if (!isPilotDeckToolResult(value)) throw new Error("Invalid tool result payload.");
+  if (call && value.toolCallId !== call.id) {
+    throw new Error(`Tool result does not match tool call ${call.id}.`);
+  }
+}
+
+export function assertPilotDeckToolResults(
+  value: unknown,
+  calls: readonly Pick<PilotDeckToolCall, "id">[],
+): asserts value is PilotDeckToolResult[] {
+  if (!Array.isArray(value) || value.length !== calls.length) {
+    throw new Error("Invalid tool results: expected one result for every tool call.");
+  }
+  for (const [index, call] of calls.entries()) assertPilotDeckToolResult(value[index], call);
+}
 
 const EMPTY_TOOL_OUTPUT = "Tool completed with no output.";
 

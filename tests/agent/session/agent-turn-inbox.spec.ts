@@ -68,6 +68,7 @@ test("agent handle rechecks admission cancellation after waiting for an earlier 
   const firstStarted = new Promise<void>((resolve) => { observeFirst = resolve; });
   let enqueueCalls = 0;
   const session = {
+    sessionId: "session-admission",
     pendingTurnCount: 0,
     pendingTurns: () => [],
     enqueueTurn: async () => {
@@ -403,7 +404,7 @@ test("agent handle disposal reports a durable discard failure without deadlockin
 
   await assert.rejects(handle.dispose("test_dispose"), /Failed to dispose agent handle/);
   await activeRun;
-  assert.equal(handle.state, "disposed");
+  assert.equal(handle.state, "dispose_failed");
   assert.deepEqual(handle.pendingTurns().map((turn) => turn.itemId), ["item-pending"]);
 });
 

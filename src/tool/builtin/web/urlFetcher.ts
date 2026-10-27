@@ -20,7 +20,7 @@ import {
   validateURL,
 } from "./urlValidation.js";
 import { parseRetryAfterHeader } from "../../../model/index.js";
-import { networkFetch } from "../../../network/fetch.js";
+import { networkFetchBytes } from "../../../network/fetch.js";
 
 export const MAX_HTTP_CONTENT_LENGTH = 10 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 60_000;
@@ -96,7 +96,7 @@ export type FetchHook = (
 }>;
 
 const defaultFetchHook: FetchHook = async (url, init) => {
-  const res = await networkFetch(url, {
+  const { response: res, bytes } = await networkFetchBytes(url, {
     method: "GET",
     redirect: "manual",
     headers: init.headers,
@@ -118,7 +118,7 @@ const defaultFetchHook: FetchHook = async (url, init) => {
     status: res.status,
     statusText: res.statusText,
     headers,
-    arrayBuffer: () => res.arrayBuffer(),
+    arrayBuffer: async () => bytes,
   };
 };
 
@@ -154,64 +154,62 @@ async function fetchWithRedirects(
   const timer = setTimeout(() => timeout.abort(new Error("fetch timeout")), FETCH_TIMEOUT_MS);
   const onParentAbort = () => timeout.abort();
   signal.addEventListener("abort", onParentAbort, { once: true });
+  if (signal.aborted) onParentAbort();
 
-  let res: Awaited<ReturnType<FetchHook>>;
   try {
-    res = await fetchHook(url, {
+    const res = await fetchHook(url, {
       headers: {
         Accept: "text/markdown, text/html, */*",
         "User-Agent": WEB_FETCH_USER_AGENT,
       },
       signal: timeout.signal,
     });
+    if ([301, 302, 307, 308].includes(res.status)) {
+      const location = res.headers["location"];
+      if (!location) throw new Error("Redirect missing Location header");
+      const redirectUrl = new URL(location, url).toString();
+      if (isPermittedRedirect(url, redirectUrl)) {
+        return await fetchWithRedirects(redirectUrl, timeout.signal, depth + 1, fetchHook);
+      }
+      return {
+        type: "redirect",
+        originalUrl: url,
+        redirectUrl,
+        statusCode: res.status,
+      };
+    }
+
+    if (
+      res.status === 403 &&
+      res.headers["x-proxy-error"] === "blocked-by-allowlist"
+    ) {
+      const hostname = new URL(url).hostname;
+      throw new Error(
+        JSON.stringify({
+          error_type: "EGRESS_BLOCKED",
+          domain: hostname,
+          message: `Access to ${hostname} is blocked by the network egress proxy.`,
+        }),
+      );
+    }
+
+    const ab = await res.arrayBuffer();
+    timeout.signal.throwIfAborted();
+    if (ab.byteLength > MAX_HTTP_CONTENT_LENGTH) {
+      throw new Error(
+        `Response exceeds maximum content length of ${MAX_HTTP_CONTENT_LENGTH} bytes`,
+      );
+    }
+    return {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers,
+      buffer: Buffer.from(ab),
+    };
   } finally {
     clearTimeout(timer);
     signal.removeEventListener("abort", onParentAbort);
   }
-
-  if ([301, 302, 307, 308].includes(res.status)) {
-    const location = res.headers["location"];
-    if (!location) throw new Error("Redirect missing Location header");
-    const redirectUrl = new URL(location, url).toString();
-    if (isPermittedRedirect(url, redirectUrl)) {
-      return fetchWithRedirects(redirectUrl, signal, depth + 1, fetchHook);
-    }
-    return {
-      type: "redirect",
-      originalUrl: url,
-      redirectUrl,
-      statusCode: res.status,
-    };
-  }
-
-  if (
-    res.status === 403 &&
-    res.headers["x-proxy-error"] === "blocked-by-allowlist"
-  ) {
-    const hostname = new URL(url).hostname;
-    throw new Error(
-      JSON.stringify({
-        error_type: "EGRESS_BLOCKED",
-        domain: hostname,
-        message: `Access to ${hostname} is blocked by the network egress proxy.`,
-      }),
-    );
-  }
-
-  const ab = await res.arrayBuffer();
-  if (ab.byteLength > MAX_HTTP_CONTENT_LENGTH) {
-    throw new Error(
-      `Response exceeds maximum content length of ${MAX_HTTP_CONTENT_LENGTH} bytes`,
-    );
-  }
-  const buffer = Buffer.from(ab);
-  const out: FetchedHttpRaw = {
-    status: res.status,
-    statusText: res.statusText,
-    headers: res.headers,
-    buffer,
-  };
-  return out;
 }
 
 function isBinaryContentType(contentType: string): boolean {
@@ -266,10 +264,10 @@ export async function getURLMarkdownContent(
   if (!validateURL(url)) {
     throw new Error("Invalid URL");
   }
-
   const cache = options?.cache ?? URL_CACHE;
   const cached = cache.get(url);
   if (cached) {
+    signal.throwIfAborted();
     return { ...cached, fromCache: true };
   }
 
@@ -316,6 +314,7 @@ export async function getURLMarkdownContent(
     content,
     contentType,
   };
+  signal.throwIfAborted();
   cache.set(url, entry, contentBytes);
   return { ...entry, fromCache: false };
 }

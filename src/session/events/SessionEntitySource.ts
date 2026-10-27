@@ -17,7 +17,7 @@ export function createSessionEntitySource(options: {
   if (!scope.projectId.trim() || !scope.sessionId.trim()) throw new Error("Session entity source requires a bound scope");
   const id = `session-transcript:${JSON.stringify([scope.projectId, scope.sessionId])}`;
   const entityTypes = Object.freeze(["session.entry", "session.turn", "session.metadata", "session.fork.operation",
-    "session.plugin.snapshot", "session.file.snapshot", "session.commit", "interaction.question", "permission.decision"]);
+    "session.plugin.snapshot", "session.file.snapshot", "session.commit", "interaction.question", "permission.decision", "plan-todo"]);
   return Object.freeze({ id, publicId: "session.entry+session.turn", scope, entityTypes, async read(request: EntitySourceRead): Promise<EntitySourcePage> {
     if (!isDeepStrictEqual(request.scope, scope)) throw new Error("Session entity source scope mismatch");
     if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 1000) throw new Error("Invalid source page limit");
@@ -32,6 +32,12 @@ export function createSessionEntitySource(options: {
     if (loaded.entries.some(entry => entry.sessionId !== scope.sessionId)) throw new Error("Session entity source contains foreign scope");
     validateSessionEventLog(loaded.entries);
     const reasons = new Set<string>();
+    if (request.entityType === "interaction.question" || request.entityType === "permission.decision") {
+      reasons.add("interaction_live_recovery_unavailable");
+    }
+    if (request.entityType === "interaction.question" && loaded.entries.some(entry => entry.type === "question_completed" && entry.status === "cancelled")) {
+      reasons.add("question_cancelled_not_answered");
+    }
     if (request.entityType === "session.commit") reasons.add("commit_batch_completeness_unavailable");
     if (request.entityType === "session.plugin.snapshot" || request.entityType === "session.fork.operation") {
       reasons.add("persisted_fact_only_business_recovery_not_verified");
@@ -98,10 +104,16 @@ function projectEntry(entry: AgentTranscriptEntry, scope: EntitySourceScope, pro
     const started = entries.find(candidate => candidate.type === "question_started" && candidate.operationId === entry.operationId
       && candidate.turnId === entry.turnId && candidate.sequence <= entry.sequence);
     toolCallId = "toolCallId" in entry ? entry.toolCallId : started?.type === "question_started" ? started.toolCallId : undefined;
-    phase = entry.type === "question_started" ? "started" : entry.type === "question_failed" ? "failed" : "confirmed";
+    phase = entry.type === "question_started" ? "started" : entry.type === "question_failed" ? "failed"
+      : entry.status === "answered" ? "confirmed" : "result_unknown";
   } else if (requestedType === "permission.decision" && (entry.type === "permission_started" || entry.type === "permission_completed" || entry.type === "permission_failed")) {
     entityType = requestedType; entityId = entry.operationId; toolCallId = entry.toolCallId;
     phase = entry.type === "permission_started" ? "started" : entry.type === "permission_failed" ? "failed" : "confirmed";
+  } else if (requestedType === "plan-todo"
+    && (entry.type === "plan_todo_plan_changed" || entry.type === "plan_todo_written" || entry.type === "plan_todo_progressed")) {
+    entityType = requestedType;
+    entityId = scope.sessionId;
+    phase = "confirmed";
   }
   if (requestedType && requestedType !== entityType) return undefined;
   return { schemaVersion: 1, eventId: `${producerId}:entry:${entry.entryId}`, producerId, producerSequence: entry.sequence,

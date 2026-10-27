@@ -94,16 +94,20 @@ export const PUBLIC_RUNTIME_HOST_OPERATIONS = Object.freeze(Object.keys(METHOD_P
 
 /** Compose the selected runtime Ports into the bounded public provider. */
 export function createRuntimeHostCapabilityProvider(selection: PublicRuntimePortSelection): PublicHostCapabilityProvider {
-  const operations = PUBLIC_RUNTIME_HOST_OPERATIONS.filter((operation) => Boolean(methodFor(selection, operation).method));
-  const selectedMethods = Object.fromEntries(operations.map(operation => [operation, methodFor(selection, operation).method]));
-  validatePortAssembly({ contract: "PublicRuntimePortSelection", version: "1", implementationId: selection.profile.id,
-    owner: "createRuntimeHostCapabilityProvider", scope: { kind: "process", id: selection.profile.id }, port: selectedMethods, methods: operations,
+  const profile = { ...selection.profile,
+    defaultSelection: selection.profile.defaultSelection ? { ...selection.profile.defaultSelection } : undefined };
+  const forTool = selection.context.forTool.bind(selection.context);
+  const selectedPorts = new Map(PUBLIC_RUNTIME_HOST_OPERATIONS.map(operation => [operation, methodFor(selection, operation)]));
+  const operations = Object.freeze(PUBLIC_RUNTIME_HOST_OPERATIONS.filter(operation => Boolean(selectedPorts.get(operation)?.method)));
+  const selectedMethods = Object.fromEntries(operations.map(operation => [operation, selectedPorts.get(operation)?.method]));
+  validatePortAssembly({ contract: "PublicRuntimePortSelection", version: "1", implementationId: profile.id,
+    owner: "createRuntimeHostCapabilityProvider", scope: { kind: "process", id: profile.id }, port: selectedMethods, methods: operations,
     gaps: "Delegated domain facts remain with selected ports; callback transport has no independent entity history.",
     lifecycle: { activate: "Validate selected callable operations before publishing provider.", ready: "Synchronous provider selection.",
       stopAccepting: "Caller unpublishes provider; per-call signal controls transport.", drain: "Await original port call or stream owner.",
       dispose: "Borrowed ports retain caller lifetime.", rollback: "No automatic retries or domain rollback." } });
   const call = async (operation: string, rawInput: unknown, options: AbortOptions): Promise<PublicCapabilityResponse> => {
-    const { method, port } = methodFor(selection, operation);
+    const { method, port } = selectedPorts.get(operation) ?? { port: "unknown" };
     if (!method) return unavailable(operation, port);
     if (options.signal?.aborted) return { status: 499, body: { code: "PUBLIC_HOST_CANCELLED" } };
     const input = record(rawInput);
@@ -113,26 +117,26 @@ export function createRuntimeHostCapabilityProvider(selection: PublicRuntimePort
         case "read_sop_authority":
           return { status: 200, body: await method(input, options.principal) };
         case "list_tools": {
-          const result = await method({ profileId: selection.profile.id, principal: options.principal, signal: options.signal });
+          const result = await method({ profileId: profile.id, principal: options.principal, signal: options.signal });
           return { status: 200, body: { data: result.data ?? result.items ?? result } };
         }
         case "test_tool":
-          return { status: 200, body: await method({ toolId: requiredString(input.toolId, "toolId"), input: input.body, context: selection.context.forTool(options.principal, input, options.signal), signal: options.signal }) };
+          return { status: 200, body: await method({ toolId: requiredString(input.toolId, "toolId"), input: input.body, context: forTool(options.principal, input, options.signal), signal: options.signal }) };
         case "list_general_skills": {
-          const result = await method({ ...input, profileId: selection.profile.id, principal: options.principal, signal: options.signal });
+          const result = await method({ ...input, profileId: profile.id, principal: options.principal, signal: options.signal });
           return { status: 200, body: { data: result.items ?? result.data ?? [], next_cursor: result.nextCursor ?? result.next_cursor ?? null, ...result } };
         }
         case "import_general_skill": {
           const body = record(input.body) ?? input;
-          return { status: 200, body: await method({ ...body, profileId: selection.profile.id, principal: options.principal, signal: options.signal }) };
+          return { status: 200, body: await method({ ...body, profileId: profile.id, principal: options.principal, signal: options.signal }) };
         }
         case "list_model_catalog": {
-          const result = await method({ profileId: selection.profile.id, principal: options.principal, signal: options.signal });
-          return { status: 200, body: { data: result.data ?? result.items ?? result, defaultSelection: result.defaultSelection ?? selection.profile.defaultSelection } };
+          const result = await method({ profileId: profile.id, principal: options.principal, signal: options.signal });
+          return { status: 200, body: { data: result.data ?? result.items ?? result, defaultSelection: result.defaultSelection ?? (profile.defaultSelection ? { ...profile.defaultSelection } : undefined) } };
         }
         case "model_prepare":
         case "model_stream": {
-          const result = await method({ ...input, profileId: selection.profile.id, principal: options.principal, signal: options.signal });
+          const result = await method({ ...input, profileId: profile.id, principal: options.principal, signal: options.signal });
           return result && typeof result.status === "number"
             ? { status: result.status, body: result.body, headers: result.headers }
             : { status: 200, body: result.body ?? result, headers: result.headers };

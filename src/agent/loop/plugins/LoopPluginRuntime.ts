@@ -1,4 +1,5 @@
 import type { CanonicalMessage } from "../../../model/index.js";
+import { assertPilotDeckToolResults } from "../../../tool/protocol/result.js";
 import type { AgentEvent } from "../../protocol/events.js";
 import { agentError } from "../../protocol/errors.js";
 import type { AgentLoopInput, AgentStatusMessage } from "../AgentLoopInput.js";
@@ -257,6 +258,7 @@ export class LoopPluginRuntime {
           const next = await abortable(stream.next(feedback), this.signal);
           if (this.signal?.aborted || this.disposed || this.finished) return proceed(frame);
           if (next.done) { action = next.value; stream = undefined; break; }
+          if (!isPolicyHandler(hook)) this.validateStageEffect(stage, next.value);
           const beforeRevision = readLoopContext(frame.input)?.snapshot().revision;
           yield* this.applyEffect(stage, frame, structuredClone(next.value), expectedRevision);
           this.dependencies.sync?.(frame);
@@ -291,6 +293,7 @@ export class LoopPluginRuntime {
     const decision = action.decision;
     if (decision && !["proceed", "retry", "stop"].includes(decision.type)) throw new LoopPluginError(`Invalid decision from ${entry.id}`);
     if (["afterMessageCommit", "beforeModel", "afterModel", "requestConsumed"].includes(stage) && decision && decision.type !== "proceed") throw new LoopPluginError(`Control decisions are not allowed at ${stage}`);
+    if (!isPolicyHandler(hook)) for (const effect of action.effects ?? []) this.validateStageEffect(stage, effect);
     for (const effect of action.effects ?? []) {
       const beforeRevision = readLoopContext(frame.input)?.snapshot().revision;
       yield* this.applyEffect(stage, frame, structuredClone(effect), expectedRevision);
@@ -316,6 +319,16 @@ export class LoopPluginRuntime {
       return { type: "retry", messages: frame.messages, finalMessage: frame.finalMessage };
     }
     return proceed(frame);
+  }
+  private validateStageEffect(stage: LoopStage, effect: LoopEffect): void {
+    if (!effect || typeof effect !== "object") throw new LoopPluginError(`Invalid effect at ${stage}`);
+    const allowed = stage === "afterMessageCommit" ? ["status", "event"]
+      : stage === "beforeToolCommit" ? ["status", "event", "toolResults"]
+      : ["finalMessage", "structuredOutput", "compactResult", "status", "event",
+        ...(!["requestBuilt", "requestRouted"].includes(stage) ? ["appendContext", "replaceContext", "commitMessage"] : []),
+        ...(["requestBuilt", "requestRouted"].includes(stage) ? ["request"] : []),
+        ...(["beforeRequest", "requestRouted"].includes(stage) ? ["compact"] : [])];
+    if (!allowed.includes(effect.type)) throw new LoopPluginError(`${effect.type} is not allowed at ${stage}`);
   }
   private async *applyEffect(stage: LoopStage, frame: PolicyFrame, effect: LoopEffect, expectedRevision?: number): AsyncGenerator<AgentEvent, void, unknown> {
     if (stage === "afterMessageCommit" && !["status", "event"].includes(effect.type)) throw new LoopPluginError(`State effects are not allowed at ${stage}`);
@@ -375,6 +388,11 @@ export class LoopPluginRuntime {
         assertPaired(effect.request.messages); frame.request = effect.request; break;
       case "toolResults":
         if (stage !== "beforeToolCommit") throw new LoopPluginError(`toolResults is not allowed at ${stage}`);
+        try {
+          assertPilotDeckToolResults(effect.results, (frame.results ?? []).map(result => ({ id: result.toolCallId })));
+        } catch (cause) {
+          throw new LoopPluginError("Invalid plugin toolResults payload; results must preserve result identities and order.", { cause });
+        }
         if (effect.results.length !== frame.results?.length || effect.results.some((r, i) => r.toolCallId !== frame.results![i]!.toolCallId)) throw new LoopPluginError("Plugin toolResults must preserve result identities and order.");
         if (effect.results.some((r, i) => JSON.stringify(r.metadata?.lifecycle) !== JSON.stringify(frame.results![i]!.metadata?.lifecycle))) throw new LoopPluginError("Plugin toolResults cannot change lifecycle decisions.");
         if (effect.results.some((r, i) => {

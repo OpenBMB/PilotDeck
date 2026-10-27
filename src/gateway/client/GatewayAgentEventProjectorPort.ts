@@ -17,4 +17,8 @@ export type GatewayAgentEventProjectionInput = {
  */
 export type GatewayAgentEventProjectorPort = {
   project(input: GatewayAgentEventProjectionInput): GatewayEvent[];
+  /** Non-sealing drain for a borrowed projection provider, when supported. */
+  drain?(): Promise<void>;
+  /** Owner-only release of projection-owned advisory resources. */
+  close?(): Promise<void>;
 };

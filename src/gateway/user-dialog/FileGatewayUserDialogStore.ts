@@ -6,7 +6,6 @@ import {
   readFile,
   rename,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -54,7 +53,7 @@ export type FileGatewayUserDialogStoreOptions = {
   lockTimeoutMs?: number;
   /** Delay between attempts to acquire a session-specific file lock. */
   lockRetryMs?: number;
-  /** Age after which an abandoned lock from a crashed process is reclaimed. */
+  /** @deprecated Accepted for compatibility; lock age cannot prove owner termination. */
   staleLockMs?: number;
 };
 
@@ -79,7 +78,6 @@ export class FileGatewayUserDialogStore implements GatewayUserDialogStore {
   private readonly uuid: () => string;
   private readonly lockTimeoutMs: number;
   private readonly lockRetryMs: number;
-  private readonly staleLockMs: number;
 
   constructor(options: FileGatewayUserDialogStoreOptions) {
     if (!options.directory.trim()) throw new TypeError("FileGatewayUserDialogStore directory is required.");
@@ -88,7 +86,7 @@ export class FileGatewayUserDialogStore implements GatewayUserDialogStore {
     this.uuid = options.uuid ?? randomUUID;
     this.lockTimeoutMs = positiveInteger(options.lockTimeoutMs, DEFAULT_LOCK_TIMEOUT_MS, "lockTimeoutMs");
     this.lockRetryMs = positiveInteger(options.lockRetryMs, DEFAULT_LOCK_RETRY_MS, "lockRetryMs");
-    this.staleLockMs = positiveInteger(options.staleLockMs, DEFAULT_STALE_LOCK_MS, "staleLockMs");
+    positiveInteger(options.staleLockMs, DEFAULT_STALE_LOCK_MS, "staleLockMs");
   }
 
   async put(key: GatewayUserDialogStoreKey, dialog: GatewayStoredUserDialog): Promise<void> {
@@ -201,6 +199,7 @@ export class FileGatewayUserDialogStore implements GatewayUserDialogStore {
       if (!dialog) return false;
       const active = this.activeLease(dialog);
       if (active && active.leaseId !== input.leaseId) return false;
+      if (dialog.answer) return false;
       dialog.answer = {
         requestId: input.requestId,
         result: cloneResult(input.result),
@@ -300,49 +299,64 @@ export class FileGatewayUserDialogStore implements GatewayUserDialogStore {
   private async withLock<Value>(path: string, operation: () => Promise<Value>): Promise<Value> {
     const lockPath = `${path}.lock`;
     await this.acquireLock(lockPath);
+    const failures: unknown[] = [];
+    let result!: Value;
     try {
-      return await operation();
-    } finally {
-      await rm(lockPath, { force: true });
+      result = await operation();
+    } catch (error) {
+      failures.push(error);
     }
+    try {
+      await rm(lockPath, { force: true });
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Gateway user-dialog operation and lock release failed.");
+    return result;
   }
 
   private async acquireLock(lockPath: string): Promise<void> {
     await mkdir(dirname(lockPath), { recursive: true, mode: 0o700 });
     const deadlineMs = Date.now() + this.lockTimeoutMs;
     while (true) {
+      let handle: Awaited<ReturnType<typeof open>>;
       try {
-        const handle = await open(lockPath, "wx", 0o600);
-        try {
-          await handle.writeFile(`${this.uuid()}\n`, { encoding: "utf8" });
-        } finally {
-          await handle.close();
-        }
-        return;
+        handle = await open(lockPath, "wx", 0o600);
       } catch (error) {
         logCaughtError("gateway/user-dialog/FileGatewayUserDialogStore.FileGatewayUserDialogStore.acquireLock:321", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
         if (!isAlreadyExists(error)) throw error;
+
+        // A paused live writer may hold an arbitrarily old lock. Reclaiming by
+        // age allows overlapping read-modify-write operations and loses data.
+        if (Date.now() >= deadlineMs) {
+          throw new Error(`Timed out waiting for Gateway user-dialog store lock ${lockPath}.`);
+        }
+        await delay(this.lockRetryMs);
+        continue;
       }
 
-      await this.reclaimStaleLock(lockPath);
-      if (Date.now() >= deadlineMs) {
-        throw new Error(`Timed out waiting for Gateway user-dialog store lock ${lockPath}.`);
+      const failures: unknown[] = [];
+      try {
+        await handle.writeFile(`${this.uuid()}\n`, { encoding: "utf8" });
+      } catch (error) {
+        failures.push(error);
       }
-      await delay(this.lockRetryMs);
-    }
-  }
-
-  private async reclaimStaleLock(lockPath: string): Promise<void> {
-    try {
-      const details = await stat(lockPath);
-      if (Date.now() - details.mtimeMs < this.staleLockMs) return;
-      // The lock owner only holds this file around a local read-modify-write
-      // operation. A sufficiently old file is from a crashed process, not a
-      // renderer lease; renderer ownership lives in the durable record.
-      await rm(lockPath, { force: true });
-    } catch (error) {
-      logCaughtError("gateway/user-dialog/FileGatewayUserDialogStore.FileGatewayUserDialogStore.reclaimStaleLock:341", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
-      if (!isMissing(error)) throw error;
+      try {
+        await handle.close();
+      } catch (error) {
+        failures.push(error);
+      }
+      if (failures.length) {
+        try {
+          await rm(lockPath, { force: true });
+        } catch (error) {
+          failures.push(error);
+        }
+        if (failures.length === 1) throw failures[0];
+        throw new AggregateError(failures, "Gateway user-dialog lock initialization and cleanup failed.");
+      }
+      return;
     }
   }
 

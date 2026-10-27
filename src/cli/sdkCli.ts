@@ -47,44 +47,67 @@ async function runTurn(command: "run" | "resume", argv: string[]): Promise<void>
   const channelKey = readValue(argv, "--channel") ?? "cli";
   const client = createClient(connection, projectKey);
   let onSignal: (() => void) | undefined;
-  try {
-    let sessionId: string;
-    if (command === "run") {
-      sessionId = (await client.sessions.create({ projectKey, channelKey })).sessionId;
-    } else {
-      sessionId = positional(argv, command)[0] ?? "";
-      if (!sessionId) throw new Error("Usage: pilotdeck resume <session-id> <prompt>");
-      await client.sessions.resume(sessionId, { projectKey });
+  await withClientCleanup(client, async pending => {
+    try {
+      let sessionId: string;
+      if (command === "run") {
+        sessionId = (await client.sessions.create({ projectKey, channelKey })).sessionId;
+      } else {
+        sessionId = positional(argv, command)[0] ?? "";
+        if (!sessionId) throw new Error("Usage: pilotdeck resume <session-id> <prompt>");
+        await client.sessions.resume(sessionId, { projectKey });
+      }
+      const prompt = await readPrompt(argv, command === "resume" ? 1 : 0);
+      if (!prompt) throw new Error("A prompt is required, or provide it through stdin.");
+      const run = client.runs.start({
+        sessionId,
+        input: { type: "text", text: prompt },
+        options: {
+          projectKey,
+          model: readValue(argv, "--model"),
+          permissionMode: readValue(argv, "--permission-mode") as PilotDeckOptions["permissionMode"],
+        },
+      });
+      onSignal = () => {
+        pending.push(Promise.resolve().then(() => run.abort("CLI interrupted")).then(
+          () => ({ status: "fulfilled" as const, value: undefined }),
+          reason => ({ status: "rejected" as const, reason }),
+        ));
+      };
+      process.once("SIGINT", onSignal);
+      process.once("SIGTERM", onSignal);
+      const { result, streamedText } = await consumeRun(run, argv.includes("--stream-json"));
+      if (argv.includes("--json")) {
+        console.log(JSON.stringify({ sessionId, result }));
+      } else if (result.status !== "completed" || !streamedText) {
+        const output = result.status === "completed" ? result.output : result;
+        if (output !== undefined) console.log(typeof output === "string" ? output : JSON.stringify(output));
+      }
+      if (result.status !== "completed") process.exitCode = 1;
+    } finally {
+      if (onSignal) {
+        process.removeListener("SIGINT", onSignal);
+        process.removeListener("SIGTERM", onSignal);
+      }
     }
-    const prompt = await readPrompt(argv, command === "resume" ? 1 : 0);
-    if (!prompt) throw new Error("A prompt is required, or provide it through stdin.");
-    const run = client.runs.start({
-      sessionId,
-      input: { type: "text", text: prompt },
-      options: {
-        projectKey,
-        model: readValue(argv, "--model"),
-        permissionMode: readValue(argv, "--permission-mode") as PilotDeckOptions["permissionMode"],
-      },
-    });
-    onSignal = () => { void run.abort("CLI interrupted"); };
-    process.once("SIGINT", onSignal);
-    process.once("SIGTERM", onSignal);
-    const { result, streamedText } = await consumeRun(run, argv.includes("--stream-json"));
-    if (argv.includes("--json")) {
-      console.log(JSON.stringify({ sessionId, result }));
-    } else if (result.status !== "completed" || !streamedText) {
-      const output = result.status === "completed" ? result.output : result;
-      if (output !== undefined) console.log(typeof output === "string" ? output : JSON.stringify(output));
-    }
-    if (result.status !== "completed") process.exitCode = 1;
-  } finally {
-    if (onSignal) {
-      process.removeListener("SIGINT", onSignal);
-      process.removeListener("SIGTERM", onSignal);
-    }
-    await client.close();
-  }
+  });
+}
+
+async function withClientCleanup(
+  client: PilotDeckClient,
+  operation: (pending: Promise<PromiseSettledResult<void>>[]) => Promise<void>,
+): Promise<void> {
+  const pending: Promise<PromiseSettledResult<void>>[] = [];
+  let failed = false;
+  let primary: unknown;
+  try { await operation(pending); }
+  catch (error) { failed = true; primary = error; }
+  const results = await Promise.all(pending);
+  const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+  try { await client.close(); } catch (error) { failures.push(error); }
+  if (failures.length) throw new AggregateError(failed ? [primary, ...failures] : failures,
+    "SDK CLI cleanup failed", failed ? { cause: primary } : undefined);
+  if (failed) throw primary;
 }
 
 function printHelp(): void {
@@ -137,7 +160,7 @@ async function runSessionsCommand(argv: string[]): Promise<void> {
   const connection = await readConnection(argv);
   const projectKey = readValue(argv, "--project");
   const client = createClient(connection, projectKey);
-  try {
+  await withClientCleanup(client, async () => {
     const subcommand = argv[0] ?? "list";
     if (subcommand === "list") {
       console.log(JSON.stringify(await client.sessions.list({ projectKey }), null, 2));
@@ -150,9 +173,7 @@ async function runSessionsCommand(argv: string[]): Promise<void> {
       return;
     }
     throw new Error("Usage: pilotdeck sessions <list|messages> ...");
-  } finally {
-    await client.close();
-  }
+  });
 }
 
 async function runSettingsCommand(argv: string[]): Promise<void> {

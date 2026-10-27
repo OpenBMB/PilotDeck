@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -30,6 +31,7 @@ import { GatewayPermissionBus } from "../../../src/gateway/permission/GatewayPer
 import { createDefaultPermissionContext } from "../../../src/permission/index.js";
 import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemoryTranscriptWriter.js";
 import { JsonlTranscriptWriter } from "../../../src/session/transcript/JsonlTranscriptWriter.js";
+import { createEnterPlanModeTool } from "../../../src/tool/builtin/planMode.js";
 
 test("TCP sidecar provider reconnects one live stream without duplicating the host terminal", async (t) => {
   let releaseTerminal!: () => void;
@@ -107,7 +109,7 @@ test("TCP sidecar provider reconnects one live stream without duplicating the ho
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: runtimeFactory,
   });
@@ -195,6 +197,7 @@ test("TCP sidecar process restart reconciles through the host without replaying 
             yield message;
             if (restartAfterSequenceZero && isSequenceZeroEvent(message)) {
               restartAfterSequenceZero = false;
+              releaseFirstExecution();
               await first.close();
               replacement = new AgentLoopSidecarTcpServer(new AgentLoopSidecarServer(firstFactory, {
                 capabilities,
@@ -232,7 +235,7 @@ test("TCP sidecar process restart reconciles through the host without replaying 
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: runtimeFactory,
   });
@@ -374,7 +377,7 @@ test("TCP sidecar replays a pending permission module call after interaction rec
           executeAll: async () => [],
         },
       },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
       permission: permission as never,
     },
     agentLoopFactory: runtimeFactory,
@@ -513,7 +516,7 @@ test("TCP sidecar replays a pending capability question after interaction reconn
     dependencies: {
       router: {} as never,
       ports: { model, tools },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: runtimeFactory,
   });
@@ -591,12 +594,13 @@ test("TCP sidecar replays a plan-mode capability result without repeating its ho
     }],
     async executeAll(calls) {
       hostToolCalls += 1;
+      const originalResult = await createEnterPlanModeTool().execute({}, {} as never);
       return calls.map((call) => ({
         type: "success" as const,
         toolCallId: call.id,
         toolName: call.name,
         content: [{ type: "text" as const, text: "plan mode ready" }],
-        data: { requestedMode: "plan" },
+        data: originalResult.data,
         startedAt: "2026-09-12T00:00:00.000Z",
         completedAt: "2026-09-12T00:00:00.001Z",
       }));
@@ -655,7 +659,7 @@ test("TCP sidecar replays a plan-mode capability result without repeating its ho
     dependencies: {
       router: {} as never,
       ports: { model, tools },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: runtimeFactory,
   });
@@ -708,7 +712,7 @@ test("TCP sidecar active deadline records result_unknown and fails closed withou
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: createAgentLoopSidecarRuntimeFactory({
       connect: createTcpAgentLoopSidecarConnectionFactory(address),
@@ -804,7 +808,7 @@ test("TCP sidecar ignores a late host tool success after an active deadline", as
     dependencies: {
       router: {} as never,
       ports: { model, tools },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: createAgentLoopSidecarRuntimeFactory({
       connect: createTcpAgentLoopSidecarConnectionFactory(address),
@@ -968,16 +972,20 @@ test(`built TCP sidecar restart ${crashStage} persists host and operation eviden
     dependencies: {
       router: {} as never,
       ports: { model, tools },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: factory,
   });
 
-  const events = await collect(session.submit({ type: "text", text: "restart after effect" }, {
-    turnId: "built-restart-turn",
-    execution: { runId: "built-restart-run", operationId: "built-restart-operation" },
-  }));
-  await transcript.close();
+  const events: import("../../../src/agent/protocol/events.js").AgentEvent[] = [];
+  try {
+    await assert.rejects(async () => {
+      for await (const event of session.submit({ type: "text", text: "restart after effect" }, {
+        turnId: "built-restart-turn",
+        execution: { runId: "built-restart-run", operationId: "built-restart-operation" },
+      })) events.push(event);
+    }, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
+  } finally { await transcript.close(); }
 
   assert.equal(toolExecutions, 1, stderr || "the host capability dispatcher must not replay after child restart");
   const durableEffects = (await readFile(effectsPath, "utf8").catch(() => ""))
@@ -996,14 +1004,13 @@ test(`built TCP sidecar restart ${crashStage} persists host and operation eviden
   const terminals = events.filter((event) => event.type === "turn_completed") as Array<{
     result?: { type?: string; errors?: Array<{ code?: string }> };
   }>;
-  assert.equal(terminals.length, 1);
-  assert.equal(terminals[0]?.result?.type, "error");
-  assert.equal(terminals[0]?.result?.errors?.[0]?.code, "agent_invalid_state");
+  assert.equal(terminals.length, 0);
   const persistedEntries = (await readFile(transcriptPath, "utf8"))
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as { type: string; outcome?: string });
   const operationEntries = persistedEntries.filter((entry) => entry.type.startsWith("agent_loop_operation_"));
+  assert.equal(persistedEntries.some(entry => entry.type === "turn_result"), false);
   assert.deepEqual(operationEntries.map((entry) => entry.type), [
     "agent_loop_operation_started",
     "agent_loop_operation_accepted",
@@ -1207,7 +1214,7 @@ test("TCP sidecar passes the complete invocation bill to the caller hook before 
       } } as any,
       router: {} as never,
       ports: { model, tools: { list: () => [], executeAll: async () => { toolCalls++; return []; } } },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } },
     },
     agentLoopFactory: createAgentLoopSidecarRuntimeFactory({ connect: createTcpAgentLoopSidecarConnectionFactory(address), uuid: deterministicIds() }),
   });
@@ -1258,7 +1265,7 @@ for (const transport of ["stdio", "tcp"] as const) {
     };
     session = createAgentSession({ sessionId: "durable-session", config: config(), transcript,
       dependencies: { router: {} as never, ports: { model, tools: noopTools() },
-        tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never } },
+        tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never } },
       ...(address ? { agentLoopFactory: createAgentLoopSidecarRuntimeFactory({ connect: createTcpAgentLoopSidecarConnectionFactory(address) }) } : {}),
     });
     t.after(async () => { release(); await session.dispose(); await server?.close(); });

@@ -114,7 +114,7 @@ export class AgentLoop {
     this.capabilities = capabilities;
     this.eventPump = new AgentEventPump(capabilities.events);
     this.toolContextBuilder = capabilities.toolContext;
-    this.tools = new ToolExecution(capabilities.toolExecution, this.now, capabilities.events, capabilities.toolResultObserver);
+    this.tools = new ToolExecution(capabilities.toolExecution, this.now, capabilities.events, capabilities.toolResultObserver, this.config);
     this.modelPort = this.capabilities.model.execution;
   }
 

@@ -1,0 +1,25 @@
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+const source = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const root = '/Users/a1/.codex/artifacts/pilotdeck-nonfrontend-20261022/W8/remediation/electron-minimize-control-20261025';
+if (existsSync(root)) throw new Error('Receipt directory already exists');
+mkdirSync(root);
+copyFileSync(join(source, 'tests/nonfrontend-conformance/W8-electron-minimize-control.cjs'), join(root, 'fixture.cjs'));
+copyFileSync(fileURLToPath(import.meta.url), join(root, 'runner.mjs'));
+writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'pilotdeck-minimize-control', version: '1.0.0', main: 'fixture.cjs' }));
+const require = createRequire(join(source, 'apps/desktop/scripts/verify-desktop-lifecycle.cjs'));
+const executable = require('electron');
+const env = { PATH: '/usr/bin:/bin', HOME: '/Users/a1', TZ: 'UTC' };
+writeFileSync(join(root, 'inputs.json'), JSON.stringify({ source, executable, argv: [root], cwd: root, env,
+  dependencyBinding: 'Existing Electron binary; minimal BrowserWindow, no PilotDeck main/preload/runtime' }, null, 2));
+const startedAt = new Date().toISOString();
+const run = spawnSync(executable, [root], { cwd: root, env, encoding: 'utf8', timeout: 15000 });
+writeFileSync(join(root, 'stdout.log'), run.stdout ?? '');
+writeFileSync(join(root, 'stderr.log'), run.stderr ?? '');
+writeFileSync(join(root, 'results.json'), JSON.stringify({ startedAt, endedAt: new Date().toISOString(), exit: run.status, signal: run.signal, error: run.error?.message ?? null }, null, 2));
+console.log(run.stdout);
+console.error(run.stderr);
+process.exitCode = run.status === 0 && !run.signal && !run.error ? 0 : 1;

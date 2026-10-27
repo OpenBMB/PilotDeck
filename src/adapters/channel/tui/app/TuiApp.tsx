@@ -120,9 +120,10 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
     }
   }, [props.gateway, props.projectKey, stdout, state.sessions]);
 
+  const sessionSwitchGeneration = useRef(0);
   const switchToSession = useCallback(
     async (sessionKey: string, summary?: string) => {
-      void props.gateway.resumeSession({ sessionKey });
+      const generation = ++sessionSwitchGeneration.current;
       setState((c) => ({
         ...c,
         activeSessionKey: sessionKey,
@@ -132,12 +133,15 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
         focusedIndex: null,
       }));
       try {
+        await props.gateway.resumeSession({ sessionKey });
+        if (generation !== sessionSwitchGeneration.current) return;
         const result = await props.gateway.readSessionMessages({
           sessionKey,
           projectKey: props.projectKey,
           limit: 50,
           direction: "backward",
         });
+        if (generation !== sessionSwitchGeneration.current) return;
         const tuiMessages: TuiMessage[] = [];
         for (const msg of result.messages) {
           if (msg.role === "user" && msg.kind === "text" && msg.text) {
@@ -166,6 +170,7 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
           messages: tuiMessages.length > 0 ? tuiMessages : [{ role: "system", text: `Session: ${summary || sessionKey}` }],
         }));
       } catch (caughtError) {
+        if (generation !== sessionSwitchGeneration.current) return;
         logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.switchToSession:166", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey });
         setState((c) => ({
           ...c,
@@ -231,6 +236,10 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
       if (state.isRunning || state.pendingPermissions.length > 0) {
         return;
       }
+      const generation = sessionSwitchGeneration.current;
+      const sessionKey = state.activeSessionKey;
+      const isCurrentSession = (current: TuiAppState) =>
+        generation === sessionSwitchGeneration.current && current.activeSessionKey === sessionKey;
       try {
         if (
           await handleCommand(
@@ -250,30 +259,32 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
         }
       } catch (error) {
         logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.handleSubmit:247", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-        setState((c) => ({
+        setState((c) => isCurrentSession(c) ? ({
           ...c,
           messages: [...c.messages, { role: "error", text: `Command failed: ${error instanceof Error ? error.message : String(error)}` }],
-        }));
+        }) : c);
         return;
       }
 
-      setState((current) => ({
+      if (generation !== sessionSwitchGeneration.current) return;
+      setState((current) => isCurrentSession(current) ? ({
         ...current,
         messages: [...current.messages, { role: "user", text: trimmed }],
         isRunning: true,
         scrollOffset: 0,
         focusedIndex: null,
-      }));
+      }) : current);
 
       try {
         for await (const event of props.gateway.submitTurn({
-          sessionKey: state.activeSessionKey,
+          sessionKey,
           channelKey: "tui",
           projectKey: props.projectKey,
           message: trimmed,
           mode: state.mode,
         })) {
           setState((current) => {
+            if (!isCurrentSession(current)) return current;
             const partial = applyGatewayEventToTuiState(current, event);
             return {
               ...current,
@@ -284,14 +295,14 @@ export function TuiApp(props: TuiAppProps): React.ReactNode {
         }
       } catch (error) {
         logCaughtError("adapters/channel/tui/app/TuiApp.TuiApp.handleSubmit:280", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-        setState((current) => ({
+        setState((current) => isCurrentSession(current) ? ({
           ...current,
           isRunning: false,
           messages: [
             ...current.messages,
             { role: "error", text: error instanceof Error ? error.message : String(error) },
           ],
-        }));
+        }) : current);
       }
     },
     [exit, props.gateway, props.projectKey, openToolOutput, openViewer, openSidebar, switchToSession, state.activeSessionKey, state.isRunning, state.messages, state.mode, state.focusedIndex, state.pendingPermissions],

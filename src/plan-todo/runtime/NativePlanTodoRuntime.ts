@@ -1,6 +1,8 @@
 import type { SessionProjectionDriver } from "../../session/projection/SessionProjectionDriver.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
+import { domainModuleAssemblySnapshot, type DomainModuleAssemblySnapshot } from "../../agent/runtime/DomainModuleAssembly.js";
+import { bindNativeAutomationStorageAssembly } from "../../always-on/runtime/NativeAutomationStorageAssembly.js";
 import { requireSessionProjectionValue } from "../../session/projection/SessionProjection.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import type {
@@ -9,7 +11,7 @@ import type {
   PilotDeckPlanTodoStateSnapshot,
   PilotDeckTodoItem,
   PilotDeckTodoUpdate,
-} from "../../tool/protocol/types.js";
+} from "../protocol/types.js";
 import {
   PLAN_TODO_PROJECTION_NAME,
   mergePlanTodos,
@@ -22,6 +24,7 @@ import {
 } from "./planTodoStateHelpers.js";
 
 export type NativePlanTodoRuntimeOptions = {
+  moduleAssembly?: DomainModuleAssemblySnapshot;
   sessionId: string;
   transcript: AgentTranscriptWriter;
   projections: SessionProjectionDriver;
@@ -31,6 +34,7 @@ export type NativePlanTodoRuntimeOptions = {
 /** Native provider backed exclusively by the SessionRuntime event projection. */
 export class NativePlanTodoRuntime implements PlanTodoPort {
   readonly moduleAssembly;
+  private readonly storageAssembly: DomainModuleAssemblySnapshot;
   private readonly handle: PilotDeckPlanTodoStateHandle;
   private mutationTail: Promise<void> = Promise.resolve();
 
@@ -39,12 +43,31 @@ export class NativePlanTodoRuntime implements PlanTodoPort {
       dependencies: [{ port: "AgentTranscriptWriter", value: options.transcript, methods: ["recordSessionEvent"] }, { port: "SessionProjectionDriver", value: options.projections, methods: ["snapshot"] }],
       state: [{ entity: "plan-todo", field: "snapshot", kind: "projection", source: "plan_todo events", revision: "session event order", persistenceOwner: "shared session transcript" }], entities: ["plan-todo"],
       lifecycle: { activate: "constructor", ready: "session projection already bound", stopAccepting: "session owner closes tool admission", drain: "mutationTail awaited by admitted mutations", dispose: "no owned resources; transcript borrowed", rollback: "no resource acquired" } });
+    this.storageAssembly = bindNativeAutomationStorageAssembly(domainModuleAssemblySnapshot(this.moduleAssembly, this, [
+      { port: "AgentTranscriptWriter", value: options.transcript, methods: ["recordSessionEvent"] },
+      { port: "SessionProjectionDriver", value: options.projections, methods: ["snapshot"] },
+    ]), options.moduleAssembly ? [options.moduleAssembly] : []);
+    this.moduleAssembly = this.storageAssembly.records;
     this.handle = {
       getSnapshot: () => this.snapshot(),
-      markPlanApproved: (plan, mutation) => this.enqueue(() => this.markPlanApproved(plan, mutation)),
-      recordTodoWrite: (markdown, todos, mutation) => this.enqueue(() => this.recordTodoWrite(markdown, todos, mutation)),
-      writeTodos: (todos, mutation) => this.enqueue(() => this.writeTodos(todos, mutation)),
-      markToolProgressChanged: (toolName, mutation) => this.enqueue(() => this.markToolProgressChanged(toolName, mutation)),
+      markPlanApproved: (plan, mutation) => {
+        const command = { turnId: mutation.turnId };
+        return this.enqueue(() => this.markPlanApproved(plan, command));
+      },
+      recordTodoWrite: (markdown, todos, mutation) => {
+        const entries = todos.map(todo => ({ ...todo }));
+        const command = { turnId: mutation.turnId, reason: mutation.reason };
+        return this.enqueue(() => this.recordTodoWrite(markdown, entries, command));
+      },
+      writeTodos: (todos, mutation) => {
+        const entries = todos.map(todo => ({ ...todo }));
+        const command = { turnId: mutation.turnId, markdown: mutation.markdown, merge: mutation.merge, reason: mutation.reason };
+        return this.enqueue(() => this.writeTodos(entries, command));
+      },
+      markToolProgressChanged: (toolName, mutation) => {
+        const command = { turnId: mutation.turnId };
+        return this.enqueue(() => this.markToolProgressChanged(toolName, command));
+      },
       buildPromptAddendum: () => buildPlanTodoPromptAddendum(this.snapshot()),
       blockingMessageFor: (toolName, isReadOnly) => planTodoBlockingMessageFor(this.snapshot(), toolName, isReadOnly),
     };
@@ -55,6 +78,10 @@ export class NativePlanTodoRuntime implements PlanTodoPort {
       throw new Error(`Plan/todo runtime belongs to ${this.options.sessionId}, not ${sessionId}.`);
     }
     return this.handle;
+  }
+
+  getModuleAssemblySnapshot(): DomainModuleAssemblySnapshot {
+    return this.storageAssembly;
   }
 
   private snapshot(): PilotDeckPlanTodoStateSnapshot {

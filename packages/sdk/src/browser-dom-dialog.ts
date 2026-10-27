@@ -89,7 +89,7 @@ export function renderDomBrowserUserDialog(
     return Promise.resolve(cancelled("browser DOM dialog renderer does not handle native elicitation"));
   }
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const root = document.createElement("section");
     root.setAttribute("role", "dialog");
     root.setAttribute("aria-modal", "true");
@@ -146,13 +146,16 @@ export function renderDomBrowserUserDialog(
     form.append(actions);
 
     let settled = false;
-    const finish = (result: PilotDeckUserDialogResult) => {
-      if (settled) return;
-      settled = true;
+    const cleanup = () => {
       form.removeEventListener("submit", onSubmit);
       cancel.removeEventListener("click", onCancel);
       options.signal.removeEventListener("abort", onAbort);
       root.remove();
+    };
+    const finish = (result: PilotDeckUserDialogResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve(result);
     };
     const showError = (message: string) => {
@@ -182,10 +185,19 @@ export function renderDomBrowserUserDialog(
     };
     const onCancel = () => finish(cancelled("browser dialog was cancelled"));
     const onAbort = () => finish(cancelled("browser dialog was aborted"));
-    form.addEventListener("submit", onSubmit);
-    cancel.addEventListener("click", onCancel);
-    options.signal.addEventListener("abort", onAbort, { once: true });
-    mount.append(root);
+    try {
+      form.addEventListener("submit", onSubmit);
+      cancel.addEventListener("click", onCancel);
+      options.signal.addEventListener("abort", onAbort, { once: true });
+      if (options.signal.aborted) onAbort();
+      if (!settled) mount.append(root);
+      // A custom mount can synchronously abort before it attaches the node.
+      if (settled) cleanup();
+    } catch (cause) {
+      settled = true;
+      cleanup();
+      reject(cause);
+    }
   });
 }
 
@@ -389,10 +401,13 @@ function appendSchemaField(
   schema: PilotDeckUserDialogFormFieldSchema,
   root: PilotDeckUserDialogFormSchema,
   context: { id: string; name: string; required: boolean; initialValue: unknown },
+  ancestors: readonly PilotDeckUserDialogFormFieldSchema[] = [],
 ): () => FormValue {
   const resolved = resolveLocalSchema(schema, root) ?? schema;
   const label = resolved.title ?? context.name;
   const initialValue = context.initialValue === undefined ? resolved.default : context.initialValue;
+  if (ancestors.includes(resolved)) return appendJsonField(document, container, label, initialValue, context);
+  const lineage = [...ancestors, resolved];
   if (resolved.const !== undefined) {
     const fixed = document.createElement("output");
     fixed.textContent = `${label}: ${formatValue(resolved.const)}`;
@@ -402,14 +417,14 @@ function appendSchemaField(
   if (Array.isArray(resolved.enum)) {
     return appendEnumField(document, container, resolved, label, initialValue, context);
   }
-  const compositionReader = appendCompositionField(document, container, resolved, root, label, initialValue, context);
+  const compositionReader = appendCompositionField(document, container, resolved, root, label, initialValue, context, lineage);
   if (compositionReader) return compositionReader;
   if (hasComposition(resolved)) return appendJsonField(document, container, label, initialValue, context);
   const type = singleType(resolved.type);
   if (type === "object" && resolved.properties) {
-    return appendObjectField(document, container, resolved, root, label, initialValue, context);
+    return appendObjectField(document, container, resolved, root, label, initialValue, context, lineage);
   }
-  if (type === "array") return appendArrayField(document, container, resolved, root, label, initialValue, context);
+  if (type === "array") return appendArrayField(document, container, resolved, root, label, initialValue, context, lineage);
   if (type === "string") return appendStringField(document, container, resolved, label, initialValue, context);
   if (type === "number" || type === "integer") {
     return appendNumberField(document, container, resolved, label, initialValue, context, type === "integer");
@@ -431,9 +446,10 @@ function appendCompositionField(
   label: string,
   initialValue: unknown,
   context: { id: string; name: string; required: boolean },
+  ancestors: readonly PilotDeckUserDialogFormFieldSchema[],
 ): (() => FormValue) | undefined {
   const merged = mergeAllOfSchema(schema, root);
-  if (merged) return appendSchemaField(document, container, merged, root, { ...context, initialValue });
+  if (merged) return appendSchemaField(document, container, merged, root, { ...context, initialValue }, ancestors);
 
   const branches = schema.oneOf ?? schema.anyOf;
   if (!branches?.length || !canRenderUnion(schema)) return undefined;
@@ -485,7 +501,7 @@ function appendCompositionField(
       name: context.name,
       required: context.required,
       initialValue,
-    });
+    }, ancestors);
   };
   select.addEventListener("change", renderBranch);
   renderBranch();
@@ -587,6 +603,7 @@ function appendObjectField(
   label: string,
   initialValue: unknown,
   context: { id: string; name: string; required: boolean },
+  ancestors: readonly PilotDeckUserDialogFormFieldSchema[],
 ): () => FormValue {
   const fieldset = document.createElement("fieldset");
   const legend = document.createElement("legend");
@@ -609,7 +626,7 @@ function appendObjectField(
         name: `${context.name}.${name}`,
         required: required.has(name),
         initialValue: defaults[name],
-      }),
+      }, ancestors),
     });
   }
   const extraReader = appendAdditionalObjectFields(
@@ -681,6 +698,7 @@ function appendArrayField(
   label: string,
   initialValue: unknown,
   context: { id: string; name: string; required: boolean },
+  ancestors: readonly PilotDeckUserDialogFormFieldSchema[],
 ): () => FormValue {
   const fieldset = document.createElement("fieldset");
   fieldset.setAttribute("data-pilotdeck-dialog-array", "true");
@@ -726,7 +744,7 @@ function appendArrayField(
         name: itemLabel,
         required: index < minItems,
         initialValue: initial,
-      }),
+      }, ancestors),
       active: true,
     };
     readers.push(reader);

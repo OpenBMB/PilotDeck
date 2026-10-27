@@ -944,13 +944,26 @@ Generate the commit message:`;
   try {
     // Create a simple writer that collects the response
     let responseText = '';
+    const responseParts = [];
+    const blocks = new Map();
+    const appendText = (text, key) => {
+      if (key && blocks.has(key)) responseParts[blocks.get(key)] = text;
+      else {
+        if (key) blocks.set(key, responseParts.length);
+        responseParts.push(text);
+      }
+      responseText = responseParts.join('');
+    };
     const writer = {
       send: (data) => {
         try {
           const parsed = typeof data === 'string' ? JSON.parse(data) : data;
           console.log('🔍 Writer received message type:', parsed.type);
 
-          if ((parsed.type === 'claude-response' || parsed.type === 'pilotdeck-response') && parsed.data) {
+          if (parsed.role === 'assistant' && parsed.kind === 'text' && typeof parsed.content === 'string') {
+            appendText(parsed.content, parsed.blockId ? JSON.stringify([parsed.sessionId, parsed.runId, parsed.blockId]) : undefined);
+          }
+          else if ((parsed.type === 'claude-response' || parsed.type === 'pilotdeck-response') && parsed.data) {
             const message = parsed.data.message || parsed.data;
             console.log('📦 PilotDeck response message:', JSON.stringify(message, null, 2).substring(0, 500));
             if (message.content && Array.isArray(message.content)) {
@@ -958,7 +971,7 @@ Generate the commit message:`;
               for (const item of message.content) {
                 if (item.type === 'text' && item.text) {
                   console.log('✅ Extracted text chunk:', item.text.substring(0, 100));
-                  responseText += item.text;
+                  appendText(item.text);
                 }
               }
             }
@@ -966,12 +979,12 @@ Generate the commit message:`;
           // Cursor CLI sends: {type: 'cursor-output', output: '...'}
           else if (parsed.type === 'cursor-output' && parsed.output) {
             console.log('✅ Cursor output:', parsed.output.substring(0, 100));
-            responseText += parsed.output;
+            appendText(parsed.output);
           }
           // Also handle direct text messages
           else if (parsed.type === 'text' && parsed.text) {
             console.log('✅ Direct text:', parsed.text.substring(0, 100));
-            responseText += parsed.text;
+            appendText(parsed.text);
           }
         } catch (e) {
           // Ignore parse errors

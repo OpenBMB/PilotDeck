@@ -130,8 +130,9 @@ test("failed consumption save leaves no execution grant and cannot be blindly re
 
 test("an independent cold process reads and consumes the same original wait only once", async t => {
   const f = await fixture(t); await f.publish(); await f.storage.dispose();
-  const worker = new URL("./fixtures/A-remediation-wait-worker.ts", import.meta.url);
-  const child = spawn(process.execPath, ["--import", "tsx", worker.pathname, f.options.projectRoot], { stdio: ["ignore", "pipe", "pipe"] });
+  const sourceWorker = import.meta.url.endsWith(".ts");
+  const worker = new URL(`./fixtures/A-remediation-wait-worker${sourceWorker ? ".ts" : ".js"}`, import.meta.url);
+  const child = spawn(process.execPath, [ ...(sourceWorker ? ["--import", "tsx"] : []), worker.pathname, f.options.projectRoot ], { stdio: ["ignore", "pipe", "pipe"] });
   const exited = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("exit", resolve); });
   let stdout = ""; let stderr = "";
   child.stdout.on("data", chunk => { stdout += chunk; }); child.stderr.on("data", chunk => { stderr += chunk; });

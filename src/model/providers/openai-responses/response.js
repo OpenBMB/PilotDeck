@@ -1,0 +1,161 @@
+import { jsonrepair } from "jsonrepair";
+import { randomUUID } from "node:crypto";
+import { ModelProviderError } from "../../protocol/errors.js";
+import { normalizeOpenAIUsage } from "../../response/normalizeUsage.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
+export function parseOpenAIResponsesResponse(raw, provider = "openai-responses") {
+    const response = asRecord(raw);
+    const content = [];
+    const idState = createToolCallIdState(response);
+    if (typeof response.output_text === "string" && response.output_text.length > 0) {
+        content.push({ type: "text", text: response.output_text });
+    }
+    const output = Array.isArray(response.output) ? response.output : [];
+    for (let index = 0; index < output.length; index += 1) {
+        const item = asRecord(output[index]);
+        if (item.type === "message") {
+            content.push(...textBlocksFromMessageItem(item));
+        }
+        else if (item.type === "function_call") {
+            content.push(toCanonicalToolCall(item, provider, idState, index));
+        }
+        else if (item.type === "reasoning") {
+            const reasoning = reasoningText(item);
+            if (reasoning.length > 0) {
+                content.push({ type: "thinking", text: reasoning });
+            }
+        }
+    }
+    return {
+        role: "assistant",
+        content: dedupeInitialOutputText(content, response.output_text),
+        usage: normalizeOpenAIUsage(response.usage),
+        finishReason: normalizeResponsesFinishReason(response, output),
+        raw,
+    };
+}
+function textBlocksFromMessageItem(item) {
+    const content = Array.isArray(item.content) ? item.content : [];
+    const blocks = [];
+    for (const part of content) {
+        const record = asRecord(part);
+        const text = readTextPart(record);
+        if (text) {
+            blocks.push({ type: "text", text });
+        }
+    }
+    return blocks;
+}
+function readTextPart(part) {
+    if (typeof part.text === "string" && part.text.length > 0) {
+        return part.text;
+    }
+    if (typeof part.output_text === "string" && part.output_text.length > 0) {
+        return part.output_text;
+    }
+    return undefined;
+}
+function reasoningText(item) {
+    const summary = Array.isArray(item.summary) ? item.summary : [];
+    return summary
+        .map((part) => readTextPart(asRecord(part)))
+        .filter((text) => Boolean(text))
+        .join("\n");
+}
+function toCanonicalToolCall(item, provider, idState, index) {
+    const rawArguments = typeof item.arguments === "string" ? item.arguments : "{}";
+    let input;
+    try {
+        input = JSON.parse(rawArguments);
+    }
+    catch (error) {
+        logCatch("debug", "model.openai_responses.parse_tool_json", error);
+        try {
+            input = JSON.parse(jsonrepair(rawArguments));
+            console.warn(`[openai-responses] repaired invalid JSON for tool call (len=${rawArguments.length})`);
+        }
+        catch (error) {
+            logCatch("warn", "model.openai_responses.repair_tool_json", error);
+            throw new ModelProviderError({
+                provider,
+                protocol: "openai-responses",
+                code: "invalid_tool_arguments",
+                message: "OpenAI Responses tool call arguments are not valid JSON.",
+                retryable: true,
+                raw: item,
+            });
+        }
+    }
+    return {
+        type: "tool_call",
+        id: chooseToolCallId(idState, readNonEmptyString(item.call_id) ?? readNonEmptyString(item.id), index),
+        name: typeof item.name === "string" ? item.name : "",
+        input,
+        raw: item,
+    };
+}
+function normalizeResponsesFinishReason(response, output) {
+    if (output.some((item) => asRecord(item).type === "function_call"))
+        return "tool_call";
+    if (response.status === "completed")
+        return "stop";
+    if (response.status === "incomplete")
+        return "length";
+    if (response.status === "failed")
+        return "error";
+    if (response.status === "cancelled")
+        return "error";
+    if (response.status === "queued" || response.status === "in_progress")
+        return "unknown";
+    return "unknown";
+}
+function dedupeInitialOutputText(content, outputText) {
+    if (typeof outputText !== "string" || outputText.length === 0) {
+        return content;
+    }
+    const [first, ...rest] = content;
+    if (first?.type !== "text") {
+        return content;
+    }
+    const restText = rest
+        .filter((block) => block.type === "text")
+        .map((block) => block.text)
+        .join("\n");
+    return restText === outputText ? rest : content;
+}
+function createToolCallIdState(response) {
+    return {
+        baseId: safeToolCallIdPart(readNonEmptyString(response.id) ?? `response_${randomUUID().slice(0, 12)}`),
+        usedToolCallIds: new Set(),
+    };
+}
+function chooseToolCallId(state, incomingId, index) {
+    const candidate = incomingId !== undefined && !state.usedToolCallIds.has(incomingId)
+        ? incomingId
+        : `call_${state.baseId}_${index}`;
+    const id = nextUniqueToolCallId(candidate, state.usedToolCallIds);
+    state.usedToolCallIds.add(id);
+    return id;
+}
+function nextUniqueToolCallId(id, used) {
+    if (!used.has(id)) {
+        return id;
+    }
+    for (let suffix = 2;; suffix += 1) {
+        const candidate = `${id}_${suffix}`;
+        if (!used.has(candidate)) {
+            return candidate;
+        }
+    }
+}
+function readNonEmptyString(value) {
+    return typeof value === "string" && value.trim().length > 0 ? value : undefined;
+}
+function safeToolCallIdPart(value) {
+    return value.trim().replace(/[^A-Za-z0-9_-]+/g, "_").replace(/^_+|_+$/g, "") || "response";
+}
+function asRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+        ? value
+        : {};
+}

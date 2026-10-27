@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { migrateCronStores } from "../storage/CronStoreMigration.js";
 import { resolveCronPaths, type CronPaths } from "../storage/CronPaths.js";
 import { CronTaskStore } from "../storage/CronTaskStore.js";
+import type { DomainModuleAssemblySnapshot } from '../../agent/runtime/DomainModuleAssembly.js';
+import { nativeAutomationStorageAssembly } from '../../always-on/runtime/NativeAutomationStorageAssembly.js';
 
 /** Operations the Cron runtime, scheduler, and run projection actually consume. */
 export type CronTaskStorePort = Pick<
@@ -16,7 +18,7 @@ export type CronTaskStorePort = Pick<
   | "appendRun"
   | "listRuns"
   | "appendRunEvent"
->;
+> & Partial<Pick<CronTaskStore, "withTaskExecutionLock">>;
 
 export type CronProjectStorageProviderInput = {
   pilotHome: string;
@@ -24,6 +26,7 @@ export type CronProjectStorageProviderInput = {
 };
 
 export type CronProjectStorage = {
+  moduleAssembly?: DomainModuleAssemblySnapshot;
   paths: CronPaths;
   taskStore: CronTaskStorePort;
 };
@@ -41,6 +44,7 @@ export type CronProjectStorageLogger = {
  * session overrides stay in CronRuntime/CronManager.
  */
 export type CronProjectStorageProvider = {
+  getModuleAssemblySnapshot?(): DomainModuleAssemblySnapshot;
   create(input: CronProjectStorageProviderInput): CronProjectStorage;
   migrateLegacy(input: { pilotHome: string; logger?: CronProjectStorageLogger }): Promise<void>;
   listProjectKeys(input: { pilotHome: string; logger?: CronProjectStorageLogger }): Promise<string[]>;
@@ -49,10 +53,22 @@ export type CronProjectStorageProvider = {
 
 /** Native filesystem provider preserving the existing Cron file layout. */
 export function createNativeCronProjectStorageProvider(): CronProjectStorageProvider {
-  return {
+  let assembly: DomainModuleAssemblySnapshot;
+  const provider: CronProjectStorageProvider = {
+    getModuleAssemblySnapshot: () => assembly,
     create(input) {
       const paths = resolveCronPaths(input);
-      return { paths, taskStore: new CronTaskStore(paths) };
+      const taskStore = new CronTaskStore(paths);
+      const moduleAssembly = nativeAutomationStorageAssembly({ moduleId: 'CronTaskStorePort', value: taskStore,
+        projectKey: resolve(input.projectKey), methods: ['listTasks', 'putTask', 'updateTask', 'deleteTask', 'appendRun', 'listRuns', 'appendRunEvent', 'withTaskExecutionLock'],
+        capabilities: ['withTaskExecutionLock'], dependencies: assembly,
+        state: [{ entity: 'cron.task', field: 'task/run/event files', kind: 'authority', source: paths.projectDir,
+          revision: 'task revision; persisted runId/event ordinal', persistenceOwner: 'native CronTaskStore' }],
+        lifecycle: { activate: 'Native store construction opens no persistent handle', ready: 'Original read validates native records',
+          stopAccepting: 'CronRuntime admission guard', drain: 'Original owner awaits store operations and active execution callbacks',
+          dispose: 'Each SQLite mutation/execution transaction rolls back and closes in finally; store owns no open handle',
+          rollback: 'Original file operation cleanup and SQLite finally; JSON files are not a multi-file transaction' } });
+      return { paths, taskStore, moduleAssembly };
     },
     async migrateLegacy(input) {
       await migrateCronStores(input);
@@ -66,6 +82,12 @@ export function createNativeCronProjectStorageProvider(): CronProjectStorageProv
       await writeFile(resolve(paths.projectDir, ".cwd"), `${resolve(input.projectKey)}\n`, "utf-8");
     },
   };
+  assembly = nativeAutomationStorageAssembly({ moduleId: 'CronProjectStorageProvider', value: provider,
+    methods: ['create', 'migrateLegacy', 'listProjectKeys', 'recordProjectKey'], state: [],
+    lifecycle: { activate: 'Select native path/store factory', ready: 'Manager owns migration and project discovery',
+      stopAccepting: 'Manager admission guard', drain: 'Manager awaits original operations',
+      dispose: 'Factory owns no persistent handles', rollback: 'Original migration/write refusal propagates to Manager' } });
+  return provider;
 }
 
 async function discoverNativeCronProjectKeys(

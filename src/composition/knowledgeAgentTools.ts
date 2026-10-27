@@ -1,6 +1,7 @@
 import type { PilotDeckToolDefinition } from '../tool/index.js';
-import type { ExternalModuleBinding } from './types.js';
+import type { ExternalModuleBinding, ModulePortSelection } from './types.js';
 import { createKnowledgeModulePort, createKnowledgeQueryTool } from './domainPorts.js';
+import { readSelectedPortAssembly, type SelectedPortAssembly } from './portAssembly.js';
 import { knowledgeCoreCapabilities, KNOWLEDGE_AGENT_METHODS } from './knowledgeCoreOperations.mjs';
 export { KNOWLEDGE_AGENT_METHODS } from './knowledgeCoreOperations.mjs';
 
@@ -31,13 +32,19 @@ export const KNOWLEDGE_AGENT_OPERATIONS = {
 } as const;
 const writes = new Set(['import_document', 'update_document', 'delete_document', 'update_bucket', 'update_chunk', 'cancel_job', 'upsert_concept']);
 
-export async function createKnowledgeAgentTools(binding: ExternalModuleBinding): Promise<PilotDeckToolDefinition[]> {
+export type KnowledgeAgentTools = PilotDeckToolDefinition[] & Readonly<{
+  /** Original closed-over Port's local selection; absent when the caller supplied no lifetime. */
+  selection?: SelectedPortAssembly;
+}>;
+
+export async function createKnowledgeAgentTools(binding: ExternalModuleBinding,
+  selection?: ModulePortSelection): Promise<KnowledgeAgentTools> {
   const methods = binding.agentMethods ?? (binding.methods.includes('query') ? ['query'] : []);
   if (methods.some(method => !binding.methods.includes(method) || !KNOWLEDGE_AGENT_METHODS.includes(method))) throw new Error('Agent knowledge method is not declared or supported');
   if (methods.length === 0) return [];
-  const port = createKnowledgeModulePort(binding);
+  const port = createKnowledgeModulePort(binding, selection);
   const capabilities = binding.contract === 'knowledge-core/v1' ? await knowledgeCoreCapabilities(binding) : undefined;
-  const result: PilotDeckToolDefinition[] = [];
+  const result: KnowledgeAgentTools = [];
   for (const method of methods) {
     const aliases: Record<string, string> = { list_concepts: 'list_okf_concepts', get_concept: 'get_okf_concept', upsert_concept: 'upsert_okf_concept' };
     const advertised = capabilities?.operations[method] ?? capabilities?.operations[aliases[method]];
@@ -71,5 +78,7 @@ export async function createKnowledgeAgentTools(binding: ExternalModuleBinding):
       },
     });
   }
+  const selected = readSelectedPortAssembly(port);
+  if (selected) Object.defineProperty(result, 'selection', { value: selected, enumerable: false, writable: false, configurable: false });
   return result;
 }

@@ -180,6 +180,18 @@ export function createRouterRuntime(
   deps: RouterRuntimeDeps,
 ): RouterRuntime {
   const enabled = config.enabled !== false;
+  let shutdownPromise: Promise<void> | undefined;
+  let stopping = false;
+  const activeOperations = new Set<Promise<void>>();
+  function assertAccepting(): void {
+    if (stopping) throw new RouterRuntimeError("router_stopping", "Router runtime is stopping.");
+  }
+  function retainOperation(): () => void {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    activeOperations.add(pending);
+    return () => { activeOperations.delete(pending); release(); };
+  }
   const isModelAllowed = deps.isModelAllowed ?? (() => true);
 
   function assertModelAllowed(model: RouterModelRef): void {
@@ -375,6 +387,12 @@ export function createRouterRuntime(
   }
 
   async function decide(input: RouterDecisionInput): Promise<RouterDecision> {
+    assertAccepting();
+    const release = retainOperation();
+    try { return await decideActive(input); } finally { release(); }
+  }
+
+  async function decideActive(input: RouterDecisionInput): Promise<RouterDecision> {
     input = { ...input };
     input.abortSignal?.throwIfAborted();
     if (!enabled) {
@@ -614,6 +632,7 @@ export function createRouterRuntime(
     request: CanonicalModelRequest,
     ctx: RouterExecuteContext,
   ): AsyncIterable<CanonicalModelEvent> {
+    assertAccepting();
     const generation = modelInvoker.getProviderGeneration?.(decision.provider);
     const usageGenerations = new Map<string, number | undefined>([[decision.provider, generation]]);
     const admitUsage = (providerId: string): number | undefined => {
@@ -642,7 +661,12 @@ export function createRouterRuntime(
         throw new ModelRequestError("prepared_provider_replaced", "The prepared model provider generation is no longer active.");
       }
     };
-    return executePrepared(decision, request, ctx, assertPreparedGeneration, admitUsage);
+    return (async function* () {
+      assertAccepting();
+      const release = retainOperation();
+      try { yield* executePrepared(decision, request, ctx, assertPreparedGeneration, admitUsage); }
+      finally { release(); }
+    })();
   }
 
   function getSupportedUsageModes(providerId: string, expectedGeneration?: number): readonly CanonicalUsageMode[] | undefined {
@@ -1111,6 +1135,7 @@ export function createRouterRuntime(
   }
 
   function invalidateSticky(sessionId: string): InvalidateStickyResult {
+    assertAccepting();
     if (!enabled) {
       return { orchestrating: false };
     }
@@ -1155,9 +1180,10 @@ export function createRouterRuntime(
     decide,
     execute,
     stream,
-    materializeRequest: (decision, request) => requestMaterializer.materialize(decision, request),
+    materializeRequest: (decision, request) => { assertAccepting(); return requestMaterializer.materialize(decision, request); },
     invalidateSticky,
     observeUsage(sessionId, usage) {
+      assertAccepting();
       if (!enabled) return;
       usageObserver.observeSessionUsage(sessionId, usage);
     },
@@ -1172,16 +1198,27 @@ export function createRouterRuntime(
       });
     },
     stats,
-    async shutdown() {
-      await usageObserver.dispose();
-      await tokenMeter.dispose?.();
-      await fallbackPolicy.dispose?.();
-      await requestMaterializer.dispose?.();
-      await cachePolicy.dispose?.();
-      await modelInvoker.dispose?.();
-      await orchestrationPolicy.dispose?.();
-      await providerHealth.dispose?.();
-      ownedSessionState?.clear();
+    shutdown() {
+      stopping = true;
+      return shutdownPromise ??= (async () => {
+        await Promise.all([...activeOperations]);
+        const errors: unknown[] = [];
+        for (const cleanup of [
+          () => usageObserver.dispose(),
+          () => tokenMeter.dispose?.(),
+          () => fallbackPolicy.dispose?.(),
+          () => requestMaterializer.dispose?.(),
+          () => cachePolicy.dispose?.(),
+          () => modelInvoker.dispose?.(),
+          () => orchestrationPolicy.dispose?.(),
+          () => providerHealth.dispose?.(),
+          () => ownedSessionState?.clear(),
+        ]) {
+          try { await cleanup(); } catch (error) { errors.push(error); }
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length > 1) throw new AggregateError(errors, "Router shutdown failed");
+      })();
     },
   };
 }
@@ -1445,10 +1482,10 @@ function throwAbortError(reason?: unknown): never {
   throw createAbortError(reason);
 }
 
-function createAbortError(reason?: unknown): Error {
-  if (reason instanceof Error) return reason;
-  const message = typeof reason === "string" && reason ? reason : "Operation aborted.";
-  return new DOMException(message, "AbortError");
+function createAbortError(reason?: unknown): unknown {
+  // Forward the first signal reason without granting foreign same-shape errors authority.
+  if (reason !== undefined) return reason;
+  return new DOMException("Operation aborted.", "AbortError");
 }
 
 function isNetworkTransient(error: unknown): boolean {

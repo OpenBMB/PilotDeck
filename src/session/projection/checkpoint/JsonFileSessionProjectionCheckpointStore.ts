@@ -1,7 +1,7 @@
 import { logCaughtError } from "../../diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import {
   parseSessionProjectionCheckpointEnvelope,
   type SessionProjectionCheckpointEnvelope,
@@ -37,7 +37,8 @@ export class JsonFileSessionProjectionCheckpointStore implements SessionProjecti
     );
     const write = this.writeTail.then(async () => {
       await mkdir(dirname(this.options.path), { recursive: true, mode: 0o700 });
-      const temporaryPath = `${this.options.path}.${process.pid}.${randomUUID()}.tmp`;
+      // Keep the sibling temporary basename independent of a near-limit target name.
+      const temporaryPath = join(dirname(this.options.path), `.projection-${process.pid}-${randomUUID()}.tmp`);
       try {
         await writeFile(temporaryPath, `${JSON.stringify(stable)}\n`, {
           encoding: "utf8",

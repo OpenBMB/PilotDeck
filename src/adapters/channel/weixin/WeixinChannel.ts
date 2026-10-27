@@ -1,7 +1,7 @@
 import { logCaughtError } from "../../../composition/catchLogging.js";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { ILinkClient, loginWithQR, MessageItemType } from "weixin-ilink";
 import type { ClientOptions, GetUpdatesResp, WeixinMessage, LoginResult } from "weixin-ilink";
@@ -123,17 +123,22 @@ export class WeixinChannel implements ChannelAdapter {
   private startGeneration = 0;
   private pollPromise: Promise<void> | null = null;
   private loginPromise: Promise<void> | null = null;
+  private lifecycleStop?: (reason?: string) => Promise<void>;
   private activeChats = new Set<string>();
   private activeLiveReplies = new Map<string, ImLiveReplyController<void>>();
-  private readonly elicitation = new ImElicitationHelper();
-  private readonly permissions = new ImPermissionHelper();
+  private elicitation = new ImElicitationHelper();
+  private permissions = new ImPermissionHelper();
   private contextTokens = new Map<string, string>();
   private consecutivePollErrors = 0;
   private connectionIssueNotified = false;
   private connectionIssueChats = new Set<string>();
   private connectionLostNoticeDeliveredChats = new Set<string>();
   private pendingReplies = new Map<string, string[]>();
-  private readonly chatState = new ImChatSessionState<QueuedWeixinTurn>({ maxPendingTurns: WEIXIN_MAX_PENDING_TURNS_PER_CHAT });
+  private chatState = new ImChatSessionState<QueuedWeixinTurn>({ maxPendingTurns: WEIXIN_MAX_PENDING_TURNS_PER_CHAT });
+  private turnCleanups = new Set<() => Promise<void>>();
+  private outboundCalls = new Set<Promise<unknown>>();
+  private preparationCalls = new Set<Promise<void>>();
+  private mediaCalls = new Set<Promise<boolean>>();
   private attachmentStore: ImAttachmentStore;
   private loginRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private loginRecoveryPromise: Promise<void> | null = null;
@@ -154,13 +159,60 @@ export class WeixinChannel implements ChannelAdapter {
   }
 
   async start(deps: ChannelStartDeps): Promise<ChannelHandle> {
+    const retired = this.lifecycleStop?.("channel-replaced");
+    const generation = ++this.startGeneration;
+    await retired;
+    if (generation !== this.startGeneration) {
+      return { readiness: { state: "failed", reason: "Weixin startup was replaced." }, stop: async () => {} };
+    }
     this.gateway = deps.gateway;
     this.logger = deps.logger;
     this.sessionSearch = deps.sessionSearch;
     this.pilotHome = deps.pilotHome;
     this.reportChannelStatus = deps.reportChannelStatus;
-    this.startGeneration++;
+    this.elicitation = new ImElicitationHelper();
+    this.permissions = new ImPermissionHelper();
+    this.chatState = new ImChatSessionState<QueuedWeixinTurn>({ maxPendingTurns: WEIXIN_MAX_PENDING_TURNS_PER_CHAT });
+    this.activeChats.clear();
+    this.activeLiveReplies.clear();
+    const turnCleanups = this.turnCleanups = new Set();
+    const outboundCalls = this.outboundCalls = new Set();
+    const preparationCalls = this.preparationCalls = new Set();
+    const mediaCalls = this.mediaCalls = new Set();
+    this.pendingReplies.clear();
+    this.client = undefined;
+    this.contextTokens.clear();
+    this.consecutivePollErrors = 0;
+    this.connectionIssueNotified = false;
+    this.connectionIssueChats.clear();
+    this.connectionLostNoticeDeliveredChats.clear();
+    this.currentLoginQrUrl = undefined;
     this.loopAbort = new AbortController();
+    const controller = this.loopAbort;
+    let stopping: Promise<void> | undefined;
+    const stop = (reason?: string) => {
+      if (stopping) return stopping;
+      if (generation !== this.startGeneration) return stopping = Promise.resolve();
+      this.startGeneration++;
+      controller.abort();
+      this.clearLoginRecoveryTimer();
+      this.saveCursor();
+      const poll = this.pollPromise;
+      const login = this.loginPromise;
+      const recovery = this.loginRecoveryPromise;
+      stopping = Promise.resolve().then(async () => {
+        this.logger?.info?.(`weixin: stopping (${reason ?? "no reason"})`);
+        await Promise.all([poll, login, recovery, ...[...turnCleanups].map(cleanup => cleanup()),
+          ...[...outboundCalls].map(call => call.catch(() => undefined)), ...preparationCalls,
+          ...[...mediaCalls].map(call => call.catch(() => undefined))]);
+        if (this.pollPromise === poll) this.pollPromise = null;
+        if (this.loginPromise === login) this.loginPromise = null;
+        if (this.loginRecoveryPromise === recovery) this.loginRecoveryPromise = null;
+        if (this.loopAbort === controller) this.reportStatus("stopped", "weixin: stopped");
+      });
+      return stopping;
+    };
+    this.lifecycleStop = stop;
 
     const creds = this.loadCredentials();
     if (creds) {
@@ -172,19 +224,7 @@ export class WeixinChannel implements ChannelAdapter {
 
     return {
       readiness: { state: creds ? "starting" : "waiting_for_login" },
-      stop: async (reason?: string) => {
-        this.logger?.info?.(`weixin: stopping (${reason ?? "no reason"})`);
-        this.startGeneration++;
-        this.loopAbort.abort();
-        this.clearLoginRecoveryTimer();
-        this.saveCursor();
-        try { await this.pollPromise; } catch (caughtError) { logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.start:179", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* ignore */ }
-        try { await this.loginRecoveryPromise; } catch (caughtError) { logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.start:180", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); /* ignore */ }
-        this.pollPromise = null;
-        this.loginPromise = null;
-        this.loginRecoveryPromise = null;
-        this.reportStatus("stopped", "weixin: stopped");
-      },
+      stop,
     };
   }
 
@@ -203,8 +243,7 @@ export class WeixinChannel implements ChannelAdapter {
     installIlinkFetchCompatibility();
     this.client = this.createClient(creds);
 
-    this.loopAbort = new AbortController();
-    this.pollPromise = this.pollLoop();
+    this.pollPromise = this.pollLoop(this.startGeneration, this.loopAbort.signal);
     this.logger?.info?.("weixin: connected, poll loop started");
     this.reportStatus("connected", "weixin: connected", { accountId: creds.accountId });
   }
@@ -349,12 +388,14 @@ export class WeixinChannel implements ChannelAdapter {
     this.reportChannelStatus?.(this.channelKey, { state, message, ...details });
   }
 
-  private async pollLoop(): Promise<void> {
+  private async pollLoop(generation: number, signal: AbortSignal): Promise<void> {
     if (!this.client) return;
+    const isCurrent = () => !signal.aborted && generation === this.startGeneration;
 
-    while (!this.loopAbort.signal.aborted) {
+    while (isCurrent()) {
       try {
         const resp = await this.client.poll();
+        if (!isCurrent()) break;
         if (resp.errcode === -14) {
           this.logger?.error?.("weixin: session expired (errcode -14), need re-login");
           console.error("[weixin] Session 过期，请删除凭证文件并重启以重新扫码登录:");
@@ -376,7 +417,9 @@ export class WeixinChannel implements ChannelAdapter {
           this.consecutivePollErrors = 0;
         }
         await this.notifyConnectionRecovered();
+        if (!isCurrent()) break;
         await this.flushPendingReplies();
+        if (!isCurrent()) break;
 
         const messages = resp.msgs ?? [];
         if (messages.length > 0) {
@@ -384,18 +427,23 @@ export class WeixinChannel implements ChannelAdapter {
         }
 
         for (const msg of messages) {
+          if (!isCurrent()) break;
           if (msg.message_type === 1) {
-            void this.dispatchMessage(msg);
+            const logger = this.logger;
+            void this.dispatchMessage(msg).catch(error => {
+              logCaughtError("adapters/channel/weixin/WeixinChannel.pollDispatch", error, "error", {}, logger);
+            });
           }
         }
 
-        this.saveCursor();
+        if (isCurrent()) this.saveCursor();
       } catch (e) {
         logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.pollLoop:390", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-        if (this.loopAbort.signal.aborted) break;
+        if (!isCurrent()) break;
         this.consecutivePollErrors++;
 
         await this.notifyConnectionLost();
+        if (!isCurrent()) break;
         this.rebuildClientAfterPollError(e);
         await this.sleep(POLL_RETRY_DELAY_MS);
       }
@@ -403,14 +451,27 @@ export class WeixinChannel implements ChannelAdapter {
   }
 
   private async dispatchMessage(msg: WeixinMessage): Promise<void> {
+    const gateway = this.gateway;
+    const generation = this.startGeneration;
+    const isCurrent = () => !this.loopAbort.signal.aborted && generation === this.startGeneration;
+    if (!gateway || !isCurrent()) return;
+    const permissions = this.permissions;
+    const elicitation = this.elicitation;
     const fromUser = msg.from_user_id ?? "";
     if (!fromUser) return;
 
+    const preparationCalls = this.preparationCalls;
+    let finishPreparation!: () => void;
+    const preparation = new Promise<void>(resolve => { finishPreparation = resolve; });
+    preparationCalls.add(preparation);
+    const releasePreparation = () => { preparationCalls.delete(preparation); finishPreparation(); };
+    try {
     if (msg.context_token) {
       this.contextTokens.set(fromUser, msg.context_token);
     }
 
     const extracted = await this.extractIncomingMessage(msg, fromUser);
+    if (!isCurrent()) return;
     const text = extracted.text;
 
     if (!text.trim() && extracted.attachments.length === 0) return;
@@ -423,23 +484,24 @@ export class WeixinChannel implements ChannelAdapter {
       this.onStateChange?.(this.mapper.snapshot());
       const activeRun = this.chatState.activeRun(fromUser);
       this.resetChatInteractionState(fromUser);
-      await this.gateway?.abortTurn({
+      await gateway.abortTurn({
         sessionKey: activeRun?.sessionKey ?? previousSessionKey,
         ...(activeRun?.runId ? { runId: activeRun.runId } : {}),
       }).catch((error: unknown) => {
         logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.dispatchMessage:424", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
 
       });
+      if (!isCurrent()) return;
       if (!mapped.message) {
         await this.sendReply(fromUser, "已创建新会话。");
         return;
       }
     }
 
-    if (this.elicitation.hasPending(fromUser) && this.gateway) {
+    if (elicitation.hasPending(fromUser)) {
       try {
-        const confirmation = await this.elicitation.answer(fromUser, text, this.gateway);
-        if (confirmation) await this.sendReply(fromUser, confirmation);
+        const confirmation = await elicitation.answer(fromUser, text, gateway);
+        if (confirmation && isCurrent()) await this.sendReply(fromUser, confirmation);
       } catch (e) {
         logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.dispatchMessage:440", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
@@ -447,58 +509,61 @@ export class WeixinChannel implements ChannelAdapter {
       return;
     }
 
-    if ((this.permissions.hasPending(fromUser) || this.permissions.isAnswering(fromUser)) && this.gateway) {
+    if (permissions.hasPending(fromUser) || permissions.isAnswering(fromUser)) {
       let answerToken: number | undefined;
       try {
         const trimmed = text.trim();
-        const answer = await this.permissions.answerWithState(fromUser, text, this.gateway);
+        const answer = await permissions.answerWithState(fromUser, text, gateway);
+        if (!isCurrent()) return;
         answerToken = answer?.answerToken;
         if (answer?.text) {
           const confirmationDelivered = await this.sendReply(fromUser, answer.text);
+          if (!isCurrent()) return;
           if (!confirmationDelivered) {
-            this.permissions.releaseAnswer(fromUser, answer.answerToken);
+            permissions.releaseAnswer(fromUser, answer.answerToken);
             return;
           }
           if (!answer.canAdvance && !answer.retryPrompt) return;
-          const nextPrompt = this.permissions.takeNextPrompt(fromUser, answer.answerToken);
+          const nextPrompt = permissions.takeNextPrompt(fromUser, answer.answerToken);
           if (nextPrompt) {
-            const nextPromptRequestId = this.permissions.getPromptRequestId(fromUser, answer.answerToken);
+            const nextPromptRequestId = permissions.getPromptRequestId(fromUser, answer.answerToken);
             const delivered = await this.sendReply(fromUser, nextPrompt);
+            if (!isCurrent()) return;
             if (!delivered) throw new Error("permission prompt delivery failed");
-            this.permissions.confirmNextPrompt(fromUser, true, nextPromptRequestId, answer.answerToken);
+            permissions.confirmNextPrompt(fromUser, true, nextPromptRequestId, answer.answerToken);
           }
           if (
             (trimmed === "1" || trimmed === "2")
             && answer.text.startsWith("已允许")
-            && !this.permissions.hasPending(fromUser)
+            && !permissions.hasPending(fromUser)
           ) {
             await this.activeLiveReplies.get(fromUser)?.resumeActivity("tool", { immediate: false });
           }
         }
       } catch (e) {
         logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.dispatchMessage:474", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-        if (answerToken !== undefined) this.permissions.releaseAnswer(fromUser, answerToken);
+        if (answerToken !== undefined) permissions.releaseAnswer(fromUser, answerToken);
 
       }
       return;
     }
 
-    if (this.gateway && text.trim().startsWith("/")) {
+    if (text.trim().startsWith("/")) {
       const handled = await executeChannelCommand(text, {
-        gateway: this.gateway,
+        gateway,
         chatId: fromUser,
         channelKey: "weixin",
         reply: async (msg) => {
-          await this.sendReply(fromUser, msg);
+          if (isCurrent()) await this.sendReply(fromUser, msg);
         },
-        bindProject: (projectKey) => { this.mapper.bindProject(fromUser, projectKey); this.onStateChange?.(this.mapper.snapshot()); },
+        bindProject: (projectKey) => { if (isCurrent()) { this.mapper.bindProject(fromUser, projectKey); this.onStateChange?.(this.mapper.snapshot()); } },
         getProject: () => this.mapper.getProject(fromUser),
-        resetSession: () => { this.mapper.resolve({ chatId: fromUser, text: "/new" }); this.onStateChange?.(this.mapper.snapshot()); },
+        resetSession: () => { if (isCurrent()) { this.mapper.resolve({ chatId: fromUser, text: "/new" }); this.onStateChange?.(this.mapper.snapshot()); } },
         sessionSearch: this.sessionSearch,
         pilotHome: this.pilotHome,
         logger: this.logger as any,
       });
-      if (handled) return;
+      if (handled || !isCurrent()) return;
     }
 
     if (!mapped.message) return;
@@ -514,12 +579,15 @@ export class WeixinChannel implements ChannelAdapter {
       return;
     }
 
+    // Business turn settlement has a separate Gateway lifecycle policy.
+    releasePreparation();
     await this.runQueuedTurns(fromUser, {
       sessionKey: mapped.sessionKey,
       message: mapped.message,
       projectKey: mapped.projectKey,
       attachments: extracted.attachments,
     });
+    } finally { releasePreparation(); }
   }
 
   private queuePendingTurn(userId: string, turn: QueuedWeixinTurn): void {
@@ -534,10 +602,12 @@ export class WeixinChannel implements ChannelAdapter {
   }
 
   private async runQueuedTurns(userId: string, firstTurn: QueuedWeixinTurn): Promise<void> {
+    const generation = this.startGeneration;
+    const chatState = this.chatState;
     this.activeChats.add(userId);
     try {
       let nextTurn: QueuedWeixinTurn | undefined = firstTurn;
-      while (nextTurn) {
+      while (nextTurn && !this.loopAbort.signal.aborted && generation === this.startGeneration) {
         await this.processMessage(
           userId,
           nextTurn.sessionKey,
@@ -546,10 +616,11 @@ export class WeixinChannel implements ChannelAdapter {
           nextTurn.attachments,
         );
 
-        nextTurn = this.chatState.shiftTurn(userId);
+        if (this.loopAbort.signal.aborted || generation !== this.startGeneration) break;
+        nextTurn = chatState.shiftTurn(userId);
       }
     } finally {
-      this.activeChats.delete(userId);
+      if (generation === this.startGeneration) this.activeChats.delete(userId);
     }
   }
 
@@ -557,12 +628,16 @@ export class WeixinChannel implements ChannelAdapter {
     msg: WeixinMessage,
     fromUser: string,
   ): Promise<{ text: string; attachments: ChannelAttachment[] }> {
+    const generation = this.startGeneration;
+    const signal = this.loopAbort.signal;
+    const isCurrent = () => !signal.aborted && generation === this.startGeneration;
     const textParts: string[] = [];
     const attachments: ChannelAttachment[] = [];
     const diagnostics: string[] = [];
     const messageId = String(msg.message_id ?? msg.client_id ?? Date.now());
 
     for (const item of msg.item_list ?? []) {
+      if (!isCurrent()) break;
       if (item.type === MessageItemType.TEXT && item.text_item?.text) {
         textParts.push(item.text_item.text);
         continue;
@@ -582,7 +657,10 @@ export class WeixinChannel implements ChannelAdapter {
             type: "image",
             name: `image-${messageId}.jpg`,
             mimeType: guessMimeTypeFromUrl(url, "image/jpeg"),
-            transform: (buffer) => this.decryptWeixinImageOrThrow(buffer, image),
+            transform: (buffer) => {
+              if (!isCurrent()) throw new DOMException("Weixin message preparation stopped", "AbortError");
+              return this.decryptWeixinImageOrThrow(buffer, image);
+            },
             metadata: {
               width: image?.width,
               height: image?.height,
@@ -607,7 +685,10 @@ export class WeixinChannel implements ChannelAdapter {
             name: file?.file_name,
             bytes: file?.file_size,
             mimeType: guessMimeTypeFromName(file?.file_name),
-            transform: (buffer) => this.decryptWeixinFile(buffer, file),
+            transform: (buffer) => {
+              if (!isCurrent()) throw new DOMException("Weixin message preparation stopped", "AbortError");
+              return this.decryptWeixinFile(buffer, file);
+            },
             metadata: {
               itemType: "file",
               source: file?.cdn_url || file?.url ? "url" : "media.full_url",
@@ -665,9 +746,13 @@ export class WeixinChannel implements ChannelAdapter {
     projectKey?: string,
     attachments: ChannelAttachment[] = [],
   ): Promise<void> {
-    if (!this.gateway) return;
-    const generation = this.chatState.generation(userId);
-    const isCurrentTurn = () => this.chatState.isCurrent(userId, generation);
+    const gateway = this.gateway;
+    const lifecycle = this.startGeneration;
+    const chatState = this.chatState;
+    const turnCleanups = this.turnCleanups;
+    if (!gateway || this.loopAbort.signal.aborted) return;
+    const generation = chatState.generation(userId);
+    const isCurrentTurn = () => !this.loopAbort.signal.aborted && lifecycle === this.startGeneration && chatState.isCurrent(userId, generation);
 
     const turnTimeoutMs = this.liveReplyOptions?.turnTimeoutMs ?? WEIXIN_DEFAULT_TURN_TIMEOUT_MS;
     const liveReply = new ImLiveReplyController<void>({
@@ -680,7 +765,7 @@ export class WeixinChannel implements ChannelAdapter {
       activityTtlMs: this.liveReplyOptions?.activityTtlMs ?? WEIXIN_ACTIVITY_TTL_MS,
       formatActivity: this.liveReplyOptions?.formatActivity ?? formatWeixinActivity,
       timeoutFinalText: this.liveReplyOptions?.timeoutFinalText ?? WEIXIN_TIMEOUT_FINAL_TEXT,
-      transport: this.createLiveReplyTransport(userId),
+      transport: this.createLiveReplyTransport(userId, isCurrentTurn),
       onTransportError: (error, phase) => {
         this.logger?.warn?.(`weixin: live reply ${phase} failed: ${formatWeixinError(error)}`);
       },
@@ -698,11 +783,11 @@ export class WeixinChannel implements ChannelAdapter {
     };
     const watchdog = turnTimeoutMs > 0
       ? setTimeout(() => {
-          if (watchdogSettled) return;
+          if (watchdogSettled || !isCurrentTurn()) return;
           watchdogSettled = true;
           this.logger?.warn?.(`weixin: live reply timed out for user ${userId}`);
           void notifyTimedOut()
-            .then(() => this.gateway?.abortTurn({ sessionKey, ...(activeRunId ? { runId: activeRunId } : {}), reason: "system:timeout" }))
+            .then(() => isCurrentTurn() ? gateway.abortTurn({ sessionKey, ...(activeRunId ? { runId: activeRunId } : {}), reason: "system:timeout" }) : undefined)
             .catch((error: unknown) => {
               logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.processMessage.watchdog:697", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey }, this.logger);
 
@@ -710,10 +795,18 @@ export class WeixinChannel implements ChannelAdapter {
         }, turnTimeoutMs)
       : undefined;
     watchdog?.unref?.();
+    let clearing: Promise<void> | undefined;
+    const cleanup = () => {
+      watchdogSettled = true;
+      if (watchdog) clearTimeout(watchdog);
+      return clearing ??= liveReply.clear();
+    };
+    turnCleanups.add(cleanup);
 
     try {
+    try {
       void this.sendTypingIfPossible(userId);
-      for await (const event of this.gateway.submitTurn({
+      for await (const event of gateway.submitTurn({
         sessionKey,
         channelKey: "weixin",
         message,
@@ -725,18 +818,21 @@ export class WeixinChannel implements ChannelAdapter {
         if (!isCurrentTurn()) break;
         if (event.type === "turn_started") {
           activeRunId = event.runId;
-          this.chatState.setActiveRun(userId, { sessionKey, runId: activeRunId, generation });
+          chatState.setActiveRun(userId, { sessionKey, runId: activeRunId, generation });
         }
         if (event.type === "elicitation_request") {
           const questionText = this.elicitation.capture(userId, sessionKey, event);
           await liveReply.pauseActivity();
-          await this.sendReply(userId, questionText);
+          if (isCurrentTurn()) await this.sendReply(userId, questionText);
           continue;
         }
         if (event.type === "permission_request") {
           const questionText = this.permissions.capture(userId, sessionKey, event);
           await liveReply.pauseActivity();
-          if (questionText) this.permissions.confirmInitialPrompt(userId, await this.sendReply(userId, questionText), event.requestId);
+          if (questionText && isCurrentTurn()) {
+            const delivered = await this.sendReply(userId, questionText);
+            if (isCurrentTurn()) this.permissions.confirmInitialPrompt(userId, delivered, event.requestId);
+          }
           continue;
         }
         if (event.type === "error" && event.code === "agent_aborted") {
@@ -761,7 +857,7 @@ export class WeixinChannel implements ChannelAdapter {
     } catch (e) {
       logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.processMessage:753", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
 
-      await liveReply.handleEvent({
+      if (isCurrentTurn()) await liveReply.handleEvent({
         type: "agent_status",
         event: "channel_submit_failed",
         detail: createVisibleErrorStatusDetail({
@@ -779,28 +875,32 @@ export class WeixinChannel implements ChannelAdapter {
       watchdogSettled = true;
       if (watchdog) clearTimeout(watchdog);
       await timeoutNotice;
-      if (isCurrentTurn()) {
+      if (!isCurrentTurn()) await cleanup();
+      if (this.activeLiveReplies.get(userId) === liveReply) {
         this.activeLiveReplies.delete(userId);
       }
     }
 
     if (isCurrentTurn()) {
-      this.chatState.clearActiveRun(userId);
+      chatState.clearActiveRun(userId);
       this.elicitation.clear(userId);
       this.permissions.clearAfterTurn(userId);
       await liveReply.flushFinal();
     }
+    } finally { turnCleanups.delete(cleanup); }
   }
 
-  private createLiveReplyTransport(userId: string): ImLiveReplyTransport<void> {
+  private createLiveReplyTransport(userId: string, isCurrent = () => true): ImLiveReplyTransport<void> {
     return {
       send: async (text) => {
+        if (!isCurrent()) return false;
         await this.sendReply(userId, text, { queueOnFailure: true });
         return undefined;
       },
       pulseActivity: async (activity) => {
+        if (!isCurrent()) return false;
         await this.sendReply(userId, activity.text);
-        await this.sendTypingIfPossible(userId);
+        if (isCurrent()) await this.sendTypingIfPossible(userId);
         return true;
       },
       stopActivity: async () => true,
@@ -808,6 +908,9 @@ export class WeixinChannel implements ChannelAdapter {
   }
 
   private async sendReply(userId: string, text: string, options: { queueOnFailure?: boolean } = {}): Promise<boolean> {
+    const generation = this.startGeneration;
+    const isCurrent = () => !this.loopAbort.signal.aborted && generation === this.startGeneration;
+    if (!isCurrent()) return false;
     if (!this.client) {
       if (options.queueOnFailure) this.queuePendingReply(userId, text);
       return false;
@@ -818,19 +921,27 @@ export class WeixinChannel implements ChannelAdapter {
       if (options.queueOnFailure) this.queuePendingReply(userId, text);
       return false;
     }
+    const client = this.client;
+    const calls = this.outboundCalls;
+    const sending = Promise.resolve().then(() => client.sendTextChunked(userId, text, contextToken, 2000));
+    calls.add(sending);
     try {
-      await this.client.sendTextChunked(userId, text, contextToken, 2000);
+      await sending;
       this.logger?.info?.(`weixin: sent reply to ${userId}`);
       return true;
     } catch (e) {
       logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.sendReply:816", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-      if (options.queueOnFailure) this.queuePendingReply(userId, text);
+      if (options.queueOnFailure && isCurrent()) this.queuePendingReply(userId, text);
       return false;
-    }
+    } finally { calls.delete(sending); }
   }
 
   private async sendAttachment(userId: string, attachment: GatewayOutboundAttachment): Promise<boolean> {
+    const generation = this.startGeneration;
+    const signal = this.loopAbort.signal;
+    const isCurrent = () => !signal.aborted && generation === this.startGeneration;
+    if (!isCurrent()) return false;
     if (!this.client) {
       await this.sendReply(userId, formatImAttachmentFallback(attachment), { queueOnFailure: true });
       return false;
@@ -841,12 +952,24 @@ export class WeixinChannel implements ChannelAdapter {
       return false;
     }
 
-    return new ImAttachmentDelivery({
+    const calls = this.mediaCalls;
+    const sending = Promise.resolve().then(() => {
+      if (!isCurrent()) return false;
+      return new ImAttachmentDelivery({
       maxBytes: WEIXIN_MAX_ATTACHMENT_BYTES,
       logger: this.logger,
-      sendTextFallback: (text) => this.sendReply(userId, text, { queueOnFailure: true }).then(() => undefined),
-      sendPrepared: (prepared) => this.uploadAndSendWeixinMedia(userId, contextToken, prepared),
-    }).send(attachment);
+      sendTextFallback: async (text) => {
+        if (isCurrent()) await this.sendReply(userId, text, { queueOnFailure: true });
+      },
+      sendPrepared: async (prepared) => {
+        if (!isCurrent()) throw new DOMException("Weixin media delivery stopped", "AbortError");
+        await this.uploadAndSendWeixinMedia(userId, contextToken, prepared);
+      },
+      }).send(attachment);
+    });
+    calls.add(sending);
+    try { return await sending; }
+    finally { calls.delete(sending); }
   }
 
   private async uploadAndSendWeixinMedia(userId: string, contextToken: string, prepared: PreparedImAttachment): Promise<void> {
@@ -888,15 +1011,19 @@ export class WeixinChannel implements ChannelAdapter {
   }
 
   private async sendTypingIfPossible(userId: string): Promise<void> {
-    if (!this.client) return;
+    if (!this.client || this.loopAbort.signal.aborted) return;
     const contextToken = this.contextTokens.get(userId);
     if (!contextToken) return;
+    const client = this.client;
+    const calls = this.outboundCalls;
+    const sending = Promise.resolve().then(() => client.sendTyping(userId, contextToken));
+    calls.add(sending);
     try {
-      await this.client.sendTyping(userId, contextToken);
+      await sending;
     } catch (e) {
       logCaughtError("adapters/channel/weixin/WeixinChannel.WeixinChannel.sendTypingIfPossible:886", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
 
-    }
+    } finally { calls.delete(sending); }
   }
 
   private async notifyConnectionLost(): Promise<void> {
@@ -1001,7 +1128,7 @@ export class WeixinChannel implements ChannelAdapter {
 
   private saveCredentials(creds: SavedCredentials): void {
     try {
-      const dir = join(homedir(), ".pilotdeck");
+      const dir = dirname(this.credentialsPath);
       mkdirSync(dir, { recursive: true });
       writeFileSync(this.credentialsPath, JSON.stringify(creds, null, 2), "utf-8");
     } catch (e) {
@@ -1020,12 +1147,17 @@ export class WeixinChannel implements ChannelAdapter {
   }
 
   private sleep(ms: number): Promise<void> {
+    const signal = this.loopAbort.signal;
+    if (signal.aborted) return Promise.resolve();
     return new Promise((resolve) => {
-      const timer = setTimeout(resolve, ms);
-      this.loopAbort.signal.addEventListener("abort", () => {
+      const finish = () => {
         clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
         resolve();
-      }, { once: true });
+      };
+      const timer = setTimeout(finish, ms);
+      signal.addEventListener("abort", finish, { once: true });
+      if (signal.aborted) finish();
     });
   }
 }

@@ -2,6 +2,9 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { resolve } from "node:path";
 import { constructionScope, domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
+import { bindNativeAutomationStorageAssembly } from '../../always-on/runtime/NativeAutomationStorageAssembly.js';
+import { bindDomainGatewayAssembly, combineDomainModuleAssemblySnapshots, domainModuleAssemblySnapshot,
+  type DomainModuleAssemblySnapshot } from "../../agent/runtime/DomainModuleAssembly.js";
 import type { SessionConfigOverrides } from "../../always-on/runtime/SessionConfigOverrides.js";
 import type { TelemetryClient } from "../../telemetry/index.js";
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
@@ -34,6 +37,7 @@ import {
 } from "./CronProjectStorageProvider.js";
 
 export type CreateCronManagerOptions = {
+  moduleAssembly?: DomainModuleAssemblySnapshot;
   entityObservationSink?: RuntimeObservationSink;
   config: CronConfig;
   pilotHome: string;
@@ -56,20 +60,30 @@ export class CronManager implements CronControlPort {
   private readonly pilotHome: string;
   private readonly runtimes = new Map<string, CronRuntime>();
   private readonly starting = new Map<string, Promise<void>>();
+  private readonly registered = new Set<string>();
+  private readonly activated = new Set<string>();
   private readonly tools: PilotDeckToolDefinition[];
   private readonly cronStorageProvider: CronProjectStorageProvider;
+  private readonly storageAssembly: DomainModuleAssemblySnapshot;
   private agentGateway?: CronAgentGatewayPort;
+  private gatewayAssembly?: DomainModuleAssemblySnapshot;
   private started = false;
+  private stopping = false;
   private stopPromise?: Promise<void>;
 
   constructor(private readonly options: CreateCronManagerOptions) {
     const provider = options.cronStorageProvider ?? createNativeCronProjectStorageProvider();
-    this.moduleAssembly = domainModuleAssembly({ moduleId: "CronManager", implementation: this, scope: constructionScope(), methods: ["createTask", "listTasks", "start", "stop"],
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "CronManager", implementation: this, scope: constructionScope(), methods: ["createTask", "listTasks", "updateTask", "deleteTask", "stopTask", "runTaskNow", "start", "stop"],
       dependencies: [{ port: "CronProjectStorageProvider", value: provider, methods: ["create", "migrateLegacy", "listProjectKeys", "recordProjectKey"] }], state: [], entities: [],
       lifecycle: { activate: "start", ready: "original projects discovered and started", stopAccepting: "cached stopPromise", drain: "starting then runtimes", dispose: "runtime.stop then maps cleared", rollback: "original runtime owner" } });
     this.config = options.config;
     this.pilotHome = resolve(options.pilotHome);
     this.cronStorageProvider = provider;
+    this.storageAssembly = bindNativeAutomationStorageAssembly(domainModuleAssemblySnapshot(this.moduleAssembly, this,
+      [{ port: 'CronProjectStorageProvider', value: provider, methods: ['create', 'migrateLegacy', 'listProjectKeys', 'recordProjectKey'] }]),
+      [...(options.moduleAssembly ? [options.moduleAssembly] : []),
+        ...(provider.getModuleAssemblySnapshot ? [provider.getModuleAssemblySnapshot()] : [])]);
+    this.moduleAssembly = this.storageAssembly.records;
     this.tools = createCronToolDefinitions(this);
   }
 
@@ -77,10 +91,28 @@ export class CronManager implements CronControlPort {
     return this.config.enabled ? [...this.tools] : [];
   }
 
-  bindAgentGateway(agentGateway: CronAgentGatewayPort): void {
+  getModuleAssemblySnapshot(): DomainModuleAssemblySnapshot {
+    return combineDomainModuleAssemblySnapshots([
+      this.storageAssembly,
+      ...(this.gatewayAssembly ? [this.gatewayAssembly] : []),
+      ...[...this.runtimes.values()].map(runtime => runtime.getModuleAssemblySnapshot()),
+    ]);
+  }
+
+  bindAgentGateway(agentGateway: CronAgentGatewayPort, binding?: { moduleAssembly?: DomainModuleAssemblySnapshot }): void {
+    this.assertAccepting();
     if (this.agentGateway) {
       throw new Error("CronManager.bindAgentGateway already called.");
     }
+    const records = domainModuleAssembly({ moduleId: "CronManagerGatewayBinding", implementation: this,
+      scope: this.moduleAssembly.find(record => record.moduleId === "CronManager")!.scope, methods: ["bindAgentGateway"],
+      dependencies: [{ port: "CronAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }],
+      state: [], entities: [], lifecycle: { activate: "bind once before start", ready: "original facade validated",
+        stopAccepting: "manager stop", drain: "project runtime owners", dispose: "facade borrowed", rollback: "no assignment before validation" } });
+    const gatewayAssembly = bindDomainGatewayAssembly(records, this,
+      { port: "CronAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }, binding?.moduleAssembly);
+    combineDomainModuleAssemblySnapshots([this.getModuleAssemblySnapshot(), gatewayAssembly]);
+    this.gatewayAssembly = gatewayAssembly;
     this.agentGateway = agentGateway;
   }
 
@@ -90,7 +122,8 @@ export class CronManager implements CronControlPort {
   }
 
   async start(): Promise<void> {
-    if (this.stopPromise) throw new Error("Cron manager is draining.");
+    this.assertAccepting();
+    this.getModuleAssemblySnapshot();
     if (!this.config.enabled) {
       this.options.logger?.info("cron disabled in config; manager is a no-op.");
       return;
@@ -114,76 +147,93 @@ export class CronManager implements CronControlPort {
   }
 
   stop(): Promise<void> {
-    return this.stopPromise ??= this.drain();
+    if (this.stopPromise) return this.stopPromise;
+    this.stopping = true;
+    this.started = false;
+    return this.stopPromise = this.drain();
   }
 
   private async drain(): Promise<void> {
-    this.started = false;
+    const stopped = Promise.allSettled([...this.runtimes.values()].map(runtime => {
+      try { return runtime.stop(); } catch (error) { return Promise.reject(error); }
+    }));
     await Promise.all([...this.starting.values()].map((pending) => pending.catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronManager.ts:107 CronManager.stop", caughtError, {  }, { logger: this.options.logger }); return undefined; })));
-    for (const runtime of this.runtimes.values()) {
-      await runtime.stop();
-    }
+    const results = await stopped;
     this.runtimes.clear();
     this.starting.clear();
+    this.registered.clear();
+    this.activated.clear();
+    const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map(result => result.reason);
+    if (errors.length) throw new AggregateError(errors, "Cron project shutdown failed.");
   }
 
   async createTask(input: CronCreateInput): Promise<CronCreateResult> {
-    const projectKey = requireProjectKey(input.projectKey);
+    const command = structuredClone(input);
+    const projectKey = requireProjectKey(command.projectKey);
     const runtime = await this.ensureRuntime(projectKey);
-    return runtime.createTask({ ...input, projectKey });
+    return runtime.createTask({ ...command, projectKey });
   }
 
   async listTasks(input: CronListInput = {}): Promise<CronListResult> {
-    if (input.projectKey) {
-      const runtime = await this.ensureRuntime(input.projectKey);
-      return runtime.listTasks(input);
+    const command = { projectKey: input.projectKey, includeHistory: input.includeHistory, limit: input.limit };
+    if (command.projectKey) {
+      const runtime = await this.ensureRuntime(command.projectKey);
+      return runtime.listTasks(command);
     }
     const tasks: CronTask[] = [];
     const runs: CronRunRecord[] = [];
     for (const runtime of this.runtimes.values()) {
-      const result = await runtime.listTasks(input);
+      // Completion order can differ from startedAt, so truncate only after the global sort.
+      const result = await runtime.listTasks(command.includeHistory ? { ...command, limit: Infinity } : command);
       tasks.push(...result.tasks);
       if (result.recentRuns) runs.push(...result.recentRuns);
     }
     const result: CronListResult = {
       tasks: tasks.sort((left, right) => (left.nextRunAt ?? "").localeCompare(right.nextRunAt ?? "")),
     };
-    if (input.includeHistory) {
+    if (command.includeHistory) {
       result.recentRuns = runs
         .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
-        .slice(0, input.limit ?? 50);
+        .slice(0, command.limit ?? 50);
     }
     return result;
   }
 
   async updateTask(input: CronUpdateInput): Promise<CronUpdateResult> {
-    const runtime = await this.resolveTaskRuntime(input.taskId, input.projectKey);
+    const command = structuredClone(input);
+    const runtime = await this.resolveTaskRuntime(command.taskId, command.projectKey);
     if (!runtime) return { updated: false, reason: "not_found" };
-    return runtime.updateTask(input);
+    return runtime.updateTask(command);
   }
 
   async deleteTask(input: CronDeleteInput): Promise<CronDeleteResult> {
-    const runtime = await this.resolveTaskRuntime(input.taskId, input.projectKey);
+    this.assertAccepting();
+    const command = { taskId: input.taskId, projectKey: input.projectKey, stopRunning: input.stopRunning };
+    const runtime = await this.resolveTaskRuntime(command.taskId, command.projectKey);
     if (!runtime) return { deleted: false };
-    return runtime.deleteTask(input);
+    return runtime.deleteTask(command);
   }
 
   async stopTask(input: CronStopInput): Promise<CronStopResult> {
-    const runtime = await this.resolveStopRuntime(input);
+    const command = { taskId: input.taskId, runId: input.runId, projectKey: input.projectKey };
+    const runtime = await this.resolveStopRuntime(command);
     if (!runtime) {
-      return { stopped: false, taskId: input.taskId, runId: input.runId };
+      return { stopped: false, taskId: command.taskId, runId: command.runId };
     }
-    return runtime.stopTask(input);
+    return runtime.stopTask(command);
   }
 
   async runTaskNow(input: CronRunNowInput): Promise<CronRunNowResult> {
-    const runtime = await this.resolveTaskRuntime(input.taskId, input.projectKey);
+    this.assertAccepting();
+    const command = { taskId: input.taskId, projectKey: input.projectKey };
+    const runtime = await this.resolveTaskRuntime(command.taskId, command.projectKey);
     if (!runtime) return { started: false, reason: "not_found" };
-    return runtime.runTaskNow(input);
+    return runtime.runTaskNow(command);
   }
 
   /** Public for tests; runs one scheduler tick for one or all loaded projects. */
   async runTickOnce(projectKey?: string): Promise<void> {
+    this.assertAccepting();
     if (projectKey) {
       await (await this.ensureRuntime(projectKey)).runTickOnce();
       return;
@@ -194,11 +244,11 @@ export class CronManager implements CronControlPort {
   }
 
   private async ensureRuntime(projectKeyInput: string): Promise<CronRuntime> {
-    if (this.stopPromise) throw new Error("Cron manager is draining.");
+    this.assertAccepting();
     const projectKey = resolve(projectKeyInput);
     const existing = this.runtimes.get(projectKey);
     if (existing) {
-      await this.starting.get(projectKey);
+      await this.initializeRuntime(projectKey, existing);
       return existing;
     }
 
@@ -216,27 +266,39 @@ export class CronManager implements CronControlPort {
       onTurnEvent: this.options.onTurnEvent,
       activeRunCount: () => this.activeRunCount(),
       cronStorageProvider: this.cronStorageProvider,
+      moduleAssembly: this.options.moduleAssembly,
       skipToolCreation: true,
     });
-    if (this.agentGateway) runtime.bindAgentGateway(this.agentGateway);
+    if (this.agentGateway) runtime.bindAgentGateway(this.agentGateway, { moduleAssembly: this.gatewayAssembly });
     this.runtimes.set(projectKey, runtime);
-    await this.cronStorageProvider.recordProjectKey({
-      pilotHome: this.pilotHome,
-      projectKey,
-    });
-
-    if (this.started) {
-      const pending = runtime.start().finally(() => this.starting.delete(projectKey));
-      this.starting.set(projectKey, pending);
-      await pending;
-    }
+    await this.initializeRuntime(projectKey, runtime);
     return runtime;
+  }
+
+  private initializeRuntime(projectKey: string, runtime: CronRuntime): Promise<void> {
+    const existing = this.starting.get(projectKey);
+    if (existing) return existing;
+    // Publish the whole registration/activation attempt before invoking the provider.
+    const pending = Promise.resolve().then(async () => {
+      this.getModuleAssemblySnapshot();
+      if (!this.registered.has(projectKey)) {
+        await this.cronStorageProvider.recordProjectKey({ pilotHome: this.pilotHome, projectKey });
+        this.registered.add(projectKey);
+      }
+      this.assertAccepting();
+      if (this.started && !this.activated.has(projectKey)) {
+        await runtime.start();
+        this.activated.add(projectKey);
+      }
+    }).finally(() => this.starting.delete(projectKey));
+    this.starting.set(projectKey, pending);
+    return pending;
   }
 
   private activeRunCount(): number {
     let count = 0;
     for (const runtime of this.runtimes.values()) {
-      count += runtime.getActiveRunCount();
+      count += runtime.getPendingRunCount();
     }
     return count;
   }
@@ -245,6 +307,7 @@ export class CronManager implements CronControlPort {
     taskId: string,
     projectKey?: string,
   ): Promise<CronRuntime | undefined> {
+    this.assertAccepting();
     if (projectKey) {
       const runtime = await this.ensureRuntime(projectKey);
       return (await runtime.listTasks()).tasks.some((task) => task.taskId === taskId)
@@ -264,6 +327,7 @@ export class CronManager implements CronControlPort {
   }
 
   private async resolveStopRuntime(input: CronStopInput): Promise<CronRuntime | undefined> {
+    this.assertAccepting();
     if (input.projectKey) {
       return this.ensureRuntime(input.projectKey);
     }
@@ -280,6 +344,10 @@ export class CronManager implements CronControlPort {
       throw new Error(`Cron run identifier is ambiguous across projects: ${input.runId ?? input.taskId}`);
     }
     return matches[0];
+  }
+
+  private assertAccepting(): void {
+    if (this.stopping) throw new Error("Cron manager is draining.");
   }
 }
 

@@ -34,6 +34,8 @@ export type ReplaceLastWebSessionTurnOptions = {
   storageProvider?: ProjectSessionStorageProvider;
   /** @deprecated Use storageProvider plus sessionReplacementPort. */
   storage?: AgentProjectSessionStorage;
+  /** Defaults to true for direct legacy calls; false when the host releases storage. */
+  disposeStorage?: boolean;
   /** Explicit application-selected replacement transaction port. */
   sessionReplacementPort?: ProjectSessionReplacementPort;
   now?: () => Date;
@@ -187,26 +189,32 @@ export async function replaceLastWebSessionTurn(
   options: ReplaceLastWebSessionTurnOptions,
 ): Promise<WebReplaceLastTurnResult> {
   validateReplacementInput(input);
+  let primary: { error: unknown } | undefined;
+  try {
+    return await prepareLastWebSessionTurnReplacement(input, options);
+  } catch (error) {
+    primary = { error };
+    throw error;
+  } finally {
+    if (options.storage && options.disposeStorage !== false) {
+      try {
+        await options.storage.dispose();
+      } catch (error) {
+        logCaughtError("web/server/replaceLastTurn.dispose", error);
+        if (primary) throw new AggregateError([primary.error, error], "Failed to replace turn and dispose storage.", { cause: primary.error });
+        throw error;
+      }
+    }
+  }
+}
+
+async function prepareLastWebSessionTurnReplacement(
+  input: WebReplaceLastTurnInput,
+  options: ReplaceLastWebSessionTurnOptions,
+): Promise<WebReplaceLastTurnResult> {
   const projectRoot = input.projectKey ?? options.projectRoot;
   const { entries, diagnostics } = options.storage
-    ? await (async () => {
-        let restoreFailure: { error: unknown } | undefined;
-        try {
-          return await options.storage!.restore();
-        } catch (error) {
-          logCaughtError("web/server/replaceLastTurn.replaceLastWebSessionTurn:188", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
-          restoreFailure = { error };
-          throw error;
-        } finally {
-          try {
-            await options.storage!.dispose();
-          } catch (error) {
-            logCaughtError("web/server/replaceLastTurn.replaceLastWebSessionTurn:194", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey }));
-            if (restoreFailure) throw new AggregateError([restoreFailure.error, error], "Failed to restore and dispose replacement storage.", { cause: restoreFailure.error });
-            throw error;
-          }
-        }
-      })()
+    ? await options.storage.restore()
     : await readAgentProjectSessionPersistence({
         projectRoot,
         pilotHome: options.pilotHome,

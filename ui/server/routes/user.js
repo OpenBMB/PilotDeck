@@ -82,6 +82,15 @@ router.post('/git-config', authenticateToken, async (req, res) => {
       console.log(`Applied git config globally: ${gitName} <${gitEmail}>`);
     } catch (gitError) {
       console.error('Error applying git config:', gitError);
+      return res.status(500).json({
+        success: false,
+        error: 'Git configuration was saved but could not be applied globally',
+        code: 'GIT_CONFIG_APPLY_FAILED',
+        gitConfigSaved: true,
+        globalApplied: false,
+        gitName,
+        gitEmail,
+      });
     }
 
     res.json({

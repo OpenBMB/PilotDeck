@@ -1,0 +1,29 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const cwd = '/Users/a1/.codex/worktrees/standalone-alpha1-claen-1009/PilotDeck'; assert.equal(process.cwd(), cwd);
+const base = 'docs/plan/nonfrontend-conformance/W5/remediation'; const read = path => readFileSync(path, 'utf8').trim().split('\n');
+const runs = read(base + '/runs.jsonl').map(JSON.parse);
+const first = runs.find(row => row.run_id === 'W5-0503-cron-recalculation-a'); assert.equal(first.exit_code, 1); assert.equal(first.failing.length, 1);
+const final = runs.find(row => row.run_id === 'W5-0503-cron-recalculation-c'); assert.equal(final.exit_code, 0); assert.equal(final.passing.length, 2); assert.deepEqual(final.drift, []);
+const assertions = final.passing.map(line => line.replace(/^ok \d+ - /, '')); assert.ok(first.failing[0].endsWith(assertions[0]));
+const evidence = { id: 'W5-1040-cron-recalculation', defect_id: 'W5-CR-11', status: 'FIXED_PENDING_REVIEW', assertions,
+  clauses: ['cron/LIFE/BEHAVIOR', 'cron/CALL/BEHAVIOR', 'cron/UNI-07/BEHAVIOR'], source: ['src/cron/runtime/CronScheduler.ts'],
+  test: 'tests/nonfrontend-conformance/W5-cron-recalculation-1030.spec.ts', first_red: first.run_id, first_red_assertions: assertions.slice(0, 1),
+  run_id: final.run_id, artifact: final.artifact, candidate: final.candidate,
+  regression_run_ids: ['W5-0503-cron-scheduler-start-e', 'W5-0503-cron-scheduler-tick-e'],
+  covered: 'Native two-task recalculation first red proves startup/stop settles after one refusal while admitted sibling update remains pending. All started recalculations now settle before first temporal original rejection is rethrown, including falsy undefined. Failed same scheduler retries and both revisions commit1; concurrent start shares original promise and successful later start performs no extra updates.',
+  remaining: 'Two native future once tasks with intercepted update entry. Already admitted successful writes may commit; no rollback/cancellation, full runtime mutation drain, complete scheduled fire behavior, physical abort, forced deadline or arbitrary cleanup error aggregation. First refusal preserved only; sibling errors not aggregated.',
+  report: 'reviews/cron-recalculation-repair-1040.md', whole_clause_pass: false, independent_review: 'W4 pending' };
+const patches = new Map(); const update = (path, before, after) => patches.set(path, [...(patches.get(path) ?? []), '@@\n-' + before + '\n+' + after.split('\n').join('\n+')]);
+const defect = { id: evidence.defect_id, canonical_id: evidence.defect_id, status: evidence.status,
+  summary: 'Cron recalculation Promise.all fails early and startup/stop lose ownership of still-pending sibling writes.',
+  owner: 'W5', source: evidence.source, test: evidence.test, assertions: evidence.first_red_assertions, first_red: first.run_id, artifact: first.artifact, repair_evidence: evidence, independent_review: 'W4 pending' };
+for (const [path, row] of [[base + '/defects.jsonl', defect], [base + '/changes.jsonl', { id: 'W5-1040-cron-recalculation-repair', owner: 'W5', production: evidence.source, evidence, authorization: 'User07:34 reaffirmed R4 all new defects repair authority' }],
+  [base + '/coordination-requests.jsonl', { id: 'W5-W4-1040-cron-recalculation-review', from: 'W5', to: 'W4', status: 'READY_FOR_REVIEW', report: evidence.report, evidence }]]) {
+  const old = read(path); if (process.argv[2] !== 'clauses') assert.ok(!old.map(JSON.parse).some(value => value.id === row.id)); update(path, old.at(-1), old.at(-1) + '\n' + JSON.stringify(row)); }
+const ledger = base + '/reviews/cron-recalculation-1040.jsonl'; patches.set(ledger, []);
+for (const line of read(base + '/clauses.jsonl')) { const row = JSON.parse(line); if (!evidence.clauses.includes(row.subrequirement_id)) continue;
+  if (process.argv[2] === 'clauses' && row.subrequirement_id !== process.argv[3]) continue;
+  row.cron_recalculation_1040 = { evidence, original_remaining_preserved: row.remaining, whole_clause_pass: false }; update(base + '/clauses.jsonl', line, JSON.stringify(row)); }
+console.log('*** Begin Patch\n' + [...patches].filter(([path]) => process.argv[2] === 'clauses' ? path.endsWith('/clauses.jsonl') : !path.endsWith('/clauses.jsonl')).map(([path, hunks]) =>
+  path === ledger ? '*** Add File: ' + cwd + '/' + path + '\n+' + JSON.stringify(evidence) : '*** Update File: ' + cwd + '/' + path + '\n' + hunks.join('\n')).join('\n') + '\n*** End Patch');

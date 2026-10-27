@@ -188,7 +188,7 @@ for (const selected of cases) test(`SDK scenario ${selected.scenario}+8 ${select
   const sessionPage = await entities.query({ projectId: root, sessionId: session.id, entityType: "session.entry", limit: 1000 });
   const modelPage = await entities.query({ projectId: root, sessionId: session.id, entityType: "model.attempt", sourceId: "model.attempt" });
   const liveModelPage = await entities.query({ projectId: root, sessionId: session.id, entityType: "model.attempt",
-    sourceId: "host.unit.invocation+model.attempt+model.stats.producer+model.stats.source+session.commit+session.execution" });
+    sourceId: "runtime-live" });
   const executionPage = await entities.query({ projectId: root, sessionId: session.id, entityType: "session.execution" });
   assert.ok(messages.length > 0);
   assert.equal(sessionPage.durability, "durable");

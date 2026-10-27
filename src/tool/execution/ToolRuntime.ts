@@ -392,10 +392,15 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
     }
     let executedResult: PilotDeckToolSuccessResult | undefined;
     const current = RuntimeObservation.current();
-    const root = this.observation ?? current;
+    const captured = this.observation;
+    const compatible = !captured || !current || (["projectId", "workspaceId", "actorId"] as const)
+      .every(key => captured.correlation[key] === current.correlation[key]);
+    const session = captured?.correlation.sessionId;
+    const sameSession = session === undefined || session === "$project" || session === current?.correlation.sessionId;
+    const root = current && compatible && sameSession ? current : captured;
     const fields = { sessionId: context.sessionId, turnId: context.turnId,
-      operationId: randomUUID(), parentOperationId: current?.correlation.operationId, logicalCallId: call.id };
-    const observation = current ? root?.remote(current.correlation, fields) : root?.child(fields);
+      operationId: randomUUID(), parentOperationId: root?.correlation.operationId, logicalCallId: call.id };
+    const observation = root?.child(fields);
     const recordExecution = (phase: "started" | "confirmed" | "failed" | "result_unknown") => observation?.record("lifecycle", "tool.execution", {
       toolName: tool.name, toolCallId: call.id, entityChange: {
         entity: { type: "tool.execution", id: JSON.stringify([context.sessionId, context.turnId, call.id]), owner: "ToolRuntime", scope: context.sessionId },
@@ -565,20 +570,32 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
   private createFileUpdateNotifier(
     context: PilotDeckToolRuntimeContext,
   ): PilotDeckFileUpdateNotifier | undefined {
-    if (!this.lifecycle) {
-      return context.fileUpdateNotifier;
-    }
+    if (!this.lifecycle && !context.fileUpdateNotifier) return undefined;
     if (context.fileUpdateNotifier && this.fileChangedNotifiers.has(context.fileUpdateNotifier)) {
       return context.fileUpdateNotifier;
     }
 
     const upstream = context.fileUpdateNotifier;
+    const observe = async (phase: "didChange" | "didSave", update: PilotDeckFileUpdateNotification) => {
+      try {
+        await upstream?.[phase]?.(update);
+      } catch (error) {
+        logCatch("warn", "tool.file_update_notifier.failed", error, { sessionId: context.sessionId, turnId: context.turnId, phase });
+        try {
+          this.reportFileChangedObservation(context, "file_update_notifier_failed",
+            error instanceof Error ? error.message : String(error), update,
+            update.previousContent === null ? "create" : "update");
+        } catch (diagnosticError) {
+          logCatch("warn", "tool.file_update_notifier.diagnostic_failed", diagnosticError);
+        }
+      }
+    };
     const notifier: PilotDeckFileUpdateNotifier = {
       didChange: async (update) => {
-        await upstream?.didChange?.(update);
+        await observe("didChange", update);
       },
       didSave: async (update) => {
-        await upstream?.didSave?.(update);
+        await observe("didSave", update);
         await this.dispatchFileChanged(update, context);
       },
     };
@@ -631,7 +648,7 @@ ${formatValidationError(tool.name, updatedValidation.issues, {
 
   private reportFileChangedObservation(
     context: PilotDeckToolRuntimeContext,
-    code: "file_changed_hook_blocked" | "file_changed_hook_error",
+    code: "file_changed_hook_blocked" | "file_changed_hook_error" | "file_update_notifier_failed",
     message: string,
     update: PilotDeckFileUpdateNotification,
     changeKind: "create" | "update",

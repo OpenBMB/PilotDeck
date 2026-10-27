@@ -3,10 +3,17 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
 import { prepareCliSpawn } from './processSpawn.js';
+import { assertPluginRuntimeOwner, markPluginRuntimeUnknown } from './plugin-runtime-owner.js';
+import { resolvePilotHome } from './pilotPaths.js';
 
-const PLUGINS_DIR = path.join(os.homedir(), '.pilotdeck', 'plugins');
-const PLUGINS_CONFIG_PATH = path.join(os.homedir(), '.pilotdeck', 'plugins.json');
+const PLUGINS_DIR = path.join(resolvePilotHome(), 'plugins');
+const PLUGINS_CONFIG_PATH = path.join(resolvePilotHome(), 'plugins.json');
+const PLUGINS_CONFIG_LOCK = `${PLUGINS_CONFIG_PATH}.lock.sqlite`;
+const CONFIG_LOCK_TIMEOUT_MS = 30_000;
+const require = createRequire(import.meta.url);
 
 const REQUIRED_MANIFEST_FIELDS = ['name', 'displayName', 'entry'];
 
@@ -45,12 +52,75 @@ export function getPluginsConfig() {
   return {};
 }
 
-export function savePluginsConfig(config) {
+function writePluginsConfig(config) {
   const dir = path.dirname(PLUGINS_CONFIG_PATH);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  fs.writeFileSync(PLUGINS_CONFIG_PATH, JSON.stringify(config, null, 2), { mode: 0o600 });
+  const temporaryPath = `${PLUGINS_CONFIG_PATH}.${randomUUID()}.tmp`;
+  let descriptor;
+  let ownsTemporary = false;
+  try {
+    descriptor = fs.openSync(temporaryPath, 'wx', 0o600);
+    ownsTemporary = true;
+    fs.writeFileSync(descriptor, JSON.stringify(config, null, 2));
+    fs.fsyncSync(descriptor);
+    fs.closeSync(descriptor);
+    descriptor = undefined;
+    fs.renameSync(temporaryPath, PLUGINS_CONFIG_PATH);
+    ownsTemporary = false;
+  } finally {
+    try { if (descriptor !== undefined) fs.closeSync(descriptor); }
+    finally {
+      try { if (ownsTemporary) fs.unlinkSync(temporaryPath); }
+      catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    }
+  }
+}
+
+function withPluginsConfigLock(operation) {
+  const dir = path.dirname(PLUGINS_CONFIG_PATH);
+  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const startedAt = Date.now();
+  // SQLite releases the writer lock when a process exits, without stale-lock
+  // deletion that could admit two live writers.
+  const { DatabaseSync } = require('node:sqlite');
+  const database = new DatabaseSync(PLUGINS_CONFIG_LOCK);
+  let acquired = false;
+  try {
+    database.exec('PRAGMA busy_timeout = 0');
+    while (!acquired) {
+      try {
+        database.exec('BEGIN IMMEDIATE');
+        acquired = true;
+      } catch (error) {
+        if (error?.errcode !== 5 && error?.errcode !== 6) throw error;
+        if (Date.now() - startedAt >= CONFIG_LOCK_TIMEOUT_MS) throw new Error('Timed out waiting for plugin configuration lock.');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      }
+    }
+    return operation();
+  } finally {
+    try { if (acquired) database.exec('ROLLBACK'); }
+    finally { database.close(); }
+  }
+}
+
+export function savePluginsConfig(config) {
+  return withPluginsConfigLock(() => writePluginsConfig(config));
+}
+
+export function updatePluginsConfig(update) {
+  if (typeof update !== 'function') throw new TypeError('Plugin configuration update must be a function.');
+  return withPluginsConfigLock(() => {
+    let config = {};
+    try { config = JSON.parse(fs.readFileSync(PLUGINS_CONFIG_PATH, 'utf8')); }
+    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    const next = update(config);
+    if (!next || typeof next !== 'object' || Array.isArray(next)) throw new TypeError('Plugin configuration update must return an object.');
+    writePluginsConfig(next);
+    return next;
+  });
 }
 
 export function validateManifest(manifest) {
@@ -238,6 +308,67 @@ export function getPluginDir(name) {
   return path.join(getPluginsDir(), plugin.dirName);
 }
 
+export function capturePluginDeletionTarget(name) {
+  assertPluginRuntimeOwner();
+  const selected = getPluginDir(name);
+  if (!selected) return null;
+  const managedRoot = fs.realpathSync(getPluginsDir());
+  const pluginPath = fs.realpathSync(selected);
+  const original = fs.lstatSync(pluginPath, { bigint: true });
+  if (path.dirname(pluginPath) !== managedRoot || fs.lstatSync(selected).isSymbolicLink() || !original.isDirectory()) {
+    throw Object.assign(new Error('Plugin deletion requires an original direct managed directory.'), { code: 'result_unknown' });
+  }
+  const rootIdentity = fs.statSync(managedRoot, { bigint: true });
+  const readOriginalConfig = () => {
+    try { return fs.readFileSync(PLUGINS_CONFIG_PATH); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
+  const originalConfig = withPluginsConfigLock(readOriginalConfig);
+  const assertRoot = () => {
+    const current = fs.statSync(managedRoot, { bigint: true });
+    if (fs.realpathSync(getPluginsDir()) !== managedRoot || current.dev !== rootIdentity.dev || current.ino !== rootIdentity.ino) {
+      throw new Error('Original plugin managed root changed.');
+    }
+  };
+  const assertOriginal = () => {
+    assertRoot();
+    const current = fs.lstatSync(pluginPath, { bigint: true });
+    if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino
+      || fs.realpathSync(selected) !== pluginPath) throw new Error('Original plugin directory changed.');
+    const manifest = JSON.parse(fs.readFileSync(path.join(pluginPath, 'manifest.json'), 'utf8'));
+    if (manifest.name !== name) throw new Error('Original plugin manifest name changed.');
+  };
+  const assertDeleted = () => {
+    assertRoot();
+    try { fs.lstatSync(pluginPath); throw new Error('Plugin source still exists.'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+    return withPluginsConfigLock(() => {
+      const config = JSON.parse(fs.readFileSync(PLUGINS_CONFIG_PATH, 'utf8'));
+      if (Object.hasOwn(config, name)) throw new Error('Plugin configuration still exists.');
+    });
+  };
+  assertOriginal();
+  const assertUnchanged = () => {
+    assertOriginal();
+    withPluginsConfigLock(() => {
+      const current = readOriginalConfig();
+      if (originalConfig === null ? current !== null : current === null || !originalConfig.equals(current)) {
+        throw new Error('Original plugin configuration changed.');
+      }
+    });
+  };
+  return Object.freeze({ managedRoot, pluginPath, pluginName: name, assertOriginal, assertDeleted, assertUnchanged,
+    device: String(original.dev), inode: String(original.ino),
+    commit() {
+      assertPluginRuntimeOwner();
+      assertOriginal();
+      fs.rmSync(pluginPath, { recursive: true });
+      updatePluginsConfig(config => { delete config[name]; return config; });
+      assertDeleted();
+    },
+  });
+}
+
 export function resolvePluginAssetPath(name, assetPath) {
   const pluginDir = getPluginDir(name);
   if (!pluginDir) return null;
@@ -257,6 +388,7 @@ export function resolvePluginAssetPath(name, assetPath) {
 }
 
 export function installPluginFromGit(url) {
+  assertPluginRuntimeOwner();
   return new Promise((resolve, reject) => {
     if (typeof url !== 'string' || !url.trim()) {
       return reject(new Error('Invalid URL: must be a non-empty string'));
@@ -383,6 +515,7 @@ export function installPluginFromGit(url) {
 }
 
 export function updatePluginFromGit(name) {
+  assertPluginRuntimeOwner();
   return new Promise((resolve, reject) => {
     const pluginDir = getPluginDir(name);
     if (!pluginDir) {
@@ -447,6 +580,7 @@ export function updatePluginFromGit(name) {
 }
 
 export async function uninstallPlugin(name) {
+  assertPluginRuntimeOwner();
   const pluginDir = getPluginDir(name);
   if (!pluginDir) {
     throw new Error(`Plugin "${name}" not found`);
@@ -471,7 +605,12 @@ export async function uninstallPlugin(name) {
   }
 
   // Remove from config
-  const config = getPluginsConfig();
-  delete config[name];
-  savePluginsConfig(config);
+  try {
+    updatePluginsConfig(config => {
+      delete config[name];
+      return config;
+    });
+  } catch (error) {
+    throw Object.assign(new Error(markPluginRuntimeUnknown({ name, stage: 'uninstall-config', error })), { code: 'result_unknown' });
+  }
 }

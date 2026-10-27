@@ -38,13 +38,13 @@ async function loadLarkSdk(): Promise<any> {
   return Lark;
 }
 
-const TENANT_TOKEN_URL = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal";
-const SEND_MESSAGE_URL = "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id";
-const FEISHU_IMAGE_UPLOAD_URL = "https://open.feishu.cn/open-apis/im/v1/images";
-const FEISHU_FILE_UPLOAD_URL = "https://open.feishu.cn/open-apis/im/v1/files";
-const FEISHU_MESSAGE_RESOURCE_URL = "https://open.feishu.cn/open-apis/im/v1/messages";
-const REACTION_URL = "https://open.feishu.cn/open-apis/im/v1/messages";
-const UPDATE_MESSAGE_URL = "https://open.feishu.cn/open-apis/im/v1/messages";
+const TENANT_TOKEN_PATH = "/open-apis/auth/v3/tenant_access_token/internal";
+const SEND_MESSAGE_PATH = "/open-apis/im/v1/messages?receive_id_type=chat_id";
+const FEISHU_IMAGE_UPLOAD_PATH = "/open-apis/im/v1/images";
+const FEISHU_FILE_UPLOAD_PATH = "/open-apis/im/v1/files";
+const FEISHU_MESSAGE_RESOURCE_PATH = "/open-apis/im/v1/messages";
+const REACTION_PATH = "/open-apis/im/v1/messages";
+const UPDATE_MESSAGE_PATH = "/open-apis/im/v1/messages";
 const PROCESSING_EMOJI = "OnIt";
 const TOKEN_REFRESH_BUFFER_MS = 5 * 60 * 1000;
 const SEEN_EVENTS_MAX = 2000;
@@ -158,13 +158,13 @@ export class FeishuChannel implements ChannelAdapter {
   private tokenInflight?: Promise<string>;
   private readonly seenEvents = new Set<string>();
   private readonly activeChats = new Set<string>();
-  private readonly chatState = new ImChatSessionState<QueuedFeishuTurn>({ maxPendingTurns: FEISHU_MAX_PENDING_TURNS_PER_CHAT });
+  private chatState = new ImChatSessionState<QueuedFeishuTurn>({ maxPendingTurns: FEISHU_MAX_PENDING_TURNS_PER_CHAT });
   private readonly inboundBatches = new Map<string, FeishuInboundBatch>();
   private readonly permissionAnsweringChats = new Set<string>();
   private readonly permissionAnsweringTokens = new Map<string, number>();
   private nextPermissionAnsweringToken = 1;
-  private readonly elicitation = new ImElicitationHelper();
-  private readonly permissions = new ImPermissionHelper();
+  private elicitation = new ImElicitationHelper();
+  private permissions = new ImPermissionHelper();
   private readonly attachmentStore = new ImAttachmentStore({
     rootDir: join(homedir(), ".pilotdeck", "im-attachments"),
     channelKey: "feishu",
@@ -173,6 +173,12 @@ export class FeishuChannel implements ChannelAdapter {
   });
 
   private wsClient: any = null;
+  private streamStop?: () => Promise<void>;
+  private running = false;
+  private lifecycleGeneration = 0;
+  private turnCleanups = new Set<() => Promise<void>>();
+  private preparationCalls = new Set<Promise<void>>();
+  private preparationRetirement: Promise<void> = Promise.resolve();
 
   constructor(options: FeishuChannelOptions = {}) {
     this.mapper = options.mapper ?? new FeishuSessionMapper();
@@ -211,9 +217,35 @@ export class FeishuChannel implements ChannelAdapter {
       return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
+    const generation = ++this.lifecycleGeneration;
+    const retiredStreamStop = this.streamStop;
+    const retiredCleanups = [...this.turnCleanups];
+    const retiredPreparations = [...this.preparationCalls];
+    const preparationRetirement = this.preparationRetirement = Promise.all([
+      this.preparationRetirement, ...retiredPreparations,
+      ...retiredCleanups.map(cleanup => Promise.resolve().then(cleanup)),
+    ]).then(() => undefined);
+    const preparationCalls = this.preparationCalls = new Set();
+    const turnCleanups = this.turnCleanups = new Set();
+    this.clearPendingBatches();
+    this.activeChats.clear();
+    this.chatState = new ImChatSessionState<QueuedFeishuTurn>({ maxPendingTurns: FEISHU_MAX_PENDING_TURNS_PER_CHAT });
+    this.elicitation = new ImElicitationHelper();
+    this.permissions = new ImPermissionHelper();
+    this.permissionAnsweringChats.clear();
+    this.permissionAnsweringTokens.clear();
+    this.running = false;
+    try {
+      await preparationRetirement;
+      await retiredStreamStop?.();
+    } catch (error) {
+      if (generation === this.lifecycleGeneration) this.running = false;
+      throw error;
+    }
+    if (generation === this.lifecycleGeneration) this.running = true;
     let readinessReason = "Feishu webhook handler is ready; platform callback configuration remains external.";
     if (this.connectionMode === "stream") {
-      const ok = await this.startStreamMode();
+      const ok = await this.startStreamMode(generation);
       readinessReason = ok ? "Feishu stream connected." : "Feishu stream unavailable; webhook-only fallback is ready.";
       if (!ok) {
         this.logger?.warn?.(
@@ -227,23 +259,51 @@ export class FeishuChannel implements ChannelAdapter {
       );
     }
 
+    let stopping: Promise<void> | undefined;
     return {
-      readiness: { state: "ready", reason: readinessReason },
-      stop: async (reason?: string) => {
-        this.logger?.info?.(`feishu: stopping (${reason ?? "no reason"})`);
-        if (this.wsClient && typeof this.wsClient.stop === "function") {
-          try { await this.wsClient.stop(); } catch (caughtError) {
-            logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.start:230", caughtError, "warn");
-            throw caughtError;
-          }
-        }
+      readiness: generation === this.lifecycleGeneration
+        ? { state: "ready", reason: readinessReason }
+        : { state: "failed", reason: "Feishu startup was replaced by a newer generation." },
+      stop: (reason?: string) => {
+        if (stopping) return stopping;
+        if (generation !== this.lifecycleGeneration) return stopping = Promise.resolve();
+        this.running = false;
+        this.lifecycleGeneration++;
+        this.clearPendingBatches();
+        const wsClient = this.wsClient;
+        const streamStop = this.streamStop;
         this.wsClient = null;
+        this.logger?.info?.(`feishu: stopping (${reason ?? "no reason"})`);
+        stopping = Promise.resolve().then(async () => {
+          await Promise.all([preparationRetirement, ...preparationCalls, ...[...turnCleanups].map(cleanup => cleanup())]);
+          if (streamStop) await streamStop();
+          else if (wsClient && typeof wsClient.stop === "function") {
+            try { await wsClient.stop(); } catch (caughtError) {
+              logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.start:230", caughtError, "warn");
+              throw caughtError;
+            }
+          }
+        });
+        return stopping;
       },
     };
   }
 
-  private async startStreamMode(): Promise<boolean> {
+  private clearPendingBatches(): void {
+    for (const batch of this.inboundBatches.values()) {
+      if (batch.timer) clearTimeout(batch.timer);
+      batch.messages.length = 0;
+    }
+    this.inboundBatches.clear();
+  }
+
+  private apiUrl(path: string): string {
+    return `${this.domainName === "lark" ? "https://open.larksuite.com" : "https://open.feishu.cn"}${path}`;
+  }
+
+  private async startStreamMode(generation: number): Promise<boolean> {
     const sdk = await loadLarkSdk();
+    if (!this.running || generation !== this.lifecycleGeneration) return false;
     if (!sdk) {
       this.logger?.error?.(
         "feishu: @larksuiteoapi/node-sdk failed to load; run `npm install @larksuiteoapi/node-sdk` " +
@@ -252,9 +312,11 @@ export class FeishuChannel implements ChannelAdapter {
       return false;
     }
 
+    let stop: (() => Promise<void>) | undefined;
     try {
       const dispatcher = new sdk.EventDispatcher({}).register({
         "im.message.receive_v1": (data: unknown) => {
+          if (!this.running || generation !== this.lifecycleGeneration) return;
           this.logger?.info?.("feishu: ★ im.message.receive_v1 fired");
           void this.handleStreamEvent(data).catch((e: unknown) => {
             logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.startStreamMode.dispatcher:251", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
@@ -268,33 +330,55 @@ export class FeishuChannel implements ChannelAdapter {
           ? sdk.Domain?.Lark ?? "https://open.larksuite.com"
           : sdk.Domain?.Feishu ?? "https://open.feishu.cn";
 
-      this.wsClient = new sdk.WSClient({
+      const client = new sdk.WSClient({
         appId: this.appId,
         appSecret: this.appSecret,
         domain,
         loggerLevel: sdk.LoggerLevel?.info ?? 2,
       });
 
-      await this.wsClient.start({ eventDispatcher: dispatcher });
+      this.wsClient = client;
+      const started = Promise.resolve().then(() => client.start({ eventDispatcher: dispatcher }));
+      let stopping: Promise<void> | undefined;
+      stop = () => stopping ??= Promise.resolve().then(async () => {
+        await started.catch(() => undefined);
+        await client.stop?.();
+        if (this.wsClient === client) this.wsClient = null;
+        if (this.streamStop === stop) this.streamStop = undefined;
+      });
+      this.streamStop = stop;
+      await started;
+      if (!this.running || generation !== this.lifecycleGeneration) {
+        await stop();
+        return false;
+      }
       this.logger?.info?.(`feishu: stream mode connected (appId=${maskAppId(this.appId)})`);
       return true;
     } catch (e) {
       logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.startStreamMode:272", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-
+      try {
+        await stop?.();
+      } catch (cleanupError) {
+        if (generation === this.lifecycleGeneration) this.running = false;
+        throw new AggregateError([e, cleanupError], "Feishu stream startup and rollback failed");
+      }
       return false;
     }
   }
 
   private async handleStreamEvent(data: unknown): Promise<void> {
+    if (!this.running) return;
+    if (!isFeishuRecord(data)) return;
     const raw = data as Record<string, unknown>;
     const message = (raw.message ?? (raw as { event?: { message?: unknown } }).event?.message) as
       | { chat_id?: string; content?: string; message_type?: string; message_id?: string }
       | undefined;
-    if (!message) return;
+    if (!isFeishuRecord(message)) return;
     if (!isSupportedFeishuInboundType(message.message_type)) return;
 
     const chatId = message.chat_id;
-    if (!chatId || message.content === undefined) return;
+    if (typeof chatId !== "string" || !chatId || typeof message.content !== "string") return;
+    if (message.message_id !== undefined && typeof message.message_id !== "string") return;
 
     const text = extractFeishuMessageText(message.message_type, message.content);
     const messageId = message.message_id;
@@ -314,7 +398,7 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   async handleWebhook(request: IncomingMessage, response: ServerResponse, body: string): Promise<boolean> {
-    if (!this.gateway) {
+    if (!this.gateway || !this.running) {
       respondJson(response, 503, { error: "feishu_not_started" });
       return true;
     }
@@ -343,12 +427,15 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   private enqueueInboundMessage(input: FeishuInboundMessage): void {
+    if (!this.running) return;
     if (this.tryHandlePendingInteraction(input)) return;
 
     const batch = this.inboundBatches.get(input.chatId) ?? { messages: [], draining: false };
     batch.messages.push(input);
     if (batch.timer) clearTimeout(batch.timer);
+    const generation = this.lifecycleGeneration;
     batch.timer = setTimeout(() => {
+      if (!this.running || generation !== this.lifecycleGeneration || this.inboundBatches.get(input.chatId) !== batch) return;
       batch.timer = undefined;
       void this.drainInboundBatch(input.chatId).catch((error: unknown) => {
         logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.enqueueInboundMessage:343", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", () => ({ messageId: input?.messageId }), this.logger);
@@ -389,54 +476,70 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   private async answerPendingElicitation(chatId: string, text: string): Promise<void> {
-    if (!this.gateway) return;
+    if (!this.gateway || !this.running) return;
+    const finish = this.beginPreparation();
+    try {
+    const generation = this.lifecycleGeneration;
     const confirmation = await this.elicitation.answer(chatId, text, this.gateway);
-    if (confirmation) await this.send({ chatId, text: confirmation });
+    if (confirmation && this.running && generation === this.lifecycleGeneration) await this.send({ chatId, text: confirmation });
+    } finally { finish(); }
   }
 
   private async answerPendingPermission(chatId: string, text: string): Promise<void> {
-    if (!this.gateway) return;
+    if (!this.gateway || !this.running) return;
+    const finish = this.beginPreparation();
+    try {
+    const generation = this.lifecycleGeneration;
+    const permissions = this.permissions;
+    const isCurrent = () => this.running && generation === this.lifecycleGeneration;
     let answerToken: number | undefined;
     try {
-      const answer = await this.permissions.answerWithState(chatId, text, this.gateway);
+      const answer = await permissions.answerWithState(chatId, text, this.gateway);
+      if (!isCurrent()) return;
       answerToken = answer?.answerToken;
       if (answer?.text) {
         const confirmationDelivered = await this.send({ chatId, text: answer.text });
+        if (!isCurrent()) return;
         if (!confirmationDelivered) {
-          this.permissions.releaseAnswer(chatId, answer.answerToken);
+          permissions.releaseAnswer(chatId, answer.answerToken);
           return;
         }
         if (!answer.canAdvance && !answer.retryPrompt) return;
-        const nextPrompt = this.permissions.takeNextPrompt(chatId, answer.answerToken);
+        const nextPrompt = permissions.takeNextPrompt(chatId, answer.answerToken);
         if (nextPrompt) {
-          const nextPromptRequestId = this.permissions.getPromptRequestId(chatId, answer.answerToken);
+          const nextPromptRequestId = permissions.getPromptRequestId(chatId, answer.answerToken);
 
           const delivered = await this.send({ chatId, text: nextPrompt });
-          this.permissions.confirmNextPrompt(chatId, delivered, nextPromptRequestId, answer.answerToken);
+          if (isCurrent()) permissions.confirmNextPrompt(chatId, delivered, nextPromptRequestId, answer.answerToken);
         }
       }
     } catch (error) {
       logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.answerPendingPermission:405", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-      if (answerToken !== undefined) this.permissions.releaseAnswer(chatId, answerToken);
+      if (answerToken !== undefined) permissions.releaseAnswer(chatId, answerToken);
       throw error;
     }
+    } finally { finish(); }
   }
 
   private async drainInboundBatch(chatId: string): Promise<void> {
+    const generation = this.lifecycleGeneration;
     const batch = this.inboundBatches.get(chatId);
-    if (!batch || batch.draining) return;
+    if (!this.running || !batch || batch.draining) return;
     batch.draining = true;
     try {
-      while (batch.messages.length > 0) {
+      while (this.running && generation === this.lifecycleGeneration && batch.messages.length > 0) {
         const messages = batch.messages.splice(0);
         const grouped = groupFeishuInboundMessages(messages);
         for (const group of grouped) {
+          if (!this.running || generation !== this.lifecycleGeneration) break;
           await this.processInboundMessages(group);
         }
       }
     } finally {
       batch.draining = false;
-      if (batch.messages.length === 0) {
+      if (this.inboundBatches.get(chatId) !== batch) {
+        // A retired drain must not remove or republish a replacement batch.
+      } else if (batch.messages.length === 0) {
         this.inboundBatches.delete(chatId);
       } else {
         this.inboundBatches.set(chatId, batch);
@@ -449,11 +552,21 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   private async processInboundMessages(inputs: FeishuInboundMessage[]): Promise<void> {
-    if (!this.gateway) return;
+    if (!this.gateway || !this.running) return;
+    const gateway = this.gateway;
+    const generation = this.lifecycleGeneration;
+    const isCurrent = () => this.running && generation === this.lifecycleGeneration;
     const first = inputs[0];
     if (!first) return;
+    const finish = this.beginPreparation();
+    try {
     const chatId = first.chatId;
-    const attachmentResults = await Promise.all(inputs.map((input) => this.extractIncomingAttachments(input)));
+    const prepared = await Promise.allSettled(inputs.map((input) => this.extractIncomingAttachments(input, isCurrent)));
+    const failures = prepared.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Feishu attachment preparation failed.", { cause: failures[0] });
+    const attachmentResults = prepared.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
+    if (!this.running || generation !== this.lifecycleGeneration) return;
     const attachments = attachmentResults.flatMap((result) => result.attachments);
     const diagnostics = attachmentResults.flatMap((result) => result.diagnostics);
     const text = mergeTextAndDiagnostics(inputs.map((input) => input.text).filter(Boolean).join("\n"), diagnostics);
@@ -487,13 +600,14 @@ export class FeishuChannel implements ChannelAdapter {
       this.onStateChange?.(this.mapper.snapshot());
       const activeRun = this.chatState.activeRun(chatId);
       this.resetChatInteractionState(chatId);
-      await this.gateway?.abortTurn({
+      await gateway.abortTurn({
         sessionKey: activeRun?.sessionKey ?? previousSessionKey,
         ...(activeRun?.runId ? { runId: activeRun.runId } : {}),
       }).catch((error: unknown) => {
         logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processInboundMessages:473", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
 
       });
+      if (!isCurrent()) return;
       if (!mapped.message) {
         await this.send({ chatId, text: "已创建新会话。" });
         return;
@@ -504,18 +618,18 @@ export class FeishuChannel implements ChannelAdapter {
     // the centralized registry — no need to handle them individually here.
     if (messageText.trim().startsWith("/")) {
       const handled = await executeChannelCommand(messageText, {
-        gateway: this.gateway,
+        gateway,
         chatId,
         channelKey: "feishu",
-        reply: (msg) => this.send({ chatId, text: msg }).then(() => undefined),
-        bindProject: (projectKey) => { this.mapper.bindProject(chatId, projectKey); this.onStateChange?.(this.mapper.snapshot()); },
+        reply: async (msg) => { if (isCurrent()) await this.send({ chatId, text: msg }); },
+        bindProject: (projectKey) => { if (isCurrent()) { this.mapper.bindProject(chatId, projectKey); this.onStateChange?.(this.mapper.snapshot()); } },
         getProject: () => this.mapper.getProject(chatId),
-        resetSession: () => { this.mapper.resolve({ chatId, text: "/new" }); this.onStateChange?.(this.mapper.snapshot()); },
+        resetSession: () => { if (isCurrent()) { this.mapper.resolve({ chatId, text: "/new" }); this.onStateChange?.(this.mapper.snapshot()); } },
         sessionSearch: this.sessionSearch,
         pilotHome: this.pilotHome,
         logger: this.logger as any,
       });
-      if (handled) return;
+      if (handled || !isCurrent()) return;
     }
 
     if (!mapped.message) return;
@@ -533,6 +647,8 @@ export class FeishuChannel implements ChannelAdapter {
       return;
     }
 
+    // Business Gateway turn settlement is separate from message preparation.
+    finish();
     await this.runQueuedTurns(chatId, {
       sessionKey: mapped.sessionKey,
       message: mapped.message,
@@ -541,6 +657,23 @@ export class FeishuChannel implements ChannelAdapter {
       messageId: first.messageId,
       generation: this.chatState.generation(chatId),
     });
+    } finally { finish(); }
+  }
+
+  private beginPreparation(): () => void {
+    const calls = this.preparationCalls;
+    let resolve!: () => void;
+    const settled = new Promise<void>(done => { resolve = done; });
+    calls.add(settled);
+    return () => { calls.delete(settled); resolve(); };
+  }
+
+  private async withOutbound<T>(operation: (isCurrent: () => boolean) => Promise<T>, isAdmitted = () => true): Promise<T | false> {
+    if (!this.running || !isAdmitted()) return false;
+    const generation = this.lifecycleGeneration;
+    const finish = this.beginPreparation();
+    try { return await operation(() => this.running && generation === this.lifecycleGeneration && isAdmitted()); }
+    finally { finish(); }
   }
 
   private resetChatInteractionState(chatId: string): void {
@@ -555,29 +688,43 @@ export class FeishuChannel implements ChannelAdapter {
   }
 
   private async runQueuedTurns(chatId: string, firstTurn: QueuedFeishuTurn): Promise<void> {
+    const generation = this.lifecycleGeneration;
+    const chatState = this.chatState;
     this.activeChats.add(chatId);
     try {
       let nextTurn: QueuedFeishuTurn | undefined = firstTurn;
-      while (nextTurn) {
+      while (nextTurn && this.running && generation === this.lifecycleGeneration) {
         await this.processTurn(chatId, nextTurn);
-        nextTurn = this.chatState.shiftTurn(chatId);
+        if (!this.running || generation !== this.lifecycleGeneration) break;
+        nextTurn = chatState.shiftTurn(chatId);
       }
     } finally {
-      this.activeChats.delete(chatId);
+      if (generation === this.lifecycleGeneration) this.activeChats.delete(chatId);
     }
   }
 
   private async processTurn(chatId: string, turn: QueuedFeishuTurn): Promise<void> {
-    if (!this.gateway) return;
-    const isCurrentTurn = () => this.chatState.isCurrent(chatId, turn.generation);
+    const gateway = this.gateway;
+    const generation = this.lifecycleGeneration;
+    const chatState = this.chatState;
+    const turnCleanups = this.turnCleanups;
+    if (!gateway) return;
+    const isCurrentTurn = () => this.running && generation === this.lifecycleGeneration && chatState.isCurrent(chatId, turn.generation);
     if (!isCurrentTurn()) return;
-    const reactionId = turn.messageId ? await this.addReaction(turn.messageId) : undefined;
+    const reaction = Promise.resolve().then(() => isCurrentTurn() && turn.messageId ? this.addReaction(turn.messageId, isCurrentTurn) : undefined);
+    let removingReaction: Promise<void> | undefined;
+    const cleanupReaction = () => removingReaction ??= reaction.then(async reactionId => {
+      if (reactionId && turn.messageId) await this.removeReaction(turn.messageId, reactionId);
+    });
+    turnCleanups.add(cleanupReaction);
     try {
+      await reaction;
+      if (!isCurrentTurn()) return;
       let activeRunId: string | undefined;
       let watchdogSettled = false;
       const liveReply = new ImLiveReplyController<FeishuLiveMessageHandle>({
         ...this.liveReplyOptions,
-        transport: this.createLiveReplyTransport(chatId),
+        transport: this.createLiveReplyTransport(chatId, isCurrentTurn),
         onTransportError: (error, phase) => {
           this.logger?.warn?.(`feishu: live reply ${phase} failed: ${error}`);
         },
@@ -585,14 +732,14 @@ export class FeishuChannel implements ChannelAdapter {
       const turnTimeoutMs = this.liveReplyOptions?.turnTimeoutMs ?? 600_000;
       const watchdog = turnTimeoutMs > 0
         ? setTimeout(() => {
-            if (watchdogSettled) return;
+            if (watchdogSettled || !isCurrentTurn()) return;
             watchdogSettled = true;
             this.logger?.warn?.(`feishu: live reply timed out for chat ${chatId}`);
             void liveReply.markTimedOut().catch((error: unknown) => {
               logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processTurn.watchdog:573", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
 
             });
-            void this.gateway?.abortTurn({ sessionKey: turn.sessionKey, ...(activeRunId ? { runId: activeRunId } : {}), reason: "system:timeout" })
+            void gateway.abortTurn({ sessionKey: turn.sessionKey, ...(activeRunId ? { runId: activeRunId } : {}), reason: "system:timeout" })
               .catch((error: unknown) => {
                 logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processTurn.watchdog:576", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
 
@@ -600,8 +747,15 @@ export class FeishuChannel implements ChannelAdapter {
           }, turnTimeoutMs)
         : undefined;
       watchdog?.unref?.();
+      let clearing: Promise<void> | undefined;
+      const cleanup = () => {
+        watchdogSettled = true;
+        if (watchdog) clearTimeout(watchdog);
+        return clearing ??= liveReply.clear();
+      };
+      turnCleanups.add(cleanup);
       try {
-        for await (const event of this.gateway.submitTurn({
+        for await (const event of gateway.submitTurn({
           sessionKey: turn.sessionKey,
           channelKey: "feishu",
           message: turn.message,
@@ -614,18 +768,21 @@ export class FeishuChannel implements ChannelAdapter {
           if (!isCurrentTurn()) break;
           if (event.type === "turn_started") {
             activeRunId = event.runId;
-            this.chatState.setActiveRun(chatId, { sessionKey: turn.sessionKey, runId: activeRunId, generation: turn.generation });
+            chatState.setActiveRun(chatId, { sessionKey: turn.sessionKey, runId: activeRunId, generation: turn.generation });
           }
           if (event.type === "elicitation_request") {
             const questionText = this.elicitation.capture(chatId, turn.sessionKey, event);
             await liveReply.pauseActivity();
-            await this.send({ chatId, text: questionText });
+            if (isCurrentTurn()) await this.send({ chatId, text: questionText });
             continue;
           }
           if (event.type === "permission_request") {
             const questionText = this.permissions.capture(chatId, turn.sessionKey, event);
             await liveReply.pauseActivity();
-            if (questionText) this.permissions.confirmInitialPrompt(chatId, await this.send({ chatId, text: questionText }), event.requestId);
+            if (questionText && isCurrentTurn()) {
+              const delivered = await this.send({ chatId, text: questionText });
+              if (isCurrentTurn()) this.permissions.confirmInitialPrompt(chatId, delivered, event.requestId);
+            }
             continue;
           }
           if (event.type === "error" && event.code === "agent_aborted") {
@@ -638,7 +795,7 @@ export class FeishuChannel implements ChannelAdapter {
           }
           if (event.type === "assistant_attachment") {
             await liveReply.flushFinal();
-            await this.sendAttachment(chatId, event.attachment);
+            if (isCurrentTurn()) await this.sendAttachment(chatId, event.attachment, isCurrentTurn);
             continue;
           }
           await liveReply.handleEvent(event);
@@ -646,7 +803,7 @@ export class FeishuChannel implements ChannelAdapter {
       } catch (e) {
         logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.processTurn:626", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
-        await liveReply.handleEvent({
+        if (isCurrentTurn()) await liveReply.handleEvent({
           type: "agent_status",
           event: "channel_submit_failed",
           detail: createVisibleErrorStatusDetail({
@@ -663,20 +820,24 @@ export class FeishuChannel implements ChannelAdapter {
       } finally {
         watchdogSettled = true;
         if (watchdog) clearTimeout(watchdog);
+        if (!isCurrentTurn()) await cleanup();
       }
 
-      if (isCurrentTurn()) {
-        this.elicitation.clear(chatId);
-        this.permissions.clearAfterTurn(chatId);
+      try {
+        if (isCurrentTurn()) {
+          this.elicitation.clear(chatId);
+          this.permissions.clearAfterTurn(chatId);
+          await liveReply.flushFinal();
+        }
+      } finally {
+        turnCleanups.delete(cleanup);
       }
-      await liveReply.flushFinal();
     } finally {
-      if (reactionId && turn.messageId) {
-        await this.removeReaction(turn.messageId, reactionId);
-      }
-      const activeRun = this.chatState.activeRun(chatId);
+      try { await cleanupReaction(); }
+      finally { turnCleanups.delete(cleanupReaction); }
+      const activeRun = chatState.activeRun(chatId);
       if (activeRun?.generation === turn.generation) {
-        this.chatState.clearActiveRun(chatId);
+        chatState.clearActiveRun(chatId);
       }
     }
   }
@@ -687,26 +848,28 @@ export class FeishuChannel implements ChannelAdapter {
     );
   }
 
-  private createLiveReplyTransport(chatId: string): ImLiveReplyTransport<FeishuLiveMessageHandle> {
+  private createLiveReplyTransport(chatId: string, isCurrent = () => true): ImLiveReplyTransport<FeishuLiveMessageHandle> {
     const liveCursor = this.liveReplyOptions?.cursor ?? DEFAULT_LIVE_REPLY_CURSOR;
     let liveHandle: FeishuLiveMessageHandle | undefined;
     return {
       maxMessageLength: MAX_TEXT_MESSAGE_LENGTH,
       send: async (text) => {
+        if (!isCurrent()) return false;
         const result = await this.sendLiveMessage({ chatId, text }, {
           isFinal: !text.endsWith(liveCursor),
           activityKind: this.liveActivityKindFromText(text),
-        });
+        }, isCurrent);
         if (result === false) return false;
         liveHandle = result ? { messageId: result.messageId, livePost: result.livePost } : undefined;
         return liveHandle;
       },
       edit: async (handle, text) => {
+        if (!isCurrent()) return false;
         liveHandle = handle;
         return this.editLiveMessage(handle, text, {
           isFinal: !text.endsWith(liveCursor),
           activityKind: this.liveActivityKindFromText(text),
-        });
+        }, isCurrent);
       },
     };
   }
@@ -715,32 +878,44 @@ export class FeishuChannel implements ChannelAdapter {
     return (await this.sendTextMessage(message)) !== false;
   }
 
-  private async sendAttachment(chatId: string, attachment: Parameters<ImAttachmentDelivery["send"]>[0]): Promise<boolean> {
-    return new ImAttachmentDelivery({
-      maxBytes: FEISHU_MAX_ATTACHMENT_BYTES,
-      logger: this.logger,
-      sendTextFallback: (text) => this.send({ chatId, text }).then(() => undefined),
-      sendPrepared: (prepared) => this.uploadAndSendFeishuAttachment(chatId, prepared),
-    }).send(attachment);
+  private async sendAttachment(chatId: string, attachment: Parameters<ImAttachmentDelivery["send"]>[0], isAdmitted = () => true): Promise<boolean> {
+    return this.withOutbound(async isCurrent => {
+      await Promise.resolve();
+      if (!isCurrent()) return false;
+      return new ImAttachmentDelivery({
+        maxBytes: FEISHU_MAX_ATTACHMENT_BYTES,
+        logger: this.logger,
+        sendTextFallback: async text => { if (isCurrent()) await this.sendTextMessage({ chatId, text }, isCurrent); },
+        sendPrepared: async prepared => {
+          if (!isCurrent()) throw new Error("Feishu attachment delivery retired before upload");
+          await this.uploadAndSendFeishuAttachment(chatId, prepared, isCurrent);
+        },
+      }).send(attachment);
+    }, isAdmitted);
   }
 
-  private async uploadAndSendFeishuAttachment(chatId: string, prepared: PreparedImAttachment): Promise<void> {
+  private async uploadAndSendFeishuAttachment(chatId: string, prepared: PreparedImAttachment, isCurrent = () => true): Promise<void> {
     if (!this.appId || !this.appSecret) throw new Error("feishu app credentials missing");
     if (prepared.fileType === "image") {
-      const imageKey = await this.uploadFeishuImage(prepared);
-      await this.sendRawMessage(chatId, "image", { image_key: imageKey });
+      const imageKey = await this.uploadFeishuImage(prepared, isCurrent);
+      if (!isCurrent()) return;
+      const delivered = await this.sendRawMessage(chatId, "image", { image_key: imageKey }, isCurrent);
+      if (delivered === false) throw new Error("Feishu image message delivery failed");
       return;
     }
-    const fileKey = await this.uploadFeishuFile(prepared);
-    await this.sendRawMessage(chatId, "file", { file_key: fileKey });
+    const fileKey = await this.uploadFeishuFile(prepared, isCurrent);
+    if (!isCurrent()) return;
+    const delivered = await this.sendRawMessage(chatId, "file", { file_key: fileKey }, isCurrent);
+    if (delivered === false) throw new Error("Feishu file message delivery failed");
   }
 
-  private async uploadFeishuImage(prepared: PreparedImAttachment): Promise<string> {
+  private async uploadFeishuImage(prepared: PreparedImAttachment, isCurrent = () => true): Promise<string> {
     const token = await this.getTenantAccessToken();
+    if (!isCurrent()) throw new Error("Feishu image upload retired before request");
     const form = new FormData();
     form.set("image_type", "message");
     form.set("image", new Blob([new Uint8Array(prepared.buffer)], { type: prepared.mimeType ?? "application/octet-stream" }), prepared.name);
-    const res = await fetch(FEISHU_IMAGE_UPLOAD_URL, {
+    const res = await fetch(this.apiUrl(FEISHU_IMAGE_UPLOAD_PATH), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       body: form,
@@ -753,13 +928,14 @@ export class FeishuChannel implements ChannelAdapter {
     return json.data.image_key;
   }
 
-  private async uploadFeishuFile(prepared: PreparedImAttachment): Promise<string> {
+  private async uploadFeishuFile(prepared: PreparedImAttachment, isCurrent = () => true): Promise<string> {
     const token = await this.getTenantAccessToken();
+    if (!isCurrent()) throw new Error("Feishu file upload retired before request");
     const form = new FormData();
     form.set("file_type", inferFeishuFileType(prepared.name, prepared.mimeType));
     form.set("file_name", prepared.name);
     form.set("file", new Blob([new Uint8Array(prepared.buffer)], { type: prepared.mimeType ?? "application/octet-stream" }), prepared.name);
-    const res = await fetch(FEISHU_FILE_UPLOAD_URL, {
+    const res = await fetch(this.apiUrl(FEISHU_FILE_UPLOAD_PATH), {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
       body: form,
@@ -772,7 +948,7 @@ export class FeishuChannel implements ChannelAdapter {
     return json.data.file_key;
   }
 
-  private async extractIncomingAttachments(input: FeishuInboundMessage): Promise<{
+  private async extractIncomingAttachments(input: FeishuInboundMessage, isCurrent = () => true): Promise<{
     attachments: ChannelAttachment[];
     diagnostics: string[];
   }> {
@@ -793,10 +969,11 @@ export class FeishuChannel implements ChannelAdapter {
         logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.extractIncomingAttachments.token:771", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ messageId: input?.messageId }));
         throw new Error(`tenant token unavailable: ${formatError(error)}`);
       });
+      if (!isCurrent()) return { attachments: [], diagnostics: [] };
       if (messageType === "image") {
         const imageKey = readString(content.image_key);
         if (!imageKey) throw new Error("image_key missing");
-        const url = `${FEISHU_MESSAGE_RESOURCE_URL}/${encodeURIComponent(input.messageId)}/resources/${encodeURIComponent(imageKey)}?type=image`;
+        const url = `${this.apiUrl(FEISHU_MESSAGE_RESOURCE_PATH)}/${encodeURIComponent(input.messageId)}/resources/${encodeURIComponent(imageKey)}?type=image`;
         const attachment = await this.attachmentStore.saveFromUrl({
           url,
           chatId: input.chatId,
@@ -813,7 +990,7 @@ export class FeishuChannel implements ChannelAdapter {
       if (!fileKey) throw new Error("file_key missing");
       const name = readString(content.file_name) ?? readString(content.name) ?? fileKey;
       const bytes = readNumber(content.size);
-      const url = `${FEISHU_MESSAGE_RESOURCE_URL}/${encodeURIComponent(input.messageId)}/resources/${encodeURIComponent(fileKey)}?type=file`;
+      const url = `${this.apiUrl(FEISHU_MESSAGE_RESOURCE_PATH)}/${encodeURIComponent(input.messageId)}/resources/${encodeURIComponent(fileKey)}?type=file`;
       const attachment = await this.attachmentStore.saveFromUrl({
         url,
         chatId: input.chatId,
@@ -836,29 +1013,34 @@ export class FeishuChannel implements ChannelAdapter {
   private async sendLiveMessage(
     message: FeishuOutboundMessage,
     options: { isFinal: boolean; activityKind?: FeishuLiveCardActivityKind },
+    isAdmitted = () => true,
   ): Promise<FeishuLiveMessageHandle | undefined | false> {
-    const messageId = await this.sendPostMessage(message.chatId, message.text, options);
-    if (messageId !== false) return { messageId, livePost: true };
-    const fallbackMessageId = await this.sendTextMessage(message);
-    if (fallbackMessageId === false || fallbackMessageId === undefined) return fallbackMessageId;
-    return { messageId: fallbackMessageId, livePost: false };
+    return this.withOutbound(async isCurrent => {
+      const messageId = await this.sendPostMessage(message.chatId, message.text, options, isCurrent);
+      if (messageId !== false) return { messageId, livePost: true };
+      if (!isCurrent()) return false;
+      const fallbackMessageId = await this.sendTextMessage(message, isCurrent);
+      if (fallbackMessageId === false || fallbackMessageId === undefined) return fallbackMessageId;
+      return { messageId: fallbackMessageId, livePost: false };
+    }, isAdmitted);
   }
 
-  private async sendTextMessage(message: FeishuOutboundMessage): Promise<string | undefined | false> {
-    if (this.explicitSend) {
-      try {
-        await this.explicitSend(message);
-        return undefined;
-      } catch (error) {
-        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendTextMessage:829", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-
-        return false;
+  private async sendTextMessage(message: FeishuOutboundMessage, isAdmitted = () => true): Promise<string | undefined | false> {
+    return this.withOutbound(async isCurrent => {
+      if (this.explicitSend) {
+        try {
+          await this.explicitSend(message);
+          return undefined;
+        } catch (error) {
+          logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendTextMessage:829", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+          return false;
+        }
       }
-    }
-    return this.sendRawMessage(message.chatId, "text", { text: message.text });
+      return this.sendRawMessage(message.chatId, "text", { text: message.text }, isCurrent);
+    }, isAdmitted);
   }
 
-  private async sendRawMessage(chatId: string, msgType: "text" | "image" | "file", content: Record<string, unknown>): Promise<string | undefined | false> {
+  private async sendRawMessage(chatId: string, msgType: "text" | "image" | "file", content: Record<string, unknown>, isCurrent: () => boolean = () => true): Promise<string | undefined | false> {
     if (!this.appId || !this.appSecret) {
       this.logger?.warn?.("feishu: cannot send — appId/appSecret missing");
       return false;
@@ -866,7 +1048,8 @@ export class FeishuChannel implements ChannelAdapter {
 
     try {
       const token = await this.getTenantAccessToken();
-      const res = await fetch(SEND_MESSAGE_URL, {
+      if (!isCurrent()) return false;
+      const res = await fetch(this.apiUrl(SEND_MESSAGE_PATH), {
         method: "POST",
         headers: {
           "Content-Type": "application/json; charset=utf-8",
@@ -902,123 +1085,138 @@ export class FeishuChannel implements ChannelAdapter {
     handle: FeishuLiveMessageHandle,
     text: string,
     options: { isFinal: boolean; activityKind?: FeishuLiveCardActivityKind },
+    isAdmitted = () => true,
   ): Promise<boolean> {
-    if (!handle.messageId || !this.appId || !this.appSecret) return false;
-    if (!handle.livePost) return this.editTextMessage(handle.messageId, text);
+    return this.withOutbound(async isCurrent => {
+      if (!handle.messageId || !this.appId || !this.appSecret) return false;
+      if (!handle.livePost) return this.editTextMessage(handle.messageId, text, isCurrent);
 
-    const ok = await this.editPostMessage(handle.messageId, text, options);
-    if (ok !== false) return true;
-    handle.livePost = false;
-    return this.editTextMessage(handle.messageId, text);
+      const ok = await this.editPostMessage(handle.messageId, text, options, isCurrent);
+      if (ok !== false) return true;
+      if (!isCurrent()) return false;
+      handle.livePost = false;
+      return this.editTextMessage(handle.messageId, text, isCurrent);
+    }, isAdmitted);
   }
 
-  private async editTextMessage(messageId: string, text: string): Promise<boolean> {
-    if (!messageId || !this.appId || !this.appSecret) return false;
+  private async editTextMessage(messageId: string, text: string, isAdmitted = () => true): Promise<boolean> {
+    return this.withOutbound(async isCurrent => {
+      if (!messageId || !this.appId || !this.appSecret) return false;
 
-    try {
-      const token = await this.getTenantAccessToken();
-      const res = await fetch(`${UPDATE_MESSAGE_URL}/${encodeURIComponent(messageId)}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          msg_type: "text",
-          content: JSON.stringify({ text }),
-        }),
-      });
-      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editTextMessage.json:906", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }); return ({}); })) as { code?: number; msg?: string };
-      if (!res.ok || (json.code !== undefined && json.code !== 0)) {
-        if (json.code === 99991663 || json.code === 99991664) {
-          this.tokenCache = undefined;
+      try {
+        const token = await this.getTenantAccessToken();
+        if (!isCurrent()) return false;
+        const res = await fetch(`${this.apiUrl(UPDATE_MESSAGE_PATH)}/${encodeURIComponent(messageId)}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            msg_type: "text",
+            content: JSON.stringify({ text }),
+          }),
+        });
+        const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editTextMessage.json:906", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }); return ({}); })) as { code?: number; msg?: string };
+        if (!res.ok || (json.code !== undefined && json.code !== 0)) {
+          if (json.code === 99991663 || json.code === 99991664) {
+            this.tokenCache = undefined;
+          }
+          this.logger?.warn?.(`feishu: update message failed code=${json.code} msg=${json.msg}`);
+          return false;
         }
-        this.logger?.warn?.(`feishu: update message failed code=${json.code} msg=${json.msg}`);
+        return true;
+      } catch (e) {
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editTextMessage:915", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }, this.logger);
+
         return false;
       }
-      return true;
-    } catch (e) {
-      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editTextMessage:915", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }, this.logger);
-
-      return false;
-    }
+    }, isAdmitted);
   }
 
   private async sendPostMessage(
     chatId: string,
     text: string,
     options: { isFinal: boolean; activityKind?: FeishuLiveCardActivityKind },
+    isAdmitted = () => true,
   ): Promise<string | false> {
-    if (!this.appId || !this.appSecret) return false;
+    return this.withOutbound(async isCurrent => {
+      if (!this.appId || !this.appSecret) return false;
 
-    try {
-      const token = await this.getTenantAccessToken();
-      const res = await fetch(SEND_MESSAGE_URL, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          receive_id: chatId,
-          msg_type: "post",
-          content: JSON.stringify(renderFeishuLivePost(text, options)),
-        }),
-      });
-      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendPostMessage.json:942", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); })) as {
-        code?: number;
-        msg?: string;
-        data?: { message_id?: string };
-      };
-      if (!res.ok || (json.code !== undefined && json.code !== 0)) {
-        if (json.code === 99991663 || json.code === 99991664) {
-          this.tokenCache = undefined;
+      try {
+        const token = await this.getTenantAccessToken();
+        if (!isCurrent()) return false;
+        const res = await fetch(this.apiUrl(SEND_MESSAGE_PATH), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            receive_id: chatId,
+            msg_type: "post",
+            content: JSON.stringify(renderFeishuLivePost(text, options)),
+          }),
+        });
+        const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendPostMessage.json:942", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); })) as {
+          code?: number;
+          msg?: string;
+          data?: { message_id?: string };
+        };
+        if (!res.ok || (json.code !== undefined && json.code !== 0)) {
+          if (json.code === 99991663 || json.code === 99991664) {
+            this.tokenCache = undefined;
+          }
+          this.logger?.warn?.(`feishu: send post failed code=${json.code} msg=${json.msg}`);
+          return false;
         }
-        this.logger?.warn?.(`feishu: send post failed code=${json.code} msg=${json.msg}`);
+        return json.data?.message_id ?? false;
+      } catch (e) {
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendPostMessage:955", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
+
         return false;
       }
-      return json.data?.message_id ?? false;
-    } catch (e) {
-      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.sendPostMessage:955", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {}, this.logger);
-
-      return false;
-    }
+    }, isAdmitted);
   }
 
   private async editPostMessage(
     messageId: string,
     text: string,
     options: { isFinal: boolean; activityKind?: FeishuLiveCardActivityKind },
+    isAdmitted = () => true,
   ): Promise<boolean> {
-    if (!messageId || !this.appId || !this.appSecret) return false;
+    return this.withOutbound(async isCurrent => {
+      if (!messageId || !this.appId || !this.appSecret) return false;
 
-    try {
-      const token = await this.getTenantAccessToken();
-      const res = await fetch(`${UPDATE_MESSAGE_URL}/${encodeURIComponent(messageId)}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json; charset=utf-8",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          msg_type: "post",
-          content: JSON.stringify(renderFeishuLivePost(text, options)),
-        }),
-      });
-      const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editPostMessage.json:981", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }); return ({}); })) as { code?: number; msg?: string };
-      if (!res.ok || (json.code !== undefined && json.code !== 0)) {
-        if (json.code === 99991663 || json.code === 99991664) {
-          this.tokenCache = undefined;
+      try {
+        const token = await this.getTenantAccessToken();
+        if (!isCurrent()) return false;
+        const res = await fetch(`${this.apiUrl(UPDATE_MESSAGE_PATH)}/${encodeURIComponent(messageId)}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            msg_type: "post",
+            content: JSON.stringify(renderFeishuLivePost(text, options)),
+          }),
+        });
+        const json = (await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editPostMessage.json:981", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }); return ({}); })) as { code?: number; msg?: string };
+        if (!res.ok || (json.code !== undefined && json.code !== 0)) {
+          if (json.code === 99991663 || json.code === 99991664) {
+            this.tokenCache = undefined;
+          }
+          this.logger?.warn?.(`feishu: update post failed code=${json.code} msg=${json.msg}`);
+          return false;
         }
-        this.logger?.warn?.(`feishu: update post failed code=${json.code} msg=${json.msg}`);
+        return true;
+      } catch (e) {
+        logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editPostMessage:990", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }, this.logger);
+
         return false;
       }
-      return true;
-    } catch (e) {
-      logCaughtError("adapters/channel/feishu/FeishuChannel.FeishuChannel.editPostMessage:990", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", { messageId: messageId }, this.logger);
-
-      return false;
-    }
+    }, isAdmitted);
   }
 
   private liveActivityKindFromText(text: string): FeishuLiveCardActivityKind {
@@ -1027,11 +1225,12 @@ export class FeishuChannel implements ChannelAdapter {
     return "thinking";
   }
 
-  private async addReaction(messageId: string): Promise<string | undefined> {
+  private async addReaction(messageId: string, isCurrent: () => boolean = () => true): Promise<string | undefined> {
     if (!this.appId || !this.appSecret) return undefined;
     try {
       const token = await this.getTenantAccessToken();
-      const res = await fetch(`${REACTION_URL}/${messageId}/reactions`, {
+      if (!isCurrent()) return undefined;
+      const res = await fetch(`${this.apiUrl(REACTION_PATH)}/${messageId}/reactions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json; charset=utf-8",
@@ -1058,7 +1257,7 @@ export class FeishuChannel implements ChannelAdapter {
     if (!this.appId || !this.appSecret) return;
     try {
       const token = await this.getTenantAccessToken();
-      await fetch(`${REACTION_URL}/${messageId}/reactions/${reactionId}`, {
+      await fetch(`${this.apiUrl(REACTION_PATH)}/${messageId}/reactions/${reactionId}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -1077,7 +1276,7 @@ export class FeishuChannel implements ChannelAdapter {
 
     this.tokenInflight = (async () => {
       try {
-        const res = await fetch(TENANT_TOKEN_URL, {
+        const res = await fetch(this.apiUrl(TENANT_TOKEN_PATH), {
           method: "POST",
           headers: { "Content-Type": "application/json; charset=utf-8" },
           body: JSON.stringify({ app_id: this.appId, app_secret: this.appSecret }),
@@ -1109,6 +1308,8 @@ export class FeishuChannel implements ChannelAdapter {
       return { kind: "ignore" };
     }
 
+    if (!isFeishuRecord(raw)) return { kind: "ignore" };
+
     if (typeof raw.encrypt === "string" && this.encryptKey) {
       try {
         const decrypted = decryptFeishuPayload(raw.encrypt, this.encryptKey);
@@ -1120,19 +1321,18 @@ export class FeishuChannel implements ChannelAdapter {
       }
     }
 
-    if (raw.type === "url_verification" && typeof raw.challenge === "string") {
-      if (this.verifyToken && raw.token !== this.verifyToken) {
-        this.logger?.warn?.("feishu: url_verification token mismatch");
-      }
-      return { kind: "url_verification", challenge: raw.challenge };
-    }
+    if (!isFeishuRecord(raw)) return { kind: "ignore" };
 
     if (this.verifyToken) {
-      const token = (raw.token as string | undefined) ?? ((raw.header as { token?: string } | undefined)?.token);
-      if (token && token !== this.verifyToken) {
+      const token = raw.token ?? (isFeishuRecord(raw.header) ? raw.header.token : undefined);
+      if (token !== this.verifyToken) {
         this.logger?.warn?.("feishu: verifyToken mismatch — ignoring event");
         return { kind: "ignore" };
       }
+    }
+
+    if (raw.type === "url_verification" && typeof raw.challenge === "string") {
+      return { kind: "url_verification", challenge: raw.challenge };
     }
 
     const direct = parseDirectShape(raw);
@@ -1156,6 +1356,10 @@ export class FeishuChannel implements ChannelAdapter {
   }
 }
 
+function isFeishuRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function parseDirectShape(raw: Record<string, unknown>): ParsedEvent | undefined {
   if (typeof raw.chatId === "string" && typeof raw.text === "string") {
     return {
@@ -1175,13 +1379,14 @@ function parseV2Event(raw: Record<string, unknown>): ParsedEvent | undefined {
     | { message?: { chat_id?: string; content?: string; message_type?: string; message_id?: string } }
     | undefined;
 
-  if (!header?.event_id || !event?.message) return undefined;
+  if (typeof header?.event_id !== "string" || !header.event_id || !isFeishuRecord(event?.message)) return undefined;
   if (header.event_type !== "im.message.receive_v1") return { kind: "ignore" };
   if (!isSupportedFeishuInboundType(event.message.message_type)) return { kind: "ignore" };
 
   const chatId = event.message.chat_id;
   const content = event.message.content;
-  if (!chatId || content === undefined) return undefined;
+  if (typeof chatId !== "string" || !chatId || typeof content !== "string") return undefined;
+  if (event.message.message_id !== undefined && typeof event.message.message_id !== "string") return undefined;
 
   const text = extractFeishuMessageText(event.message.message_type, content);
   return {
@@ -1199,7 +1404,9 @@ function parseV1Event(raw: Record<string, unknown>): ParsedEvent | undefined {
   const event = raw.event as
     | { chat_id?: string; text?: string; type?: string; msg_type?: string; uuid?: string }
     | undefined;
-  if (!event?.chat_id || event.text === undefined) return undefined;
+  if (typeof event?.chat_id !== "string" || !event.chat_id || typeof event.text !== "string") return undefined;
+  if (raw.uuid !== undefined && typeof raw.uuid !== "string") return undefined;
+  if (event.uuid !== undefined && typeof event.uuid !== "string") return undefined;
   const eventId = (raw.uuid as string | undefined) ?? event.uuid ?? `v1:${event.chat_id}:${Date.now()}`;
   return { kind: "message", eventId, chatId: event.chat_id, text: event.text, messageType: "text" };
 }

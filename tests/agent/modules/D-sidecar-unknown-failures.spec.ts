@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createAgentLoopSidecarRuntimeFactory } from "../../../src/agent/modules/transport/agentLoopSidecarClient.js";
@@ -100,7 +101,7 @@ for (const mode of failureModes) {
           },
           tools: { list: () => [], executeAll: async () => [] },
         },
-        tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+        tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
       },
     });
     const events: AgentEvent[] = [];

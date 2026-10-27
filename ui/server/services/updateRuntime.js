@@ -121,9 +121,10 @@ export async function resolveRestartCommand({
     pathExists,
     execFileAsync,
   });
+  const quotedDirectory = restartDirectory.replace(/["\\$\x60]/g, (character) => `\\${character}`);
   return {
     command: bashExecutable,
-    args: ['-c', `sleep 2 && cd "${restartDirectory}" && npm run ${restartScript}`],
+    args: ['-c', `sleep 2 && cd "${quotedDirectory}" && npm run ${restartScript}`],
   };
 }
 

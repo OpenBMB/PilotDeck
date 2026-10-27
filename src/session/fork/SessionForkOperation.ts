@@ -1,13 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
+import { isAbsolute, resolve } from "node:path";
 import { commitTranscript } from "../../agent/runtime/context/CommitReceipt.js";
 import { createAgentProjectSessionStorage, readAgentProjectSessionPersistence,
-  type AgentProjectSessionStorage } from "../storage/ProjectSessionStorage.js";
+  sanitizeSessionIdForPath, type AgentProjectSessionStorage } from "../storage/ProjectSessionStorage.js";
 import type { AgentTranscriptEntry } from "../transcript/TranscriptEntry.js";
 import type { ForkOperationFact, ForkOperationScope, ForkOperationState, ProjectSessionForkPort } from "./ProjectSessionForkPort.js";
 
 function validateScope(input: ForkOperationScope): void {
   if (![input.projectRoot, input.pilotHome, input.sourceSessionId, input.operationId].every(value => typeof value === "string" && value.trim())) {
     throw new TypeError("Fork operation requires an exact source scope and operationId");
+  }
+  if (input.chatDir !== undefined && (typeof input.chatDir !== "string" || !isAbsolute(input.chatDir))) {
+    throw new TypeError("Fork native chatDir must be an absolute directory");
   }
 }
 
@@ -39,8 +43,17 @@ function fold(entries: readonly AgentTranscriptEntry[], input: ForkOperationScop
 async function withWriter<Result>(input: ForkOperationScope & { sourceStorage?: AgentProjectSessionStorage },
   body: (storage: AgentProjectSessionStorage, entries: readonly AgentTranscriptEntry[]) => Promise<Result>): Promise<Result> {
   const owned = !input.sourceStorage;
+  if (input.chatDir !== undefined && input.sourceStorage) {
+    const chatDir = resolve(input.chatDir), safeId = sanitizeSessionIdForPath(input.sourceSessionId);
+    const storage = input.sourceStorage;
+    if (resolve(storage.chatDir) !== chatDir || resolve(storage.transcriptPath) !== resolve(chatDir, `${safeId}.jsonl`)
+      || resolve(storage.fileHistoryDir) !== resolve(chatDir, safeId, "file-history")
+      || resolve(storage.subagentsDir) !== resolve(chatDir, safeId, "subagents") || storage.externalTranscriptStore) {
+      throw new TypeError("Fork operation source storage does not match the selected native layout");
+    }
+  }
   const storage = input.sourceStorage ?? createAgentProjectSessionStorage({ projectRoot: input.projectRoot,
-    pilotHome: input.pilotHome, sessionId: input.sourceSessionId });
+    pilotHome: input.pilotHome, chatDir: input.chatDir, sessionId: input.sourceSessionId });
   try {
     const loaded = owned ? await storage.restore() : await storage.events.read();
     if (loaded.diagnostics.some(item => item.severity === "error")
@@ -54,7 +67,7 @@ async function withWriter<Result>(input: ForkOperationScope & { sourceStorage?: 
 export const querySessionForkOperation: NonNullable<ProjectSessionForkPort["queryOperation"]> = async input => {
   validateScope(input);
   const loaded = await readAgentProjectSessionPersistence({ projectRoot: input.projectRoot,
-    pilotHome: input.pilotHome, sessionId: input.sourceSessionId });
+    pilotHome: input.pilotHome, chatDir: input.chatDir, sessionId: input.sourceSessionId });
   if (loaded.diagnostics.some(item => item.severity === "error")
     || loaded.entries.some(entry => entry.sessionId !== input.sourceSessionId)) {
     return { operationId: input.operationId, status: "result_unknown" };
@@ -67,7 +80,7 @@ export const querySessionForkOperation: NonNullable<ProjectSessionForkPort["quer
 };
 
 async function targetExists(input: ForkOperationScope, sessionId: string): Promise<boolean> {
-  const target = await readAgentProjectSessionPersistence({ projectRoot: input.projectRoot, pilotHome: input.pilotHome, sessionId });
+  const target = await readAgentProjectSessionPersistence({ projectRoot: input.projectRoot, pilotHome: input.pilotHome, chatDir: input.chatDir, sessionId });
   return target.entries.length > 0 && !target.diagnostics.some(item => item.severity === "error")
     && target.entries.every(entry => entry.sessionId === sessionId);
 }

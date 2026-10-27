@@ -80,7 +80,7 @@ export async function regenerateLastMessageTransaction({
             provider,
             { onInputAccepted: acknowledgeAcceptedInput },
         );
-        if (runResult?.inputAccepted) {
+        if (replacementInputAccepted || runResult?.inputAccepted) {
             acknowledgeAcceptedInput();
             return { success: true, inputAccepted: true };
         }
@@ -112,8 +112,9 @@ export async function regenerateLastMessageTransaction({
             requestId,
             sessionId,
             success: false,
+            inputAccepted: replacementInputAccepted,
             error: error instanceof Error ? error.message : String(error),
         });
-        return { success: false, inputAccepted: false, rolledBack: replacementRolledBack };
+        return { success: false, inputAccepted: replacementInputAccepted, rolledBack: replacementRolledBack };
     }
 }

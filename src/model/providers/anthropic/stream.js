@@ -1,0 +1,230 @@
+import { jsonrepair } from "jsonrepair";
+import { parseRetryAfterFromMessage } from "../../protocol/errors.js";
+import { normalizeAnthropicFinishReason } from "../../response/normalizeFinishReason.js";
+import { normalizeAnthropicUsage } from "../../response/normalizeUsage.js";
+import { logCatch } from "../../../telemetry/catchLog.js";
+export function createAnthropicStreamState() {
+    return {
+        toolCalls: new Map(),
+        failedToolCalls: [],
+    };
+}
+export function normalizeAnthropicStreamEvent(raw, state = createAnthropicStreamState()) {
+    const event = asRecord(raw);
+    switch (event.type) {
+        case "message_start":
+            return [
+                { type: "message_start", role: "assistant", raw },
+                ...(normalizeAnthropicUsage(asRecord(event.message)?.usage)
+                    ? [{ type: "usage", usage: normalizeAnthropicUsage(asRecord(event.message)?.usage), raw }]
+                    : []),
+            ];
+        case "content_block_start":
+            return contentBlockStartEvents(asRecord(event.content_block), readNumber(event.index), state, raw);
+        case "content_block_delta":
+            return contentBlockDeltaEvents(asRecord(event.delta), readNumber(event.index), state, raw);
+        case "content_block_stop":
+            return contentBlockStopEvents(readNumber(event.index), state, raw);
+        case "message_delta": {
+            const delta = asRecord(event.delta);
+            const events = [];
+            const usage = normalizeAnthropicUsage(event.usage);
+            if (usage) {
+                events.push({ type: "usage", usage, raw });
+            }
+            if (delta.stop_reason) {
+                const fr = normalizeAnthropicFinishReason(delta.stop_reason);
+                events.push(...flushFailedToolCalls(state, fr, raw));
+                events.push({ type: "message_end", finishReason: fr, raw });
+            }
+            return events;
+        }
+        case "message_stop":
+            // Safety net: if message_delta never carried a stop_reason (some
+            // third-party proxies), flush any deferred failures as unknown.
+            return flushFailedToolCalls(state, "unknown", raw);
+        case "error": {
+            const errObj = asRecord(event.error);
+            const errType = readString(errObj.type) ?? "provider_error";
+            const TRANSIENT_ERROR_TYPES = new Set([
+                "overloaded_error", "rate_limit_error", "api_error", "timeout_error",
+            ]);
+            const errMessage = readString(errObj.message) ?? "Anthropic stream error.";
+            const retryAfterMs = parseRetryAfterFromMessage(errMessage);
+            return [
+                {
+                    type: "error",
+                    error: {
+                        provider: "anthropic",
+                        protocol: "anthropic",
+                        code: errType,
+                        message: errMessage,
+                        retryable: TRANSIENT_ERROR_TYPES.has(errType),
+                        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+                        raw,
+                    },
+                },
+            ];
+        }
+        default:
+            return [];
+    }
+}
+function contentBlockStartEvents(block, index, state, raw) {
+    if (block.type === "tool_use") {
+        const toolIndex = index ?? state.toolCalls.size;
+        const id = readString(block.id) ?? String(toolIndex);
+        const name = readString(block.name) ?? "";
+        state.toolCalls.set(toolIndex, {
+            id,
+            name,
+            inputBuffer: "",
+        });
+        return [
+            {
+                type: "tool_call_start",
+                id,
+                name,
+                raw,
+            },
+        ];
+    }
+    return [];
+}
+function contentBlockDeltaEvents(delta, index, state, raw) {
+    switch (delta.type) {
+        case "text_delta":
+            return [{ type: "text_delta", text: readString(delta.text) ?? "", raw }];
+        case "thinking_delta":
+            return [{ type: "thinking_delta", text: readString(delta.thinking) ?? "", raw }];
+        case "signature_delta":
+            // Anthropic extended-thinking signature; emitted as a thinking_delta with
+            // an empty text and the signature payload so the assembler can attach it
+            // to the active thinking block. Required for prompt-cache validity.
+            return [{ type: "thinking_delta", text: "", signature: readString(delta.signature) ?? "", raw }];
+        case "input_json_delta":
+            if (index !== undefined) {
+                const current = state.toolCalls.get(index) ?? { id: String(index), name: "", inputBuffer: "" };
+                const partial = readString(delta.partial_json) ?? "";
+                current.inputBuffer = `${current.inputBuffer ?? ""}${partial}`;
+                state.toolCalls.set(index, current);
+            }
+            return [
+                {
+                    type: "tool_call_delta",
+                    id: toolCallIdForIndex(index, state),
+                    delta: readString(delta.partial_json) ?? "",
+                    raw,
+                },
+            ];
+        default:
+            return [];
+    }
+}
+function contentBlockStopEvents(index, state, raw) {
+    if (index === undefined) {
+        return [];
+    }
+    const toolCall = state.toolCalls.get(index);
+    if (!toolCall) {
+        return [];
+    }
+    const rawInput = toolCall.inputBuffer ?? "{}";
+    let input;
+    let wasRepaired = false;
+    try {
+        input = rawInput.length > 0 ? JSON.parse(rawInput) : {};
+    }
+    catch (error) {
+        logCatch("debug", "model.anthropic_stream.parse_tool_json", error);
+        try {
+            const repaired = jsonrepair(rawInput);
+            input = JSON.parse(repaired);
+            wasRepaired = true;
+            console.warn(`[anthropic-stream] repaired invalid JSON for tool "${toolCall.name ?? "?"}" (buf_len=${rawInput.length})`);
+        }
+        catch (error) {
+            logCatch("warn", "model.anthropic_stream.repair_tool_json", error);
+            // Defer the error — finishReason is not yet known (content_block_stop
+            // arrives before message_delta). flushFailedToolCalls() will emit the
+            // correct error code once message_delta delivers the stop_reason.
+            state.failedToolCalls.push({
+                index,
+                rawInput,
+                name: toolCall.name,
+                id: toolCall.id,
+                raw,
+            });
+            state.toolCalls.delete(index);
+            return [];
+        }
+    }
+    state.toolCalls.delete(index);
+    return [
+        {
+            type: "tool_call_end",
+            toolCall: {
+                id: toolCall.id ?? String(index),
+                name: toolCall.name ?? "",
+                input,
+                raw,
+            },
+            wasRepaired,
+            raw,
+        },
+    ];
+}
+/**
+ * Emit deferred errors for tool calls whose JSON could not be parsed.
+ * Called when message_delta arrives and finishReason is known, so the
+ * error code can distinguish truncation (max_output_reached) from a
+ * genuine model JSON error (invalid_tool_arguments).
+ */
+function flushFailedToolCalls(state, finishReason, raw) {
+    if (state.failedToolCalls.length === 0) {
+        return [];
+    }
+    const failed = state.failedToolCalls.splice(0);
+    const isTruncation = finishReason === "length";
+    const code = isTruncation ? "max_output_reached" : "invalid_tool_arguments";
+    const message = isTruncation
+        ? "Output token limit reached — tool call arguments were truncated."
+        : "Anthropic stream tool call arguments are not valid JSON.";
+    for (const entry of failed) {
+        const preview = entry.rawInput.length > 500
+            ? entry.rawInput.slice(0, 250) + "\n…[truncated]…\n" + entry.rawInput.slice(-250)
+            : entry.rawInput;
+        console.error(`[anthropic-stream] ${code} for tool "${entry.name ?? "?"}" (index=${entry.index}, `
+            + `buf_len=${entry.rawInput.length}):\n${preview}`);
+    }
+    return [
+        {
+            type: "error",
+            error: {
+                provider: "anthropic",
+                protocol: "anthropic",
+                code,
+                message,
+                retryable: true,
+                raw,
+            },
+        },
+    ];
+}
+function toolCallIdForIndex(index, state) {
+    if (index === undefined) {
+        return "";
+    }
+    return state.toolCalls.get(index)?.id ?? String(index);
+}
+function asRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+        ? value
+        : {};
+}
+function readString(value) {
+    return typeof value === "string" ? value : undefined;
+}
+function readNumber(value) {
+    return typeof value === "number" ? value : undefined;
+}

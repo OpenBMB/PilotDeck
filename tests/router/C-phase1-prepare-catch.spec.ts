@@ -123,5 +123,5 @@ test("telemetry disposal rejection is logged at its owner and retains the origin
   const row = JSON.parse(writes[0]!);
   assert.equal(row.operation, "telemetry.observer.dispose");
   assert.equal(row.level, "warn");
-  assert.equal(registry.state, "disposed");
+  assert.equal(registry.state, "draining");
 });

@@ -42,11 +42,14 @@ export class BlueBubblesChannel implements ChannelAdapter {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private pollAbort = new AbortController();
   private lastTimestamp = 0;
+  private cursorRevision = 0;
   private seenGuids = new Set<string>();
   private activeChats = new Set<string>();
-  private readonly elicitation = new ImElicitationHelper();
-  private readonly permissions = new ImPermissionHelper();
+  private chatTasks = new Map<string, Promise<void>>();
+  private elicitation = new ImElicitationHelper();
+  private permissions = new ImPermissionHelper();
   private running = false;
+  private generation = 0;
 
   constructor(options: BlueBubblesChannelOptions = {}) {
     this.mapper = options.mapper ?? new BlueBubblesSessionMapper();
@@ -67,33 +70,61 @@ export class BlueBubblesChannel implements ChannelAdapter {
       return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
+    const generation = ++this.generation;
+    this.pollAbort.abort();
+    if (this.pollTimer) clearInterval(this.pollTimer);
     this.pollAbort = new AbortController();
+    this.activeChats.clear();
+    this.chatTasks.clear();
+    this.elicitation = new ImElicitationHelper();
+    this.permissions = new ImPermissionHelper();
     this.seenGuids.clear();
     this.lastTimestamp = Math.floor(Date.now() / 1000) - 5;
     this.running = true;
 
-    this.pollTimer = setInterval(() => void this.pollMessages(), POLL_MS);
-    void this.pollMessages();
+    // Each poll owns its response, queued turn and reply through final settlement.
+    const pending = new Set<Promise<void>>();
+    const poll = () => {
+      if (!this.isCurrent(generation)) return;
+      const task = this.pollMessages(generation);
+      pending.add(task);
+      void task.then(() => pending.delete(task), () => pending.delete(task));
+    };
+    this.pollTimer = setInterval(poll, POLL_MS);
+    poll();
     this.logger?.info?.(`bluebubbles: polling ${this.serverUrl}/api/v1/message`);
 
+    let stopping: Promise<void> | undefined;
     return {
-      stop: async (reason?: string) => {
-        this.logger?.info?.(`bluebubbles: stopping (${reason ?? "no reason"})`);
-        this.running = false;
-        this.pollAbort.abort();
-        if (this.pollTimer) {
-          clearInterval(this.pollTimer);
-          this.pollTimer = null;
+      stop: (reason?: string) => {
+        if (stopping) return stopping;
+        if (generation === this.generation) {
+          this.logger?.info?.(`bluebubbles: stopping (${reason ?? "no reason"})`);
+          this.running = false;
+          this.generation++;
+          this.pollAbort.abort();
+          if (this.pollTimer) {
+            clearInterval(this.pollTimer);
+            this.pollTimer = null;
+          }
         }
+        stopping = Promise.allSettled([...pending]).then(() => undefined);
+        return stopping;
       },
     };
   }
 
-  private async pollMessages(): Promise<void> {
-    if (!this.running) return;
+  private isCurrent(generation: number): boolean {
+    return this.running && generation === this.generation;
+  }
+
+  private async pollMessages(generation: number): Promise<void> {
+    if (!this.isCurrent(generation)) return;
+    const after = this.lastTimestamp;
+    const cursorRevision = this.cursorRevision;
     const base = new URL("/api/v1/message", this.serverUrl);
     base.searchParams.set("password", this.password);
-    base.searchParams.set("after", String(this.lastTimestamp));
+    base.searchParams.set("after", String(after));
     base.searchParams.set("limit", String(MESSAGE_LIMIT));
 
     try {
@@ -103,6 +134,7 @@ export class BlueBubblesChannel implements ChannelAdapter {
         return;
       }
       const data = (await res.json()) as any;
+      if (!this.isCurrent(generation)) return;
       const rows: any[] = Array.isArray(data)
         ? data
         : Array.isArray(data?.data)
@@ -113,6 +145,7 @@ export class BlueBubblesChannel implements ChannelAdapter {
 
       let maxTs = this.lastTimestamp;
       for (const row of rows) {
+        if (!this.isCurrent(generation)) return;
         if (!row || typeof row !== "object") continue;
         const o = row as Record<string, unknown>;
         const guid = String(o.guid ?? o.id ?? "");
@@ -122,9 +155,13 @@ export class BlueBubblesChannel implements ChannelAdapter {
         const ts = num(o.dateCreated ?? o.timestamp ?? o.time);
         if (ts != null && ts > maxTs) maxTs = ts;
 
-        await this.dispatchPayload(o);
+        await this.dispatchPayload(o, generation, () => {
+          if (!this.isCurrent(generation)) return;
+          this.lastTimestamp = Math.min(this.lastTimestamp, after);
+          this.cursorRevision++;
+        });
       }
-      if (maxTs > this.lastTimestamp) this.lastTimestamp = maxTs;
+      if (this.isCurrent(generation) && cursorRevision === this.cursorRevision && maxTs > this.lastTimestamp) this.lastTimestamp = maxTs;
     } catch (e) {
       logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.pollMessages:127", e, () => e instanceof Error && e.name === "AbortError" ? "debug" : "error", {}, this.logger);
       if ((e as Error).name === "AbortError") return;
@@ -132,7 +169,8 @@ export class BlueBubblesChannel implements ChannelAdapter {
     }
   }
 
-  private async dispatchPayload(o: Record<string, unknown>): Promise<void> {
+  private async dispatchPayload(o: Record<string, unknown>, generation: number, mappingFailed: () => void): Promise<void> {
+    if (!this.isCurrent(generation)) return;
     const isFromMe = Boolean(o.isFromMe ?? o.is_from_me);
     if (isFromMe) return;
 
@@ -146,7 +184,7 @@ export class BlueBubblesChannel implements ChannelAdapter {
     if (this.elicitation.hasPending(chatGuid) && this.gateway) {
       try {
         const confirmation = await this.elicitation.answer(chatGuid, text, this.gateway);
-        if (confirmation) await this.sendReply(chatGuid, confirmation);
+        if (confirmation) await this.sendReply(chatGuid, confirmation, generation);
       } catch (e) {
         logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.dispatchPayload:148", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 
@@ -160,7 +198,8 @@ export class BlueBubblesChannel implements ChannelAdapter {
         const answer = await this.permissions.answerWithState(chatGuid, text, this.gateway);
         answerToken = answer?.answerToken;
         if (answer?.text) {
-          const confirmationDelivered = await this.sendReply(chatGuid, answer.text);
+          const confirmationDelivered = await this.sendReply(chatGuid, answer.text, generation);
+          if (!this.isCurrent(generation)) return;
           if (!confirmationDelivered) {
             this.permissions.releaseAnswer(chatGuid, answer.answerToken);
             return;
@@ -170,40 +209,53 @@ export class BlueBubblesChannel implements ChannelAdapter {
           if (nextPrompt) {
             const nextPromptRequestId = this.permissions.getPromptRequestId(chatGuid, answer.answerToken);
 
-            const delivered = await this.sendReply(chatGuid, nextPrompt);
+            const delivered = await this.sendReply(chatGuid, nextPrompt, generation);
+            if (!this.isCurrent(generation)) return;
             this.permissions.confirmNextPrompt(chatGuid, delivered, nextPromptRequestId, answer.answerToken);
           }
         }
       } catch (e) {
         logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.dispatchPayload:174", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-        if (answerToken !== undefined) this.permissions.releaseAnswer(chatGuid, answerToken);
+        if (this.isCurrent(generation) && answerToken !== undefined) this.permissions.releaseAnswer(chatGuid, answerToken);
 
       }
       return;
     }
 
-    if (this.activeChats.has(chatGuid)) {
-      this.logger?.info?.(`bluebubbles: chat ${chatGuid} already active, skipping`);
-      return;
-    }
-
-    const mapped = this.mapper.resolve({ chatId: chatGuid, text });
-    if (mapped.command === "new" && !mapped.message) {
-      await this.sendReply(chatGuid, "已创建新会话。");
-      return;
-    }
-    if (!mapped.message) return;
-
-    this.activeChats.add(chatGuid);
+    const previous = this.chatTasks.get(chatGuid) ?? Promise.resolve();
+    const task = previous.catch(() => {}).then(async () => {
+      if (!this.isCurrent(generation)) return;
+      let mapped: ReturnType<BlueBubblesSessionMapper["resolve"]>;
+      try {
+        mapped = this.mapper.resolve({ chatId: chatGuid, text });
+      } catch (error) {
+        // No Gateway work or reply was admitted; a later poll may retry mapping.
+        if (this.isCurrent(generation)) this.seenGuids.delete(String(o.guid ?? o.id ?? ""));
+        mappingFailed();
+        throw error;
+      }
+      if (mapped.command === "new" && !mapped.message) {
+        await this.sendReply(chatGuid, "已创建新会话。", generation);
+        return;
+      }
+      if (!mapped.message) return;
+      this.activeChats.add(chatGuid);
+      try {
+        await this.processMessage(chatGuid, mapped.sessionKey, mapped.message, generation);
+      } finally {
+        if (this.isCurrent(generation)) this.activeChats.delete(chatGuid);
+      }
+    });
+    this.chatTasks.set(chatGuid, task);
     try {
-      await this.processMessage(chatGuid, mapped.sessionKey, mapped.message);
+      await task;
     } finally {
-      this.activeChats.delete(chatGuid);
+      if (this.chatTasks.get(chatGuid) === task) this.chatTasks.delete(chatGuid);
     }
   }
 
-  private async processMessage(chatGuid: string, sessionKey: string, message: string): Promise<void> {
-    if (!this.gateway) return;
+  private async processMessage(chatGuid: string, sessionKey: string, message: string, generation: number): Promise<void> {
+    if (!this.gateway || !this.isCurrent(generation)) return;
 
     let replyText = "";
     try {
@@ -212,14 +264,18 @@ export class BlueBubblesChannel implements ChannelAdapter {
         channelKey: "bluebubbles",
         message,
       })) {
+        if (!this.isCurrent(generation)) continue;
         if (event.type === "elicitation_request") {
           const questionText = this.elicitation.capture(chatGuid, sessionKey, event);
-          await this.sendReply(chatGuid, questionText);
+          await this.sendReply(chatGuid, questionText, generation);
           continue;
         }
         if (event.type === "permission_request") {
           const questionText = this.permissions.capture(chatGuid, sessionKey, event);
-          if (questionText) this.permissions.confirmInitialPrompt(chatGuid, await this.sendReply(chatGuid, questionText), event.requestId);
+          if (questionText) {
+            const delivered = await this.sendReply(chatGuid, questionText, generation);
+            if (this.isCurrent(generation)) this.permissions.confirmInitialPrompt(chatGuid, delivered, event.requestId);
+          }
           continue;
         }
         const fragment = renderBlueBubblesEvent(event);
@@ -231,17 +287,18 @@ export class BlueBubblesChannel implements ChannelAdapter {
       replyText = "处理消息时发生错误，请重试。";
     }
 
+    if (!this.isCurrent(generation)) return;
     this.elicitation.clear(chatGuid);
     this.permissions.clearAfterTurn(chatGuid);
 
     const finalText = replyText.trim();
     if (finalText) {
-      await this.sendReply(chatGuid, finalText);
+      await this.sendReply(chatGuid, finalText, generation);
     }
   }
 
-  private async sendReply(chatGuid: string, text: string): Promise<boolean> {
-    if (!this.running) return false;
+  private async sendReply(chatGuid: string, text: string, generation: number): Promise<boolean> {
+    if (!this.isCurrent(generation)) return false;
     const url = new URL("/api/v1/message/text", this.serverUrl);
     const tempGuid = randomUUID();
     const body: Record<string, unknown> = {
@@ -258,7 +315,7 @@ export class BlueBubblesChannel implements ChannelAdapter {
           Authorization: `Bearer ${this.password}`,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(120_000),
+        signal: AbortSignal.any([this.pollAbort.signal, AbortSignal.timeout(120_000)]),
       });
       if (!res.ok) {
         const raw: any = await res.json().catch((caughtError: unknown) => { logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.sendReply.raw:259", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return ({}); });
@@ -266,7 +323,8 @@ export class BlueBubblesChannel implements ChannelAdapter {
         this.logger?.error?.(`bluebubbles: send HTTP ${res.status}: ${err}`);
         return false;
       }
-      return true;
+      await res.arrayBuffer();
+      return this.isCurrent(generation);
     } catch (e) {
       logCaughtError("adapters/channel/bluebubbles/BlueBubblesChannel.BlueBubblesChannel.sendReply:265", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
 

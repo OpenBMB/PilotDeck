@@ -1,5 +1,5 @@
 import type { IndexingSettings, L0SessionRecord, MemoryMessage } from "../types.js";
-import { LlmMemoryExtractor } from "../skills/llm-extraction.js";
+import { LlmMemoryExtractor, type MemoryOperationScope } from "../skills/llm-extraction.js";
 import { MemoryRepository } from "../storage/sqlite.js";
 export interface HeartbeatOptions {
     batchSize?: number;
@@ -41,5 +41,5 @@ export declare class HeartbeatIndexer {
         messages: MemoryMessage[];
         source?: string;
     }): L0SessionRecord | undefined;
-    runHeartbeat(options?: HeartbeatRunOptions): Promise<HeartbeatStats>;
+    runHeartbeat(options?: HeartbeatRunOptions, scope?: MemoryOperationScope): Promise<HeartbeatStats>;
 }

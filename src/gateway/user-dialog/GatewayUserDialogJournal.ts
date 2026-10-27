@@ -10,6 +10,7 @@ import {
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 import type { AgentProjectSessionStorage } from "../../session/storage/ProjectSessionStorage.js";
+import { validateFormDialogSchema } from "../../tool/dialog/FormDialogSchema.js";
 import type {
   GatewayRecoveredUserDialog,
   GatewayUserDialogRequestEvent,
@@ -52,6 +53,7 @@ export class GatewayUserDialogJournal {
   }
 
   record(event: GatewayUserDialogRequestEvent): void {
+    if (!isDialogRequest(event)) throw new Error("invalid dialog journal request");
     const record = this.read();
     const index = record.dialogs.findIndex((candidate) => candidate.requestId === event.requestId);
     if (index >= 0) record.dialogs[index] = structuredClone(event);
@@ -122,10 +124,37 @@ export class GatewayUserDialogJournal {
 }
 
 function isDialogRequest(value: unknown): value is GatewayUserDialogRequestEvent {
-  return Boolean(value && typeof value === "object"
-    && (value as { type?: unknown }).type === "user_dialog_request"
-    && typeof (value as { requestId?: unknown }).requestId === "string"
-    && typeof (value as { dialogKind?: unknown }).dialogKind === "string");
+  if (!isRecord(value) || value.type !== "user_dialog_request"
+    || ![value.requestId, value.toolCallId, value.toolName].every(isIdentity)
+    || typeof value.prompt !== "string") return false;
+  if (value.wait !== undefined) {
+    const wait = value.wait;
+    if (!isRecord(wait) || !isIdentity(wait.id) || wait.owner !== "gateway-user-dialog-channel"
+      || !isRecord(wait.scope) || !isIdentity(wait.scope.sessionId)
+      || (wait.scope.projectKey !== undefined && typeof wait.scope.projectKey !== "string")
+      || (wait.operationId !== undefined && typeof wait.operationId !== "string")
+      || !isIdentity(wait.generation) || wait.reason !== "user-input" || wait.inputKind !== value.dialogKind
+      || (wait.recovery !== "process-local" && wait.recovery !== "next-turn-context")
+      || wait.confirmation !== "process-local") return false;
+  }
+  const optional = (key: string, type: "string" | "boolean") => value[key] === undefined || typeof value[key] === type;
+  switch (value.dialogKind) {
+    case "input": return optional("placeholder", "string") && optional("allowEmpty", "boolean");
+    case "select": return Array.isArray(value.choices) && value.choices.every(choice => isRecord(choice)
+      && typeof choice.value === "string" && (choice.label === undefined || typeof choice.label === "string")
+      && (choice.description === undefined || typeof choice.description === "string")) && optional("defaultValue", "string");
+    case "confirm": return optional("confirmLabel", "string") && optional("cancelLabel", "string") && optional("defaultValue", "boolean");
+    case "form": return validateFormDialogSchema(value.schema).ok;
+    default: return false;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isIdentity(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function isMissing(error: unknown): boolean {

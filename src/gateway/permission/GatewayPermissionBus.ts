@@ -87,11 +87,12 @@ export class GatewayPermissionBus {
       dispose: () => {
         if (!active) return;
         deactivate();
-        reconnectRegistration.dispose();
         const current = this.bySession.get(sessionKey);
-        if (current?.get(entry.requestId) !== entry) return;
-        current.delete(entry.requestId);
-        if (current.size === 0) this.bySession.delete(sessionKey);
+        if (current?.get(entry.requestId) === entry) {
+          current.delete(entry.requestId);
+          if (current.size === 0) this.bySession.delete(sessionKey);
+        }
+        reconnectRegistration.dispose();
       },
     };
   }
@@ -108,8 +109,8 @@ export class GatewayPermissionBus {
     if (!entry) return undefined;
     bucket.delete(requestId);
     this.registrations.get(entry)?.();
-    this.reconnectRegistrations.get(entry)?.dispose();
     if (bucket.size === 0) this.bySession.delete(sessionKey);
+    this.reconnectRegistrations.get(entry)?.dispose();
     return entry;
   }
 
@@ -118,14 +119,7 @@ export class GatewayPermissionBus {
   }
 
   rejectSession(sessionKey: string, reason: string): void {
-    const bucket = this.bySession.get(sessionKey);
-    if (!bucket) return;
-    for (const entry of bucket.values()) {
-      this.registrations.get(entry)?.();
-      this.reconnectRegistrations.get(entry)?.dispose();
-      entry.reject(new Error(reason));
-    }
-    this.bySession.delete(sessionKey);
+    this.settleSession(sessionKey, entry => entry.reject(new Error(reason)));
   }
 
   /**
@@ -134,14 +128,26 @@ export class GatewayPermissionBus {
    * an unresolved ask or leave the callback waiting for a host that is gone.
    */
   denySession(sessionKey: string, reason: string): void {
+    this.settleSession(sessionKey, entry => entry.resolve({ requestId: entry.requestId, decision: "deny", reason }));
+  }
+
+  private settleSession(sessionKey: string, settle: (entry: GatewayPermissionPending) => void): void {
     const bucket = this.bySession.get(sessionKey);
     if (!bucket) return;
     this.bySession.delete(sessionKey);
-    for (const entry of bucket.values()) {
-      this.registrations.get(entry)?.();
-      this.reconnectRegistrations.get(entry)?.dispose();
-      entry.resolve({ requestId: entry.requestId, decision: "deny", reason });
+    const entries = [...bucket.values()];
+    const errors: unknown[] = [];
+    // Retire the original inventory before terminal callbacks can reenter.
+    for (const entry of entries) this.registrations.get(entry)?.();
+    for (const entry of entries) {
+      try { this.reconnectRegistrations.get(entry)?.dispose(); }
+      catch (error) { errors.push(error); }
     }
+    for (const entry of entries) {
+      try { settle(entry); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, "Failed to settle permission requests.");
   }
 
   pendingCount(sessionKey: string): number {
@@ -155,9 +161,12 @@ export class GatewayPermissionBus {
   /** Resolve every pending approval as a deny before the Gateway owner exits. */
   dispose(reason = "gateway_disposed"): void {
     this.disposed = true;
+    const errors: unknown[] = [];
     for (const sessionKey of [...this.bySession.keys()]) {
-      this.denySession(sessionKey, reason);
+      try { this.denySession(sessionKey, reason); }
+      catch (error) { errors.push(error); }
     }
+    if (errors.length) throw new AggregateError(errors, "Failed to dispose permission requests.");
   }
 
   reconnect(

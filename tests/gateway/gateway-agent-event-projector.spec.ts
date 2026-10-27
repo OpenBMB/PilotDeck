@@ -151,6 +151,7 @@ function toolResultEvent(text: string): AgentEvent {
 
 function fakeSession(): AgentSession {
   return {
+    sessionId: "session-1",
     async *submit() {
       yield { type: "turn_started", sessionId: "session-1", turnId: "turn-1" };
       yield {

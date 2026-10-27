@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+const root = '/Users/a1/.codex/worktrees/standalone-alpha1-claen-1009/PilotDeck';
+assert.equal(process.cwd(), root);
+const dir = path.join(root, 'docs/plan/nonfrontend-conformance/W5/remediation');
+const rows = file => fs.readFileSync(path.join(dir, file), 'utf8').trim().split('\n').map(JSON.parse);
+assert.equal(rows('runs.jsonl').length, 1256);
+assert.equal(rows('coordination-requests.jsonl').length, 674);
+assert.equal(rows('changes.jsonl').length, 302);
+const manifestPath = '/Users/a1/.codex/artifacts/pilotdeck-nonfrontend-20261022/W5/domain-metadata-return-surface-20261026/manifest.json';
+const manifest = JSON.parse(fs.readFileSync(manifestPath));
+assert.equal(manifest.inputs.length, 6);
+for (const input of manifest.inputs) assert.ok(fs.readFileSync(path.join(root, input.file)).equals(fs.readFileSync(path.join(manifest.candidate, input.file))));
+const report = 'reviews/domain-metadata-return-surface-20261026.md';
+const common = { report, manifest: manifestPath, candidate: manifest.candidate, whole_clause_pass: false, parent_acceptance: 0, cross_chat_message_sent: false };
+function append(file, value) {
+  const full = path.join(dir, file), last = fs.readFileSync(full, 'utf8').trimEnd().split('\n').at(-1);
+  execFileSync('apply_patch', [], { input: `*** Begin Patch\n*** Update File: ${full}\n@@\n ${last}\n${value.split('\n').map(line => '+' + line).join('\n')}\n*** End Patch\n` });
+}
+append('coordination-requests.jsonl', JSON.stringify({ ...common, request_id: 'W5-F12B-DOMAIN-METADATA-RETURN-SURFACE-20261026', status: 'EXACT_SIX_DOMAIN_FILES_IMPLEMENTED_FROZEN_NO_RUNNER', responds_to: 'W6 f12b-root-metadata-request-20261026 and coordinator12:47', production_paths: manifest.production_delta_paths, shape: 'getModuleAssemblySnapshot records plus exact value/record bindings', retained: 'Actual Manager/project Runtime/PlanTodo/transcript/projection/catalog/store and selected original Gateway facade association;repeat snapshot record identity retained', validation: 'existing validator before Manager/Runtime start and lazy Cron registration/activation;static diff/copy checks only', partial: manifest.partial, request: 'Consume only six declared frozen domain deltas;W6 freeze actual root/session/generation successor and run focused identity/negative graph/type/original lifecycle acceptance. No worker cross-chat send or local competing runner.', behavior_runs: 0, type_runs: 0, goal_status: 'active' }));
+append('changes.jsonl', JSON.stringify({ ...common, change_id: 'W5-F12B-DOMAIN-METADATA-RETURN-SURFACE-20261026', runs_added: 0, coordination_added: 1, new_behavior_runs: 0, new_type_runs: 0, new_raw_defects: 0, production_edits: manifest.production_delta_paths, authority: 'Exact requested batch-owner metadata surface under coordinator12:47', independent_acceptance: false, goal_status: 'active' }));
+const file = path.join(dir, 'reviews/finite-remainder-current-20261026.json');
+const patch = (oldText, newText) => execFileSync('apply_patch', [], { input: `*** Begin Patch\n*** Update File: ${file}\n@@\n${oldText.split('\n').map(line => '-' + line).join('\n')}\n${newText.split('\n').map(line => '+' + line).join('\n')}\n*** End Patch\n` });
+patch('    "coordination": 674,\n    "changes": 302,', '    "coordination": 675,\n    "changes": 303,');
+const anchor = '  "production_edits": [],';
+patch(anchor, '  "domain_metadata_return_surface_1247": ' + JSON.stringify({ ...common, production_paths: manifest.production_delta_paths, behavior_runs: 0, type_runs: 0, source_drift: [], bounded_implementation_delivered: true, final_integration_pending: true, full_graph_accepted: false }) + ',\n' + anchor);
+const note = '2026-10-26 exact W6 metadata request implemented/frozen:six domain files return getModuleAssemblySnapshot with actual Manager/project Runtime/PlanTodo and exact original value/record bindings;root facade producer ID/version retained,binding records kept,prestart/lazy Cron validation. Borrowed storage/catalog/transcript/projection remains explicitly partial. Report `reviews/domain-metadata-return-surface-20261026.md`,manifest W5/domain-metadata-return-surface-20261026/manifest.json. W6 owns CLI/root/session integration;no local behavior/type runner per exact request,static diff/copy equality only,drift[]. Ledger1256/675/303,parent0,whole_clause_pass=false,goal active;required same-candidate integration/independent acceptance pending. No current HTTP/QQ/build/provider/cross-chat send.';
+for (const f of ['status.md', 'handoff.md', 'reviews/finite-remainder-disposition-20261026.md']) append(f, '\n' + note);
+console.log(JSON.stringify({ runs: rows('runs.jsonl').length, coordination: rows('coordination-requests.jsonl').length, changes: rows('changes.jsonl').length }));

@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHostModelInvokerPort } from "../../../src/agent/modules/llm/hostModelInvokerPort.js";
@@ -55,7 +56,7 @@ for (const peer of ["new", "old", "subset"] as const) {
       });
       session = createAgentSession({ sessionId: `default-${peer}`, config: { ...config, agentLoop: { preset: "minimal" } },
         dependencies: { router: {} as never, ports: { model, tools: { list: () => [], executeAll: async () => [] } },
-          tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never } },
+          tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never } },
         agentLoopFactory, collectFileArtifacts: false });
       const events = [];
       for await (const event of session.submit({ type: "text", text: "hello" },

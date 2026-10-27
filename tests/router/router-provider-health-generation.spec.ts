@@ -65,9 +65,10 @@ function transientError(providerId: string) {
     error: {
       provider: providerId,
       protocol: "openai" as const,
-      code: "server_error",
+      code: "model_not_found",
       message: `${providerId} unavailable`,
-      retryable: true,
+      retryable: false,
+      status: 404,
     },
   };
 }

@@ -114,6 +114,8 @@ export type WsGatewayMethod =
   | "reload_config"
   | "prepare_weixin_login"
   | "reload_extensions"
+  | "begin_plugin_deletion"
+  | "finish_plugin_deletion"
   | "skill_list"
   | "skill_read"
   | "skill_write"

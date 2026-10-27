@@ -52,8 +52,8 @@ test("opaque context replace, insert, remove and reorder preserve content snapsh
     assert.ok((canonical.data.sourceMapping as { reasons: string[] }).reasons.includes("context_preparation_output_mapping_unavailable"));
     assert.deepEqual(canonical.data.request, f.sent[0]);
     const prepared = transformed.find(record => record.data.transformation === "context-preparation")!;
-    assert.deepEqual((prepared.data.request as { input: CanonicalMessage[] }).input, f.original);
-    assert.deepEqual((prepared.data.request as { output: CanonicalMessage[] }).output, context(structuredClone(f.original)));
+    assert.deepEqual((prepared.data.request as { input: { messages: CanonicalMessage[] } }).input.messages, f.original);
+    assert.deepEqual((prepared.data.request as { output: { messages: CanonicalMessage[] } }).output.messages, context(structuredClone(f.original)));
     for (const record of transformed) {
       assert.equal(record.correlation.logicalCallId, canonical.data.logicalCallId);
       assert.equal(record.correlation.contextId, canonical.data.contextId);

@@ -1,0 +1,22 @@
+const { app, BrowserWindow } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+app.setPath('userData', path.join(__dirname, 'profile'));
+app.whenReady().then(async () => {
+  const window = new BrowserWindow({ width: 800, height: 600, show: false, webPreferences: { nodeIntegration: false, contextIsolation: true } });
+  await window.loadURL('data:text/html,<title>Minimize control</title>');
+  window.show();
+  window.focus();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const before = { visible: window.isVisible(), focused: window.isFocused(), minimizable: window.isMinimizable() };
+  let event = false;
+  window.once('minimize', () => { event = true; });
+  window.minimize();
+  const deadline = Date.now() + 5000;
+  while (!window.isMinimized() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 30));
+  const result = { before, event, minimized: window.isMinimized(), visible: window.isVisible(), versions: process.versions };
+  fs.writeFileSync(path.join(__dirname, 'observation.json'), JSON.stringify(result, null, 2));
+  console.log(JSON.stringify(result));
+  window.destroy();
+  app.exit(result.minimized && event ? 0 : 1);
+}).catch(error => { console.error(error); app.exit(1); });

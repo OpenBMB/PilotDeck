@@ -568,6 +568,8 @@ export type AgentSubagentDescriptorTranscriptEntry = AgentTranscriptEntryBase & 
 
 export type AgentSubagentStartedTranscriptEntry = AgentTranscriptEntryBase & {
   type: "subagent_started";
+  /** Original parent tool call identity, absent in legacy records. */
+  toolCallId?: string;
   /** UUID v4 of the forked subagent (matches sidechain filename). */
   subagentId: string;
   /** Definition id (`general-purpose` / `explore` / `plan`). */

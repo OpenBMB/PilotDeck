@@ -380,6 +380,9 @@ export async function executeAlwaysOnSlashCommand(args = [], context = {}) {
     }
 
     if (parsed.action === 'run' && parsed.target === 'cron') {
+      if (!project.projectPath) {
+        return buildResponse(buildErrorMarkdown('The selected project has no workspace path. Select a project before running a cron job.'));
+      }
       const gateway = await getPilotDeckGateway();
       const result = await gateway.cronRunNow({
         taskId: parsed.id,

@@ -31,6 +31,7 @@ type ScopeWatchRecord = {
 export class ExtensionWatchManager {
   private readonly scopes = new Map<string, ScopeWatchRecord>();
   private started = false;
+  private generation = 0;
 
   constructor(private readonly options: ExtensionWatchManagerOptions) {}
 
@@ -39,6 +40,7 @@ export class ExtensionWatchManager {
       return () => this.stop();
     }
     this.started = true;
+    this.generation++;
     this.ensureGlobalScope();
     for (const record of this.scopes.values()) {
       if (record.watchers.length === 0) {
@@ -50,6 +52,7 @@ export class ExtensionWatchManager {
 
   stop(): void {
     this.started = false;
+    this.generation++;
     for (const record of this.scopes.values()) {
       if (record.timer) {
         clearTimeout(record.timer);
@@ -110,15 +113,18 @@ export class ExtensionWatchManager {
 
   private createWatchers(scope: ExtensionWatchScope, watchedPaths: string[]): FSWatcher[] {
     const watchers: FSWatcher[] = [];
+    const generation = this.generation;
+    const active = () => this.started && generation === this.generation;
     for (const watchedPath of watchedPaths) {
       const watchTarget = resolveExistingWatchTarget(watchedPath);
       const schedule = (filename: string) => {
-        if (shouldHandleWatchSignal(watchTarget, watchedPath, filename)) {
+        if (active() && shouldHandleWatchSignal(watchTarget, watchedPath, filename)) {
           this.schedule(scope, watchedPath);
         }
       };
-      const errorTarget = (error: unknown) =>
-        this.options.onError?.(scope, error instanceof Error ? error : new Error(String(error)));
+      const errorTarget = (error: unknown) => {
+        if (active()) this.options.onError?.(scope, error instanceof Error ? error : new Error(String(error)));
+      };
       const recursiveWatcher = this.tryWatch(watchTarget, true, schedule, errorTarget);
       if (recursiveWatcher) {
         watchers.push(recursiveWatcher);
@@ -149,6 +155,8 @@ export class ExtensionWatchManager {
   }
 
   private schedule(scope: ExtensionWatchScope, changedPath: string): void {
+    if (!this.started) return;
+    const generation = this.generation;
     const record = this.scopes.get(scopeKey(scope));
     if (!record) {
       return;
@@ -158,6 +166,7 @@ export class ExtensionWatchManager {
       clearTimeout(record.timer);
     }
     record.timer = setTimeout(() => {
+      if (!this.started || generation !== this.generation) return;
       record.timer = undefined;
       const changedPaths = [...record.pendingPaths].sort();
       record.pendingPaths.clear();

@@ -285,10 +285,12 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
       const stopResults = await Promise.allSettled(
         [...runningHandles.keys()].map((channelKey) => stopRunningChannel(channelKey as GatewayChannelKey, "server-shutdown")),
       ).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/pilotdeckServer.ts.settle:247", result.reason); return results; });
+      let closeFailed = false;
       let closeError: unknown;
       try {
         await closeGatewayServer();
       } catch (error) {
+        closeFailed = true;
         logCaughtError("cli/pilotdeckServer.startPilotDeckServer.closeServer:245", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
         closeError = error;
       }
@@ -297,9 +299,9 @@ export async function startPilotDeckServer(options: StartPilotDeckServerOptions)
         .map((result) => result.reason);
       const failures = stopErrors.filter(error => !(error instanceof Error
         && (error as Error & { code?: string }).code === "CHANNEL_SERVER_CLOSING"));
-      if (closeError || failures.length > 0) {
+      if (closeFailed || failures.length > 0) {
         throw new AggregateError(
-          [...failures, ...(closeError ? [closeError] : [])],
+          [...failures, ...(closeFailed ? [closeError] : [])],
           "PilotDeck server shutdown failed",
         );
       }

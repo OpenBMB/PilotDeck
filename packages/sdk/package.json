@@ -24,16 +24,18 @@
     }
   },
   "types": "./dist/index.d.ts",
-  "files": ["dist", "README.md", "examples"],
+  "files": ["dist", "generated/tool-protocol", "README.md", "examples"],
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1"
   },
   "scripts": {
-    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+    "generate:tool-protocol": "node scripts/generate-tool-protocol.mjs",
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && npm run generate:tool-protocol",
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "npm run build",
+    "typecheck": "npm run generate:tool-protocol && tsc -p tsconfig.json --noEmit",
     "pretest": "node -e \"require('node:fs').rmSync('dist-test', { recursive: true, force: true })\"",
     "test": "pnpm run build && tsc -p tsconfig.test.json && node --test dist-test/test/**/*.test.js"
   }

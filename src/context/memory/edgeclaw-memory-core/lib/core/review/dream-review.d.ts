@@ -1,6 +1,6 @@
 import type { DreamTraceRecord } from "../types.js";
 import type { HeartbeatStats } from "../pipeline/heartbeat.js";
-import { LlmMemoryExtractor } from "../skills/llm-extraction.js";
+import { LlmMemoryExtractor, type MemoryOperationScope } from "../skills/llm-extraction.js";
 import { MemoryRepository } from "../storage/sqlite.js";
 type LoggerLike = {
     info?: (...args: unknown[]) => void;
@@ -39,6 +39,6 @@ export declare class DreamRewriteRunner {
     private runCategoryDream;
     private mergeGeneralProjectMetas;
     private runProjectMetaReview;
-    run(trigger?: DreamTraceRecord["trigger"]): Promise<DreamExecutionResult>;
+    run(trigger?: DreamTraceRecord["trigger"], scope?: MemoryOperationScope): Promise<DreamExecutionResult>;
 }
 export {};

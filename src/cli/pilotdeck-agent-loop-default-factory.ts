@@ -172,6 +172,12 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
   const tools = toolDefinitionsFromDescriptors(
     contextOverride.tools !== undefined ? contextOverride.tools : payload.tools,
   );
+  const messages = buildInitialMessages(task, hasOverrideMessages ? contextOverride.messages : payload.messages, hasOverrideMessages);
+  const messageEntries = !hasOverrideMessages && payload.messageEntries !== undefined
+    ? readMessageEntries(payload.messages, payload.messageEntries) : undefined;
+  // Refuse invalid admitted state before plan/model preflight can issue host calls.
+  parseAgentLoopSeedStateProjection(payload.seedState);
+  const pluginState = parseLoopPluginState(payload.pluginState);
   const moduleBinding = sidecarModuleBinding(request);
   const budget = createHostModelBudgetPort(callModule, moduleBinding, budgetMethods);
   const turnCallbacks = createHostTurnCallbacks(callModule, moduleBinding, turnMethods);
@@ -213,13 +219,11 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
     ...(planTodo ? { toolResultObserver: createPlanTodoResultObserver({ planTodo, sessionId, turnId }) } : {}),
     elicitationAvailable: interactionCapabilities?.elicitationAvailable === true,
   };
-  // Validate legacy seed envelopes at admission; file state remains authoritative in the host.
-  parseAgentLoopSeedStateProjection(payload.seedState);
   const loop = new AgentLoop(
     config,
     createSidecarAgentTurnCapabilities(config, dependencies),
     await loadLoopPlugins(config.agentLoop, cwd, payload.loopPlugins as LoopPluginDescriptor[] | undefined),
-    parseLoopPluginState(payload.pluginState),
+    pluginState,
   );
   return {
     loop,
@@ -228,13 +232,8 @@ export const createSidecarExecution: SidecarExecutionFactory = async ({ request,
       turn: {
         sessionId,
         turnId,
-        messages: buildInitialMessages(
-          task,
-          hasOverrideMessages ? contextOverride.messages : payload.messages,
-          hasOverrideMessages,
-        ),
-        ...(!hasOverrideMessages && payload.messageEntries !== undefined
-          ? { messageEntries: readMessageEntries(payload.messages, payload.messageEntries) } : {}),
+        messages,
+        ...(messageEntries === undefined ? {} : { messageEntries }),
         ...(savedSteer === undefined ? {} : { savedSteer }),
       },
       policy: {
@@ -476,6 +475,9 @@ function buildInitialMessages(
   rawMessages: unknown,
   explicitOverride = false,
 ): CanonicalMessage[] {
+  if ((explicitOverride || rawMessages !== undefined) && !Array.isArray(rawMessages)) {
+    throw new TypeError("Initial messages must be an array.");
+  }
   const messages = Array.isArray(rawMessages) ? rawMessages.flatMap(toCanonicalMessages) : [];
   if (explicitOverride) return messages;
   const taskPrompt = asString(task.prompt ?? task.instruction ?? task.description);
@@ -529,14 +531,23 @@ function invalidSavedSteer(message: string): Error & { code: string } {
 
 function toCanonicalMessages(rawMessage: unknown): CanonicalMessage[] {
   const message = asRecord(rawMessage);
-  if (!message) return [];
-  const role = message.role === "assistant" ? "assistant" : "user";
+  if (!message || (message.role !== "user" && message.role !== "assistant")) {
+    throw new TypeError("Initial message role must be user or assistant.");
+  }
+  if (typeof message.content !== "string" && !Array.isArray(message.content)
+    && !(message.content === undefined && Array.isArray(message.images))) {
+    throw new TypeError("Initial message content must be text or an array.");
+  }
+  if (message.images !== undefined && !Array.isArray(message.images)) {
+    throw new TypeError("Initial message images must be an array.");
+  }
+  const role = message.role;
   const content: CanonicalContentBlock[] = [];
   if (typeof message.content === "string" && message.content) content.push({ type: "text", text: message.content });
   if (Array.isArray(message.content)) content.push(...message.content.flatMap(toCanonicalContentBlocks));
   if (Array.isArray(message.images)) content.push(...message.images.flatMap(toCanonicalContentBlocks));
   const metadata = canonicalMessageMetadata(message.metadata);
-  return content.length > 0 ? [{ role, content, ...(metadata ? { metadata } : {}) }] : [];
+  return [{ role, content, ...(metadata ? { metadata } : {}) }];
 }
 
 /**
@@ -569,7 +580,7 @@ function canonicalMessageMetadata(value: unknown): CanonicalMessageMetadata | un
 
 function toCanonicalContentBlocks(value: unknown): CanonicalContentBlock[] {
   const block = asRecord(value);
-  if (!block) return [];
+  if (!block) throw new TypeError("Initial message block must be an object.");
   const timeline = canonicalTimelinePosition(block.timeline);
   if (block.type === "text" && typeof block.text === "string") {
     return [{
@@ -600,6 +611,9 @@ function toCanonicalContentBlocks(value: unknown): CanonicalContentBlock[] {
     }];
   }
   if (block.type === "tool_result" && typeof block.toolCallId === "string") {
+    if (!Array.isArray(block.content) && typeof block.content !== "string") {
+      throw new TypeError("Initial tool result content must be text or an array.");
+    }
     const content: CanonicalContentBlock[] = Array.isArray(block.content)
       ? block.content.flatMap(toCanonicalContentBlocks)
       : typeof block.content === "string"
@@ -730,7 +744,7 @@ function toCanonicalContentBlocks(value: unknown): CanonicalContentBlock[] {
       if (match) return [{ type: "image", source: "base64", mimeType: match[1]!, data: match[2]! }];
     }
   }
-  return [];
+  throw new TypeError("Invalid or unsupported initial message block.");
 }
 
 function canonicalTimelinePosition(value: unknown): TimelinePosition | undefined {

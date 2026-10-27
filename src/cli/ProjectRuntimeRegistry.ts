@@ -1,11 +1,15 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import { combineModuleAssemblyAssociations, type ModuleAssemblyAssociation } from "./ModuleAssemblyAssociation.js";
+import { sessionModuleAssembly } from "../session/storage/SessionModuleAssembly.js";
 import type { A2AHostSelectionFactory } from "./SessionA2AOperation.js";
 import { initializeAgentProjectSessionScope, validateAgentProjectSessionLoad, type ProjectSessionLoadScope } from "../session/storage/ProjectSessionStorage.js";
 import { admitServerTask, appendServerTaskEvent, readServerTask, publishServerTaskWait, consumeServerTaskWait, releaseServerTaskWait, type A2AServerTaskBinding,
   type A2AServerTaskFact, type A2AServerTaskScope } from "../session/events/A2AObservation.js";
 
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
+import { PluginDeletionBarrier, PluginDeletionTransactions } from "./PluginDeletionBarrier.js";
+import type { PluginContributionAuthority } from "./PluginContributionAuthority.js";
 import { tmpdir } from "node:os";
 import { join as joinPath, resolve } from "node:path";
 
@@ -43,6 +47,7 @@ import {
 } from "../gateway/index.js";
 import {
   createGatewayNativeSessionStorage,
+  createGatewayNativeSessionStorageAsync,
   resolveGatewayNativeProjectChatDir,
   type GatewayNativeSessionStorageAdapter,
 } from "../gateway/storage/NativeSessionStorageAdapter.js";
@@ -157,6 +162,7 @@ export type ProjectRuntime = ProjectRuntimeResources & {
   backgroundSubagents: BackgroundSubagentRuntime;
   runtimeState: "active" | "retired" | "disposed";
   sessionLeases: number;
+  sessionCleanupFailure?: unknown;
   memoryMaintenanceAbort: AbortController;
   memoryMaintenanceSignal: AbortSignal;
   publicModelAbort: AbortController;
@@ -168,6 +174,21 @@ export type ProjectRuntime = ProjectRuntimeResources & {
 };
 
 export type ProjectRuntimeRegistryOptions = {
+  pluginContributionAuthority?: PluginContributionAuthority;
+  /** Trusted owner service, never an environment/config assertion of single-process ownership.
+   * Must verify managed target scope and hold admission across every process and
+   * in-flight/retired contribution generation, including owners outside this registry.
+   * Omission deliberately makes deletion unavailable.
+   */
+  pluginDeletionCoverage?: {
+    seal(target: Readonly<{ pluginName: string; pluginPath: string; operationId?: string }>, runtimes: readonly ProjectRuntime[]): {
+      readonly wholeRegistryDrain?: boolean;
+      readonly runtimes: readonly ProjectRuntime[];
+      drain(): Promise<void>;
+      reconcile(outcome: "deleted" | "cancelled"): Promise<void>;
+      release(): Promise<void>;
+    };
+  };
   a2aHostSelection?: A2AHostSelectionFactory;
   sessionAdmission?(runtime: ProjectRuntime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission'] | import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['pilotDeckAdmission']>;
   registerSessionExecution?: (sessionKey: string, handle: SessionExecutionHandle) => () => void;
@@ -253,6 +274,12 @@ export type ProjectRuntimeRegistryOptions = {
     env: Record<string, string | undefined>,
     configProxy?: PilotProxyConfig,
   ): string[];
+  /** @internal Test-only observation of the exact published session assembly inventory. */
+  __testObserveModuleAssemblyRecords?: (records: readonly import("../composition/moduleAssembly.js").ModuleAssemblyRecord[]) => void;
+  /** @internal Test-only capture of the original selected record before inventory publication. */
+  __testObserveSelectedModuleAssemblyRecord?: (record: import("../composition/moduleAssembly.js").ModuleAssemblyRecord) => void;
+  /** @internal Test-only notification that an unpublished session registry was disposed. */
+  __testOnSessionToolRegistryDispose?: () => void;
 };
 
 /**
@@ -269,10 +296,22 @@ export class ProjectRuntimeRegistry {
     storage: Parameters<typeof admitServerTask>[0]; tail: Promise<unknown>; active(): boolean;
   }>();
   private readonly runtimes = new Map<string, ProjectRuntime>();
+  private readonly retainedRuntimes = new Set<ProjectRuntime>();
+  private readonly resourceBundles = new Set<ProjectRuntimeResourcesBundle>();
+  private readonly resourceOwnership = new WeakMap<object, NonNullable<ModuleAssemblyAssociation["ownership"]>[number]>();
+  private readonly sdkPluginAssembly = new WeakMap<PilotDeckLoadedPlugin, ModuleAssemblyAssociation>();
+  private sdkPluginSequence = 0;
+  private readonly extensionBindings = new Map<object, import("../gateway/protocol/types.js").ExtensionActivationFacts["stillBoundScopes"][number]>();
+  private readonly pluginDeletionFences = new Set<string>();
+  private readonly pluginDeletionTransactions = new PluginDeletionTransactions(
+    new PluginDeletionBarrier(target => this.sealPluginDeletion(target)),
+  );
   private reloadTail: Promise<void> = Promise.resolve();
   private disposed = false;
   private disposePromise?: Promise<void>;
   private readonly runtimeDisposals = new Set<Promise<void>>();
+  private readonly failedRuntimeDisposals = new Map<Promise<void>, unknown>();
+  private readonly failedBuildRollbacks = new Map<string, Promise<void>>();
   private readonly backgroundRuntimes = new Set<BackgroundSubagentRuntime>();
   private backgroundShutdown?: Promise<void>;
   private stoppingBackground = false;
@@ -288,6 +327,9 @@ export class ProjectRuntimeRegistry {
     handler: (event: PilotDeckHookEvent, payload: Record<string, unknown>) => void;
   }>();
   private readonly sdkSessionPlugins = new Map<string, PilotDeckLoadedPlugin[]>();
+  private readonly ownedSdkPlugins = new Set<PilotDeckLoadedPlugin>();
+  private readonly sdkPluginLoads = new Set<Promise<unknown>>();
+  private readonly sdkPluginDisposals = new Map<PilotDeckLoadedPlugin, Promise<void>>();
   private readonly sdkSessionMcpServers = new Map<string, SessionMcpConfiguration>();
   private readonly sdkMcpPermissionOverrides = new Map<string, Map<string, "default" | "auto">>();
   private readonly sdkMcpPermissionRules = new Map<string, Map<string, PermissionRule>>();
@@ -332,6 +374,7 @@ export class ProjectRuntimeRegistry {
       buildArgs: options.buildBrowserUseArgs,
     });
     this.sessionFactory = new ProjectSessionFactory<ProjectRuntime>({
+      getProjectModuleAssemblySnapshot: runtime => runtime.resourcesBundle.getModuleAssemblySnapshot(),
       handleObservationForSession: (context, runtime) => options.entityObservationSink
         ? new RuntimeObservation({ ...options.entityObservationScopeForProject?.(runtime.projectRoot),
           projectId: runtime.projectRoot, sessionId: context.sessionKey }, options.entityObservationSink)
@@ -359,6 +402,34 @@ export class ProjectRuntimeRegistry {
       getGateway: () => this.gateway,
       getSdkSessionConfig: (sessionKey, runtime) => this.resolveSdkSessionConfig(sessionKey, runtime),
       getSdkSessionPlugins: (sessionKey) => this.sdkSessionPlugins.get(sessionKey) ?? [],
+      retainExtensionBinding: (context, runtime, snapshot) => {
+        const token = {};
+        const outputStyle = this.sdkSessionConfigs.get(context.sessionKey)?.outputStyle;
+        const selectedStyle = outputStyle && runtime.pluginRuntime.createView(this.sdkSessionPlugins.get(context.sessionKey) ?? []).getOutputStyle(outputStyle);
+        const binding: import("../gateway/protocol/types.js").ExtensionActivationFacts["stillBoundScopes"][number] = {
+          kind: "session", id: context.sessionKey, projectKey: runtime.projectRoot, generationId: runtime.generationId,
+          configurationVersion: runtime.snapshot.version, pluginRevision: snapshot.generation,
+          contributions: {
+            commands: snapshot.commands.map(item => item.name), skills: snapshot.skills.map(item => item.name),
+            tools: snapshot.tools.map(item => item.tool.name), routers: snapshot.routers.map(item => item.namespace),
+            prompts: snapshot.prompts.map(item => item.name), mcpServers: Object.keys(snapshot.mcpServers),
+          },
+          hooks: Object.entries(snapshot.hooks).map(([event, matchers]) => ({ event,
+            matchers: matchers.length, handlers: matchers.reduce((count, matcher) => count + matcher.hooks.length, 0) })),
+          ...(outputStyle ? { outputStyle: { name: outputStyle, status: selectedStyle ? "selected" as const : "missing" as const } } : {}),
+          readiness: "preparing", replacementBoundary: "next-session",
+        };
+        this.extensionBindings.set(token, binding);
+        return Object.assign(async () => { this.extensionBindings.delete(token); }, {
+          markPrepared: () => { binding.readiness = "prepared"; },
+          markActive: () => { binding.readiness = "active"; },
+          markReleasing: () => { binding.readiness = "releasing"; },
+          markCleanupFailed: (error: unknown) => {
+            runtime.sessionCleanupFailure ??= error;
+            runtime.resolveSessionDrain?.();
+          },
+        });
+      },
       getSdkOutputStyleContent: (sessionKey, runtime) => {
         const name = this.sdkSessionConfigs.get(sessionKey)?.outputStyle;
         if (!name) return undefined;
@@ -385,7 +456,7 @@ export class ProjectRuntimeRegistry {
       organizationPolicy: options.organizationPolicy,
       createStorage: ({ runtime, sessionKey, now, observation }) => this.isEphemeralSession(sessionKey)
         ? this.getOrCreateEphemeralStorage(sessionKey, now)
-        : createGatewayNativeSessionStorage({
+        : createGatewayNativeSessionStorageAsync({
             ...runtime.projectStorage,
             sessionId: sessionKey,
             observation,
@@ -419,11 +490,59 @@ export class ProjectRuntimeRegistry {
         // eslint-disable-next-line no-console
         console.warn(`[pilotdeck] ${message}`, error instanceof Error ? error.message : error ?? "");
       },
+      __testObserveModuleAssemblyRecords: options.__testObserveModuleAssemblyRecords,
+      __testObserveSelectedModuleAssemblyRecord: options.__testObserveSelectedModuleAssemblyRecord,
+      __testOnSessionToolRegistryDispose: options.__testOnSessionToolRegistryDispose,
     });
   }
 
   setGateway(gateway: InProcessGateway): void {
     this.gateway = gateway;
+  }
+
+  getProjectModuleAssemblySnapshot(root: ModuleAssemblyAssociation): ModuleAssemblyAssociation {
+    const owner = root.bindings.find(binding => binding.value === this.gateway)?.record;
+    if (!owner) throw new TypeError("Project resources require their original Gateway owner binding.");
+    const snapshots = [...[...this.resourceBundles].map(bundle => bundle.getModuleAssemblySnapshot()),
+      ...this.sessionFactory.getRetainedProjectModuleAssemblySnapshots()];
+    const ownership = snapshots.flatMap(snapshot => snapshot.bindings.filter(binding => binding.record.moduleId === "ProjectRuntimeResourcesBundle").map(binding => {
+      let relation = this.resourceOwnership.get(binding.record);
+      if (!relation) {
+        relation = Object.freeze({ owner, member: binding.record });
+        this.resourceOwnership.set(binding.record, relation);
+      }
+      if (relation.owner !== owner) throw new TypeError("Project resource Gateway owner changed.");
+      return relation;
+    }));
+    const plugins = [...this.ownedSdkPlugins].map(plugin => {
+      let snapshot = this.sdkPluginAssembly.get(plugin);
+      if (!snapshot) {
+        const record = sessionModuleAssembly({ moduleId: "sdk.plugin", scope: { kind: "process", id: `${owner.instanceId}:${++this.sdkPluginSequence}` },
+          implementationId: plugin.name, owner: "ProjectRuntimeRegistry.ownedSdkPlugins", port: plugin,
+          requiredMethods: [], optionalMethods: ["dispose"], state: [], entities: [],
+          lifecycle: { activate: "Original SDK loader retains the loaded plugin before publication.", ready: "Original SDK validation controls publication.",
+            stopAccepting: "Original registry admission cutoff.", drain: "Original sdkPluginLoads and session resources drain.",
+            dispose: "Original drainSdkPlugins cleanup; no added disposer.", rollback: "Failed publication or cleanup retains the original plugin." } });
+        snapshot = { records: [record], bindings: [{ value: plugin, record }], ownership: [{ owner, member: record }] };
+        this.sdkPluginAssembly.set(plugin, snapshot);
+      }
+      return snapshot;
+    });
+    const projects = combineModuleAssemblyAssociations([root, ...snapshots, ...plugins, { records: [], bindings: [], ownership }]);
+    const sessions = this.sessionFactory.getModuleAssemblySnapshots(projects).map(({ runtime, snapshot }) => {
+      const parent = snapshots.flatMap(snapshot => snapshot.bindings).find(binding => binding.value === runtime.resourcesBundle)?.record;
+      if (!parent) throw new TypeError("Retained session requires its original project resource owner.");
+      const members = snapshot.records.filter(record => !projects.records.includes(record)
+        && !snapshot.ownership?.some(relation => relation.member === record));
+      const relations = members.map(member => {
+        let relation = this.resourceOwnership.get(member);
+        if (!relation) { relation = Object.freeze({ owner: parent, member }); this.resourceOwnership.set(member, relation); }
+        if (relation.owner !== parent) throw new TypeError("Retained session project owner changed.");
+        return relation;
+      });
+      return { ...snapshot, ownership: [...snapshot.ownership ?? [], ...relations] };
+    });
+    return combineModuleAssemblyAssociations([projects, ...sessions]);
   }
 
   /** Gateway consumes this port; the registry keeps session rule ownership. */
@@ -468,17 +587,27 @@ export class ProjectRuntimeRegistry {
     this.disposePromise = this.reloadTail
       .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.disposeProjectRuntimes:387", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; })
       .then(async () => {
-        await Promise.all([...this.serverFactTails.values()]);
+        const factResults = await Promise.allSettled([...this.serverFactTails.values()]);
+        const failures = factResults.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+        const rollbackResults = await Promise.allSettled([...this.failedBuildRollbacks.values()]);
+        failures.push(...rollbackResults.flatMap(result => result.status === "rejected" ? [result.reason] : []));
+        await Promise.all([...this.recoveredUserDialogWriteQueues.values()]);
         const runtimes = [...this.runtimes.values()];
         this.runtimes.clear();
         try {
           await this.disposePublishedRuntimes(runtimes);
+        } catch (error) {
+          failures.push(error);
         } finally {
           this.permissionModes.dispose();
           if (this.ownsSharedSessionState) {
             (this.sharedSessionState as RouterSessionStateProvider).clear();
           }
         }
+        if (failures.length === 1) throw failures[0];
+        if (failures.length > 1) throw new AggregateError(failures, "Failed to drain and dispose project runtimes.");
+        await this.drainSdkPlugins();
+        this.options.pluginContributionAuthority?.releaseAfterDrain();
       });
     return this.disposePromise;
   }
@@ -496,6 +625,7 @@ export class ProjectRuntimeRegistry {
   }
 
   private acquireRuntimeLease(runtime: ProjectRuntime): () => Promise<void> {
+    if (this.pluginDeletionFences.size) throw new Error("Project runtime lease admission is fenced by plugin deletion.");
     if (runtime.runtimeState !== "active") {
       throw new Error(`Project runtime is ${runtime.runtimeState}.`);
     }
@@ -546,7 +676,7 @@ export class ProjectRuntimeRegistry {
     const sink = options.invocationLogSink ?? new JsonlInvocationLogSink(storage);
     return createPublicModelOperation({
       projectRoot: runtime.projectRoot, projectKey: runtime.projectRoot, now: this.options.now,
-      createStorage: ({ execution }) => createGatewayNativeSessionStorage({
+      createStorage: ({ execution }) => createGatewayNativeSessionStorageAsync({
         ...runtime.projectStorage, sessionId: execution.sessionId, now: this.options.now,
       }, this.options.nativeSessionStorage),
       createObservationSink: ({ execution }) => new JsonlRuntimeTraceSink(storage, {
@@ -586,7 +716,7 @@ export class ProjectRuntimeRegistry {
     const operation = createIndependentMemoryOperation({
       projectRoot: runtime.projectRoot,
       now: this.options.now,
-      createStorage: ({ execution }) => createGatewayNativeSessionStorage({
+      createStorage: ({ execution }) => createGatewayNativeSessionStorageAsync({
         ...runtime.projectStorage, sessionId: execution.sessionId, now: this.options.now,
       }, this.options.nativeSessionStorage),
       createObservationSink: ({ execution }) => new JsonlRuntimeTraceSink(
@@ -632,7 +762,11 @@ export class ProjectRuntimeRegistry {
     this.runtimeDisposals.add(disposal);
     void disposal.then(
       () => this.runtimeDisposals.delete(disposal),
-      (caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.trackRuntimeDispose:448", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return this.runtimeDisposals.delete(disposal); },
+      (caughtError: unknown) => {
+        this.failedRuntimeDisposals.set(disposal, caughtError);
+        this.runtimeDisposals.delete(disposal);
+        logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.trackRuntimeDispose:448", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
+      },
     );
     return disposal;
   }
@@ -641,14 +775,19 @@ export class ProjectRuntimeRegistry {
     if (runtime.disposePromise) return runtime.disposePromise;
     runtime.disposePromise = (async () => {
       try {
-        if (runtime.sessionLeases > 0) {
+        if (runtime.sessionLeases > 0 && !runtime.sessionCleanupFailure) {
           await new Promise<void>((resolveDrain) => { runtime.resolveSessionDrain = resolveDrain; });
           runtime.resolveSessionDrain = undefined;
         }
+        if (runtime.sessionCleanupFailure) throw Object.assign(new Error("Session resource cleanup is unconfirmed.", {
+          cause: runtime.sessionCleanupFailure,
+        }), { code: "result_unknown" });
         await runtime.backgroundSubagents.shutdown();
         await runtime.resourcesBundle.dispose();
+        this.resourceBundles.delete(runtime.resourcesBundle);
         this.backgroundRuntimes.delete(runtime.backgroundSubagents);
         runtime.runtimeState = "disposed";
+        this.retainedRuntimes.delete(runtime);
         this.observeRuntime(runtime, "dispose", "confirmed");
       } catch (error) {
         this.observeRuntime(runtime, "dispose", "result_unknown");
@@ -675,11 +814,11 @@ export class ProjectRuntimeRegistry {
     this.invalidate();
   }
 
-  reload(): Promise<{ projectKey: string; generationId: string }[]> {
+  reload(projectKey?: string): Promise<{ projectKey: string; generationId: string }[]> {
     this.assertActive();
     const queued = this.reloadTail
       .catch((caughtError: unknown) => { logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.reload.queued:478", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; })
-      .then(() => this.performReload());
+      .then(() => this.performReload(projectKey));
     this.reloadTail = queued.then(() => undefined);
     void this.reloadTail.catch((error: unknown) => {
       logCaughtError("cli/ProjectRuntimeRegistry.reload.tail", error, "warn");
@@ -687,13 +826,176 @@ export class ProjectRuntimeRegistry {
     return queued;
   }
 
-  private async performReload(): Promise<{ projectKey: string; generationId: string }[]> {
+  extensionActivationFacts(projectKey?: string): import("../gateway/protocol/types.js").ExtensionActivationFacts {
+    const selected = projectKey === undefined ? undefined : resolve(projectKey);
+    return {
+      status: "observed", complete: false,
+      reason: "Original registry, catalog leases and session hook/style bindings observed; external host activation and provider readiness are not certified.",
+      runtimes: [...this.retainedRuntimes].filter(runtime => selected === undefined || runtime.projectRoot === selected).map(runtime => ({
+        projectKey: runtime.projectRoot, generationId: runtime.generationId, configurationVersion: runtime.snapshot.version,
+        pluginRevision: runtime.pluginRuntime.generation, state: runtime.runtimeState, retainedLeases: runtime.sessionLeases,
+        plugins: runtime.pluginRuntime.describeLoadedPlugins(),
+      })),
+      stillBoundScopes: structuredClone([...this.extensionBindings.values()].filter(binding => selected === undefined || binding.projectKey === selected)),
+    };
+  }
+
+  retainCommandCatalogBinding(projectKey: string, runtime: ProjectRuntime,
+    snapshot: import("../extension/plugins/runtime/PluginRuntime.js").PluginCommandCatalogSnapshot): () => Promise<void> {
+    const token = {};
+    this.extensionBindings.set(token, {
+      kind: "catalog", id: randomUUID(), projectKey, generationId: runtime.generationId,
+      configurationVersion: runtime.snapshot.version, pluginRevision: snapshot.generation,
+      contributions: { commands: snapshot.commands.map(command => command.name), skills: [], tools: [], routers: [], prompts: [], mcpServers: [] },
+      readiness: "active", replacementBoundary: "next-catalog-request",
+    });
+    return async () => { this.extensionBindings.delete(token); };
+  }
+
+  beginPluginDeletion(input: import("../gateway/protocol/types.js").BeginPluginDeletionInput,
+    caller: import("../gateway/protocol/types.js").PluginDeletionCaller) {
+    return this.pluginDeletionTransactions.begin(input, caller);
+  }
+
+  finishPluginDeletion(input: import("../gateway/protocol/types.js").FinishPluginDeletionInput,
+    caller: import("../gateway/protocol/types.js").PluginDeletionCaller) {
+    return this.pluginDeletionTransactions.finish(input, caller);
+  }
+
+  private sealPluginDeletion(target: Readonly<{ pluginName: string; pluginPath: string; operationId?: string }>) {
+    this.assertActive();
+    // No process enumeration or configuration flag can establish complete ownership.
+    const service = this.options.pluginDeletionCoverage;
+    if (!service) throw new Error("Complete cross-process and retired contribution coverage is unavailable.");
+    this.pluginDeletionFences.add(target.pluginPath);
+    const runtimes = [...this.retainedRuntimes].filter(runtime => runtime.runtimeState !== "disposed");
+    const coverage = service.seal(target, Object.freeze(runtimes));
+    if (coverage.runtimes.length !== runtimes.length || new Set(coverage.runtimes).size !== runtimes.length
+      || runtimes.some(runtime => !coverage.runtimes.includes(runtime))) {
+      throw new Error("Deletion coverage does not bind every retained runtime.");
+    }
+    if (coverage.wholeRegistryDrain) {
+      const sdkPlugins = new Map(this.sdkSessionPlugins);
+      const sdkConfigs = new Map(this.sdkSessionConfigs);
+      const sessionGateway = this.gateway;
+      const projects = [...new Set(runtimes.map(runtime => runtime.projectRoot))];
+      // Conservative production mode: join original refresh, catalog/session leases
+      // and every contribution disposer, then reconstruct on later admission.
+      for (const runtime of runtimes) {
+        if (this.runtimes.get(runtime.projectRoot) === runtime) this.runtimes.delete(runtime.projectRoot);
+        this.retireRuntime(runtime);
+      }
+      return {
+        bindings: runtimes.map(runtime => ({ projectKey: runtime.projectRoot, runtime: runtime.pluginRuntime,
+          pluginGeneration: runtime.pluginRuntime.generation })),
+        drain: async () => {
+          await this.reloadTail;
+          // Cached sessions retain the original contribution/runtime leases after
+          // turn abort. Join their public owner before waiting for those leases.
+          if (!sessionGateway && runtimes.some(runtime => runtime.sessionLeases > 0)) {
+            throw new Error("Original Gateway session drain is unavailable.");
+          }
+          if (sessionGateway) {
+            const results = await Promise.allSettled(projects.map(projectKey => sessionGateway.closeProjectSessions({ projectKey })));
+            const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+            if (failures.length) throw new AggregateError(failures.map(result => result.reason), "Original Gateway session drain is unconfirmed.");
+          }
+          await Promise.all(runtimes.map(runtime => this.trackRuntimeDispose(runtime)));
+          await this.drainSdkPlugins();
+          await coverage.drain();
+        },
+        finish: async (outcome: "deleted" | "cancelled") => {
+          await coverage.reconcile(outcome);
+          const restored = new Map<string, PilotDeckLoadedPlugin[]>();
+          const replacements = new Map<PilotDeckLoadedPlugin, PilotDeckLoadedPlugin>();
+          for (const [sessionKey, plugins] of sdkPlugins) {
+            if (!sdkConfigs.has(sessionKey) || this.sdkSessionConfigs.get(sessionKey) !== sdkConfigs.get(sessionKey)) continue;
+            const next: PilotDeckLoadedPlugin[] = [];
+            for (const original of plugins) {
+              if (outcome === "deleted" && resolve(original.path) === target.pluginPath) continue;
+              let fresh = replacements.get(original);
+              if (!fresh) {
+                const path = await realpath(original.path);
+                this.options.pluginContributionAuthority?.claimDirectory(path);
+                fresh = await loadPluginFromPath(path, original.source);
+                this.ownedSdkPlugins.add(fresh);
+                if (fresh.name !== original.name || resolve(fresh.path) !== path) throw new Error("SDK rebuild identity mismatch.");
+                replacements.set(original, fresh);
+              }
+              next.push(fresh);
+            }
+            restored.set(sessionKey, next);
+          }
+          for (const [sessionKey, plugins] of restored) {
+            if (this.sdkSessionConfigs.get(sessionKey) === sdkConfigs.get(sessionKey)) this.sdkSessionPlugins.set(sessionKey, plugins);
+          }
+          await coverage.release();
+          if (sessionGateway) {
+            await Promise.all(projects.map(projectKey => sessionGateway.closeProjectSessions({ projectKey, resume: true })));
+          }
+          this.pluginDeletionFences.delete(target.pluginPath);
+        },
+      };
+    }
+    const activeRuntimes = runtimes.filter(runtime => runtime.runtimeState === "active");
+    const owners = activeRuntimes
+      .map(runtime => runtime.pluginRuntime.createPluginDeletionOwner(target));
+    const retired = runtimes.filter(runtime => runtime.runtimeState !== "active");
+    return {
+      bindings: runtimes.map(runtime => ({ projectKey: runtime.projectRoot, runtime: runtime.pluginRuntime,
+        pluginGeneration: runtime.pluginRuntime.generation })),
+      drain: async () => {
+        // Invoke all original owners before yielding, even when one refuses.
+        const results = await Promise.allSettled([
+          ...owners.map(owner => owner.drain()),
+          ...retired.map(runtime => this.trackRuntimeDispose(runtime)),
+          coverage.drain(),
+          realpath(target.pluginPath).then(path => {
+            if (path !== target.pluginPath) throw new Error("Deletion target is not its canonical owner path.");
+          }),
+        ]);
+        const failures = results.filter((result): result is PromiseRejectedResult => result.status === "rejected");
+        if (failures.length) throw new AggregateError(failures.map(result => result.reason), "Deletion drain is unconfirmed.");
+      },
+      finish: async (outcome: "deleted" | "cancelled") => {
+        if (outcome === "deleted") {
+          const present = await lstat(target.pluginPath).then(() => true, error => {
+            if (error?.code === "ENOENT") return false;
+            throw error;
+          });
+          if (present) throw new Error("Plugin source still exists.");
+        } else {
+          if (!(await lstat(target.pluginPath)).isDirectory()) throw new Error("Cancelled plugin source is unavailable.");
+        }
+        await coverage.reconcile(outcome);
+        await Promise.all(owners.map((owner, index) => {
+          const authority = this.options.pluginContributionAuthority;
+          const runtime = activeRuntimes[index]!;
+          return outcome === "cancelled" && authority && target.operationId
+            ? authority.reconstructCancelled({ owner: runtime.resourcesBundle, runtime: runtime.pluginRuntime,
+              target: target.pluginPath, operationId: target.operationId }, () => owner.finish(outcome))
+            : owner.finish(outcome);
+        }));
+        // Cancelled contributions have already been disposed. Recreate via a fresh runtime.
+        for (const runtime of runtimes) {
+          if (this.runtimes.get(runtime.projectRoot) === runtime) this.runtimes.delete(runtime.projectRoot);
+          this.retireRuntime(runtime);
+        }
+        await Promise.all(runtimes.map(runtime => this.trackRuntimeDispose(runtime)));
+        await coverage.release();
+        this.pluginDeletionFences.delete(target.pluginPath);
+      },
+    };
+  }
+
+  private async performReload(projectKey?: string): Promise<{ projectKey: string; generationId: string }[]> {
     this.assertActive();
     const current = [...this.runtimes.entries()];
+    const projectRoots = projectKey === undefined ? current.map(([root]) => root) : [resolve(projectKey)];
     const staged = new Map<string, ProjectRuntime>();
     let disposePartialBuild: (() => Promise<void>) | undefined;
     try {
-      for (const [projectRoot] of current) {
+      for (const projectRoot of projectRoots) {
         staged.set(projectRoot, this.buildRuntime(projectRoot, {
           onFailure: (dispose) => { disposePartialBuild = dispose; },
         }));
@@ -719,7 +1021,9 @@ export class ProjectRuntimeRegistry {
       this.runtimes.set(projectRoot, runtime);
       this.observeRuntime(runtime, "publish", "confirmed");
     }
-    for (const [, runtime] of current) this.retireRuntime(runtime);
+    for (const [projectRoot, runtime] of current) {
+      if (staged.has(projectRoot)) this.retireRuntime(runtime);
+    }
     return [...staged].map(([projectKey, runtime]) => ({ projectKey, generationId: runtime.generationId }));
   }
 
@@ -729,6 +1033,7 @@ export class ProjectRuntimeRegistry {
     this._sessionOverrides.set(sessionKey, { ...existing, cwd });
   }
 
+  /** @deprecated Use createPersistentSessionStorageAsync for awaited validation rollback. */
   createPersistentSessionStorage(
     projectRoot: string,
     sessionId: string,
@@ -736,6 +1041,19 @@ export class ProjectRuntimeRegistry {
   ) {
     const runtime = this.resolve(projectRoot);
     return createGatewayNativeSessionStorage({
+      ...runtime.projectStorage,
+      sessionId,
+      now,
+    }, this.options.nativeSessionStorage);
+  }
+
+  createPersistentSessionStorageAsync(
+    projectRoot: string,
+    sessionId: string,
+    now: () => Date = this.options.now,
+  ) {
+    const runtime = this.resolve(projectRoot);
+    return createGatewayNativeSessionStorageAsync({
       ...runtime.projectStorage,
       sessionId,
       now,
@@ -761,8 +1079,10 @@ export class ProjectRuntimeRegistry {
     const dialogs = await this.loadRecoveredUserDialogs(projectRoot, sessionKey);
     const index = dialogs.findIndex((dialog) => dialog.request.requestId === requestId);
     if (index < 0) return false;
-    const storage = this.createPersistentSessionStorage(projectRoot, sessionKey);
-    createGatewayUserDialogJournal(storage)?.remove(requestId);
+    const storage = await this.createPersistentSessionStorageAsync(projectRoot, sessionKey);
+    await this.withTemporaryStorage(storage, async () => {
+      createGatewayUserDialogJournal(storage)?.remove(requestId);
+    });
     await this.options.userDialogStore?.remove(this.userDialogStoreKey(projectRoot, sessionKey), requestId);
     dialogs.splice(index, 1);
     if (dialogs.length === 0) this.recoveredUserDialogs.delete(key);
@@ -848,6 +1168,7 @@ export class ProjectRuntimeRegistry {
     projectRoot: string,
     input: GatewayUserDialogResponseInput,
   ): Promise<import("../gateway/protocol/types.js").GatewayUserDialogResponseReceipt | false> {
+    this.assertActive();
     if (this.isEphemeralSession(input.sessionKey)) return false;
     input = structuredClone(input);
     const sessionRecoveryKey = this.recoveredUserDialogKey(projectRoot, input.sessionKey);
@@ -882,7 +1203,7 @@ export class ProjectRuntimeRegistry {
     const cacheKey = this.recoveredUserDialogKey(projectRoot, input.sessionKey);
     const dialogs = await this.loadRecoveredUserDialogs(projectRoot, input.sessionKey);
     const index = dialogs.findIndex((dialog) => dialog.request.requestId === input.requestId);
-    const storage = this.createPersistentSessionStorage(projectRoot, input.sessionKey);
+    const storage = await this.createPersistentSessionStorageAsync(projectRoot, input.sessionKey);
     try {
       const transcript = await readAgentProjectSessionTranscript(storage, {
         replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
@@ -978,8 +1299,10 @@ export class ProjectRuntimeRegistry {
   async clearRecoveredUserDialogsForSdk(projectRoot: string, sessionKey: string): Promise<void> {
     this.recoveredUserDialogs.delete(this.recoveredUserDialogKey(projectRoot, sessionKey));
     if (this.isEphemeralSession(sessionKey)) return;
-    const storage = this.createPersistentSessionStorage(projectRoot, sessionKey);
-    createGatewayUserDialogJournal(storage)?.clear();
+    const storage = await this.createPersistentSessionStorageAsync(projectRoot, sessionKey);
+    await this.withTemporaryStorage(storage, async () => {
+      createGatewayUserDialogJournal(storage)?.clear();
+    });
     await this.options.userDialogStore?.clear?.(this.userDialogStoreKey(projectRoot, sessionKey));
   }
 
@@ -989,8 +1312,8 @@ export class ProjectRuntimeRegistry {
   ): Promise<GatewayRecoveredUserDialog[]> {
     const key = this.recoveredUserDialogKey(projectRoot, sessionKey);
     const cached = this.recoveredUserDialogs.get(key);
-    const storage = this.createPersistentSessionStorage(projectRoot, sessionKey);
-    const journalRecovered = createGatewayUserDialogJournal(storage)?.recover() ?? [];
+    const storage = await this.createPersistentSessionStorageAsync(projectRoot, sessionKey);
+    const journalRecovered = await this.withTemporaryStorage(storage, async () => createGatewayUserDialogJournal(storage)?.recover() ?? []);
     const stored = this.options.userDialogStore
       ? await this.options.userDialogStore.list(this.userDialogStoreKey(projectRoot, sessionKey))
       : [];
@@ -1017,6 +1340,25 @@ export class ProjectRuntimeRegistry {
     }
     this.recoveredUserDialogs.set(key, recovered);
     return recovered;
+  }
+
+  private async withTemporaryStorage<T>(
+    storage: Awaited<ReturnType<ProjectRuntimeRegistry["createPersistentSessionStorageAsync"]>>,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    let failure: { error: unknown } | undefined;
+    try {
+      return await operation();
+    } catch (error) {
+      failure = { error };
+      throw error;
+    } finally {
+      try { await storage.dispose(); }
+      catch (error) {
+        if (failure) throw new AggregateError([failure.error, error], "Temporary native storage operation and release failed.", { cause: failure.error });
+        throw error;
+      }
+    }
   }
 
   private recoveredUserDialogKey(projectRoot: string, sessionKey: string): string {
@@ -1245,7 +1587,15 @@ export class ProjectRuntimeRegistry {
     }
     await runtime.pluginRuntime.refresh();
     signal?.throwIfAborted();
-    const sessionPlugins = await resolveSdkSessionPlugins(next.plugins, runtime);
+    const loading = resolveSdkSessionPlugins(next.plugins, runtime, pluginPath => {
+      if (this.pluginDeletionFences.size) throw new Error("SDK plugin loading is fenced by deletion.");
+      this.options.pluginContributionAuthority?.claimDirectory(pluginPath);
+    }, plugin => this.ownedSdkPlugins.add(plugin));
+    this.sdkPluginLoads.add(loading);
+    let sessionPlugins: PilotDeckLoadedPlugin[];
+    try { sessionPlugins = await loading; }
+    finally { this.sdkPluginLoads.delete(loading); }
+    if (this.pluginDeletionFences.size || this.disposed) throw new Error("SDK publication was fenced while loading.");
     const extensionView = runtime.pluginRuntime.createView(sessionPlugins);
     if (Array.isArray(next.skills)) {
       next.skills = resolveSdkSessionSkills(next.skills, extensionView.getAllSkills());
@@ -1290,6 +1640,23 @@ export class ProjectRuntimeRegistry {
       ...structuredClone(stored),
       ...(settings ? { settings } : { settings: undefined }),
     };
+  }
+
+  private async drainSdkPlugins(): Promise<void> {
+    await Promise.allSettled([...this.sdkPluginLoads]);
+    const disposals = [...this.ownedSdkPlugins].map(plugin => {
+      let disposal = this.sdkPluginDisposals.get(plugin);
+      if (!disposal) {
+        disposal = Promise.resolve().then(() => plugin.dispose?.()).then(() => undefined);
+        this.sdkPluginDisposals.set(plugin, disposal);
+      }
+      return disposal;
+    });
+    const results = await Promise.allSettled(disposals);
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length) throw new AggregateError(failures, "Original SDK plugin cleanup is unconfirmed.");
+    this.sdkSessionPlugins.clear();
+    this.ownedSdkPlugins.clear();
   }
 
   private resolveSdkSettings(
@@ -1367,7 +1734,7 @@ export class ProjectRuntimeRegistry {
     input: import("../gateway/protocol/types.js").GatewayRewindFilesInput,
   ): Promise<import("../gateway/protocol/types.js").GatewayRewindFilesResult> {
     const runtime = this.resolve(input.projectKey);
-    const storage = this.createPersistentSessionStorage(runtime.projectRoot, input.sessionKey, this.options.now);
+    const storage = await this.createPersistentSessionStorageAsync(runtime.projectRoot, input.sessionKey, this.options.now);
     try {
       const transcript = await readAgentProjectSessionTranscript(storage, {
         replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
@@ -1475,7 +1842,7 @@ export class ProjectRuntimeRegistry {
     if (this.acpLoadRequirements.has(input.sessionKey)) throw new DialogGatewayError("SESSION_BUSY", "Session is already loading.");
     const runtime = this.resolve(input.projectKey);
     const scope = { sessionId: input.sessionKey, projectRoot: runtime.projectRoot, workspaceCwd: input.workspaceCwd };
-    const storage = this.createPersistentSessionStorage(runtime.projectRoot, input.sessionKey);
+    const storage = await this.createPersistentSessionStorageAsync(runtime.projectRoot, input.sessionKey);
     let loaded: Awaited<ReturnType<typeof validateAgentProjectSessionLoad>>;
     try { loaded = await validateAgentProjectSessionLoad(storage, scope); }
     finally { await storage.dispose?.(); }
@@ -1518,7 +1885,7 @@ export class ProjectRuntimeRegistry {
       if (loaded.diagnostics.some(item => item.severity === "error")) throw new Error("Server task history is corrupt");
       return readServerTask(loaded.entries, scope, historyLength);
     }
-    const storage = this.createPersistentSessionStorage(scope.projectKey, scope.sessionId);
+    const storage = await this.createPersistentSessionStorageAsync(scope.projectKey, scope.sessionId);
     try {
       const loaded = await storage.persistence.load();
       if (loaded.diagnostics.some(item => item.severity === "error")) throw new Error("Server task history is corrupt");
@@ -1559,7 +1926,7 @@ export class ProjectRuntimeRegistry {
         entry.tail = writing;
         return writing;
       }
-      const storage = this.createPersistentSessionStorage(binding.projectKey, sessionKey);
+      const storage = await this.createPersistentSessionStorageAsync(binding.projectKey, sessionKey);
       try {
         const fresh = await initializeAgentProjectSessionScope(storage, { sessionId: sessionKey, projectRoot: binding.projectKey, workspaceCwd: binding.projectKey });
         if (fresh) {
@@ -1828,6 +2195,7 @@ export class ProjectRuntimeRegistry {
 
   resolve(projectKey?: string): ProjectRuntime {
     this.assertActive();
+    if (this.pluginDeletionFences.size) throw new Error("Project admission is fenced by plugin deletion.");
     const projectRoot = resolve(projectKey ?? this.options.fallbackProjectRoot);
     this.recoverNativeSessionStorage(projectRoot);
     this.options.onProjectActivated?.(projectRoot);
@@ -1857,7 +2225,6 @@ export class ProjectRuntimeRegistry {
   }
 
   private async disposePublishedRuntimes(runtimes: readonly ProjectRuntime[]): Promise<void> {
-    const failures: unknown[] = [];
     for (const runtime of runtimes) {
       if (runtime.runtimeState === "active") runtime.runtimeState = "retired";
       runtime.memoryMaintenanceAbort.abort();
@@ -1867,15 +2234,12 @@ export class ProjectRuntimeRegistry {
         await this.trackRuntimeDispose(runtime);
       } catch (error) {
         logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.disposePublishedRuntimes:1385", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-        failures.push(error);
       }
     }
     while (this.runtimeDisposals.size > 0) {
-      const results = await Promise.allSettled([...this.runtimeDisposals]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/ProjectRuntimeRegistry.ts.settle:1398", result.reason); return results; });
-      failures.push(...results
-        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-        .map((result) => result.reason));
+      await Promise.allSettled([...this.runtimeDisposals]).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("cli/ProjectRuntimeRegistry.ts.settle:1398", result.reason); });
     }
+    const failures = [...this.failedRuntimeDisposals.values()];
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
       throw new AggregateError(failures, "Failed to dispose project runtime generations.");
@@ -1890,10 +2254,21 @@ export class ProjectRuntimeRegistry {
     projectRoot: string,
     options: { onFailure?: (dispose: () => Promise<void>) => void } = {},
   ): ProjectRuntime {
+    if (this.pluginDeletionFences.size) throw new Error("Project runtime creation is fenced by plugin deletion.");
+    const authority = this.options.pluginContributionAuthority;
+    if (!authority) throw Object.assign(new Error("Project plugin loading requires an enrolled contribution authority."), { code: "result_unknown" });
+    authority?.claimDirectory(resolve(this.options.pilotHome, "plugins"), true);
+    authority?.claimDirectory(resolve(projectRoot, ".pilotdeck", "plugins"), true);
+    const builtinPlugins = this.options.builtinPlugins ?? loadBuiltinPlugins();
+    for (const plugin of builtinPlugins) authority?.claimDirectory(plugin.path);
+    if (this.failedBuildRollbacks.has(projectRoot)) {
+      throw new Error(`Project runtime rollback has not completed successfully: ${projectRoot}.`);
+    }
     if (!Number.isSafeInteger(this.nextA2AGeneration) || this.nextA2AGeneration >= Number.MAX_SAFE_INTEGER) throw new Error("Project runtime generation exhausted");
     const generation = ++this.nextA2AGeneration;
     const generationId = randomUUID();
     const bundle = new ProjectRuntimeResourcesBundle({
+      pluginContributionAuthority: authority,
       generationId,
       generation,
       a2aHostSelection: this.options.a2aHostSelection,
@@ -1905,7 +2280,7 @@ export class ProjectRuntimeRegistry {
       telemetry: this.options.telemetry,
       extraTools: this._extraTools,
       subagentIdFactory: this.options.subagentIdFactory,
-      builtinPlugins: this.options.builtinPlugins ?? loadBuiltinPlugins(),
+      builtinPlugins,
       modelFactory: this.options.modelFactory,
       modelInvocationProviderFactory: this.options.modelInvocationProviderFactory,
       executionWorldBundleFactory: this.options.executionWorldBundleFactory,
@@ -1966,6 +2341,7 @@ export class ProjectRuntimeRegistry {
         );
       },
     });
+    this.resourceBundles.add(bundle);
     try {
       const resources = bundle.stage();
       const backgroundSubagents = new BackgroundSubagentRuntime({
@@ -1998,17 +2374,25 @@ export class ProjectRuntimeRegistry {
         runtime.withIndependentMemoryOperation = (input, run) => this.withIndependentMemoryOperation(runtime, input, run);
       }
       this.observeRuntime(runtime, "stage", "confirmed");
+      this.retainedRuntimes.add(runtime);
       return runtime;
     } catch (error) {
       logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.buildRuntime:1493", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-      const dispose = () => bundle.dispose();
+      const dispose = async () => {
+        await bundle.dispose();
+        this.resourceBundles.delete(bundle);
+      };
       if (options.onFailure) {
         options.onFailure(dispose);
       } else {
-        void dispose().catch((cleanupError) => {
+        const rollback = Promise.resolve().then(dispose).catch((cleanupError) => {
           logCaughtError("cli/ProjectRuntimeRegistry.ProjectRuntimeRegistry.buildRuntime:1498", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", {});
-
+          throw new AggregateError([error, cleanupError], "Project runtime construction and rollback failed.", { cause: error });
         });
+        this.failedBuildRollbacks.set(projectRoot, rollback);
+        void rollback.then(() => {
+          if (this.failedBuildRollbacks.get(projectRoot) === rollback) this.failedBuildRollbacks.delete(projectRoot);
+        }, () => {});
       }
       throw error;
     }
@@ -2129,6 +2513,8 @@ function buildDefaultAutoOrchestrate() {
 async function resolveSdkSessionPlugins(
   requested: GatewaySessionSdkConfig["plugins"],
   runtime: ProjectRuntime,
+  admit: (pluginPath: string) => void,
+  retain: (plugin: PilotDeckLoadedPlugin) => void,
 ): Promise<PilotDeckLoadedPlugin[]> {
   if (!requested || requested.length === 0) return [];
   const names = new Set(runtime.pluginRuntime.snapshot().map((plugin) => plugin.name));
@@ -2154,7 +2540,9 @@ async function resolveSdkSessionPlugins(
     }
     let plugin: PilotDeckLoadedPlugin;
     try {
+      admit(pluginPath);
       plugin = await loadPluginFromPath(pluginPath, "project");
+      retain(plugin);
     } catch (error) {
       logCaughtError("cli/ProjectRuntimeRegistry.resolveSdkSessionPlugins:1646", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       throw new DialogGatewayError(

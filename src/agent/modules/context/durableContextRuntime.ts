@@ -1,5 +1,6 @@
 import { logCaughtError } from "../../../session/diagnostics/catchLog.js";
 import type { AgentContextRuntime } from "../../../context/index.js";
+import { readNativeContextPreparation, recordNativeContextPreparation } from "../../../context/ContextRuntime.js";
 import type { AgentSessionEventRecorder } from "../../session/AgentSessionEventRecorder.js";
 import { isAgentLoopResultUnknownError } from "../transport/operationLedger.js";
 
@@ -34,7 +35,13 @@ export function createDurableContextRuntime(
   const durableDelegate = delegate;
   const runtime: AgentContextRuntime = {
     async prepareForModel(input) {
-      const stepId = recorder.peekAdmissionStep(input.turnId);
+      const { sessionId, turnId } = input;
+      let admissionInput: Omit<typeof input, "abortSignal"> | undefined;
+      try {
+        const { abortSignal: _localSignal, ...serializableInput } = input;
+        admissionInput = structuredClone(serializableInput);
+      } catch { /* Optional evidence cannot change durable preparation. */ }
+      const stepId = recorder.peekAdmissionStep(turnId);
       const prepared = await durableDelegate.prepareForModel({
         ...input,
         stepId,
@@ -45,11 +52,23 @@ export function createDurableContextRuntime(
           stepId: prepared.materialization.stepId ?? stepId,
         };
         await recorder.recordContextMaterialization(
-          input.sessionId,
-          input.turnId,
+          sessionId,
+          turnId,
           materialization,
         );
-        return { ...prepared, materialization };
+        const result = { ...prepared, materialization };
+        const nativeEvidence = readNativeContextPreparation(prepared);
+        if (nativeEvidence && admissionInput) {
+          recordNativeContextPreparation(result, {
+            ...nativeEvidence,
+            producer: "createDurableContextRuntime.prepareForModel/v1",
+            request: { input: admissionInput, output: result },
+            snapshots: { delegate: nativeEvidence, admissionStep: stepId },
+            edges: [{ outputPath: "", relation: "transform", rule: "durable-context-admission-step-and-materialization/v1",
+              sources: [{ kind: "input", path: "" }, { kind: "producer", path: "/snapshots" }] }],
+          });
+        }
+        return result;
       }
       return prepared;
     },

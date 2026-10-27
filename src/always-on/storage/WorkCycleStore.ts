@@ -5,15 +5,17 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import type {
   AlwaysOnDiscoveryState,
-  DiscoveryPlanIndex,
   WorkCycleIndex,
   WorkCycleRecord,
   WorkCycleStatus,
   WorkspaceHandle,
 } from "../protocol/types.js";
 import type { AlwaysOnPaths } from "./AlwaysOnPaths.js";
+import { DiscoveryPlanStore } from "./DiscoveryPlanStore.js";
+import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
 
 const DEFAULT_INDEX: WorkCycleIndex = { schemaVersion: 1, cycles: [] };
+const cycleIndexMutationTails = new Map<string, Promise<void>>();
 
 export class WorkCycleStore {
   constructor(private readonly paths: AlwaysOnPaths) {}
@@ -37,6 +39,10 @@ export class WorkCycleStore {
         parsed.schemaVersion === 1 &&
         Array.isArray(parsed.cycles)
       ) {
+        if (!parsed.cycles.every((record: unknown) => record && typeof record === "object"
+          && ["active", "applying", "applied", "archived", "result_unknown"].includes((record as WorkCycleRecord).status))) {
+          throw new Error("Unsupported Always-On cycle status; recovery is required.");
+        }
         return parsed as WorkCycleIndex;
       }
     } catch (caughtError) {
@@ -47,6 +53,10 @@ export class WorkCycleStore {
   }
 
   async writeIndex(index: WorkCycleIndex): Promise<void> {
+    await withStoreWriteLock(this.paths.projectDir, () => this.writeIndexUnlocked(index));
+  }
+
+  protected async writeIndexUnlocked(index: WorkCycleIndex): Promise<void> {
     await mkdir(dirname(this.paths.cycleIndexFile), { recursive: true });
     await writeFile(
       this.paths.cycleIndexFile,
@@ -71,139 +81,151 @@ export class WorkCycleStore {
     cycleId: string,
     now: Date,
   ): Promise<WorkCycleRecord> {
-    const index = await this.readIndex();
-    const record: WorkCycleRecord = {
-      id: cycleId,
-      projectKey: handle.projectKey,
-      status: "active",
-      workspace: {
-        strategy: handle.strategy,
-        cwd: handle.cwd,
-        metadata: { ...handle.metadata },
-      },
-      planIds: [],
-      createdAt: now.toISOString(),
-      createdByRunId: runId,
-    };
-    index.cycles.push(record);
-    await this.writeIndex(index);
-    return record;
+    return this.mutateIndex(async (index) => {
+      const record: WorkCycleRecord = {
+        id: cycleId,
+        projectKey: handle.projectKey,
+        status: "active",
+        workspace: {
+          strategy: handle.strategy,
+          cwd: handle.cwd,
+          metadata: { ...handle.metadata },
+        },
+        planIds: [],
+        createdAt: now.toISOString(),
+        createdByRunId: runId,
+      };
+      index.cycles.push(record);
+      await this.writeIndexUnlocked(index);
+      return record;
+    });
   }
 
   async addPlan(cycleId: string, planId: string): Promise<void> {
-    const index = await this.readIndex();
-    const cycle = index.cycles.find((c) => c.id === cycleId);
-    if (!cycle) return;
-    if (!cycle.planIds.includes(planId)) {
+    await this.mutateIndex(async (index) => {
+      const cycle = index.cycles.find((c) => c.id === cycleId);
+      if (!cycle || cycle.planIds.includes(planId)) return;
       cycle.planIds.push(planId);
-      await this.writeIndex(index);
-    }
+      await this.writeIndexUnlocked(index);
+    });
   }
 
   /**
-   * Lazy migration: if no cycles exist on disk but state.json still has
-   * currentWorkspace, create a cycle from the legacy data and associate
-   * plans that share the same workspace cwd.
+   * Migrate legacy workspace linkage, resuming partial state/plan writes with
+   * the original cycle identity on a later attempt.
    */
   async migrateFromLegacy(): Promise<WorkCycleRecord | undefined> {
-    const existing = await this.readIndex();
-    if (existing.cycles.length > 0) return undefined;
-
-    let state: AlwaysOnDiscoveryState | undefined;
-    try {
-      const raw = await readFile(this.paths.stateFile, "utf-8");
-      state = JSON.parse(raw) as AlwaysOnDiscoveryState;
-    } catch (caughtError) {
-      logCaughtError("src/always-on/storage/WorkCycleStore.ts:113 WorkCycleStore.migrateFromLegacy", caughtError, {  });
-      return undefined;
-    }
-
-    const ws = state?.currentWorkspace;
-    if (!ws || !existsSync(ws.cwd)) return undefined;
-
-    const cycleId = randomUUID();
-    const handle: WorkspaceHandle = {
-      runId: ws.runId,
-      projectKey: this.paths.projectKey,
-      strategy: ws.strategy,
-      cwd: ws.cwd,
-      metadata: { ...ws.metadata },
-    };
-
-    let planIds: string[] = [];
-    try {
-      const planRaw = await readFile(this.paths.planIndexFile, "utf-8");
-      const planIndex = JSON.parse(planRaw) as DiscoveryPlanIndex;
-      planIds = planIndex.plans
-        .filter((p) => p.workspace?.cwd === ws.cwd)
-        .map((p) => p.id);
-    } catch (caughtError) {
-      logCaughtError("src/always-on/storage/WorkCycleStore.ts:136 WorkCycleStore.migrateFromLegacy", caughtError, {  });
-      // no plans or unreadable — fine
-    }
-
-    const record: WorkCycleRecord = {
-      id: cycleId,
-      projectKey: this.paths.projectKey,
-      status: "active",
-      workspace: {
-        strategy: handle.strategy,
-        cwd: handle.cwd,
-        metadata: { ...handle.metadata },
-      },
-      planIds,
-      createdAt: new Date().toISOString(),
-      createdByRunId: ws.runId,
-    };
-    existing.cycles.push(record);
-    await this.writeIndex(existing);
-
-    // Update state.json to replace currentWorkspace with activeWorkCycleId
-    try {
-      const rawState = await readFile(this.paths.stateFile, "utf-8");
-      const stateObj = JSON.parse(rawState);
-      stateObj.activeWorkCycleId = cycleId;
-      delete stateObj.currentWorkspace;
-      await writeFile(this.paths.stateFile, JSON.stringify(stateObj, null, 2), "utf-8");
-    } catch (caughtError) {
-      logCaughtError("src/always-on/storage/WorkCycleStore.ts:163 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
-      // best effort
-    }
-
-    // Update plan records to set workCycleId
-    if (planIds.length > 0) {
+    return this.mutateIndex(async (existing) => {
+      let state: AlwaysOnDiscoveryState | undefined;
       try {
-        const planRaw = await readFile(this.paths.planIndexFile, "utf-8");
-        const planIndex = JSON.parse(planRaw) as DiscoveryPlanIndex;
-        for (const plan of planIndex.plans) {
-          if (planIds.includes(plan.id)) {
-            (plan as Record<string, unknown>).workCycleId = cycleId;
-            delete (plan as Record<string, unknown>).workspace;
-          }
-        }
-        await writeFile(this.paths.planIndexFile, JSON.stringify(planIndex, null, 2), "utf-8");
+        const raw = await readFile(this.paths.stateFile, "utf-8");
+        state = JSON.parse(raw) as AlwaysOnDiscoveryState;
       } catch (caughtError) {
-        logCaughtError("src/always-on/storage/WorkCycleStore.ts:179 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
-        // best effort
+        logCaughtError("src/always-on/storage/WorkCycleStore.ts:113 WorkCycleStore.migrateFromLegacy", caughtError, {  });
+        return undefined;
       }
-    }
+      if (state?.schemaVersion !== 1) {
+        throw new Error("Unsupported Always-On state schema; recovery is required.");
+      }
 
-    return record;
+      // Validate both inputs before committing a cycle or replacing legacy linkage.
+      const planStore = new DiscoveryPlanStore(this.paths);
+      const planIndex = await planStore.readIndex();
+
+      const ws = state?.currentWorkspace;
+      let record = ws
+        ? existing.cycles.find(cycle => cycle.createdByRunId === ws.runId && cycle.workspace.cwd === ws.cwd)
+        : existing.cycles.find(cycle => cycle.id === state.activeWorkCycleId);
+      if (!record && (!ws || !existsSync(ws.cwd) || existing.cycles.length > 0)) return undefined;
+      const workspaceCwd = record ? record.workspace.cwd : ws!.cwd;
+      const planIds = planIndex.plans.filter(plan => plan.workspace?.cwd === workspaceCwd).map(plan => plan.id);
+      if (!ws && planIds.length === 0) return undefined;
+
+      if (!record) {
+        record = {
+          id: randomUUID(),
+          projectKey: this.paths.projectKey,
+          status: "active",
+          workspace: {
+            strategy: ws!.strategy,
+            cwd: ws!.cwd,
+            metadata: { ...ws!.metadata },
+          },
+          planIds,
+          createdAt: new Date().toISOString(),
+          createdByRunId: ws!.runId,
+        };
+        existing.cycles.push(record);
+        await this.writeIndexUnlocked(existing);
+      } else {
+        const originalPlanIds = record.planIds;
+        if (planIds.some(id => !originalPlanIds.includes(id))) {
+          record.planIds = [...new Set([...originalPlanIds, ...planIds])];
+          await this.writeIndexUnlocked(existing);
+        }
+      }
+
+      // Update state.json to replace currentWorkspace with activeWorkCycleId
+      if (ws) {
+        try {
+          const rawState = await readFile(this.paths.stateFile, "utf-8");
+          const stateObj = JSON.parse(rawState);
+          if (stateObj.schemaVersion !== 1) throw new Error("Unsupported Always-On state schema; recovery is required.");
+          stateObj.activeWorkCycleId = record.id;
+          delete stateObj.currentWorkspace;
+          await writeFile(this.paths.stateFile, JSON.stringify(stateObj, null, 2), "utf-8");
+        } catch (caughtError) {
+          logCaughtError("src/always-on/storage/WorkCycleStore.ts:163 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
+          // best effort; the original cycle is reused on retry.
+        }
+      }
+
+      // Update plan records to set workCycleId
+      if (planIds.length > 0) {
+        try {
+          for (const planId of planIds) await planStore.updateStatusWithHeldStoreLock(planId, { workCycleId: record.id });
+        } catch (caughtError) {
+          logCaughtError("src/always-on/storage/WorkCycleStore.ts:179 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
+          // best effort
+        }
+      }
+
+      return record;
+    });
   }
 
   async updateStatus(
     cycleId: string,
     status: WorkCycleStatus,
     now: Date,
+    options?: { expectedStatus?: WorkCycleStatus; expectedExecutionToken?: string; executionToken?: string },
   ): Promise<WorkCycleRecord | undefined> {
-    const index = await this.readIndex();
-    const cycle = index.cycles.find((c) => c.id === cycleId);
-    if (!cycle) return undefined;
-    cycle.status = status;
-    if (status === "applied") cycle.appliedAt = now.toISOString();
-    if (status === "archived") cycle.archivedAt = now.toISOString();
-    await this.writeIndex(index);
-    return cycle;
+    return this.mutateIndex(async (index) => {
+      const cycle = index.cycles.find((c) => c.id === cycleId);
+      if (!cycle) return undefined;
+      if (options?.expectedStatus !== undefined && cycle.status !== options.expectedStatus) {
+        return undefined;
+      }
+      if (options && "expectedExecutionToken" in options && cycle.executionToken !== options.expectedExecutionToken) {
+        return undefined;
+      }
+      cycle.status = status;
+      if (options?.executionToken !== undefined) cycle.executionToken = options.executionToken;
+      if (status === "applied") cycle.appliedAt = now.toISOString();
+      if (status === "archived") cycle.archivedAt = now.toISOString();
+      await this.writeIndexUnlocked(index);
+      return cycle;
+    });
+  }
+
+  private async mutateIndex<T>(mutation: (index: WorkCycleIndex) => Promise<T>): Promise<T> {
+    const key = this.paths.cycleIndexFile;
+    const previous = cycleIndexMutationTails.get(key) ?? Promise.resolve();
+    const operation = previous.catch(() => undefined).then(() => withStoreWriteLock(this.paths.projectDir, async () => mutation(await this.readIndex())));
+    const tail = operation.then(() => undefined, () => undefined);
+    cycleIndexMutationTails.set(key, tail);
+    try { return await operation; }
+    finally { if (cycleIndexMutationTails.get(key) === tail) cycleIndexMutationTails.delete(key); }
   }
 }
 

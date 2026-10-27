@@ -49,22 +49,28 @@ export class ImAttachmentStore {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.fetchTimeoutMs);
     timeout.unref?.();
-    let response: Response;
+    let response: Response | undefined;
+    let downloaded: Buffer;
     try {
       response = await this.fetchImpl(input.url, { headers: input.headers, signal: controller.signal });
+      if (!response.ok) {
+        throw new Error(`Attachment download failed HTTP ${response.status}.`);
+      }
+
+      const contentLength = Number(response.headers.get("content-length") ?? "");
+      if (Number.isFinite(contentLength) && contentLength > this.maxBytes) {
+        throw new Error(`Attachment is ${contentLength} bytes (limit ${this.maxBytes}).`);
+      }
+
+      downloaded = Buffer.from(await response.arrayBuffer());
+    } catch (error) {
+      controller.abort();
+      try { await response?.body?.cancel(); } catch { /* Body may already be consumed or aborted. */ }
+      throw error;
     } finally {
       clearTimeout(timeout);
     }
-    if (!response.ok) {
-      throw new Error(`Attachment download failed HTTP ${response.status}.`);
-    }
-
-    const contentLength = Number(response.headers.get("content-length") ?? "");
-    if (Number.isFinite(contentLength) && contentLength > this.maxBytes) {
-      throw new Error(`Attachment is ${contentLength} bytes (limit ${this.maxBytes}).`);
-    }
-
-    let buffer = Buffer.from(await response.arrayBuffer());
+    let buffer = downloaded;
     if (input.transform) {
       buffer = Buffer.from(await input.transform(buffer));
     }

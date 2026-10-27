@@ -12,6 +12,7 @@ import { AgentRuntimeScope } from "../../../src/agent/scope/AgentRuntimeScope.js
 import { createNativeInteractionReconnectPort } from "../../../src/interaction/index.js";
 import { createAgentProjectSessionStorage } from "../../../src/session/storage/ProjectSessionStorage.js";
 import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemoryTranscriptWriter.js";
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 
 const config = {
   provider: "test",
@@ -28,7 +29,7 @@ const config = {
   },
 };
 
-const registry = { list: () => [] } as never;
+const registry = new ToolRegistry();
 
 test("the host session runtime bundle owns its fallback scope and in-memory projection", async () => {
   const resources = new AgentSessionRuntimeBundle({

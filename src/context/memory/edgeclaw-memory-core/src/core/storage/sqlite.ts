@@ -542,7 +542,14 @@ export class MemoryRepository {
       enableManifest: true,
       manifestUserEntriesProvider: () => this.listGlobalMemoryEntries(),
     });
-    this.init();
+    try {
+      this.init();
+    } catch (error) {
+      try { this.db.close(); } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "Memory initialization and close failed");
+      }
+      throw error;
+    }
   }
 
   private init(): void {
@@ -569,16 +576,17 @@ export class MemoryRepository {
   }
 
   private migratePipelineStateTable(): void {
-    const columns = this.db.prepare("PRAGMA table_info(pipeline_state)").all() as DbRow[];
-    const columnNames = new Set(
-      columns
-        .map((column) => String(column.name ?? "").trim())
-        .filter(Boolean),
-    );
-    if (columnNames.has("state_json") && !columnNames.has("state_value")) return;
-    if (!columnNames.has("state_json") && !columnNames.has("state_value")) return;
-    this.db.exec(`
-      CREATE TABLE IF NOT EXISTS pipeline_state_v2 (
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const columns = this.db.prepare("PRAGMA table_info(pipeline_state)").all() as DbRow[];
+      const columnNames = new Set(columns.map(column => String(column.name ?? "").trim()).filter(Boolean));
+      if (!columnNames.has("state_value")) {
+        this.db.exec("COMMIT");
+        return;
+      }
+      const stateExpression = columnNames.has("state_json") ? "COALESCE(state_json, state_value)" : "state_value";
+      this.db.exec(`
+      CREATE TABLE pipeline_state_v2 (
         state_key TEXT PRIMARY KEY,
         state_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -586,12 +594,17 @@ export class MemoryRepository {
       INSERT INTO pipeline_state_v2 (state_key, state_json, updated_at)
       SELECT
         state_key,
-        COALESCE(state_json, state_value),
+        ${stateExpression},
         updated_at
       FROM pipeline_state;
       DROP TABLE pipeline_state;
       ALTER TABLE pipeline_state_v2 RENAME TO pipeline_state;
-    `);
+      `);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   close(): void {

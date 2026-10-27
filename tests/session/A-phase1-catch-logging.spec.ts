@@ -99,6 +99,8 @@ test("error codes and names do not downgrade unexpected persistence or cleanup f
 test("file history eviction emits one safe warning and survives a failed warning sink", async () => {
   const warnings: string[] = [];
   for (const [code, sinkThrows] of [["ENOENT", false], ["EIO", true]] as const) {
+    const directory = await mkdtemp(join(tmpdir(), "pilotdeck-file-history-"));
+    const filePath = join(directory, "tracked.txt");
     const history = new FileHistoryStore({
       backupDir: "/unused", maxSnapshots: 1,
       backupStorage: {
@@ -111,16 +113,19 @@ test("file history eviction emits one safe warning and survives a failed warning
         if (sinkThrows) throw new Error("warning sink unavailable");
       },
     });
-    await history.makeSnapshot("old");
-    history.getState().snapshots[0]!.trackedFileBackups["/unused"] = {
-      backupFileName: "old-backup", version: 1, mode: 0o644, backupTime: new Date(),
-    };
-    const stderr = process.stderr.write;
-    process.stderr.write = ((chunk: unknown) => { warnings.push(String(chunk)); return true; }) as typeof stderr;
     try {
-      await history.makeSnapshot("new");
+      await writeFile(filePath, "before");
+      await history.trackEdit(filePath, "old");
+      await writeFile(filePath, "after");
+      const stderr = process.stderr.write;
+      process.stderr.write = ((chunk: unknown) => { warnings.push(String(chunk)); return true; }) as typeof stderr;
+      try {
+        await history.makeSnapshot("new");
+      } finally {
+        process.stderr.write = stderr;
+      }
     } finally {
-      process.stderr.write = stderr;
+      await rm(directory, { recursive: true, force: true });
     }
     assert.deepEqual(history.getState().snapshots.map(snapshot => snapshot.messageId), ["new"]);
   }

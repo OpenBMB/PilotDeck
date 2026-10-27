@@ -1,6 +1,10 @@
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { domainModuleAssembly } from "../../agent/runtime/DomainModuleAssembly.js";
+import { bindDomainGatewayAssembly, combineDomainModuleAssemblySnapshots, domainModuleAssemblySnapshot,
+  type DomainDependency, type DomainModuleAssemblySnapshot } from "../../agent/runtime/DomainModuleAssembly.js";
+import { validateModuleAssembly } from "../../composition/moduleAssembly.js";
+import { bindNativeAutomationStorageAssembly } from '../../always-on/runtime/NativeAutomationStorageAssembly.js';
 import { RuntimeObservation, type RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { resolve } from "node:path";
 import {
@@ -46,6 +50,7 @@ export type CronRuntimeLogger = {
 };
 
 export type CreateCronRuntimeOptions = {
+  moduleAssembly?: DomainModuleAssemblySnapshot;
   entityObservationSink?: RuntimeObservationSink;
   config: CronConfig;
   pilotHome: string;
@@ -73,6 +78,9 @@ const STDERR_LOGGER: CronRuntimeLogger = {
 /** Native project-scoped provider for CronControlPort plus scheduler ownership. */
 export class CronRuntime implements CronControlPort {
   readonly moduleAssembly;
+  private readonly assemblyDependencies: readonly DomainDependency[];
+  private readonly storageAssembly: DomainModuleAssemblySnapshot;
+  private gatewayAssembly?: DomainModuleAssemblySnapshot;
   readonly config: CronConfig;
   readonly projectKey: string;
   readonly paths: CronPaths;
@@ -87,20 +95,24 @@ export class CronRuntime implements CronControlPort {
   private readonly sessionOverrides: SessionConfigOverrides;
   private readonly tools: PilotDeckToolDefinition[];
   private readonly activeRuns = new Map<string, CronActiveRun>();
+  private readonly pendingControls = new Set<Promise<unknown>>();
   private readonly sharedActiveRunCount?: () => number;
   private agentGateway?: CronAgentGatewayPort;
   private fire?: CronFire;
   private scheduler?: CronScheduler;
+  private starting?: Promise<void>;
+  private started = false;
   private stopping = false;
   private stopPromise?: Promise<void>;
   private readonly entityObservationSink?: RuntimeObservationSink;
 
   constructor(options: CreateCronRuntimeOptions) {
     const provider = options.cronStorageProvider ?? createNativeCronProjectStorageProvider();
-    this.moduleAssembly = domainModuleAssembly({ moduleId: "CronControlPort", implementation: this, scope: { kind: "project", id: resolve(options.projectKey) }, methods: ["createTask", "updateTask", "deleteTask", "stopTask", "start", "stop"],
-      dependencies: options.store ? [{ port: "CronTaskStorePort", value: options.store, methods: ["listTasks", "putTask", "updateTask", "deleteTask", "appendRun", "listRuns", "appendRunEvent"] }] : [{ port: "CronProjectStorageProvider", value: provider, methods: ["create"] }],
-      state: [{ entity: "cron.task", field: "schedule and status", kind: "authority", source: "CronTaskStorePort", revision: "task revision", persistenceOwner: "project storage provider" }], entities: ["cron.task", "cron.run"],
-      lifecycle: { activate: "bindAgentGateway then start", ready: "recover interrupted runs", stopAccepting: "stop sets stopping and closes fire", drain: "scheduler stop then original fire promises", dispose: "close task sessions after drain", rollback: "storage provider owns partial acquisition" } });
+    const producers = combineDomainModuleAssemblySnapshots([
+      ...(options.moduleAssembly ? [options.moduleAssembly] : []),
+      ...(!options.store && provider.getModuleAssemblySnapshot ? [provider.getModuleAssemblySnapshot()] : []),
+    ]);
+    if (!options.store && typeof provider.create !== "function") throw new TypeError("CronProjectStorageProvider requires method create.");
     this.entityObservationSink = options.entityObservationSink;
     this.config = options.config;
     this.projectKey = resolve(options.projectKey);
@@ -115,6 +127,27 @@ export class CronRuntime implements CronControlPort {
         });
     this.paths = storage.paths;
     this.store = storage.taskStore;
+    this.assemblyDependencies = [...(options.store ? [] : [{ port: "CronProjectStorageProvider", value: provider, methods: ["create"] }]),
+      { port: "CronTaskStorePort", value: this.store, methods: ["listTasks", "putTask", "updateTask", "deleteTask", "appendRun", "listRuns", "appendRunEvent"] }];
+    const assembly = domainModuleAssembly({ moduleId: "CronControlPort", implementation: this, scope: { kind: "project", id: this.projectKey }, methods: ["createTask", "listTasks", "updateTask", "deleteTask", "stopTask", "runTaskNow", "start", "stop"],
+      dependencies: this.assemblyDependencies,
+      state: [{ entity: "cron.task", field: "schedule and status", kind: "authority", source: "CronTaskStorePort", revision: "task revision", persistenceOwner: "project storage provider" }], entities: ["cron.task", "cron.run"],
+      lifecycle: { activate: "bindAgentGateway then start", ready: "recover interrupted runs", stopAccepting: "stop sets stopping and closes fire", drain: "scheduler stop then original fire promises", dispose: "close task sessions after drain", rollback: "storage provider owns partial acquisition" } });
+    const selectedStore = assembly.find(record => record.contract === "CronTaskStorePort")!;
+    const hasExecutionLock = typeof this.store.withTaskExecutionLock === "function";
+    this.moduleAssembly = validateModuleAssembly(assembly.map(record => record === selectedStore ? {
+      ...record, provides: record.provides.map(port => ({ ...port,
+        methods: [...port.methods, ...(hasExecutionLock ? ["withTaskExecutionLock"] : [])],
+        capabilities: hasExecutionLock ? ["withTaskExecutionLock"] : [],
+      })),
+    } : record.moduleId === "CronControlPort" ? { ...record, optionalCapabilities: [{
+      providerId: selectedStore.instanceId, port: "CronTaskStorePort", capability: "withTaskExecutionLock",
+      defaultBehavior: "Without execution ownership locking, local execution continues but running tasks are retained on cleanup and startup recovery cannot establish cross-process ownership. No multiwriter execution guarantee.",
+    }] } : record));
+    this.storageAssembly = bindNativeAutomationStorageAssembly(domainModuleAssemblySnapshot(this.moduleAssembly, this, this.assemblyDependencies),
+      [producers,
+        ...('moduleAssembly' in storage && storage.moduleAssembly ? [storage.moduleAssembly] : [])]);
+    this.moduleAssembly = this.storageAssembly.records;
     this.now = options.now ?? (() => new Date());
     this.uuid = options.uuid ?? randomUUID;
     this.logger = options.logger ?? STDERR_LOGGER;
@@ -131,13 +164,22 @@ export class CronRuntime implements CronControlPort {
     return [...this.tools];
   }
 
-  bindAgentGateway(agentGateway: CronAgentGatewayPort): void {
-    domainModuleAssembly({ moduleId: "CronAgentGatewayBinding", implementation: this, scope: { kind: "project", id: this.projectKey }, methods: ["bindAgentGateway"],
+  getModuleAssemblySnapshot(): DomainModuleAssemblySnapshot {
+    return combineDomainModuleAssemblySnapshots([this.storageAssembly,
+      ...(this.gatewayAssembly ? [this.gatewayAssembly] : [])]);
+  }
+
+  bindAgentGateway(agentGateway: CronAgentGatewayPort, binding?: { moduleAssembly?: DomainModuleAssemblySnapshot }): void {
+    const records = domainModuleAssembly({ moduleId: "CronAgentGatewayBinding", implementation: this, scope: { kind: "project", id: this.projectKey }, methods: ["bindAgentGateway"],
       dependencies: [{ port: "CronAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }], state: [], entities: [],
       lifecycle: { activate: "bind once", ready: "gateway methods validated before fire/scheduler", stopAccepting: "runtime.stop", drain: "fire.drain", dispose: "gateway remains borrowed", rollback: "no assignment before validation" } });
     if (this.agentGateway) {
       throw new Error("CronRuntime.bindAgentGateway already called.");
     }
+    const gatewayAssembly = bindDomainGatewayAssembly(records, this,
+      { port: "CronAgentGatewayPort", value: agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] }, binding?.moduleAssembly);
+    combineDomainModuleAssemblySnapshots([this.getModuleAssemblySnapshot(), gatewayAssembly]);
+    this.gatewayAssembly = gatewayAssembly;
     this.agentGateway = agentGateway;
     this.fire = new CronFire({
       entityObservationSink: this.entityObservationSink,
@@ -188,7 +230,7 @@ export class CronRuntime implements CronControlPort {
       uuid: this.uuid,
       now: this.now,
       logger: this.logger,
-      activeRunCount: () => this.sharedActiveRunCount?.() ?? this.activeRuns.size,
+      activeRunCount: () => this.sharedActiveRunCount?.() ?? this.getPendingRunCount(),
     });
   }
 
@@ -197,8 +239,19 @@ export class CronRuntime implements CronControlPort {
     this.bindAgentGateway(agentGateway);
   }
 
-  async start(): Promise<void> {
-    if (this.stopping) throw new Error("Cron runtime is draining.");
+  start(): Promise<void> {
+    if (this.stopping) return Promise.reject(new Error("Cron runtime is draining."));
+    if (this.starting) return this.starting;
+    if (this.started) return Promise.resolve();
+    this.starting = Promise.resolve().then(() => this.initialize()).finally(() => {
+      this.starting = undefined;
+    });
+    return this.starting;
+  }
+
+  private async initialize(): Promise<void> {
+    this.assertAccepting();
+    this.getModuleAssemblySnapshot();
     if (!this.config.enabled) {
       this.logger.info("cron disabled in config; runtime is a no-op.");
       return;
@@ -207,9 +260,14 @@ export class CronRuntime implements CronControlPort {
       throw new Error("CronRuntime.start called before bindGateway.");
     }
     await this.migrateLegacyTaskSessions();
+    this.assertAccepting();
     await this.recoverInterruptedRuns();
+    this.assertAccepting();
     await this.prepareTaskSessions();
+    this.assertAccepting();
     await this.scheduler.start();
+    this.assertAccepting();
+    this.started = true;
     this.logger.info("cron runtime started", { projectKey: this.projectKey });
   }
 
@@ -222,7 +280,15 @@ export class CronRuntime implements CronControlPort {
   }
 
   private async finishStop(): Promise<void> {
-    const schedulerStop = this.scheduler?.stop();
+    const failures: unknown[] = [];
+    const settle = async (operation: () => unknown): Promise<void> => {
+      try {
+        await operation();
+      } catch (error) {
+        failures.push(error);
+      }
+    };
+    const schedulerStop = settle(() => this.scheduler?.stop());
     if (this.agentGateway) {
       const activeRuns = [...this.activeRuns.values()];
       for (const active of activeRuns) {
@@ -230,24 +296,49 @@ export class CronRuntime implements CronControlPort {
       }
       await Promise.all(
         activeRuns.map((active) =>
-          this.agentGateway!
-            .abortTurn({ sessionKey: active.sessionKey, runId: active.runId, reason: "system:cron_shutdown" })
+          Promise.resolve().then(() => this.agentGateway!
+            .abortTurn({ sessionKey: active.sessionKey, runId: active.runId, reason: "system:cron_shutdown" }))
             .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:206 CronRuntime.stop", caughtError, {  }, { logger: this.logger }); return undefined; }),
         ),
       );
     }
     await schedulerStop;
-    await this.fire?.drain();
-    const tasks = await this.store.listTasks();
-    await Promise.all(tasks.map((task) => this.releaseTaskSession(task)));
+    await settle(() => this.fire?.drain());
+    await this.starting?.catch(() => undefined);
+    await Promise.allSettled([...this.pendingControls]);
+    await settle(async () => {
+      const tasks = await this.store.listTasks();
+      const releases = await Promise.allSettled(tasks.map((task) => this.withTaskExecutionLock(task.taskId, async () => {
+        const current = (await this.store.listTasks()).find(current => current.taskId === task.taskId);
+        // The native execution lock excludes live owners even if terminal persistence failed.
+        if (current && (current.status !== "running" || this.store.withTaskExecutionLock)) {
+          await this.releaseTaskSession(current);
+        }
+      })));
+      for (const result of releases) {
+        if (result.status === "rejected") failures.push(result.reason);
+      }
+    });
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, "Cron runtime shutdown failed.");
   }
 
   getActiveRunCount(): number {
     return this.activeRuns.size;
   }
 
-  async createTask(input: CronCreateInput): Promise<CronCreateResult> {
-    return this.createTaskAt(input, this.now());
+  getPendingRunCount(): number {
+    return this.fire?.getPendingRunCount() ?? 0;
+  }
+
+  createTask(input: CronCreateInput): Promise<CronCreateResult> {
+    if (this.stopping) return Promise.reject(new Error("Cron runtime is draining or stopped."));
+    try {
+      const command = structuredClone(input);
+      return this.trackControl(() => this.createTaskAt(command, this.now()));
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
   private async createTaskAt(input: CronCreateInput, now: Date): Promise<CronCreateResult> {
@@ -297,32 +388,47 @@ export class CronRuntime implements CronControlPort {
       await this.releaseTaskSession(task);
       throw error;
     }
-    this.telemetry?.trackFeatureLoopStage({
-      module: "cron_job",
-      loopStage: "module_event",
-      outcome: "success",
-      sessionId: sessionKey,
-      metadata: {
-        phase: "task_created",
-        taskId,
-        scheduleType: schedule.type,
-      },
-    });
+    try {
+      this.telemetry?.trackFeatureLoopStage({
+        module: "cron_job",
+        loopStage: "module_event",
+        outcome: "success",
+        sessionId: sessionKey,
+        metadata: {
+          phase: "task_created",
+          taskId,
+          scheduleType: schedule.type,
+        },
+      });
+    } catch (error) {
+      logCaughtError("cron.task-created-observer", error, { taskId, sessionKey }, { logger: this.logger });
+    }
     this.scheduler?.poke();
     this.observeTask(task, "created");
     return { task };
   }
 
   async listTasks(input: CronListInput = {}): Promise<CronListResult> {
+    const { includeHistory, limit } = input;
     const tasks = await this.store.listTasks();
     const result: CronListResult = { tasks };
-    if (input.includeHistory) {
-      result.recentRuns = await this.store.listRuns(input.limit ?? 50);
+    if (includeHistory) {
+      result.recentRuns = await this.store.listRuns(limit ?? 50);
     }
     return result;
   }
 
-  async updateTask(input: CronUpdateInput): Promise<CronUpdateResult> {
+  updateTask(input: CronUpdateInput): Promise<CronUpdateResult> {
+    if (this.stopping) return Promise.reject(new Error("Cron runtime is draining or stopped."));
+    try {
+      const command = structuredClone(input);
+      return this.trackControl(() => this.updateTaskInternal(command));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  private async updateTaskInternal(input: CronUpdateInput): Promise<CronUpdateResult> {
     this.assertAccepting();
     if (!this.config.enabled) {
       throw new Error("Cron is disabled. Enable it in pilotdeck.yaml to update tasks.");
@@ -387,10 +493,21 @@ export class CronRuntime implements CronControlPort {
     return { updated: true, task: updated };
   }
 
-  async deleteTask(input: CronDeleteInput): Promise<CronDeleteResult> {
+  deleteTask(input: CronDeleteInput): Promise<CronDeleteResult> {
+    if (this.stopping) return Promise.reject(new Error("Cron runtime is draining or stopped."));
+    try {
+      const command = { taskId: input.taskId, projectKey: input.projectKey, stopRunning: input.stopRunning };
+      return this.trackControl(() => this.deleteTaskInternal(command));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  private async deleteTaskInternal(input: CronDeleteInput): Promise<CronDeleteResult> {
+    this.assertAccepting();
     let stoppedRunId: string | undefined;
     if (input.stopRunning) {
-      const stopped = await this.stopTask({ taskId: input.taskId });
+      const stopped = await this.stopTaskInternal({ taskId: input.taskId });
       stoppedRunId = stopped.runId;
     }
     const deleted = await this.store.deleteTask(input.taskId);
@@ -401,7 +518,18 @@ export class CronRuntime implements CronControlPort {
     return { deleted, stoppedRunId };
   }
 
-  async stopTask(input: CronStopInput): Promise<CronStopResult> {
+  stopTask(input: CronStopInput): Promise<CronStopResult> {
+    if (this.stopping) return Promise.reject(new Error("Cron runtime is draining or stopped."));
+    try {
+      const command = { taskId: input.taskId, runId: input.runId, projectKey: input.projectKey };
+      return this.trackControl(() => this.stopTaskInternal(command));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  private async stopTaskInternal(input: CronStopInput): Promise<CronStopResult> {
+    this.assertAccepting();
     const active = this.findActiveRun(input);
     if (!active || !this.agentGateway) {
       return { stopped: false, taskId: input.taskId, runId: input.runId };
@@ -422,7 +550,17 @@ export class CronRuntime implements CronControlPort {
     };
   }
 
-  async runTaskNow(input: CronRunNowInput): Promise<CronRunNowResult> {
+  runTaskNow(input: CronRunNowInput): Promise<CronRunNowResult> {
+    if (this.stopping) return Promise.reject(new Error("Cron runtime is draining or stopped."));
+    try {
+      const command = { taskId: input.taskId, projectKey: input.projectKey };
+      return this.trackControl(() => this.runTaskNowInternal(command));
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  private async runTaskNowInternal(input: CronRunNowInput): Promise<CronRunNowResult> {
     this.assertAccepting();
     const tasks = await this.store.listTasks();
     const task = tasks.find((t) => t.taskId === input.taskId);
@@ -443,6 +581,7 @@ export class CronRuntime implements CronControlPort {
 
   runTickOnce(): Promise<void> {
     this.assertAccepting();
+    if (!this.config.enabled) return Promise.resolve();
     if (!this.scheduler) {
       throw new Error("CronRuntime.runTickOnce called before bindGateway.");
     }
@@ -455,6 +594,14 @@ export class CronRuntime implements CronControlPort {
 
   private assertAccepting(): void {
     if (this.stopping) throw new Error("Cron runtime is draining or stopped.");
+  }
+
+  private trackControl<T>(action: () => Promise<T>): Promise<T> {
+    if (this.stopping) return Promise.reject(new Error("Cron runtime is draining or stopped."));
+    const pending = Promise.resolve().then(action);
+    this.pendingControls.add(pending);
+    void pending.then(() => this.pendingControls.delete(pending), () => this.pendingControls.delete(pending));
+    return pending;
   }
 
   private observeTask(task: CronTask, action: string): void {
@@ -498,17 +645,21 @@ export class CronRuntime implements CronControlPort {
       if (task.sessionKey === nextSessionKey && task.channelKey === "cron") {
         continue;
       }
-      migratedCount += 1;
-      this.sessionOverrides.delete(task.sessionKey);
-      await this.agentGateway
-        ?.closeSession({ sessionKey: task.sessionKey, reason: "cron/legacy-session-migrated" })
-        .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:452 CronRuntime.migrateLegacyTaskSessions", caughtError, { sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.logger }); return undefined; });
-      await this.store.putTask({
-        ...task,
-        sessionKey: nextSessionKey,
-        channelKey: "cron",
-        revision: (task.revision ?? 0) + 1,
-        updatedAt: this.now().toISOString(),
+      await this.withTaskExecutionLock(task.taskId, async () => {
+        let prior: CronTask | undefined;
+        await this.store.updateTask(task.taskId, current => {
+          if (current.status === "running"
+            || (current.sessionKey === nextSessionKey && current.channelKey === "cron")) return current;
+          prior = current;
+          return { ...current, sessionKey: nextSessionKey, channelKey: "cron",
+            revision: (current.revision ?? 0) + 1, updatedAt: this.now().toISOString() };
+        });
+        if (!prior) return;
+        migratedCount += 1;
+        this.sessionOverrides.delete(prior.sessionKey);
+        await this.agentGateway
+          ?.closeSession({ sessionKey: prior.sessionKey, reason: "cron/legacy-session-migrated" })
+          .catch((caughtError: unknown) => { logCaughtError("cron.legacy-session-close", caughtError, { taskId: task.taskId }, { logger: this.logger }); });
       });
     }
     if (migratedCount > 0) {
@@ -528,10 +679,15 @@ export class CronRuntime implements CronControlPort {
   private async prepareTaskSessions(): Promise<void> {
     const tasks = await this.store.listTasks();
     for (const task of tasks) {
-      this.registerTaskSession(task);
-      await this.agentGateway
-        ?.closeSession({ sessionKey: task.sessionKey, reason: "cron/unattended-policy-refresh" })
-        .catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronRuntime.ts:481 CronRuntime.prepareTaskSessions", caughtError, { sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.logger }); return undefined; });
+      this.assertAccepting();
+      await this.withTaskExecutionLock(task.taskId, async () => {
+        const current = (await this.store.listTasks()).find(current => current.taskId === task.taskId);
+        if (!current || current.status === "running") return;
+        this.registerTaskSession(current);
+        await this.agentGateway
+          ?.closeSession({ sessionKey: current.sessionKey, reason: "cron/unattended-policy-refresh" })
+          .catch((caughtError: unknown) => { logCaughtError("cron.prepare-task-session", caughtError, { taskId: task.taskId }, { logger: this.logger }); });
+      });
     }
   }
 
@@ -553,62 +709,70 @@ export class CronRuntime implements CronControlPort {
   private async recoverInterruptedRuns(): Promise<void> {
     const now = this.now();
     const tasks = await this.store.listTasks();
-    const terminalRunIds = new Set(
-      (await this.store.listRuns(Number.MAX_SAFE_INTEGER))
-        .filter((run) => run.finishedAt && run.outcome)
-        .map((run) => run.runId),
-    );
     let recoveredCount = 0;
 
-    for (const task of tasks) {
-      if (task.status !== "running") continue;
-      recoveredCount += 1;
-      if (task.lastRunId && !terminalRunIds.has(task.lastRunId)) {
-        const startedAt = Number.isNaN(new Date(task.updatedAt).getTime())
-          ? now.toISOString()
-          : task.updatedAt;
-        await this.store.appendRun({
-          schemaVersion: 1,
-          runId: task.lastRunId,
-          taskId: task.taskId,
-          sessionKey: task.sessionKey,
-          projectKey: task.projectKey,
-          startedAt,
-          finishedAt: now.toISOString(),
-          outcome: "result_unknown",
-          error: {
-            code: "cron_run_interrupted",
-            message: "Cron run was interrupted before the runtime restarted.",
-          },
-        });
-      }
+    for (const snapshot of tasks) {
+      if (snapshot.status !== "running") continue;
+      await this.withTaskExecutionLock(snapshot.taskId, async () => {
+        const task = (await this.store.listTasks()).find(task => task.taskId === snapshot.taskId);
+        if (!task || task.status !== "running") return;
+        recoveredCount += 1;
+        const terminalRun = (await this.store.listRuns(Number.MAX_SAFE_INTEGER))
+          .find(run => run.runId === task.lastRunId && run.finishedAt && run.outcome);
+        if (task.lastRunId && !terminalRun) {
+          const startedAt = Number.isNaN(new Date(task.updatedAt).getTime())
+            ? now.toISOString()
+            : task.updatedAt;
+          await this.store.appendRun({
+            schemaVersion: 1,
+            runId: task.lastRunId,
+            taskId: task.taskId,
+            sessionKey: task.sessionKey,
+            projectKey: task.projectKey,
+            startedAt,
+            finishedAt: now.toISOString(),
+            outcome: "result_unknown",
+            error: {
+              code: "cron_run_interrupted",
+              message: "Cron run was interrupted before the runtime restarted.",
+            },
+          });
+        }
 
-      const prior = (await this.store.listRuns(Number.MAX_SAFE_INTEGER)).find(run => run.runId === task.lastRunId);
-      if (!prior || prior.outcome === "result_unknown") {
-        await this.store.putTask({ ...task, status: "result_unknown", updatedAt: now.toISOString() });
-        continue;
-      }
-      if (task.schedule.type === "once") {
-        await this.store.deleteTask(task.taskId);
-        await this.releaseTaskSession(task);
-        continue;
-      }
+        const prior = (await this.store.listRuns(Number.MAX_SAFE_INTEGER)).find(run => run.runId === task.lastRunId);
+        if (!prior || prior.outcome === "result_unknown") {
+          await this.store.updateTask(task.taskId, current => matchesRecoverySnapshot(current, task)
+            ? { ...current, status: "result_unknown", updatedAt: now.toISOString() }
+            : current);
+          return;
+        }
+        if (task.schedule.type === "once") {
+          let deleted = false;
+          await this.store.updateTask(task.taskId, current => {
+            if (!matchesRecoverySnapshot(current, task)) return current;
+            deleted = true;
+            return undefined;
+          });
+          if (deleted) await this.releaseTaskSession(task);
+          return;
+        }
 
-      const timezone = resolveCronTimezone(
-        task.schedule.timezone,
-        task.timezone,
-        this.config.timezone,
-      );
-      const schedule = { ...task.schedule, timezone };
-      await this.store.putTask({
-        ...task,
-        schedule,
-        timezone,
-        status: "scheduled",
-        nextRunAt: computeNextRunAt(schedule, now, timezone)?.toISOString(),
-        revision: (task.revision ?? 0) + 1,
-        scheduleComputationVersion: CRON_SCHEDULE_COMPUTATION_VERSION,
-        updatedAt: now.toISOString(),
+        const timezone = resolveCronTimezone(
+          task.schedule.timezone,
+          task.timezone,
+          this.config.timezone,
+        );
+        const schedule = { ...task.schedule, timezone };
+        await this.store.updateTask(task.taskId, current => matchesRecoverySnapshot(current, task) ? {
+          ...current,
+          schedule,
+          timezone,
+          status: "scheduled",
+          nextRunAt: computeNextRunAt(schedule, now, timezone)?.toISOString(),
+          revision: (task.revision ?? 0) + 1,
+          scheduleComputationVersion: CRON_SCHEDULE_COMPUTATION_VERSION,
+          updatedAt: now.toISOString(),
+        } : current);
       });
     }
 
@@ -616,6 +780,19 @@ export class CronRuntime implements CronControlPort {
       this.logger.warn("cron runtime recovered interrupted runs", { recoveredCount });
     }
   }
+
+  private async withTaskExecutionLock(taskId: string, operation: () => Promise<void>): Promise<void> {
+    if (this.store.withTaskExecutionLock) {
+      await this.store.withTaskExecutionLock(taskId, operation);
+    } else {
+      await operation();
+    }
+  }
+}
+
+function matchesRecoverySnapshot(current: CronTask, snapshot: CronTask): boolean {
+  return current.status === "running" && current.lastRunId === snapshot.lastRunId
+    && (current.revision ?? 0) === (snapshot.revision ?? 0);
 }
 
 export function createCronRuntime(options: CreateCronRuntimeOptions): CronRuntime {
@@ -635,6 +812,9 @@ function normalizeSchedule(input: CronScheduleInput, configTimezone: string, now
       throw new Error("Cron delay schedule must use a positive finite amount.");
     }
     return { type: "once", runAt: runAt.toISOString() };
+  }
+  if (input.schedule.type !== "cron") {
+    throw new Error("Unsupported Cron schedule type.");
   }
   const requestedTimezone = input.schedule.timezone ?? input.timezone;
   if (requestedTimezone && !isValidCronTimezone(requestedTimezone)) {

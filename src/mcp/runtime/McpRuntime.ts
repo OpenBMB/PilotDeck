@@ -13,6 +13,8 @@ import { logCatch } from "../../tool/catchLogging.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { randomUUID } from "node:crypto";
 import { validateModuleAssembly, type ModuleAssemblyRecord, type ModuleAssemblyScope } from "../../composition/moduleAssembly.js";
+import { combineModuleAssemblyAssociations, validateModuleAssemblyAssociation, type ModuleAssemblyAssociation } from "../../cli/ModuleAssemblyAssociation.js";
+import type { PilotDeckToolDefinition } from "../../tool/protocol/types.js";
 import type {
   PilotDeckMcpClientStatusEntry,
   PilotDeckMcpServerInstructions,
@@ -39,22 +41,46 @@ export class McpRuntime implements McpRuntimePort {
   private readonly clients = new Map<string, McpClient>();
   private readonly options: Required<Pick<McpRuntimeOptions, "connectConcurrency">> &
     Pick<McpRuntimeOptions, "clientOptions">;
+  private assemblySnapshot: ModuleAssemblyAssociation;
+  private readonly assemblyRecord: ModuleAssemblyRecord;
+  private assemblyRetired = false;
 
   constructor(
     public readonly servers: PilotDeckMcpServerSpec[],
     options: McpRuntimeOptions = {},
   ) {
-    mcpRuntimeAssemblyRecords(servers, this.observation?.correlation.sessionId && this.observation.correlation.sessionId !== "$project"
+    const scope: ModuleAssemblyScope = this.observation?.correlation.sessionId && this.observation.correlation.sessionId !== "$project"
       ? { kind: "session", id: this.observation.correlation.sessionId }
       : this.observation?.correlation.projectId ? { kind: "project", id: this.observation.correlation.projectId }
-        : { kind: "process", id: "standalone" });
+        : { kind: "process", id: "standalone" };
+    const clientRecords = mcpRuntimeAssemblyRecords(servers, scope);
+    this.assemblyRecord = validateModuleAssembly([{ ...mcpPortAssemblyRecords(scope, "McpRuntime")[0]!,
+      instanceId: `mcp-runtime:${randomUUID()}` }])[0]!;
     this.options = {
       connectConcurrency: options.connectConcurrency ?? 5,
       clientOptions: options.clientOptions,
     };
-    for (const spec of servers) {
-      this.clients.set(spec.id, new McpClient(spec, this.options.clientOptions));
+    const bindings: ModuleAssemblyAssociation["bindings"][number][] = [{ value: this, record: this.assemblyRecord }];
+    for (const [index, spec] of servers.entries()) {
+      const client = new McpClient(spec, this.options.clientOptions);
+      this.clients.set(spec.id, client);
+      const record = validateModuleAssembly([{ ...clientRecords[index]!,
+        instanceId: `${this.assemblyRecord.instanceId}/client:${spec.id}` }])[0]!;
+      bindings.push({ value: client, record });
     }
+    this.assemblySnapshot = validateModuleAssemblyAssociation({ records: bindings.map(binding => binding.record), bindings,
+      ownership: bindings.slice(1).map(binding => ({ owner: this.assemblyRecord, member: binding.record })) });
+  }
+
+  getModuleAssemblySnapshot(): ModuleAssemblyAssociation {
+    return this.assemblySnapshot;
+  }
+
+  /** Called only with executable definitions selected by the original bridge consumer. */
+  retainToolDefinitions(definitions: readonly PilotDeckToolDefinition[]): ModuleAssemblyAssociation {
+    if (this.assemblyRetired) throw new Error("Cannot retain MCP definitions after successful runtime retirement.");
+    this.assemblySnapshot = retainMcpToolDefinitionAssociations(this.assemblySnapshot, this.assemblyRecord, definitions);
+    return this.assemblySnapshot;
   }
 
   /** Start each client. Errors are captured per server (do not abort the rest). */
@@ -138,6 +164,8 @@ export class McpRuntime implements McpRuntimePort {
     const results = await Promise.allSettled([...this.clients.values()].map((c) => c.close()));
     const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map(result => result.reason);
     if (errors.length) throw new AggregateError(errors, "Failed to stop MCP clients.");
+    this.assemblySnapshot = validateModuleAssemblyAssociation({ records: [], bindings: [] });
+    this.assemblyRetired = true;
   }
 
   /** Aggregate every advertised tool across every client. */
@@ -209,6 +237,30 @@ export class McpRuntime implements McpRuntimePort {
       status: c.getStatus(),
     }));
   }
+}
+
+/** Retains actual bridge objects; discovery tool specs have no execute method and are refused. */
+export function retainMcpToolDefinitionAssociations(
+  snapshot: ModuleAssemblyAssociation, owner: ModuleAssemblyRecord, definitions: readonly PilotDeckToolDefinition[],
+): ModuleAssemblyAssociation {
+  if (!snapshot.records.includes(owner)) throw new TypeError("MCP definition owner must retain its original producer record.");
+  const additions = [...new Set(definitions)].filter(definition => !snapshot.bindings.some(binding => binding.value === definition));
+  if (!additions.length) return snapshot;
+  const records = validateModuleAssembly(additions.map(definition => {
+    if (typeof definition.execute !== "function") throw new TypeError("MCP executable definition requires execute.");
+    return { ...owner, moduleId: "mcp-tool-definition", instanceId: `mcp-tool-definition:${randomUUID()}`,
+      contract: "host.mcp-tool-definition", implementationId: "PluginToToolBridge", owner: "Original MCP bridge consumer",
+      provides: [{ port: "mcp-tool-definition", version: "1", methods: ["execute"], capabilities: [] }], requires: [],
+      requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
+      state: [{ entity: "mcp.tool-definition", field: "selected-executable", kind: "ephemeral" as const,
+        source: "Original selected bridge definition", revision: "Original runtime generation",
+        persistenceOwner: "Remote MCP server owns effects; metadata adds no authority or disposer" }],
+      observation: { tracking: "incomplete" as const, producer: "PluginToToolBridge", entities: [],
+        queryScope: "Original selected runtime scope", gaps: "Executable identity does not confirm dispatch or remote effects." } };
+  }));
+  return combineModuleAssemblyAssociations([snapshot, { records,
+    bindings: additions.map((value, index) => ({ value, record: records[index]! })),
+    ownership: records.map(member => ({ owner, member })) }]);
 }
 
 export function mcpRuntimeAssemblyRecords(servers: readonly PilotDeckMcpServerSpec[], scope: ModuleAssemblyScope): readonly ModuleAssemblyRecord[] {

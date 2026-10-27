@@ -2,11 +2,15 @@ import { logCaughtError } from "../composition/catchLogging.js";
 import { RuntimeEntityStore } from "../agent/runtime/observation/EntityTracking.js";
 import { validatePortAssembly } from "../composition/portAssembly.js";
 import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
-import { createStoredRuntimeObservation } from "../agent/runtime/observation/TraceStore.js";
+import { createRuntimeTraceEntitySource, createStoredRuntimeObservation } from "../agent/runtime/observation/TraceStore.js";
 import { createEntityQuery, type EntityQueryAuthorizer } from "../composition/entityQuery.js";
 import { createSessionEntitySource } from "../session/events/SessionEntitySource.js";
 import { FileHistoryStore } from "../session/filesystem/FileHistoryStore.js";
 import { createModelStatsEntitySource } from "../router/stats/ModelStatsEntitySource.js";
+import { createCronEntitySource } from "../cron/storage/CronEntitySource.js";
+import { resolveCronPaths } from "../cron/storage/CronPaths.js";
+import { createAlwaysOnEntitySource } from "../always-on/storage/AlwaysOnEntitySource.js";
+import { resolveAlwaysOnPaths } from "../always-on/storage/AlwaysOnPaths.js";
 import { SessionExecutionTracking } from "../sandbox/SessionExecutionTracking.js";
 import { randomUUID } from "node:crypto";
 import { SopExecutionClient } from "../sop/execution/SopExecutionClient.js";
@@ -44,6 +48,9 @@ import {
 } from "../sop/staffdeck/index.js";
 import { createActiveRuntimeModelPorts } from "../composition/activeRuntimeModelPorts.js";
 import { validateModuleAssembly, type ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
+import {
+  combineModuleAssemblyAssociations, readModuleAssemblyAssociation, validateModuleAssemblyAssociation, type ModuleAssemblyAssociation,
+} from "./ModuleAssemblyAssociation.js";
 import { createActiveRuntimeTextParsingPort } from "../composition/activeRuntimeTextParsing.js";
 import { authenticateNativeStaffDeckAdmission, createNativeApprovalSessionResolver, readNativeInstallationOwner, readNativeSessionAdmission, readPilotDeckSessionAdmission } from "../composition/nativeApprovalSessionResolver.js";
 import {
@@ -156,7 +163,12 @@ import {
   migrateLegacyBundledSkillCopies,
   type SkillManagementPort,
 } from "../extension/skills/index.js";
-import { createSkillManagementPort, isDisabledModuleBinding, isExternalModuleBinding } from "../composition/index.js";
+import {
+  createSkillManagementPort,
+  isDisabledModuleBinding,
+  isExternalModuleBinding,
+  readSelectedPortAssembly,
+} from "../composition/index.js";
 import { createRuntimeHostCapabilityProvider } from "../composition/publicHostRuntimeAdapter.js";
 import { createNativeSopAuthorityReader } from "../composition/nativeSopAuthority.js";
 import { createKnowledgeAgentTools } from "../composition/knowledgeAgentTools.js";
@@ -190,6 +202,8 @@ import { GatewayRuntimeRefreshBundle } from "./GatewayRuntimeRefreshBundle.js";
 import { GatewayTelemetryBundle } from "./GatewayTelemetryBundle.js";
 import { ProjectMemoryMaintenanceController } from "./ProjectMemoryMaintenanceController.js";
 import { ProjectRuntimeRegistry } from "./ProjectRuntimeRegistry.js";
+import { PluginContributionAuthority } from "./PluginContributionAuthority.js";
+import { createNativePluginDeletionCoverage } from "./NativePluginDeletionCoverage.js";
 import {
   GatewaySubagentRuntimeBundle,
   type GatewaySubagentContinuations,
@@ -239,6 +253,7 @@ export type CreateLocalGatewayOptions = {
   nativeArchiveRetentionMs?: number;
   /** Optional durable run registry; defaults to a file under the Gateway home. */
   runRegistry?: RunRegistryPort;
+  automationAssemblySource?: { getModuleAssemblySnapshot(): ModuleAssemblyAssociation };
   /**
    * Host-owned layout for persistent native session files. The adapter is
    * evaluated only by this Gateway process; SDK clients cannot provide or
@@ -356,6 +371,12 @@ export type CreateLocalGatewayOptions = {
   }) => AgentLoopRunner;
   /** @internal Test hook for asserting rollback after both filesystem watchers are active. */
   __testFailAfterBootstrapWatchers?: () => void;
+  /** @internal Test-only observation of the exact published session assembly inventory. */
+  __testObserveModuleAssemblyRecords?: (records: readonly ModuleAssemblyRecord[]) => void;
+  /** @internal Test-only capture of the original selected record before inventory publication. */
+  __testObserveSelectedModuleAssemblyRecord?: (record: ModuleAssemblyRecord) => void;
+  /** @internal Test-only notification that an unpublished session registry was disposed. */
+  __testOnSessionToolRegistryDispose?: () => void;
   /**
    * Fallback project root used as the agent cwd when no explicit
    * `projectKey` is provided (e.g. IM channels without a bound project).
@@ -592,6 +613,10 @@ export function resolveBrowserUseOutputDir(input: {
 }
 
 export type CreateLocalGatewayResult = {
+  getRootModuleAssemblySnapshot(): ModuleAssemblyAssociation;
+  getModuleAssemblySnapshot(): ModuleAssemblyAssociation;
+  /** Exact selected module records retained by the Gateway composition owner. */
+  readonly moduleAssemblyRecords: readonly ModuleAssemblyRecord[];
   ready: Promise<void>;
   prepareA2AServerSession: (input: { sessionKey: string; projectKey: string; workspaceCwd: string; skills: readonly string[] }) => Promise<{ sessionKey: string }>;
   loadAcpSession: (input: import("./ProjectRuntimeRegistry.js").AcpSessionPreparationInput & {
@@ -630,7 +655,7 @@ export type CreateLocalGatewayResult = {
 
 export function createLocalGateway(options: CreateLocalGatewayOptions = {}): CreateLocalGatewayResult {
   const bootConfig = resolveLocalGatewayBootConfig(options);
-  localGatewayAssemblyRecords({ ...bootConfig, runRegistry: options.runRegistry });
+  const moduleAssemblyRecords = [...localGatewayAssemblyRecords({ ...bootConfig, runRegistry: options.runRegistry })];
   options = { ...options, requiredSessionExecutionCapabilities: Object.freeze([...(options.requiredSessionExecutionCapabilities ?? [])]) };
   const entityStore = options.entityStore ?? new RuntimeEntityStore();
   const executionTracking = options.sessionExecutionProvider ? new SessionExecutionTracking(entityStore) : undefined;
@@ -693,6 +718,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     ...(options.sessionReplacementPort ? { replacement: options.sessionReplacementPort } : {}),
     ...(options.sessionSearch ? { search: options.sessionSearch } : {}),
   });
+  const dataPlaneAssembly = readModuleAssemblyAssociation(sessionDataPlane);
   const replacementTransactionOwner = { instanceId: randomUUID(), pid: process.pid };
   const replacementRecovery = sessionDataPlane.replacement.recover({ pilotHome });
   if (replacementRecovery.committed > 0 || replacementRecovery.rolledBack > 0) {
@@ -793,7 +819,11 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     const modules = runtime.snapshot.config.modules;
     const requestedTools = ["structured_output", ...(node.tools as string[] ?? [])];
     const knowledgeTools = requestedTools.some(tool => tool.startsWith("knowledge_")) && isExternalModuleBinding(modules?.knowledge)
-      ? await createKnowledgeAgentTools(modules.knowledge) : [];
+      ? await createKnowledgeAgentTools(modules.knowledge, { scope: { kind: "operation", id: `sop-preflight:${scope}` } }) : [];
+    if (knowledgeTools.selection) {
+      options.__testObserveSelectedModuleAssemblyRecord?.(knowledgeTools.selection.record);
+      moduleAssemblyRecords.push(knowledgeTools.selection.record);
+    }
     for (const tool of requestedTools) {
       if (tool === "read_skill" && isDisabledModuleBinding(modules?.skills)) throw new Error(`SOP tool unavailable: ${tool}`);
       const externalTool = isExternalModuleBinding(modules?.tools) && modules.tools.tools?.some(entry => entry.name === tool);
@@ -803,7 +833,10 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   }
   const sopInputCapture = new SopInputCapture(pilotHome);
   let sopExecutionHost: SopExecutionHost | undefined;
+  const pluginContributionAuthority = new PluginContributionAuthority();
   registry = new ProjectRuntimeRegistry({
+    pluginContributionAuthority,
+    pluginDeletionCoverage: createNativePluginDeletionCoverage({ pilotHome, authority: pluginContributionAuthority }),
     registerSessionExecution: (sessionKey, handle) => {
       sessionExecutions.set(sessionKey, handle);
       return () => { if (sessionExecutions.get(sessionKey) === handle) sessionExecutions.delete(sessionKey); };
@@ -878,6 +911,9 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     continuations,
     buildBrowserUseArgs,
     onProjectActivated: (activeProjectRoot) => extensionWatchManager.watchProject(activeProjectRoot),
+    __testObserveModuleAssemblyRecords: options.__testObserveModuleAssemblyRecords,
+    __testObserveSelectedModuleAssemblyRecord: options.__testObserveSelectedModuleAssemblyRecord,
+    __testOnSessionToolRegistryDispose: options.__testOnSessionToolRegistryDispose,
   });
   bootResources.ownRegistry(registry);
   if (options.sessionExecutionProvider) {
@@ -896,6 +932,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const runtimeRefresh = new GatewayRuntimeRefreshBundle({
     configStore,
     registry,
+    ...(env.STAFFDECK_PROJECT_BINDING_ENABLED === 'true'
+      ? { reloadProjectExtensions: (projectKey: string) => registry.reload(projectKey) } : {}),
     memoryMaintenance: new ProjectMemoryMaintenanceController({
       resolveRuntime: (projectKey) => registry.resolve(projectKey),
       telemetry,
@@ -947,7 +985,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       stopAccepting: "Gateway root seals admission.", drain: "Caller awaits original CRUD promises.", dispose: "No manager-owned background resources.", rollback: "No automatic retry or second filesystem history." },
     gaps: "Original SkillManager files are authoritative; root projects mutation results to the shared process-local sink, not durable commit receipts." });
   const disabledSkillManager = createDisabledSkillManagementPort();
-  const observeSkillMutation = async <T>(operation: string, input: { projectKey?: string | null; scope?: string; slug?: string }, run: () => Promise<T>): Promise<T> => {
+  const observeSkillMutation = async <T>(operation: string, input: { projectKey?: string | null; scope?: string; slug?: string }, run: (selection: import("../composition/types.js").ModulePortSelection) => Promise<T>): Promise<T> => {
     const trustedRoot = registry.resolve(input.projectKey ?? projectRoot).projectRoot;
     const operationId = randomUUID();
     const observation = new RuntimeObservation({ projectId: trustedRoot, sessionId: "$project", operationId }, entityStore);
@@ -955,24 +993,26 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       entity: { type: "skill", id: `${input.scope ?? "import"}:${input.slug ?? operationId}`, owner: "SkillManagementPort", scope: "project" }, action: operation, phase,
     } });
     record("started");
-    try { const result = await observation.run(run); record("confirmed"); return result; }
+    const selection = { scope: { kind: "operation" as const, id: operationId } };
+    try { const result = await observation.run(() => run(selection)); record("confirmed"); return result; }
     catch (error) { record("result_unknown"); throw error; }
   };
-  const resolveSkillManager = (projectKey?: string | null): SkillManagementPort => {
-    const skillsBinding = registry.resolve(projectKey ?? projectRoot).snapshot.config.modules?.skills;
-    return isDisabledModuleBinding(skillsBinding)
-      ? disabledSkillManager
-      : isExternalModuleBinding(skillsBinding)
-      ? createSkillManagementPort(skillsBinding)
-      : nativeSkillManager;
+  const resolveSkillManager = (projectKey?: string | null, selection?: import("../composition/types.js").ModulePortSelection): SkillManagementPort => {
+    const resolvedProject = projectKey ?? projectRoot;
+    const skillsBinding = registry.resolve(resolvedProject).snapshot.config.modules?.skills;
+    if (isDisabledModuleBinding(skillsBinding)) return disabledSkillManager;
+    if (!isExternalModuleBinding(skillsBinding)) return nativeSkillManager;
+    const port = createSkillManagementPort(skillsBinding, selection ?? { scope: { kind: "project", id: resolvedProject } });
+    if (!readSelectedPortAssembly(port)) throw new Error("Selected Skill management port did not retain its assembly metadata.");
+    return port;
   };
   const skillManager: SkillManagementPort = Object.freeze({
     list: (input) => resolveSkillManager(input.projectKey).list(input),
     read: (input) => resolveSkillManager(input.projectKey).read(input),
-    write: (input) => observeSkillMutation("write", input, () => resolveSkillManager(input.projectKey).write(input)),
-    create: (input) => observeSkillMutation("create", input, () => resolveSkillManager(input.projectKey).create(input)),
-    delete: (input) => observeSkillMutation("delete", input, () => resolveSkillManager(input.projectKey).delete(input)),
-    import: (input) => observeSkillMutation("import", input, () => resolveSkillManager(input.projectKey).import(input)),
+    write: (input) => observeSkillMutation("write", input, (selection) => resolveSkillManager(input.projectKey, selection).write(input)),
+    create: (input) => observeSkillMutation("create", input, (selection) => resolveSkillManager(input.projectKey, selection).create(input)),
+    delete: (input) => observeSkillMutation("delete", input, (selection) => resolveSkillManager(input.projectKey, selection).delete(input)),
+    import: (input) => observeSkillMutation("import", input, (selection) => resolveSkillManager(input.projectKey, selection).import(input)),
     validate: (input) => resolveSkillManager().validate(input),
     scan: (input) => resolveSkillManager().scan(input),
   });
@@ -1078,7 +1118,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     ...(options.nativeSessionStorage
       ? {
           resolveStorage: ({ projectRoot: historyProjectRoot, sessionId, now: historyNow }) =>
-            registry.createPersistentSessionStorage(historyProjectRoot, sessionId, historyNow),
+            registry.createPersistentSessionStorageAsync(historyProjectRoot, sessionId, historyNow),
         }
       : {}),
     sessionForkPort: sessionDataPlane.fork,
@@ -1089,6 +1129,9 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     pilotHome,
     resolveProjectKey: dialog.projects.resolveProjectKey,
     resolveRuntime: (projectKey) => registry.resolve(projectKey),
+    retainBinding: (projectKey, runtime, snapshot) => registry.retainCommandCatalogBinding(projectKey,
+      runtime as import("./ProjectRuntimeRegistry.js").ProjectRuntime,
+      snapshot as import("../extension/plugins/runtime/PluginRuntime.js").PluginCommandCatalogSnapshot),
   });
   const toolResultArtifacts = options.toolResultArtifactStore ?? new GatewayToolResultArtifactStore({
     rootDir: resolve(tmpdir(), "pilotdeck-tool-output", process.pid.toString()),
@@ -1105,7 +1148,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     },
   );
   const sessionAdmission = async (projectKey: string, sessionKey: string) => {
-    const storage = registry.createPersistentSessionStorage(projectKey, sessionKey);
+    const storage = await registry.createPersistentSessionStorageAsync(projectKey, sessionKey);
     try {
       const { entries, diagnostics } = await storage.persistence.load();
       if (diagnostics.length > 0) return undefined;
@@ -1170,7 +1213,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   let nativeAuthenticator: typeof approvalAuthenticator;
   const pilotDeckApprovals = createPublicApprovalBridge({
     hostAdapter: 'pilotdeck',
-    binding: { tenantId: 'pilotdeck', agentId: 'runtime-sop', pilotDeckUserId: readPilotDeckOwner() ?? '' },
+    binding: { tenantId: 'pilotdeck', agentId: 'runtime-sop', pilotDeckUserId: '' },
     resolveBinding: async () => ({ tenantId: 'pilotdeck', agentId: 'runtime-sop', pilotDeckUserId: readPilotDeckOwner() ?? '' }),
     authenticate: async input => {
       nativeAuthenticator ??= import(new URL('../../ui/server/pilotdeck-approval-authority.mjs', import.meta.url).href)
@@ -1185,7 +1228,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       sessionAdmission: async (projectKey, sessionKey) => {
         const sop = registry.resolve(projectKey).snapshot.config.modules?.sop;
         if (sop?.hostAdapter !== 'pilotdeck') return undefined;
-        const storage = registry.createPersistentSessionStorage(projectKey, sessionKey);
+        const storage = await registry.createPersistentSessionStorageAsync(projectKey, sessionKey);
         try {
           const { entries, diagnostics } = await storage.persistence.load();
           if (diagnostics.length) return undefined;
@@ -1203,19 +1246,21 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const approvalBridgeFor = (projectKey?: string) => registry.resolve(projectKey).snapshot.config.modules?.sop?.hostAdapter === 'pilotdeck'
     ? pilotDeckApprovals : publicApprovals;
   const runRegistry = options.runRegistry ?? new FileRunRegistry(joinPath(pilotHome, "runs", "registry.json"));
-  void runRegistry.markOrphansInterrupted();
+  bootResources.ownStartup(runRegistry.markOrphansInterrupted());
   const nativeArchiveAuthorizer = options.nativeArchiveAuthorizer || options.nativeArchiveRetentionMs !== undefined
     ? {
         authorize: async (input: import("../gateway/protocol/types.js").GatewayNativeArchiveAuthorizationInput) => {
           await options.nativeArchiveAuthorizer?.authorize(input);
           if (input.operation !== "artifact" || options.nativeArchiveRetentionMs === undefined) return;
           if (!input.artifactName || !/^[A-Za-z0-9_.-]+$/u.test(input.artifactName)) return;
+          const artifactName = input.artifactName;
           const resolvedProjectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
-          const storage = registry.createPersistentSessionStorage(resolvedProjectKey, input.sessionKey, now);
+          const storage = await registry.createPersistentSessionStorageAsync(resolvedProjectKey, input.sessionKey, now);
+          return withTemporaryNativeStorage(storage, async () => {
           // External artifact stores own their metadata and retention policy.
           // The local filesystem fallback can enforce the configured age here.
           if (storage.toolResultArtifactStorage) return;
-          const artifactPath = joinPath(storage.toolResultsDir, input.artifactName);
+          const artifactPath = joinPath(storage.toolResultsDir, artifactName);
           const info = await statAsync(artifactPath).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.nativeArchiveAuthorizer.info:999", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return undefined; });
           if (info && now().getTime() - info.mtimeMs > options.nativeArchiveRetentionMs!) {
             throw new DialogGatewayError(
@@ -1223,6 +1268,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
               `Archive artifact ${input.artifactName} is outside the configured retention window.`,
             );
           }
+          });
         },
       }
     : undefined;
@@ -1234,7 +1280,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       throw new DialogGatewayError("SESSION_BUSY", "Cannot update metadata for an active session.");
     }
     await router!.close(input.sessionKey);
-    const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
+    const storage = await registry.createPersistentSessionStorageAsync(projectKey, input.sessionKey, now);
     const metadata = new SessionMetadataStore({ transcript: storage.transcript, sessionId: input.sessionKey, now });
     let updateFailure: { error: unknown } | undefined;
     try {
@@ -1284,7 +1330,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       }),
       resolve: async scope => {
         const source = createSessionEntitySource({ scope, durability: "durable", reader: { read: async () => {
-          const storage = registry.createPersistentSessionStorage(scope.projectId, scope.sessionId, now);
+          const storage = await registry.createPersistentSessionStorageAsync(scope.projectId, scope.sessionId, now);
           let failed = false;
           try { return await storage.persistence.load(); }
           catch (error) { failed = true; logCaughtError("entity_query.native_read", error); throw error; }
@@ -1297,8 +1343,22 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
           }
         } } });
         const runtime = registry.resolve(scope.projectId);
-        return [source, entityStore.source(scope), createModelStatsEntitySource({ scope,
-          projectRoot: runtime.projectRoot, collector: runtime.router.stats })];
+        const cronPaths = resolveCronPaths({ pilotHome, projectKey: scope.projectId });
+        const alwaysOnPaths = resolveAlwaysOnPaths({ pilotHome, projectKey: scope.projectId });
+        const alwaysOnSource = createAlwaysOnEntitySource({ paths: alwaysOnPaths, scope });
+        const observedAlwaysOnSource = Object.freeze({ ...alwaysOnSource,
+          read: async (request: Parameters<typeof alwaysOnSource.read>[0]) => {
+            const page = await alwaysOnSource.read(request);
+            if (request.entityType && request.entityType !== "always-on.phase" || page.completeness === "unavailable") return page;
+            // Advisory phase appends have no durable attempted-phase coverage receipt.
+            return { ...page, completeness: "incomplete" as const,
+              reasons: [...new Set([...page.reasons, "always_on_phase_observed_records_only"])] };
+          },
+        });
+        return [source, entityStore.source(scope), createCronEntitySource({ paths: cronPaths, scope }),
+          observedAlwaysOnSource, ...(invocationStorageConfig ? [createRuntimeTraceEntitySource({ scope,
+            workspaceId: resolveProjectStorageId(runtime.projectRoot, pilotHome), config: invocationStorageConfig })] : []), createModelStatsEntitySource({ scope,
+            projectRoot: runtime.projectRoot, collector: runtime.router.stats })];
       },
     }),
     ...(executionTracking ? { executionEntitiesQuery: async ({ sessionKey }: { sessionKey: string }) => executionTracking.query(sessionKey) } : {}),
@@ -1421,7 +1481,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
       if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
       await router!.close(input.sessionKey);
-      const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
+      const storage = await registry.createPersistentSessionStorageAsync(projectKey, input.sessionKey, now);
       let deleteFailure: { error: unknown } | undefined;
       try {
         const transcriptExists = storage.transcriptExists
@@ -1459,7 +1519,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       if (router!.hasActiveTurn(input.sessionKey)) {
         throw new DialogGatewayError("SESSION_BUSY", "Cannot export a transcript while its session has an active turn.");
       }
-      const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
+      const storage = await registry.createPersistentSessionStorageAsync(projectKey, input.sessionKey, now);
+      return withTemporaryNativeStorage(storage, async () => {
       const transcript = await readAgentProjectSessionTranscript(storage, {
         replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
       });
@@ -1474,6 +1535,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         throw new DialogGatewayError("SESSION_TRANSCRIPT_EMPTY", "Session has no portable text messages to export.");
       }
       return archive;
+      });
     },
     async nativeArchiveManifest(input) {
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
@@ -1516,7 +1578,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         throw new DialogGatewayError("INVALID_ARCHIVE_ARTIFACT_LIMIT", "maxBytes must be an integer between 1 and 10000000.");
       }
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
-      const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
+      const storage = await registry.createPersistentSessionStorageAsync(projectKey, input.sessionKey, now);
+      return withTemporaryNativeStorage(storage, async () => {
       const stored = storage.toolResultArtifactStorage
         ? await storage.toolResultArtifactStorage.read(input.artifactName)
         : await readFileAsync(joinPath(storage.toolResultsDir, input.artifactName)).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.nativeArchiveArtifact.stored:1248", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return undefined; });
@@ -1529,6 +1592,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         bytes: stored.byteLength,
         truncated: stored.byteLength > content.byteLength,
       };
+      });
     },
     async memoryList(input) {
       const projectKey = await dialog.projects.resolveProjectKey(input.projectKey ?? fallbackProjectRoot);
@@ -1617,7 +1681,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         throw new DialogGatewayError("SESSION_RESTORE_CONFLICT", "A transcript restore is already in progress for this session.");
       }
       const archive = validatePortableSessionArchive(input.archive);
-      const storage = registry.createPersistentSessionStorage(projectKey, input.sessionKey, now);
+      const storage = await registry.createPersistentSessionStorageAsync(projectKey, input.sessionKey, now);
+      return withTemporaryNativeStorage(storage, async () => {
       const transcriptExists = storage.transcriptExists
         ? await storage.transcriptExists()
         : await statAsync(storage.transcriptPath).then((info) => info.isFile()).catch((caughtError: unknown) => { logCaughtError("cli/createLocalGateway.createLocalGateway.gateway.restoreSessionTranscript.transcriptExists:1349", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionKey })); return false; });
@@ -1663,6 +1728,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         restoringSessionKeys.delete(input.sessionKey);
       }
       return { sessionKey: input.sessionKey, importedMessages: archive.messages.length };
+      });
     },
     async setPermissionMode(input) {
       if (input.mode !== "default" && input.mode !== "plan" && input.mode !== "bypassPermissions") {
@@ -1784,11 +1850,9 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     listProjects: dialog.listProjects,
     describeProject: dialog.describeProject,
     reloadConfig: () => runtimeRefresh.reloadConfig(),
-    reloadExtensions: async (input) => {
-      const result = await runtimeRefresh.reloadExtensions(input);
-      if (env.STAFFDECK_PROJECT_BINDING_ENABLED === 'true' && input?.projectKey) registry.resolve(input.projectKey);
-      return result;
-    },
+    reloadExtensions: (input) => runtimeRefresh.reloadExtensions(input),
+    beginPluginDeletion: (input, caller) => registry.beginPluginDeletion(input, caller),
+    finishPluginDeletion: (input, caller) => registry.finishPluginDeletion(input, caller),
     // Defensive: re-check the on-disk config at the start of every
     // turn so an apiKey/url edit applied between two messages takes
     // effect on the next one, even if the fs watcher missed it.
@@ -1825,8 +1889,27 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     })();
     void ready.catch(error => console.warn("SOP v4 preflight failed:", error instanceof Error ? error.message : String(error)));
   }
+  const rootAssembly = combineModuleAssemblyAssociations([...(dataPlaneAssembly ? [dataPlaneAssembly] : []), validateModuleAssemblyAssociation({
+    records: moduleAssemblyRecords,
+    bindings: [
+      { value: entityStore, record: moduleAssemblyRecords.find(record => record.instanceId === "gateway:entity-store")! },
+      { value: runRegistry, record: moduleAssemblyRecords.find(record => record.instanceId === "gateway:run-registry")! },
+      { value: gateway, record: moduleAssemblyRecords.find(record => record.instanceId === "gateway:client")! },
+    ],
+  }), { records: [], bindings: [], ownership: (dataPlaneAssembly?.records ?? []).filter(record => !record.owner.startsWith("borrowed;")).map(member => ({
+      owner: moduleAssemblyRecords.find(record => record.instanceId === "gateway:client")!, member,
+    })),
+  }]);
+  const getModuleAssemblySnapshot = () => {
+    const projects = registry.getProjectModuleAssemblySnapshot(rootAssembly);
+    return options.automationAssemblySource
+      ? combineModuleAssemblyAssociations([projects, options.automationAssemblySource.getModuleAssemblySnapshot()]) : projects;
+  };
   const lifecycle = bootResources.commit({ gateway });
   return {
+    getRootModuleAssemblySnapshot: () => rootAssembly,
+    getModuleAssemblySnapshot,
+    get moduleAssemblyRecords() { return getModuleAssemblySnapshot().records; },
     ready,
     gateway,
     prepareA2AServerSession: async input => {
@@ -1968,7 +2051,8 @@ async function readNativeArchiveTranscript(
   now: () => Date,
 ) {
   if (!sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
-  const storage = registry.createPersistentSessionStorage(projectKey, sessionKey, now);
+  const storage = await registry.createPersistentSessionStorageAsync(projectKey, sessionKey, now);
+  return withTemporaryNativeStorage(storage, async () => {
   const transcript = await readAgentProjectSessionTranscript(storage, {
     replacementRecovery: typeof storage.recoverTranscriptReplacements === "function" ? "legacy" : "none",
   });
@@ -1979,6 +2063,26 @@ async function readNativeArchiveTranscript(
     throw new DialogGatewayError("SESSION_TRANSCRIPT_INVALID", "Cannot read a native archive with invalid entries.");
   }
   return transcript;
+  });
+}
+
+async function withTemporaryNativeStorage<T>(
+  storage: Awaited<ReturnType<ProjectRuntimeRegistry["createPersistentSessionStorageAsync"]>>,
+  operation: () => Promise<T>,
+): Promise<T> {
+  let failure: { error: unknown } | undefined;
+  try {
+    return await operation();
+  } catch (error) {
+    failure = { error };
+    throw error;
+  } finally {
+    try { await storage.dispose(); }
+    catch (error) {
+      if (failure) throw new AggregateError([failure.error, error], "Native storage operation and release failed.", { cause: failure.error });
+      throw error;
+    }
+  }
 }
 
 function toPortableSessionArchive(
@@ -2437,7 +2541,11 @@ export function localGatewayAssemblyRecords(options: Pick<CreateLocalGatewayOpti
     {
       ...base, moduleId: "M21.b", instanceId: "gateway:client", contract: "host.gateway",
       implementationId: "InProcessGateway",
-      provides: [{ port: "gateway-run-reader", version: "1", methods: ["runGet", "runEvents", "runReattach"], capabilities: ["scoped-run-events", "explicit-gap"] }],
+      provides: [
+        { port: "gateway-run-reader", version: "1", methods: ["runGet", "runEvents", "runReattach"], capabilities: ["scoped-run-events", "explicit-gap"] },
+        { port: "CronAgentGatewayPort", version: "1", methods: ["submitTurn", "abortTurn", "closeSession"], capabilities: [] },
+        { port: "AlwaysOnAgentGatewayPort", version: "1", methods: ["submitTurn", "abortTurn", "closeSession"], capabilities: [] },
+      ],
       requires: [
         { providerId: "gateway:entity-store", port: "entity-observation", version: "1", methods: ["query"] },
         { providerId: "gateway:run-registry", port: "run-registry", version: "1", methods: [...methods] },

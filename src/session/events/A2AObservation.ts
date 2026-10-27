@@ -124,7 +124,7 @@ export type A2AServerWaitView = Readonly<{
 export type A2AServerTaskFact = Readonly<{
   binding: A2AServerTaskBinding; eventId: string; runId?: string;
   event: Readonly<{ kind: "message"; message: Record<string, unknown> }>
-    | Readonly<{ kind: "status"; status: Record<string, unknown> }>
+    | Readonly<{ kind: "status"; status: Record<string, unknown>; expectedWaitId?: string }>
     | Readonly<{ kind: "result_unknown"; reason: string }>
     | Readonly<{ kind: "wait"; wait: A2AServerWait; release: A2AServerWaitRelease }>
     | Readonly<{ kind: "wait_released"; waitId: string; release: Extract<A2AServerWaitRelease, { kind: "terminal_drained" }> }>
@@ -157,7 +157,10 @@ function serverEvent(value: unknown): asserts value is A2AServerTaskFact {
   if (value.event.kind === "message") {
     shape(value.event, ["kind", "message"]); serverMessage(value.event.message, value.binding);
   } else if (value.event.kind === "status") {
-    shape(value.event, ["kind", "status"]); requireFact(isA2ATaskStatus(value.event.status));
+    shape(value.event, ["kind", "status"], ["expectedWaitId"]); requireFact(isA2ATaskStatus(value.event.status));
+    if (value.event.expectedWaitId !== undefined) {
+      text(value.event.expectedWaitId); requireFact(value.event.status.state === "TASK_STATE_CANCELED");
+    }
     if (value.event.status.message !== undefined) serverMessage(value.event.status.message, value.binding);
   } else if (value.event.kind === "result_unknown") {
     shape(value.event, ["kind", "reason"]); text(value.event.reason);
@@ -287,6 +290,17 @@ function requireServerNotStarted(entries: readonly AgentTranscriptEntry[], bound
     || entry.type === "turn_result")));
 }
 
+function requireCancelableServerWait(entries: readonly AgentTranscriptEntry[], binding: A2AServerTaskBinding,
+  wait: A2AServerWaitView | undefined, execution: A2AServerTaskView["execution"], expectedWaitId: string): void {
+  requireFact(wait && wait.wait.waitId === expectedWaitId && !wait.consumed && execution.kind === "known");
+  if (wait.release.kind === "not_started") requireServerNotStarted(entries, binding);
+  else {
+    requireFact(wait.release.kind === "terminal_drained" && isDeepStrictEqual(wait.release.terminal,
+      serverRunTerminalFrom(entries, binding, wait.wait.sourceRunId)));
+    requirePermissionWaitDenied(entries, wait.wait);
+  }
+}
+
 /** Projects only original committed task facts. A read never authorizes or resumes execution. */
 export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: A2AServerTaskScope,
   historyLength?: number): A2AServerTaskView | undefined {
@@ -338,6 +352,9 @@ export function readServerTask(entries: readonly AgentTranscriptEntry[], scope: 
     const event = entry.fact.event;
     if (wait && !wait.consumed) requireFact(event.kind === "wait_consumed" || event.kind === "wait_released" || event.kind === "result_unknown"
       || event.kind === "status" && ["TASK_STATE_CANCELED", "TASK_STATE_REJECTED"].includes(event.status.state as string));
+    if (event.kind === "status" && event.expectedWaitId !== undefined) {
+      requireCancelableServerWait(entries.slice(0, index), binding, wait, execution, event.expectedWaitId);
+    }
     if (event.kind === "message") addMessage(event.message);
     if (event.kind === "status") { status = event.status; execution = { kind: "known" }; if (record(status.message)) addMessage(status.message); }
     if (event.kind === "result_unknown") execution = { kind: "result_unknown", reason: event.reason };
@@ -428,11 +445,15 @@ export async function appendServerTaskEvent(storage: ServerFactStorage, fact: A2
   const prior = await saved(storage.transcript, serverOperation(fact.binding, fact.eventId));
   if (prior.length) return confirmTranscriptCommitEntries(serverOperation(fact.binding, fact.eventId), fact,
     { sessionId: fact.binding.sessionId, turnId: fact.binding.runId, expectedEntries: [draft] }, prior);
-  const view = readServerTask(await serverEntries(storage), fact.binding);
+  const entries = await serverEntries(storage);
+  const view = readServerTask(entries, fact.binding);
   requireFact(view && isDeepStrictEqual(view.binding, fact.binding)
     && !serverTerminalStates.includes((view.task.status as Record<string, unknown>).state as string));
   if (view.wait && !view.wait.consumed) requireFact(fact.event.kind === "result_unknown"
     || fact.event.kind === "status" && ["TASK_STATE_CANCELED", "TASK_STATE_REJECTED"].includes(fact.event.status.state as string));
+  if (fact.event.kind === "status" && fact.event.expectedWaitId !== undefined) {
+    requireCancelableServerWait(entries, fact.binding, view.wait, view.execution, fact.event.expectedWaitId);
+  }
   requireFact(!["wait", "wait_consumed", "wait_released"].includes(fact.event.kind));
   const message = fact.event.kind === "message" ? fact.event.message
     : fact.event.kind === "status" ? fact.event.status.message : undefined;
@@ -441,6 +462,19 @@ export async function appendServerTaskEvent(storage: ServerFactStorage, fact: A2
     requireFact(priorMessage === undefined || isDeepStrictEqual(priorMessage, message));
   }
   return persistServerFact(storage, fact.binding, fact.eventId, fact, draft);
+}
+
+/** Call inside the same original session write coordinator as consumeServerTaskWait.
+ * A stale/live wait rejects without a cancellation receipt; retries confirm the original guarded fact.
+ */
+export async function cancelServerTaskWait(storage: ServerFactStorage, input: Readonly<{
+  binding: A2AServerTaskBinding; eventId: string; expectedWaitId: string; status: Record<string, unknown>;
+}>): Promise<Readonly<{ kind: "canceled"; waitId: string; receipt: CommitReceipt }>> {
+  const captured = snapshot(input);
+  text(captured.expectedWaitId); requireFact(captured.status.state === "TASK_STATE_CANCELED");
+  const receipt = await appendServerTaskEvent(storage, { binding: captured.binding, eventId: captured.eventId,
+    event: { kind: "status", expectedWaitId: captured.expectedWaitId, status: captured.status } });
+  return { kind: "canceled", waitId: captured.expectedWaitId, receipt };
 }
 
 /** Publishes either a not-started admission wait or a pending live-tool suspension. */

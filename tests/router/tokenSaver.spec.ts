@@ -6,6 +6,8 @@ import { ModelProviderError } from "../../src/model/index.js";
 import { classifyAndRoute } from "../../src/router/index.js";
 import { DefaultContextRuntime } from "../../src/context/DefaultContextRuntime.js";
 
+type LegacyJudge = Pick<ModelRuntime, "complete"> & Partial<Pick<ModelRuntime, "getProviderProtocol">>;
+
 test("classifies the real task after context appends a midnight date update", async () => {
   let now = new Date("2026-09-10T23:59:00Z");
   const context = new DefaultContextRuntime({ now: () => now });
@@ -44,7 +46,7 @@ test("classifies the real task after context appends a midnight date update", as
         finishReason: "stop",
       };
     },
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
   await classifyAndRoute({ config: config(), messages: prepared.messages, judgeRuntime });
   const judgePrompt = JSON.stringify(request?.messages);
   assert.ok(judgePrompt.includes(task), "judge must receive the actual user task");
@@ -64,7 +66,7 @@ test("records the normalized judge error when token-saver falls back", async () 
         retryable: false,
       });
     },
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
 
   const result = await classifyAndRoute({
     config: config(),
@@ -94,7 +96,7 @@ test("retries a retryable judge provider error before falling back", async () =>
         retryable: true,
       });
     },
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
 
   const result = await classifyAndRoute({
     config: config(),
@@ -117,7 +119,7 @@ test("redacts credentials from a judge error before returning diagnostics", asyn
         retryable: false,
       });
     },
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
 
   const result = await classifyAndRoute({
     config: config(),
@@ -136,7 +138,7 @@ test("records a plain network error message when the judge request fails", async
     complete: async () => {
       throw new TypeError("fetch failed");
     },
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
 
   const result = await classifyAndRoute({
     config: config(),
@@ -159,7 +161,7 @@ test("omits temperature for an Anthropic judge", async () => {
         finishReason: "stop" as const,
       };
     },
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
 
   const result = await classifyAndRoute({
     config: config(),
@@ -183,7 +185,7 @@ test("omits temperature for an OpenAI-compatible judge", async () => {
         finishReason: "stop" as const,
       };
     },
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
 
   await classifyAndRoute({
     config: config(),
@@ -204,7 +206,7 @@ test("aborts the judge request when its classification timeout expires", async (
           reject(options.signal?.reason);
         }, { once: true });
       }),
-  } as unknown as ModelRuntime;
+  } satisfies LegacyJudge;
 
   const result = await classifyAndRoute({
     config: { ...config(), judgeTimeoutMs: 500 },

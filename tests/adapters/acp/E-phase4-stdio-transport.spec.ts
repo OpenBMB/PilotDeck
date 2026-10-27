@@ -122,10 +122,15 @@ test("load and optional method names explicitly reject with zero business calls 
     "session/set_mode", "session/set_config_option", "authenticate"];
   for (const method of names) {
     f.send({ jsonrpc: "2.0", id: method, method, params: { sessionId: "s" } });
-    assert.equal((await f.wait(item => item.id === method)).error.code, -32601);
+    assert.equal((await f.wait(item => item.id === method)).error.code, method === "session/load" ? -32602 : -32601);
     f.send({ jsonrpc: "2.0", method, params: { sessionId: "s" } });
   }
-  await flushed(); assert.equal(f.messages.length, 2 + names.length);
+  f.send({ jsonrpc: "2.0", id: "valid-load", method: "session/load",
+    params: { sessionId: "s", cwd: "/project", mcpServers: [] } });
+  const load = await f.wait(item => item.id === "valid-load");
+  assert.equal(load.error.code, 1000);
+  assert.equal(load.error.data.pilotdeck.code, "CAPABILITY_UNAVAILABLE");
+  await flushed(); assert.equal(f.messages.length, 3 + names.length);
   assert.deepEqual(f.counts(), { submits: 0, closes: 0, aborts: 0, rootDisposals: 0 }); await f.transport.stop();
 });
 

@@ -718,11 +718,17 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-function isJsonValue(value: unknown): boolean {
+function isJsonValue(value: unknown, ancestors = new WeakSet<object>(), depth = 0): boolean {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every(isJsonValue);
-  return isPlainRecord(value) && Object.values(value).every(isJsonValue);
+  if (depth > 128 || (!Array.isArray(value) && !isPlainRecord(value))) return false;
+  if (ancestors.has(value)) return false;
+  ancestors.add(value);
+  try {
+    return Object.values(value).every(item => isJsonValue(item, ancestors, depth + 1));
+  } finally {
+    ancestors.delete(value);
+  }
 }
 
 function jsonEqual(left: unknown, right: unknown): boolean {

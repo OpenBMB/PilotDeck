@@ -69,24 +69,25 @@ export class AsyncHookRegistry {
     }
     const generation = ++this.generation;
     hook.generation = generation;
-    const registeredHook = { ...hook, generation };
-    this.hooks.set(hook.id, registeredHook);
+    const registeredHook = structuredClone({ ...hook, generation });
+    const admittedId = registeredHook.id;
+    this.hooks.set(admittedId, registeredHook);
     const registry = this;
     let active = true;
     return {
-      id: hook.id,
+      id: admittedId,
       generation,
-      get active() { return active && registry.hooks.get(hook.id) === registeredHook; },
+      get active() { return active && registry.hooks.get(admittedId) === registeredHook; },
       dispose: () => {
         if (!active) return;
         active = false;
-        if (this.hooks.get(hook.id) === registeredHook) this.hooks.delete(hook.id);
+        if (this.hooks.get(admittedId) === registeredHook) this.hooks.delete(admittedId);
       },
     };
   }
 
   list(): PendingAsyncHook[] {
-    return [...this.hooks.values()];
+    return structuredClone([...this.hooks.values()]);
   }
 
   describe(id: string): PendingAsyncHookDescriptor | undefined {
@@ -115,7 +116,7 @@ export class AsyncHookRegistry {
     hook.completion = {
       stdout,
       stderr: completion.stderr ?? hook.stderr,
-      output,
+      output: structuredClone(output),
     };
     return true;
   }
@@ -139,7 +140,7 @@ export class AsyncHookRegistry {
         hookEvent: hook.hookEvent,
         stdout: hook.completion.stdout,
         stderr: hook.completion.stderr,
-        output: hook.completion.output,
+        output: structuredClone(hook.completion.output),
         rewake: hook.asyncRewake === true && isBlockingOutput(hook.completion.output),
       });
     }

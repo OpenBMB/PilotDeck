@@ -89,7 +89,9 @@ test("a result observer cannot mutate the execution result through its readonly 
 
 test("closing tool progress waits for the already started execution to drain", async () => {
   let release!: () => void;
-  const pending = new Promise<PilotDeckToolResult[]>(resolve => { release = () => resolve([]); });
+  const pending = new Promise<PilotDeckToolResult[]>(resolve => { release = () => resolve([{
+    type: "success", toolCallId: "call", toolName: "read_file", content: [], startedAt: "now", completedAt: "now",
+  }]); });
   let emitted = false;
   const tools = new ToolExecution({ executeAll: () => pending }, now, { drain: () => {
     if (emitted) return [];

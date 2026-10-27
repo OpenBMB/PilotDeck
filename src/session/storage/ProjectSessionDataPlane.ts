@@ -1,7 +1,7 @@
 import { createNodeSessionCatalog } from "../catalog/NodeSessionCatalog.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import type { ModuleAssemblyRecord } from "../../composition/moduleAssembly.js";
-import { sessionModuleAssembly } from "./SessionModuleAssembly.js";
+import { sessionModuleAssembly, sessionModuleAssemblySnapshot, readSessionModuleAssemblySnapshot, combineSessionModuleAssemblySnapshots, type SessionModuleAssemblySnapshot } from "./SessionModuleAssembly.js";
 import type { SessionCatalogPort } from "../catalog/SessionCatalogPort.js";
 import { nodeProjectSessionForkPort } from "../fork/NodeProjectSessionForkPort.js";
 import type { ProjectSessionForkPort } from "../fork/ProjectSessionForkPort.js";
@@ -20,6 +20,7 @@ import {
 
 export type ProjectSessionDataPlane = Readonly<{
   moduleAssemblyRecords?: readonly ModuleAssemblyRecord[];
+  getModuleAssemblySnapshot?: () => SessionModuleAssemblySnapshot;
   persistence: ProjectSessionPersistenceProvider;
   catalog: SessionCatalogPort;
   fork: ProjectSessionForkPort;
@@ -95,6 +96,11 @@ export function createProjectSessionDataPlane(
       ? createNodeSessionSearchPort()
       : unavailableProjectSessionSearch),
   };
+  const supplied = [...new Set(Object.values(selected))].flatMap(value => {
+    const snapshot = readSessionModuleAssemblySnapshot(value);
+    if (snapshot && !snapshot.bindings.some(binding => binding.value === value)) throw new TypeError("Exact selected session producer binding is required.");
+    return snapshot ? [snapshot] : [];
+  });
   const required = { persistence: ["create"], catalog: ["list"], fork: ["fork"], replacement: ["prepare", "finalize", "recover"], search: ["search"] } as const;
   const optional = { persistence: [], catalog: [], fork: ["prepareOperation", "completeOperation", "queryOperation"], replacement: [], search: [] } as const;
   const moduleAssemblyRecords = Object.freeze((Object.keys(required) as (keyof typeof selected)[]).map(name =>
@@ -112,7 +118,14 @@ export function createProjectSessionDataPlane(
         dispose: "Original provider owns resource release; this selection has no duplicate store.", rollback: "Propagate original error; never fall back to native persistence." },
     })));
   const observation = options.observation;
-  if (!observation) return Object.freeze({ ...selected, moduleAssemblyRecords });
+  const publish = (ports: typeof selected): ProjectSessionDataPlane => {
+    const names = Object.keys(required) as (keyof typeof selected)[];
+    const snapshot = combineSessionModuleAssemblySnapshots([
+      ...supplied, sessionModuleAssemblySnapshot(moduleAssemblyRecords, names.map((name, index) => ({ value: ports[name], record: moduleAssemblyRecords[index]! }))),
+    ]);
+    return Object.freeze({ ...ports, moduleAssemblyRecords: snapshot.records, getModuleAssemblySnapshot: () => snapshot });
+  };
+  if (!observation) return publish(selected);
   const observe = (type: string, input: { sessionId?: string; sourceSessionId?: string; targetSessionId?: string; operationId?: string; transactionId?: string },
     action: string, phase: "started" | "confirmed" | "result_unknown") => {
     const sessionId = input.sessionId ?? input.sourceSessionId;
@@ -168,7 +181,7 @@ export function createProjectSessionDataPlane(
       catch (error) { observe("session.replacement", input, input.action, "result_unknown"); throw error; }
     },
   };
-  return Object.freeze({ ...selected, fork, replacement, moduleAssemblyRecords });
+  return publish({ ...selected, fork, replacement });
 }
 
 const unavailableProjectSessionCatalog: SessionCatalogPort = Object.freeze({

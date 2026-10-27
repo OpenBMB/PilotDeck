@@ -7,7 +7,7 @@ import {
   createPermissionToolAuthorizationPort,
   createToolSchedulerPort,
 } from "../../../src/agent/modules/capability/index.js";
-import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../../../src/tool/index.js";
+import type { PilotDeckToolCall, PilotDeckToolDefinition, PilotDeckToolResult, PilotDeckToolRuntimeContext } from "../../../src/tool/index.js";
 
 const runtimeContext = {
   sessionId: "s",
@@ -37,6 +37,11 @@ function tool(name: string): PilotDeckToolDefinition {
   };
 }
 
+function schedulerResults(calls: PilotDeckToolCall[]): PilotDeckToolResult[] {
+  return calls.map(call => ({ type: "success", toolCallId: call.id, toolName: call.name,
+    content: [], startedAt: "now", completedAt: "now" }));
+}
+
 test("native capability provider adapts ToolScheduler to ToolPort", async () => {
   const tools = [tool("lookup")];
   const calls: string[] = [];
@@ -45,14 +50,15 @@ test("native capability provider adapts ToolScheduler to ToolPort", async () => 
     {
       async executeAll(toolCalls) {
         calls.push(...toolCalls.map((call) => call.id));
-        return [];
+        return schedulerResults(toolCalls);
       },
     },
   );
 
   assert.equal(port.list(), tools);
-  await port.executeAll([{ id: "call-1", name: "lookup", input: {} }], runtimeContext, executionContext);
+  const results = await port.executeAll([{ id: "call-1", name: "lookup", input: {} }], runtimeContext, executionContext);
   assert.deepEqual(calls, ["call-1"]);
+  assert.deepEqual(results, schedulerResults([{ id: "call-1", name: "lookup", input: {} }]));
 });
 
 test("native capability provider bounds one-shot child budget by operation deadline", async () => {
@@ -60,9 +66,9 @@ test("native capability provider bounds one-shot child budget by operation deadl
   const port = createToolSchedulerPort(
     { list: () => [] },
     {
-      async executeAll(_calls, context) {
+      async executeAll(calls, context) {
         observed.push(context);
-        return [];
+        return schedulerResults(calls);
       },
     },
   );

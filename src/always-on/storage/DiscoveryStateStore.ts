@@ -1,6 +1,6 @@
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import type {
   AlwaysOnCurrentWorkspaceRef,
   AlwaysOnDiscoveryOutcome,
@@ -8,6 +8,9 @@ import type {
   WorkspaceStrategyId,
 } from "../protocol/types.js";
 import type { AlwaysOnPaths } from "./AlwaysOnPaths.js";
+import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
+
+const stateMutationTails = new Map<string, Promise<void>>();
 
 export function getDayKey(date: Date): string {
   return date.toISOString().slice(0, 10);
@@ -47,21 +50,17 @@ export class DiscoveryStateStore {
   }
 
   async write(state: AlwaysOnDiscoveryState): Promise<void> {
-    await mkdir(dirname(this.paths.stateFile), { recursive: true });
-    await writeFile(this.paths.stateFile, JSON.stringify(state, null, 2), "utf-8");
+    await withStoreWriteLock(this.paths.projectDir, () => this.writeUnlocked(state));
   }
 
   async markFireStarted(runId: string, now: Date): Promise<AlwaysOnDiscoveryState> {
-    const current = await this.read(now);
-    const next: AlwaysOnDiscoveryState = {
+    return this.mutateState(now, (current) => ({
       ...current,
       lastFireStartedAt: now.toISOString(),
       lastRunId: runId,
       todayKey: getDayKey(now),
       todayRunCount: current.todayRunCount + 1,
-    };
-    await this.write(next);
-    return next;
+    }));
   }
 
   async markFireCompleted(input: {
@@ -70,63 +69,80 @@ export class DiscoveryStateStore {
     planId?: string;
     now: Date;
   }): Promise<AlwaysOnDiscoveryState> {
-    const current = await this.read(input.now);
-    const next: AlwaysOnDiscoveryState = {
+    return this.mutateState(input.now, (current) => ({
       ...current,
       lastFireCompletedAt: input.now.toISOString(),
       lastFireOutcome: input.outcome,
       lastRunId: input.runId,
       lastPlanId: input.planId,
       consecutiveFailures: input.outcome === "failed" ? current.consecutiveFailures + 1 : 0,
-    };
-    await this.write(next);
-    return next;
+    }));
   }
 
   async setActiveWorkCycleId(cycleId: string, now: Date): Promise<AlwaysOnDiscoveryState> {
-    const current = await this.read(now);
-    const next: AlwaysOnDiscoveryState = {
-      ...current,
-      activeWorkCycleId: cycleId,
-    };
-    delete next.currentWorkspace;
-    await this.write(next);
-    return next;
+    return this.mutateState(now, (current) => {
+      const next: AlwaysOnDiscoveryState = {
+        ...current,
+        activeWorkCycleId: cycleId,
+      };
+      delete next.currentWorkspace;
+      return next;
+    });
   }
 
-  async clearActiveWorkCycleId(now: Date): Promise<AlwaysOnDiscoveryState> {
-    const current = await this.read(now);
-    if (!current.activeWorkCycleId) {
-      return current;
-    }
-    const next: AlwaysOnDiscoveryState = { ...current };
-    delete next.activeWorkCycleId;
-    await this.write(next);
-    return next;
+  async clearActiveWorkCycleId(now: Date, expectedCycleId?: string): Promise<AlwaysOnDiscoveryState> {
+    return this.mutateState(now, (current) => {
+      if (!current.activeWorkCycleId || (expectedCycleId !== undefined && current.activeWorkCycleId !== expectedCycleId)) {
+        return current;
+      }
+      const next: AlwaysOnDiscoveryState = { ...current };
+      delete next.activeWorkCycleId;
+      return next;
+    });
   }
 
   async setDormant(now: Date): Promise<AlwaysOnDiscoveryState> {
-    const current = await this.read(now);
-    const next: AlwaysOnDiscoveryState = {
+    return this.mutateState(now, (current) => ({
       ...current,
       dormant: {
         since: now.toISOString(),
         lastBaselineAt: now.toISOString(),
       },
-    };
-    await this.write(next);
-    return next;
+    }));
   }
 
   async clearDormant(now: Date): Promise<AlwaysOnDiscoveryState> {
-    const current = await this.read(now);
-    if (!current.dormant) {
-      return current;
-    }
-    const next: AlwaysOnDiscoveryState = { ...current };
-    delete next.dormant;
-    await this.write(next);
-    return next;
+    return this.mutateState(now, (current) => {
+      if (!current.dormant) {
+        return current;
+      }
+      const next: AlwaysOnDiscoveryState = { ...current };
+      delete next.dormant;
+      return next;
+    });
+  }
+
+  private async mutateState(
+    now: Date,
+    mutation: (current: AlwaysOnDiscoveryState) => AlwaysOnDiscoveryState,
+  ): Promise<AlwaysOnDiscoveryState> {
+    const key = resolve(this.paths.stateFile);
+    const previous = stateMutationTails.get(key) ?? Promise.resolve();
+    const operation = previous.catch(() => undefined).then(() => withStoreWriteLock(this.paths.projectDir, async () => {
+      const current = await this.read(now);
+      const next = mutation(current);
+      if (next !== current) await this.writeUnlocked(next);
+      return next;
+    }));
+    const tail = operation.then(() => undefined, () => undefined);
+    stateMutationTails.set(key, tail);
+    try { return await operation; }
+    finally { if (stateMutationTails.get(key) === tail) stateMutationTails.delete(key); }
+  }
+
+  private async writeUnlocked(state: AlwaysOnDiscoveryState): Promise<void> {
+    await mkdir(dirname(this.paths.stateFile), { recursive: true });
+    await writeFile(this.paths.stateFile, JSON.stringify(state, null, 2), "utf-8");
   }
 }
 

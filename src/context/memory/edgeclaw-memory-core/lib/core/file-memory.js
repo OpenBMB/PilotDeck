@@ -1,7 +1,8 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync, } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { GENERAL_PROJECT_META_DIR } from "./general-projects.js";
 import { hashText, nowIso } from "./utils/id.js";
+import { logMemoryCatch } from "./utils/text.js";
 const MANIFEST_FILE = "MEMORY.md";
 const PROJECT_META_FILE = "project.meta.md";
 const GLOBAL_DIR = "global";
@@ -83,7 +84,8 @@ function parseStringArray(value) {
                 return uniqueStrings(parsed.filter((item) => typeof item === "string"));
             }
         }
-        catch {
+        catch (error) {
+            logMemoryCatch("file-memory-json", error);
             // Fall through.
         }
     }
@@ -566,7 +568,7 @@ export class FileMemoryStore {
     isPathWithinRoot(relativePath) {
         const absolutePath = this.resolveRelativePath(relativePath);
         const rel = relative(this.rootDir, absolutePath);
-        return rel === relativePath || (!rel.startsWith("..") && !rel.includes(".."));
+        return !isAbsolute(relativePath) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
     }
     readMarkdownFile(relativePath) {
         if (!this.isPathWithinRoot(relativePath))

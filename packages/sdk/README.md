@@ -212,7 +212,7 @@ run.close();
 
 `FileSessionStore({ rootDir })` 面向需要跨 SDK 进程保留该镜像的 Node.js 调用方。它用 schema version 1 JSON snapshot、同目录原子替换、UUID 去重和进程内串行写入保存每个 project/session/subpath；`exportSession()` 与 `importSession(snapshot, { mode: "reject" | "append" | "replace" })` 提供显式导入及冲突处理。它绝不会把镜像写回 Gateway、恢复 active turn，或覆盖 Gateway transcript/session。
 
-`mcpServers` 支持 session-scoped 的 `stdio` 与 `streamable_http` server；`setMcpServers()`、`reconnectMcpServer()` 和 `toggleMcpServer()` 只管理 SDK-owned server，不会覆盖 plugin/config-owned MCP。Claude 的旧式 `http` MCP transport 没有 PilotDeck 语义等价项，调用时会返回 `unsupported_capability`。
+`mcpServers` 支持 session-scoped 的 `stdio`、`streamable_http` 和 legacy `sse` server；Claude 的 `http` descriptor 会作为兼容别名映射为 `streamable_http`。新接入优先使用 `streamable_http`。`setMcpServers()`、`reconnectMcpServer()` 和 `toggleMcpServer()` 只管理 SDK-owned server，不会覆盖 plugin/config-owned MCP。
 
 `createSdkMcpServer()` 还支持 MCP `instructions` 和 server-level `timeout`：前者通过标准 MCP initialize 能力传给 Gateway，后者同时写入 `streamable_http` 配置并在 SDK handler 侧以 abort signal 强制结束超时调用。超时不是重试，也不会改变 Gateway 的 turn/permission 所有权。
 
@@ -261,6 +261,15 @@ const run = query({
 pnpm --dir packages/sdk build
 pnpm --dir packages/sdk test
 ```
+
+The build generates `generated/tool-protocol` from the original W3-owned
+`src/tool/protocol/{errors,resultFields,projectedResult}.ts` sources. The SDK
+validates existing `tool_call_finished` fields before renaming public events.
+The generated JavaScript, declarations, source maps with original source text,
+and `source-map.json` are included in the standalone package. `npm pack` runs
+the build first. Installed consumers do not require the PilotDeck root runtime.
+Validation rules and error vocabulary must be changed in the original sources;
+generated package files are build outputs.
 
 可直接复制的安装后示例位于 `examples/`：`basic-run.mjs`、`streaming.mjs`、`permission.mjs`、`resume-fork.mjs`、`abort.mjs`、`mcp-tool.mjs`、`plugins.mjs`、`structured-output.mjs` 和 `task-budget.mjs`。它们会随 `pnpm pack` 纳入 tarball；示例只依赖 `@pilotdeck/sdk` 公共 exports，不导入仓库内部模块。
 # A2A Client

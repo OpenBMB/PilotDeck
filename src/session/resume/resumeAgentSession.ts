@@ -19,6 +19,7 @@ import {
   type ProjectSessionLoadScope,
 } from "../storage/ProjectSessionStorage.js";
 import { replayTranscriptEntries } from "../transcript/TranscriptReplay.js";
+import { validateSessionDomainLog } from "../events/SessionDomainValidation.js";
 
 /**
  * Optional hook fired once the per-session `storage` has been created. Lets
@@ -30,6 +31,8 @@ import { replayTranscriptEntries } from "../transcript/TranscriptReplay.js";
  * the sub-fields of `tools` and `context` handled specially:
  *   - `context` overrides the runtime entirely (caller passes the upgraded
  *     `DefaultContextRuntime` with the freshly-created `toolResultBudget`).
+ *   - Explicit `ownedContext` follows the selected runtime; omission retains
+ *     the base dependency's ownership.
  *   - `fileHistory` / `subagentTranscript` are forwarded as-is.
  *   - `elicitation` and `ownedElicitation` travel together so the resumed
  *     session scope retains the same disposal owner as a newly created one.
@@ -39,11 +42,43 @@ export type ResumeSessionDependencyExtension = (
   entries: readonly AgentTranscriptEntry[],
 ) => Partial<Pick<
   AgentRuntimeDependencies,
-  "context" | "promptContributions" | "fileHistory" | "fileUpdateNotifier" | "subagentTranscript" | "elicitation" | "ownedElicitation" | "userDialog" | "eventEmitter" | "drainEvents" | "planFileManager" | "planTodoManager" | "goalManager" | "subagentComposition"
+  "context" | "ownedContext" | "promptContributions" | "fileHistory" | "fileUpdateNotifier" | "subagentTranscript" | "elicitation" | "ownedElicitation" | "userDialog" | "eventEmitter" | "drainEvents" | "planFileManager" | "planTodoManager" | "goalManager" | "subagentComposition"
 >> | Promise<Partial<Pick<
   AgentRuntimeDependencies,
-  "context" | "promptContributions" | "fileHistory" | "fileUpdateNotifier" | "subagentTranscript" | "elicitation" | "ownedElicitation" | "userDialog" | "eventEmitter" | "drainEvents" | "planFileManager" | "planTodoManager" | "goalManager" | "subagentComposition"
+  "context" | "ownedContext" | "promptContributions" | "fileHistory" | "fileUpdateNotifier" | "subagentTranscript" | "elicitation" | "ownedElicitation" | "userDialog" | "eventEmitter" | "drainEvents" | "planFileManager" | "planTodoManager" | "goalManager" | "subagentComposition"
 >>>;
+
+export type ResumeQueuedInputRecovery = (input: {
+  storage: AgentProjectSessionStorage;
+  entries: readonly AgentTranscriptEntry[];
+  unresolved: readonly import("../storage/ProjectSessionStorage.js").ProjectSessionLoadUnresolved[];
+}) => Promise<{ itemId: string; turnId: string } | undefined> | { itemId: string; turnId: string } | undefined;
+
+/** Validate one owner-authorized queued admission against the restored log. */
+export async function resolveQueuedInputRecovery(
+  admission: { canContinue: boolean; unresolved: readonly import("../storage/ProjectSessionStorage.js").ProjectSessionLoadUnresolved[]; turnInbox?: ReadonlyMap<string, string> },
+  entries: readonly AgentTranscriptEntry[],
+  authorize: ResumeQueuedInputRecovery,
+  storage: AgentProjectSessionStorage,
+): Promise<{ itemId: string; turnId: string } | undefined> {
+  if (admission.canContinue) return undefined;
+  const queued = admission.unresolved.filter(item => item.kind === "queued_input");
+  if (queued.length !== 1 || admission.unresolved.length !== 1) return undefined;
+  const result = await authorize({ storage, entries, unresolved: admission.unresolved });
+  if (!result) return undefined;
+  let turnInbox = admission.turnInbox;
+  if (!turnInbox) {
+    try {
+      turnInbox = validateSessionDomainLog(entries).turnInbox;
+    } catch {
+      return undefined;
+    }
+  }
+  if (turnInbox.size !== 1) return undefined;
+  const current = turnInbox.entries().next().value as [string, string] | undefined;
+  return current && current[0] === queued[0]!.id
+    && current[0] === result.itemId && current[1] === result.turnId ? result : undefined;
+}
 
 export type ResumeAgentSessionOptions = Omit<CreateAgentSessionOptions, "transcript" | "projectStorage" | "storage"> & {
   /** Gateway-resolved storage takes precedence over the historical layout. */
@@ -53,6 +88,12 @@ export type ResumeAgentSessionOptions = Omit<CreateAgentSessionOptions, "transcr
   requireExisting?: ProjectSessionLoadScope;
   /** @see `ResumeSessionDependencyExtension`. */
   extendDependencies?: ResumeSessionDependencyExtension;
+  /**
+   * Explicit owner authorization for one exact durable queued input. The
+   * callback must validate any child/result reference before returning the
+   * identities to admit; omission preserves the default recovery refusal.
+   */
+  recoverQueuedInput?: ResumeQueuedInputRecovery;
   /** @internal Allows lifecycle tests to inject a failing restore backend. */
   __storageFactory?: typeof createAgentProjectSessionStorage;
 };
@@ -81,7 +122,11 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
     const admission = options.requireExisting
       ? validateAgentProjectSessionLoadResult(readResult, storage.transcript, options.requireExisting)
       : validateAgentProjectSessionRecovery(readResult, storage.transcript, options.sessionId);
-    if (!admission.canContinue) {
+    let recoveredQueuedTurn: { itemId: string; turnId: string } | undefined;
+    if (!admission.canContinue && options.recoverQueuedInput) {
+      recoveredQueuedTurn = await resolveQueuedInputRecovery(admission, readResult.entries, options.recoverQueuedInput, storage);
+    }
+    if (!admission.canContinue && !recoveredQueuedTurn) {
       throw Object.assign(new Error("Session history contains unresolved execution; continuation requires explicit resolution."),
         { code: "session_execution_unresolved", unresolved: admission.unresolved });
     }
@@ -92,6 +137,7 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
     const dependencies: typeof options.dependencies = {
       ...options.dependencies,
       ...(extension.context ? { context: extension.context } : {}),
+      ...(extension.ownedContext !== undefined ? { ownedContext: extension.ownedContext } : {}),
       ...(extension.promptContributions ? { promptContributions: extension.promptContributions } : {}),
       ...(extension.fileHistory ? { fileHistory: extension.fileHistory } : {}),
       ...(extension.fileUpdateNotifier ? { fileUpdateNotifier: extension.fileUpdateNotifier } : {}),
@@ -118,6 +164,7 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
       restoredEntries: readResult.entries,
     });
     handle = created.handle;
+    if (recoveredQueuedTurn) handle.recoverQueuedTurn(recoveredQueuedTurn.itemId, recoveredQueuedTurn.turnId);
 
     // Restore metadata into a SessionMetadataStore so downstream code
     // (adapter / listing) sees the latest state without rescanning.

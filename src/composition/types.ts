@@ -1,4 +1,15 @@
 import type { PilotDeckToolInputSchema, PilotDeckToolKind } from "../tool/index.js";
+import type { ModuleAssemblyScope } from "./moduleAssembly.js";
+
+/** Host-local lifetime of the selected adapter; never a remote policy claim. */
+export type ModulePortSelection = Readonly<{
+  scope: ModuleAssemblyScope;
+  instancePolicy?: "single" | "parallel";
+}>;
+
+export const MODULE_DOMAIN_IDS = Object.freeze({
+  modelProvider: "model", tools: "tools", context: "context", skills: "skills", knowledge: "knowledge",
+} as const);
 
 export const MODULE_HTTP_TRANSPORT = "module-http-v2" as const;
 

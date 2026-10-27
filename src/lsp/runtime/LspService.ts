@@ -5,11 +5,13 @@ import { LspError } from "../protocol/errors.js";
 import { validateModuleAssembly, type ModuleAssemblyRecord, type ModuleAssemblyScope } from "../../composition/moduleAssembly.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { randomUUID } from "node:crypto";
+import { lspQueryObservation } from "./lspObservation.js";
 
 /** Native provider registry and per-query provider selection. */
 export class LspService implements LspServicePort {
   private readonly providers = new Map<string, LspProvider>();
   private readonly extensions = new Map<string, LspProvider>();
+  private readonly providerDisposals = new WeakMap<LspProvider, Promise<void>>();
   private disposed = false;
   private disposePromise?: Promise<void>;
   private readonly observation = RuntimeObservation.current();
@@ -25,6 +27,7 @@ export class LspService implements LspServicePort {
     if (this.disposed) throw new LspError("LSP service is disposed", "LSP_DISPOSED");
     const bound = new LspService();
     for (const provider of this.providers.values()) {
+      if (this.providerDisposals.has(provider)) throw new LspError(`LSP provider ${provider.id} is disposing`, "LSP_DISPOSED");
       if (!provider.bindSession) throw new LspError(`LSP provider ${provider.id} cannot bind session execution`, "LSP_UNAVAILABLE");
       bound.registerProvider(provider.bindSession(execution));
     }
@@ -44,15 +47,7 @@ export class LspService implements LspServicePort {
     }
     this.providers.set(provider.id, provider);
     for (const extension of extensions) this.extensions.set(extension, provider);
-    let releasePromise: Promise<void> | undefined;
-    return () => releasePromise ??= (async () => {
-      if (this.providers.get(provider.id) !== provider) return;
-      this.providers.delete(provider.id);
-      for (const extension of extensions) {
-        if (this.extensions.get(extension) === provider) this.extensions.delete(extension);
-      }
-      await provider.dispose?.();
-    })();
+    return () => this.disposeProvider(provider);
   }
 
   async query(request: LspQueryRequest, signal?: AbortSignal): Promise<LspQueryResult> {
@@ -62,13 +57,11 @@ export class LspService implements LspServicePort {
     if (!provider) {
       throw new LspError(`No LSP provider is registered for ${extname(request.filePath) || "the requested file"}`, "LSP_UNAVAILABLE");
     }
+    if (this.providerDisposals.has(provider)) throw new LspError(`LSP provider ${provider.id} is disposing`, "LSP_DISPOSED");
     const extension = normalizeExtension(extname(request.filePath));
     const languageId = provider.extensionToLanguage[extension];
-    const current = RuntimeObservation.current();
-    const root = this.observation ?? current;
     const operationId = randomUUID();
-    const observation = current ? root?.remote(current.correlation, { operationId, parentOperationId: current.correlation.operationId })
-      : root?.child({ operationId });
+    const observation = lspQueryObservation(this.observation, operationId);
     return observation ? observation.run(() => provider.query({ ...request, languageId }, signal))
       : provider.query({ ...request, languageId }, signal);
   }
@@ -81,15 +74,28 @@ export class LspService implements LspServicePort {
 
   private async disposeProviders(): Promise<void> {
     const providers = [...this.providers.values()];
-    this.providers.clear();
-    this.extensions.clear();
-    const results = await Promise.allSettled(providers.map((provider) => provider.dispose?.()));
+    const results = await Promise.allSettled(providers.map((provider) => this.disposeProvider(provider)));
     const errors = results.filter((result): result is PromiseRejectedResult => result.status === "rejected").map((result) => {
       logCatch("warn", "lsp.service.dispose", result.reason);
       return result.reason;
     });
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, "Failed to dispose LSP providers.");
+  }
+
+  private disposeProvider(provider: LspProvider): Promise<void> {
+    const existing = this.providerDisposals.get(provider);
+    if (existing) return existing;
+    const disposal = Promise.resolve().then(async () => {
+      if (this.providers.get(provider.id) !== provider) return;
+      await provider.dispose?.();
+      if (this.providers.get(provider.id) === provider) this.providers.delete(provider.id);
+      for (const [extension, registered] of this.extensions) {
+        if (registered === provider) this.extensions.delete(extension);
+      }
+    });
+    this.providerDisposals.set(provider, disposal);
+    return disposal;
   }
 }
 

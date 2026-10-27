@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { chmodSync, existsSync, mkdirSync, rmSync, renameSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -74,9 +74,19 @@ function runChecked(command, args, options = {}) {
 function bundledNodeMatchesRequest() {
   if (!existsSync(nodeBinary)) return false;
   const versionCheck = spawnSync(nodeBinary, ["--version"], { encoding: "utf8" });
-  if (versionCheck.stdout.trim() !== `v${version}`) return false;
+  if (versionCheck.error || versionCheck.status !== 0 || versionCheck.stdout?.trim() !== `v${version}`) return false;
   if (process.platform === "win32") return architecture.executableArchitecture(nodeBinary) === nodeArch;
-  if (process.platform !== "darwin") return true;
+  if (process.platform === "linux") {
+    const descriptor = openSync(nodeBinary, "r");
+    try {
+      const header = Buffer.alloc(20);
+      if (readSync(descriptor, header, 0, header.length, 0) !== header.length
+          || header.readUInt32BE(0) !== 0x7f454c46 || header[4] !== 2 || header[5] !== 1) return false;
+      return header.readUInt16LE(18) === (nodeArch === "x64" ? 62 : 183);
+    } finally {
+      closeSync(descriptor);
+    }
+  }
 
   const archCheck = spawnSync("lipo", ["-archs", nodeBinary], { encoding: "utf8" });
   if (archCheck.status !== 0) return false;
@@ -140,5 +150,8 @@ await installSingleArchNode(nodeArch);
 
 rmSync(tmpDir, { recursive: true, force: true });
 if (process.platform !== "win32") chmodSync(nodeBinary, 0o755);
+if (!bundledNodeMatchesRequest()) {
+  throw new Error(`Bundled Node does not match requested v${version} (${nodeArch})`);
+}
 pruneNodeDistribution();
 console.log(`[desktop] bundled Node ready: ${nodeBinary}`);

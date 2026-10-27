@@ -236,8 +236,13 @@ export async function startGatewayUserDialogStoreHttpServer(
   options: GatewayUserDialogStoreHttpServerOptions,
 ): Promise<GatewayUserDialogStoreHttpServer> {
   const handler = createGatewayUserDialogStoreHttpHandler(options);
+  const pending = new Set<Promise<void>>();
   const server = createServer((request, response) => {
-    void serveNodeRequest(handler, request, response);
+    const handling = serveNodeRequest(handler, request, response).catch((error) => {
+      logCaughtError("gateway/user-dialog/HttpGatewayUserDialogStore.request", error);
+    });
+    pending.add(handling);
+    void handling.then(() => pending.delete(handling));
   });
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 0;
@@ -253,9 +258,16 @@ export async function startGatewayUserDialogStoreHttpServer(
     await closeServer(server);
     throw new Error("Gateway user-dialog store HTTP server did not expose a TCP address.");
   }
+  let closing: Promise<void> | undefined;
   return {
     url: `http://${host}:${address.port}${STORE_PATH_PREFIX}`,
-    close: () => closeServer(server),
+    close: () => closing ??= (async () => {
+      try {
+        await closeServer(server);
+      } finally {
+        await Promise.all([...pending]);
+      }
+    })(),
   };
 }
 

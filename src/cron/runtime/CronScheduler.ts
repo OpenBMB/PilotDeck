@@ -25,32 +25,48 @@ export class CronScheduler {
   private timer: NodeJS.Timeout | undefined;
   private running = false;
   private stopped = false;
-  private tickInProgress: Promise<void> | undefined;
+  private starting: Promise<void> | undefined;
+  private stopPromise: Promise<void> | undefined;
+  private readonly pendingTicks = new Set<Promise<void>>();
 
   constructor(private readonly deps: CronSchedulerDependencies) {}
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
     if (!this.deps.config.enabled || this.stopped) {
-      return;
+      return Promise.resolve();
     }
+    if (this.starting) return this.starting;
     if (this.running) {
-      return;
+      return Promise.resolve();
     }
     this.running = true;
-    await this.recalculateAllNextRuns();
-    this.scheduleNextTick();
+    const starting = Promise.resolve().then(async () => {
+      try {
+        await this.recalculateAllNextRuns();
+        this.scheduleNextTick();
+      } catch (error) {
+        this.running = false;
+        throw error;
+      }
+    });
+    this.starting = starting;
+    void starting.then(() => { this.starting = undefined; }, () => { this.starting = undefined; });
+    return starting;
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    if (this.stopPromise) return this.stopPromise;
     this.stopped = true;
     this.running = false;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
     }
-    if (this.tickInProgress) {
-      await this.tickInProgress.catch((caughtError: unknown) => { logCaughtError("src/cron/runtime/CronScheduler.ts:51 CronScheduler.stop", caughtError, {  }, { logger: this.deps.logger }); return undefined; });
-    }
+    this.stopPromise = (async () => {
+      await this.starting?.catch((caughtError: unknown) => { logCaughtError("CronScheduler.stop startup", caughtError, {}, { logger: this.deps.logger }); });
+      await Promise.allSettled([...this.pendingTicks]);
+    })();
+    return this.stopPromise;
   }
 
   poke(): void {
@@ -65,8 +81,12 @@ export class CronScheduler {
   }
 
   /** Public for tests; runs a single scheduler tick. */
-  async runTickOnce(): Promise<void> {
-    await this.tick();
+  runTickOnce(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
+    const ticking = Promise.resolve().then(() => this.tick());
+    this.pendingTicks.add(ticking);
+    void ticking.then(() => this.pendingTicks.delete(ticking), () => this.pendingTicks.delete(ticking));
+    return ticking;
   }
 
   private scheduleNextTick(delayMs?: number): void {
@@ -74,12 +94,11 @@ export class CronScheduler {
     const waitMs = Math.max(MIN_TIMER_MS, delayMs ?? this.computeDelayMs());
     this.timer = setTimeout(() => {
       this.timer = undefined;
-      this.tickInProgress = this.tick().catch((error: unknown) => {
+      const ticking = this.runTickOnce().catch((error: unknown) => {
         logCaughtError("src/cron/runtime/CronScheduler.ts:76 CronScheduler.scheduleNextTick", error, {  }, { logger: this.deps.logger });
 
       }) as Promise<void>;
-      void this.tickInProgress.then(() => {
-        this.tickInProgress = undefined;
+      void ticking.then(() => {
         this.scheduleNextTick();
       });
     }, waitMs);
@@ -90,6 +109,7 @@ export class CronScheduler {
   }
 
   private async tick(): Promise<void> {
+    if (this.stopped) return;
     const now = this.deps.now();
     const tasks = await this.deps.store.listTasks();
     const dueTasks = tasks.filter((task) => isDue(task, now));
@@ -110,7 +130,9 @@ export class CronScheduler {
   private async recalculateAllNextRuns(): Promise<void> {
     const now = this.deps.now();
     const tasks = await this.deps.store.listTasks();
-    await Promise.all(
+    let failed = false;
+    let firstError: unknown;
+    await Promise.allSettled(
       tasks.map(async (task) => {
         if (task.status !== "scheduled") return;
         if (task.schedule.type === "once") {
@@ -168,8 +190,15 @@ export class CronScheduler {
             updatedAt: now.toISOString(),
           };
         });
-      }),
+      }).map(pending => pending.catch(error => {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+        throw error;
+      })),
     );
+    if (failed) throw firstError;
   }
 
   private async delayTask(task: CronTask, now: Date): Promise<void> {

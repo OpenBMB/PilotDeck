@@ -3,8 +3,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative } from "node:path";
 import type { DiscoveryPlanIndex, DiscoveryPlanRecord, DiscoveryPlanStatus } from "../protocol/types.js";
 import { planMarkdownPath, type AlwaysOnPaths } from "./AlwaysOnPaths.js";
+import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
 
 const DEFAULT_INDEX: DiscoveryPlanIndex = { schemaVersion: 1, plans: [] };
+const indexMutationTails = new Map<string, Promise<void>>();
 
 export class DiscoveryPlanStore {
   constructor(private readonly paths: AlwaysOnPaths) {}
@@ -23,6 +25,10 @@ export class DiscoveryPlanStore {
     try {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && parsed.schemaVersion === 1 && Array.isArray(parsed.plans)) {
+        if (!parsed.plans.every((record: unknown) => record && typeof record === "object"
+          && ["ready", "executing", "completed", "completed_no_report", "failed", "result_unknown", "archived"].includes((record as DiscoveryPlanRecord).status))) {
+          throw new Error("Unsupported Always-On plan status; recovery is required.");
+        }
         return parsed as DiscoveryPlanIndex;
       }
     } catch (caughtError) {
@@ -33,6 +39,10 @@ export class DiscoveryPlanStore {
   }
 
   async writeIndex(index: DiscoveryPlanIndex): Promise<void> {
+    await withStoreWriteLock(this.paths.projectDir, () => this.writeIndexUnlocked(index));
+  }
+
+  protected async writeIndexUnlocked(index: DiscoveryPlanIndex): Promise<void> {
     await mkdir(dirname(this.paths.planIndexFile), { recursive: true });
     await writeFile(this.paths.planIndexFile, JSON.stringify(index, null, 2), "utf-8");
   }
@@ -58,16 +68,14 @@ export class DiscoveryPlanStore {
   }
 
   async upsert(record: DiscoveryPlanRecord): Promise<DiscoveryPlanRecord> {
-    const index = await this.readIndex();
-    const existingIndex = index.plans.findIndex((entry) => entry.id === record.id);
-    const stored = freezeRecord(toRelativePaths(record, this.paths));
-    if (existingIndex >= 0) {
-      index.plans[existingIndex] = stored;
-    } else {
-      index.plans.push(stored);
-    }
-    await this.writeIndex(index);
-    return stored;
+    return this.mutateIndex(async (index) => {
+      const existingIndex = index.plans.findIndex((entry) => entry.id === record.id);
+      const stored = freezeRecord(toRelativePaths(record, this.paths));
+      if (existingIndex >= 0) index.plans[existingIndex] = stored;
+      else index.plans.push(stored);
+      await this.writeIndexUnlocked(index);
+      return stored;
+    });
   }
 
   async updateStatus(
@@ -78,7 +86,30 @@ export class DiscoveryPlanStore {
       workCycleId?: string;
     },
   ): Promise<DiscoveryPlanRecord | undefined> {
-    const index = await this.readIndex();
+    return this.mutateIndex((index) => this.updateStatusInIndex(index, planId, update));
+  }
+
+  /** Used by WorkCycleStore while its project store lock is already held. */
+  async updateStatusWithHeldStoreLock(
+    planId: string,
+    update: {
+      status?: DiscoveryPlanStatus;
+      reportFilePath?: string;
+      workCycleId?: string;
+    },
+  ): Promise<DiscoveryPlanRecord | undefined> {
+    return this.updateStatusInIndex(await this.readIndex(), planId, update);
+  }
+
+  private async updateStatusInIndex(
+    index: DiscoveryPlanIndex,
+    planId: string,
+    update: {
+      status?: DiscoveryPlanStatus;
+      reportFilePath?: string;
+      workCycleId?: string;
+    },
+  ): Promise<DiscoveryPlanRecord | undefined> {
     const target = index.plans.find((entry) => entry.id === planId);
     if (!target) return undefined;
     if (update.status !== undefined) {
@@ -88,20 +119,28 @@ export class DiscoveryPlanStore {
         raw.executionStatus = update.status;
       }
     }
-    if (update.reportFilePath !== undefined) {
-      target.reportFilePath = relativeIfInsideRoot(update.reportFilePath, this.paths.projectDir);
-    }
+    if (update.reportFilePath !== undefined) target.reportFilePath = relativeIfInsideRoot(update.reportFilePath, this.paths.projectDir);
     if (update.workCycleId !== undefined) {
       target.workCycleId = update.workCycleId;
       delete target.workspace;
     }
-    await this.writeIndex(index);
+    await this.writeIndexUnlocked(index);
     return target;
   }
 
   async getRecord(planId: string): Promise<DiscoveryPlanRecord | undefined> {
     const index = await this.readIndex();
     return index.plans.find((entry) => entry.id === planId);
+  }
+
+  private async mutateIndex<T>(mutation: (index: DiscoveryPlanIndex) => Promise<T>): Promise<T> {
+    const key = this.paths.planIndexFile;
+    const previous = indexMutationTails.get(key) ?? Promise.resolve();
+    const operation = previous.catch(() => undefined).then(() => withStoreWriteLock(this.paths.projectDir, async () => mutation(await this.readIndex())));
+    const tail = operation.then(() => undefined, () => undefined);
+    indexMutationTails.set(key, tail);
+    try { return await operation; }
+    finally { if (indexMutationTails.get(key) === tail) indexMutationTails.delete(key); }
   }
 }
 

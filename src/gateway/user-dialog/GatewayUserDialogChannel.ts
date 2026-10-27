@@ -134,6 +134,10 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
       let settled = false;
       let polling = false;
       let ownerClaimed = false;
+      let journalRecorded = false;
+      let storeRecorded = false;
+      let settlement: Promise<void> | undefined;
+      let pollDrain: Promise<void> | undefined;
       let pollTimer: ReturnType<typeof setInterval> | undefined;
       const clearAbort = () => {
         if (abortHandler && request.signal) request.signal.removeEventListener("abort", abortHandler);
@@ -148,8 +152,10 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
       };
       const persist = async (): Promise<void> => {
         this.options.journal?.record(requestEvent);
+        journalRecorded = this.options.journal !== undefined;
         if (this.options.store && this.options.storeKey) {
           await this.options.store.put(this.options.storeKey, stored);
+          storeRecorded = true;
           if (this.options.claimStoredOwner) {
             ownerClaimed = await this.options.claimStoredOwner(requestId, ownerId);
             if (!ownerClaimed) {
@@ -159,33 +165,47 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
         }
       };
       const settle = async (): Promise<void> => {
+        await pollDrain;
+        const errors: unknown[] = [];
         if (ownerClaimed) {
           ownerClaimed = false;
-          await this.options.releaseStoredOwner?.(requestId, ownerId);
+          try { await this.options.releaseStoredOwner?.(requestId, ownerId); }
+          catch (error) { errors.push(error); }
         }
-        this.options.journal?.remove(requestId);
-        if (this.options.store && this.options.storeKey) {
-          await this.options.store.remove(this.options.storeKey, requestId);
+        if (journalRecorded) {
+          try {
+            this.options.journal?.remove(requestId);
+            journalRecorded = false;
+          } catch (error) { errors.push(error); }
         }
+        if (storeRecorded && this.options.store && this.options.storeKey) {
+          try {
+            await this.options.store.remove(this.options.storeKey, requestId);
+            storeRecorded = false;
+          } catch (error) { errors.push(error); }
+        }
+        if (errors.length === 1) throw errors[0];
+        if (errors.length) throw new AggregateError(errors, "Dialog cleanup failed.");
       };
       const cancel = (reason: string) => {
         if (!registered) {
           cancelledBeforeRegistration = true;
-          if (!settled) {
-            settled = true;
-            clearAbort();
-            resolve({ type: "cancelled", reason } as Answer);
-          }
+          clearAbort();
           return;
         }
         try {
           const pending = bus.consume(sessionKey, requestId, "cancelled");
-          pending?.resolve({ type: "cancelled", reason });
           emit({ type: "user_dialog_cancelled", requestId, dialogKind, reason });
+          pending?.resolve({ type: "cancelled", reason });
         } catch (error) {
           logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request.cancel:174", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
+          settled = true;
+          stopPolling();
           clearAbort();
-          reject(error);
+          void Promise.resolve(settlement).then(() => reject(error), cleanupError => {
+            reject(cleanupError === error ? error
+              : new AggregateError([error, cleanupError], "Dialog cancellation and cleanup failed."));
+          });
         }
       };
       if (request.signal) {
@@ -196,7 +216,8 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
         try {
           await persist();
           if (cancelledBeforeRegistration || request.signal?.aborted) {
-            await settle();
+            settlement = settle();
+            await settlement;
             if (!settled) {
               settled = true;
               clearAbort();
@@ -216,32 +237,52 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
               settled = true;
               stopPolling();
               clearAbort();
-              resolve(answer as Answer);
+              void Promise.resolve(settlement).then(() => resolve(answer as Answer), reject);
             },
             reject: (error) => {
               if (settled) return;
               settled = true;
               stopPolling();
               clearAbort();
-              reject(error);
+              void Promise.resolve(settlement).then(() => reject(error), cleanupError => {
+                reject(cleanupError === error ? error
+                  : new AggregateError([error, cleanupError], "Dialog rejection and cleanup failed."));
+              });
             },
             onSettled: () => {
               stopPolling();
-              void settle().catch((caughtError: unknown) => { logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request:218", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });});
+              settlement = settle();
+              void settlement.catch((caughtError: unknown) => { logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request:218", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });});
             },
           });
           registered = true;
+          if (settled || cancelledBeforeRegistration || request.signal?.aborted) {
+            const pending = bus.consume(sessionKey, requestId, "settled_during_registration");
+            await settlement;
+            if (!settled) pending?.resolve({ type: "cancelled", reason: "aborted" });
+            return;
+          }
           emit(requestEvent);
+          if (settled) return;
           if (this.options.takeStoredAnswer) {
             const poll = async () => {
               if (polling || settled || !registered) return;
               polling = true;
+              let finishPoll!: () => void;
+              pollDrain = new Promise<void>(resolve => { finishPoll = resolve; });
+              let answer: GatewayStoredUserDialogAnswer | undefined;
               try {
-                if (ownerClaimed && this.options.renewStoredOwner) {
-                  const renewed = await this.options.renewStoredOwner(requestId, ownerId);
-                  if (!renewed) return;
+                try {
+                  if (ownerClaimed && this.options.renewStoredOwner) {
+                    const renewed = await this.options.renewStoredOwner(requestId, ownerId);
+                    if (!renewed || settled) return;
+                  }
+                  answer = await this.options.takeStoredAnswer!(requestId);
+                } finally {
+                  // Release physical I/O before this poll can consume its own answer.
+                  finishPoll();
+                  pollDrain = undefined;
                 }
-                const answer = await this.options.takeStoredAnswer!(requestId);
                 if (!answer || settled) return;
                 const pending = bus.consume(sessionKey, requestId, "cross_gateway_answer");
                 if (!pending) return;
@@ -267,9 +308,29 @@ export class GatewayUserDialogChannel implements PilotDeckUserDialogChannel {
           if (request.signal?.aborted) cancel("aborted");
         } catch (error) {
           logCaughtError("gateway/user-dialog/GatewayUserDialogChannel.GatewayUserDialogChannel.request:255", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", { sessionId: sessionKey, requestId: requestId });
+          stopPolling();
+          clearAbort();
+          if (!registered && !settlement && (journalRecorded || storeRecorded || ownerClaimed)) {
+            try { await settle(); }
+            catch (cleanupError) {
+              reject(new AggregateError([error, cleanupError], "Dialog persistence and cleanup failed."));
+              return;
+            }
+          }
           if (settled) return;
           settled = true;
+          stopPolling();
           clearAbort();
+          if (registered) {
+            try {
+              bus.consume(sessionKey, requestId, "publication_failed");
+              await settlement;
+            } catch (cleanupError) {
+              reject(cleanupError === error ? error
+                : new AggregateError([error, cleanupError], "Dialog publication and cleanup failed."));
+              return;
+            }
+          }
           reject(error instanceof Error ? error : new Error(String(error)));
         }
       })();

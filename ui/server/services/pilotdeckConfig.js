@@ -1052,11 +1052,15 @@ export async function updatePilotDeckConfig(
         );
       }
 
+      let writeCommitted = false;
       try {
         await atomicWritePilotDeckYaml(raw, {
           expectedRevision: configRevision(disk.raw),
           beforeWrite,
-          onWriteCommitted,
+          onWriteCommitted: () => {
+            writeCommitted = true;
+            onWriteCommitted?.();
+          },
         });
         const saved = readPilotDeckConfigFile();
         return {
@@ -1068,7 +1072,7 @@ export async function updatePilotDeckConfig(
         };
       } catch (error) {
       logUiServerCatch("ui.ui/server/services/pilotdeckConfig.js:1057", error);
-        if (error?.code !== 'CONFIG_CONFLICT' || attempt === maxAttempts - 1) throw error;
+        if (writeCommitted || error?.code !== 'CONFIG_CONFLICT' || attempt === maxAttempts - 1) throw error;
         lastConflict = error;
       }
     }

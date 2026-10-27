@@ -5,7 +5,13 @@ import type {
   PilotDeckToolResult,
   PilotDeckToolRuntimeContext,
 } from "../../../tool/index.js";
-import { createToolErrorResult } from "../../../tool/index.js";
+import {
+  assertPilotDeckToolContextOptions,
+  assertPilotDeckToolResult,
+  assertPilotDeckToolResults,
+  createToolErrorResult,
+  isPilotDeckToolErrorCode,
+} from "../../../tool/index.js";
 import { logLoopCatch } from "../../loop/catchLogging.js";
 import type { PermissionDecisionPort } from "../../../permission/index.js";
 import type {
@@ -64,6 +70,7 @@ export function createPermissionAwareToolPort(
     list: () => port.list.call(port),
     ...(port.refresh ? { refresh: () => port.refresh!.call(port) } : {}),
     async executeAll(calls, context, execution) {
+      assertPilotDeckToolContextOptions(context);
       const authorize = async (call: PilotDeckToolCall): Promise<PilotDeckToolCall | PilotDeckToolResult> => {
         if (options.authorization) {
           const outcome = await options.authorization.authorize(call, context);
@@ -86,11 +93,14 @@ export function createPermissionAwareToolPort(
           : await group.reduce(async (previous, entry) => [...await previous, await authorizeEntry(entry)], Promise.resolve([] as Array<Awaited<ReturnType<typeof authorizeEntry>>>));
         const executable = authorized.flatMap(({ index, outcome }) => "type" in outcome ? [] : [{ index, call: outcome }]);
         for (const { index, outcome } of authorized) {
-          if ("type" in outcome) slots[index] = outcome;
+          if ("type" in outcome) {
+            assertPilotDeckToolResult(outcome, calls[index]);
+            slots[index] = outcome;
+          }
         }
         if (executable.length === 0) return;
         const results = await port.executeAll.call(port, executable.map(({ call }) => call), context, execution);
-        if (results.length !== executable.length) throw new Error("Tool port returned an incomplete authorized result.");
+        assertPilotDeckToolResults(results, executable.map(({ call }) => call));
         for (const [resultIndex, { index }] of executable.entries()) slots[index] = results[resultIndex];
       };
       if (options.preserveBatch) {
@@ -178,6 +188,7 @@ export function createHostCapabilityToolPort(
       context: PilotDeckToolRuntimeContext,
       execution: AgentExecutionContext,
     ): Promise<PilotDeckToolResult[]> {
+      assertPilotDeckToolContextOptions(context);
       const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
 
       if (options.methods?.includes("execute_batch") && calls.length > 0) {
@@ -215,13 +226,8 @@ export function createHostCapabilityToolPort(
           for (const [index, call] of calls.entries()) resultSlots[index] = moduleFailureResult(call, response);
           return resultSlots as PilotDeckToolResult[];
         }
-        if (!Array.isArray(results) || results.length !== calls.length) {
-          throw new Error("Capability batch response must contain one result for every tool call.");
-        }
-        for (const [index, call] of calls.entries()) {
-          resultSlots[index] = validateBatchToolResult(results[index], call, index);
-        }
-        return resultSlots as PilotDeckToolResult[];
+        assertPilotDeckToolResults(results, calls);
+        return results;
       }
 
       const resultSlots = new Array<PilotDeckToolResult | undefined>(calls.length);
@@ -266,6 +272,7 @@ export function createHostCapabilityToolPort(
         if (execution.abortSignal?.aborted) throw new Error("Tool execution cancelled.");
 
         const payload = response.payload;
+        if (response.ok) assertPilotDeckToolResult(payload, call);
         const responseError = response.error;
         const responseErrorCode = String(response.code ?? responseError?.code ?? "").toUpperCase();
         const responseErrorMessage = String(responseError?.message ?? "");
@@ -297,8 +304,8 @@ export function createHostCapabilityToolPort(
         if (isResultUnknownCapabilityResponse(response)) {
           throw resultUnknownCapabilityError(response);
         }
-        if (response.ok && payload && typeof payload === "object" && "type" in payload) {
-          return payload as unknown as PilotDeckToolResult;
+        if (response.ok) {
+          return payload as PilotDeckToolResult;
         }
         return moduleFailureResult(call, response);
       };
@@ -362,24 +369,13 @@ function permissionDecisionResult(
   });
 }
 
-function validateBatchToolResult(result: unknown, call: PilotDeckToolCall, index: number): PilotDeckToolResult {
-  if (!result || typeof result !== "object" || !("type" in result)) {
-    throw new Error(`Capability batch result ${index} is invalid.`);
-  }
-  const toolResult = result as PilotDeckToolResult;
-  if (toolResult.toolCallId !== call.id) {
-    throw new Error(`Capability batch result ${index} does not match tool call ${call.id}.`);
-  }
-  return toolResult;
-}
-
 function moduleFailureResult(call: PilotDeckToolCall, response: ModuleResponse): PilotDeckToolResult {
   return {
     type: "error",
     toolCallId: call.id,
     toolName: call.name,
     error: {
-      code: asToolErrorCode(response.code),
+      code: isPilotDeckToolErrorCode(response.code) ? response.code : "tool_execution_failed",
       message: String(response.error?.message ?? "Capability module failed."),
       ...(response.code || response.error ? {
         details: {
@@ -456,27 +452,3 @@ function serializeExecutionContext(execution: AgentExecutionContext): Record<str
   };
 }
 
-function asToolErrorCode(value: unknown): PilotDeckToolErrorCode {
-  const codes: PilotDeckToolErrorCode[] = [
-    "tool_not_found",
-    "tool_unavailable",
-    "invalid_tool_input",
-    "permission_denied",
-    "permission_cancelled",
-    "permission_required",
-    "tool_execution_failed",
-    "tool_aborted",
-    "tool_timeout",
-    "result_too_large",
-    "path_not_allowed",
-    "file_not_found",
-    "file_conflict",
-    "unsupported_tool",
-    "setup_required",
-    "plan_mode_violation",
-    "ask_mode_violation",
-  ];
-  return typeof value === "string" && codes.includes(value as PilotDeckToolErrorCode)
-    ? value as PilotDeckToolErrorCode
-    : "tool_execution_failed";
-}

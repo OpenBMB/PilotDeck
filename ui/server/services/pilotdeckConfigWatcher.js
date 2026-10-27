@@ -18,8 +18,11 @@ import { reloadPilotDeckConfig } from './pilotdeckConfigReloader.js';
 let watchers = [];
 let debounceTimer = null;
 let suppressCount = 0;
+const suppressionTimers = new Set();
 let lastSignature = '';
 let onEventHandler = null;
+let watcherGeneration = 0;
+let watcherRefresh = 0;
 
 function signatureForFile(filePath) {
   try {
@@ -32,13 +35,17 @@ function signatureForFile(filePath) {
 }
 
 export function suppressNextWatchEvent() {
+  const generation = watcherGeneration;
   suppressCount += 1;
-  setTimeout(() => {
+  const timer = setTimeout(() => {
+    if (!suppressionTimers.delete(timer) || generation !== watcherGeneration) return;
     suppressCount = Math.max(0, suppressCount - 1);
   }, 1500);
+  suppressionTimers.add(timer);
 }
 
-async function handleChange(configPath) {
+async function handleChange(configPath, generation = watcherGeneration) {
+  if (generation !== watcherGeneration) return;
   if (suppressCount > 0) return;
   const signature = signatureForFile(configPath);
   if (signature === lastSignature) return;
@@ -88,6 +95,7 @@ async function handleChange(configPath) {
     reloadResult = await reloadPilotDeckConfig(record.config);
   } catch (error) {
       logUiServerCatch("ui.ui/server/services/pilotdeckConfigWatcher.js:86", error);
+    if (generation !== watcherGeneration) return;
     onEventHandler?.({
       source: 'watcher',
       ...response,
@@ -97,6 +105,7 @@ async function handleChange(configPath) {
     return;
   }
 
+  if (generation !== watcherGeneration) return;
   onEventHandler?.({
     source: 'watcher',
     ...serializePilotDeckConfigResponse(record, reloadResult),
@@ -136,8 +145,10 @@ async function resolveWatchedConfigPath(configPath) {
   }
 }
 
-async function installWatchers(configPath) {
+async function installWatchers(configPath, generation = watcherGeneration) {
+  const refresh = ++watcherRefresh;
   const resolvedPath = await resolveWatchedConfigPath(configPath);
+  if (generation !== watcherGeneration || refresh !== watcherRefresh) return false;
   const paths = [...new Set([path.resolve(configPath), resolvedPath])];
   const nextWatchers = [];
 
@@ -146,12 +157,13 @@ async function installWatchers(configPath) {
       const watchedDir = path.dirname(watchedPath);
       const watchedBase = path.basename(watchedPath);
       const activeWatcher = fs.watch(watchedDir, { persistent: false }, (_eventType, filename) => {
+        if (generation !== watcherGeneration) return;
         if (filename && filename !== watchedBase) return;
         if (debounceTimer) clearTimeout(debounceTimer);
         debounceTimer = setTimeout(() => {
           debounceTimer = null;
-          void installWatchers(configPath)
-            .then(() => handleChange(configPath))
+          void installWatchers(configPath, generation)
+            .then((installed) => installed ? handleChange(configPath, generation) : undefined)
             .catch((error) => {
               console.warn('[pilotdeck-config-watcher] failed to refresh watcher:', error?.message || error);
             });
@@ -171,10 +183,12 @@ async function installWatchers(configPath) {
   closeWatchers();
   watchers = nextWatchers;
   console.log(`[pilotdeck-config-watcher] watching ${paths.join(', ')}`);
+  return true;
 }
 
 export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
   stopPilotDeckConfigWatcher();
+  const generation = watcherGeneration;
   onEventHandler = typeof onEvent === 'function' ? onEvent : null;
 
   const configPath = getPilotDeckConfigPath();
@@ -189,13 +203,19 @@ export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
   lastSignature = signatureForFile(configPath);
 
   try {
-    await installWatchers(configPath);
+    if (generation !== watcherGeneration) return;
+    await installWatchers(configPath, generation);
   } catch (error) {
     console.warn('[pilotdeck-config-watcher] failed to start:', error?.message || error);
   }
 }
 
 export function stopPilotDeckConfigWatcher() {
+  watcherGeneration++;
+  for (const timer of suppressionTimers) clearTimeout(timer);
+  suppressionTimers.clear();
+  suppressCount = 0;
+  onEventHandler = null;
   closeWatchers();
   if (debounceTimer) {
     clearTimeout(debounceTimer);

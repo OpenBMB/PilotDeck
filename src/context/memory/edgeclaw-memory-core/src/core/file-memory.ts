@@ -7,7 +7,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type {
   GeneralProjectSourceKind,
   MemoryCandidate,
@@ -666,7 +666,7 @@ export class FileMemoryStore {
   private isPathWithinRoot(relativePath: string): boolean {
     const absolutePath = this.resolveRelativePath(relativePath);
     const rel = relative(this.rootDir, absolutePath);
-    return rel === relativePath || (!rel.startsWith("..") && !rel.includes(".."));
+    return !isAbsolute(relativePath) && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
   }
 
   private readMarkdownFile(relativePath: string): ParsedMarkdownFile | undefined {

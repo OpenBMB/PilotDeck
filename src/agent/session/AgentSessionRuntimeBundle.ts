@@ -46,6 +46,7 @@ import {
   type SidecarTransportContext,
 } from "../modules/transport/sidecarHostModulePorts.js";
 import { composeToolPorts, createRuntimeModulePorts } from "../../composition/runtimePorts.js";
+import { readSelectedPortAssembly } from "../../composition/portAssembly.js";
 import { validateModuleAssembly, type ModuleAssemblyRecord } from "../../composition/moduleAssembly.js";
 import { createSessionCompactionModelBinding } from "./SessionCompactionModelBinding.js";
 import { createSessionMemoryModelBinding } from "./SessionMemoryModelBinding.js";
@@ -54,6 +55,7 @@ import { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js
 import type { ModelInvocationSettlementPort } from "../../model/protocol/accounting.js";
 import { createSessionJudgeAccountingBinding } from "./SessionJudgeAccountingBinding.js";
 import { createSessionAuxiliaryModelOwner } from "./SessionAuxiliaryModelOwner.js";
+import { readSessionModuleAssemblySnapshot, sessionModuleAssemblySnapshot, type SessionModuleAssemblySnapshot } from "../../session/storage/SessionModuleAssembly.js";
 
 /**
  * Inputs used to compose the host resources consumed by one AgentSession.
@@ -81,9 +83,12 @@ export type AgentSessionRuntimeBundleOptions = {
   ownedToolRegistry?: boolean;
   /** Transfers a native reconnect provider to the session scope. */
   ownedInteractionReconnect?: boolean;
+  /** Test/diagnostic observation of the actual selected external Port records before cloning. */
+  onSelectedPortAssembly?: (records: readonly ModuleAssemblyRecord[]) => void;
 };
 
 export type AgentSessionRuntimeResources = {
+  getModuleAssemblySnapshot(): SessionModuleAssemblySnapshot;
   storage?: AgentProjectSessionStorage;
   transcript: AgentTranscriptWriter;
   projections?: SessionProjectionDriver;
@@ -110,7 +115,13 @@ export type AgentSessionRuntimeResources = {
  */
 export class AgentSessionRuntimeBundle {
   private selectedModuleAssemblyRecords: readonly ModuleAssemblyRecord[];
+  private storageAssembly?: SessionModuleAssemblySnapshot;
+  private assemblyRetired = false;
   get moduleAssemblyRecords(): readonly ModuleAssemblyRecord[] { return this.selectedModuleAssemblyRecords; }
+  getModuleAssemblySnapshot(): SessionModuleAssemblySnapshot {
+    if (this.assemblyRetired) return sessionModuleAssemblySnapshot([], []);
+    return sessionModuleAssemblySnapshot(this.selectedModuleAssemblyRecords, this.storageAssembly?.bindings ?? []);
+  }
 
   constructor(private readonly options: AgentSessionRuntimeBundleOptions) {
     this.selectedModuleAssemblyRecords = validateModuleAssembly(sessionRecordingAssemblyRecords(options));
@@ -139,6 +150,7 @@ export class AgentSessionRuntimeBundle {
             })
           : undefined
       );
+      this.storageAssembly = storage && readSessionModuleAssemblySnapshot(storage);
       let transcript = this.options.transcript ?? storage?.transcript;
       projections = this.options.projections
         ?? (storage && transcript === storage.transcript ? storage.projections : undefined);
@@ -159,9 +171,9 @@ export class AgentSessionRuntimeBundle {
       for (const method of ["recordSessionEvent", "recordAcceptedInput", "recordDurableMessage", "recordTurnResult"] as const) {
         if (typeof transcript[method] !== "function") throw new TypeError(`Transcript writer requires ${method}.`);
       }
-      this.selectedModuleAssemblyRecords = validateModuleAssembly([
-        ...sessionRecordingAssemblyRecords(this.options, transcript), ...(storage?.moduleAssemblyRecords ?? []),
-      ]);
+      this.selectedModuleAssemblyRecords = sessionModuleAssemblySnapshot([
+        ...sessionRecordingAssemblyRecords(this.options, transcript), ...(this.storageAssembly?.records ?? storage?.moduleAssemblyRecords ?? []),
+      ], this.storageAssembly?.bindings ?? []).records;
       const eventRecorder = new AgentSessionEventRecorder(transcript, {
         restoredEntries: this.options.restoredEntries,
         uuid: this.options.dependencies.uuid,
@@ -180,6 +192,15 @@ export class AgentSessionRuntimeBundle {
         { sessionId: this.options.sessionId, observation: this.options.entityObservation },
       );
       const externalPorts = createRuntimeModulePorts(this.options.config.moduleBindings, this.options.sessionId);
+      const selectedExternalRecords = [externalPorts.model, externalPorts.tools, externalPorts.context]
+        .map((port) => port ? readSelectedPortAssembly(port)?.record : undefined)
+        .filter((record): record is ModuleAssemblyRecord => record !== undefined);
+      this.options.onSelectedPortAssembly?.(Object.freeze([...selectedExternalRecords]));
+      this.selectedModuleAssemblyRecords = sessionModuleAssemblySnapshot([
+        ...this.selectedModuleAssemblyRecords,
+        ...selectedExternalRecords,
+        ...selectedExternalConsumerRecords(this.options.sessionId, selectedExternalRecords),
+      ], this.storageAssembly?.bindings ?? []).records;
       const selectedContext = externalPorts.context ?? this.options.dependencies.context ?? new NullContextRuntime();
       const context = selectedContext
         ? createDurableContextRuntime(
@@ -206,7 +227,8 @@ export class AgentSessionRuntimeBundle {
         ownedInteractionReconnect: this.options.ownedInteractionReconnect,
       }).compose();
       scope = sessionScope.scope;
-      this.selectedModuleAssemblyRecords = validateModuleAssembly([...this.selectedModuleAssemblyRecords, ...sessionScope.moduleAssemblyRecords]);
+      this.selectedModuleAssemblyRecords = sessionModuleAssemblySnapshot([...this.selectedModuleAssemblyRecords, ...sessionScope.moduleAssemblyRecords],
+        this.storageAssembly?.bindings ?? []).records;
       ownsScope = sessionScope.ownsScope;
       const scopedElicitation = scope.services.elicitation ?? elicitation;
       const scopedLifecycle = scope.services.lifecycle ?? this.options.dependencies.lifecycle;
@@ -366,10 +388,11 @@ export class AgentSessionRuntimeBundle {
           memoryModelBinding,
           judgeAccountingBinding,
           auxiliaryModelOwner,
-        });
+        }).then(() => { this.assemblyRetired = true; });
         return disposePromise;
       };
       return {
+        getModuleAssemblySnapshot: () => this.getModuleAssemblySnapshot(),
         storage,
         transcript,
         projections,
@@ -400,7 +423,7 @@ export class AgentSessionRuntimeBundle {
         memoryModelBinding,
         judgeAccountingBinding,
         auxiliaryModelOwner,
-      });
+      }).then(() => { this.assemblyRetired = true; });
       if (onRollback) {
         onRollback(rollback);
       } else {
@@ -465,6 +488,35 @@ async function disposeAgentSessionRuntimeResources(input: {
   if (errors.length > 0) {
     throw new AggregateError(errors, "Failed to dispose agent session runtime resources.");
   }
+}
+
+function selectedExternalConsumerRecords(sessionId: string,
+  providers: readonly ModuleAssemblyRecord[]): ModuleAssemblyRecord[] {
+  if (providers.length === 0) return [];
+  return [{
+    moduleId: "session.external-port-consumer", instanceId: "session:external-port-consumer",
+    contract: "host.session-selected-ports", contractVersion: "1", implementationId: "AgentSessionRuntimeBundle",
+    scope: { kind: "session", id: sessionId }, instancePolicy: "single", owner: "AgentSessionRuntimeBundle",
+    provides: [],
+    requires: providers.flatMap(provider => provider.provides.map(port => ({
+      providerId: provider.instanceId, port: port.port, version: port.version, methods: [...port.methods],
+    }))),
+    requiredCapabilities: [], optionalCapabilities: [], safetyCapabilities: [], alternatives: [],
+    state: [{ entity: "session.selected-ports", field: "bindings", kind: "ephemeral",
+      source: "Exact createRuntimeModulePorts outputs before durable wrappers", revision: "Selected Port instanceId",
+      persistenceOwner: "Original domain providers; no additional history" }],
+    lifecycle: {
+      activate: "Validate original selected provider records and consumer edges before scope composition.",
+      ready: "Local structural composition only; each selected adapter checks its existing remote manifest on first dispatch.",
+      stopAccepting: "Original Session Handle stops new turns before disposal.",
+      drain: "Original Session/turn lifecycle drains admitted calls; metadata starts no work.",
+      dispose: "Existing runtime resources disposal retains original provider ownership; this record allocates none.",
+      rollback: "Existing compose rollback releases acquired storage and scope; dependency records acquire no resources.",
+    },
+    observation: { tracking: "incomplete", producer: "AgentSessionRuntimeBundle", entities: [],
+      queryScope: "Exact selected Ports for this Session only.",
+      gaps: "Remote dependency/capability declarations and activation-ready receipts are unavailable here; structural methods do not imply capabilities." },
+  }];
 }
 
 function sessionRecordingAssemblyRecords(options: AgentSessionRuntimeBundleOptions,

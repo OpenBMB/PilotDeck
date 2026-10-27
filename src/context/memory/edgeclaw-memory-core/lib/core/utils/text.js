@@ -83,7 +83,44 @@ export function safeJsonParse(raw, fallback) {
     try {
         return JSON.parse(raw);
     }
-    catch {
+    catch (error) {
+        logMemoryCatch("json-parse", error, "debug");
         return fallback;
     }
+}
+export function logMemoryCatch(operation, error, level = "warn") {
+    try {
+        process.stderr.write(`${JSON.stringify({
+            source: "edgeclaw-memory",
+            operation,
+            level,
+            error: safeErrorDetails(error),
+        })}\n`);
+    }
+    catch { /* stderr is unavailable; never recurse through diagnostics. */ }
+}
+function safeErrorDetails(error) {
+    const value = error && (typeof error === "object" || typeof error === "function")
+        ? error
+        : undefined;
+    let rawName;
+    let rawCode;
+    try {
+        rawName = value?.name;
+    }
+    catch {
+        rawName = undefined;
+    }
+    try {
+        rawCode = value?.code;
+    }
+    catch {
+        rawCode = undefined;
+    }
+    const details = { thrownType: typeof error };
+    if (typeof rawName === "string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(rawName))
+        details.name = rawName;
+    if (typeof rawCode === "string" && /^[A-Za-z][A-Za-z0-9_.:-]{0,79}$/.test(rawCode))
+        details.code = rawCode;
+    return details;
 }

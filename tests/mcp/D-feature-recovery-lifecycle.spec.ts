@@ -42,14 +42,23 @@ test("failed MCP cleanup remains visible to repeated and global callers", async 
   const stopping = deferred();
   const failure = new Error("MCP stop failed");
   const registration = registry.register("failed-load", { async stop() { await stopping.promise; throw failure; } });
-  const local = assert.rejects(registration.dispose(), failure);
-  const duplicate = assert.rejects(registration.dispose(), failure);
-  const global = assert.rejects(registry.dispose(), failure);
+  let healthyStops = 0;
+  registry.register("healthy-load", { async stop() { healthyStops++; } });
+  const localPromise = registration.dispose();
+  assert.equal(registration.dispose(), localPromise);
+  const globalPromise = registry.dispose();
+  assert.equal(registry.dispose(), globalPromise);
+  const originalError = (error: unknown) => error === failure;
+  const local = assert.rejects(localPromise, originalError);
+  const duplicate = assert.rejects(registration.dispose(), originalError);
+  const global = assert.rejects(globalPromise, originalError);
   stopping.resolve();
   await Promise.all([local, duplicate, global]);
   assert.equal(registry.size, 1, "failed stop remains tracked rather than claiming resource release");
-  assert.equal(registry.state, "disposed");
-  await assert.rejects(registry.dispose(), failure);
+  assert.equal(registry.state, "draining");
+  assert.equal(healthyStops, 1);
+  assert.throws(() => registry.register("replacement", { async stop() {} }), /draining/);
+  await assert.rejects(registry.dispose(), originalError);
 });
 
 test("global shutdown after an earlier failed local close preserves the cleanup failure", async () => {

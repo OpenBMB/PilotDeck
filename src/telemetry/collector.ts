@@ -71,6 +71,10 @@ export function createTelemetryCollector(
         metadata = {},
         ...context
       } = inputFeature;
+      const featureMetadata = sanitizeProperties(metadata);
+      for (const field of ["module", "ownerModule", "executionKind", "phase", "loopStage", "outcome", "errorCategory"]) {
+        delete featureMetadata[field];
+      }
       this.track("feature_used", {
         module,
         ownerModule: ownerModule ?? module,
@@ -79,7 +83,7 @@ export function createTelemetryCollector(
         loopStage,
         outcome,
         ...(errorCategory ? { errorCategory } : {}),
-        ...sanitizeProperties(metadata),
+        ...featureMetadata,
       }, context);
     },
     trackError(error, inputError = {}) {

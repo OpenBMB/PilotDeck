@@ -49,11 +49,13 @@ type PendingRequest = {
 export class GatewayWsClient {
   private readonly pending = new Map<string, PendingRequest>();
   private readonly streams = new Map<string, AsyncEventQueue<GatewayEvent>>();
+  private readonly streamTerminals = new Map<string, Set<string>>();
   private readonly notificationHandlers: GatewayWsNotificationHandler[] = [];
   private readonly disconnectHandlers: GatewayWsDisconnectHandler[] = [];
   private ws?: WebSocket;
   private hello?: WsHelloOk;
   private disconnectError?: Error;
+  private connecting?: Promise<WsHelloOk>;
 
   constructor(private readonly options: GatewayWsClientOptions) {}
 
@@ -85,18 +87,39 @@ export class GatewayWsClient {
     this.disconnectHandlers.push(handler);
   }
 
-  async connect(): Promise<WsHelloOk> {
+  connect(): Promise<WsHelloOk> {
+    if (this.ws && (this.ws.readyState === WebSocket.CLOSING || this.ws.readyState === WebSocket.CLOSED)) {
+      return Promise.reject(new Error("Gateway WebSocket is closing."));
+    }
+    if (this.connecting) return this.connecting;
+    if (this.ws?.readyState === WebSocket.OPEN && this.hello) return Promise.resolve(this.hello);
+    const connecting = this.connectOnce();
+    this.connecting = connecting;
+    const settled = () => { if (this.connecting === connecting) this.connecting = undefined; };
+    void connecting.then(settled, settled);
+    return connecting;
+  }
+
+  private async connectOnce(): Promise<WsHelloOk> {
     const ws = new WebSocket(this.options.url);
     this.ws = ws;
+    this.hello = undefined;
     this.disconnectError = undefined;
-    await waitForOpen(ws);
-    ws.addEventListener("message", (event) => this.handleMessage(String(event.data ?? "")));
+    try {
+      await waitForOpen(ws);
+    } catch (error) {
+      if (this.ws === ws) this.ws = undefined;
+      ws.close();
+      throw error;
+    }
+    ws.addEventListener("message", (event) => {
+      if (this.ws === ws) this.handleMessage(String(event.data ?? ""));
+    });
     ws.addEventListener("close", () => {
+      if (this.ws !== ws) return;
       const error = new Error("Gateway WebSocket closed.");
-      if (this.ws === ws) {
-        this.ws = undefined;
-        this.hello = undefined;
-      }
+      this.ws = undefined;
+      this.hello = undefined;
       this.disconnectError = error;
       this.closePending(error);
       for (const handler of this.disconnectHandlers.splice(0)) {
@@ -120,9 +143,16 @@ export class GatewayWsClient {
 
     return new Promise((resolve, reject) => {
       let settled = false;
+      const cleanup = () => {
+        clearTimeout(timeout);
+        ws.removeEventListener("close", onClose);
+        ws.removeEventListener("message", onHello);
+      };
       const timeout = setTimeout(() => {
         if (!settled) {
           settled = true;
+          cleanup();
+          ws.close();
           reject(new Error("Gateway hello timed out."));
         }
       }, 10_000);
@@ -130,7 +160,7 @@ export class GatewayWsClient {
       const onClose = (event: CloseEvent) => {
         if (!settled) {
           settled = true;
-          clearTimeout(timeout);
+          cleanup();
           const reason = event.reason || `code ${event.code}`;
           reject(new Error(`Gateway closed during hello: ${reason}`));
         }
@@ -141,13 +171,11 @@ export class GatewayWsClient {
         if (settled) return;
         if (this.hello) {
           settled = true;
-          clearTimeout(timeout);
-          ws.removeEventListener("close", onClose);
+          cleanup();
           resolve(this.hello);
-        } else {
-          setTimeout(onHello, 50);
         }
       };
+      ws.addEventListener("message", onHello);
       onHello();
     });
   }
@@ -195,6 +223,13 @@ export class GatewayWsClient {
     }
     if (frame.type === "response") {
       const pending = this.pending.get(frame.id);
+      const stream = this.streams.get(frame.id);
+      if (stream && !frame.ok) {
+        this.streams.delete(frame.id);
+        this.streamTerminals.delete(frame.id);
+        stream.fail(new GatewayRequestError(frame.error.code ?? "gateway_request_failed", frame.error.message ?? "Gateway request failed.", frame.error));
+        return;
+      }
       if (!pending) {
         return;
       }
@@ -226,9 +261,16 @@ export class GatewayWsClient {
         return;
       }
       if (!frame.final) {
+        if (frame.event.type === "turn_completed" || frame.event.type === "error") {
+          let terminals = this.streamTerminals.get(frame.id);
+          if (!terminals) this.streamTerminals.set(frame.id, terminals = new Set());
+          terminals.add(JSON.stringify(frame.event));
+        }
         stream.push(frame.event);
         return;
       }
+      if (!this.streamTerminals.get(frame.id)?.has(JSON.stringify(frame.event))) stream.push(frame.event);
+      this.streamTerminals.delete(frame.id);
       this.streams.delete(frame.id);
       stream.close();
     }
@@ -243,6 +285,7 @@ export class GatewayWsClient {
       stream.fail(error);
     }
     this.streams.clear();
+    this.streamTerminals.clear();
   }
 }
 
@@ -302,7 +345,19 @@ class AsyncEventQueue<T> implements AsyncIterable<T> {
 
 function waitForOpen(ws: WebSocket): Promise<void> {
   return new Promise((resolve, reject) => {
-    ws.addEventListener("open", () => resolve(), { once: true });
-    ws.addEventListener("error", () => reject(new Error("Failed to connect to gateway WebSocket.")), { once: true });
+    const cleanup = () => {
+      ws.removeEventListener("open", onOpen);
+      ws.removeEventListener("error", onError);
+      ws.removeEventListener("close", onClose);
+    };
+    const onOpen = () => { cleanup(); resolve(); };
+    const onError = () => { cleanup(); reject(new Error("Failed to connect to gateway WebSocket.")); };
+    const onClose = (event: CloseEvent) => {
+      cleanup();
+      reject(new Error(`Gateway WebSocket closed before open: ${event.reason || `code ${event.code}`}`));
+    };
+    ws.addEventListener("open", onOpen, { once: true });
+    ws.addEventListener("error", onError, { once: true });
+    ws.addEventListener("close", onClose, { once: true });
   });
 }

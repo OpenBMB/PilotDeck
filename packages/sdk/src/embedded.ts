@@ -213,30 +213,31 @@ export class PilotDeckEmbeddedTransport implements GatewayTransportClient {
     if (this.closed) return Promise.reject(new PilotDeckError({ code: "transport_error", message: "Embedded Gateway transport is closed." }));
     if (this.endpointState.closed) return Promise.reject(new PilotDeckError({ code: "transport_error", message: "Embedded Gateway endpoint is closed." }));
     const connecting = new Promise<PilotDeckServerInfo>((resolve, reject) => {
+      let settled = false;
+      let pollTimer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => { settled = true; clearTimeout(timer); clearTimeout(pollTimer); this.endpointState.rejectHello = undefined; };
       const timer = setTimeout(() => {
-        this.endpointState.rejectHello = undefined;
+        cleanup();
         reject(new PilotDeckError({ code: "timeout", message: "Embedded Gateway hello timed out.", retryable: true }));
       }, this.options.connectTimeoutMs ?? 10_000);
       this.endpointState.rejectHello = (error) => {
-        clearTimeout(timer);
-        this.endpointState.rejectHello = undefined;
+        cleanup();
         reject(error);
       };
       const poll = () => {
+        if (settled) return;
         if (this.endpointState.serverInfo) {
-          clearTimeout(timer);
-          this.endpointState.rejectHello = undefined;
+          cleanup();
           this.serverInfo = this.endpointState.serverInfo;
           resolve(this.serverInfo);
           return;
         }
         if (this.closed || this.endpointState.closed) {
-          clearTimeout(timer);
-          this.endpointState.rejectHello = undefined;
+          cleanup();
           reject(new PilotDeckError({ code: "transport_error", message: "Embedded Gateway endpoint closed during hello.", retryable: true }));
           return;
         }
-        setTimeout(poll, 0);
+        pollTimer = setTimeout(poll, 0);
       };
       poll();
     });

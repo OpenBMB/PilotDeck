@@ -92,6 +92,9 @@ function sendCronDaemonRequest(request) {
     socket.on('error', (error) => {
       finalize(reject, error);
     });
+    const incomplete = () => finalize(reject, new Error('Cron daemon closed before a complete response'));
+    socket.on('end', incomplete);
+    socket.on('close', incomplete);
   });
 }
 

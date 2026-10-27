@@ -250,7 +250,9 @@ export function createA2AClient(options: { endpoint: string; cardUrl?: string; h
   }
   return {
     async getCard(call: A2ACallOptions = {}): Promise<A2AAgentCard> {
-      const value = await request(undefined, undefined, call);
+      const wire = await request(undefined, undefined, call);
+      // ProtoJSON omits empty repeated fields; expose the public card's list.
+      const value = record(wire) && wire.skills === undefined ? { ...wire, skills: [] } : wire;
       if (!agentCard(value)
         || !value.supportedInterfaces.some(item => item.url === endpoint.href && item.protocolBinding === "JSONRPC" && item.protocolVersion === "1.0")) {
         throw new A2ARequestError("Unsupported A2A card/interface", "attempted", "rejected");

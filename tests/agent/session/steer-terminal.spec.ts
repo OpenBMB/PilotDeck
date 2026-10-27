@@ -86,11 +86,11 @@ test("terminal turns return accepted but unapplied guidance before completion", 
   assert.equal((await stream.next()).done, true);
 });
 
-test("a partially persisted guidance batch applies only durable messages and returns the rest", async () => {
+test("a partially persisted guidance batch retains the first durable receipt and fences the unknown remainder", async () => {
   class FailingSteerTranscript extends InMemoryTranscriptWriter {
-    override recordDurableMessage(sessionId: string, turnId: string, message: CanonicalMessage): void {
+    override recordDurableMessage(sessionId: string, turnId: string, message: CanonicalMessage) {
       if (message.metadata?.queueItemId === "queue-2") throw new Error("transcript unavailable");
-      super.recordDurableMessage(sessionId, turnId, message);
+      return super.recordDurableMessage(sessionId, turnId, message);
     }
   }
 
@@ -118,9 +118,10 @@ test("a partially persisted guidance batch applies only durable messages and ret
     },
     snapshotFileState: () => ({}),
   } as unknown as AgentLoop;
+  const transcript = new FailingSteerTranscript();
   const runner = new TurnRunner(
     loop,
-    new FailingSteerTranscript(),
+    transcript,
     undefined,
     () => new Date("2026-08-26T00:00:01.000Z"),
     undefined,
@@ -151,29 +152,24 @@ test("a partially persisted guidance batch applies only durable messages and ret
   }), { accepted: true });
 
   const remaining: AgentEvent[] = [];
-  while (true) {
-    const next = await stream.next();
-    if (next.done) break;
-    remaining.push(next.value);
-  }
+  await assert.rejects(async () => {
+    while (true) {
+      const next = await stream.next();
+      if (next.done) break;
+      remaining.push(next.value);
+    }
+  }, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
   const remainingTypes = remaining.map((event) => event.type);
   assert.deepEqual(
     remaining.filter((event) => event.type === "steer_applied").map((event) => event.itemId),
     ["queue-1"],
   );
-  assert.deepEqual(
-    remaining.filter((event) => event.type === "steer_unapplied").map((event) => event.itemId),
-    ["queue-2"],
-  );
-  assert.ok(remainingTypes.includes("turn_failed"));
-  assert.ok(remainingTypes.indexOf("steer_unapplied") > remainingTypes.indexOf("turn_failed"));
-  assert.ok(remainingTypes.indexOf("steer_unapplied") < remainingTypes.indexOf("turn_completed"));
-  assert.deepEqual(
-    session.snapshot().messages
-      .map((message) => message.metadata?.queueItemId)
-      .filter((itemId): itemId is string => typeof itemId === "string"),
-    ["queue-1"],
-  );
+  assert.equal(remainingTypes.includes("turn_completed"), false);
+  assert.equal(remainingTypes.includes("steer_unapplied"), false, "uncertain durable input cannot be returned for replay");
+  assert.deepEqual(transcript.entries.filter(entry => entry.type === "durable_message")
+    .map(entry => entry.type === "durable_message" ? entry.message.metadata?.queueItemId : undefined), ["queue-1"]);
+  assert.deepEqual(session.snapshot().messages.filter(message => message.metadata?.queueItemId), [],
+    "a failed turn cannot publish its unsettled Context projection");
 });
 
 
@@ -188,7 +184,7 @@ test("closing the turn iterator discards claimed, offered and pending steer with
     async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
       try {
         const steers = await input.host!.steer!.drainSteerMessages!();
-        await input.host!.steer!.persistSteerMessage!(steers[0].itemId, steers[0].message);
+        // Consumer closure returns all unapplied guidance, including claimed input.
         yield { type: "model_request_started", sessionId: "s", turnId: "t", provider: "test", model: "test" };
         assert.fail("consumer must close the iterator");
       } finally {

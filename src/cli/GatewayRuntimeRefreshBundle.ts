@@ -23,7 +23,9 @@ export type GatewayRuntimeRefreshBundleOptions = {
   registry: {
     reload(): Promise<{ projectKey: string; generationId: string }[] | void>;
     invalidate(projectKey?: string): void;
+    extensionActivationFacts?(projectKey?: string): import("../gateway/protocol/types.js").ExtensionActivationFacts;
   };
+  reloadProjectExtensions?(projectKey: string): Promise<{ projectKey: string; generationId: string }[]>;
   memoryMaintenance: ProjectMemoryMaintenancePort;
   getRouter: () => GatewayRuntimeRefreshRouter | undefined;
   projectRoot: string;
@@ -50,6 +52,9 @@ export class GatewayRuntimeRefreshBundle {
   private unsubscribe?: () => void;
   private boundServer?: GatewayNotificationServer;
   private readonly refreshes = new WeakMap<GatewayRuntimeConfigEvent, Promise<RuntimeActivationResult>>();
+  private readonly inFlight = new Set<Promise<unknown>>();
+  private disposed = false;
+  private disposePromise?: Promise<void>;
 
   constructor(private readonly options: GatewayRuntimeRefreshBundleOptions) {
     this.warn = options.warn ?? ((message, error) => console.warn(message, error));
@@ -57,6 +62,7 @@ export class GatewayRuntimeRefreshBundle {
   }
 
   attach(): void {
+    this.assertActive();
     if (this.unsubscribe) return;
     this.unsubscribe = this.options.configStore.subscribe((event) => {
       void this.onConfigChange(event).catch((error: unknown) => {
@@ -67,18 +73,26 @@ export class GatewayRuntimeRefreshBundle {
     });
   }
 
-  dispose(): void {
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
+    this.disposed = true;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
     this.boundServer = undefined;
+    this.disposePromise = Promise.allSettled([...this.inFlight]).then(results => {
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) throw new AggregateError(errors, "Gateway runtime refresh drain failed.");
+    });
+    return this.disposePromise;
   }
 
   bindServer(server: GatewayNotificationServer): void {
+    this.assertActive();
     this.boundServer = server;
   }
 
   async reloadConfig(): Promise<ReloadConfigResult> {
-    return this.reloadConfigForReason("rpc");
+    return this.admit(() => this.reloadConfigForReason("rpc"));
   }
 
   private async reloadConfigForReason(reason: string): Promise<ReloadConfigResult> {
@@ -98,18 +112,29 @@ export class GatewayRuntimeRefreshBundle {
     const deferred = outcomes.find(outcome => outcome.status === "deferred");
     const activation = restart ?? deferred ?? outcomes.at(-1)
       ?? { status: "unchanged" as const, restartRequired: false };
+    const extensions = this.options.registry.extensionActivationFacts?.();
+    if (extensions) activation.extensions = extensions;
     return { reloaded: true, changedPaths, activation };
   }
 
-  async reloadExtensions(input?: { projectKey?: string; changedPaths?: string[] }): Promise<ReloadExtensionsResult> {
+  reloadExtensions(input?: { projectKey?: string; changedPaths?: string[] }): Promise<ReloadExtensionsResult> {
+    return this.admit(() => this.refreshExtensions(input));
+  }
+
+  private async refreshExtensions(input?: { projectKey?: string; changedPaths?: string[] }): Promise<ReloadExtensionsResult> {
     const changedPaths = input?.changedPaths ?? [];
     const router = this.options.getRouter();
+    let generations: { projectKey: string; generationId: string }[] | undefined;
     if (input?.projectKey) {
       this.log(
         `[pilotdeck] Extensions reload requested for project ${input.projectKey}: ` +
         `${changedPaths.join(", ") || "(manual)"}`,
       );
-      this.options.registry.invalidate(input.projectKey);
+      if (this.options.reloadProjectExtensions) {
+        generations = await this.options.reloadProjectExtensions(input.projectKey);
+      } else {
+        this.options.registry.invalidate(input.projectKey);
+      }
       router?.markProjectDirty(input.projectKey, "extension_changed");
     } else {
       this.log(`[pilotdeck] Extensions reload requested for all runtimes: ${changedPaths.join(", ") || "(manual)"}`);
@@ -120,12 +145,19 @@ export class GatewayRuntimeRefreshBundle {
       changedPaths,
       changeClasses: ["extension-changed"],
     });
-    return { reloaded: true, changedPaths,
-      activation: { status: "deferred", restartRequired: false, deferredUntil: "next-runtime" } };
+    // Neither invalidation nor project publication joins session/catalog plugin leases.
+    // Keep the real activation receipt, but never imply that file deletion is safe.
+    const activation: RuntimeActivationResult = generations?.length
+      ? { status: "published", generations, restartRequired: false }
+      : { status: "deferred", restartRequired: false, deferredUntil: "next-runtime" };
+    activation.extensions = this.options.registry.extensionActivationFacts?.(input?.projectKey) ?? {
+      status: "unsupported", complete: false, reason: "Registry extension binding facts are unavailable.", runtimes: [], stillBoundScopes: [],
+    };
+    return { reloaded: true, changedPaths, reason: "result_unknown", activation };
   }
 
   async refreshConfigBeforeTurn(): Promise<void> {
-    await this.reloadConfigForReason("turn-start");
+    await this.admit(() => this.reloadConfigForReason("turn-start"));
   }
 
   async afterTurnCompleted(input: {
@@ -133,6 +165,7 @@ export class GatewayRuntimeRefreshBundle {
     projectKey?: string;
     runId?: string;
   }): Promise<void> {
+    this.assertActive();
     if (this.options.memoryDiagnosticsEnabled) {
       const snapshot = this.options.getRouter()?.snapshotSession(input.sessionKey);
       this.options.logMemoryDiagnostic({
@@ -152,11 +185,24 @@ export class GatewayRuntimeRefreshBundle {
   private onConfigChange(event: GatewayRuntimeConfigEvent): Promise<RuntimeActivationResult> {
     const previous = this.refreshes.get(event);
     if (previous) return previous;
-    const refresh = this.refreshRuntime(event);
+    if (this.disposed) return Promise.reject(new Error("Gateway runtime refresh is disposed."));
+    const refresh = this.admit(() => this.refreshRuntime(event));
     this.refreshes.set(event, refresh);
     // Share only this synchronous event dispatch, never a later reuse of its object.
     queueMicrotask(() => { if (this.refreshes.get(event) === refresh) this.refreshes.delete(event); });
     return refresh;
+  }
+
+  private admit<T>(operation: () => Promise<T>): Promise<T> {
+    this.assertActive();
+    const task = Promise.resolve().then(operation);
+    this.inFlight.add(task);
+    void task.then(() => this.inFlight.delete(task), () => this.inFlight.delete(task));
+    return task;
+  }
+
+  private assertActive(): void {
+    if (this.disposed) throw new Error("Gateway runtime refresh is disposed.");
   }
 
   private async refreshRuntime(event: GatewayRuntimeConfigEvent): Promise<RuntimeActivationResult> {

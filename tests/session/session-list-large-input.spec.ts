@@ -70,6 +70,11 @@ test("lists historical sessions whose large inline image hides metadata from the
         + `${JSON.stringify(invalidTail)}\n`,
     );
 
+    await assert.rejects(
+      listProjectSessions({ projectRoot, pilotHome }),
+      /Session catalog history is invalid or unavailable: web:s_invalid/,
+    );
+    await rm(join(chatDir, `${invalidSessionId}.jsonl`));
     const sessions = await listProjectSessions({ projectRoot, pilotHome });
     assert.deepEqual(
       sessions.map((session) => [session.sessionId, session.summary]).sort((a, b) => a[0].localeCompare(b[0])),

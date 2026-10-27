@@ -1,4 +1,8 @@
 import { logCaughtError } from "../composition/catchLogging.js";
+import { randomUUID } from "node:crypto";
+import { sessionModuleAssembly } from "../session/storage/SessionModuleAssembly.js";
+import { combineModuleAssemblyAssociations, readModuleAssemblyAssociation, validateModuleAssemblyAssociation, type ModuleAssemblyAssociation } from "./ModuleAssemblyAssociation.js";
+import type { PluginContributionAuthority } from "./PluginContributionAuthority.js";
 import { sessionExecutionSandboxKey } from "../sandbox/SessionExecutionStorage.js";
 import { A2AClientAdapter } from "../adapters/a2a/A2AClientAdapter.js";
 import type { A2AHostGeneration, A2AHostSelectionFactory } from "./SessionA2AOperation.js";
@@ -119,6 +123,7 @@ export type ProjectRuntimeResources = {
 };
 
 export type ProjectRuntimeResourcesBundleOptions = {
+  pluginContributionAuthority?: PluginContributionAuthority;
   a2aHostSelection?: A2AHostSelectionFactory;
   generationId?: string;
   generation?: number;
@@ -212,9 +217,56 @@ export class ProjectRuntimeResourcesBundle {
   private readonly sessionGenerations = new Map<string, number>();
   private staged = false;
   private disposePromise?: Promise<void>;
+  private releasePluginOwner?: () => void;
+  private readonly assemblyScope: string;
+  private readonly assemblyBindings: ModuleAssemblyAssociation["bindings"][number][] = [];
+  private readonly assemblyOwner: ModuleAssemblyRecord;
+  private assemblySnapshot: ModuleAssemblyAssociation;
+  private readonly assemblySources: object[] = [];
 
   constructor(private readonly options: ProjectRuntimeResourcesBundleOptions) {
     this.options = { ...options, requiredSessionExecutionCapabilities: Object.freeze([...(options.requiredSessionExecutionCapabilities ?? [])]) };
+    this.assemblyScope = JSON.stringify([options.projectRoot, options.generationId ?? randomUUID()]);
+    this.assemblyOwner = sessionModuleAssembly({ moduleId: "ProjectRuntimeResourcesBundle",
+      scope: { kind: "project", id: this.assemblyScope }, implementationId: "ProjectRuntimeResourcesBundle",
+      owner: "ProjectRuntimeRegistry", port: this, requiredMethods: ["stage", "dispose"], state: [], entities: [],
+      lifecycle: { activate: "Original project generation stages resources.", ready: "Original stage returns selected resources.",
+        stopAccepting: "Registry retires the generation.", drain: "Original registry waits session leases before resource cleanup.",
+        dispose: "Original bundle cleanup only; metadata adds no disposer.", rollback: "Original partial-build cleanup; failed resources remain retained." } });
+    this.assemblySnapshot = validateModuleAssemblyAssociation({ records: [this.assemblyOwner], bindings: [{ value: this, record: this.assemblyOwner }] });
+  }
+
+  getModuleAssemblySnapshot(): ModuleAssemblyAssociation {
+    if (!this.assemblySnapshot.records.length) return this.assemblySnapshot;
+    return combineModuleAssemblyAssociations([this.assemblySnapshot,
+      ...this.assemblySources.flatMap(source => { const snapshot = readModuleAssemblyAssociation(source); return snapshot ? [snapshot] : []; })]);
+  }
+
+  private retainResource(name: string, value: object, methods: readonly string[], owner: string,
+    dependencies: readonly object[] = [], borrowed = false, membershipOwner = this.assemblyOwner): ModuleAssemblyRecord {
+    const requires = dependencies.map(dependency => {
+      const binding = this.assemblyBindings.find(binding => binding.value === dependency);
+      if (!binding) throw new TypeError(`Project resource ${name} has no original selected dependency.`);
+      const provided = binding.record.provides[0]!;
+      return { providerId: binding.record.instanceId, port: provided.port, version: provided.version, methods: provided.methods };
+    });
+    const producer = readModuleAssemblyAssociation(value);
+    const selected = producer?.bindings.filter(binding => binding.value === value);
+    if (producer && selected?.length !== 1) throw new TypeError(`Project resource ${name} requires its original producer binding.`);
+    const record = selected?.[0]?.record ?? sessionModuleAssembly({ moduleId: `project.${name}`, scope: { kind: "project", id: this.assemblyScope },
+      implementationId: borrowed ? "application-selected" : value.constructor?.name || name, owner, port: value, requiredMethods: methods,
+      dependencies: this.assemblySnapshot.records, requires,
+      state: [{ entity: `project.${name}`, field: "selected-resource", kind: "ephemeral", source: "Original project construction/selection",
+        revision: "project generation", persistenceOwner: "Original domain provider; association is not business authority" }], entities: [],
+      lifecycle: { activate: "Retain the original selected object after construction; never allocate through metadata.",
+        ready: "Selected structural methods validated; external readiness is not inferred.", stopAccepting: "Original registry/session admission owner.",
+        drain: "Original resource owner waits admitted work.", dispose: borrowed ? "Caller retains provider disposal; host selection is borrowed."
+          : `Original ${owner} cleanup only; this record adds no disposer.`, rollback: "Retain until original cleanup confirms; rejection preserves original owner." } });
+    this.assemblyBindings.push({ value, record });
+    if (producer) this.assemblySources.push(value);
+    this.assemblySnapshot = combineModuleAssemblyAssociations([this.assemblySnapshot, { records: [record], bindings: [{ value, record }],
+      ownership: [{ owner: membershipOwner, member: record }] }]);
+    return record;
   }
 
   stage(): ProjectRuntimeResources {
@@ -228,6 +280,13 @@ export class ProjectRuntimeResourcesBundle {
     if (this.staged) {
       throw new Error("ProjectRuntimeResourcesBundle.stage called more than once.");
     }
+    if (this.disposePromise) throw new Error("ProjectRuntimeResourcesBundle is disposing.");
+    const authority = this.options.pluginContributionAuthority;
+    if (!authority) throw Object.assign(new Error("Project plugin loading requires an enrolled contribution authority."), { code: "result_unknown" });
+    authority.claimDirectory(join(this.options.pilotHome, "plugins"), true);
+    authority.claimDirectory(join(this.options.projectRoot, ".pilotdeck", "plugins"), true);
+    for (const plugin of this.options.builtinPlugins) authority.claimDirectory(plugin.path);
+    this.releasePluginOwner ??= authority.retainOwner(this);
     if (this.options.sessionExecutionProvider) validateSessionExecutionModule(this.options.sessionExecutionProvider);
     if (this.options.requiredSessionExecutionCapabilities!.length > 0 && !this.options.sessionExecutionProvider) {
       throw new SessionExecutionProviderError("Required session execution capabilities have no selected provider", "provider_unavailable");
@@ -272,21 +331,46 @@ export class ProjectRuntimeResourcesBundle {
     });
     this.modelRuntime = modelRuntime;
     const { model, modelProviders, judgeInvoker } = modelRuntime.stage();
+    this.retainResource("modelProviders", modelProviders, ["acquire", "dispose"], "ProjectModelRuntimeBundle / ModelInvocationProviderRegistry");
+    this.retainResource("model", model, ["stream", "complete", "getCapabilities"], this.options.modelFactory ? "modelFactory caller" : "ProjectModelRuntimeBundle", this.options.modelFactory ? [] : [modelProviders], !!this.options.modelFactory);
+    this.retainResource("judgeInvoker", judgeInvoker, ["prepare", "stream"], "ProjectModelRuntimeBundle", [model]);
     this.resources.modelProviders = modelProviders;
     this.resources.judgeInvoker = judgeInvoker;
 
-    const pluginRuntime = new PluginRuntime({
+    let pluginRuntime!: PluginRuntime;
+    const contributionOwner = {
+      assertAdmission: (input: { runtime: object; projectRoot: string; pilotHome: string }) => {
+        if (input.runtime !== pluginRuntime) {
+          throw Object.assign(new Error("Plugin runtime is outside the original retained bundle."), { code: "result_unknown" });
+        }
+        authority.assertRuntimeAdmission({
+          owner: this,
+          runtime: input.runtime,
+          projectRoot: input.projectRoot,
+          pilotHome: input.pilotHome,
+          directories: [
+            join(this.options.pilotHome, "plugins"),
+            join(this.options.projectRoot, ".pilotdeck", "plugins"),
+            ...this.options.builtinPlugins.map(plugin => plugin.path),
+          ],
+        });
+      },
+    };
+    pluginRuntime = new PluginRuntime({
       observation: RuntimeObservation.current(),
       projectRoot: this.options.projectRoot,
       pilotHome: this.options.pilotHome,
       builtinSkillsRoot: this.options.builtinSkillsRoot,
       builtinPlugins: [...this.options.builtinPlugins],
       builtinPluginsEnabled: snapshot.config.extension.builtinPluginsEnabled,
+      contributionOwner,
     });
     this.resources.pluginRuntime = pluginRuntime;
     const routerSessionCustomRouters = this.options.routerSessionCustomRouterFactory?.()
       ?? createNativeRouterSessionCustomRouterPort();
     this.resources.routerSessionCustomRouters = routerSessionCustomRouters;
+    this.retainResource("pluginRuntime", pluginRuntime, ["refresh", "acquireSessionContributions", "dispose"], "ProjectRuntimeResourcesBundle / PluginRuntime");
+    this.retainResource("routerSessionCustomRouters", routerSessionCustomRouters, ["dispose"], "ProjectRuntimeResourcesBundle / RouterSessionCustomRouterPort");
 
     const routerRuntime = new ProjectRouterRuntimeBundle({
       snapshot,
@@ -311,6 +395,8 @@ export class ProjectRuntimeResourcesBundle {
     });
     this.routerRuntime = routerRuntime;
     const { tokenAccounting, router } = routerRuntime.stage();
+    this.retainResource("tokenAccounting", tokenAccounting, ["countRequestInput", "evaluateRequestBudget"], "ProjectRouterRuntimeBundle");
+    this.retainResource("router", router, ["stream", "shutdown"], "ProjectRouterRuntimeBundle", [modelProviders, routerSessionCustomRouters]);
     this.resources.router = router;
 
     lspServiceAssemblyRecords(this.options.projectRoot, this.options.lspServiceFactory ? "application.lspServiceFactory" : "LspService");
@@ -319,6 +405,7 @@ export class ProjectRuntimeResourcesBundle {
       now: this.options.now,
     }) ?? new LspService();
     this.lspService = lspService;
+    this.retainResource("lsp", lspService, ["registerProvider", "query", "dispose"], "ProjectRuntimeResourcesBundle / LspService");
     for (const method of ["registerProvider", "query", "dispose"] as const) {
       if (typeof lspService?.[method] !== "function") throw new TypeError(`LspService is missing ${method}.`);
     }
@@ -341,6 +428,24 @@ export class ProjectRuntimeResourcesBundle {
     });
     this.executionWorldBundle = executionWorldBundle;
     const { executionWorld, tools } = executionWorldBundle.stage();
+    const worldOwner = this.retainResource("executionWorld", executionWorld, ["dispose"], "ProjectExecutionWorldBundle");
+    for (const [name, methods] of [
+      ["fs", ["readFile", "stat"]], ["subprocess", ["execute"]], ["shell", ["execute"]],
+      ["detachedShell", ["start"]], ["attachmentDelivery", ["realpath", "stat"]],
+      ["planStorage", []], ["executionWorkspace", ["create"]], ["codeRuntime", ["resolveExecutable", "run"]],
+      ["executionTransport", ["create", "cleanup"]], ["backgroundTasks", ["start", "get", "list", "dispose"]],
+      ["executeCodeSandbox", ["resolvePolicy"]], ["network", ["fetch"]],
+    ] as const) {
+      const value = executionWorld[name];
+      if (value) this.retainResource(`executionWorld.${name}`, value, methods,
+        "Selected ExecutionWorldBundle provider", [], false, worldOwner);
+    }
+    const sandboxOwner = this.assemblyBindings.find(binding => binding.value === executionWorld.executeCodeSandbox)!.record;
+    this.retainResource("executionWorld.executeCodeSandbox.port", executionWorld.executeCodeSandbox.port, ["prepare"],
+      "Selected executeCodeSandbox provider", [], false, sandboxOwner);
+    const toolsOwner = this.retainResource("tools", tools, ["register", "get", "list"], "ProjectExecutionWorldBundle", [executionWorld]);
+    for (const tool of tools.listAll()) this.retainResource(`tools.${tool.name}`, tool, ["execute"],
+      "Selected project ToolRegistry definition; effect owner remains the selected tool provider", [], false, toolsOwner);
     this.resources.executionWorld = executionWorld;
     this.resources.createSessionTools = (sessionWorld) => executionWorldBundle.createTools(sessionWorld);
     if (this.options.sessionExecutionProvider && !this.options.sessionExecutionStorageRoot) {
@@ -424,17 +529,23 @@ export class ProjectRuntimeResourcesBundle {
     }
 
     const contextStorage = new ProjectContextStorageBundle(this.options.contextStorage).stage();
+    this.retainResource("instructionStorage", contextStorage.instructionStorage, ["readText", "readDirectory"],
+      this.options.contextStorage?.instructionStorage ? "instructionStorage caller" : "ProjectContextStorageBundle", [], !!this.options.contextStorage?.instructionStorage);
+    this.retainResource("toolResultSpill", contextStorage.toolResultSpill, ["writeTextIfAbsent", "copyFileIfAbsent"],
+      this.options.contextStorage?.toolResultSpill ? "toolResultSpill caller" : "ProjectContextStorageBundle", [], !!this.options.contextStorage?.toolResultSpill);
     const compaction = this.options.compactionProviderFactory?.({
       projectRoot: this.options.projectRoot,
       snapshot,
       now: this.options.now,
     });
     this.compaction = compaction;
+    if (compaction) this.retainResource("compaction", compaction, ["buildPostCompactMessages", "truncateHeadPreservingCheckpoint"], "ProjectRuntimeResourcesBundle / selected compaction provider");
     const promptCacheCoordinator = this.options.promptCacheCoordinatorFactory?.({
       projectRoot: this.options.projectRoot,
       snapshot,
       now: this.options.now,
     });
+    if (promptCacheCoordinator) this.retainResource("promptCacheCoordinator", promptCacheCoordinator, [], "Selected prompt cache coordinator provider", [], true);
     const sessionTitleProvider = this.options.sessionTitleProviderFactory?.({
       projectRoot: this.options.projectRoot,
       snapshot,
@@ -445,6 +556,7 @@ export class ProjectRuntimeResourcesBundle {
       agentModel: snapshot.config.agent.model,
     });
     this.sessionTitleProvider = sessionTitleProvider;
+    this.retainResource("sessionTitleProvider", sessionTitleProvider, ["generate"], "ProjectRuntimeResourcesBundle / selected session title provider", [model]);
 
     const mcpProvider = new ProjectMcpRuntimeProvider({
       projectRoot: this.options.projectRoot,
@@ -454,6 +566,7 @@ export class ProjectRuntimeResourcesBundle {
         this.options.onDiagnostic?.(message, error);
       },
     });
+    this.retainResource("mcpProvider", mcpProvider, ["acquireSharedRuntime", "getPerSessionServerSpecs", "dispose"], "ProjectRuntimeResourcesBundle / ProjectMcpRuntimeProvider");
     this.resources = {
       ...(this.resources.a2a ? { a2a: this.resources.a2a } : {}),
       snapshot,
@@ -488,6 +601,10 @@ export class ProjectRuntimeResourcesBundle {
     });
     this.memoryBundle = memoryBundle;
     Object.assign(this.resources, memoryBundle.stage());
+    for (const name of ["memory", "memoryService", "memoryManagement"] as const) {
+      const value = this.resources[name];
+      if (value) this.retainResource(name, value, [], "ProjectMemoryBundle / selected memory provider");
+    }
     this.staged = true;
     return this.resources as ProjectRuntimeResources;
   }
@@ -533,6 +650,9 @@ export class ProjectRuntimeResourcesBundle {
     if (failures.length > 1) {
       throw new AggregateError(failures, "Failed to dispose project runtime resources.");
     }
+    this.releasePluginOwner?.();
+    this.releasePluginOwner = undefined;
+    this.assemblySnapshot = validateModuleAssemblyAssociation({ records: [], bindings: [] });
   }
 }
 

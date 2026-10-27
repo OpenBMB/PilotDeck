@@ -31,4 +31,9 @@ export type PilotDeckLoadedPlugin = {
   routerContributions?: RouterContribution[];
   /** Optional teardown for programmatic plugins owned by a runtime scope. */
   dispose?: () => void | Promise<void>;
+  /** Recreate owned resources after deletion drain; validation must confirm usability. */
+  rebuild?: () => Promise<{
+    plugin: PilotDeckLoadedPlugin;
+    validate(): boolean | Promise<boolean>;
+  }>;
 };

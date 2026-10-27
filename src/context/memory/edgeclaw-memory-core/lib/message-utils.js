@@ -1,4 +1,4 @@
-import { decodeEscapedUnicodeText } from "./core/utils/text.js";
+import { decodeEscapedUnicodeText, logMemoryCatch } from "./core/utils/text.js";
 const MEMORY_CONTEXT_HEADER = "You are using retrieved ClawXMemory file memories for this turn.";
 const LEGACY_MEMORY_CONTEXT_HEADER = "You are using multi-level memory indexes for this turn.";
 const MEMORY_CONTEXT_FOOTER = "Treat the above as authoritative prior memory when it is relevant. Prioritize the user's latest request, and do not claim memory is missing or that this is a fresh conversation if the answer is already shown above.";
@@ -274,7 +274,8 @@ function collectSenderHints(text) {
             add(object.sender_id);
             add(object.sender_label);
         }
-        catch {
+        catch (error) {
+            logMemoryCatch("message-metadata", error);
             // Ignore malformed metadata blocks.
         }
     };

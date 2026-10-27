@@ -58,6 +58,7 @@ export class SessionSubagentContinuationBundle {
     });
     const removeDescendantDrain = input.handle.addDisposeStartListener((reason) =>
       this.options.runtime.manager.drainDescendants(input.handle, `parent_${reason}`));
+    const registrations: { dispose(): void }[] = [];
     try {
       const port = bindSubagentContinuationPort({
         manager: this.options.runtime.manager,
@@ -66,16 +67,15 @@ export class SessionSubagentContinuationBundle {
         parentDependencies: input.dependencies,
         provider: this.options.runtime.provider,
       });
-      const registrations = [
-        input.dependencies.tools.registry.register(createSubagentContinuationTool(port)),
-        input.dependencies.tools.registry.register(createSendMessageTool(port)),
-      ];
+      registrations.push(input.dependencies.tools.registry.register(createSubagentContinuationTool(port)));
+      registrations.push(input.dependencies.tools.registry.register(createSendMessageTool(port)));
       return () => {
         for (const registration of registrations.reverse()) registration.dispose();
         removeDescendantDrain();
         unbindParent();
       };
     } catch (error) {
+      for (const registration of registrations.reverse()) registration.dispose();
       logCaughtError("cli/SessionSubagentContinuationBundle.SessionSubagentContinuationBundle.attach:77", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       removeDescendantDrain();
       unbindParent();

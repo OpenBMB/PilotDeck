@@ -2,6 +2,7 @@ import type {
   AgentTranscriptDiagnostic,
   AgentTranscriptEntry,
 } from "../transcript/TranscriptEntry.js";
+import type { ReadTranscriptOptions } from "../transcript/TranscriptReader.js";
 
 export type SessionPersistenceReadResult = {
   entries: AgentTranscriptEntry[];
@@ -22,8 +23,8 @@ export type SessionPersistence = {
   close?(): Promise<void>;
   /** Capture a JSON value before returning; reject this append on serialization or IO failure. */
   append(entry: AgentTranscriptEntry): Promise<void>;
-  /** Return isolated values after draining earlier writes. JSONL may include read diagnostics. */
-  load(): Promise<SessionPersistenceReadResult>;
+  /** Return isolated values after draining earlier writes; the selected backend owns read limits. */
+  load(options?: ReadTranscriptOptions): Promise<SessionPersistenceReadResult>;
   /** Explicit exclusive format upgrade; reads never rewrite the original history. */
   upgradeFormat?(): Promise<SessionFormatUpgradeResult>;
   /** Drain prior writes; individual append promises report their own errors. No cancellation port. */

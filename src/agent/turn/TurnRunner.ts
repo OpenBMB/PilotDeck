@@ -145,6 +145,7 @@ export class TurnRunner {
   private disposed = false;
   private disposePromise?: Promise<void>;
   private pendingSessionTitle: PendingSessionTitle | undefined;
+  private sessionTitleDisposalReason?: DOMException;
   private readonly sessionTitleErrors: unknown[] = [];
   private readonly unitEvents = new LifecycleUnitEvents<HostTurnStage>();
   private lastUnits: LifecycleUnitDescriptor<HostTurnStage>[] = [];
@@ -796,7 +797,9 @@ export class TurnRunner {
     if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
     const pending = this.pendingSessionTitle;
-    pending?.controller.abort(new DOMException("session_closed", "AbortError"));
+    const disposalReason = new DOMException("session_closed", "AbortError");
+    this.sessionTitleDisposalReason = disposalReason;
+    pending?.controller.abort(disposalReason);
     pending?.cleanup();
     this.disposePromise = (async () => {
       const errors: unknown[] = [];
@@ -886,7 +889,14 @@ export class TurnRunner {
           }
         })
         .catch((error: unknown) => {
-          const expectedCancellation = controller.signal.aborted && Object.is(error, controller.signal.reason)
+          // Native fetch cancellation can replace the lifecycle reason with a
+          // provider-created AbortError. Admit that shape only when the parent
+          // signal was cancelled by session retirement/close ownership.
+          const providerAbort = isAbortError(error)
+            && (controller.signal.reason === this.sessionTitleDisposalReason
+              || isSessionLifecycleCancellationReason(controller.signal.reason));
+          const expectedCancellation = controller.signal.aborted
+            && (Object.is(error, controller.signal.reason) || providerAbort)
             && !(error instanceof AggregateError) && !isModelCleanupFailure(error);
           logCaughtError("src/agent/turn/TurnRunner.ts:809 TurnRunner.maybeGenerateSessionTitle.pending", error, { sessionId: options.sessionId, turnId: options.turnId, runId: options.execution?.runId, operationId: options.execution?.operationId }, { expected: expectedCancellation });
           if (!expectedCancellation) this.sessionTitleErrors.push(error);
@@ -1077,4 +1087,25 @@ function linkAbortSignal(
   const onAbort = () => controller.abort(source.reason);
   source.addEventListener("abort", onAbort, { once: true });
   return () => source.removeEventListener("abort", onAbort);
+}
+
+function isAbortError(error: unknown): boolean {
+  // A provider may wrap native cancellation in an Error with the abort name.
+  // A DOMException must retain identity with the controller reason; matching
+  // its shape would swallow unrelated provider failures.
+  return error instanceof Error && !(error instanceof DOMException) && error.name === "AbortError";
+}
+
+function isSessionLifecycleCancellationReason(reason: unknown): boolean {
+  if (typeof reason !== "string") return false;
+  return reason === "session_closed"
+    || reason === "session_shutdown"
+    || reason === "session_idle"
+    || reason === "session_dirty_recreate"
+    || reason === "session_runtime_reload"
+    || reason === "session_router_shutdown"
+    || reason === "project_closed_during_creation"
+    || reason === "agent_factory_provider_disposed"
+    || reason.startsWith("agent_removed:")
+    || reason.startsWith("agent_replaced:");
 }

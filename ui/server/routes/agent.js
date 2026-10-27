@@ -535,6 +535,7 @@ class ResponseCollector {
    */
   getAssistantMessages() {
     const assistantMessages = [];
+    const blocks = new Map();
 
     for (const msg of this.messages) {
       // Skip initial status message
@@ -542,17 +543,21 @@ class ResponseCollector {
         continue;
       }
 
-      // Handle JSON strings
-      if (typeof msg === 'string') {
-        try {
-          const parsed = JSON.parse(msg);
-          if (parsed.type === 'claude-response' && parsed.data && parsed.data.type === 'assistant' || parsed.type === 'pilotdeck-response' && parsed.data && parsed.data.type === 'assistant') {
-            assistantMessages.push(parsed.data);
+      try {
+        const parsed = typeof msg === 'string' ? JSON.parse(msg) : msg;
+        if (parsed?.role === 'assistant' && parsed.kind === 'text' && typeof parsed.content === 'string') {
+          const message = { type: 'assistant', message: { content: [{ type: 'text', text: parsed.content }] } };
+          const key = parsed.blockId ? JSON.stringify([parsed.sessionId, parsed.runId, parsed.blockId]) : undefined;
+          if (key && blocks.has(key)) assistantMessages[blocks.get(key)] = message;
+          else {
+            if (key) blocks.set(key, assistantMessages.length);
+            assistantMessages.push(message);
           }
-        } catch (e) {
-      logUiServerCatch("ui.ui/server/routes/agent.js:547", e);
-          // Not JSON, skip
+        } else if ((parsed?.type === 'claude-response' || parsed?.type === 'pilotdeck-response') && parsed.data?.type === 'assistant') {
+          assistantMessages.push(parsed.data);
         }
+      } catch (e) {
+        logUiServerCatch("ui.ui/server/routes/agent.js:547", e);
       }
     }
 

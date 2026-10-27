@@ -146,6 +146,7 @@ export class InMemoryTranscriptWriter implements AgentTranscriptWriter {
     sessionId: string,
     turnId: string,
     args: {
+      toolCallId?: string;
       subagentId: string;
       subagentType: string;
       prompt: string;
@@ -156,6 +157,7 @@ export class InMemoryTranscriptWriter implements AgentTranscriptWriter {
     const { preview, truncated } = truncatePreview(args.prompt, SUBAGENT_PROMPT_PREVIEW_BYTES);
     return this.append(sessionId, turnId, {
       type: "subagent_started",
+      ...(args.toolCallId !== undefined ? { toolCallId: args.toolCallId } : {}),
       subagentId: args.subagentId,
       subagentType: args.subagentType,
       promptPreview: preview,

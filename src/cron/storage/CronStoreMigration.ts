@@ -2,18 +2,16 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import {
   copyFile,
   mkdir,
-  open,
   readFile,
   readdir,
   rename,
-  rm,
-  stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import type { CronRuntimeLogger } from "../runtime/CronRuntime.js";
 import { cronRunEventsPath, resolveCronPaths } from "./CronPaths.js";
+import { withCronStoreLock } from "./CronStoreLock.js";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -25,15 +23,12 @@ type StoreSnapshot = {
   runs: JsonRecord[];
 };
 
-const LOCK_STALE_MS = 10 * 60_000;
-
 export async function migrateCronStores(input: {
   pilotHome: string;
   logger?: CronRuntimeLogger;
 }): Promise<void> {
   const rootDir = resolve(input.pilotHome, "cron");
-  const releaseLock = await acquireMigrationLock(rootDir, input.logger);
-  try {
+  await withCronStoreLock(rootDir, async () => {
     const snapshots = await readSnapshots(resolve(rootDir, "projects"));
     if (snapshots.length === 0) return;
 
@@ -101,9 +96,7 @@ export async function migrateCronStores(input: {
       `${JSON.stringify({ version: 1, completedAt: new Date().toISOString() }, null, 2)}\n`,
       "utf-8",
     );
-  } finally {
-    await releaseLock();
-  }
+  });
 }
 
 async function readSnapshots(projectsDir: string): Promise<StoreSnapshot[]> {
@@ -132,8 +125,8 @@ async function readTasks(
   path: string,
 ): Promise<Pick<StoreSnapshot, "tasks" | "taskFileWritable">> {
   try {
-    const parsed = JSON.parse(await readFile(path, "utf-8")) as { tasks?: unknown };
-    if (!Array.isArray(parsed.tasks)) {
+    const parsed = JSON.parse(await readFile(path, "utf-8")) as { schemaVersion?: unknown; tasks?: unknown };
+    if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.tasks)) {
       return { tasks: [], taskFileWritable: false };
     }
     return { tasks: parsed.tasks, taskFileWritable: true };
@@ -418,42 +411,6 @@ async function atomicWrite(path: string, content: string): Promise<void> {
     }
     throw error;
   }
-}
-
-async function acquireMigrationLock(
-  rootDir: string,
-  logger?: CronRuntimeLogger,
-): Promise<() => Promise<void>> {
-  await mkdir(rootDir, { recursive: true });
-  const lockPath = resolve(rootDir, ".store-migration.lock");
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      const handle = await open(lockPath, "wx");
-      await handle.writeFile(`${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })}\n`);
-      await handle.close();
-      return async () => {
-        await rm(lockPath, { force: true });
-      };
-    } catch (error) {
-      logCaughtError("src/cron/storage/CronStoreMigration.ts:431 acquireMigrationLock", error, {  }, { logger: logger });
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      let age: number;
-      try {
-        age = Date.now() - (await stat(lockPath)).mtimeMs;
-      } catch (statError) {
-        logCaughtError("src/cron/storage/CronStoreMigration.ts:436 acquireMigrationLock", statError, {  }, { expected: (statError as NodeJS.ErrnoException | null)?.code === "ENOENT", logger: logger });
-        if ((statError as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw statError;
-      }
-      if (age > LOCK_STALE_MS) {
-
-        await rm(lockPath, { force: true });
-        continue;
-      }
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 100));
-    }
-  }
-  throw new Error(`Timed out waiting for Cron store migration lock: ${lockPath}`);
 }
 
 function normalizedProjectKey(value: unknown): string | undefined {

@@ -62,6 +62,7 @@ export class WorkflowRun implements WorkflowRunHandle {
   private eventTail: Promise<void> = Promise.resolve();
   private activeStepId: string | undefined;
   private readonly deadlineAt: number | undefined;
+  private readonly admittedInput: unknown;
   private deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   private deadlineRequested = false;
   private disposed = false;
@@ -70,11 +71,12 @@ export class WorkflowRun implements WorkflowRunHandle {
   private cancelRequested = false;
 
   private constructor(private readonly options: WorkflowRunOptions, restoredEvents: readonly WorkflowEvent[] = []) {
-    this.moduleAssembly = domainModuleAssembly({ moduleId: "WorkflowRunHandle", implementation: this, scope: { kind: "operation", id: options.runId }, methods: ["start", "getSnapshot", "cancel", "dispose"],
+    this.moduleAssembly = domainModuleAssembly({ moduleId: "WorkflowRunHandle", implementation: this, scope: { kind: "operation", id: options.runId }, methods: ["start", "getSnapshot", "cancel", "dispose", "pause", "resume"],
       dependencies: [{ port: "WorkflowEventStore", value: options.eventStore, methods: ["create", "append", "read"] }, { port: "WorkflowExecutionAdapter", value: options.adapter, methods: ["execute"] }],
       state: [{ entity: "workflow.run", field: "state", kind: "projection", source: "committed WorkflowEventStore events", revision: "event sequence", persistenceOwner: "injected event store" }], entities: ["workflow.run", "workflow.step"],
       lifecycle: { activate: "create or restore", ready: "durable binding confirmed", stopAccepting: "dispose marks disposed", drain: "shared disposePromise awaits original execution", dispose: "cancel, drain, clear deadline", rollback: "uncommitted create is not published" } });
     this.definition = cloneWorkflowDefinition(options.definition);
+    this.admittedInput = structuredClone(options.input);
     this.deadlineAt = normalizeDeadline(options.deadlineAt);
     this.steps = this.definition.steps.map((step) => ({ id: step.id, status: "pending" }));
     this.applyEvents(restoredEvents);
@@ -88,7 +90,7 @@ export class WorkflowRun implements WorkflowRunHandle {
       ownerId: options.ownerId,
       type: "run_created",
       definition: cloneWorkflowDefinition(options.definition),
-      input: structuredClone(options.input),
+      input: structuredClone(run.admittedInput),
       ...(run.deadlineAt === undefined ? {} : { deadlineAt: run.deadlineAt }),
     });
     run.notify(created);
@@ -126,7 +128,7 @@ export class WorkflowRun implements WorkflowRunHandle {
       status: this.status,
       definitionId: this.definition.id,
       definitionVersion: this.definition.version,
-      input: structuredClone(this.options.input),
+      input: structuredClone(this.admittedInput),
       ...(this.deadlineAt === undefined ? {} : { deadlineAt: this.deadlineAt }),
       steps: this.steps.map((step) => ({
         id: step.id,
@@ -181,13 +183,18 @@ export class WorkflowRun implements WorkflowRunHandle {
     if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
     this.disposePromise = (async () => {
+      const failures: unknown[] = [];
+      const settle = async (operation: () => Promise<void> | undefined): Promise<void> => {
+        try { await operation(); } catch (error) { failures.push(error); }
+      };
       try {
-        if (!TERMINAL.has(this.status)) await this.cancel();
-        await this.execution;
-        await this.startPromise;
+        if (!TERMINAL.has(this.status)) await settle(() => this.cancel());
+        await settle(() => this.execution);
+        await settle(() => this.startPromise);
       } finally {
         if (this.deadlineTimer) clearTimeout(this.deadlineTimer);
       }
+      if (failures.length) throw failures[0];
     })();
     return this.disposePromise;
   }
@@ -242,9 +249,10 @@ export class WorkflowRun implements WorkflowRunHandle {
         result = { outcome: unknown ? "unknown" as const : "failed" as const, code: unknown ? "result_unknown" : "WORKFLOW_STEP_ERROR", message: error instanceof Error ? error.message : String(error) };
       }
       if (result.outcome === "completed") {
+        const output = structuredClone(result.output);
         stepState.status = "completed";
-        stepState.output = result.output;
-        await this.append("step_completed", next, result.output);
+        stepState.output = output;
+        await this.append("step_completed", next, output);
         this.activeStepId = undefined;
       } else if (result.outcome === "unknown") {
         stepState.status = "unknown";
@@ -297,7 +305,7 @@ export class WorkflowRun implements WorkflowRunHandle {
       runId: this.options.runId,
       ownerId: this.options.ownerId,
       workflow: this.definition,
-      input: structuredClone(this.options.input),
+      input: structuredClone(this.admittedInput),
       completed: new Map(this.steps.filter((step) => step.status === "completed").map((step) => [step.id, structuredClone(step.output)])),
       signal: this.abortController.signal,
     };
@@ -320,7 +328,7 @@ export class WorkflowRun implements WorkflowRunHandle {
       ownerId: this.options.ownerId,
       type,
       ...(step ? { stepId: step.id } : {}),
-      ...(output === undefined ? {} : { output: structuredClone(output) }),
+      ...(output === undefined ? {} : { output }),
       ...(code ? { code } : {}),
       ...(message ? { message } : {}),
       });

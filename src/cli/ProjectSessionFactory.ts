@@ -1,5 +1,6 @@
 import { logCaughtError } from "../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
+import { combineModuleAssemblyAssociations, readModuleAssemblyAssociation, type ModuleAssemblyAssociation } from "./ModuleAssemblyAssociation.js";
 import type { SessionConfigOverride } from "../always-on/runtime/SessionConfigOverrides.js";
 import { createAgentLoopDeploymentFactory, resolveAgentLoopDeploymentProfile } from "../agent/modules/transport/AgentLoopDeploymentProfile.js";
 import { withLoopPlugin } from "../agent/loop/plugins/config.js";
@@ -33,6 +34,7 @@ import {
   type ProjectSessionPermissionRuleSet,
   type ProjectSessionRuntime,
   type ProjectSessionRuntimeBundleResult,
+  type ExtensionBindingRelease,
 } from "./ProjectSessionRuntimeBundle.js";
 import type { GatewaySubagentContinuations } from "./GatewaySubagentRuntimeBundle.js";
 import type { PilotDeckLoadedPlugin } from "../extension/index.js";
@@ -84,6 +86,7 @@ export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRu
   sessionAdmission?(runtime: Runtime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission'] | import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['pilotDeckAdmission']>;
   registerSessionExecution?: (sessionKey: string, handle: SessionExecutionHandle) => () => void;
   resolveRuntime(projectKey?: string): Runtime;
+  getProjectModuleAssemblySnapshot?(runtime: Runtime): ModuleAssemblyAssociation;
   acquireRuntimeLease(runtime: Runtime): () => Promise<void>;
   acquirePermissionRuleSet(input: {
     sessionKey: string;
@@ -93,6 +96,8 @@ export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRu
   getGateway(): InProcessGateway | undefined;
   getSdkSessionConfig(sessionKey: string, runtime: Runtime): GatewaySessionSdkConfig | undefined;
   getSdkSessionPlugins(sessionKey: string): readonly PilotDeckLoadedPlugin[];
+  retainExtensionBinding?(context: GatewaySessionContext, runtime: Runtime,
+    snapshot: import("../extension/index.js").PluginSessionContributionSnapshot): ExtensionBindingRelease;
   getSdkOutputStyleContent(sessionKey: string, runtime: Runtime): string | undefined;
   getSdkMcpServers(sessionKey: string): Readonly<Record<string, unknown>>;
   getSessionMcpPreparation?(sessionKey: string): SessionMcpRuntimeBundleOptions["strictPreparation"];
@@ -137,6 +142,12 @@ export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRu
   testOnAutomaticCompactionTrigger?: (observation: CompactionAutomaticTriggerObservation) => void;
   shouldCollectFileArtifacts(runtime: Runtime): boolean;
   onDiagnostic?: (message: string, error?: unknown) => void;
+  /** @internal Test-only observation of the exact published session assembly inventory. */
+  __testObserveModuleAssemblyRecords?: (records: readonly import("../composition/moduleAssembly.js").ModuleAssemblyRecord[]) => void;
+  /** @internal Test-only capture of the original selected record before inventory publication. */
+  __testObserveSelectedModuleAssemblyRecord?: (record: import("../composition/moduleAssembly.js").ModuleAssemblyRecord) => void;
+  /** @internal Test-only notification that an unpublished session registry was disposed. */
+  __testOnSessionToolRegistryDispose?: () => void;
 };
 
 type PreparedProjectSessionRuntime<Runtime extends ProjectSessionFactoryRuntime> =
@@ -151,8 +162,58 @@ type PreparedProjectSessionRuntime<Runtime extends ProjectSessionFactoryRuntime>
  */
 export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime> {
   private readonly sessionMcpRuntimes = new SessionMcpRuntimeRegistry();
+  private readonly assemblies = new Map<ProjectSessionRuntimeBundle, {
+    runtime: Runtime; handle?: AgentHandle; storage?: object; projectSnapshot?: ModuleAssemblyAssociation;
+    ownership: WeakMap<object, NonNullable<ModuleAssemblyAssociation["ownership"]>[number]>;
+  }>();
+  private readonly preparedBundles = new WeakMap<object, ProjectSessionRuntimeBundle>();
 
   constructor(private readonly options: ProjectSessionFactoryOptions<Runtime>) {}
+
+  getRetainedProjectModuleAssemblySnapshots(): readonly ModuleAssemblyAssociation[] {
+    const snapshots: ModuleAssemblyAssociation[] = [];
+    for (const [bundle, entry] of this.assemblies) {
+      if (entry.handle?.state === "disposed") { this.assemblies.delete(bundle); continue; }
+      const current = this.options.getProjectModuleAssemblySnapshot?.(entry.runtime);
+      if (current?.records.length) entry.projectSnapshot = current;
+      if (entry.projectSnapshot) snapshots.push(entry.projectSnapshot);
+    }
+    return snapshots;
+  }
+
+  getModuleAssemblySnapshots(external: ModuleAssemblyAssociation = { records: [], bindings: [] }): readonly { runtime: Runtime; snapshot: ModuleAssemblyAssociation }[] {
+    const snapshots: { runtime: Runtime; snapshot: ModuleAssemblyAssociation }[] = [];
+    for (const [bundle, entry] of this.assemblies) {
+      if (entry.handle?.state === "disposed") { this.assemblies.delete(bundle); continue; }
+      const base = bundle.getModuleAssemblySnapshot(external.records);
+      if (base.records.length === 0) { this.assemblies.delete(bundle); continue; }
+      const owner = base.bindings.find(binding => binding.value === bundle)!.record;
+      const sources = [entry.storage, entry.handle].flatMap(value => {
+        const snapshot = value && readModuleAssemblyAssociation(value);
+        return snapshot ? [snapshot] : [];
+      });
+      const selected = combineModuleAssemblyAssociations([base, ...sources]);
+      const ownership = selected.records.filter(record => record !== owner && !external.records.includes(record)
+        && !selected.ownership?.some(relation => relation.member === record)).map(member => {
+        let relation = entry.ownership.get(member);
+        if (!relation) { relation = Object.freeze({ owner, member }); entry.ownership.set(member, relation); }
+        return relation;
+      });
+      snapshots.push({ runtime: entry.runtime, snapshot: combineModuleAssemblyAssociations([selected, { records: [], bindings: [], ownership }]) });
+    }
+    return snapshots;
+  }
+
+  private retainSelected(prepared: PreparedProjectSessionRuntime<Runtime>, values: { storage?: object; handle?: AgentHandle }): void {
+    const bundle = this.preparedBundles.get(prepared)!;
+    Object.assign(this.assemblies.get(bundle)!, values);
+    this.getModuleAssemblySnapshots();
+  }
+
+  private retireRolledBack(prepared: PreparedProjectSessionRuntime<Runtime>): void {
+    const bundle = this.preparedBundles.get(prepared);
+    if (bundle) this.assemblies.delete(bundle);
+  }
 
   async dispose(): Promise<void> {
     await this.sessionMcpRuntimes.dispose();
@@ -171,6 +232,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         sessionKey: context.sessionKey,
         now: this.options.now,
       });
+      this.retainSelected(prepared, { storage });
       const requireExisting = this.options.getSessionLoadRequirement?.(context.sessionKey)
         ?? (options?.requireExisting ? { sessionId: context.sessionKey, projectRoot: prepared.runtime.projectRoot,
           workspaceCwd: this.options.getSessionOverride(context.sessionKey)?.cwd ?? prepared.runtime.projectRoot } : undefined);
@@ -205,7 +267,9 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       storageTransferred = true;
       const resumed = await resumeAgentSession(resumeOptions);
       createdHandle = resumed.handle;
+      this.retainSelected(prepared, { handle: createdHandle });
       if (!a2a.failed) await a2a.host?.verifyActivation();
+      prepared.markExtensionActive?.();
       return this.publishA2A(createdHandle, a2a);
     } catch (error) {
       logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.createSession:164", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
@@ -234,6 +298,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       if (failures.length > 1) {
         throw new AggregateError(failures, `Failed to create and roll back agent session ${context.sessionKey}.`, { cause: error });
       }
+      if (!(error instanceof AggregateError)) this.retireRolledBack(prepared);
       throw error;
     }
   }
@@ -254,6 +319,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         sessionKey: context.sessionKey,
         now: this.options.now,
       });
+      this.retainSelected(prepared, { storage });
       const readResult = await storage.restore();
       const admission = validateAgentProjectSessionRecovery(readResult, storage.transcript, context.sessionKey);
       if (!admission.canContinue) {
@@ -284,7 +350,9 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         __agentLoopFactory: this.options.testAgentLoopFactory,
       });
       createdHandle = handle;
+      this.retainSelected(prepared, { handle });
       if (!a2a.failed) await a2a.host?.verifyActivation();
+      prepared.markExtensionActive?.();
       return this.publishA2A(handle, a2a);
     } catch (error) {
       logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.recreateSession:221", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
@@ -315,6 +383,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
           { cause: error },
         );
       }
+      if (prepared && !(error instanceof AggregateError)) this.retireRolledBack(prepared);
       throw error;
     }
   }
@@ -363,12 +432,13 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
           ) => void) => this.options.registerSessionHookHandler(context.sessionKey, handler),
         }
       : undefined;
-    const prepared = await new ProjectSessionRuntimeBundle({
+    const bundle = new ProjectSessionRuntimeBundle({
       entityObservation: this.options.handleObservationForSession?.(context, runtime),
       context,
       runtime,
       sdkSessionConfig: this.options.getSdkSessionConfig(context.sessionKey, runtime),
       sdkSessionPlugins: this.options.getSdkSessionPlugins(context.sessionKey),
+      retainExtensionBinding: snapshot => this.options.retainExtensionBinding?.(context, runtime, snapshot) ?? (async () => {}),
       sdkOutputStyleContent: this.options.getSdkOutputStyleContent(context.sessionKey, runtime),
       sdkMcpServers: this.options.getSdkMcpServers(context.sessionKey),
       strictMcpPreparation: this.options.getSessionMcpPreparation?.(context.sessionKey),
@@ -410,7 +480,13 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       testOnAutomaticCompactionTrigger: this.options.testOnAutomaticCompactionTrigger,
       collectFileArtifacts: this.options.shouldCollectFileArtifacts(runtime),
       onDiagnostic: this.options.onDiagnostic,
-    }).compose();
+      __testObserveModuleAssemblyRecords: this.options.__testObserveModuleAssemblyRecords,
+      __testObserveSelectedModuleAssemblyRecord: this.options.__testObserveSelectedModuleAssemblyRecord,
+      __testOnSessionToolRegistryDispose: this.options.__testOnSessionToolRegistryDispose,
+    });
+    this.assemblies.set(bundle, { runtime, ownership: new WeakMap(),
+      projectSnapshot: this.options.getProjectModuleAssemblySnapshot?.(runtime) });
+    const prepared = await bundle.compose();
     if (context.channelKey === "sop-v4" && prepared.baseDependencies.router) {
       const router = prepared.baseDependencies.router;
       prepared.baseDependencies = { ...prepared.baseDependencies, router: {
@@ -420,13 +496,20 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
         }),
       } };
     }
+    const result = { runtime, ...prepared };
+    this.preparedBundles.set(result, bundle);
     if (prepared.sessionExecution && this.options.registerSessionExecution) {
       try {
         const unregister = this.options.registerSessionExecution(context.sessionKey, prepared.sessionExecution);
         prepared.resources.add("session execution lookup", async () => { unregister(); });
-      } catch (error) { logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.prepare:327", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey })); await prepared.resources.release(); throw error; }
+      } catch (error) {
+        logCaughtError("cli/ProjectSessionFactory.ProjectSessionFactory.prepare:327", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
+        await prepared.resources.release();
+        this.retireRolledBack(result);
+        throw error;
+      }
     }
-    return { runtime, ...prepared };
+    return result;
   }
 
   private composeDisposer(
@@ -475,6 +558,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
       }
       let released = false;
       return async () => {
+        prepared.markExtensionReleasing?.();
         const errors: unknown[] = [];
         try {
           try { await releaseFacts(); } catch (error) { errors.push(error); }
@@ -515,8 +599,9 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
   }
 
   private async releasePreparedResources(
-    prepared: Pick<PreparedProjectSessionRuntime<Runtime>, "resources">,
+    prepared: Pick<PreparedProjectSessionRuntime<Runtime>, "resources" | "markExtensionReleasing">,
   ): Promise<void> {
+    prepared.markExtensionReleasing?.();
     await prepared.resources.release();
   }
 }
@@ -670,7 +755,7 @@ function mergeSessionDependencies(
   extension: Partial<
     Pick<
       AgentRuntimeDependencies,
-      "context" | "promptContributions" | "fileHistory" | "fileUpdateNotifier" | "subagentTranscript" | "elicitation" | "userDialog" | "eventEmitter" | "drainEvents" | "planFileManager" | "planTodoManager" | "goalManager"
+      "context" | "ownedContext" | "promptContributions" | "fileHistory" | "fileUpdateNotifier" | "subagentTranscript" | "elicitation" | "userDialog" | "eventEmitter" | "drainEvents" | "planFileManager" | "planTodoManager" | "goalManager"
       | "ownedElicitation" | "interactionReconnect" | "subagentComposition" | "compactionModelBinding" | "memoryModelBinding"
     >
   >,
@@ -678,6 +763,7 @@ function mergeSessionDependencies(
   return {
     ...base,
     ...(extension.context ? { context: extension.context } : {}),
+    ...(extension.ownedContext !== undefined ? { ownedContext: extension.ownedContext } : {}),
     ...(extension.compactionModelBinding ? { compactionModelBinding: extension.compactionModelBinding } : {}),
     ...(extension.memoryModelBinding ? { memoryModelBinding: extension.memoryModelBinding } : {}),
     ...(extension.promptContributions ? { promptContributions: extension.promptContributions } : {}),

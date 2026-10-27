@@ -63,6 +63,7 @@ let desktopMenuState = { ...emptyMenuState };
 let runtime: RuntimeManager | null = null;
 let isQuitting = false;
 let runtimeStartPromise: Promise<RuntimeInfo> | null = null;
+let runtimeRetryPromise: Promise<void> | null = null;
 let lastRuntimeStatus: RuntimeStatus | null = null;
 let updateOrigin: string | null = null;
 let desktopTray: ReturnType<typeof createDesktopTray> | null = null;
@@ -192,7 +193,10 @@ class RuntimeManager {
       { ipc: true, critical: true },
     );
     this.serverProcess = server;
-    server.on("message", (message) => this.handleServerMessage(message));
+    server.on("message", (message) => {
+      if (this.stopping || this.serverProcess !== server) return;
+      this.handleServerMessage(message);
+    });
     await waitForPortOrProcessExit(server, "server", serverPort, "127.0.0.1", 90_000, this.logPath);
 
     this.info = {
@@ -256,7 +260,8 @@ class RuntimeManager {
     if (app.isPackaged || process.env.PILOTDECK_DESKTOP_RUNTIME_ROOT) {
       throw new Error(`Compiled PilotDeck gateway entry not found: ${builtEntry}`);
     }
-    return [this.nodeBinary, "--import", "tsx", path.join(this.runtimeRoot, "src", "cli", "pilotdeck.ts"), "server"];
+    const loader = require.resolve("tsx", { paths: [this.runtimeRoot] });
+    return [this.nodeBinary, "--import", loader, path.join(this.runtimeRoot, "src", "cli", "pilotdeck.ts"), "server"];
   }
 
   private serverCommand(): string[] {
@@ -327,9 +332,10 @@ class RuntimeManager {
       configuration?: ModelConfigurationState;
     };
     if (runtimeMessage.type === "pilotdeck:configuration-state" && runtimeMessage.configuration) {
+      const wasReady = this.configurationState?.state === "ready";
       this.configurationState = runtimeMessage.configuration;
       if (runtimeMessage.configuration.state === "ready") {
-        void this.startGateway().catch(error => this.reportGatewayError(error));
+        if (!wasReady) void this.startGateway().catch(error => this.reportGatewayError(error));
       } else {
         void this.stopGateway().catch(error => this.reportGatewayError(error));
         publishRuntimeStatus({
@@ -401,7 +407,8 @@ class RuntimeManager {
         90_000,
         this.logPath,
       );
-      if (this.gatewayProcess !== gateway) return;
+      if (this.gatewayProcess !== gateway || this.stopping
+        || this.configurationState?.state !== "ready" || this.expectedExits.has(gateway)) return;
       this.setGatewayState({ state: "ready" });
       publishRuntimeStatus({
         phase: "ready",
@@ -409,7 +416,8 @@ class RuntimeManager {
         logPath: this.logPath,
       });
     } catch (error) {
-      if (gateway && this.gatewayProcess !== gateway) {
+      if (gateway && (this.gatewayProcess !== gateway || this.stopping
+        || this.gatewayStopPromise || this.expectedExits.has(gateway))) {
         logDesktopCatch("debug", "main.launchGateway.superseded", error);
         return;
       }
@@ -695,20 +703,27 @@ async function restoreMainWindow(): Promise<void> {
   if (needsWindow && !isQuitting) await startRuntimeAndLoad();
 }
 
-async function retryRuntime(): Promise<void> {
-  if (isQuitting) return;
-  const currentRuntime = runtime;
-  await runtimeStartPromise?.catch((caughtError) => { logDesktopCatch("warn", "main.retryRuntime.catch694", caughtError); return undefined; });
-  if (currentRuntime) await currentRuntime.stop();
-  if (isQuitting) return;
-  runtime = null;
-  runtimeStartPromise = null;
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    await createOrShowWindow();
-  } else {
-    await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(renderLoadingHtml(readAppearance()))}`);
-  }
-  await startRuntimeAndLoad();
+function retryRuntime(): Promise<void> {
+  if (isQuitting) return Promise.resolve();
+  if (runtimeRetryPromise) return runtimeRetryPromise;
+  const pending = (async () => {
+    const currentRuntime = runtime;
+    await runtimeStartPromise?.catch((caughtError) => { logDesktopCatch("warn", "main.retryRuntime.catch694", caughtError); return undefined; });
+    if (currentRuntime) await currentRuntime.stop();
+    if (isQuitting) return;
+    runtime = null;
+    runtimeStartPromise = null;
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      await createOrShowWindow();
+    } else {
+      await mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(renderLoadingHtml(readAppearance()))}`);
+    }
+    await startRuntimeAndLoad();
+  })().finally(() => {
+    if (runtimeRetryPromise === pending) runtimeRetryPromise = null;
+  });
+  runtimeRetryPromise = pending;
+  return pending;
 }
 
 
@@ -878,22 +893,38 @@ function findFreePort(preferred: number): Promise<number> {
   });
 }
 
-function waitForPort(port: number, host: string, timeoutMs: number): Promise<void> {
+function waitForPort(port: number, host: string, timeoutMs: number, signal?: AbortSignal): Promise<void> {
   const startedAt = Date.now();
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let activeSocket: ReturnType<typeof net.createConnection> | undefined;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
+      activeSocket?.destroy();
+      if (error) reject(error); else resolve();
+    };
+    const onAbort = () => finish(new Error("Port readiness cancelled"));
+    signal?.addEventListener("abort", onAbort, { once: true });
     const attempt = () => {
+      if (settled || signal?.aborted) { onAbort(); return; }
       const socket = net.createConnection({ host, port });
+      activeSocket = socket;
       socket.once("connect", () => {
         socket.end();
-        resolve();
+        finish();
       });
       socket.once("error", (caughtError) => { logDesktopCatch("debug", "apps.desktop.src.main.error886", caughtError);
         socket.destroy();
+        if (settled) return;
         if (Date.now() - startedAt > timeoutMs) {
-          reject(new Error(`Timed out waiting for ${host}:${port}`));
+          finish(new Error(`Timed out waiting for ${host}:${port}`));
           return;
         }
-        setTimeout(attempt, 250);
+        timer = setTimeout(attempt, 250);
       });
     };
     attempt();
@@ -909,10 +940,12 @@ function waitForPortOrProcessExit(
   logPath: string,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    const controller = new AbortController();
     let settled = false;
     const finish = (callback: () => void) => {
       if (settled) return;
       settled = true;
+      controller.abort();
       child.off("managed-exit", onExit);
       callback();
     };
@@ -922,7 +955,7 @@ function waitForPortOrProcessExit(
       });
     };
     child.once("managed-exit", onExit);
-    waitForPort(port, host, timeoutMs)
+    waitForPort(port, host, timeoutMs, controller.signal)
       .then(() => finish(resolve))
       .catch((error) => { logDesktopCatch("warn", "main.waitForPortOrProcessExit.catch914", error); return finish(() => reject(error)); });
   });

@@ -20,6 +20,20 @@ export type QQChannelOptions = {
 const DEFAULT_PREFIXES = ["/ask", "/chat"];
 const DEFAULT_MAX_MSG_LEN = 2000;
 
+type QQMessageScope = {
+  accepting: boolean;
+  pending: Set<Promise<void>>;
+  gateway: Gateway;
+  logger?: ChannelLogger;
+  activeChats: Set<string>;
+  elicitation: ImElicitationHelper;
+  permissions: ImPermissionHelper;
+  sendGroup: (id: string, text: string, msgId?: string, sequence?: number) => Promise<boolean>;
+  sendDirect: (id: string, text: string, msgId?: string, sequence?: number) => Promise<boolean>;
+  sendGroupChunked: (id: string, text: string, msgId: string) => Promise<boolean>;
+  sendDirectChunked: (id: string, text: string, msgId: string) => Promise<boolean>;
+};
+
 export class QQChannel implements ChannelAdapter {
   readonly channelKey: GatewayChannelKey = "qq";
 
@@ -30,12 +44,10 @@ export class QQChannel implements ChannelAdapter {
   private readonly maxMessageLength: number;
   private readonly onStateChange?: (state: QQSessionMapperState) => void;
 
-  private gateway?: Gateway;
   private logger?: ChannelLogger;
   private botGateway?: QQBotGateway;
-  private activeChats = new Set<string>();
-  private readonly elicitation = new ImElicitationHelper();
-  private readonly permissions = new ImPermissionHelper();
+  private messageScope?: QQMessageScope;
+  private readonly pendingSends = new WeakMap<QQBotGateway, Set<Promise<boolean>>>();
 
   constructor(options: QQChannelOptions = {}) {
     this.credentials = {
@@ -50,7 +62,6 @@ export class QQChannel implements ChannelAdapter {
   }
 
   async start(deps: ChannelStartDeps): Promise<ChannelHandle> {
-    this.gateway = deps.gateway;
     this.logger = deps.logger;
 
     if (!this.credentials.appId || !this.credentials.clientSecret) {
@@ -58,7 +69,27 @@ export class QQChannel implements ChannelAdapter {
       return { readiness: { state: "failed", reason: `${this.channelKey}: startup did not acquire a usable channel; inspect startup diagnostics.` }, stop: async () => undefined };
     }
 
-    this.botGateway = new QQBotGateway(this.credentials);
+    const botGateway = new QQBotGateway(this.credentials);
+    this.botGateway = botGateway;
+    const scope: QQMessageScope = {
+      accepting: true, pending: new Set(), gateway: deps.gateway, logger: deps.logger,
+      activeChats: new Set(), elicitation: new ImElicitationHelper(), permissions: new ImPermissionHelper(),
+      sendGroup: (id, text, msgId, sequence) => this.sendReply(id, text, msgId, sequence, botGateway),
+      sendDirect: (id, text, msgId, sequence) => this.sendC2CReply(id, text, msgId, sequence, botGateway),
+      sendGroupChunked: (id, text, msgId) => this.sendReplyChunked(id, text, msgId, botGateway),
+      sendDirectChunked: (id, text, msgId) => this.sendC2CReplyChunked(id, text, msgId, botGateway),
+    };
+    this.messageScope = scope;
+    const admit = (handle: () => Promise<void>) => {
+      if (!scope.accepting || this.messageScope !== scope) return;
+      const task = Promise.resolve().then(() => {
+        if (scope.accepting && this.messageScope === scope) return handle();
+      }).catch(error => {
+        logCaughtError("adapters/channel/qq/QQChannel.inbound", error, "error", {}, scope.logger);
+      });
+      scope.pending.add(task);
+      void task.finally(() => scope.pending.delete(task));
+    };
 
     this.botGateway.on("connected", () => {
       this.logger?.info?.("qq: WebSocket connected to QQ Gateway");
@@ -90,35 +121,45 @@ export class QQChannel implements ChannelAdapter {
 
     this.botGateway.on("group_message", (event: QQGroupMessageEvent) => {
       this.logger?.info?.(`qq: [group_msg] group=${event.group_openid} user=${event.author.member_openid} content="${event.content}"`);
-      void this.handleGroupMessage(event);
+      admit(() => this.handleGroupMessage(event, scope));
     });
 
     this.botGateway.on("c2c_message", (event: QQC2CMessageEvent) => {
       this.logger?.info?.(`qq: [c2c_msg] user=${event.author.user_openid} content="${event.content}"`);
-      void this.handleC2CMessage(event);
+      admit(() => this.handleC2CMessage(event, scope));
     });
 
     let startupFailed = false;
     try {
-      await this.botGateway.connect();
+      await botGateway.connect();
       this.logger?.info?.(`qq: connecting to QQ Official Bot Gateway (appId=${this.credentials.appId})...`);
     } catch (e) {
       logCaughtError("adapters/channel/qq/QQChannel.QQChannel.start:103", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
       startupFailed = true;
     }
 
+    let stopping: Promise<void> | undefined;
     return {
       readiness: startupFailed ? { state: "failed", reason: "QQ Gateway connection failed." }
         : { state: "starting", reason: "QQ Gateway connection started; authentication is reported by the ready event." },
-      stop: async (reason?: string) => {
-        this.logger?.info?.(`qq: stopping (${reason ?? "no reason"})`);
-        this.botGateway?.close();
-        this.botGateway = undefined;
+      stop: (reason?: string) => {
+        if (stopping) return stopping;
+        scope.accepting = false;
+        if (this.botGateway === botGateway) this.botGateway = undefined;
+        stopping = Promise.resolve().then(async () => {
+          this.logger?.info?.(`qq: stopping (${reason ?? "no reason"})`);
+          try { await botGateway.close(); }
+          finally {
+            await Promise.allSettled([...scope.pending, ...(this.pendingSends.get(botGateway) ?? [])]);
+            if (this.messageScope === scope) this.messageScope = undefined;
+          }
+        });
+        return stopping;
       },
     };
   }
 
-  private async handleGroupMessage(event: QQGroupMessageEvent): Promise<void> {
+  private async handleGroupMessage(event: QQGroupMessageEvent, scope: QQMessageScope): Promise<void> {
     const groupOpenId = event.group_openid;
     const userOpenId = event.author.member_openid;
     if (!groupOpenId || !userOpenId) return;
@@ -133,46 +174,46 @@ export class QQChannel implements ChannelAdapter {
 
     const chatKey = `${groupOpenId}:${userOpenId}`;
 
-    if (this.elicitation.hasPending(chatKey) && this.gateway) {
+    if (scope.elicitation.hasPending(chatKey) && scope.gateway) {
       try {
-        const confirmation = await this.elicitation.answer(chatKey, text, this.gateway);
-        if (confirmation) await this.sendReply(groupOpenId, confirmation);
+        const confirmation = await scope.elicitation.answer(chatKey, text, scope.gateway);
+        if (confirmation) await scope.sendGroup(groupOpenId, confirmation);
       } catch (e) {
-        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleGroupMessage:135", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleGroupMessage:135", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, scope.logger);
 
       }
       return;
     }
 
-    if (this.permissions.hasPending(chatKey) && this.gateway) {
+    if (scope.permissions.hasPending(chatKey) && scope.gateway) {
       let answerToken: number | undefined;
       try {
-        const answer = await this.permissions.answerWithState(chatKey, text, this.gateway);
+        const answer = await scope.permissions.answerWithState(chatKey, text, scope.gateway);
         answerToken = answer?.answerToken;
         if (answer?.text) {
-          const confirmationDelivered = await this.sendReply(groupOpenId, answer.text);
+          const confirmationDelivered = await scope.sendGroup(groupOpenId, answer.text);
           if (!confirmationDelivered) {
-            this.permissions.releaseAnswer(chatKey, answer.answerToken);
+            scope.permissions.releaseAnswer(chatKey, answer.answerToken);
             return;
           }
           if (!answer.canAdvance && !answer.retryPrompt) return;
-          const nextPrompt = this.permissions.takeNextPrompt(chatKey, answer.answerToken);
+          const nextPrompt = scope.permissions.takeNextPrompt(chatKey, answer.answerToken);
           if (nextPrompt) {
-            const nextPromptRequestId = this.permissions.getPromptRequestId(chatKey, answer.answerToken);
-            const delivered = await this.sendReply(groupOpenId, nextPrompt);
-            this.permissions.confirmNextPrompt(chatKey, delivered, nextPromptRequestId, answer.answerToken);
+            const nextPromptRequestId = scope.permissions.getPromptRequestId(chatKey, answer.answerToken);
+            const delivered = await scope.sendGroup(groupOpenId, nextPrompt);
+            scope.permissions.confirmNextPrompt(chatKey, delivered, nextPromptRequestId, answer.answerToken);
           }
         }
       } catch (e) {
-        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleGroupMessage:160", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-        if (answerToken !== undefined) this.permissions.releaseAnswer(chatKey, answerToken);
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleGroupMessage:160", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, scope.logger);
+        if (answerToken !== undefined) scope.permissions.releaseAnswer(chatKey, answerToken);
 
       }
       return;
     }
 
-    if (this.activeChats.has(chatKey)) {
-      this.logger?.info?.(`qq: chat ${chatKey} already active, skipping`);
+    if (scope.activeChats.has(chatKey)) {
+      scope.logger?.info?.(`qq: chat ${chatKey} already active, skipping`);
       return;
     }
 
@@ -182,21 +223,21 @@ export class QQChannel implements ChannelAdapter {
     }
 
     if (mapped.command === "new" && !mapped.message) {
-      await this.sendReply(groupOpenId, "已创建新会话。", event.id);
+      await scope.sendGroup(groupOpenId, "已创建新会话。", event.id);
       return;
     }
 
     if (!mapped.message) return;
 
-    this.activeChats.add(chatKey);
+    scope.activeChats.add(chatKey);
     try {
-      await this.processMessage(chatKey, groupOpenId, mapped.sessionKey, mapped.message, event.id);
+      await this.processMessage(chatKey, groupOpenId, mapped.sessionKey, mapped.message, event.id, scope);
     } finally {
-      this.activeChats.delete(chatKey);
+      scope.activeChats.delete(chatKey);
     }
   }
 
-  private async handleC2CMessage(event: QQC2CMessageEvent): Promise<void> {
+  private async handleC2CMessage(event: QQC2CMessageEvent, scope: QQMessageScope): Promise<void> {
     const userOpenId = event.author.user_openid;
     if (!userOpenId) return;
 
@@ -205,55 +246,55 @@ export class QQChannel implements ChannelAdapter {
 
     const chatKey = `c2c:${userOpenId}`;
 
-    if (this.elicitation.hasPending(chatKey) && this.gateway) {
+    if (scope.elicitation.hasPending(chatKey) && scope.gateway) {
       try {
-        const confirmation = await this.elicitation.answer(chatKey, rawText, this.gateway);
-        if (confirmation) await this.sendC2CReply(userOpenId, confirmation);
+        const confirmation = await scope.elicitation.answer(chatKey, rawText, scope.gateway);
+        if (confirmation) await scope.sendDirect(userOpenId, confirmation);
       } catch (e) {
-        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleC2CMessage:205", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleC2CMessage:205", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, scope.logger);
 
       }
       return;
     }
 
-    if (this.permissions.hasPending(chatKey) && this.gateway) {
+    if (scope.permissions.hasPending(chatKey) && scope.gateway) {
       let answerToken: number | undefined;
       try {
-        const answer = await this.permissions.answerWithState(chatKey, rawText, this.gateway);
+        const answer = await scope.permissions.answerWithState(chatKey, rawText, scope.gateway);
         answerToken = answer?.answerToken;
         if (answer?.text) {
-          const confirmationDelivered = await this.sendC2CReply(userOpenId, answer.text);
+          const confirmationDelivered = await scope.sendDirect(userOpenId, answer.text);
           if (!confirmationDelivered) {
-            this.permissions.releaseAnswer(chatKey, answer.answerToken);
+            scope.permissions.releaseAnswer(chatKey, answer.answerToken);
             return;
           }
           if (!answer.canAdvance && !answer.retryPrompt) return;
-          const nextPrompt = this.permissions.takeNextPrompt(chatKey, answer.answerToken);
+          const nextPrompt = scope.permissions.takeNextPrompt(chatKey, answer.answerToken);
           if (nextPrompt) {
-            const nextPromptRequestId = this.permissions.getPromptRequestId(chatKey, answer.answerToken);
-            const delivered = await this.sendC2CReply(userOpenId, nextPrompt);
-            this.permissions.confirmNextPrompt(chatKey, delivered, nextPromptRequestId, answer.answerToken);
+            const nextPromptRequestId = scope.permissions.getPromptRequestId(chatKey, answer.answerToken);
+            const delivered = await scope.sendDirect(userOpenId, nextPrompt);
+            scope.permissions.confirmNextPrompt(chatKey, delivered, nextPromptRequestId, answer.answerToken);
           }
         }
       } catch (e) {
-        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleC2CMessage:230", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-        if (answerToken !== undefined) this.permissions.releaseAnswer(chatKey, answerToken);
+        logCaughtError("adapters/channel/qq/QQChannel.QQChannel.handleC2CMessage:230", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, scope.logger);
+        if (answerToken !== undefined) scope.permissions.releaseAnswer(chatKey, answerToken);
 
       }
       return;
     }
 
-    if (this.activeChats.has(chatKey)) {
-      this.logger?.info?.(`qq: c2c ${chatKey} already active, skipping`);
+    if (scope.activeChats.has(chatKey)) {
+      scope.logger?.info?.(`qq: c2c ${chatKey} already active, skipping`);
       return;
     }
 
     const sessionKey = `qq:c2c:${userOpenId}:general`;
-    this.activeChats.add(chatKey);
+    scope.activeChats.add(chatKey);
     try {
-      await this.processC2CMessage(userOpenId, sessionKey, rawText, event.id);
+      await this.processC2CMessage(userOpenId, sessionKey, rawText, event.id, scope);
     } finally {
-      this.activeChats.delete(chatKey);
+      scope.activeChats.delete(chatKey);
     }
   }
 
@@ -262,60 +303,54 @@ export class QQChannel implements ChannelAdapter {
     sessionKey: string,
     message: string,
     msgId: string,
+    scope: QQMessageScope,
   ): Promise<void> {
-    if (!this.gateway) return;
+    if (!scope.accepting) return;
     const chatKey = `c2c:${userOpenId}`;
 
     let replyText = "";
     try {
-      for await (const event of this.gateway.submitTurn({
+      for await (const event of scope.gateway.submitTurn({
         sessionKey,
         channelKey: "qq",
         message,
       })) {
+        if (!scope.accepting) break;
         if (event.type === "elicitation_request") {
-          const questionText = this.elicitation.capture(chatKey, sessionKey, event);
-          await this.sendC2CReplyChunked(userOpenId, questionText, msgId);
+          const questionText = scope.elicitation.capture(chatKey, sessionKey, event);
+          await scope.sendDirectChunked(userOpenId, questionText, msgId);
           continue;
         }
         if (event.type === "permission_request") {
-          const questionText = this.permissions.capture(chatKey, sessionKey, event);
-          if (questionText) this.permissions.confirmInitialPrompt(chatKey, await this.sendC2CReplyChunked(userOpenId, questionText, msgId), event.requestId);
+          const questionText = scope.permissions.capture(chatKey, sessionKey, event);
+          if (questionText) scope.permissions.confirmInitialPrompt(chatKey, await scope.sendDirectChunked(userOpenId, questionText, msgId), event.requestId);
           continue;
         }
         const fragment = renderQQEvent(event);
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.processC2CMessage:280", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.processC2CMessage:280", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, scope.logger);
 
       replyText = "处理消息时发生错误，请重试。";
     }
 
-    this.elicitation.clear(chatKey);
-    this.permissions.clearAfterTurn(chatKey);
+    scope.elicitation.clear(chatKey);
+    scope.permissions.clearAfterTurn(chatKey);
     const finalText = replyText.trim();
     if (finalText) {
-      await this.sendC2CReplyChunked(userOpenId, finalText, msgId);
+      await scope.sendDirectChunked(userOpenId, finalText, msgId);
     }
   }
 
-  private async sendC2CReply(userOpenId: string, text: string, msgId?: string, msgSeq?: number): Promise<boolean> {
-    if (!this.botGateway) return false;
-    try {
-      await this.botGateway.sendC2CMessage(userOpenId, text, msgId, msgSeq);
-      return true;
-    } catch (e) {
-      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.sendC2CReply:298", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-
-      return false;
-    }
+  private async sendC2CReply(userOpenId: string, text: string, msgId?: string, msgSeq?: number, selectedBot = this.botGateway): Promise<boolean> {
+    return this.sendWithGateway(bot => bot.sendC2CMessage(userOpenId, text, msgId, msgSeq), selectedBot);
   }
 
-  private async sendC2CReplyChunked(userOpenId: string, text: string, msgId: string): Promise<boolean> {
+  private async sendC2CReplyChunked(userOpenId: string, text: string, msgId: string, selectedBot = this.botGateway): Promise<boolean> {
     const chunks = this.splitText(text, this.maxMessageLength);
     for (let i = 0; i < chunks.length; i++) {
-      if (!await this.sendC2CReply(userOpenId, chunks[i], msgId, i + 1)) return false;
+      if (!await this.sendC2CReply(userOpenId, chunks[i], msgId, i + 1, selectedBot)) return false;
       if (chunks.length > 1) {
         await this.sleep(500);
       }
@@ -340,59 +375,71 @@ export class QQChannel implements ChannelAdapter {
     sessionKey: string,
     message: string,
     msgId: string,
+    scope: QQMessageScope,
   ): Promise<void> {
-    if (!this.gateway) return;
+    if (!scope.accepting) return;
 
     let replyText = "";
     try {
-      for await (const event of this.gateway.submitTurn({
+      for await (const event of scope.gateway.submitTurn({
         sessionKey,
         channelKey: "qq",
         message,
       })) {
+        if (!scope.accepting) break;
         if (event.type === "elicitation_request") {
-          const questionText = this.elicitation.capture(chatKey, sessionKey, event);
-          await this.sendReplyChunked(groupOpenId, questionText, msgId);
+          const questionText = scope.elicitation.capture(chatKey, sessionKey, event);
+          await scope.sendGroupChunked(groupOpenId, questionText, msgId);
           continue;
         }
         if (event.type === "permission_request") {
-          const questionText = this.permissions.capture(chatKey, sessionKey, event);
-          if (questionText) this.permissions.confirmInitialPrompt(chatKey, await this.sendReplyChunked(groupOpenId, questionText, msgId), event.requestId);
+          const questionText = scope.permissions.capture(chatKey, sessionKey, event);
+          if (questionText) scope.permissions.confirmInitialPrompt(chatKey, await scope.sendGroupChunked(groupOpenId, questionText, msgId), event.requestId);
           continue;
         }
         const fragment = renderQQEvent(event);
         if (fragment != null) replyText += fragment;
       }
     } catch (e) {
-      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.processMessage:355", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, this.logger);
+      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.processMessage:355", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", { sessionId: sessionKey }, scope.logger);
 
       replyText = "处理消息时发生错误，请重试。";
     }
 
-    this.elicitation.clear(chatKey);
-    this.permissions.clearAfterTurn(chatKey);
+    scope.elicitation.clear(chatKey);
+    scope.permissions.clearAfterTurn(chatKey);
     const finalText = replyText.trim();
     if (finalText) {
-      await this.sendReplyChunked(groupOpenId, finalText, msgId);
+      await scope.sendGroupChunked(groupOpenId, finalText, msgId);
     }
   }
 
-  private async sendReply(groupOpenId: string, text: string, msgId?: string, msgSeq?: number): Promise<boolean> {
-    if (!this.botGateway) return false;
-    try {
-      await this.botGateway.sendGroupMessage(groupOpenId, text, msgId, msgSeq);
-      return true;
-    } catch (e) {
-      logCaughtError("adapters/channel/qq/QQChannel.QQChannel.sendReply:373", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "error", {}, this.logger);
-
-      return false;
-    }
+  private async sendReply(groupOpenId: string, text: string, msgId?: string, msgSeq?: number, selectedBot = this.botGateway): Promise<boolean> {
+    return this.sendWithGateway(bot => bot.sendGroupMessage(groupOpenId, text, msgId, msgSeq), selectedBot);
   }
 
-  private async sendReplyChunked(groupOpenId: string, text: string, msgId: string): Promise<boolean> {
+  private sendWithGateway(send: (bot: QQBotGateway) => Promise<void>, bot = this.botGateway): Promise<boolean> {
+    if (!bot || this.botGateway !== bot) return Promise.resolve(false);
+    let pending = this.pendingSends.get(bot);
+    if (!pending) this.pendingSends.set(bot, pending = new Set());
+    const task = Promise.resolve().then(async () => {
+      try {
+        await send(bot);
+        return true;
+      } catch (error) {
+        logCaughtError("adapters/channel/qq/QQChannel.sendWithGateway", error, "error", {}, this.logger);
+        return false;
+      }
+    });
+    pending.add(task);
+    void task.finally(() => pending.delete(task));
+    return task;
+  }
+
+  private async sendReplyChunked(groupOpenId: string, text: string, msgId: string, selectedBot = this.botGateway): Promise<boolean> {
     const chunks = this.splitText(text, this.maxMessageLength);
     for (let i = 0; i < chunks.length; i++) {
-      if (!await this.sendReply(groupOpenId, chunks[i], msgId, i + 1)) return false;
+      if (!await this.sendReply(groupOpenId, chunks[i], msgId, i + 1, selectedBot)) return false;
       if (chunks.length > 1) {
         await this.sleep(500);
       }

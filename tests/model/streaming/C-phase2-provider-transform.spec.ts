@@ -53,7 +53,7 @@ function assertMapping(f: ReturnType<typeof setup>, protocol: ModelProtocol, inp
   const transformation = f.records.find(record => record.data.transformation === "provider-encoding")!;
   const started = f.records.find(record => record.name === "provider.attempt.started")!;
   assert.equal(transformation.name, "request.transformed"); assert.equal(transformation.data.mapping, "unavailable");
-  assert.ok((transformation.data.reasons as string[]).includes("canonical_to_provider_output_mapping_unavailable"));
+  assert.ok((transformation.data.reasons as string[]).includes("remote_media_content_unavailable"));
   assert.equal(transformation.data.outputBoundary, protocol === "google" ? "google-sdk-parameters" : "http-request-body");
   assert.deepEqual(transformation.data.request, { input, output: JSON.parse(f.staged[0]!.requestBody) });
   for (const record of [transformation, started]) {

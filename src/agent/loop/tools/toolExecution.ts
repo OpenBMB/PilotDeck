@@ -1,6 +1,7 @@
 /** 工具批次执行与进度编排；文件状态和授权继续由宿主端口持有。 */
 import { type CanonicalToolCall } from "../../../model/index.js";
 import type { PilotDeckToolResult, PilotDeckToolRuntimeContext } from "../../../tool/index.js";
+import { assertPilotDeckToolResults } from "../../../tool/index.js";
 import type { AgentExecutionContext, ToolPort } from "../../modules/protocol.js";
 import type { AgentEvent } from "../../protocol/events.js";
 import type { PermissionMode } from "../../../permission/index.js";
@@ -13,8 +14,11 @@ import {
 import type { ToolResultObserver } from "../AgentTurnCapabilities.js";
 import { RuntimeObservation } from "../../runtime/observation/RuntimeObservation.js";
 import { isTerminalToolError } from "../../status/agentLoopStatus.js";
-import { isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
+import { AgentLoopResultUnknownError, isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
 import { logLoopCatch } from "../catchLogging.js";
+import { applyTrustedPlanModeResults } from "../plugins/builtin/hostAdapters.js";
+import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
+import { consumeTrustedPlanModeRequest } from "../../../tool/builtin/planMode.js";
 
 /** 单批执行身份和控制信息，不包含消息、策略或宿主服务。 */
 export type ToolBatchExecution = Pick<AgentExecutionContext, "sessionId" | "turnId" | "runId" | "operationDeadline" | "abortSignal">;
@@ -25,6 +29,7 @@ export class ToolExecution {
     private readonly now: () => Date,
     private readonly events?: { drain?: () => AgentEvent[] },
     private readonly observer?: ToolResultObserver,
+    private readonly config?: AgentRuntimeConfig,
   ) {}
   /**
    * 工具端口负责批量执行；本层每 500ms 等待/取出缓冲事件，并补充子代理心跳。
@@ -43,8 +48,13 @@ export class ToolExecution {
 
     const execution = this.toolPort.executeAll(toolCalls, context, input)
       .then((value) => {
+        try {
+          assertPilotDeckToolResults(value, toolCalls);
+        } catch {
+          throw new AgentLoopResultUnknownError("ToolPort returned an invalid tool result after dispatch.");
+        }
         results = value;
-      }, (err) => {
+      }).catch((err) => {
         logLoopCatch("agent-loop:tool-execution-rejected", err, rejectionLogLevel(input), {
           sessionId: input.sessionId, turnId: input.turnId, runId: input.runId,
         });
@@ -67,6 +77,12 @@ export class ToolExecution {
       yield* this.drainToolEventBufferForSubagentStatus(input, activeSubagents);
       if (error) throw error;
       const completed = results ?? [];
+      // Consume host-local builtin authority before observers/plugins clone results.
+      if (this.config) {
+        for (const mode of applyTrustedPlanModeResults(this.config, completed)) {
+          yield { type: "mode_change_requested", sessionId: input.sessionId, turnId: input.turnId, mode };
+        }
+      }
       try {
         await this.observer?.onToolResults({
           sessionId: input.sessionId,
@@ -115,11 +131,7 @@ function rejectionLogLevel(input: ToolBatchExecution): "debug" | "warn" {
 }
 
 export function readRequestedMode(value: unknown): PermissionMode | undefined {
-  if (!value || typeof value !== "object") {
-    return undefined;
-  }
-  const requestedMode = (value as Record<string, unknown>).requestedMode;
-  return isPermissionMode(requestedMode) ? requestedMode : undefined;
+  return consumeTrustedPlanModeRequest(value);
 }
 
 export function isPermissionMode(value: unknown): value is PermissionMode {

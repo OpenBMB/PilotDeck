@@ -260,8 +260,13 @@ router.post('/push/subscribe', async (req, res) => {
     }
 
     res.json({ success: true });
+  } catch (error) {
+    console.error('Error saving push subscription:', error);
+    return res.status(500).json({ error: 'Failed to save push subscription' });
+  }
 
-    // Send a confirmation push through the full notification pipeline
+  try {
+    // The response acknowledges persistence; confirmation failure is observational.
     const event = createNotificationEvent({
       provider: 'system',
       kind: 'info',
@@ -269,10 +274,9 @@ router.post('/push/subscribe', async (req, res) => {
       meta: { message: 'Push notifications are now enabled!' },
       severity: 'info'
     });
-    notifyUserIfEnabled({ userId: req.user.id, event });
+    await notifyUserIfEnabled({ userId: req.user.id, event });
   } catch (error) {
-    console.error('Error saving push subscription:', error);
-    res.status(500).json({ error: 'Failed to save push subscription' });
+    console.error('Error sending push subscription confirmation:', error);
   }
 });
 

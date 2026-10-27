@@ -1,0 +1,14 @@
+export { InProcessModuleAdapter, ModuleOperationHost, } from "./moduleRuntime.js";
+export { defineAgentLoopExtension, AgentLoopExtensionRegistry, } from "./agentLoopExtensions.js";
+export { createSidecarPorts, } from "./sidecarPorts.js";
+export { createSidecarToolContextBuilder, createSidecarToolRuntimeServices, createSidecarPermissionRequestContextServices, } from "./sidecarToolContext.js";
+export { createSidecarModuleComposition, } from "./sidecarHostModulePorts.js";
+export { createSidecarDefaultModuleDispatcher } from "./sidecarDefaultModuleDispatcher.js";
+export { createDefaultSidecarTurnComposition, createSidecarModuleHandlerRegistry, resolveSidecarTurnCompositionHandlers, } from "./sidecarTurnComposition.js";
+export { AgentLoopSidecarServer, moduleOutcomeFromAgentResult, } from "./agentLoopSidecarServer.js";
+export { createAgentLoopSidecarRuntimeFactory, } from "./agentLoopSidecarClient.js";
+export { createStdioAgentLoopSidecarConnectionFactory, } from "./stdioAgentLoopSidecarConnection.js";
+export { createTcpAgentLoopSidecarConnectionFactory, TcpAgentLoopSidecarConnection, } from "./tcpAgentLoopSidecarConnection.js";
+export { AgentLoopSidecarTcpServer, } from "./tcpAgentLoopSidecarServer.js";
+export { SessionAgentLoopOperationLedger, } from "./sessionOperationLedger.js";
+export { SidecarStreamReplayStore, } from "./streamReplayStore.js";

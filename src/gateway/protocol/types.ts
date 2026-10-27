@@ -1485,12 +1485,43 @@ export type GatewayUploadCancelInput = { uploadId: string };
 /** Gateway consumes the same provider-neutral schedule-control contract as tools. */
 export type GatewayCronController = CronControlPort;
 
+export type ExtensionActivationFacts = {
+  /** An observation of retained owners, never a deletion permit or readiness proof. */
+  status: "observed" | "unsupported";
+  complete: false;
+  reason: string;
+  runtimes: {
+    projectKey: string;
+    generationId: string;
+    configurationVersion: number;
+    pluginRevision: number;
+    state: "active" | "retired" | "disposed";
+    retainedLeases: number;
+    plugins: { name: string; version?: string; path: string; source: "builtin" | "global" | "project" }[];
+  }[];
+  stillBoundScopes: {
+    kind: "session" | "catalog";
+    id: string;
+    projectKey: string;
+    generationId: string;
+    configurationVersion: number;
+    pluginRevision: number;
+    contributions: { commands: string[]; skills: string[]; tools: string[]; routers: string[]; prompts: string[]; mcpServers: string[] };
+    hooks?: { event: string; matchers: number; handlers: number }[];
+    outputStyle?: { name: string; status: "selected" | "missing" };
+    readiness?: "preparing" | "prepared" | "active" | "releasing";
+    replacementBoundary: "next-session" | "next-catalog-request";
+  }[];
+};
+
 export type RuntimeActivationResult = {
+  /** Publication/deferment only; not confirmation that retired session contributions drained. */
   status: "published" | "deferred" | "restart-required" | "unchanged";
-  /** Absent for older hosts that cannot identify their runtime instances. */
+  /** Project runtime instances, not PluginRuntime's numeric contribution generation. */
   generations?: { projectKey: string; generationId: string }[];
   restartRequired: boolean;
   deferredUntil?: "next-turn" | "next-runtime";
+  extensions?: ExtensionActivationFacts;
 };
 
 export type ReloadConfigResult = {
@@ -1511,10 +1542,32 @@ export type ReloadExtensionsInput = {
   changedPaths?: string[];
 };
 
+/** Versioned deletion transaction; permits are local to one authenticated connection. */
+export type BeginPluginDeletionInput = {
+  version: 1;
+  operationId: string;
+  pluginName: string;
+  pluginPath: string;
+};
+export type BeginPluginDeletionResult =
+  | { version: 1; status: "permitted"; operationId: string; permitId: string; pluginName: string; pluginPath: string }
+  | { version: 1; status: "result_unknown"; reason: string };
+export type FinishPluginDeletionInput = {
+  version: 1;
+  operationId: string;
+  permitId: string;
+  outcome: "deleted" | "cancelled";
+};
+export type FinishPluginDeletionResult = { version: 1; status: "released" | "result_unknown"; reason?: string };
+/** Server-created identity, passed separately from untrusted RPC parameters. */
+export type PluginDeletionCaller = Readonly<{ scope: object }>;
+
 export type ReloadExtensionsResult = {
+  /** Management reload accepted; does not authorize deleting contribution files. */
   reloaded: boolean;
   changedPaths?: string[];
-  reason?: "unsupported" | "unchanged";
+  /** result_unknown: publication may succeed while old contribution leases still own files. */
+  reason?: "unsupported" | "unchanged" | "result_unknown";
   activation?: RuntimeActivationResult;
 };
 
@@ -1703,6 +1756,8 @@ export interface Gateway {
    * file changed (for example `mcp.json`).
    */
   reloadExtensions?(input?: ReloadExtensionsInput): Promise<ReloadExtensionsResult>;
+  beginPluginDeletion?(input: BeginPluginDeletionInput, caller?: PluginDeletionCaller): Promise<BeginPluginDeletionResult>;
+  finishPluginDeletion?(input: FinishPluginDeletionInput, caller?: PluginDeletionCaller): Promise<FinishPluginDeletionResult>;
 
   /**
    * Skill-management RPCs. The gateway is the authoritative owner of

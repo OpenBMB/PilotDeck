@@ -77,5 +77,5 @@ export class SessionRouterStore {
 }
 
 function makeKey(sessionId: string, isSubagent: boolean): string {
-  return isSubagent ? `${sessionId}:sub` : sessionId;
+  return JSON.stringify([sessionId, isSubagent]);
 }

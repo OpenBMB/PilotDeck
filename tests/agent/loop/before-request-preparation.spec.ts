@@ -97,7 +97,7 @@ test("steer precedes awaited hook; isolated snapshot and injected context reach 
     onSteerApplied: () => { f.order.push("applied"); },
   } } });
   assert.equal(result.result.type, "success");
-  assert.deepEqual(f.order.slice(0, 4), ["persist", "BeforeRequestPreparation", "hook_done", "compact"]);
+  assert.deepEqual(f.order.slice(0, 5), ["persist", "applied", "BeforeRequestPreparation", "hook_done", "compact"]);
   assert.deepEqual(f.compacted[0], [message("hello"), message("steer"), message("injected")]);
   assert.deepEqual(f.prepared[0], f.compacted[0]);
   assert.ok(f.order.indexOf("PreModelRequest") > f.order.indexOf("compact"));

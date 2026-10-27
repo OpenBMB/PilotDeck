@@ -34,6 +34,13 @@ test("session plan/todo bundle keeps plan files project-owned and todo state pro
       planStorage,
     }).compose();
 
+    const native = result.moduleAssembly.bindings.find(binding => binding.value === result.planTodoManager)!;
+    assert.equal(native.record.moduleId, "PlanTodoPort");
+    assert.equal(native.record.scope.id, SESSION_ID);
+    assert.ok(result.moduleAssembly.bindings.some(binding => binding.value === transcript && binding.record.owner.startsWith("borrowed;")));
+    assert.ok(result.moduleAssembly.bindings.some(binding => binding.value === projections && binding.record.owner.startsWith("borrowed;")));
+    assert.equal(native.record.state[0].persistenceOwner, "shared session transcript");
+
     assert.equal(result.planFileManager.getPlanDirectoryPath(), "/project/.pilotdeck/plans");
     assert.equal(
       result.planFileManager.readPlanFile(".pilotdeck/plans/delivery.md", "/project"),

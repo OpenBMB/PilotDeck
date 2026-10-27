@@ -387,7 +387,12 @@ test("TurnRunner carries complete metadata through a runtime reload snapshot", a
     parentSessionId: "web:parent",
     forkedFromTurnId: "parent-turn",
   });
-  const loop = { snapshotFileState: () => ({}) } as unknown as AgentLoop;
+  const loop = {
+    async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+      return { result: result(input.turn.sessionId), messages: input.turn.messages };
+    },
+    snapshotFileState: () => ({}),
+  } as unknown as AgentLoop;
   const originalRunner = new TurnRunner(
     loop,
     originalTranscript,
@@ -628,7 +633,7 @@ for (const replace of [false, true]) {
   });
 }
 
-test("closing a transcript drains in-flight writes and discards queued and future writes", async () => {
+test("closing a transcript drains admitted writes and rejects future writes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pilotdeck-writer-close-"));
   const path = join(directory, "session.jsonl");
   const writer = new JsonlTranscriptWriter({ path });
@@ -637,9 +642,10 @@ test("closing a transcript drains in-flight writes and discards queued and futur
     const queued = writer.recordSessionMetadata("s", "t", { aiTitle: "Queued" });
     await writer.close();
     await queued;
-    await rm(path);
-    await writer.recordSessionMetadata("s", "t", { aiTitle: "Too late" });
-    await assert.rejects(readFile(path), { code: "ENOENT" });
+    const persisted = await readFile(path, "utf8");
+    assert.match(persisted, /Original/);
+    assert.match(persisted, /Queued/);
+    await assert.rejects(writer.recordSessionMetadata("s", "t", { aiTitle: "Too late" }), /closed/);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -649,7 +655,7 @@ test("concurrent close and reopen wait for the previous session writer to drain"
   const closing = new Promise<void>(resolve => { finishClose = resolve; });
   let created = 0;
   const router = new SessionRouter({
-    createSession: () => { created++; return { dispose: () => closing } as unknown as AgentSession; },
+    createSession: context => { created++; return { sessionId: context.sessionKey, dispose: () => closing } as unknown as AgentSession; },
     idleSweepIntervalMs: 0,
   });
   const context = {sessionKey: "web:closing", channelKey: "web"};
@@ -674,7 +680,7 @@ test("project closure waits for in-progress session creation and blocks new sess
   const pending = new Promise<AgentSession>(resolve => { finishCreate = resolve; });
   const router = new SessionRouter({
     idleSweepIntervalMs: 0,
-    createSession: context => context.projectKey === "/deleting" ? pending : ({ dispose: async () => {} } as unknown as AgentSession),
+    createSession: context => context.projectKey === "/deleting" ? pending : ({ sessionId: context.sessionKey, dispose: async () => {} } as unknown as AgentSession),
   });
   const creation = router.getOrCreate({sessionKey: "s", projectKey: "/deleting", channelKey: "web"}).catch(error => error);
   let closed = false;
@@ -683,7 +689,7 @@ test("project closure waits for in-progress session creation and blocks new sess
   assert.equal(closed, false);
   await assert.rejects(router.getOrCreate({sessionKey: "new", projectKey: "/deleting", channelKey: "web"}), /being deleted/);
   await router.getOrCreate({sessionKey: "other", projectKey: "/other", channelKey: "web"});
-  finishCreate({dispose: async () => { disposed++; }} as unknown as AgentSession);
+  finishCreate({sessionId: "s", dispose: async () => { disposed++; }} as unknown as AgentSession);
   await closing;
   assert.match((await creation).message, /being deleted/);
   assert.ok(disposed > 0);
@@ -695,7 +701,7 @@ test("project closure waits for in-progress session creation and blocks new sess
 test("project closure drains a session already being evicted", async () => {
   let finish!: () => void;
   const drained = new Promise<void>(resolve => { finish = resolve; });
-  const router = new SessionRouter({idleSweepIntervalMs: 0, createSession: () => ({dispose: () => drained} as unknown as AgentSession)});
+  const router = new SessionRouter({idleSweepIntervalMs: 0, createSession: context => ({sessionId: context.sessionKey, dispose: () => drained} as unknown as AgentSession)});
   await router.getOrCreate({sessionKey: "s", projectKey: "/project", channelKey: "web"});
   const closingSession = router.close("s");
   let closed = false;

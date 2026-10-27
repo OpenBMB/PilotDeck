@@ -4,7 +4,7 @@ import type {
   PilotDeckTodoItem,
   PilotDeckTodoUpdate,
   PilotDeckTodoWriteHistoryEntry,
-} from "../../tool/protocol/types.js";
+} from "../protocol/types.js";
 import type { AgentTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
 import { checkpointJsonSnapshot } from "../../session/projection/SessionProjectionCheckpointCodec.js";
 import type { SessionProjectionDefinition } from "../../session/projection/SessionProjection.js";

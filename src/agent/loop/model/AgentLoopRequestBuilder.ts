@@ -1,5 +1,6 @@
 /** 请求与预算预览的组装；读取当前配置，不拥有路由或宿主状态。 */
-import type { AgentContextPrepareInput } from "../../../context/ContextRuntime.js";
+import { isDeepStrictEqual } from "node:util";
+import { readNativeContextPreparation, type AgentContextPrepareInput } from "../../../context/ContextRuntime.js";
 import type { CompactionBudgetEvaluator } from "../../../context/index.js";
 import {
   cloneMessages,
@@ -38,12 +39,26 @@ export class AgentLoopRequestBuilder {
   ): Promise<CanonicalModelRequest> {
     const contextRuntime = this.dependencies.contextPreparation;
     const prepareInput = await this.createContextPrepareInput(messages, input, options.previewOnly, options.runtimeCorrelation);
-    const beforeContext = cloneMessages(prepareInput.messages);
+    const { abortSignal: _signal, ...serializablePrepareInput } = prepareInput;
+    const beforeContext = structuredClone(serializablePrepareInput);
     const prepared = await contextRuntime.prepareForModel(prepareInput);
-    if (!options.previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
-      transformation: "context-preparation", mapping: "unavailable", reasons: ["context_preparation_output_mapping_unavailable"],
-      request: { input: beforeContext, output: prepared.messages },
-    }, options.runtimeCorrelation);
+    if (!options.previewOnly) {
+      // Companion identity belongs to the original result, before policy mutation or cloning.
+      const nativePreparation = readNativeContextPreparation(prepared);
+      const nativeRequest = nativePreparation?.request as { input?: unknown; output?: unknown } | undefined;
+      const reasons = nativePreparation
+        ? ["context_preparation_native_evidence_requires_query_validation",
+          ...(Array.isArray(nativePreparation.reasons) ? nativePreparation.reasons.filter((reason): reason is string => typeof reason === "string") : []),
+          ...(!nativeRequest || !isDeepStrictEqual(nativeRequest.input, beforeContext)
+            || !isDeepStrictEqual(nativeRequest.output, prepared) ? ["context_preparation_native_boundary_mismatch"] : [])]
+        : ["context_preparation_output_mapping_unavailable"];
+      RuntimeObservation.current()?.record("request", "request.transformed", {
+        transformation: "context-preparation", mapping: "unavailable", reasons,
+        excludedLocalFields: ["abortSignal"],
+        ...(nativePreparation ? { nativePreparation } : {}),
+        request: { input: beforeContext, output: prepared },
+      }, options.runtimeCorrelation);
+    }
 
     if (options.emitInstructionEvents !== false) {
       this.dependencies.events.emit?.({
@@ -55,6 +70,12 @@ export class AgentLoopRequestBuilder {
     }
 
     const beforePolicy = structuredClone(prepared);
+    const finalized = this.dependencies.requestPolicy.finalize(prepared, prepareInput);
+    if (!options.previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
+      transformation: "request-policy-finalize", mapping: "unavailable", reasons: ["request_policy_finalize_output_mapping_unavailable"],
+      request: { input: beforePolicy, output: finalized },
+    }, options.runtimeCorrelation);
+    const beforeAssembly = structuredClone(finalized);
     const assembled = await finalizePreparedModelRequest({
       request: {
         provider: prepareInput.provider,
@@ -72,7 +93,7 @@ export class AgentLoopRequestBuilder {
         stream: true,
         metadata: this.config.metadata,
       },
-      prepared: this.dependencies.requestPolicy.finalize(prepared, prepareInput),
+      prepared: finalized,
       fallbackSystemPrompt: this.config.systemPrompt,
     });
     for (const diagnostic of assembled.diagnostics) {
@@ -84,7 +105,7 @@ export class AgentLoopRequestBuilder {
 
     if (!options.previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
       transformation: "request-policy-and-media", mapping: "unavailable", reasons: ["request_policy_and_media_output_mapping_unavailable"],
-      request: { input: beforePolicy, output: assembled.request },
+      request: { input: beforeAssembly, output: assembled.request },
     }, options.runtimeCorrelation);
     return assembled.request;
   }
@@ -110,7 +131,7 @@ export class AgentLoopRequestBuilder {
     }
     const requestProvider = input.policy?.modelOverride?.provider ?? this.config.provider;
     const requestModel = input.policy?.modelOverride?.model ?? this.config.model;
-    return this.dependencies.requestPolicy.prepare({
+    const preparation: AgentContextPrepareInput = {
       previewOnly,
       sessionId: input.turn.sessionId,
       turnId: input.turn.turnId,
@@ -129,7 +150,23 @@ export class AgentLoopRequestBuilder {
       customSystemPrompt: this.config.systemPrompt,
       appendSystemPrompt: this.config.appendSystemPrompt,
       abortSignal: input.execution?.abortSignal,
-    }, input.policy);
+    };
+    const { abortSignal: _signal, ...serializablePreparation } = preparation;
+    if (!previewOnly) RuntimeObservation.current()?.record("request", "request.transformed", {
+      transformation: "prepare-input", mapping: "unavailable", reasons: ["prepare_input_configuration_mapping_unavailable"],
+      excludedLocalFields: ["abortSignal"],
+      request: { input: requestMessages, output: serializablePreparation },
+    }, runtimeCorrelation);
+    const beforePolicy = !previewOnly ? structuredClone(serializablePreparation) : undefined;
+    const prepared = await this.dependencies.requestPolicy.prepare(preparation, input.policy);
+    if (!previewOnly) {
+      const { abortSignal: _preparedSignal, ...output } = prepared;
+      RuntimeObservation.current()?.record("request", "request.transformed", {
+        transformation: "request-policy-prepare", mapping: "unavailable", reasons: ["request_policy_prepare_output_mapping_unavailable"],
+        excludedLocalFields: ["abortSignal"], request: { input: beforePolicy, output },
+      }, runtimeCorrelation);
+    }
+    return prepared;
   }
 
   /** 预算准备信息可跨端口传递；取消信号由调用参数单独携带，不混入准备快照。 */

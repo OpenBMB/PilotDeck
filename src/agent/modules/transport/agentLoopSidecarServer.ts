@@ -62,6 +62,7 @@ type ActiveSidecarExecution = {
 };
 
 type SidecarConnection = {
+  handshakePhase: "initial" | "hello" | "ready";
   preparedUsageModes?: readonly import("../../../model/protocol/canonical.js").CanonicalUsageMode[];
   observation?: boolean;
   binding: ModuleBinding;
@@ -179,16 +180,26 @@ export class AgentLoopSidecarServer {
         }
         if (message.kind !== "request") continue;
         if (message.method === "hello") {
+          connection.handshakePhase = "hello";
           const hostModes = readPreparedUsageModes(message.payload.preparedUsageModes);
           connection.preparedUsageModes = readPreparedUsageModes(this.capabilities().preparedUsageModes).filter(mode => hostModes.includes(mode));
           connection.observation = message.payload.runtimeObservation === 1 && this.capabilities().runtimeObservation === 1;
           await this.send(connection, this.handshake(connection, message.messageId, "hello"));
         } else if (message.method === "capabilities") {
+          if (connection.handshakePhase === "initial") {
+            await this.send(connection, controlFailure(message.messageId, "HANDSHAKE_REQUIRED", this.nextId("handshake")));
+            continue;
+          }
           await this.send(connection, {
             ...this.handshake(connection, message.messageId, "capabilities"),
             payload: this.capabilities(),
           });
+          connection.handshakePhase = "ready";
         } else if (message.method === "execute") {
+          if (connection.handshakePhase !== "ready") {
+            await this.send(connection, { ...controlFailure(message.messageId, "HANDSHAKE_REQUIRED", this.nextId("handshake")), requestId: message.requestId });
+            continue;
+          }
           const execution = this.handleExecute(message, connection);
           this.activeExecutions.add(execution);
           void execution.then(() => this.activeExecutions.delete(execution), (caughtError: unknown) => { logCaughtError("agent/modules/transport/agentLoopSidecarServer.AgentLoopSidecarServer.serve:187", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return this.activeExecutions.delete(execution); });
@@ -846,6 +857,7 @@ export class AgentLoopSidecarServer {
 
   private openConnection(output: Writable): SidecarConnection {
     return {
+      handshakePhase: "initial",
       binding: {
         moduleInstanceId: this.moduleInstanceId,
         connectionGeneration: `${this.connectionGeneration}-${this.uuid()}`,

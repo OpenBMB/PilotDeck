@@ -1030,16 +1030,61 @@ function beginInvocation(
   if (!invocation) return state;
   const correlation = { ...(invocation.context.runtimeCorrelation ?? observation?.correlation),
     requestId: state.requestId, requestDomain: "provider" as const, attempt, logicalCallId: invocation.context.logicalCallId };
+  const mediaGaps = providerMediaGaps(canonical);
+  const mappingReasons = ["provider_encoding_native_evidence_requires_query_validation",
+    ...(google ? ["google_sdk_wire_unavailable"] : []), ...mediaGaps];
+  const pointer = (key: string) => key.replace(/~/g, "~0").replace(/\//g, "~1");
+  // References describe the persisted JSON boundary, which omits undefined keys.
+  const input = JSON.parse(JSON.stringify(canonical)) as CanonicalModelRequest;
+  const configSnapshot = {
+    protocol: provider.protocol, providerId: provider.id,
+    model: validateModelRequest(canonical, { providers: { [provider.id]: provider } }).model, speedMapping: provider.speedMapping,
+    // URL influences the Google-compatible OpenAI schema transformation.
+    url: provider.url, extraBody: capturedProvider.extraBody,
+  };
+  const output = JSON.parse(requestBody) as Record<string, unknown>;
+  const fieldInputs: Record<string, string[]> = {
+    model: ["model"], messages: ["messages", "systemPrompt", "cachePlan", "cacheBreakpoints"],
+    input: ["messages"], contents: ["messages"], system: ["systemPrompt", "cachePlan", "cacheBreakpoints"],
+    instructions: ["systemPrompt"], tools: ["tools", "outputSchema", "cachePlan"],
+    tool_choice: ["toolChoice", "outputSchema"], max_tokens: ["maxOutputTokens"], max_output_tokens: ["maxOutputTokens"],
+    stream: ["stream"], metadata: ["metadata"], response_format: ["outputSchema"], text: ["outputSchema"],
+    service_tier: ["speed"], speed: ["speed"], reasoning: ["thinking"], reasoning_effort: ["thinking"],
+    thinking: ["thinking"], reasoning_split: ["thinking"], output_config: ["thinking"], store: [],
+    config: ["maxOutputTokens", "systemPrompt", "tools", "toolChoice", "thinking", "outputSchema"],
+  };
+  const edges = Object.keys(output).map(key => {
+    const overridden = !google && Object.prototype.hasOwnProperty.call(provider.extraBody ?? {}, key);
+    return { outputPath: `/${pointer(key)}`, relation: "transform",
+      rule: overridden ? "provider.extraBody-top-level-override+sanitize/v1" : `${provider.protocol}-native-request-encoder/v1`,
+      sources: overridden ? [{ kind: "config", path: `/extraBody/${pointer(key)}` }]
+        : [...(fieldInputs[key] ?? Object.keys(input)).filter(name => Object.prototype.hasOwnProperty.call(input, name))
+          .map(name => ({ kind: "input", path: `/${pointer(name)}` })),
+        { kind: "config", path: "" }],
+    };
+  });
   observation?.record("request", "request.transformed", {
-    transformation: "provider-encoding", mapping: "unavailable",
-    reasons: ["canonical_to_provider_output_mapping_unavailable", ...(google ? ["google_sdk_wire_unavailable"] : [])],
-    request: { input: canonical, output: JSON.parse(requestBody) },
+    transformation: "provider-encoding", mapping: mappingReasons.length ? "unavailable" : "complete",
+    reasons: mappingReasons,
+    request: { input, output },
+    inputBoundary: "canonical-request",
+    nativeEncoding: { producer: "streamModel.beginInvocation/v1", status: "complete", configSnapshot, edges,
+      boundary: google ? "google-sdk-parameters" : "http-request-body",
+      removedConfigPaths: [
+        ...(Object.prototype.hasOwnProperty.call(provider.extraBody ?? {}, "temperature") ? ["/extraBody/temperature"] : []),
+        ...(provider.extraBody?.generationConfig && typeof provider.extraBody.generationConfig === "object"
+          && Object.prototype.hasOwnProperty.call(provider.extraBody.generationConfig, "temperature") ? ["/extraBody/generationConfig/temperature"] : []),
+      ],
+      inputPaths: Object.keys(input).map(key => `/${pointer(key)}`),
+      omittedInputPaths: Object.keys(input).filter(key => !Object.keys(output).some(outputKey =>
+        !(!google && Object.prototype.hasOwnProperty.call(provider.extraBody ?? {}, outputKey))
+        && (fieldInputs[outputKey] ?? []).includes(key))).map(key => `/${pointer(key)}`),
+      rule: "buildModelRequest+extraBody+sanitizeProviderBody+JSON.stringify/v1" },
     requestLogId: state.requestLogId, logicalCallId: invocation.context.logicalCallId,
     provider: provider.id, protocol: provider.protocol, model,
     outputBoundary: google ? "google-sdk-parameters" : "http-request-body",
     ...(google ? { sdkExtraBody: capturedProvider.extraBody, localAbortSignalExcluded: true } : {}),
   }, correlation as import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation);
-  const mediaGaps = providerMediaGaps(canonical);
   if (mediaGaps.length) observation?.record("request", "request.transformed", {
     transformation: "provider-media", mapping: "unavailable", reasons: mediaGaps, requestLogId: state.requestLogId,
   }, correlation as import("../../agent/runtime/observation/RuntimeObservation.js").RuntimeCorrelation);
@@ -1377,10 +1422,10 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-function createAbortError(reason?: unknown): Error {
-  if (reason instanceof Error) return reason;
-  const message = typeof reason === "string" && reason ? reason : "Operation aborted.";
-  return new DOMException(message, "AbortError");
+function createAbortError(reason?: unknown): unknown {
+  // Consumers identify cancellation by the original signal reason, including primitives.
+  if (reason !== undefined) return reason;
+  return new DOMException("Operation aborted.", "AbortError");
 }
 
 function isAbortError(error: unknown): boolean {

@@ -62,7 +62,12 @@ export async function createManualUserDialogRenderer(
     sessionId: options.sessionId.trim(),
     leaseTtlMs,
   });
-  await renderer.start();
+  try { await renderer.start(); }
+  catch (error) {
+    try { renderer.close(); }
+    catch (cleanupError) { throw new AggregateError([error, cleanupError], "Manual dialog renderer startup rollback failed.", { cause: error }); }
+    throw error;
+  }
   return renderer;
 }
 
@@ -132,7 +137,13 @@ class ManualUserDialogRenderer implements PilotDeckManualDialogRenderer {
       requestId: request.requestId,
       ttlMs: this.options.leaseTtlMs,
     });
-    if (!claim.claimed || this.closed) return;
+    if (!claim.claimed) return;
+    if (this.closed) {
+      await this.client.dialogs.release({ sessionId: this.options.sessionId,
+        ...(this.options.projectKey ? { projectKey: this.options.projectKey } : {}),
+        requestId: request.requestId, leaseId: claim.leaseId });
+      return;
+    }
 
     const controller = new AbortController();
     const stopRenewal = this.renewLease(request.requestId, claim.leaseId, controller);

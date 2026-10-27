@@ -162,7 +162,7 @@ test("absolute scheduler context and fork binding survive shorter timeouts", () 
     permissionContext: { cwd: "/tmp", mode: "default", additionalWorkingDirectories: [], bypassAvailable: false,
       canPrompt: false, rules: { allow: [], deny: [], ask: [] } } };
   let bound: string | undefined;
-  const builder = new ToolContextBuilder(config, { subagent: { oneShot: { createForkApi: input => {
+  const builder = new ToolContextBuilder(config, { subagent: { oneShot: { async consumeA2AObservation() { assert.fail("unused A2A path"); }, createForkApi: input => {
     bound = input.operationDeadline; return {} as never;
   } } } }, () => new Date());
   const context = builder.build({ turn: { sessionId: "parent", turnId: "turn", messages: [] },

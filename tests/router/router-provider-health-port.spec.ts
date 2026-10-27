@@ -51,9 +51,10 @@ test("RouterRuntime delegates circuit observations and teardown to its health pr
       error: {
         provider: "primary",
         protocol: "openai",
-        code: "server_error",
+        code: "model_not_found",
         message: "primary unavailable",
-        retryable: true,
+        retryable: false,
+        status: 404,
       },
     };
   }));

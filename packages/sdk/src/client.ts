@@ -1,4 +1,5 @@
 import { logCaughtError } from "./catch-logging.js";
+import { assertPilotDeckToolResultProjection } from "../generated/tool-protocol/projectedResult.js";
 
 import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -731,6 +732,7 @@ function validateOptions(options: PilotDeckOptions): void {
 function mapPublicMessage(raw: PilotDeckMessage, sessionId?: string): PilotDeckMessage {
   const event = asRecord(raw);
   const type = String(event.type ?? "unknown");
+  if (type === "tool_call_finished") assertPilotDeckToolResultProjection(raw);
   const mapped: PilotDeckMessage = { type, ...event, sessionId: sessionId ?? (event.sessionId as string | undefined), runId: event.runId as string | undefined, sequence: event.sequence as number | undefined };
   const names: Record<string, string> = {
     turn_started: "turn.started",
@@ -1036,6 +1038,22 @@ function parseUserDialogRecord(message: PilotDeckMessage, sessionId: string): im
 
 function userDialogReceipt(value: unknown): import("./types.js").PilotDeckUserDialogResponseReceipt {
   const response = asRecord(value);
+  if (typeof response.delivered !== "boolean"
+    || (response.recovered !== undefined && response.recovered !== true)
+    || (response.reason !== undefined && response.reason !== "gateway_restarted")) {
+    throw new PilotDeckError({ code: "validation_error", message: "Gateway returned an invalid user dialog receipt." });
+  }
+  if (response.confirmation !== undefined) {
+    const confirmation = asRecord(response.confirmation);
+    if (["id", "waitId", "generation"].some(key => typeof confirmation[key] !== "string" || !confirmation[key].trim())
+      || (confirmation.operationId !== undefined && (typeof confirmation.operationId !== "string" || !confirmation.operationId.trim()))
+      || (confirmation.level !== "process-local" && confirmation.level !== "durable-context")
+      || confirmation.accepted !== true
+      || (confirmation.handoff !== "confirmed" && confirmation.handoff !== "unavailable")
+      || confirmation.consumption !== "unavailable") {
+      throw new PilotDeckError({ code: "validation_error", message: "Gateway returned an invalid user dialog confirmation." });
+    }
+  }
   return {
     delivered: response.delivered === true,
     ...(response.recovered === true ? { recovered: true as const } : {}),
@@ -1143,7 +1161,12 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   private latestSteerItemId?: string;
   private initializationPromise?: Promise<void>;
   private initializationTimeoutError?: PilotDeckError;
+  private initializationCleanup?: Promise<void>;
   private serverInfoSnapshot?: PilotDeckServerInfo;
+  private readonly acquiredMcpServers = new Set<PilotDeckMcpServer>();
+  private readonly mcpConfigurationTasks = new Set<Promise<PilotDeckMcpSetResult>>();
+  private mcpConfigurationTail: Promise<void> = Promise.resolve();
+  private closePromise?: Promise<void>;
 
   constructor(
     prompt: string | AsyncIterable<PilotDeckUserMessage>,
@@ -1178,7 +1201,24 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
 
   private async initialize(): Promise<void> {
     if (this.initialized) return this.initializationPromise;
-    this.initializationPromise = this.initializeInternal();
+    this.initializationPromise = this.initializeInternal().catch(async (error: unknown) => {
+      if (!this.done && !this.initializationTimeoutError) {
+        this.done = true;
+        this.options.abortController?.signal.removeEventListener("abort", this.abortListener);
+        const ownedMcpServers = [...this.acquiredMcpServers];
+        this.acquiredMcpServers.clear();
+        this.closePromise = Promise.resolve().then(async () => {
+          try { await this.closeHostedHooks(); }
+          catch (cleanup) { logCaughtError("sdk.initialization.hooks.rollback", cleanup); }
+          await rollbackHostedMcpServers(ownedMcpServers);
+          try { this.transport.close(); }
+          catch (cleanup) { logCaughtError("sdk.initialization.transport.rollback", cleanup); }
+        });
+        this.abortController.abort();
+        await this.closePromise;
+      }
+      throw error;
+    });
     return this.initializationPromise;
   }
 
@@ -1190,13 +1230,18 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     if (loadTimeoutMs !== undefined) {
       await withTimeout(this.initializeInternalWithoutTimeout(), loadTimeoutMs, () => {
         this.initializationTimeoutError = new PilotDeckError({ code: "timeout", message: `SDK initialization exceeded ${loadTimeoutMs}ms.` });
-        this.transport.close();
         // Initialization may be waiting on an SDK-owned HTTP hook/MCP
         // listener. Close those resources even though the underlying promise
         // is allowed to settle in the background.
-        void this.closeHostedHooks();
-        const ownedMcpServers = Object.values(this.options.mcpServers ?? {}).filter(isHostedMcpServer);
-        void Promise.allSettled(ownedMcpServers.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:1084", result.reason); return results; });
+        const ownedMcpServers = [...this.acquiredMcpServers];
+        this.acquiredMcpServers.clear();
+        this.initializationCleanup = Promise.resolve().then(async () => {
+          try { await this.closeHostedHooks(); }
+          catch (cleanup) { logCaughtError("sdk.initialization.timeout.hooks", cleanup); }
+          await rollbackHostedMcpServers(ownedMcpServers);
+        });
+        try { this.transport.close(); }
+        catch (cleanup) { logCaughtError("sdk.initialization.timeout.transport", cleanup); }
         return this.initializationTimeoutError;
       });
       return;
@@ -1344,8 +1389,9 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     if (this.done) return { done: true, value: undefined as never };
     try {
       await this.initialize();
-      if (!this.stream) return { done: true, value: undefined as never };
+      if (this.done || !this.stream) return { done: true, value: undefined as never };
       const item = await this.stream.next();
+      if (this.done) return { done: true, value: undefined as never };
       if (item.done) {
         await this.flushMirror();
         this.done = true;
@@ -1365,6 +1411,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       if (mapped.type === "assistant.message" && typeof mapped.text === "string") this.outputChunks.push(mapped.text);
       if (isPartialAssistantMessage(mapped) && this.options.includePartialMessages !== true) return this.next();
       await this.mirrorEvent(mapped);
+      if (this.done) return { done: true, value: undefined as never };
       if (mapped.type === "turn.started" && typeof mapped.runId === "string") this.runId = mapped.runId;
       if (mapped.type === "structured_output") this.structuredOutput = mapped.payload;
       if (mapped.type === "context.usage") {
@@ -1453,10 +1500,14 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     return this.finalResult ?? { status: "result_unknown", recovery: { sessionId: this.sessionKey, runId: this.runId } };
   }
 
-  async [Symbol.asyncDispose](): Promise<void> { this.close(); }
+  async [Symbol.asyncDispose](): Promise<void> { this.close(); await this.closePromise; }
 
-  async return(): Promise<IteratorResult<PilotDeckMessage>> { this.close(); return { done: true, value: undefined as never }; }
-  async throw(error: unknown): Promise<IteratorResult<PilotDeckMessage>> { this.close(); throw error; }
+  async return(): Promise<IteratorResult<PilotDeckMessage>> { await this[Symbol.asyncDispose](); return { done: true, value: undefined as never }; }
+  async throw(error: unknown): Promise<IteratorResult<PilotDeckMessage>> {
+    try { await this[Symbol.asyncDispose](); }
+    catch (cleanup) { throw new AggregateError([error, cleanup], "SDK query and cleanup failed."); }
+    throw error;
+  }
   [Symbol.asyncIterator](): PilotDeckQuery { return this; }
 
   async steer(input: PilotDeckInput): Promise<PilotDeckSteerReceipt> {
@@ -1536,9 +1587,16 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       this.done = true;
       this.terminalSeen = true;
       this.finalResult = { status: "aborted", reason };
+      const ownedMcpServers = [...this.acquiredMcpServers];
+      this.acquiredMcpServers.clear();
+      this.initializationCleanup = Promise.resolve().then(async () => {
+        try { await this.closeHostedHooks(); }
+        catch (cleanup) { logCaughtError("sdk.initialization.abort.hooks", cleanup); }
+        await rollbackHostedMcpServers(ownedMcpServers);
+      });
       this.abortController.abort();
-      this.transport.close();
-      await this.closeHostedHooks();
+      try { this.transport.close(); }
+      finally { await this.initializationCleanup; }
       return;
     }
     await this.initialize();
@@ -1899,6 +1957,23 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     });
   }
   async setMcpServers(servers: Record<string, PilotDeckMcpServerConfig>): Promise<PilotDeckMcpSetResult> {
+    this.assertControlActive();
+    validateOptions({ ...this.options, mcpServers: servers });
+    const snapshot = snapshotMcpServers(servers);
+    const task = Promise.resolve().then(async () => {
+      // Initialization applies option-owned servers through this same queue.
+      if (!this.sessionKey) await this.initialize();
+      const configuration = this.mcpConfigurationTail.then(() => this.setMcpServersInternal(snapshot));
+      this.mcpConfigurationTail = configuration.then(() => undefined, () => undefined);
+      return configuration;
+    });
+    this.mcpConfigurationTasks.add(task);
+    try { return await task; }
+    finally { this.mcpConfigurationTasks.delete(task); }
+  }
+
+  private async setMcpServersInternal(servers: Record<string, PilotDeckMcpServerConfig>): Promise<PilotDeckMcpSetResult> {
+    this.assertControlActive();
     validateOptions({ ...this.options, mcpServers: servers });
     // During query initialization `sessionKey` is established before the
     // option-owned MCP collection is applied. Do not await initialize() from
@@ -1908,15 +1983,19 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     let newlyStarted: PilotDeckMcpServer[] = [];
     try {
       const prepared = await prepareGatewayMcpServers(servers, this.options.gatewayUrl, () => {
+        this.assertControlActive();
         if (!this.stream) this.assertInitializationActive();
       });
       newlyStarted = prepared.newlyStarted;
+      for (const server of newlyStarted) this.acquiredMcpServers.add(server);
+      this.assertControlActive();
       if (!this.stream) this.assertInitializationActive();
       const result = await this.transport.request("set_mcp_servers", {
         sessionKey: this.sessionKey,
         projectKey: this.options.projectKey,
         servers: prepared.servers,
       }) as PilotDeckMcpSetResult & { errors?: Array<{ name: string; error: string }> };
+      this.assertControlActive();
       if (!this.stream) this.assertInitializationActive();
       if (Array.isArray(result.errors) && result.errors.length > 0 && this.options.strictMcpConfig === true) {
         throw new PilotDeckError({
@@ -1933,7 +2012,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
       // call brought up; callers that supplied an already-running endpoint
       // retain ownership of it.
       if (this.options.strictMcpConfig === true || this.initializationTimeoutError || this.done) {
-        await Promise.allSettled(newlyStarted.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:1775", result.reason); return results; });
+        await rollbackHostedMcpServers(newlyStarted.filter(server => this.acquiredMcpServers.delete(server)));
       }
       throw error;
     }
@@ -1965,12 +2044,32 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
   }
 
   close(): void {
+    if (this.closePromise) return;
+    let resolveClose!: () => void;
+    let rejectClose!: (error: unknown) => void;
+    this.closePromise = new Promise<void>((resolve, reject) => {
+      resolveClose = resolve;
+      rejectClose = reject;
+    });
+    void this.closePromise.catch(error => logCaughtError("sdk.query.close", error));
     this.done = true;
     this.options.abortController?.signal.removeEventListener("abort", this.abortListener);
     this.abortController.abort();
-    void this.flushMirror();
-    void this.closeHostedHooks();
-    this.transport.close();
+    const ownedMcpServers = [...this.acquiredMcpServers];
+    this.acquiredMcpServers.clear();
+    let transportFailure: Promise<void> = Promise.resolve();
+    try { this.transport.close(); }
+    catch (error) { transportFailure = Promise.reject(error); }
+    void Promise.allSettled([
+      this.flushMirror(), this.closeHostedHooks(), ...ownedMcpServers.map(server => Promise.resolve().then(() => server.close())),
+      this.initializationCleanup,
+      transportFailure,
+      Promise.allSettled([...this.mcpConfigurationTasks]),
+    ]).then(results => {
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+      if (errors.length) rejectClose(new AggregateError(errors, "SDK query cleanup failed."));
+      else resolveClose();
+    });
   }
 
   private assertControlActive(): void {
@@ -2272,7 +2371,7 @@ class PilotDeckQueryImpl implements PilotDeckQuery {
     const store = this.options.sessionStore;
     const projectKey = this.options.projectKey;
     const sessionId = this.sessionKey;
-    if (!store || !projectKey || !sessionId || this.mirrorQueue.length === 0) return;
+    if (!store || !projectKey || !sessionId || this.mirrorQueue.length === 0) return this.mirrorFlush;
     if (this.mirrorTimer) { clearTimeout(this.mirrorTimer); this.mirrorTimer = undefined; }
     const batch = this.mirrorQueue.splice(0);
     this.mirrorFlush = this.mirrorFlush.then(async () => {
@@ -2854,6 +2953,22 @@ type PreparedGatewayMcpServers = {
   newlyStarted: PilotDeckMcpServer[];
 };
 
+function snapshotMcpServers(servers: Record<string, PilotDeckMcpServerConfig>): Record<string, PilotDeckMcpServerConfig> {
+  return Object.fromEntries(Object.entries(servers).map(([name, server]) =>
+    [name, isHostedMcpServer(server) ? server : structuredClone(server)]));
+}
+
+async function rollbackHostedMcpServers(servers: readonly PilotDeckMcpServer[]): Promise<void> {
+  // Preserve the acquisition order for callers while unwinding each owned endpoint.
+  for (const server of [...servers].reverse()) {
+    try {
+      await server.close();
+    } catch (error) {
+      logCaughtError("sdk.mcp.rollback", error, "warn", { serverName: server.name });
+    }
+  }
+}
+
 /**
  * Starts SDK-hosted MCP endpoints and normalizes serializable descriptors for
  * the Gateway. Both Query and resource-client MCP controls use this path so
@@ -2894,7 +3009,7 @@ async function prepareGatewayMcpServers(
     return { servers: nativeServers, newlyStarted };
   } catch (error) {
     logCaughtError("client.prepareGatewayMcpServers:2712", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-    await Promise.allSettled(newlyStarted.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:2727", result.reason); return results; });
+    await rollbackHostedMcpServers(newlyStarted);
     throw error;
   }
 }
@@ -3538,6 +3653,9 @@ export function createPilotDeckClientWithTransportFactory(
   const transport = createTransport();
   sdkClientAssemblyRecords("control", transport, transport instanceof GatewayTransport);
   let closed = false;
+  let closePromise: Promise<void> | undefined;
+  let mcpConfigurationTail: Promise<void> = Promise.resolve();
+  const mcpConfigurationTasks = new Set<Promise<unknown>>();
   const assertOpen = () => {
     if (closed) throw new PilotDeckError({ code: "transport_error", message: "PilotDeck client is closed." });
   };
@@ -3547,6 +3665,7 @@ export function createPilotDeckClientWithTransportFactory(
   };
   const request = async (method: string, params: unknown): Promise<unknown> => {
     await connect();
+    assertOpen();
     return transport.request(method, params);
   };
   const session = (sessionKey: string, input: { projectKey?: string; channelKey?: string } = {}): PilotDeckSession => ({
@@ -3609,9 +3728,16 @@ export function createPilotDeckClientWithTransportFactory(
     },
     describeServer: async () => await request("describe_server", {}) as PilotDeckServerInfo,
     close: async () => {
-      if (closed) return;
+      if (closePromise) return closePromise;
       closed = true;
-      transport.close();
+      closePromise = Promise.resolve().then(async () => {
+        try {
+          transport.close();
+        } finally {
+          await Promise.allSettled([...mcpConfigurationTasks]);
+        }
+      });
+      return closePromise;
     },
     query: (prompt, options) => {
       assertOpen();
@@ -3941,33 +4067,45 @@ export function createPilotDeckClientWithTransportFactory(
         return result.servers ?? [];
       },
       setServers: async (input: PilotDeckSetMcpServersInput) => {
+        assertOpen();
         if (!input.sessionId?.trim()) {
           throw new PilotDeckError({ code: "validation_error", message: "sessionId is required." });
         }
-        let newlyStarted: PilotDeckMcpServer[] = [];
-        try {
-          const prepared = await prepareGatewayMcpServers(input.servers, defaults.gatewayUrl);
-          newlyStarted = prepared.newlyStarted;
-          const result = await request("set_mcp_servers", {
-            sessionKey: input.sessionId,
-            projectKey: input.projectKey ?? defaults.projectKey,
-            servers: prepared.servers,
-          }) as PilotDeckMcpSetResult & { errors?: Array<{ name: string; error: string }> };
-          if (input.strict === true && Array.isArray(result.errors) && result.errors.length > 0) {
-            throw new PilotDeckError({
-              code: "validation_error",
-              message: `Gateway rejected MCP server configuration: ${result.errors.map((error) => `${error.name}: ${error.error}`).join("; ")}`,
-              details: result.errors,
-            });
+        validateOptions({ mcpServers: input.servers });
+        const snapshot = { sessionId: input.sessionId, projectKey: input.projectKey ?? defaults.projectKey,
+          strict: input.strict, servers: snapshotMcpServers(input.servers) };
+        const configuration = mcpConfigurationTail.then(async () => {
+          assertOpen();
+          let newlyStarted: PilotDeckMcpServer[] = [];
+          try {
+            const prepared = await prepareGatewayMcpServers(snapshot.servers, defaults.gatewayUrl, assertOpen);
+            newlyStarted = prepared.newlyStarted;
+            const result = await request("set_mcp_servers", {
+              sessionKey: snapshot.sessionId,
+              projectKey: snapshot.projectKey,
+              servers: prepared.servers,
+            }) as PilotDeckMcpSetResult & { errors?: Array<{ name: string; error: string }> };
+            assertOpen();
+            if (snapshot.strict === true && Array.isArray(result.errors) && result.errors.length > 0) {
+              throw new PilotDeckError({
+                code: "validation_error",
+                message: `Gateway rejected MCP server configuration: ${result.errors.map((error) => `${error.name}: ${error.error}`).join("; ")}`,
+                details: result.errors,
+              });
+            }
+            return result;
+          } catch (error) {
+            logCaughtError("client.createPilotDeckClientWithTransportFactory:3682", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: snapshot.sessionId }));
+            if (closed || snapshot.strict === true) {
+              await rollbackHostedMcpServers(newlyStarted);
+            }
+            throw error;
           }
-          return result;
-        } catch (error) {
-          logCaughtError("client.createPilotDeckClientWithTransportFactory:3682", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.sessionId }));
-          if (input.strict === true) {
-            await Promise.allSettled(newlyStarted.map((server) => server.close())).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("packages/sdk/src/client.ts.settle:3703", result.reason); return results; });
-          }
-          throw error;
-        }
+        });
+        mcpConfigurationTasks.add(configuration);
+        mcpConfigurationTail = configuration.then(() => undefined, () => undefined);
+        void configuration.then(() => mcpConfigurationTasks.delete(configuration), () => mcpConfigurationTasks.delete(configuration));
+        return configuration;
       },
       reconnect: async (input: PilotDeckMcpSessionInput & { serverName: string }) => {
         if (!input.sessionId?.trim() || !input.serverName?.trim()) {

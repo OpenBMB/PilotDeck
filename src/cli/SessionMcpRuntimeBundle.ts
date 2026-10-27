@@ -12,6 +12,20 @@ import { GatewaySessionResourceLeaseBundle } from "./GatewaySessionResourceLease
 import { join } from "node:path";
 import { McpRuntime, mcpPortAssemblyRecords, assertMcpRuntimePort } from "../mcp/runtime/McpRuntime.js";
 import { createMcpToolDefinitionsFromSpecs } from "../mcp/runtime/PluginToToolBridge.js";
+import { randomUUID } from "node:crypto";
+import { sessionModuleAssembly } from "../session/storage/SessionModuleAssembly.js";
+import { combineModuleAssemblyAssociations, readModuleAssemblyAssociation, type ModuleAssemblyAssociation } from "./ModuleAssemblyAssociation.js";
+
+// Reservations cover preparation before the existing registry takes ownership.
+const pendingPreparations = new WeakMap<SessionMcpRuntimeRegistry, number>();
+
+async function rollbackAdmission(error: unknown, release: () => Promise<void>): Promise<never> {
+  try { await release(); }
+  catch (cleanupError) {
+    throw Object.assign(new AggregateError([error, cleanupError], "MCP admission rollback could not be confirmed.", { cause: error }), { code: "result_unknown" });
+  }
+  throw error;
+}
 
 export type SessionMcpRuntimeBundleOptions = {
   strictPreparation?: {
@@ -50,7 +64,30 @@ export type SessionMcpRuntimeBundleOptions = {
  * plugin contribution -> project runtime.
  */
 export class SessionMcpRuntimeBundle {
-  constructor(private readonly options: SessionMcpRuntimeBundleOptions) {}
+  private readonly scopeId = randomUUID();
+  private runtime?: object;
+  private readonly owner;
+  private readonly ownership = new WeakMap<object, NonNullable<ModuleAssemblyAssociation["ownership"]>[number]>();
+
+  constructor(private readonly options: SessionMcpRuntimeBundleOptions) {
+    this.owner = sessionModuleAssembly({ moduleId: "SessionMcpRuntimeBundle", scope: { kind: "session", id: this.scopeId },
+      implementationId: "SessionMcpRuntimeBundle", owner: "ProjectSessionRuntimeBundle", port: this, requiredMethods: ["compose"],
+      state: [], entities: [], lifecycle: { activate: "Original per-session MCP composition.", ready: "Original runtime startup and discovery.",
+        stopAccepting: "Original session admission cutoff.", drain: "Original MCP registration resource lease.",
+        dispose: "Original registration disposal only; metadata adds no stop call.", rollback: "Original lease rollback; failed cleanup remains retained." } });
+  }
+
+  getModuleAssemblySnapshot(): ModuleAssemblyAssociation {
+    const producer = this.runtime && readModuleAssemblyAssociation(this.runtime);
+    const selected = combineModuleAssemblyAssociations(producer ? [producer] : []);
+    const ownership = selected.records.filter(record => !selected.ownership?.some(relation => relation.member === record)).map(member => {
+      let relation = this.ownership.get(member);
+      if (!relation) { relation = Object.freeze({ owner: this.owner, member }); this.ownership.set(member, relation); }
+      return relation;
+    });
+    return combineModuleAssemblyAssociations([{ records: [this.owner], bindings: [{ value: this, record: this.owner }] },
+      selected, { records: [], bindings: [], ownership }]);
+  }
 
   async compose(): Promise<ToolRegistry> {
     const confined = Boolean(this.options.prepareSubprocess);
@@ -61,8 +98,7 @@ export class SessionMcpRuntimeBundle {
       this.options.resources.add("shared MCP runtime lease", sharedLease.release);
     } catch (error) {
       logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:55", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
-      await sharedLease.release().catch((caughtError: unknown) => { logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:56", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey })); return undefined; });
-      throw error;
+      return rollbackAdmission(error, sharedLease.release);
     }
 
     const tools = this.options.baseTools.clone();
@@ -85,7 +121,8 @@ export class SessionMcpRuntimeBundle {
       strict?.onReady([]);
       return tools;
     }
-    if (this.options.perSessionRuntimes.size >= this.options.maxPerSessionInstances) {
+    const registry = this.options.perSessionRuntimes;
+    if (registry.size + (pendingPreparations.get(registry) ?? 0) >= this.options.maxPerSessionInstances) {
       this.options.onDiagnostic?.(
         `Per-session MCP limit reached (${this.options.maxPerSessionInstances}). ` +
           `Session ${this.options.sessionKey} will not start: ${perSessionSpecs.map((spec) => spec.id).join(", ")}.`,
@@ -94,6 +131,16 @@ export class SessionMcpRuntimeBundle {
       return tools;
     }
 
+    pendingPreparations.set(registry, (pendingPreparations.get(registry) ?? 0) + 1);
+    let reserved = true;
+    const releaseReservation = () => {
+      if (!reserved) return;
+      reserved = false;
+      const remaining = (pendingPreparations.get(registry) ?? 1) - 1;
+      if (remaining) pendingPreparations.set(registry, remaining);
+      else pendingPreparations.delete(registry);
+    };
+    try {
     const preparedSpecs = this.options.preparePerSessionSpecs
       ? this.options.preparePerSessionSpecs(perSessionSpecs, { sessionKey: this.options.sessionKey, storageRoot: this.options.sessionStorageRoot })
       : [...perSessionSpecs];
@@ -136,7 +183,14 @@ export class SessionMcpRuntimeBundle {
     const runtime = confined && this.options.networkFetch
       ? new McpRuntime(specs, { clientOptions: { fetch: this.options.networkFetch } })
       : (this.options.createRuntime ?? createNativeMcpRuntime)(specs);
-    try { assertMcpRuntimePort(runtime); }
+    this.runtime = runtime;
+    try {
+      assertMcpRuntimePort(runtime);
+      const producer = readModuleAssemblyAssociation(runtime);
+      if (producer && producer.bindings.filter(binding => binding.value === runtime).length !== 1) {
+        throw new TypeError("MCP producer must retain its original selected runtime binding.");
+      }
+    }
     catch (error) {
       if (typeof runtime?.stop === "function") {
         try { await runtime.stop(); }
@@ -144,13 +198,15 @@ export class SessionMcpRuntimeBundle {
       }
       throw error;
     }
-    const registration = this.options.perSessionRuntimes.register(this.options.sessionKey, runtime);
+    let registration: ReturnType<SessionMcpRuntimeRegistry["register"]>;
+    try { registration = registry.register(this.options.sessionKey, runtime); }
+    catch (error) { return rollbackAdmission(error, () => runtime.stop()); }
+    releaseReservation();
     try {
       this.options.resources.add("per-session MCP runtime", registration.dispose);
     } catch (error) {
       logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:122", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
-      await registration.dispose().catch((caughtError: unknown) => { logCaughtError("cli/SessionMcpRuntimeBundle.SessionMcpRuntimeBundle.compose:123", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey })); return undefined; });
-      throw error;
+      return rollbackAdmission(error, registration.dispose);
     }
 
     try {
@@ -178,6 +234,11 @@ export class SessionMcpRuntimeBundle {
       const definitions = discovered
         ? createMcpToolDefinitionsFromSpecs(runtime, discovered.servers.flatMap(server => server.tools))
         : await createMcpToolDefinitionsFromRuntime(runtime);
+      const retainDefinitions = Reflect.get(runtime, "retainToolDefinitions");
+      if (retainDefinitions !== undefined) {
+        if (typeof retainDefinitions !== "function") throw new TypeError("MCP definition producer must be a function.");
+        Reflect.apply(retainDefinitions, runtime, [definitions]);
+      }
       for (const definition of definitions) {
         if (strict && tools.has(definition.name)) throw new Error("Strict session MCP tool name conflicts with an existing tool.");
         if (tools.has(definition.name)) {
@@ -197,5 +258,6 @@ export class SessionMcpRuntimeBundle {
       if (strict) throw error;
     }
     return tools;
+    } finally { releaseReservation(); }
   }
 }

@@ -1,4 +1,4 @@
-import { type CaseTraceRecord, type ClearMemoryScope, type ClearMemoryResult, type DreamRunResult, type DreamRollbackResult, type HeartbeatStats, HeartbeatIndexer, type IndexingSettings, LlmMemoryExtractor, type MemoryActionRequest, type MemoryActionResult, type MemoryExportBundle, type MemoryImportResult, type MemoryImportableBundle, type MemoryMessage, type MemoryRecordType, type MemoryUiSnapshot, MemoryRepository, type RetrievalResult, ReasoningRetriever } from "./core/index.js";
+import { type CaseTraceRecord, type ClearMemoryScope, type ClearMemoryResult, type DreamRunResult, type DreamRollbackResult, type HeartbeatStats, HeartbeatIndexer, type IndexingSettings, LlmMemoryExtractor, type MemoryModelCall, type MemoryOperationScope, type MemoryActionRequest, type MemoryActionResult, type MemoryExportBundle, type MemoryImportResult, type MemoryImportableBundle, type MemoryMessage, type MemoryRecordType, type MemoryUiSnapshot, MemoryRepository, type RetrievalResult, ReasoningRetriever } from "./core/index.js";
 import { type TranscriptMessageInfo } from "./message-utils.js";
 type LoggerLike = {
     info?: (...args: unknown[]) => void;
@@ -85,20 +85,26 @@ export declare class EdgeClawMemoryService {
         batchSize?: number;
         sessionKeys?: string[];
         reason?: string;
-    }): Promise<HeartbeatStats>;
-    dream(trigger?: "manual" | "scheduled"): Promise<DreamRunResult>;
+    }, scope?: MemoryOperationScope): Promise<HeartbeatStats>;
+    dream(trigger?: "manual" | "scheduled", scope?: MemoryOperationScope): Promise<DreamRunResult>;
     rollbackLastDream(): DreamRollbackResult;
     retrieve(query: string, options?: {
         recentMessages?: MemoryMessage[];
         workspaceHint?: string;
         retrievalMode?: "auto" | "explicit";
+        signal?: AbortSignal;
+        modelCall?: MemoryModelCall;
+        modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
     }): Promise<RetrievalResult>;
     retrieveContext(query: string, options?: {
         recentMessages?: MemoryMessage[];
         workspaceHint?: string;
         retrievalMode?: "auto" | "explicit";
+        signal?: AbortSignal;
+        modelCall?: MemoryModelCall;
+        modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
     }): Promise<RetrieveContextResult>;
-    runDueScheduledMaintenance(reason?: string): Promise<{
+    runDueScheduledMaintenance(reason?: string, scope?: MemoryOperationScope): Promise<{
         indexRan: boolean;
         dreamRan: boolean;
         indexStats?: HeartbeatStats;

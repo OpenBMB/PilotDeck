@@ -4,6 +4,7 @@ import { MEMORY_EXPORT_FORMAT_VERSION, } from "../types.js";
 import { FileMemoryStore } from "../file-memory.js";
 import { buildExternalProjectLogicalId, buildExternalRecordId, getWorkspaceMemoryMode, isExternalRecordId, parseExternalRecordId, } from "../general-projects.js";
 import { hashText, nowIso } from "../utils/id.js";
+import { logMemoryCatch } from "../utils/text.js";
 const INDEXING_SETTINGS_STATE_KEY = "indexingSettings";
 const LAST_INDEXED_AT_STATE_KEY = "lastIndexedAt";
 const LAST_DREAM_AT_STATE_KEY = "lastDreamAt";
@@ -30,7 +31,8 @@ function parseJson(raw, fallback) {
     try {
         return JSON.parse(raw);
     }
-    catch {
+    catch (error) {
+        logMemoryCatch("sqlite-json", error);
         return fallback;
     }
 }
@@ -296,10 +298,12 @@ function robustRenameSync(src, dst) {
     catch (error) {
         const code = error.code;
         if (code === "EPERM" || code === "EACCES") {
+            logMemoryCatch("sqlite-rename-copy-fallback", error);
             cpSync(src, dst, { recursive: true });
             rmSync(src, { recursive: true, force: true });
         }
         else {
+            logMemoryCatch("sqlite-rename", error);
             throw error;
         }
     }
@@ -340,6 +344,7 @@ function sameDreamRuntimeState(left, right) {
         && (left.lastDreamSummary ?? "") === (right.lastDreamSummary ?? "");
 }
 export class MemoryRepository {
+    closed = false;
     dbPath;
     db;
     workspaceDir;
@@ -379,7 +384,18 @@ export class MemoryRepository {
             enableManifest: true,
             manifestUserEntriesProvider: () => this.listGlobalMemoryEntries(),
         });
-        this.init();
+        try {
+            this.init();
+        }
+        catch (error) {
+            try {
+                this.db.close();
+            }
+            catch (cleanupError) {
+                throw new AggregateError([error, cleanupError], "Memory initialization and close failed");
+            }
+            throw error;
+        }
     }
     init() {
         this.db.exec(`
@@ -404,16 +420,17 @@ export class MemoryRepository {
         this.migratePipelineStateTable();
     }
     migratePipelineStateTable() {
-        const columns = this.db.prepare("PRAGMA table_info(pipeline_state)").all();
-        const columnNames = new Set(columns
-            .map((column) => String(column.name ?? "").trim())
-            .filter(Boolean));
-        if (columnNames.has("state_json") && !columnNames.has("state_value"))
-            return;
-        if (!columnNames.has("state_json") && !columnNames.has("state_value"))
-            return;
-        this.db.exec(`
-      CREATE TABLE IF NOT EXISTS pipeline_state_v2 (
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+            const columns = this.db.prepare("PRAGMA table_info(pipeline_state)").all();
+            const columnNames = new Set(columns.map(column => String(column.name ?? "").trim()).filter(Boolean));
+            if (!columnNames.has("state_value")) {
+                this.db.exec("COMMIT");
+                return;
+            }
+            const stateExpression = columnNames.has("state_json") ? "COALESCE(state_json, state_value)" : "state_value";
+            this.db.exec(`
+      CREATE TABLE pipeline_state_v2 (
         state_key TEXT PRIMARY KEY,
         state_json TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -421,16 +438,25 @@ export class MemoryRepository {
       INSERT INTO pipeline_state_v2 (state_key, state_json, updated_at)
       SELECT
         state_key,
-        COALESCE(state_json, state_value),
+        ${stateExpression},
         updated_at
       FROM pipeline_state;
       DROP TABLE pipeline_state;
       ALTER TABLE pipeline_state_v2 RENAME TO pipeline_state;
-    `);
+      `);
+            this.db.exec("COMMIT");
+        }
+        catch (error) {
+            this.db.exec("ROLLBACK");
+            throw error;
+        }
     }
     close() {
+        if (this.closed)
+            return;
         this.externalWorkspaceCache.clear();
         this.db.close();
+        this.closed = true;
     }
     getFileMemoryStore() {
         return this.workspaceMemory;
@@ -458,7 +484,8 @@ export class MemoryRepository {
                 db.close();
             }
         }
-        catch {
+        catch (error) {
+            logMemoryCatch("sqlite-close", error);
             return null;
         }
     }
@@ -1015,6 +1042,7 @@ export class MemoryRepository {
             robustRenameSync(stagedRoot, liveRoot);
         }
         catch (error) {
+            logMemoryCatch("sqlite-directory-swap", error);
             if (existsSync(stagedRoot)) {
                 rmSync(stagedRoot, { recursive: true, force: true });
             }
@@ -1027,7 +1055,8 @@ export class MemoryRepository {
             try {
                 rmSync(backupRoot, { recursive: true, force: true });
             }
-            catch {
+            catch (error) {
+                logMemoryCatch("sqlite-backup-cleanup", error);
                 // Best-effort cleanup; the live directory has already been swapped in.
             }
         }
@@ -1043,6 +1072,7 @@ export class MemoryRepository {
             return stagedSnapshotRoot;
         }
         catch (error) {
+            logMemoryCatch("sqlite-snapshot-stage", error);
             rmSync(stagedSnapshotRoot, { recursive: true, force: true });
             throw error;
         }
@@ -1120,7 +1150,8 @@ export class MemoryRepository {
                     try {
                         stageRepository?.close();
                     }
-                    catch {
+                    catch (error) {
+                        logMemoryCatch("sqlite-stage-close", error);
                         // ignore close failures during temp-stage cleanup
                     }
                     rmSync(stagedWorkspaceRoot, { recursive: true, force: true });
@@ -1130,10 +1161,12 @@ export class MemoryRepository {
             };
         }
         catch (error) {
+            logMemoryCatch("sqlite-stage-create", error);
             try {
                 stageRepository?.close();
             }
-            catch {
+            catch (error) {
+                logMemoryCatch("sqlite-stage-close-after-failure", error);
                 // ignore close failures during temp-stage cleanup
             }
             rmSync(stagedWorkspaceRoot, { recursive: true, force: true });
@@ -1150,6 +1183,7 @@ export class MemoryRepository {
             this.replaceDirectoryWithStaged(this.globalUserMemory.getRootDir(), stage.stagedGlobalRoot);
         }
         catch (error) {
+            logMemoryCatch("sqlite-live-root-swap", error);
             if (workspaceSwapped) {
                 const restoreStage = this.createStagedRepositoryFromSnapshot(fallbackSnapshot, "restore");
                 try {
@@ -1286,6 +1320,7 @@ export class MemoryRepository {
             };
         }
         catch (error) {
+            logMemoryCatch("sqlite-import-stage", error);
             rmSync(stagedWorkspaceRoot, { recursive: true, force: true });
             rmSync(stagedGlobalRoot, { recursive: true, force: true });
             throw error;

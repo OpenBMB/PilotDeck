@@ -54,6 +54,7 @@ export class LocalGatewayBootResources {
   private stopConfigWatching?: () => void;
   private stopExtensionWatching?: () => void;
   private committed = false;
+  private readonly startupTasks: Promise<unknown>[] = [];
   private readonly observation?: RuntimeObservation;
 
   constructor(options: LocalGatewayBootResourcesOptions) {
@@ -112,13 +113,20 @@ export class LocalGatewayBootResources {
     this.router = router;
   }
 
+  ownStartup(task: Promise<unknown>): void {
+    this.assertVacant("startup task", undefined);
+    this.startupTasks.push(task);
+    this.bootstrap.own("startup task", () => task.then(() => {}));
+    void task.catch(error => this.warn("[pilotdeck] Gateway startup task failed:", error));
+  }
+
   async rollback(): Promise<void> {
     this.observe("rollback", "started");
     try { await this.bootstrap.rollback(); this.observe("rollback", "confirmed"); }
     catch (error) { this.observe("rollback", "result_unknown"); throw error; }
   }
 
-  commit(input: { gateway: { dispose?: (reason: string) => void } }): LocalGatewayLifecycleBundle {
+  commit(input: { gateway: { dispose?: (reason: string) => void; disposeAsync?: (reason: string) => Promise<void> } }): LocalGatewayLifecycleBundle {
     if (this.committed) {
       throw new Error("Local Gateway boot resources are already committed.");
     }
@@ -129,6 +137,11 @@ export class LocalGatewayBootResources {
     return new LocalGatewayLifecycleBundle({
       observation: this.observation,
       gateway: input.gateway,
+      drainStartup: async () => {
+        const results = await Promise.allSettled(this.startupTasks);
+        const errors = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+        if (errors.length) throw new AggregateError(errors, "Gateway startup did not complete.");
+      },
       subagentManager: resources.subagentRuntime.manager,
       subagentProviders: resources.subagentRuntime.providers,
       router: resources.router,

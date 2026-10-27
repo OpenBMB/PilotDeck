@@ -92,7 +92,7 @@ export class CallbackHookExecutor {
 
     this.inFlight += 1;
     try {
-      const result = await entry.handler({ hookInput: options.hookInput, signal: options.signal });
+      const result = await entry.handler({ hookInput: structuredClone(options.hookInput), signal: options.signal });
       if (typeof result === "string") {
         return {
           stdout: result,

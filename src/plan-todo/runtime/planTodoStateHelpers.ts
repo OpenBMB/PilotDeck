@@ -1,4 +1,4 @@
-import type { PilotDeckPlanTodoStateSnapshot } from "../../tool/protocol/types.js";
+import type { PilotDeckPlanTodoStateSnapshot } from "../protocol/types.js";
 
 export function clonePlanTodoSnapshot(
   snapshot: PilotDeckPlanTodoStateSnapshot,

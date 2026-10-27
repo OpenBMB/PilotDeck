@@ -79,8 +79,8 @@ function normalizeDrawingNamespace(xml) {
   return normalized.replace('<xdr:wsDr', `<xdr:wsDr xmlns:xdr="${SPREADSHEET_DRAWING_NAMESPACE}"`);
 }
 
-async function normalizeSpreadsheetPackage(filePath) {
-  const zip = await JSZip.loadAsync(await fsPromises.readFile(filePath));
+async function normalizeSpreadsheetPackage(workbookBytes) {
+  const zip = await JSZip.loadAsync(workbookBytes);
   let changed = false;
 
   for (const [entryName, entry] of Object.entries(zip.files)) {
@@ -199,6 +199,18 @@ async function withPreviewLock(key, callback) {
   }
 }
 
+async function withSpreadsheetSourceLock(sourcePath, callback) {
+  const key = `source:${path.resolve(sourcePath)}`;
+  const previous = spreadsheetPreviewLocks.get(key);
+  const promise = Promise.resolve(previous).catch(() => {}).then(callback);
+  spreadsheetPreviewLocks.set(key, promise);
+  try {
+    return await promise;
+  } finally {
+    if (spreadsheetPreviewLocks.get(key) === promise) spreadsheetPreviewLocks.delete(key);
+  }
+}
+
 async function convertSpreadsheetToXlsx(sourcePath, outputPath, cacheDir) {
   const status = await getLibreOfficeStatus();
   if (!status.available || !status.binaryPath) {
@@ -249,8 +261,15 @@ async function convertSpreadsheetToXlsx(sourcePath, outputPath, cacheDir) {
     }
 
     const pendingPath = `${outputPath}.${process.pid}.${Date.now()}.tmp`;
-    await fsPromises.copyFile(path.join(tempDir, generatedName), pendingPath);
-    await fsPromises.rename(pendingPath, outputPath);
+    const candidate = await fsPromises.open(pendingPath, 'wx');
+    try {
+      await candidate.close();
+      await fsPromises.copyFile(path.join(tempDir, generatedName), pendingPath);
+      await fsPromises.rename(pendingPath, outputPath);
+    } finally {
+      await candidate.close().catch((error) => { logUiServerCatch('spreadsheetPreview:normalize-candidate-close', error); });
+      await fsPromises.rm(pendingPath, { force: true }).catch((error) => { logUiServerCatch('spreadsheetPreview:normalize-candidate-cleanup', error); });
+    }
   } finally {
     await Promise.all([
       fsPromises.rm(tempDir, { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/spreadsheetPreview.js:256", __pilotdeckCaught); }),
@@ -290,23 +309,22 @@ async function prepareSpreadsheetWorkbook(sourcePath, options = {}) {
   await fsPromises.mkdir(cacheDir, { recursive: true });
   if (options.force) {
     await fsPromises.rm(path.join(cacheDir, 'sheets'), { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/spreadsheetPreview.js:292", __pilotdeckCaught); });
-    if (extension !== 'xlsx') {
-      await fsPromises.rm(normalizedWorkbookPath, { force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/spreadsheetPreview.js:294", __pilotdeckCaught); });
-    }
   }
 
   if (extension !== 'xlsx') {
     await withPreviewLock(`normalize:${cacheKey}`, async () => {
       const normalizedStats = await fsPromises.stat(normalizedWorkbookPath).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/spreadsheetPreview.js:298", __pilotdeckCaught); return  null; });
-      if (!normalizedStats?.isFile()) {
+      if (options.force || !normalizedStats?.isFile()) {
         await convertSpreadsheetToXlsx(resolvedSourcePath, normalizedWorkbookPath, cacheDir);
       }
     });
   }
 
   let zip;
+  let workbookBytes;
   try {
-    zip = await JSZip.loadAsync(await fsPromises.readFile(normalizedWorkbookPath));
+    workbookBytes = await fsPromises.readFile(normalizedWorkbookPath);
+    zip = await JSZip.loadAsync(workbookBytes);
   } catch (error) {
       logUiServerCatch("ui.ui/server/services/spreadsheetPreview.js:308", error);
     throw createSpreadsheetPreviewError(
@@ -330,20 +348,21 @@ async function prepareSpreadsheetWorkbook(sourcePath, options = {}) {
     cacheDir,
     cacheKey,
     normalizedWorkbookPath,
+    workbookBytes,
     workbook,
     workbookXml,
     zip,
   };
 }
 
-async function loadInteractiveWorkbook(workbookPath) {
+async function loadInteractiveWorkbook(workbookBytes) {
   const workbook = new ExcelJS.Workbook();
   try {
-    await workbook.xlsx.readFile(workbookPath);
+    await workbook.xlsx.load(workbookBytes);
     return workbook;
   } catch (error) {
       logUiServerCatch("ui.ui/server/services/spreadsheetPreview.js:341", error);
-    const normalizedPackage = await normalizeSpreadsheetPackage(workbookPath);
+    const normalizedPackage = await normalizeSpreadsheetPackage(workbookBytes);
     let parseError = error;
     if (normalizedPackage) {
       try {
@@ -709,8 +728,9 @@ function collectInteractivePreviewWarnings(workbook) {
 }
 
 export async function getSpreadsheetInteractivePreview(sourcePath, options = {}) {
+  return withSpreadsheetSourceLock(sourcePath, async () => {
   const prepared = await prepareSpreadsheetWorkbook(sourcePath, options);
-  const workbook = await loadInteractiveWorkbook(prepared.normalizedWorkbookPath);
+  const workbook = await loadInteractiveWorkbook(prepared.workbookBytes);
   const visibleWorksheets = prepared.workbook.visibleSheets
     .map((sheet) => ({
       index: sheet.index,
@@ -758,9 +778,11 @@ export async function getSpreadsheetInteractivePreview(sourcePath, options = {})
       sheets,
     },
   };
+  });
 }
 
 export async function getSpreadsheetPreviewManifest(sourcePath, options = {}) {
+  return withSpreadsheetSourceLock(sourcePath, async () => {
   const prepared = await prepareSpreadsheetWorkbook(sourcePath, options);
   return {
     version: 1,
@@ -768,10 +790,11 @@ export async function getSpreadsheetPreviewManifest(sourcePath, options = {}) {
     activeSheetIndex: getActiveVisibleSheetIndex(prepared.workbook),
     sheets: prepared.workbook.visibleSheets.map(({ index, name }) => ({ index, name })),
   };
+  });
 }
 
 async function createSheetPreviewWorkbook(prepared, selectedIndex, outputPath) {
-  const nextZip = await JSZip.loadAsync(await fsPromises.readFile(prepared.normalizedWorkbookPath));
+  const nextZip = await JSZip.loadAsync(prepared.workbookBytes);
   const workbookPart = nextZip.file('xl/workbook.xml');
   if (!workbookPart) {
     throw createSpreadsheetPreviewError(
@@ -783,14 +806,19 @@ async function createSheetPreviewWorkbook(prepared, selectedIndex, outputPath) {
   const workbookXml = await workbookPart.async('string');
   nextZip.file('xl/workbook.xml', createSingleVisibleSheetWorkbookXml(workbookXml, selectedIndex));
   const pendingPath = `${outputPath}.${process.pid}.${Date.now()}.tmp`;
-  await fsPromises.writeFile(
-    pendingPath,
-    await nextZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }),
-  );
-  await fsPromises.rename(pendingPath, outputPath);
+  const candidate = await fsPromises.open(pendingPath, 'wx');
+  try {
+    await candidate.writeFile(await nextZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+    await candidate.close();
+    await fsPromises.rename(pendingPath, outputPath);
+  } finally {
+    await candidate.close().catch((error) => { logUiServerCatch('spreadsheetPreview:sheet-candidate-close', error); });
+    await fsPromises.rm(pendingPath, { force: true }).catch((error) => { logUiServerCatch('spreadsheetPreview:sheet-candidate-cleanup', error); });
+  }
 }
 
 export async function getSpreadsheetSheetPreviewPdf(sourcePath, sheetIndex, options = {}) {
+  return withSpreadsheetSourceLock(sourcePath, async () => {
   const prepared = await prepareSpreadsheetWorkbook(sourcePath, options);
   const selectedIndex = Number(sheetIndex);
   const selectedSheet = prepared.workbook.visibleSheets.find((sheet) => sheet.index === selectedIndex);
@@ -813,4 +841,5 @@ export async function getSpreadsheetSheetPreviewPdf(sourcePath, sheetIndex, opti
   });
 
   return convertOfficeDocumentToPdf(workbookPath, { force: options.force });
+  });
 }

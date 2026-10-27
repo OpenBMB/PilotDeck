@@ -65,6 +65,8 @@ export class CronFire {
   }
   waitFor(runId: string): Promise<void> { return this.pending.get(runId) ?? Promise.resolve(); }
 
+  getPendingRunCount(): number { return this.pending.size; }
+
   runTask(taskSnapshot: CronTask, runId: string): Promise<void> {
     if (!this.accepting) return Promise.reject(new Error("Cron fire is draining."));
     const run = this.executeTask(taskSnapshot, runId);
@@ -74,7 +76,14 @@ export class CronFire {
   }
 
   private async executeTask(taskSnapshot: CronTask, runId: string): Promise<void> {
-    try { await this.executeAdmittedTask(taskSnapshot, runId); }
+    try {
+      const execute = () => this.executeAdmittedTask(taskSnapshot, runId);
+      if (this.deps.store.withTaskExecutionLock) {
+        await this.deps.store.withTaskExecutionLock(taskSnapshot.taskId, execute);
+      } else {
+        await execute();
+      }
+    }
     finally { this.deps.unregisterActiveRun(runId); }
   }
 
@@ -235,6 +244,11 @@ export class CronFire {
       this.deps.onTurnEvent?.(task.sessionKey, task.channelKey, event);
     } catch (error) {
       logCaughtError("src/cron/runtime/CronFire.ts:208 CronFire.forwardTurnEvent", error, { sessionKey: task.sessionKey, taskId: task.taskId, projectKey: task.projectKey }, { logger: this.deps.logger });
+      this.deps.logger?.warn("cron turn event delivery failed", {
+        sessionKey: task.sessionKey,
+        taskId: task.taskId,
+        projectKey: task.projectKey,
+      });
 
     }
   }

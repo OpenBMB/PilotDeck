@@ -57,7 +57,7 @@ test("router consumes an injected fallback policy for attempt planning and admis
       if (request.provider === "primary") {
         yield {
           type: "error",
-          error: { provider: "primary", protocol: "openai", code: "server_error", message: "down", retryable: true },
+          error: { provider: "primary", protocol: "openai", code: "model_not_found", message: "rejected", retryable: false, status: 404 },
         };
         return;
       }

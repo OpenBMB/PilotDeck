@@ -69,7 +69,7 @@ test("ToolResultBudget persists large text through its injected spill provider",
 
   const reference = applied.content.find((block) => block.type === "tool_result_reference");
   assert.ok(reference);
-  assert.equal(reference.path, "/workspace/.pilotdeck/tool-results/session-1/turn-1-call-1.txt");
+  assert.equal(reference.path, "/workspace/.pilotdeck/tool-results/session-1/WyJ0dXJuLTEiLCJjYWxsLTEiXQ.txt");
   assert.equal(reference.readFilePath, ".pilotdeck/tool-results/refs/result-0001.txt");
   assert.equal(fake.files.get(reference.path), body);
   assert.equal(fake.files.get("/workspace/.pilotdeck/tool-results/refs/result-0001.txt"), body);
@@ -115,7 +115,7 @@ test("ToolResultBudget writes oversized supplemental media through the spill pro
   assert.equal(fake.calls.length, 1);
   assert.equal(fake.calls[0]?.type, "write");
   if (fake.calls[0]?.type === "write") {
-    assert.match(fake.calls[0].path, /turn-1-call-media-image-0-[0-9a-f]+\.png\.b64$/);
+    assert.match(fake.calls[0].path, /WyJ0dXJuLTEiLCJjYWxsLW1lZGlhIl0-image-0-[0-9a-f]+\.png\.b64$/);
     assert.equal(fake.calls[0].content, "a".repeat(80));
   }
 });

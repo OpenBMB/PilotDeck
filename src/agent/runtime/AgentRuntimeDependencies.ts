@@ -99,6 +99,8 @@ export type AgentSubagentTranscriptHooks = {
     sessionId: string;
     turnId: string;
     subagentId: string;
+    /** Original parent tool call identity; omitted for legacy/observer launches. */
+    toolCallId?: string;
     subagentType: string;
     prompt: string;
     transcriptRelativePath: string;

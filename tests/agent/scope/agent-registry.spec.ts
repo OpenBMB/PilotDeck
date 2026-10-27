@@ -15,6 +15,7 @@ test("agent handle stops new turns, aborts the active turn, and drains before di
   let abortReason: string | undefined;
   let disposed = false;
   const session = {
+    sessionId: "agent-1",
     async *submit() {
       yield { type: "session_started", sessionId: "agent-1" } as const;
       await turnFinished;
@@ -93,6 +94,7 @@ test("agent handle propagates dispose-start ownership before releasing its own r
 
 function fakeSession(sessionId: string): AgentSession {
   return {
+    sessionId,
     async *submit() {},
     abort() {},
     snapshot() {

@@ -109,8 +109,10 @@ export class GatewayAgentEventTelemetryObserver implements GatewayAgentEventTele
       case "turn_completed":
         telemetry.trackFeatureLoopStage({
           module: "session", ownerModule: context.ownerModule, executionKind: context.executionKind,
-          phase: context.phase, loopStage: "loop_end", outcome: "success", sessionId: context.sessionId,
-          metadata: { runId: context.runId, stopReason: event.result.stopReason, turns: event.result.turns },
+          phase: context.phase, loopStage: "loop_end",
+          outcome: event.result.type === "success" ? "success" : event.result.type === "aborted" ? "aborted" : "failed",
+          sessionId: context.sessionId,
+          metadata: { runId: context.runId, resultType: event.result.type, stopReason: event.result.stopReason, turns: event.result.turns },
         });
         return;
       case "turn_failed":

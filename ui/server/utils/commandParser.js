@@ -54,23 +54,13 @@ export function parseCommand(content) {
 export function replaceArguments(content, args) {
   if (!content) return content;
 
-  let result = content;
-
   // Convert args to array if it's a string
   const argsArray = Array.isArray(args) ? args : (args ? [args] : []);
 
   // Replace $ARGUMENTS with all arguments joined by space
   const allArgs = argsArray.join(' ');
-  result = result.replace(/\$ARGUMENTS/g, allArgs);
-
-  // Replace positional arguments $1-$9
-  for (let i = 1; i <= 9; i++) {
-    const regex = new RegExp(`\\$${i}`, 'g');
-    const value = argsArray[i - 1] || '';
-    result = result.replace(regex, value);
-  }
-
-  return result;
+  return content.replace(/\$(ARGUMENTS|[1-9])/g, (_match, key) =>
+    key === 'ARGUMENTS' ? allArgs : argsArray[Number(key) - 1] || '');
 }
 
 /**
@@ -85,7 +75,8 @@ export function isPathSafe(filePath, basePath) {
   const relative = path.relative(resolvedBase, resolvedPath);
   return (
     relative !== '' &&
-    !relative.startsWith('..') &&
+    relative !== '..' &&
+    !relative.startsWith(`..${path.sep}`) &&
     !path.isAbsolute(relative)
   );
 }
@@ -113,7 +104,8 @@ export async function processFileIncludes(content, basePath, depth = 0) {
     return content;
   }
 
-  let result = content;
+  let result = '';
+  let cursor = 0;
 
   for (const match of matches) {
     const fullMatch = match[0];
@@ -126,13 +118,20 @@ export async function processFileIncludes(content, basePath, depth = 0) {
 
     try {
       const filePath = path.resolve(basePath, filename);
-      const fileContent = await fs.readFile(filePath, 'utf-8');
+      const realBase = await fs.realpath(basePath);
+      const realFile = await fs.realpath(filePath);
+      if (!isPathSafe(realFile, realBase)) {
+        throw new Error(`Invalid file path (directory traversal detected): ${filename}`);
+      }
+      const fileContent = await fs.readFile(realFile, 'utf-8');
 
       // Recursively process includes in the included file
       const processedContent = await processFileIncludes(fileContent, basePath, depth + 1);
 
       // Replace the @filename with the file content
-      result = result.replace(fullMatch, fullMatch.startsWith(' ') ? ' ' + processedContent : processedContent);
+      const prefix = fullMatch.slice(0, fullMatch.length - filename.length - 1);
+      result += content.slice(cursor, match.index) + prefix + processedContent;
+      cursor = match.index + fullMatch.length;
     } catch (error) {
       logUiServerCatch("ui.ui/server/utils/commandParser.js:134", error);
       if (error.code === 'ENOENT') {
@@ -142,7 +141,7 @@ export async function processFileIncludes(content, basePath, depth = 0) {
     }
   }
 
-  return result;
+  return result + content.slice(cursor);
 }
 
 /**
@@ -263,7 +262,8 @@ export async function processBashCommands(content, options = {}) {
     return content;
   }
 
-  let result = content;
+  let result = '';
+  let cursor = 0;
 
   for (const match of matches) {
     const fullMatch = match[0];
@@ -293,7 +293,8 @@ export async function processBashCommands(content, options = {}) {
       const output = sanitizeOutput(stdout || stderr || '');
 
       // Replace the !command with the output
-      result = result.replace(fullMatch, fullMatch.startsWith('\n') ? '\n' + output : output);
+      result += content.slice(cursor, match.index) + (fullMatch.startsWith('\n') ? '\n' : '') + output;
+      cursor = match.index + fullMatch.length;
     } catch (error) {
       logUiServerCatch("ui.ui/server/utils/commandParser.js:294", error);
       if (error.killed) {
@@ -303,5 +304,5 @@ export async function processBashCommands(content, options = {}) {
     }
   }
 
-  return result;
+  return result + content.slice(cursor);
 }

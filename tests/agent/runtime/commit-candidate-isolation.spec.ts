@@ -103,8 +103,8 @@ test("a replacement tool projection retains the exact saved timeline and isolate
   base.length = 0;
   const messages = await saving;
   const entry = writer.entries[0];
-  assert.ok("message" in entry);
-  assert.ok(entry.message);
+  assert.equal(entry.type, "tool_result_message");
+  if (entry.type !== "tool_result_message") assert.fail("expected original tool result message");
   assert.ok(entry.message.content[0].timeline);
   assert.deepEqual(messages[1], entry.message);
   assert.deepEqual(messages[0], call);

@@ -19,6 +19,7 @@ import {
   stat,
   writeFile,
   mkdir,
+  lstat,
 } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, normalize, relative, resolve } from "node:path";
@@ -251,7 +252,26 @@ export class ProjectFileService {
     if (!this.isInsideRoot(target)) {
       throw new WorkspaceBoundaryError(relativePath);
     }
-    return target;
+    let existing = target;
+    while (true) {
+      try {
+        const info = await lstat(existing);
+        let canonical: string;
+        try { canonical = await realpath(existing); }
+        catch (error) {
+          if (info.isSymbolicLink()) throw new WorkspaceBoundaryError(relativePath);
+          throw error;
+        }
+        if (!this.isInsideRoot(canonical)) throw new WorkspaceBoundaryError(relativePath);
+        if (info.isSymbolicLink() && existing === target) return canonical;
+        return resolve(canonical, relative(existing, target));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        const parent = dirname(existing);
+        if (parent === existing) throw new WorkspaceBoundaryError(relativePath);
+        existing = parent;
+      }
+    }
   }
 
   private isInsideRoot(absolutePath: string): boolean {

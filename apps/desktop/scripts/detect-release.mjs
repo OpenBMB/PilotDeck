@@ -17,7 +17,7 @@ const published = tags.flatMap(tag => {
 const latestTag = published[0]?.tag;
 const sourceSha = git("rev-parse", "HEAD");
 const productionPaths = [
-  "src", "ui", "skills", "apps/desktop", "scripts",
+  "src", "ui", "skills", "apps/desktop", "scripts", "packages/sdk",
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json",
   "Dockerfile", "docker-entrypoint.sh", ".dockerignore",
   ".github/workflows/desktop-build.yml", ".github/workflows/desktop-windows.yml",

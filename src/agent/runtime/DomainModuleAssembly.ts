@@ -7,6 +7,65 @@ export type DomainDependency = {
   methods: readonly string[];
 };
 
+export type DomainModuleAssemblySnapshot = Readonly<{
+  records: readonly ModuleAssemblyRecord[];
+  bindings: readonly Readonly<{ value: object; record: ModuleAssemblyRecord }>[];
+}>;
+
+/** Keep the producer objects after pure validation, which returns defensive copies. */
+export function combineDomainModuleAssemblySnapshots(inputs: readonly DomainModuleAssemblySnapshot[]): DomainModuleAssemblySnapshot {
+  const records = new Map<string, ModuleAssemblyRecord>();
+  const bindings: DomainModuleAssemblySnapshot["bindings"][number][] = [];
+  for (const input of inputs) {
+    for (const record of input.records) {
+      const previous = records.get(record.instanceId);
+      if (previous && previous !== record) throw new Error(`Conflicting retained domain record: ${record.instanceId}.`);
+      records.set(record.instanceId, record);
+    }
+    for (const binding of input.bindings) {
+      if (!input.records.includes(binding.record)) throw new TypeError("Domain binding must retain its original record.");
+      if (bindings.some(previous => previous.record === binding.record && previous.value !== binding.value)) {
+        throw new TypeError(`Conflicting domain implementation: ${binding.record.instanceId}.`);
+      }
+      for (const provided of binding.record.provides) for (const method of provided.methods) {
+        if (typeof Reflect.get(binding.value, method) !== "function") throw new TypeError(`${binding.record.instanceId} requires ${method}.`);
+      }
+      if (!bindings.some(previous => previous.record === binding.record && previous.value === binding.value)) bindings.push(binding);
+    }
+  }
+  const ordered = validateModuleAssembly([...records.values()]);
+  return Object.freeze({ records: Object.freeze(ordered.map(record => records.get(record.instanceId)!)),
+    bindings: Object.freeze(bindings.map(binding => Object.freeze({ ...binding }))) });
+}
+
+export function domainModuleAssemblySnapshot(records: readonly ModuleAssemblyRecord[], implementation: object,
+  dependencies: readonly DomainDependency[]): DomainModuleAssemblySnapshot {
+  return combineDomainModuleAssemblySnapshots([{ records, bindings: records.map(record => {
+    const dependency = dependencies.find(item => record.owner.startsWith("borrowed;") && item.port === record.contract);
+    if (record.owner.startsWith("borrowed;") && !dependency) throw new TypeError(`Missing original ${record.contract} binding.`);
+    return { value: dependency?.value ?? implementation, record };
+  }) }]);
+}
+
+/** Replace only the local facade placeholder when its original producer is supplied. */
+export function bindDomainGatewayAssembly(records: readonly ModuleAssemblyRecord[], implementation: object,
+  gateway: DomainDependency, association?: DomainModuleAssemblySnapshot): DomainModuleAssemblySnapshot {
+  if (!association) return domainModuleAssemblySnapshot(records, implementation, [gateway]);
+  const candidates = association.bindings.filter(binding => binding.value === gateway.value
+    && binding.record.provides.some(port => port.port === gateway.port && gateway.methods.every(method => port.methods.includes(method))));
+  if (candidates.length !== 1) throw new Error(`Exact ${gateway.port} producer binding is required.`);
+  const producer = candidates[0]!.record;
+  const provided = producer.provides.find(port => port.port === gateway.port)!;
+  const borrowed = records.find(record => record.owner.startsWith("borrowed;") && record.contract === gateway.port)!;
+  const selected = validateModuleAssembly([...association.records, ...records.filter(record => record !== borrowed).map(record => ({
+    ...record, requires: record.requires.map(dependency => dependency.providerId === borrowed.instanceId
+      ? { ...dependency, providerId: producer.instanceId, version: provided.version } : dependency),
+  }))]);
+  const originalIds = new Set(records.filter(record => record !== borrowed).map(record => record.instanceId));
+  const retained = selected.filter(record => originalIds.has(record.instanceId));
+  return combineDomainModuleAssemblySnapshots([association, { records: retained, bindings: retained.map(record => ({ value: implementation, record })) }]);
+}
+
 /** Revision 1 is the host's structural in-process contract, not a wire version. */
 export function domainModuleAssembly(input: {
   moduleId: string;

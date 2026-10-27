@@ -3341,7 +3341,8 @@ export class LlmMemoryExtractor {
         parse: (raw) => JSON.parse(extractFirstJsonObject(raw)) as { selected_ids?: unknown },
       });
       const selected = normalizeStringArray(parsed.selected_ids, Math.max(1, Math.min(5, input.limit ?? 5)));
-      return selected;
+      const offeredIds = new Set(input.manifest.slice(0, 200).map((entry) => entry.relativePath));
+      return selected.filter(id => offeredIds.has(id));
     } catch (error) {
       logMemoryError(this.logger, "warn", "file memory selection fallback", error);
       if (input.modelCall || input.scope !== undefined) throw error;

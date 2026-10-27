@@ -11,6 +11,7 @@ export class TextWebSocketConnection {
   private buffer = Buffer.alloc(0);
   private closed = false;
   private closeNotified = false;
+  private fragments?: Buffer[];
   private readonly messageHandlers: Array<(message: string) => void> = [];
   private readonly closeHandlers: Array<() => void> = [];
 
@@ -66,7 +67,18 @@ export class TextWebSocketConnection {
         continue;
       }
       if (frame.opcode === 0x1) {
-        const message = frame.payload.toString("utf8");
+        if (this.fragments) { this.close(1002, "unexpected_text_frame"); return; }
+        if (!frame.final) { this.fragments = [frame.payload]; continue; }
+      } else if (frame.opcode === 0x0) {
+        if (!this.fragments) { this.close(1002, "unexpected_continuation"); return; }
+        this.fragments.push(frame.payload);
+        if (!frame.final) continue;
+      } else {
+        continue;
+      }
+      {
+        const message = (this.fragments ? Buffer.concat(this.fragments) : frame.payload).toString("utf8");
+        this.fragments = undefined;
         for (const handler of this.messageHandlers) {
           handler(message);
         }
@@ -104,7 +116,7 @@ function createServerFrameHeader(payloadLength: number, opcode: number): Buffer 
   return header;
 }
 
-function readClientFrame(buffer: Buffer): { opcode: number; payload: Buffer; consumed: number } | undefined {
+function readClientFrame(buffer: Buffer): { opcode: number; final: boolean; payload: Buffer; consumed: number } | undefined {
   const first = buffer[0];
   const second = buffer[1];
   const opcode = first & 0x0f;
@@ -144,5 +156,5 @@ function readClientFrame(buffer: Buffer): { opcode: number; payload: Buffer; con
     payload[index] ^= mask[index % 4];
   }
 
-  return { opcode, payload, consumed: offset + payloadLength };
+  return { opcode, final: (first & 0x80) !== 0, payload, consumed: offset + payloadLength };
 }

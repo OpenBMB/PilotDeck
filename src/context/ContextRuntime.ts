@@ -16,6 +16,19 @@ export type AgentPreparedContext = ModelContext;
 export type AgentContextBoundary = ContextBoundary;
 export type AgentContextDiagnostic = ContextDiagnostic;
 
+// Native companion evidence; intentionally not part of a serialized Context Port.
+const nativePreparationEvidence = new WeakMap<ModelContext, Record<string, unknown>>();
+
+export function recordNativeContextPreparation(result: ModelContext, evidence: Record<string, unknown>): void {
+  try { nativePreparationEvidence.set(result, structuredClone(evidence)); }
+  catch { /* Optional native evidence cannot change Context preparation. */ }
+}
+
+export function readNativeContextPreparation(result: ModelContext): Record<string, unknown> | undefined {
+  const evidence = nativePreparationEvidence.get(result);
+  return evidence && structuredClone(evidence);
+}
+
 /**
  * Optional reactive-recovery input the loop hands to context. When the
  * underlying context runtime returns a `truncate_head_and_retry` decision the

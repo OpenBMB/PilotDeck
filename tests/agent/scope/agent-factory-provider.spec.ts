@@ -77,6 +77,7 @@ test("agent factory provider unload drains every handle it created and is idempo
   let finishTurn!: () => void;
   const turnFinished = new Promise<void>((resolve) => { finishTurn = resolve; });
   const active = new AgentHandle({
+    sessionId: "active",
     async *submit() {
       yield { type: "session_started", sessionId: "active" } as const;
       await turnFinished;
@@ -142,6 +143,7 @@ test("provider unload prevents a pending setup from publishing and waits for rol
 
 function fakeSession(sessionId: string): AgentSession {
   return {
+    sessionId,
     async *submit() {},
     abort() {},
     snapshot() {

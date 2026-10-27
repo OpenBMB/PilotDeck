@@ -501,7 +501,7 @@ async function addProjectManually(projectPath, _displayName = null) {
     }
 
     const staffdeckBinding = await ensureProjectBinding(absolute, {
-        activate: async () => { await (await getPilotDeckGateway()).reloadExtensions({ projectKey: absolute }); },
+        activate: async () => { return (await getPilotDeckGateway()).reloadExtensions({ projectKey: absolute }); },
     }).catch(() => ({ status: 'failed', error: { code: 'PROJECT_BINDING_UNAVAILABLE',
         message: 'StaffDeck binding is unavailable. The project is registered; retry to connect.' } }));
     return {
@@ -686,7 +686,7 @@ async function getProjectCronJobsOverview(projectName) {
 
 async function searchConversations(query, limit = 50, onProjectResult = null, signal = null) {
     const needle = (query || '').trim().toLowerCase();
-    if (!needle) {
+    if (!needle || signal?.aborted) {
         return { totalMatches: 0 };
     }
     const projects = await getProjects();
@@ -694,19 +694,37 @@ async function searchConversations(query, limit = 50, onProjectResult = null, si
     for (let index = 0; index < projects.length; index += 1) {
         if (signal?.aborted) break;
         const project = projects[index];
-        const matches = (project.sessions || []).filter((session) => {
-            const haystack = [
-                session.title,
-                session.summary,
-                session.customTitle,
-                session.aiTitle,
-                session.firstPrompt,
-            ]
-                .filter(Boolean)
-                .join(' ')
-                .toLowerCase();
-            return haystack.includes(needle);
-        });
+        const matches = [];
+        const seenSessions = new Set();
+        const seenCursors = new Set();
+        let cursor;
+        do {
+            const page = await withPilotDeckGatewayReadRetry((gateway) =>
+                gateway.listSessions({ projectKey: project.fullPath, limit: 100, cursor }));
+            if (signal?.aborted) return { totalMatches };
+            const sessions = (page.sessions || []).map(session => toLegacySession(session, project.name));
+            applyCustomSessionNames(sessions, 'claude');
+            for (const session of sessions) {
+                if (seenSessions.has(session.id)) continue;
+                seenSessions.add(session.id);
+                const haystack = [
+                    session.title,
+                    session.summary,
+                    session.customTitle,
+                    session.aiTitle,
+                    session.firstPrompt,
+                ]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                if (haystack.includes(needle)) matches.push(session);
+                if (totalMatches + matches.length >= limit) break;
+            }
+            if (totalMatches + matches.length >= limit) break;
+            cursor = page.nextCursor;
+            if (cursor && seenCursors.has(cursor)) throw new Error('Invalid session search pagination');
+            if (cursor) seenCursors.add(cursor);
+        } while (cursor);
         if (matches.length > 0) {
             const projectResult = {
                 project: { name: project.name, fullPath: project.fullPath },

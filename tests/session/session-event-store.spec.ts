@@ -98,7 +98,7 @@ test("jsonl session event store appends one materialized event per line", async 
 
     const lines = (await readFile(path, "utf8")).trim().split("\n");
     assert.equal(lines.length, 1);
-    assert.deepEqual(JSON.parse(lines[0]), entry);
+    assert.deepEqual(JSON.parse(lines[0]), { ...entry, transcriptFormatVersion: 1 });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

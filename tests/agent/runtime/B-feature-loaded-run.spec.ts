@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -33,7 +34,7 @@ function options(root: string, loop: AgentLoopRunner) {
     config: { provider: "fixture", model: "fixture", cwd: root, permissionMode: "default" as const,
       permissionContext: { mode: "default" as const, cwd: root, additionalWorkingDirectories: [], canPrompt: false,
         bypassAvailable: false, rules: { allow: [], deny: [], ask: [] } } },
-    dependencies: { router: {} as never, tools: { registry: { list: () => [] } as never } },
+    dependencies: { router: {} as never, tools: { registry: new ToolRegistry() } },
     __agentLoopFactory: () => loop };
 }
 

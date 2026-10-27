@@ -818,7 +818,8 @@ async function route(request: IncomingMessage, response: ServerResponse, calls: 
   } else if (implementationId === "unknown.model") {
     result = { events: [{ type: "message_end", finishReason: "stop" }] };
   } else if (implementationId === "unknown.tools") {
-    result = { type: "success", toolCallId: payload.toolCallId, toolName: payload.name, content: [{ type: "text", text: "remote" }] };
+    result = { type: "success", toolCallId: payload.toolCallId, toolName: payload.name, content: [{ type: "text", text: "remote" }],
+      startedAt: "2026-10-24T00:00:00Z", completedAt: "2026-10-24T00:00:01Z" };
   } else {
     result = { result: { messages: [], systemPromptParts: ["external context"], tools: [], diagnostics: [], boundaries: [] } };
   }

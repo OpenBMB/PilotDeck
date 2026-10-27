@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { DreamRewriteRunner, HeartbeatIndexer, LlmMemoryExtractor, MemoryRepository, ReasoningRetriever, hashText, nowIso, } from "./core/index.js";
+import { DreamRewriteRunner, HeartbeatIndexer, LlmMemoryExtractor, assertMemoryOperationScope, MemoryRepository, ReasoningRetriever, hashText, nowIso, } from "./core/index.js";
 import { normalizeMessages, inspectTranscriptMessage, } from "./message-utils.js";
+import { logMemoryCatch } from "./core/utils/text.js";
 const AUTO_INDEX_ANCHOR_AT_STATE_KEY = "autoIndexAnchorAt";
 const AUTO_DREAM_ANCHOR_AT_STATE_KEY = "autoDreamAnchorAt";
 const AUTO_INDEX_PENDING_DIALOGUE_TURN_THRESHOLD = 20;
@@ -124,7 +125,8 @@ function resolveOpenClawModelConfig() {
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
         };
     }
-    catch {
+    catch (error) {
+        logMemoryCatch("openclaw-config", error);
         cachedOpenClawModelConfig = null;
     }
     return cachedOpenClawModelConfig;
@@ -544,7 +546,8 @@ export class EdgeClawMemoryService {
             sessionKey: input.sessionKey,
         };
     }
-    async flush(options = {}) {
+    async flush(options = {}, scope) {
+        assertMemoryOperationScope(scope);
         const manualResetAt = options.reason === "manual" ? nowIso() : undefined;
         if (manualResetAt) {
             this.reconcileAutoIndexAnchor({
@@ -552,7 +555,7 @@ export class EdgeClawMemoryService {
                 ...(options.sessionKeys ? { sessionKeys: options.sessionKeys } : {}),
             });
         }
-        const stats = await this.indexer.runHeartbeat(options);
+        const stats = await this.indexer.runHeartbeat(options, scope);
         this.reconcileAutoIndexAnchor(options.sessionKeys ? { sessionKeys: options.sessionKeys } : {});
         if (stats.writtenFiles > 0) {
             this.reconcileAutoDreamAnchor({ fallbackAt: nowIso() });
@@ -563,13 +566,14 @@ export class EdgeClawMemoryService {
         this.retriever.resetTransientState();
         return stats;
     }
-    async dream(trigger = "manual") {
+    async dream(trigger = "manual", scope) {
+        assertMemoryOperationScope(scope);
         if (trigger === "manual") {
             this.reconcileAutoDreamAnchor({ manualResetAt: nowIso() });
         }
         const prepFlush = await this.flush({
             reason: trigger === "manual" ? "manual_dream_prep" : "scheduled_dream_prep",
-        });
+        }, scope);
         const stage = this.repository.createDreamStage("dream");
         let outcome;
         let stagedSnapshot;
@@ -577,11 +581,12 @@ export class EdgeClawMemoryService {
             const stagedRunner = new DreamRewriteRunner(stage.repository, this.extractor, {
                 logger: this.logger,
             });
-            outcome = await stagedRunner.run(trigger);
+            outcome = await stagedRunner.run(trigger, scope);
             stagedSnapshot = stage.repository.captureCurrentMemorySnapshot();
             stage.repository.close();
         }
         catch (error) {
+            logMemoryCatch("dream-stage-run", error);
             stage.dispose();
             throw error;
         }
@@ -660,7 +665,8 @@ export class EdgeClawMemoryService {
             systemContext: result.context ? buildMemoryRecallSystemContext(result.context) : "",
         };
     }
-    async runDueScheduledMaintenance(reason = "scheduled") {
+    async runDueScheduledMaintenance(reason = "scheduled", scope) {
+        assertMemoryOperationScope(scope);
         const settings = this.getSettings();
         const nowMs = Date.now();
         let overview = this.overview();
@@ -677,7 +683,7 @@ export class EdgeClawMemoryService {
                 reason: shouldIndexByBacklog
                     ? `${scheduledReason}:pending_threshold`
                     : scheduledReason,
-            });
+            }, scope);
             overview = this.overview();
         }
         const changedFilesSinceLastDream = this.repository
@@ -687,7 +693,7 @@ export class EdgeClawMemoryService {
         const dreamAnchorAt = this.reconcileAutoDreamAnchor();
         if (changedFilesSinceLastDream > 0
             && hasElapsedMinutes(dreamAnchorAt, settings.autoDreamIntervalMinutes, nowMs)) {
-            dreamResult = await this.dream("scheduled");
+            dreamResult = await this.dream("scheduled", scope);
         }
         return {
             indexRan: Boolean(indexStats),

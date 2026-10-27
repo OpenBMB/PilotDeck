@@ -28,6 +28,10 @@ export class GatewayToolResultArtifactStore implements GatewayToolResultArtifact
   private readonly thresholdBytes: number;
   private readonly createDirectory: (path: string) => Promise<void>;
   private readonly writeText: (path: string, text: string) => Promise<void>;
+  private readonly pendingWrites = new Set<Promise<void>>();
+  private readonly writeTails = new Map<string, Promise<void>>();
+  private sealed = false;
+  private closePromise?: Promise<void>;
 
   constructor(options: GatewayToolResultArtifactStoreOptions = {}) {
     this.rootDir = resolve(options.rootDir ?? resolve(tmpdir(), "pilotdeck-tool-results"));
@@ -39,6 +43,7 @@ export class GatewayToolResultArtifactStore implements GatewayToolResultArtifact
   }
 
   persist(input: GatewayToolResultArtifactInput): string | undefined {
+    if (this.sealed) return undefined;
     if (Buffer.byteLength(input.text, "utf8") <= this.thresholdBytes) return undefined;
     const dir = resolve(
       this.rootDir,
@@ -46,8 +51,26 @@ export class GatewayToolResultArtifactStore implements GatewayToolResultArtifact
       safePathPart(input.turnId),
     );
     const path = resolve(dir, `${safePathPart(input.toolCallId)}.txt`);
-    void this.write(dir, path, input.text);
+    const text = input.text;
+    const writing = (this.writeTails.get(path) ?? Promise.resolve()).then(() => this.write(dir, path, text));
+    this.writeTails.set(path, writing);
+    this.pendingWrites.add(writing);
+    void writing.then(() => {
+      this.pendingWrites.delete(writing);
+      if (this.writeTails.get(path) === writing) this.writeTails.delete(path);
+    });
     return path;
+  }
+
+  drain(): Promise<void> {
+    return Promise.all([...this.pendingWrites]).then(() => undefined);
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.sealed = true;
+    this.closePromise = this.drain();
+    return this.closePromise;
   }
 
   private async write(dir: string, path: string, text: string): Promise<void> {
@@ -62,5 +85,7 @@ export class GatewayToolResultArtifactStore implements GatewayToolResultArtifact
 }
 
 function safePathPart(value: string): string {
-  return value.trim().replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "") || "value";
+  if (/^[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_-])?$/.test(value)) return value;
+  // The reserved prefix keeps encoded identities distinct from literal names.
+  return `~${Buffer.from(value, "utf16le").toString("hex")}`;
 }

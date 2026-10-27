@@ -36,6 +36,8 @@ export async function runA2ACli(options: { argv?: string[]; env?: NodeJS.Process
   const { createLocalGateway } = await import("./createLocalGateway.js");
   const root = createLocalGateway({ projectRoot, fallbackProjectRoot: projectRoot, env, interactionProfile: "interactive" });
   let server: Awaited<ReturnType<typeof startA2AServer>> | undefined;
+  let failed = false;
+  let primary: unknown;
   let stop!: () => void; const stopped = new Promise<void>(resolve => { stop = resolve; });
   process.once("SIGINT", stop); process.once("SIGTERM", stop);
   try {
@@ -49,13 +51,18 @@ export async function runA2ACli(options: { argv?: string[]; env?: NodeJS.Process
       } });
     console.error(`PilotDeck A2A listening at ${server.endpoint}`);
     await stopped;
+  } catch (error) {
+    failed = true;
+    primary = error;
   } finally {
     process.off("SIGINT", stop); process.off("SIGTERM", stop);
-    const results = await Promise.allSettled([server?.dispose()]);
-    results.push(...await Promise.allSettled([root.dispose()]));
+    const results = await Promise.allSettled([Promise.resolve().then(() => server?.dispose())]);
+    results.push(...await Promise.allSettled([Promise.resolve().then(() => root.dispose())]));
     const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
-    if (failures.length) throw new AggregateError(failures, "A2A CLI cleanup failed");
+    if (failures.length) throw new AggregateError(failed ? [primary, ...failures] : failures,
+      "A2A CLI cleanup failed", failed ? { cause: primary } : undefined);
   }
+  if (failed) throw primary;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href) {

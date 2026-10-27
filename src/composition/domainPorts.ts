@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
-import { validateModuleAssembly } from "./moduleAssembly.js";
+import { retainSelectedPortAssembly } from "./portAssembly.js";
 import type { PluginSkillContribution } from "../extension/plugins/runtime/PluginRuntime.js";
 import type {
   SkillAddressInput,
@@ -24,7 +24,7 @@ import type {
 import type { PilotDeckToolDefinition } from "../tool/index.js";
 import { HttpModuleClient } from "./HttpModuleClient.js";
 import { validateExternalContract } from "./registry.js";
-import type { ExternalModuleBinding } from "./types.js";
+import { MODULE_DOMAIN_IDS, type ExternalModuleBinding, type ModulePortSelection } from "./types.js";
 import { currentKnowledgeAuthority } from "./sopCapabilityAuthority.js";
 import { knowledgeCoreRequest, knowledgeCoreCapabilities, KNOWLEDGE_CORE_OPERATIONS } from './knowledgeCoreOperations.mjs';
 
@@ -39,7 +39,7 @@ export type KnowledgeModulePort = Readonly<{
   call(operation: string, input: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
 }>;
 
-export function createSkillModulePort(binding: ExternalModuleBinding): SkillModulePort {
+export function createSkillModulePort(binding: ExternalModuleBinding, selection?: ModulePortSelection): SkillModulePort {
   assertBinding("skills", binding);
   const client = new HttpModuleClient(binding);
   let sequence = 0;
@@ -56,7 +56,7 @@ export function createSkillModulePort(binding: ExternalModuleBinding): SkillModu
     if (!response.ok) throw moduleFailure(response, `Skill module ${operation} failed.`);
     return response.payload?.result;
   };
-  return Object.freeze({
+  return Object.freeze(retainDomainPort<SkillModulePort>({
     async list(input) {
       const value = await call("list", input);
       if (Array.isArray(value)) return value.map(readSkillContribution);
@@ -70,7 +70,7 @@ export function createSkillModulePort(binding: ExternalModuleBinding): SkillModu
       if (isRecord(value) && typeof value.content === "string") return value.content;
       throw protocolFailure("Skill read result must contain string content or be null.");
     },
-  });
+  }, "skills", "discovery", binding, selection));
 }
 
 /**
@@ -79,7 +79,7 @@ export function createSkillModulePort(binding: ExternalModuleBinding): SkillModu
  * this port preserves the richer CRUD/validation/import/scan result shapes
  * for Gateway callers.
  */
-export function createSkillManagementPort(binding: ExternalModuleBinding): SkillManagementPort {
+export function createSkillManagementPort(binding: ExternalModuleBinding, selection?: ModulePortSelection): SkillManagementPort {
   assertBinding("skills", binding);
   const client = new HttpModuleClient(binding);
   let sequence = 0;
@@ -101,7 +101,7 @@ export function createSkillManagementPort(binding: ExternalModuleBinding): Skill
     if (!isRecord(value)) throw protocolFailure(`Skill ${operation} result must be an object.`);
     return value as T;
   };
-  return Object.freeze({
+  return Object.freeze(retainDomainPort<SkillManagementPort>({
     list: (input: SkillsListInput) => result<SkillsListResult>("list", input as Record<string, unknown>),
     read: (input: SkillAddressInput) => result<SkillReadResult>("read", input as Record<string, unknown>),
     write: (input: SkillWriteInput) => result<SkillWriteResult>("write", input as Record<string, unknown>),
@@ -110,12 +110,12 @@ export function createSkillManagementPort(binding: ExternalModuleBinding): Skill
     import: (input: SkillImportInput) => result<SkillImportResult>("import", input as Record<string, unknown>),
     validate: (input: SkillValidateInput) => result<SkillValidationResult>("validate", input as Record<string, unknown>),
     scan: (input: SkillScanInput) => result<SkillScanResult>("scan", input as Record<string, unknown>),
-  });
+  }, "skills", "management", binding, selection));
 }
 
-export function createKnowledgeModulePort(binding: ExternalModuleBinding): KnowledgeModulePort {
+export function createKnowledgeModulePort(binding: ExternalModuleBinding, selection?: ModulePortSelection): KnowledgeModulePort {
   assertBinding("knowledge", binding);
-  if (binding.contract === "knowledge-core/v1") return observeKnowledgePort(createIndependentKnowledgePort(binding));
+  if (binding.contract === "knowledge-core/v1") return observeKnowledgePort(createIndependentKnowledgePort(binding), binding, selection);
   const client = new HttpModuleClient(binding);
   let sequence = 0;
   return observeKnowledgePort(Object.freeze({
@@ -133,11 +133,12 @@ export function createKnowledgeModulePort(binding: ExternalModuleBinding): Knowl
       if (!response.ok) throw moduleFailure(response, `Knowledge module ${operation} failed.`);
       return response.payload?.result;
     },
-  }));
+  }), binding, selection);
 }
 
-function observeKnowledgePort(port: KnowledgeModulePort): KnowledgeModulePort {
-  return Object.freeze({ async call(operation: string, input: Record<string, unknown>, signal?: AbortSignal) {
+function observeKnowledgePort(port: KnowledgeModulePort, binding: ExternalModuleBinding,
+  selection?: ModulePortSelection): KnowledgeModulePort {
+  return Object.freeze(retainDomainPort<KnowledgeModulePort>({ async call(operation: string, input: Record<string, unknown>, signal?: AbortSignal) {
     const operationId = `knowledge-${operation}-${randomUUID()}`;
     const observation = RuntimeObservation.current()?.child({ operationId });
     const record = (phase: "started" | "confirmed" | "failed" | "result_unknown") => observation?.record("request", "knowledge.operation", {
@@ -152,7 +153,7 @@ function observeKnowledgePort(port: KnowledgeModulePort): KnowledgeModulePort {
       record(isRecord(error) && error.outcome === "result_unknown" ? "result_unknown" : "failed");
       throw error;
     }
-  } });
+  } }, "knowledge", "call", binding, selection));
 }
 
 function assertBinding(slot: "skills" | "knowledge", binding: ExternalModuleBinding): void {
@@ -161,18 +162,24 @@ function assertBinding(slot: "skills" | "knowledge", binding: ExternalModuleBind
     slot, contract: binding.contract, transport: binding.transport, methods: binding.methods,
   });
   if (error) throw new Error(error);
+}
+
+function retainDomainPort<T extends object>(port: T, slot: "skills" | "knowledge", purpose: string,
+  binding: ExternalModuleBinding, selection: ModulePortSelection | undefined): T {
+  // Legacy callers have not supplied lifetime authority; do not invent a scope.
+  if (!selection) return port;
   const version = binding.contract.slice(binding.contract.lastIndexOf("/v") + 2);
-  validateModuleAssembly([{
-    moduleId: slot, instanceId: `${slot}:${binding.implementationId}`, contract: binding.contract, contractVersion: version,
-    implementationId: binding.implementationId, scope: { kind: "operation", id: randomUUID() }, instancePolicy: "parallel",
-    provides: [{ port: slot, version, methods: binding.methods, capabilities: [] }], requires: [], requiredCapabilities: [],
-    optionalCapabilities: [], safetyCapabilities: [], alternatives: [], owner: "domainPorts",
-    state: [{ entity: slot, field: "binding", kind: "projection", source: "Selected ExternalModuleBinding", revision: "frozen binding identity", persistenceOwner: "External module; adapter owns no domain history" }],
+  return retainSelectedPortAssembly(port, {
+    moduleId: MODULE_DOMAIN_IDS[slot], adapterId: `${binding.transport}:${slot}:${purpose}`,
+    contract: binding.contract, version, implementationId: binding.implementationId,
+    scope: selection.scope, instancePolicy: selection.instancePolicy, owner: "domainPorts",
+    methods: slot === "knowledge" ? ["call"] : purpose === "discovery" ? ["list", "read"]
+      : ["list", "read", "write", "create", "delete", "import", "validate", "scan"],
     lifecycle: { activate: "Validate host selection before constructing HTTP port.", ready: "Validate remote manifest/capabilities before call dispatch.",
       stopAccepting: "Caller owns port admission.", drain: "Await admitted call and response body.", dispose: "Each HTTP request releases its local controller.", rollback: "No automatic command replay or domain rollback." },
-    observation: { tracking: "runtime-record", producer: "domainPorts", entities: slot === "knowledge" ? ["knowledge.operation"] : ["skill"],
-      queryScope: "Trusted ambient project/session only.", gaps: "Process-local operation copies; remote domain history and delivery are not certified." },
-  }]);
+    entities: slot === "knowledge" ? ["knowledge.operation"] : ["skill"],
+    gaps: "Local adapter selection only; remote scope/policy/history and complete domain graph are not certified.",
+  });
 }
 
 function createIndependentKnowledgePort(binding: ExternalModuleBinding): KnowledgeModulePort {

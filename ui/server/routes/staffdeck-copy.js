@@ -70,7 +70,11 @@ async function officialRequest(binding, method, path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: moduleUpstreamSignal(binding.signal, binding.timeoutMs),
   });
-  const payload = await response.json().catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/routes/staffdeck-copy.js:71", __pilotdeckCaught); return  undefined; });
+  const payload = await response.json().catch((error) => {
+    logUiServerCatch("ui.ui/server/routes/staffdeck-copy.js:71", error);
+    if (response.ok) throw error;
+    return undefined;
+  });
   if (!response.ok) {
     throw new CopyError(response.status, 'COPY_UPSTREAM_REJECTED',
       typeof payload?.detail === 'string' ? payload.detail : `StaffDeck copy request failed (${response.status}).`);

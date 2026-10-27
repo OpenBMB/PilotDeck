@@ -59,10 +59,8 @@ model:
         const skillContext = { sessionId: input.turn.sessionId, turnId: input.turn.turnId, cwd: config.cwd,
           permissionMode: config.permissionMode, permissionContext: config.permissionContext };
         const allowed = await skillTool.execute({ skillName: "inspect" }, skillContext);
-        const hidden = await skillTool.execute({ skillName: "hidden" }, skillContext);
         assert.match(JSON.stringify(allowed.content), /D_SKILL_inspect/);
-        assert.doesNotMatch(JSON.stringify(hidden.content), /D_SKILL_hidden/);
-        assert.match(JSON.stringify(hidden.content), /not found/);
+        await assert.rejects(skillTool.execute({ skillName: "hidden" }, skillContext), /not found/);
         await dependencies.tools.scheduler.executeAll([{ id: "effect", name: "D_effect", input: {} }], {
           sessionId: input.turn.sessionId, turnId: input.turn.turnId, cwd: config.cwd,
           permissionMode: config.permissionMode,

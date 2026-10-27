@@ -54,13 +54,13 @@ function getService() {
       disposeWorkspace: disposeWorkspaceImpl,
     },
     state: {
-      clearActiveWorkCycleId: async (projectRoot) => {
+      clearActiveWorkCycleId: async (projectRoot, expectedCycleId) => {
         const paths = resolveAlwaysOnPaths({
           pilotHome,
           projectKey: projectRoot,
         });
         const store = new DiscoveryStateStore(paths);
-        await store.clearActiveWorkCycleId(new Date());
+        await store.clearActiveWorkCycleId(new Date(), expectedCycleId);
       },
     },
   });
@@ -129,6 +129,7 @@ export async function applyWorkCycle(projectName, cycleId) {
       logUiServerCatch("ui.ui/server/discovery-plans.js:127", err);
     await getService().updateCycleExecution(projectName, cycleId, {
       status: 'failed',
+      executionToken: result.executionToken,
     });
     return {
       cycle: result.cycle,
@@ -139,12 +140,14 @@ export async function applyWorkCycle(projectName, cycleId) {
   if (applyResult.error) {
     await getService().updateCycleExecution(projectName, cycleId, {
       status: 'failed',
+      executionToken: result.executionToken,
     });
     return { cycle: result.cycle, error: applyResult.error };
   }
 
   const finalResult = await getService().updateCycleExecution(projectName, cycleId, {
     status: 'completed',
+    executionToken: result.executionToken,
     executionSessionId: applyResult.sessionKey,
   });
   return {

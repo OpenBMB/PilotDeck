@@ -7,6 +7,7 @@ class SessionManager {
   constructor() {
     // Store sessions in memory with conversation history
     this.sessions = new Map();
+    this.fileOperations = new Map();
     this.maxSessions = 100;
     this.sessionsDir = path.join(os.homedir(), '.gemini', 'sessions');
     this.ready = this.init();
@@ -143,6 +144,17 @@ class SessionManager {
     return path.join(this.sessionsDir, `${safeId}.json`);
   }
 
+  async _withFileOperation(filePath, operation) {
+    const previous = this.fileOperations.get(filePath) || Promise.resolve();
+    const pending = previous.catch(() => {}).then(operation);
+    this.fileOperations.set(filePath, pending);
+    try {
+      return await pending;
+    } finally {
+      if (this.fileOperations.get(filePath) === pending) this.fileOperations.delete(filePath);
+    }
+  }
+
   // Save session to disk
   async saveSession(sessionId) {
     const session = this.sessions.get(sessionId);
@@ -150,7 +162,8 @@ class SessionManager {
 
     try {
       const filePath = this._safeFilePath(sessionId);
-      await fs.writeFile(filePath, JSON.stringify(session, null, 2));
+      const contents = JSON.stringify(session, null, 2);
+      await this._withFileOperation(filePath, () => fs.writeFile(filePath, contents));
     } catch (error) {
       logUiServerCatch('ui.ui/server/sessionManager.js:saveSession', error);
     }
@@ -198,7 +211,7 @@ class SessionManager {
 
     try {
       const filePath = this._safeFilePath(sessionId);
-      await fs.unlink(filePath);
+      await this._withFileOperation(filePath, () => fs.unlink(filePath));
     } catch (error) {
       logUiServerCatch('ui.ui/server/sessionManager.js:deleteSession', error);
     }

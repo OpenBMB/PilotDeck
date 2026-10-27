@@ -407,6 +407,12 @@ export function validateModuleMessage(value: unknown): ModuleProtocolValidation 
     if (!isId(message.inReplyTo) || typeof message.ok !== "boolean") {
       return invalid("INVALID_RESPONSE", "Response requires inReplyTo and ok.");
     }
+    if (message.final !== undefined && typeof message.final !== "boolean") {
+      return invalid("INVALID_RESPONSE", "Response final must be a boolean.");
+    }
+    if (message.payload !== undefined && !isRecord(message.payload)) {
+      return invalid("INVALID_RESPONSE", "Response payload must be an object.");
+    }
     if (message.final === true && !isOutcome(message.outcome)) return invalid("MISSING_OUTCOME", "Final response requires outcome.");
     if (message.outcome !== undefined && !isOutcome(message.outcome)) return invalid("INVALID_OUTCOME", "Response outcome is invalid.");
     return { ok: true };

@@ -83,6 +83,7 @@ async function resolveNodeExecutable(
 
 function runNodeCodeRuntime(request: CodeRuntimeRequest): Promise<CodeRuntimeResult> {
   return new Promise((resolve, reject) => {
+    request.signal?.throwIfAborted();
     let child: ChildProcessByStdio<null, Readable, Readable>;
     try {
       child = spawn(request.executable, request.args, {
@@ -112,6 +113,7 @@ function runNodeCodeRuntime(request: CodeRuntimeRequest): Promise<CodeRuntimeRes
       killProcess(child, true);
     };
     request.signal?.addEventListener("abort", onAbort, { once: true });
+    if (request.signal?.aborted) onAbort();
 
     const stopObserving = () => {
       clearTimeout(timeout);

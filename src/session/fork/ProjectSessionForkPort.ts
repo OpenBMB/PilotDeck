@@ -19,6 +19,8 @@ export type ForkOperationFact = Readonly<{
 }>;
 export type ForkOperationScope = {
   projectRoot: string; pilotHome: string; sourceSessionId: string; operationId: string;
+  /** Owner-resolved absolute native directory; standard sanitized JSONL/auxiliary layout only, not external persistence. */
+  chatDir?: string;
 };
 export type ForkOperationState = {
   operationId: string; status: "not_found" | "pending" | "completed" | "result_unknown";
@@ -29,6 +31,8 @@ export type ForkOperationState = {
 export type ProjectSessionForkInput = {
   projectRoot: string;
   pilotHome: string;
+  /** Same native layout as ForkOperationScope.chatDir; caller validates adapter paths before forwarding. */
+  chatDir?: string;
   sourceSessionId: string;
   targetSessionId: string;
   /** Original logical cut, excluding later closure facts carried only for validity. */

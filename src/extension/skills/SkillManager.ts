@@ -267,20 +267,16 @@ export class SkillManager {
   async create(input: SkillCreateInput): Promise<SkillCreateResult> {
     this.assertMutableScope(input.scope);
     const skillDir = this.resolveSkillDir(input);
-    let exists = false;
+    await fs.mkdir(resolve(skillDir, ".."), { recursive: true });
     try {
-      await fs.access(skillDir);
-      exists = true;
+      await fs.mkdir(skillDir);
     } catch (e) {
-      logCaughtError("extension/skills/SkillManager.SkillManager.create:272", e, () => (e as { code?: string } | null)?.code === "ENOENT" || (e as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw e;
+      logCaughtError("extension/skills/SkillManager.SkillManager.create:272", e, () => (e as { code?: string } | null)?.code === "EEXIST" ? "debug" : "warn", {});
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new SkillManagerError("conflict", `Skill already exists at ${skillDir}.`);
       }
+      throw e;
     }
-    if (exists) {
-      throw new SkillManagerError("conflict", `Skill already exists at ${skillDir}.`);
-    }
-    await fs.mkdir(skillDir, { recursive: true });
     const finalContent =
       typeof input.content === "string" && input.content.trim()
         ? input.content

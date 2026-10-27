@@ -13,4 +13,8 @@ export type GatewayToolResultArtifactInput = {
  */
 export type GatewayToolResultArtifactStorePort = {
   persist(input: GatewayToolResultArtifactInput): string | undefined;
+  /** Wait for writes admitted before this call without sealing other consumers. */
+  drain?(): Promise<void>;
+  /** Owner-only: synchronously seal admission and await admitted writes. */
+  close?(): Promise<void>;
 };

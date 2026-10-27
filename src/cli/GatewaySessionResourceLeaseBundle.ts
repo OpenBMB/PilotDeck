@@ -5,6 +5,7 @@ export type GatewaySessionResourceRelease = () => Promise<void>;
 type ResourceLease = {
   name: string;
   release: GatewaySessionResourceRelease;
+  requiresConfirmedCleanup: boolean;
 };
 
 /**
@@ -16,11 +17,13 @@ export class GatewaySessionResourceLeaseBundle {
   private readonly leases: ResourceLease[] = [];
   private releasePromise?: Promise<void>;
 
-  add(name: string, release: GatewaySessionResourceRelease): void {
+  constructor(private readonly onCleanupFailure?: (error: unknown) => void) {}
+
+  add(name: string, release: GatewaySessionResourceRelease, options?: { requiresConfirmedCleanup?: boolean }): void {
     if (this.releasePromise) {
       throw new Error(`Cannot retain ${name}; Gateway session resources are releasing.`);
     }
-    this.leases.push({ name, release });
+    this.leases.push({ name, release, requiresConfirmedCleanup: options?.requiresConfirmedCleanup === true });
   }
 
   release(): Promise<void> {
@@ -32,6 +35,10 @@ export class GatewaySessionResourceLeaseBundle {
   private async releaseAll(): Promise<void> {
     const failures: unknown[] = [];
     for (const lease of [...this.leases].reverse()) {
+      if (lease.requiresConfirmedCleanup && failures.length) {
+        failures.push(new Error(`Retained ${lease.name}; dependent resource cleanup is unconfirmed.`));
+        continue;
+      }
       try {
         await lease.release();
       } catch (error) {
@@ -39,6 +46,7 @@ export class GatewaySessionResourceLeaseBundle {
         failures.push(new Error(`Failed to release ${lease.name}.`, { cause: error }));
       }
     }
+    if (failures.length) this.onCleanupFailure?.(failures[0]);
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
       throw new AggregateError(failures, "Failed to release Gateway session resources.");

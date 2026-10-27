@@ -28,7 +28,9 @@ export function createRuntimeCoordination({
   const send = (message) => {
     if (!supervised || processLike.connected === false) return false;
     try {
-      processLike.send(message);
+      processLike.send(message, (error) => {
+        if (error) logUiServerCatch('ui.ui/server/services/runtimeCoordination.js:send', error);
+      });
       return true;
     } catch (__pilotdeckCaught) {
       logUiServerCatch("ui.ui/server/services/runtimeCoordination.js:32", __pilotdeckCaught);

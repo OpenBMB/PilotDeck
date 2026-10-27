@@ -19,6 +19,8 @@ import { retainSelectedPortAssembly } from "./portAssembly.js";
 import { validateExternalContract } from "./registry.js";
 import { MODULE_DOMAIN_IDS, isExternalModuleBinding, type CoreModuleBinding, type ExternalModuleBinding, type ModulePortSelection } from "./types.js";
 
+type SelectedSetReadiness = () => Promise<void>;
+
 export type RuntimeModuleBindings = Readonly<{
   modelProvider?: CoreModuleBinding;
   tools?: CoreModuleBinding;
@@ -107,9 +109,15 @@ export function createRuntimeModulePorts(
   const modelBinding = external(bindings.modelProvider);
   const toolBinding = external(bindings.tools);
   const contextBinding = external(bindings.context);
-  const model = modelBinding ? createExternalModelPort(modelBinding, selection) : undefined;
-  const tools = toolBinding ? createExternalToolPort(toolBinding, selection) : undefined;
-  const context = contextBinding ? createExternalContextPort(contextBinding, sessionId, selection) : undefined;
+  const modelClient = modelBinding ? new HttpModuleClient(modelBinding) : undefined;
+  const toolClient = toolBinding ? new HttpModuleClient(toolBinding) : undefined;
+  const contextClient = contextBinding ? new HttpModuleClient(contextBinding) : undefined;
+  const ensureSelectedSetReady = createSelectedSetReadiness(
+    [modelClient, toolClient, contextClient].filter((client): client is HttpModuleClient => client !== undefined),
+  );
+  const model = modelBinding && modelClient ? createExternalModelPort(modelBinding, readyCall(modelClient, ensureSelectedSetReady, modelBinding.timeoutMs), selection) : undefined;
+  const tools = toolBinding && toolClient ? createExternalToolPort(toolBinding, readyCall(toolClient, ensureSelectedSetReady, toolBinding.timeoutMs), selection) : undefined;
+  const context = contextBinding && contextClient ? createExternalContextPort(contextBinding, readyCall(contextClient, ensureSelectedSetReady, contextBinding.timeoutMs), sessionId, selection) : undefined;
   return Object.freeze({
     ...(model ? { model } : {}),
     ...(tools ? { tools } : {}),
@@ -117,19 +125,19 @@ export function createRuntimeModulePorts(
   });
 }
 
-function createExternalModelPort(binding: ExternalModuleBinding, selection: ModulePortSelection): ModelInvokerPort {
-  const client = new HttpModuleClient(binding);
-  const port = createHostModelInvokerPort(client.call, {
+function createExternalModelPort(binding: ExternalModuleBinding, call: HttpModuleClient["call"],
+  selection: ModulePortSelection): ModelInvokerPort {
+  const port = createHostModelInvokerPort(call, {
     methods: binding.methods as readonly HostModelModuleMethod[],
   });
   validateExternalPort("modelProvider", binding, port, ["prepare", "stream"], selection);
   return port;
 }
 
-function createExternalToolPort(binding: ExternalModuleBinding, selection: ModulePortSelection): ToolPort {
-  const client = new HttpModuleClient(binding);
+function createExternalToolPort(binding: ExternalModuleBinding, call: HttpModuleClient["call"],
+  selection: ModulePortSelection): ToolPort {
   const tools = (binding.tools ?? []).map(toToolDefinition);
-  const port = createHostCapabilityToolPort(client.call, {
+  const port = createHostCapabilityToolPort(call, {
     methods: binding.methods as readonly HostCapabilityModuleMethod[],
     tools,
     deserializeTools: readRequiredExternalToolDefinitions,
@@ -138,15 +146,91 @@ function createExternalToolPort(binding: ExternalModuleBinding, selection: Modul
   return port;
 }
 
-function createExternalContextPort(binding: ExternalModuleBinding, sessionId: string, selection: ModulePortSelection): AgentContextRuntime {
-  const client = new HttpModuleClient(binding);
+function createExternalContextPort(binding: ExternalModuleBinding, call: HttpModuleClient["call"], sessionId: string,
+  selection: ModulePortSelection): AgentContextRuntime {
   const port = createHostContextRuntime(
-    client.call,
+    call,
     { runId: sessionId, operationId: `context-${sessionId}` },
     binding.methods as readonly HostContextModuleMethod[],
   );
   validateExternalPort("context", binding, port, ["prepareForModel"], selection);
   return port;
+}
+
+function createSelectedSetReadiness(clients: readonly HttpModuleClient[]): SelectedSetReadiness {
+  let readiness: Promise<void> | undefined;
+  return () => {
+    if (readiness) return readiness;
+    const current = Promise.all(clients.map((client) => client.manifest())).then(() => undefined);
+    const retryable = current.catch((error) => {
+      if (readiness === retryable) readiness = undefined;
+      throw error;
+    });
+    readiness = retryable;
+    return retryable;
+  };
+}
+
+function readyCall(client: HttpModuleClient, ensureSelectedSetReady: SelectedSetReadiness,
+  timeoutMs = 10_000): HttpModuleClient["call"] {
+  return async (input) => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    const abortForCaller = () => controller.abort();
+    input.abortSignal?.addEventListener("abort", abortForCaller, { once: true });
+    if (input.abortSignal?.aborted) controller.abort();
+    try {
+      await awaitSelectedSetReady(ensureSelectedSetReady, controller.signal);
+      if (timedOut) throw selectedSetTimeoutError();
+      return await client.call({ ...input, abortSignal: controller.signal });
+    } catch (error) {
+      if (timedOut) throw remapSelectedSetTimeout(error, input.readOnly === true);
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      input.abortSignal?.removeEventListener("abort", abortForCaller);
+    }
+  };
+}
+
+async function awaitSelectedSetReady(ensureReady: SelectedSetReadiness, signal?: AbortSignal): Promise<void> {
+  if (!signal) return ensureReady();
+  if (signal.aborted) throw selectedSetAbortError();
+  await new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      cleanup();
+      reject(selectedSetAbortError());
+    };
+    const cleanup = () => signal.removeEventListener("abort", abort);
+    signal.addEventListener("abort", abort, { once: true });
+    ensureReady().then(() => {
+      cleanup();
+      resolve();
+    }, (error) => {
+      cleanup();
+      reject(error);
+    });
+  });
+}
+
+function selectedSetAbortError(): Error & { code: "MODULE_ABORTED" } {
+  return Object.assign(new Error("Module request was cancelled before dispatch."), { code: "MODULE_ABORTED" as const });
+}
+
+function selectedSetTimeoutError(): Error & { code: "MODULE_TIMEOUT" } {
+  return Object.assign(new Error("Module operation budget expired before dispatch."), { code: "MODULE_TIMEOUT" as const });
+}
+
+function remapSelectedSetTimeout(error: unknown, readOnly: boolean): Error & { code: "MODULE_TIMEOUT"; outcome?: "result_unknown" } {
+  const timeout = selectedSetTimeoutError();
+  if (!readOnly && error instanceof Error && (error as { outcome?: unknown }).outcome === "result_unknown") {
+    Object.assign(timeout, { outcome: "result_unknown" as const });
+  }
+  return timeout;
 }
 
 function validateExternalPort(slot: "modelProvider" | "tools" | "context", binding: ExternalModuleBinding,

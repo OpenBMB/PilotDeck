@@ -27,7 +27,11 @@ for (const code of ["AGENT_LOOP_RESULT_UNKNOWN", "RESULT_UNKNOWN"]) {
       for await (const event of handle.submit({ type: "text", text: "input" }, { turnId: "t" })) {
         events.push(event);
       }
-    }, error => error === unknown);
+    }, error => {
+      assert.equal((error as { code?: string }).code, "AGENT_LOOP_RESULT_UNKNOWN");
+      assert.equal((error as Error).cause, unknown);
+      return true;
+    });
     assert.equal(loopCalls, 0);
     assert.equal(events.some(event => event.type === "turn_completed"), false);
     assert.equal(writer.entries.some(entry => entry.type === "turn_result"), false);

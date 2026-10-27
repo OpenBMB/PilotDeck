@@ -4,6 +4,15 @@ import { isDeepStrictEqual } from "node:util";
 import { invocationLogPath, resolveInvocationStorageConfig, type InvocationStorageConfig, type InvocationLogRecord } from "../../../storage/invocationStorage.js";
 import { RuntimeObservation, isRuntimeRecord, type RuntimeObservationSink, type RuntimeRecord } from "./RuntimeObservation.js";
 import { validateModuleAssembly, type ModuleAssemblyRecord } from "../../../composition/moduleAssembly.js";
+import { normalizeMessagesWithSources } from "../../loop/model/modelRequestAssembly.js";
+import type { CanonicalMessage, CanonicalModelRequest, ProviderConfig } from "../../../model/protocol/canonical.js";
+import { buildModelRequest } from "../../../model/request/buildModelRequest.js";
+import { sanitizeProviderBody } from "../../../model/request/sanitizeProviderBody.js";
+import { DefaultContextRuntime } from "../../../context/DefaultContextRuntime.js";
+import { readNativeContextPreparation } from "../../../context/ContextRuntime.js";
+import type { ContextPrepareInput } from "../../../context/protocol/types.js";
+import type { RuntimeContextSurface } from "../../../context/RuntimeContextSurface.js";
+import { isEntityChange, type EntitySourceScope, type RuntimeEntitySource } from "./EntityTracking.js";
 
 export type TraceContentMode = "correlation" | "snapshot";
 export interface TraceScope { workspaceId: string; sessionId: string; turnId: string }
@@ -13,6 +22,88 @@ export interface TraceQuery {
   modelCall?: string;
   messageId?: string;
   workspaceId?: string;
+}
+
+/** Read original retained runtime facts; no transcript-derived replacement IDs. */
+export function createRuntimeTraceEntitySource(options: {
+  scope: EntitySourceScope;
+  workspaceId: string;
+  config?: InvocationStorageConfig;
+}): RuntimeEntitySource {
+  const scope = Object.freeze({ ...options.scope });
+  if (!scope.projectId.trim() || !scope.sessionId.trim() || !options.workspaceId.trim()) throw new Error("Trace entity source requires a bound scope");
+  const id = `runtime-trace:${JSON.stringify([options.workspaceId, scope])}`;
+  return Object.freeze({ id, publicId: "runtime-trace", scope, entityTypes: Object.freeze(["*"]), async read(request) {
+    if (!isDeepStrictEqual(request.scope, scope)) throw new Error("Trace entity source scope mismatch");
+    if (!Number.isSafeInteger(request.limit) || request.limit < 1 || request.limit > 1000) throw new Error("Invalid trace entity page limit");
+    const trace = await queryRuntimeTrace(options.config, { workspaceId: options.workspaceId, sessionId: scope.sessionId });
+    const reasons = new Set<string>();
+    const entities = trace.records.filter(record => {
+      if (!("entityChange" in record.data)) return false;
+      if (!isEntityChange(record.data.entityChange)) { reasons.add("trace_entity_mapping_invalid"); return false; }
+      if (record.correlation.projectId !== scope.projectId
+        || (scope.actorId !== undefined && record.correlation.actorId !== scope.actorId)) {
+        reasons.add("trace_entity_scope_mismatch"); return false;
+      }
+      if (["incomplete", "unavailable"].includes(String(record.data.completeness))) {
+        reasons.add("entity_source_incomplete");
+        if (Array.isArray(record.data.reasons)) for (const reason of record.data.reasons) {
+          if (typeof reason === "string") reasons.add(reason);
+        }
+      }
+      return true;
+    });
+    for (const reason of trace.reasons) {
+      // Request reconstruction is independent of retained entity-envelope
+      // integrity; source gaps and conflicts still invalidate historical reads.
+      if (/^(?:trace_|sequence_|producer_|event_|collector_|storage_|invalid_observation_batch|sink_loss|unsupported_producer|unknown_trace_entry|invalid_trace_entry)/.test(reason)) reasons.add(reason);
+    }
+    reasons.add("runtime_entity_producer_coverage_unavailable");
+    if (!entities.length) reasons.add("runtime_entity_history_unavailable");
+    const binding = JSON.stringify([id, request.entityType ?? null, request.entityId ?? null, request.operationId ?? null, request.limit]);
+    const key = (record: RuntimeRecord) => JSON.stringify([record.eventId, record.producerId, record.producerSequence]);
+    type Watermark = { producer: string; through: number; count: number; first: string; last: string };
+    const watermarks = (records: RuntimeRecord[]): Watermark[] => {
+      const groups = new Map<string, RuntimeRecord[]>();
+      for (const record of records) {
+        const group = groups.get(record.producerId) ?? [];
+        group.push(record); groups.set(record.producerId, group);
+      }
+      return [...groups].map(([producer, group]) => ({ producer, through: group.at(-1)!.producerSequence,
+        count: group.length, first: key(group[0]!), last: key(group.at(-1)!) }));
+    };
+    let cursor: { version: number; binding: string; retained: Watermark[]; after: string } | undefined;
+    if (request.cursor !== undefined) {
+      cursor = JSON.parse(Buffer.from(request.cursor, "base64url").toString("utf8"));
+      if (!cursor || cursor.version !== 2 || cursor.binding !== binding || typeof cursor.after !== "string"
+        || !Array.isArray(cursor.retained) || !cursor.retained.length
+        || !cursor.retained.every(value => value && typeof value.producer === "string"
+          && Number.isSafeInteger(value.through) && value.through >= 1 && Number.isSafeInteger(value.count)
+          && value.count >= 1 && typeof value.first === "string" && typeof value.last === "string")
+        || new Set(cursor.retained.map(value => value.producer)).size !== cursor.retained.length) throw new Error("Invalid trace entity cursor");
+    }
+    // Freeze producer ranges, including producers that sort before the last
+    // page. Appends cannot move the frozen selection or enlarge the cursor per event.
+    const retained = cursor?.retained ?? watermarks(entities);
+    const bounds = new Map(retained.map(value => [value.producer, value.through]));
+    const frozen = entities.filter(record => record.producerSequence <= (bounds.get(record.producerId) ?? -1));
+    if (!isDeepStrictEqual(watermarks(frozen), retained)) return { schemaVersion: 1 as const, durability: "durable" as const,
+      completeness: "incomplete" as const, reasons: [...reasons, "trace_entity_cursor_history_lost"], records: [] };
+    const selected = frozen.filter(record => {
+      const change = record.data.entityChange as unknown as import("./EntityTracking.js").EntityChange;
+      return (!request.entityType || change.entity.type === request.entityType)
+        && (!request.entityId || change.entity.id === request.entityId)
+        && (!request.operationId || record.correlation.operationId === request.operationId);
+    });
+    const previous = cursor ? selected.findIndex(record => key(record) === cursor.after) : -1;
+    if (cursor && previous < 0) throw new Error("Invalid trace entity cursor anchor");
+    const after = previous + 1;
+    const page = selected.slice(after, after + request.limit);
+    return { schemaVersion: 1 as const, durability: "durable" as const,
+      completeness: entities.length ? "incomplete" as const : "unavailable" as const, reasons: [...reasons], records: page,
+      ...(selected.length > after + page.length ? { nextCursor: Buffer.from(JSON.stringify({ version: 2, binding, retained,
+        after: key(page.at(-1)!) })).toString("base64url") } : {}) };
+  } } satisfies RuntimeEntitySource);
 }
 
 /** Host assembly versions describe these local sources, not stored trace schemas. */
@@ -248,6 +339,12 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
         try {
           const value = JSON.parse(line);
           if (value.type === "record" && isRuntimeRecord(value.record) && ["snapshot", "correlation"].includes(value.mode)) {
+            if (value.record.correlation.workspaceId !== query.workspaceId
+              || value.record.correlation.sessionId !== query.sessionId
+              || `${encodeURIComponent(value.record.correlation.turnId ?? "")}.jsonl` !== file) {
+              fileReasons.push("trace_scope_mismatch");
+              continue;
+            }
             fileRecords.push(value.record); fileModes.add(value.mode);
           }
           else if (value.type === "integrity" && (value.storageFailed || value.gaps?.length)) {
@@ -332,12 +429,21 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     } catch (error) { reportTraceFailure("provider-log-read", error); if (!missing(error)) reasons.push("provider_log_read_failed"); }
   }
   const matchesAttempt = (record: RuntimeRecord, log: InvocationLogRecord) =>
-    log.requestLogId === record.data.requestLogId && log.requestId === record.correlation.requestId
+    validAttemptIdentity(record) && log.workspaceId === record.correlation.workspaceId
+    && log.requestLogId === record.data.requestLogId && log.requestId === record.correlation.requestId
     && log.attempt === record.correlation.attempt
     && log.logicalCallId === (record.correlation.logicalCallId ?? record.data.logicalCallId)
     && (record.data.provider === undefined || log.provider === record.data.provider)
     && (record.data.model === undefined || log.model === record.data.model)
     && log.sessionId === record.correlation.sessionId && log.turnId === record.correlation.turnId;
+  for (const ref of providerRefs) {
+    if (!validAttemptIdentity(ref)) reasons.push("provider_attempt_identity_invalid");
+    const audits = providerLogs.filter(log => matchesAttempt(ref, log));
+    if (audits.some(log => !isDeepStrictEqual(log, audits[0]))) reasons.push("provider_attempt_audit_conflict");
+    if (providerRefs.filter(other => other.data.requestLogId === ref.data.requestLogId
+      && other.correlation.requestId === ref.correlation.requestId
+      && other.correlation.attempt === ref.correlation.attempt).length > 1) reasons.push("provider_attempt_duplicate");
+  }
   const providerAvailable = providerRefs.length > 0 && providerRefs.every(record => providerLogs.some(log =>
     matchesAttempt(record, log) && validJson(log.requestBody)
     && log.requestBytes === Buffer.byteLength(log.requestBody, "utf8")));
@@ -350,6 +456,13 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     if (typeof canonical.data.contextId !== "string" || !canonical.data.contextId
       || !Number.isSafeInteger(canonical.data.revision) || Number(canonical.data.revision) < 0) reasons.push("canonical_context_missing");
     const callId = canonical.correlation.logicalCallId ?? canonical.data.logicalCallId;
+    if (typeof callId !== "string" || !callId
+      || canonicals.filter(record => (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId).length !== 1) {
+      reasons.push("canonical_identity_conflict");
+    }
+    if (canonical.correlation.contextId !== canonical.data.contextId
+      || canonical.correlation.contextRevision !== canonical.data.revision
+      || (canonical.data.logicalCallId !== undefined && canonical.data.logicalCallId !== callId)) reasons.push("canonical_identity_conflict");
     if (!providerRefs.some(record => (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId)) reasons.push("provider_attempt_missing");
     const mapping = object(canonical.data.sourceMapping);
     if (mapping.status !== "complete") reasons.push("canonical_source_mapping_unavailable");
@@ -357,9 +470,15 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     const transformations = result.filter(record => record.name === "request.transformed"
       && (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId
       && !["provider-encoding", "provider-media"].includes(String(record.data.transformation)));
+    const contextTransformation = transformations.find(record => record.data.transformation === "context-preparation");
+    const nativeContextValid = contextTransformation?.data.nativePreparation !== undefined
+      && isDeepStrictEqual(object(contextTransformation.data.nativePreparation).request, contextTransformation.data.request)
+      && await validateNativeContext(object(contextTransformation.data.nativePreparation));
     const requiredStages = ["normalize-assistant", "context-preparation", "request-policy-and-media", "model-preparation"];
-    for (const stage of requiredStages) if (!transformations.some(record => record.data.transformation === stage)) {
-      reasons.push(`request_transform_missing:${stage}`);
+    for (const stage of [...requiredStages, "request-built-plugins", "request-routed-plugins"]) {
+      const count = transformations.filter(record => record.data.transformation === stage).length;
+      if (!count && requiredStages.includes(stage)) reasons.push(`request_transform_missing:${stage}`);
+      if (count > 1) reasons.push(`request_transform_duplicate:${stage}`);
     }
     if (Array.isArray(mapping.reasons) && mapping.reasons.includes("plugin_output_mapping_unavailable")) {
       for (const stage of ["request-built-plugins", "request-routed-plugins"]) {
@@ -369,14 +488,22 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     // Producer sequence establishes stage order; wall-clock time cannot establish causality.
     const ordered = transformations.filter(record => record.producerId === canonical.producerId)
       .sort((a, b) => a.producerSequence - b.producerSequence);
+    const stageOrder = ["normalize-assistant", "prepare-input", "request-policy-prepare", "context-preparation",
+      "request-policy-finalize", "request-policy-and-media", "request-built-plugins", "model-preparation",
+      "request-routed-plugins", "output-cap-adjustment"];
     let previousStage = -1;
     for (const transformation of transformations) {
       const stage = String(transformation.data.transformation);
+      if (!stageOrder.includes(stage)) reasons.push(`request_transform_unknown:${stage}`);
       if ((transformation.data.contextId ?? transformation.correlation.contextId) !== canonical.data.contextId
-        || (transformation.data.revision ?? transformation.correlation.contextRevision) !== canonical.data.revision) reasons.push(`request_transform_context_mismatch:${stage}`);
-      if (transformation.data.mapping !== "complete") reasons.push(`request_transform_mapping_unavailable:${stage}`);
+        || (transformation.data.revision ?? transformation.correlation.contextRevision) !== canonical.data.revision
+        || transformation.correlation.contextId !== canonical.data.contextId
+        || transformation.correlation.contextRevision !== canonical.data.revision
+        || (transformation.data.logicalCallId !== undefined && transformation.data.logicalCallId !== callId)) reasons.push(`request_transform_context_mismatch:${stage}`);
+      if (transformation.data.mapping !== "complete" && !(stage === "context-preparation" && nativeContextValid)) reasons.push(`request_transform_mapping_unavailable:${stage}`);
       if (Array.isArray(transformation.data.reasons)) reasons.push(...transformation.data.reasons
-        .filter((reason): reason is string => typeof reason === "string"));
+        .filter((reason): reason is string => typeof reason === "string"
+          && !(stage === "context-preparation" && nativeContextValid && reason === "context_preparation_native_evidence_requires_query_validation")));
       const request = object(transformation.data.request);
       if (request.input === undefined || request.output === undefined) reasons.push(`request_transform_snapshot_missing:${stage}`);
       if (transformation.producerId !== canonical.producerId || transformation.producerSequence >= canonical.producerSequence) {
@@ -384,12 +511,12 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
       }
     }
     for (const [index, transformation] of ordered.entries()) {
-      const stageIndex = requiredStages.indexOf(String(transformation.data.transformation));
+      const stageIndex = stageOrder.indexOf(String(transformation.data.transformation));
       if (stageIndex >= 0) {
         if (stageIndex <= previousStage) reasons.push("request_transform_order_invalid");
         previousStage = stageIndex;
       }
-      if (index && transformation.data.mapping === "complete" && ordered[index - 1].data.mapping === "complete"
+      if (index
         && !isDeepStrictEqual(object(ordered[index - 1].data.request).output, object(transformation.data.request).input)) {
         reasons.push("request_transform_chain_broken");
       }
@@ -407,6 +534,35 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
     if (ordered.length && !isDeepStrictEqual(object(ordered.at(-1)!.data.request).output, canonical.data.request)) {
       reasons.push("request_transform_canonical_mismatch");
     }
+    const contextStage = transformations.find(record => record.data.transformation === "context-preparation");
+    if (contextStage) {
+      const prior = ordered[ordered.indexOf(contextStage) - 1];
+      const nativeContexts = result.filter(record => record.name === "context.prepared"
+        && record.producerId === contextStage.producerId
+        && record.producerSequence < contextStage.producerSequence
+        && (!prior || record.producerSequence > prior.producerSequence));
+      for (const native of nativeContexts) {
+        if (native.data.inputBoundary !== "context-prepare-input" || native.data.outputBoundary !== "model-context"
+          || !isDeepStrictEqual(native.data.request, contextStage.data.request)) reasons.push("native_context_boundary_mismatch");
+        if (native.data.mapping !== "complete") reasons.push("native_context_attribution_unavailable");
+        if (Array.isArray(native.data.reasons)) reasons.push(...native.data.reasons.filter((reason): reason is string => typeof reason === "string"));
+      }
+      // An adjacent snapshot is useful evidence, but only the builder can bind
+      // the original returned object's companion to this exact logical call.
+      const companion = object(contextStage.data.nativePreparation);
+      if (contextStage.data.nativePreparation !== undefined) {
+        if (!isDeepStrictEqual(companion.request, contextStage.data.request)
+          || companion.inputBoundary !== "context-prepare-input" || companion.outputBoundary !== "model-context"
+          || !["DefaultContextRuntime.prepareForModel/v1", "createDurableContextRuntime.prepareForModel/v1"].includes(String(companion.producer))) {
+          reasons.push("native_context_companion_invalid");
+        }
+        if (companion.mapping !== "complete") reasons.push("native_context_attribution_unavailable");
+        if (Array.isArray(companion.reasons)) reasons.push(...companion.reasons.filter((reason): reason is string => typeof reason === "string"));
+        // Full native Context rule replay is separate from checking that the
+        // companion is bound to the original result and exact stage boundary.
+        if (!nativeContextValid) reasons.push("native_context_rule_unverified");
+      } else if (nativeContexts.length) reasons.push("native_context_companion_unbound");
+    }
     for (const ref of providerRefs.filter(record => (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId)) {
       const encoded = result.filter(record => record.name === "request.transformed" && record.data.transformation === "provider-encoding"
         && record.data.requestLogId === ref.data.requestLogId && record.correlation.requestId === ref.correlation.requestId
@@ -414,9 +570,20 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
         && (record.correlation.logicalCallId ?? record.data.logicalCallId) === callId);
       if (encoded.length !== 1) reasons.push("provider_encoding_snapshot_missing");
       const encoding = encoded[0];
-      if (!encoding || encoding.data.mapping !== "complete") reasons.push("provider_encoding_mapping_unavailable");
+      if (encoding && (!validAttemptIdentity(encoding)
+        || encoding.correlation.contextId !== canonical.data.contextId
+        || encoding.correlation.contextRevision !== canonical.data.revision)) reasons.push("provider_encoding_identity_invalid");
       if (!encoding) continue;
-      if (Array.isArray(encoding.data.reasons)) reasons.push(...encoding.data.reasons.filter((reason): reason is string => typeof reason === "string"));
+      const nativeEncodingValid = encoding.data.nativeEncoding !== undefined && validateNativeEncoding(encoding.data);
+      const nativeInputPaths = object(encoding.data.nativeEncoding).inputPaths;
+      if (Array.isArray(nativeInputPaths) && !isDeepStrictEqual(nativeInputPaths,
+        Object.keys(object(object(encoding.data.request).input)).map(key => `/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`))) {
+        reasons.push("provider_encoding_native_references_unavailable");
+      }
+      if (encoding.data.mapping !== "complete" && !nativeEncodingValid) reasons.push("provider_encoding_mapping_unavailable");
+      if (encoding.data.nativeEncoding !== undefined && !nativeEncodingValid) reasons.push("provider_encoding_attribution_unverified");
+      if (Array.isArray(encoding.data.reasons)) reasons.push(...encoding.data.reasons.filter((reason): reason is string => typeof reason === "string"
+        && !(nativeEncodingValid && reason === "provider_encoding_native_evidence_requires_query_validation")));
       const encodedRequest = object(encoding.data.request);
       if (!isDeepStrictEqual(encodedRequest.input, canonical.data.request)) reasons.push("provider_encoding_canonical_mismatch");
       const log = providerLogs.find(log => matchesAttempt(ref, log));
@@ -468,6 +635,17 @@ export async function queryRuntimeTrace(config: InvocationStorageConfig | undefi
           const ref = object(message);
           return { messageId: ref.messageId, version: ref.version };
         })))) reasons.push(`canonical_context_mismatch:${contextId}`);
+      const normalize = result.find(record => record.name === "request.transformed" && record.data.transformation === "normalize-assistant"
+        && (record.correlation.logicalCallId ?? record.data.logicalCallId) === (canonical.correlation.logicalCallId ?? canonical.data.logicalCallId));
+      if (normalize?.data.mapping === "complete" && hasMessageValues(messages)) {
+        const original = (messages as Array<{ messageId: string; version: number; value: CanonicalMessage }>);
+        const normalized = normalizeMessagesWithSources(original.map(message => message.value));
+        const expectedSources = normalized.sources.map((indices, outputIndex) => ({ outputIndex,
+          sources: indices.map(index => ({ messageId: original[index].messageId, version: original[index].version })) }));
+        if (!isDeepStrictEqual(object(normalize.data.request).input, original.map(message => message.value))
+          || !isDeepStrictEqual(object(normalize.data.request).output, normalized.messages)
+          || !isDeepStrictEqual(normalize.data.sources, expectedSources)) reasons.push("request_transform_sources_invalid:normalize-assistant");
+      }
     }
   }
   if (!modes.size || !all.length) reasons.push("trace_missing");
@@ -487,6 +665,117 @@ function matchesTarget(record: RuntimeRecord, query: TraceQuery): boolean {
   return (!query.modelCall || record.correlation.logicalCallId === query.modelCall
     || record.correlation.modelInvocationId === query.modelCall || record.data.logicalCallId === query.modelCall)
     && (!query.messageId || containsMessage(record.data, query.messageId));
+}
+
+function validAttemptIdentity(record: RuntimeRecord): boolean {
+  return [record.data.requestLogId, record.correlation.requestId,
+    record.correlation.logicalCallId ?? record.data.logicalCallId].every(value => typeof value === "string" && value.length > 0)
+    && Number.isSafeInteger(record.correlation.attempt) && Number(record.correlation.attempt) >= 1;
+}
+
+async function validateNativeContext(evidence: Record<string, unknown>, depth = 0): Promise<boolean> {
+  if (depth > 1 || evidence.mapping !== "complete" || !Array.isArray(evidence.reasons) || evidence.reasons.length
+    || evidence.inputBoundary !== "context-prepare-input" || evidence.outputBoundary !== "model-context"
+    || !isDeepStrictEqual(evidence.localExecutionControlsExcluded, ["abortSignal"])) return false;
+  const request = object(evidence.request);
+  const input = object(request.input);
+  const snapshots = object(evidence.snapshots);
+  const durable = evidence.producer === "createDurableContextRuntime.prepareForModel/v1";
+  const rule = durable ? "durable-context-admission-step-and-materialization/v1" : "DefaultContextRuntime.prepareForModel/v1";
+  if (evidence.producer !== (durable ? "createDurableContextRuntime.prepareForModel/v1" : rule)
+    || !isDeepStrictEqual(evidence.edges, [{ outputPath: "", relation: "transform", rule,
+      sources: [{ kind: "input", path: "" }, { kind: "producer", path: "/snapshots" }] }])) return false;
+  if (durable) {
+    const delegate = object(snapshots.delegate);
+    if (!await validateNativeContext(delegate, depth + 1)) return false;
+    const delegatedRequest = object(delegate.request);
+    const delegatedOutput = object(delegatedRequest.output);
+    if (!isDeepStrictEqual(delegatedRequest.input, jsonSnapshot({ ...input, stepId: snapshots.admissionStep }))) return false;
+    return isDeepStrictEqual(request.output, jsonSnapshot({ ...delegatedOutput, materialization: {
+      ...object(delegatedOutput.materialization), stepId: object(delegatedOutput.materialization).stepId ?? snapshots.admissionStep,
+    } }));
+  }
+  const config = object(snapshots.promptConfig);
+  const cacheOutput = object(object(snapshots.cache).output);
+  // A cold replay cannot invent prior date/cache state or opaque upstreams.
+  if (config.platform !== process.platform || config.node !== process.version
+    || !Number.isFinite(config.promptTimestamp) || !isDeepStrictEqual(snapshots.dateUpdates, [])
+    || snapshots.contributions !== null || snapshots.memory !== undefined
+    || (cacheOutput.generation !== undefined && cacheOutput.generation !== 1)
+    || !["system_prompt", "user_message"].includes(String(config.runtimeContextSurface))) return false;
+  const runtime = new DefaultContextRuntime({
+    now: () => new Date(Number(config.promptTimestamp)),
+    runtimeContextSurface: config.runtimeContextSurface as RuntimeContextSurface,
+    includeExtensionsWithCustomSystemPrompt: config.includeExtensionsWithCustomSystemPrompt === true,
+    ...(snapshots.instructions !== undefined ? { instructionDiscovery: {
+      discover: async () => structuredClone(snapshots.instructions),
+    } as NonNullable<ConstructorParameters<typeof DefaultContextRuntime>[0]>["instructionDiscovery"] } : {}),
+  });
+  try {
+    const replayed = await runtime.prepareForModel({ ...input, previewOnly: true } as ContextPrepareInput);
+    const replayEvidence = readNativeContextPreparation(replayed);
+    return replayEvidence?.mapping === "complete"
+      && isDeepStrictEqual(jsonSnapshot(replayed), request.output)
+      && isDeepStrictEqual(jsonSnapshot(replayEvidence.snapshots), snapshots);
+  } catch (error) { reportTraceFailure("native-context-validate", error); return false; }
+  finally { runtime.dispose(); }
+}
+
+function jsonSnapshot(value: unknown): unknown {
+  return JSON.parse(JSON.stringify(value));
+}
+
+function validateNativeEncoding(data: Record<string, unknown>): boolean {
+  try {
+    const evidence = object(data.nativeEncoding);
+    const config = object(evidence.configSnapshot);
+    const request = object(data.request);
+    const input = object(request.input);
+    const output = object(request.output);
+    if (evidence.producer !== "streamModel.beginInvocation/v1" || evidence.status !== "complete"
+      || evidence.rule !== "buildModelRequest+extraBody+sanitizeProviderBody+JSON.stringify/v1"
+      || !["openai", "anthropic", "openai-responses"].includes(String(config.protocol))
+      || config.protocol !== data.protocol || config.providerId !== input.provider || data.provider !== input.provider
+      || data.model !== input.model || typeof config.url !== "string"
+      || data.inputBoundary !== "canonical-request" || data.outputBoundary !== "http-request-body"
+      || evidence.boundary !== data.outputBoundary) return false;
+    const provider = { id: config.providerId, protocol: config.protocol, url: config.url,
+      apiKey: "", headers: {}, speedMapping: config.speedMapping, extraBody: config.extraBody,
+      models: { [String(input.model)]: config.model } } as ProviderConfig;
+    const built = buildModelRequest(input as CanonicalModelRequest, { providers: { [provider.id]: provider } });
+    const expected = JSON.parse(JSON.stringify(sanitizeProviderBody({ ...built, ...provider.extraBody })));
+    if (!isDeepStrictEqual(expected, output)) return false;
+    const pointer = (key: string) => key.replace(/~/g, "~0").replace(/\//g, "~1");
+    const fields: Record<string, string[]> = {
+      model: ["model"], messages: ["messages", "systemPrompt", "cachePlan", "cacheBreakpoints"],
+      input: ["messages"], system: ["systemPrompt", "cachePlan", "cacheBreakpoints"], instructions: ["systemPrompt"],
+      tools: ["tools", "outputSchema", "cachePlan"], tool_choice: ["toolChoice", "outputSchema"],
+      max_tokens: ["maxOutputTokens"], max_output_tokens: ["maxOutputTokens"], stream: ["stream"], metadata: ["metadata"],
+      response_format: ["outputSchema"], text: ["outputSchema"], service_tier: ["speed"], speed: ["speed"],
+      reasoning: ["thinking"], reasoning_effort: ["thinking"], thinking: ["thinking"], reasoning_split: ["thinking"],
+      output_config: ["thinking"], store: [],
+    };
+    const overridden = (key: string) => Object.prototype.hasOwnProperty.call(provider.extraBody ?? {}, key);
+    // Unknown native output fields need a reviewed attribution rule, even if
+    // replay happens to reproduce their value.
+    if (Object.keys(output).some(key => !overridden(key) && !Object.prototype.hasOwnProperty.call(fields, key))) return false;
+    const edges = Object.keys(output).map(key => ({ outputPath: `/${pointer(key)}`, relation: "transform",
+      rule: overridden(key) ? "provider.extraBody-top-level-override+sanitize/v1" : `${provider.protocol}-native-request-encoder/v1`,
+      sources: overridden(key) ? [{ kind: "config", path: `/extraBody/${pointer(key)}` }]
+        : [...fields[key].filter(name => Object.prototype.hasOwnProperty.call(input, name)).map(name => ({ kind: "input", path: `/${pointer(name)}` })),
+          { kind: "config", path: "" }],
+    }));
+    const extra = provider.extraBody ?? {};
+    const removed = [
+      ...(Object.prototype.hasOwnProperty.call(extra, "temperature") ? ["/extraBody/temperature"] : []),
+      ...(Object.prototype.hasOwnProperty.call(object(extra.generationConfig), "temperature") ? ["/extraBody/generationConfig/temperature"] : []),
+    ];
+    return isDeepStrictEqual(evidence.edges, edges)
+      && isDeepStrictEqual(evidence.removedConfigPaths, removed)
+      && isDeepStrictEqual(evidence.inputPaths, Object.keys(input).map(key => `/${pointer(key)}`))
+      && isDeepStrictEqual(evidence.omittedInputPaths, Object.keys(input).filter(key => !Object.keys(output)
+        .some(outputKey => !overridden(outputKey) && (fields[outputKey] ?? []).includes(key))).map(key => `/${pointer(key)}`));
+  } catch (error) { reportTraceFailure("native-encoding-validate", error); return false; }
 }
 
 function hasMessageValues(value: unknown): boolean {

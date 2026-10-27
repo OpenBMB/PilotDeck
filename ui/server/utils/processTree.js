@@ -163,24 +163,39 @@ export function runManagedCommand(command, args, {
       shell: process.platform === 'win32', windowsHide: true,
     });
     let finishing = false;
-    const finish = async (failure) => {
+    let progressRetired = false;
+    let progressFailed = false;
+    let progressFailure;
+    const finish = async (failure, failed = Boolean(failure)) => {
       if (finishing) return;
       finishing = true;
       clearTimeout(timer);
       try {
         if (child.pid) await stop(child);
-        if (failure) reject(failure); else resolve();
+        if (progressFailed) reject(progressFailure);
+        else if (failed) reject(failure); else resolve();
       } catch (error) {
       logUiServerCatch("ui.ui/server/utils/processTree.js:169", error); reject(error); }
       finally {
+        progressRetired = true;
         child.stdout.destroy(); child.stderr.destroy(); child.unref();
       }
     };
     // Independent from 'close': a grandchild holding stdout open must not keep
     // the update promise (and its lock) pending after the timeout.
     const timer = setTimeout(() => void finish(Object.assign(new Error(`${command} timed out.`), { reason: 'buildTimedOut' })), timeoutMs);
-    child.stdout.on('data', data => progress(data.toString()));
-    child.stderr.on('data', data => progress(data.toString()));
+    const reportProgress = data => {
+      if (progressRetired) return;
+      try { progress(data.toString()); }
+      catch (error) {
+        progressRetired = true;
+        progressFailed = true;
+        progressFailure = error;
+        void finish(error, true);
+      }
+    };
+    child.stdout.on('data', reportProgress);
+    child.stderr.on('data', reportProgress);
     child.once('error', error => void finish(error));
     child.once('managed-exit', (code, _signal, startupError) => void finish(code === 0 ? null : Object.assign(new Error(startupError || `${command} failed (${code}).`), { reason: startupError ? 'processStartFailed' : 'buildFailed' })));
   });

@@ -378,7 +378,8 @@ export async function startA2AServer(options: Options) {
           const view = await get(params.id); const running = active.get(view.binding.taskId);
           if (!running && view.wait && !view.wait.consumed && !terminal.has((view.task.status as Record<string, unknown>).state as string)) {
             await options.facts.append({ binding: view.binding, eventId: randomUUID(),
-              event: { kind: "status", status: { state: "TASK_STATE_CANCELED", timestamp: new Date().toISOString() } } });
+              event: { kind: "status", expectedWaitId: view.wait.wait.waitId,
+                status: { state: "TASK_STATE_CANCELED", timestamp: new Date().toISOString() } } });
             result = (await get(params.id)).task;
           } else {
           if (!running || terminal.has((view.task.status as Record<string, unknown>).state as string)) throw rpcError(-32002, "Task is not cancelable");

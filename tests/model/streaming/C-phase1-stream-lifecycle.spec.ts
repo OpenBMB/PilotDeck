@@ -416,8 +416,8 @@ for (const protocol of ["openai", "google"] as const) {
     await assert.rejects(iterator.next(), error => error === cancellation);
     assert.equal(sends, 0);
     assert.deepEqual(accounting, [[]]);
-    // Both paths stage preparation before yielding; Google closes that audit in finally.
-    const terminals = protocol === "google" ? 1 : 0;
+    // Both paths close the staged preparation even when cancellation prevents a send.
+    const terminals = 1;
     assert.equal(log.staged.length, 1);
     assert.equal(log.staged[0]?.responseComplete, false);
     assert.equal(log.appended.length, terminals);

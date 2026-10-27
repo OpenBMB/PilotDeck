@@ -20,6 +20,7 @@ test("Gateway releases an uploaded artifact lease only after its agent turn sett
   const router = new SessionRouter({
     idleSweepIntervalMs: 0,
     createSession: () => ({
+      sessionId: "session-1",
       async *submit(input: AgentInput, options: AgentSubmitOptions = {}) {
         capturedInput = input;
         releasesWhenSessionStarted = releases;
@@ -54,6 +55,7 @@ test("Gateway releases an uploaded artifact lease only after its agent turn sett
       },
     } as unknown as AgentSession),
   });
+  t.after(() => router.shutdown());
   const gateway = new InProcessGateway(router, {
     async resolveUploadedAttachments() {
       return {

@@ -80,6 +80,7 @@ export function createUpdateController(options: {
   let cancelled = false;
   let cancellationToken: { cancel: () => void } | undefined;
   let installFailed = false;
+  let recoveryTask: Promise<void> | null = null;
   let resumeWaiting: (() => void) | undefined;
   let speedSample: { transferred: number; time: number } | undefined;
   const status = () => ({ ...state });
@@ -103,12 +104,14 @@ export function createUpdateController(options: {
       bytesPerSecond: Number.isFinite(speed) ? Math.max(0, speed) : 0,
     };
   });
-  const recover = async () => {
+  const recover = () => {
+    if (recoveryTask) return recoveryTask;
     installFailed = true;
     state = { ...state, state: "recovering", reason: "installFailed" };
-    try { await options.recoverRuntime(); }
-    catch (caughtError) { logDesktopCatch("warn", "updates.recover.catch108", caughtError);  /* The user must restart the client if runtime recovery also fails. */ }
-    finally { state = { ...state, state: "failed", reason: "installFailed" }; }
+    recoveryTask = Promise.resolve().then(() => options.recoverRuntime())
+      .catch((caughtError) => { logDesktopCatch("warn", "updates.recover.catch108", caughtError); })
+      .finally(() => { state = { ...state, state: "failed", reason: "installFailed" }; });
+    return recoveryTask;
   };
   updater.on("error", error => {
     // Check/download errors also reject their promise. Native installation errors
@@ -185,6 +188,10 @@ export function createUpdateController(options: {
     state = { ...state, state: "installing" };
     try {
       await options.prepareToInstall();
+      if (installFailed) {
+        await recover();
+        return;
+      }
       // On Windows, show the installer, upgrade confirmation, progress/details,
       // and finish-page Run choice. Keep macOS's existing silent relaunch flow.
       updater.quitAndInstall(options.platform !== "win32", options.platform !== "win32");
@@ -232,6 +239,6 @@ export function createUpdateController(options: {
       }
       return status();
     },
-    wait: () => task,
+    wait: () => task ? task.then(() => recoveryTask ?? undefined) : recoveryTask,
   };
 }

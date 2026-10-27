@@ -200,9 +200,9 @@ export class ApiServerChannel implements ChannelAdapter {
       return;
     }
 
-    let body: Record<string, unknown>;
+    let parsedBody: unknown;
     try {
-      body = JSON.parse(bodyText) as Record<string, unknown>;
+      parsedBody = JSON.parse(bodyText);
     } catch (caughtError) {
       logCaughtError("adapters/channel/api-server/ApiServerChannel.ApiServerChannel.handleChatCompletions:202", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
       sendJson(res, 400, createApiServerErrorBody({
@@ -215,6 +215,17 @@ export class ApiServerChannel implements ChannelAdapter {
       return;
     }
 
+    if (!parsedBody || typeof parsedBody !== "object" || Array.isArray(parsedBody)) {
+      sendJson(res, 400, createApiServerErrorBody({
+        event: "api_invalid_request_body",
+        message: "Request body must be a JSON object",
+        code: "invalid_request_body",
+        status: 400,
+        userHint: "Send a JSON object containing chat messages.",
+      }));
+      return;
+    }
+    const body = parsedBody as Record<string, unknown>;
     const messages = body.messages as Array<{ role: string; content: unknown }> | undefined;
     if (!messages || !Array.isArray(messages) || messages.length === 0) {
       sendJson(res, 400, createApiServerErrorBody({
@@ -229,6 +240,16 @@ export class ApiServerChannel implements ChannelAdapter {
 
     const lastMsg = messages[messages.length - 1];
     const userText = normalizeContent(lastMsg?.content);
+    if (userText === undefined) {
+      sendJson(res, 400, createApiServerErrorBody({
+        event: "api_invalid_message_content",
+        message: "Message content must contain text strings",
+        code: "invalid_message_content",
+        status: 400,
+        userHint: "Send text content or text parts with string values.",
+      }));
+      return;
+    }
     if (!userText) {
       sendJson(res, 400, createApiServerErrorBody({
         event: "api_empty_message",
@@ -324,6 +345,10 @@ export class ApiServerChannel implements ChannelAdapter {
         channelKey: "api_server",
         message,
       })) {
+        if (event.type === "error" && event.code === "result_unknown") {
+          res.write(`data: ${JSON.stringify({ error: { code: event.code, message: event.message, type: "server_error" } })}\n\n`);
+          return;
+        }
         if (isVisibleFailureGatewayEvent(event)) {
           hasVisibleFailureStatus = true;
         }
@@ -382,6 +407,11 @@ export class ApiServerChannel implements ChannelAdapter {
         channelKey: "api_server",
         message,
       })) {
+        if (event.type === "error" && event.code === "result_unknown") {
+          clearTimeout(timeout);
+          sendJson(res, 500, { error: { code: event.code, message: event.message, type: "server_error" } });
+          return;
+        }
         if (isVisibleFailureGatewayEvent(event)) {
           hasVisibleFailureStatus = true;
         }
@@ -465,19 +495,26 @@ function parseCorsOrigins(value: unknown): string[] {
   return [];
 }
 
-function normalizeContent(content: unknown): string {
+function normalizeContent(content: unknown): string | undefined {
   if (!content) return "";
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
-    return content
-      .map((item: any) => {
-        if (typeof item === "string") return item;
-        if (item?.type === "text" || item?.type === "input_text") return item.text ?? "";
-        return "";
-      })
-      .filter(Boolean)
-      .join("\n");
+    const text: string[] = [];
+    for (const item of content) {
+      if (typeof item === "string") {
+        if (item) text.push(item);
+      } else if (item && typeof item === "object") {
+        const part = item as Record<string, unknown>;
+        if (part.type === "text" || part.type === "input_text") {
+          if (part.text == null) continue;
+          if (typeof part.text !== "string") return undefined;
+          if (part.text) text.push(part.text);
+        }
+      }
+    }
+    return text.join("\n");
   }
+  if (typeof content === "object") return undefined;
   return String(content);
 }
 

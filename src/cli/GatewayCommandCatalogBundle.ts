@@ -7,7 +7,7 @@ import type {
 } from "../gateway/protocol/types.js";
 
 export type GatewayCommandCatalogLease = {
-  contributions: { commands: readonly ExtensionCommandContribution[] };
+  contributions: { generation?: number; commands: readonly ExtensionCommandContribution[] };
   release(): Promise<void>;
 };
 
@@ -28,6 +28,8 @@ export type GatewayCommandCatalogBundleOptions = {
   resolveRuntime: (projectKey: string) => GatewayCommandCatalogRuntime;
   providers?: Partial<GatewayCommandCatalogProviders>;
   warn?: (message: string, error: unknown) => void;
+  retainBinding?(projectKey: string, runtime: GatewayCommandCatalogRuntime,
+    contributions: GatewayCommandCatalogLease["contributions"]): () => Promise<void>;
 };
 
 /**
@@ -49,20 +51,23 @@ export class GatewayCommandCatalogBundle {
     const runtime = this.options.resolveRuntime(projectKey);
     await runtime.pluginRuntime.refresh();
     const lease = runtime.pluginRuntime.acquireCommandCatalog();
+    let releaseBinding: (() => Promise<void>) | undefined;
     try {
+      releaseBinding = this.options.retainBinding?.(projectKey, runtime, lease.contributions);
       return await this.providers.listCommands(
         { ...input, projectKey },
         this.options.pilotHome,
         lease.contributions.commands,
       );
     } finally {
-      await this.release(lease);
+      await this.release(lease, releaseBinding);
     }
   }
 
-  private async release(lease: GatewayCommandCatalogLease): Promise<void> {
+  private async release(lease: GatewayCommandCatalogLease, releaseBinding?: () => Promise<void>): Promise<void> {
     try {
       await lease.release();
+      await releaseBinding?.();
     } catch (error) {
       // A retired plugin disposer belongs to this short-lived catalog consumer.
       // Preserve the built response but retain the diagnostic for operators.

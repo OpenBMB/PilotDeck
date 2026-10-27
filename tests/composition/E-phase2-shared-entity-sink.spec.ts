@@ -9,7 +9,7 @@ import { RuntimeEntityStore, type EntityChange } from "../../src/agent/runtime/o
 import type { SessionExecutionProvider } from "../../src/sandbox/SessionExecutionProvider.js";
 import type { RuntimeRecord } from "../../src/agent/runtime/observation/RuntimeObservation.js";
 
-const liveSource = "host.unit.invocation+model.attempt+model.stats.producer+model.stats.source+session.commit+session.execution";
+const liveSource = "runtime-live";
 
 for (const failingSink of [false, true]) test(`production C and D share the Gateway entity sink, failingSink=${failingSink}`, async t => {
   const root = await mkdtemp(join(tmpdir(), "E-two-producers-"));

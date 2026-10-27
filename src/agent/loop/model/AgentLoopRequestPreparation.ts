@@ -96,6 +96,7 @@ export class AgentLoopRequestPreparation {
     }
 
     if (this.requestMaxOutputTokens !== undefined) {
+      const beforeCap = snapshotCanonicalModelRequest(prepared.request);
       const limits = this.metadata.getModelTokenLimits?.(prepared.provider, prepared.model);
       const candidates = [this.requestMaxOutputTokens, prepared.request.maxOutputTokens,
         prepared.maxOutputTokens, limits?.maxOutputTokens,
@@ -104,6 +105,11 @@ export class AgentLoopRequestPreparation {
       prepared = { ...prepared, request: { ...prepared.request,
         maxOutputTokens: Math.min(...candidates.map(value => Math.floor(value))),
       } };
+      RuntimeObservation.current()?.record("request", "request.transformed", {
+        transformation: "output-cap-adjustment", mapping: "unavailable", reasons: ["output_cap_configuration_mapping_unavailable"],
+        caps: { requested: this.requestMaxOutputTokens, candidates },
+        request: { input: beforeCap, output: prepared.request },
+      }, correlation);
     }
     if (input.execution?.abortSignal?.aborted) return { type: "aborted", messages };
     const current = readLoopContext(input)?.snapshot();
@@ -113,7 +119,9 @@ export class AgentLoopRequestPreparation {
       contextId: current?.contextId, revision: current?.revision, logicalCallId: modelContext.invocationId,
       contextSources: current?.messages.map(({ messageId, version }) => ({ messageId, version })),
       sourceMapping: { status: "unavailable", scope: "context-to-canonical-messages",
-        reasons: ["context_preparation_output_mapping_unavailable", "request_policy_and_media_output_mapping_unavailable",
+        reasons: ["prepare_input_configuration_mapping_unavailable", "request_policy_prepare_output_mapping_unavailable",
+          "context_preparation_output_mapping_unavailable", "request_policy_finalize_output_mapping_unavailable", "request_policy_and_media_output_mapping_unavailable",
+          ...(this.requestMaxOutputTokens === undefined ? [] : ["output_cap_configuration_mapping_unavailable"]),
           "model_preparation_output_mapping_unavailable", ...(plugins ? ["plugin_output_mapping_unavailable"] : [])] },
       provenance: "Context refs are a baseline only; unavailable output mappings prevent exact provenance reconstruction" },
       modelContext.runtimeCorrelation);

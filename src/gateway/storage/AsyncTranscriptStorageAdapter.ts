@@ -392,16 +392,28 @@ export function createGatewayAsyncTranscriptStorageAdapter(
     createSessionStorage: createStorage,
     ...(options.store.list
       ? {
-          listSessions: async (input: GatewayNativeProjectStorageInput & { limit?: number; offset?: number }) => {
+          listSessions: async (input: GatewayNativeProjectStorageInput & { limit?: number; offset?: number; includeInternal?: boolean }) => {
             const records = await options.store.list!({
               projectRoot: input.projectRoot,
               pilotHome: input.pilotHome,
             });
-            const sessions = await Promise.all(records.map(async (record) => {
+            const selected = records.filter(record => input.includeInternal || !/^always-on-(discovery|workspace|report)[:\-]/.test(record.sessionId));
+            const settled = await Promise.allSettled(selected.map(async (record) => {
               const storage = createStorage({ ...input, sessionId: record.sessionId });
-              const readResult = await storage.readTranscript!();
-              return projectSessionInfo(record, readResult);
+              let session: SessionInfo | undefined;
+              const errors: unknown[] = [];
+              try { session = projectSessionInfo(record, await storage.readTranscript!()); }
+              catch (error) { errors.push(error); }
+              try { await storage.dispose(); }
+              catch (error) { errors.push(error); }
+              if (errors.length === 1) throw errors[0];
+              if (errors.length > 1) throw new AggregateError(errors, "Failed to list and release temporary session storage.", { cause: errors[0] });
+              return session;
             }));
+            const failures = settled.filter(result => result.status === "rejected").map(result => result.reason);
+            if (failures.length === 1) throw failures[0];
+            if (failures.length > 1) throw new AggregateError(failures, "Failed to list sessions.", { cause: failures[0] });
+            const sessions = settled.flatMap(result => result.status === "fulfilled" ? [result.value] : []);
             const offset = Math.max(0, input.offset ?? 0);
             const limit = input.limit ?? sessions.length;
             return sessions

@@ -1,13 +1,16 @@
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
 import { loadMcpServerConfig } from "../config/loadMcpServerConfig.js";
 import type { PilotDeckMcpServerSpec } from "../protocol/types.js";
-import { createNativeMcpRuntime, mcpPortAssemblyRecords, assertMcpRuntimePort } from "./McpRuntime.js";
+import { McpRuntime, createNativeMcpRuntime, mcpPortAssemblyRecords, assertMcpRuntimePort, retainMcpToolDefinitionAssociations } from "./McpRuntime.js";
 import type { McpRuntimeFactory, McpRuntimePort } from "./McpRuntimePort.js";
 import { createMcpToolDefinitionsFromRuntime } from "./PluginToToolBridge.js";
 import { parsePluginMcpServers } from "./parsePluginMcpServers.js";
 import { patchProjectScopedMcpSpec } from "./projectMcpSpec.js";
 import { logCatch } from "../../tool/catchLogging.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { randomUUID } from "node:crypto";
+import { validateModuleAssembly, type ModuleAssemblyRecord } from "../../composition/moduleAssembly.js";
+import { combineModuleAssemblyAssociations, readModuleAssemblyAssociation, validateModuleAssemblyAssociation, type ModuleAssemblyAssociation } from "../../cli/ModuleAssemblyAssociation.js";
 
 export type ProjectMcpRuntimeProviderState = "active" | "draining" | "disposed";
 
@@ -31,6 +34,7 @@ type SharedRuntimeEntry = {
   leases: number;
   ready: Promise<void>;
   stopPromise?: Promise<void>;
+  assemblySnapshot?: ModuleAssemblyAssociation;
 };
 
 /**
@@ -48,8 +52,28 @@ export class ProjectMcpRuntimeProvider {
   private disposePromise?: Promise<void>;
   private readonly sharedEntries = new Map<string, SharedRuntimeEntry>();
   private configuredServers?: Record<string, unknown>;
+  private readonly assemblyRecord: ModuleAssemblyRecord;
+  private assemblySnapshot: ModuleAssemblyAssociation;
 
-  constructor(private readonly options: ProjectMcpRuntimeProviderOptions) {}
+  constructor(private readonly options: ProjectMcpRuntimeProviderOptions) {
+    this.assemblyRecord = validateModuleAssembly([{ ...mcpPortAssemblyRecords({ kind: "project", id: options.projectRoot },
+      "ProjectMcpRuntimeProvider")[0]!, moduleId: "project-mcp-provider", instanceId: `project-mcp-provider:${randomUUID()}`,
+      contract: "host.project-mcp-provider", provides: [{ port: "project-mcp-provider", version: "1",
+        methods: ["acquireSharedRuntime", "getPerSessionServerSpecs", "dispose"], capabilities: [] }] }])[0]!;
+    this.assemblySnapshot = validateModuleAssemblyAssociation({ records: [this.assemblyRecord],
+      bindings: [{ value: this, record: this.assemblyRecord }] });
+  }
+
+  getModuleAssemblySnapshot(): ModuleAssemblyAssociation {
+    return this.assemblySnapshot;
+  }
+
+  private refreshAssemblySnapshot(): void {
+    this.assemblySnapshot = combineModuleAssemblyAssociations([
+      { records: [this.assemblyRecord], bindings: [{ value: this, record: this.assemblyRecord }] },
+      ...[...this.sharedEntries.values()].flatMap(entry => entry.assemblySnapshot ? [entry.assemblySnapshot] : []),
+    ]);
+  }
 
   get state(): ProjectMcpRuntimeProviderState {
     return this.state_;
@@ -85,6 +109,11 @@ export class ProjectMcpRuntimeProvider {
 
     const signature = stableServerSignature(servers);
     let entry = this.sharedEntries.get(signature);
+    while (entry?.stopPromise) {
+      await entry.stopPromise;
+      this.assertActive("acquire a shared MCP runtime");
+      entry = this.sharedEntries.get(signature);
+    }
     if (!entry) {
       mcpPortAssemblyRecords({ kind: "project", id: this.options.projectRoot },
         this.options.createRuntime ? "application.mcpRuntimeFactory" : "McpRuntime");
@@ -105,8 +134,8 @@ export class ProjectMcpRuntimeProvider {
         leases: 0,
         ready: Promise.resolve(),
       };
-      entry.ready = this.startEntry(entry);
       this.sharedEntries.set(signature, entry);
+      entry.ready = this.startEntry(entry);
     }
 
     entry.leases += 1;
@@ -129,14 +158,10 @@ export class ProjectMcpRuntimeProvider {
       throw new Error(`Cannot acquire a shared MCP runtime; provider is ${this.state_}.`);
     }
 
-    let released = false;
+    let releasePromise: Promise<void> | undefined;
     return {
       tools: entry.tools,
-      release: async () => {
-        if (released) return;
-        released = true;
-        await this.releaseEntry(entry!);
-      },
+      release: () => releasePromise ??= this.releaseEntry(entry!),
     };
   }
 
@@ -148,6 +173,35 @@ export class ProjectMcpRuntimeProvider {
   }
 
   private async startEntry(entry: SharedRuntimeEntry): Promise<void> {
+    let supplied: ModuleAssemblyAssociation | undefined;
+    let metadataError: unknown;
+    let metadataFailed = false;
+    try {
+      supplied = readModuleAssemblyAssociation(entry.runtime);
+      if (supplied && !supplied.bindings.some(binding => binding.value === entry.runtime)) {
+        throw new TypeError("MCP producer snapshot must bind the original selected runtime.");
+      }
+    } catch (error) {
+      supplied = undefined;
+      metadataError = error;
+      metadataFailed = true;
+    }
+    const runtimeRecord = supplied?.bindings.find(binding => binding.value === entry.runtime)?.record
+      ?? validateModuleAssembly([{ ...mcpPortAssemblyRecords(this.assemblyRecord.scope,
+        "application.mcpRuntimeFactory")[0]!, instanceId: `selected-mcp-runtime:${randomUUID()}` }])[0]!;
+    const generation = validateModuleAssembly([{ ...this.assemblyRecord, moduleId: "shared-mcp-generation",
+      instanceId: `shared-mcp-generation:${randomUUID()}`, contract: "host.shared-mcp-generation",
+      implementationId: "ProjectMcpRuntimeProvider/SharedRuntimeEntry", provides: [],
+      state: [{ entity: "mcp.generation", field: "retained-entry", kind: "ephemeral",
+        source: "Original sharedEntries value", revision: "Original shared runtime signature generation",
+        persistenceOwner: "Original provider lease; association does not own effects" }] }])[0]!;
+    entry.assemblySnapshot = combineModuleAssemblyAssociations([
+      supplied ?? { records: [runtimeRecord], bindings: [{ value: entry.runtime, record: runtimeRecord }] },
+      { records: [this.assemblyRecord, generation], bindings: [{ value: entry, record: generation }],
+        ownership: [{ owner: this.assemblyRecord, member: generation }, { owner: generation, member: runtimeRecord }] },
+    ]);
+    this.refreshAssemblySnapshot();
+    if (metadataFailed) throw metadataError;
     const statuses = await entry.runtime.start();
     for (const status of statuses) {
       if (status.status === "error") {
@@ -158,6 +212,10 @@ export class ProjectMcpRuntimeProvider {
       }
     }
     entry.tools = await createMcpToolDefinitionsFromRuntime(entry.runtime);
+    entry.assemblySnapshot = entry.runtime instanceof McpRuntime
+      ? combineModuleAssemblyAssociations([entry.assemblySnapshot, entry.runtime.retainToolDefinitions(entry.tools)])
+      : retainMcpToolDefinitionAssociations(entry.assemblySnapshot, runtimeRecord, entry.tools);
+    this.refreshAssemblySnapshot();
   }
 
   private async releaseEntry(entry: SharedRuntimeEntry): Promise<void> {
@@ -169,13 +227,11 @@ export class ProjectMcpRuntimeProvider {
     if (entry.stopPromise) return entry.stopPromise;
     entry.stopPromise = (async () => {
       await entry.ready.catch((caughtError) => { logCatch("warn", "mcp.runtime.ProjectMcpRuntimeProvider.stopEntry.catch156", caughtError); return undefined; });
-      try {
-        await entry.runtime.stop();
-      } finally {
-        if (this.sharedEntries.get(entry.signature) === entry) {
-          this.sharedEntries.delete(entry.signature);
-        }
+      await entry.runtime.stop();
+      if (this.sharedEntries.get(entry.signature) === entry) {
+        this.sharedEntries.delete(entry.signature);
       }
+      this.refreshAssemblySnapshot();
     })();
     return entry.stopPromise;
   }
@@ -183,7 +239,6 @@ export class ProjectMcpRuntimeProvider {
   private async stopAll(): Promise<void> {
     const entries = [...this.sharedEntries.values()];
     const results = await Promise.allSettled(entries.map((entry) => this.stopEntry(entry)));
-    this.state_ = "disposed";
     const failures = results
       .filter((result): result is PromiseRejectedResult => result.status === "rejected")
       .map((result) => result.reason);
@@ -192,6 +247,8 @@ export class ProjectMcpRuntimeProvider {
     if (failures.length > 1) {
       throw new AggregateError(failures, "Failed to dispose project MCP runtime provider.");
     }
+    this.state_ = "disposed";
+    this.assemblySnapshot = validateModuleAssemblyAssociation({ records: [], bindings: [] });
   }
 
   private materializeServers(pluginServers: Record<string, unknown>): PilotDeckMcpServerSpec[] {

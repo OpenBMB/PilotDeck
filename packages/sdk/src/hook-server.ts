@@ -46,6 +46,9 @@ export class HostedHookServer {
   private endpoint?: HostedHookConfig;
   private startPromise?: Promise<HostedHookConfig>;
   private readonly activeCalls = new Set<AbortController>();
+  private readonly callbackTasks = new Set<Promise<void>>();
+  private readonly requestTasks = new Set<Promise<void>>();
+  private closing = false;
   private closePromise?: Promise<void>;
   private path = "/pilotdeck-sdk-hooks";
   private token = "";
@@ -72,6 +75,7 @@ export class HostedHookServer {
   }
 
   async start(options: PilotDeckHookServerStartOptions = {}): Promise<HostedHookConfig> {
+    options = { ...options };
     if (this.closePromise) await this.closePromise;
     if (!this.startPromise) this.startPromise = this.startInternal(options);
     try {
@@ -85,9 +89,10 @@ export class HostedHookServer {
 
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
-    for (const controller of this.activeCalls) controller.abort();
+    this.closing = true;
     const starting = this.startPromise;
-    const closing = (async () => {
+    const closing = Promise.resolve().then(async () => {
+      for (const controller of this.activeCalls) controller.abort();
       await starting?.catch((caughtError: unknown) => { logCaughtError("hook-server.HostedHookServer.close.closing:88", caughtError, "debug", {}); return undefined; });
       const server = this.httpServer;
       this.httpServer = undefined;
@@ -96,7 +101,8 @@ export class HostedHookServer {
       for (const controller of this.activeCalls) controller.abort();
       this.activeCalls.clear();
       await closeHttpServer(server);
-    })();
+      await Promise.all([...this.requestTasks, ...this.callbackTasks]);
+    });
     this.closePromise = closing;
     void closing.then(
       () => { if (this.closePromise === closing) this.closePromise = undefined; },
@@ -106,11 +112,19 @@ export class HostedHookServer {
   }
 
   private async startInternal(options: PilotDeckHookServerStartOptions): Promise<HostedHookConfig> {
+    this.closing = false;
     sdkServerAssemblyRecords("hooks");
     this.path = normalizePath(options.path);
     this.token = randomUUID();
     const host = options.host ?? "127.0.0.1";
-    const server = createServer((request, response) => { void this.handleRequest(request, response); });
+    const server = createServer((request, response) => {
+      const task = this.handleRequest(request, response).catch((error: unknown) => {
+        logCaughtError("hook-server.request.cleanup", error, "warn");
+        response.destroy();
+      });
+      this.requestTasks.add(task);
+      void task.then(() => this.requestTasks.delete(task));
+    });
     try {
       await listen(server, options.port ?? 0, host);
       const address = server.address();
@@ -140,6 +154,11 @@ export class HostedHookServer {
   }
 
   private async handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (this.closing) {
+      response.writeHead(503, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: "PilotDeck SDK hook server is closing." }));
+      return;
+    }
     if (request.method !== "POST" || !request.url || new URL(request.url, "http://localhost").pathname !== this.path) {
       response.writeHead(404, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: "PilotDeck SDK hook endpoint not found." }));
@@ -207,6 +226,12 @@ export class HostedHookServer {
         matcher.timeout,
         signal,
         asyncHookId,
+        promise => {
+          // Track the original callback beyond transport abort or timeout settlement.
+          const task = promise.then(() => undefined, () => undefined);
+          this.callbackTasks.add(task);
+          void task.then(() => this.callbackTasks.delete(task));
+        },
       );
       if (!output) continue;
       if (output.async === true) {
@@ -319,6 +344,7 @@ async function invokeCallback(
   seconds: number | undefined,
   parentSignal: AbortSignal,
   asyncHookId: string,
+  trackCallback: (promise: Promise<PilotDeckHookJSONOutput | void>) => void,
 ): Promise<PilotDeckHookJSONOutput | void> {
   if (parentSignal.aborted) throw new PilotDeckError({ code: "transport_error", message: "SDK hook callback was aborted." });
   if (seconds !== undefined && (!Number.isFinite(seconds) || seconds <= 0)) {
@@ -327,10 +353,17 @@ async function invokeCallback(
   const controller = new AbortController();
   const abort = () => controller.abort();
   parentSignal.addEventListener("abort", abort, { once: true });
-  const promise = Promise.resolve(callback(input, toolUseId, {
-    signal: controller.signal,
-    asyncHookId,
-  }));
+  let promise: Promise<PilotDeckHookJSONOutput | void>;
+  try {
+    promise = Promise.resolve(callback(input, toolUseId, {
+      signal: controller.signal,
+      asyncHookId,
+    }));
+    trackCallback(promise);
+  } catch (error) {
+    parentSignal.removeEventListener("abort", abort);
+    throw error;
+  }
   if (seconds === undefined) {
     try { return await promise; }
     finally { parentSignal.removeEventListener("abort", abort); }

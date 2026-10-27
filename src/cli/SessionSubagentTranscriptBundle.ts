@@ -52,6 +52,7 @@ export class SessionSubagentTranscriptBundle {
       recordSubagentStarted: async (args) => {
         await this.options.storage.transcript.recordSubagentStarted(args.sessionId, args.turnId, {
           subagentId: args.subagentId,
+          ...(args.toolCallId !== undefined ? { toolCallId: args.toolCallId } : {}),
           subagentType: args.subagentType,
           prompt: args.prompt,
           transcriptRelativePath: args.transcriptRelativePath,

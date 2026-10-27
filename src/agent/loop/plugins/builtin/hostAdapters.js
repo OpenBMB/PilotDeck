@@ -1,0 +1,81 @@
+import { findLifecycleBlock, findToolLifecycleBlock } from "../../lifecycleDispatch.js";
+import { applyTrustedPlanModeResult } from "../../../modules/permission/index.js";
+import { createModelRequestFailedStatus, createLifecycleBlockedStatus } from "../../../status/agentLoopStatus.js";
+import { agentError } from "../../../protocol/errors.js";
+import { hostLifecycleHook } from "./hostLifecycleBinding.js";
+/** Called by the native execution owner on original results, before snapshot cloning. */
+export function applyTrustedPlanModeResults(config, results) {
+    const applied = [];
+    for (const result of results) {
+        if (result.type !== "success")
+            continue;
+        const mode = applyTrustedPlanModeResult(config, result.data);
+        if (!mode)
+            continue;
+        applied.push(mode);
+    }
+    return applied;
+}
+export function hostAdapters(env, ids) {
+    const lifecycle = (stage, event, payload) => hostLifecycleHook(stage, async (view, input) => {
+        const result = await env.lifecycle.dispatchLifecycle(input, event, structuredClone(payload(view)));
+        const block = findLifecycleBlock(result);
+        const action = { effects: result.messages.length ? [{ type: "appendContext", messages: result.messages }] : [] };
+        if (event === "Stop")
+            action.effects.push({ type: "event", event: { type: "stop_requested", sessionId: view.sessionId, turnId: view.turnId } });
+        if (block) {
+            const error = agentError("agent_unsupported_feature", block.reason);
+            const stage = event === "BeforeRequestPreparation" ? "before_request_preparation" : event === "Stop" ? "stop" : "post_model_invocation";
+            action.effects.push({ type: "status", status: createLifecycleBlockedStatus({ error, stage }) });
+            if (event === "PostModelInvocation") {
+                const content = view.response?.message.content.filter(b => b.type === "text") ?? [];
+                if (content.some(b => b.text.trim()))
+                    action.effects.unshift({ type: "commitMessage", message: { role: "assistant", content: structuredClone(content) } });
+                else
+                    action.effects.unshift({ type: "finalMessage" });
+            }
+            action.decision = { type: "stop", reason: block.reason, termination: { type: "error", stopReason: "tool_error", completedAt: env.now().toISOString(), errors: [error] } };
+        }
+        return action;
+    });
+    return [
+        { id: "host.lifecycle", apiVersion: 2, create: () => ({
+                order: { beforeRequest: { before: ids }, beforeComplete: { after: ids }, modelError: { after: ids } },
+                hooks: {
+                    beforeRequest: lifecycle("beforeRequest", "BeforeRequestPreparation", v => ({ turnId: v.turnId, messages: v.messages })),
+                    instructionsLoaded: lifecycle("instructionsLoaded", "InstructionsLoaded", v => ({ hasSystemPrompt: !!v.request?.systemPrompt })),
+                    requestBuilt: lifecycle("requestBuilt", "PreModelRequest", v => ({ provider: v.request?.provider, model: v.request?.model })),
+                    afterInvocation: lifecycle("afterInvocation", "PostModelInvocation", v => ({ turnId: v.turnId, runId: v.runId, ...(v.accounting ? { accounting: v.accounting } : {}) })),
+                    modelError: hostLifecycleHook("modelError", async function* (v, input) {
+                        const failure = v.error ?? (v.response?.error ? { message: v.response.error.message, details: v.response.error } : undefined);
+                        if (!failure)
+                            return {};
+                        const message = failure.message;
+                        const hookError = failure.details ?? message;
+                        await env.lifecycle.dispatchLifecycle(input, "StopFailure", { error: hookError });
+                        yield { type: "event", event: { type: "stop_failure", sessionId: v.sessionId, turnId: v.turnId, error: message } };
+                        const error = agentError("agent_model_error", message, failure.details, failure.details?.userHint);
+                        const termination = { type: "error", stopReason: "model_error", completedAt: env.now().toISOString(), errors: [error], includeStructuredOutput: false };
+                        yield { type: "status", status: createModelRequestFailedStatus({ error, modelError: structuredClone(failure.details) }) };
+                        return { decision: { type: "stop", reason: message, termination } };
+                    }),
+                    beforeComplete: lifecycle("beforeComplete", "Stop", v => ({ stopHookActive: false, lastAssistantMessage: v.finalMessage?.content.filter(b => b.type === "text").map(b => b.text).join("") ?? "" })),
+                },
+            }) },
+        { id: "host.tool-results", apiVersion: 2, create: () => ({ order: { afterToolCommit: { before: ids } }, hooks: {
+                    afterToolCommit: async function* (view) {
+                        for (const result of view.results ?? []) {
+                            if (result.type === "success" && result.metadata?.structuredOutput)
+                                yield { type: "structuredOutput", value: result.data };
+                        }
+                        const block = findToolLifecycleBlock(view.results ?? []);
+                        if (block) {
+                            const error = agentError("agent_unsupported_feature", block.reason);
+                            yield { type: "status", status: createLifecycleBlockedStatus({ error, stage: "tool_lifecycle" }) };
+                            return { decision: { type: "stop", reason: block.reason, termination: { type: "error", stopReason: "tool_error", completedAt: env.now().toISOString(), errors: [error] } } };
+                        }
+                        return {};
+                    },
+                } }) },
+    ];
+}

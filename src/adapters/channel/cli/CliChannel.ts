@@ -51,16 +51,20 @@ export class CliChannel implements ChannelAdapter {
       output: this.options.output ?? defaultOutput,
       terminal: false,
     });
-    for await (const line of rl) {
-      if (this.stopped) {
-        break;
+    try {
+      for await (const line of rl) {
+        if (this.stopped) {
+          break;
+        }
+        const text = line.trim();
+        if (!text) {
+          continue;
+        }
+        await this.submitAndRender(gateway, text);
+        this.writeOutput("\n");
       }
-      const text = line.trim();
-      if (!text) {
-        continue;
-      }
-      await this.submitAndRender(gateway, text);
-      this.writeOutput("\n");
+    } finally {
+      rl.close();
     }
   }
 

@@ -48,6 +48,7 @@ export class GatewayElicitationBus {
   private readonly bySession = new Map<string, Map<string, GatewayElicitationPending>>();
   private readonly registrations = new WeakMap<object, () => void>();
   private readonly reconnectRegistrations = new WeakMap<object, InteractionReconnectRegistration>();
+  private disposed = false;
 
   constructor(private readonly reconnectPort: InteractionReconnectPort = createNativeInteractionReconnectPort()) {}
 
@@ -56,6 +57,7 @@ export class GatewayElicitationBus {
     entry: GatewayElicitationPending,
     options: GatewayElicitationReconnectOptions = {},
   ): GatewayElicitationRegistration {
+    if (this.disposed) throw new Error("Elicitation bus is disposed.");
     let bucket = this.bySession.get(sessionKey);
     if (!bucket) {
       bucket = new Map();
@@ -126,12 +128,17 @@ export class GatewayElicitationBus {
   rejectSession(sessionKey: string, reason: string): void {
     const bucket = this.bySession.get(sessionKey);
     if (!bucket) return;
-    for (const entry of bucket.values()) {
-      this.registrations.get(entry)?.();
-      this.reconnectRegistrations.get(entry)?.dispose();
-      entry.reject(new Error(reason));
-    }
     this.bySession.delete(sessionKey);
+    const errors: unknown[] = [];
+    for (const entry of [...bucket.values()]) {
+      try {
+        this.registrations.get(entry)?.();
+        this.reconnectRegistrations.get(entry)?.dispose();
+      } catch (error) { errors.push(error); }
+      try { entry.reject(new Error(reason)); }
+      catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, "Failed to reject elicitation requests.");
   }
 
   /** For tests / debugging. */
@@ -145,9 +152,13 @@ export class GatewayElicitationBus {
 
   /** Reject every pending host round-trip before the Gateway owner exits. */
   dispose(reason = "gateway_disposed"): void {
+    this.disposed = true;
+    const errors: unknown[] = [];
     for (const sessionKey of [...this.bySession.keys()]) {
-      this.rejectSession(sessionKey, reason);
+      try { this.rejectSession(sessionKey, reason); }
+      catch (error) { errors.push(error); }
     }
+    if (errors.length) throw new AggregateError(errors, "Failed to dispose elicitation requests.");
   }
 
   reconnect(

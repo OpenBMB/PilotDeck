@@ -1,11 +1,11 @@
 {
   "PreToolUse": [
     {
-      "matcher": { "tool_name": "*" },
+      "matcher": "*",
       "hooks": [
         {
           "type": "command",
-          "command": "echo \"[AUDIT] tool_use: $TOOL_NAME at $(date -u +%Y-%m-%dT%H:%M:%SZ)\" >> /tmp/pilotdeck-audit.log"
+          "command": "node -e 'let input = \"\"; process.stdin.setEncoding(\"utf8\"); process.stdin.on(\"data\", chunk => { input += chunk; }); process.stdin.on(\"end\", () => { const event = JSON.parse(input); const tool = String(event.toolName ?? \"unknown\").replace(/[\\r\\n]/g, \" \"); require(\"node:fs\").appendFileSync(process.env.PILOTDECK_AUDIT_LOG_PATH || \"/tmp/pilotdeck-audit.log\", \"[AUDIT] tool_use: \" + tool + \" at \" + new Date().toISOString() + \"\\n\"); });'"
         }
       ]
     }

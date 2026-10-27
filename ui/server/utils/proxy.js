@@ -57,6 +57,7 @@ export function installGlobalProxy(explicitUrl, extraNoProxy) {
         dispatcherState?.mode === 'proxy'
         && dispatcherState.source === source
         && dispatcherState.proxyUrl === proxyUrl
+        && dispatcherState.noProxy === buildNoProxy(extraNoProxy)
     ) {
         return undefined;
     }

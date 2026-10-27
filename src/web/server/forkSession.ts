@@ -10,12 +10,13 @@ import { logCaughtError } from "../../composition/catchLogging.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { selectBeforeTurnFileCheckpoint } from "../../session/filesystem/ForkFileCheckpoint.js";
-import { cp, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { platform } from "node:process";
 import type { CanonicalContentBlock, CanonicalMessage } from "../../model/index.js";
 import { parseAgentRunMode } from "../../agent/protocol/input.js";
 import { readCompactSnapshot } from "../../session/transcript/CompactSnapshot.js";
+import { replayTranscriptEntries } from "../../session/transcript/TranscriptReplay.js";
+import { collectToolCallIds, collectToolResultIds } from "../../context/compaction/toolPairIntegrity.js";
 import {
   createProjectSessionForkPort,
   readAgentProjectSessionPersistence,
@@ -50,7 +51,7 @@ export type ForkWebSessionOptions = {
   /** Explicit application/test override for the selected durable fork transaction. */
   sessionForkPort?: ProjectSessionForkPort;
   /** @deprecated Use storageProvider plus sessionForkPort. */
-  storageForSession?: (sessionId: string) => AgentProjectSessionStorage;
+  storageForSession?: (sessionId: string) => AgentProjectSessionStorage | Promise<AgentProjectSessionStorage>;
   now?: () => Date;
 };
 
@@ -369,20 +370,40 @@ export class ForkSessionError extends Error {
   }
 }
 
+export function resolveNativeForkChatDir(storage: AgentProjectSessionStorage, sessionId: string): string | undefined {
+  if (storage.externalTranscriptStore || storage.replaceTranscript) return undefined;
+  const safeId = sanitizeSessionIdForPath(sessionId);
+  const chatDir = storage.chatDir;
+  const paths = [
+    [storage.transcriptPath, resolve(chatDir, `${safeId}.jsonl`)],
+    [storage.fileHistoryDir, resolve(chatDir, safeId, "file-history")],
+    [storage.subagentsDir, resolve(chatDir, safeId, "subagents")],
+  ] as const;
+  if (!isAbsolute(chatDir) || paths.some(([actual, expected]) => !isAbsolute(actual) || resolve(actual) !== expected)) {
+    throw new ForkSessionError("fork_unsupported_storage", "Fork storage does not use the supported native session layout.");
+  }
+  return resolve(chatDir);
+}
+
 export async function forkWebSession(
   input: WebForkSessionInput,
   options: ForkWebSessionOptions,
 ): Promise<WebForkSessionResult> {
+  input = { ...input };
   const effectiveProjectRoot = input.projectKey ?? options.projectRoot;
-  const sourceStorage = options.storageForSession?.(input.sessionKey);
+  const sourceStorage = await options.storageForSession?.(input.sessionKey);
   const operationPort = options.sessionForkPort ?? createProjectSessionForkPort({ storageProvider: options.storageProvider });
-  const operationScope = input.operationId ? { projectRoot: effectiveProjectRoot, pilotHome: options.pilotHome,
-    sourceSessionId: input.sessionKey, operationId: input.operationId } : undefined;
   const operationPayload = { fromEntryId: input.fromEntryId, resumeAt: input.resumeAt === true, restoreFiles: input.restoreFiles === true,
     ...(input.resumeDropsTurn ? { resumeDropsTurn: input.resumeDropsTurn } : {}), ...(input.title ? { title: input.title } : {}) };
   let targetStorage: AgentProjectSessionStorage | undefined;
   let forkFailure: { error: unknown } | undefined;
   try {
+  const chatDir = sourceStorage ? resolveNativeForkChatDir(sourceStorage, input.sessionKey) : undefined;
+  if (input.operationId && sourceStorage && !chatDir && !options.sessionForkPort) {
+    throw new ForkSessionError("fork_operation_unavailable", "The selected legacy storage requires an explicit fork operation provider.");
+  }
+  const operationScope = input.operationId ? { projectRoot: effectiveProjectRoot, pilotHome: options.pilotHome,
+    sourceSessionId: input.sessionKey, operationId: input.operationId, ...(chatDir ? { chatDir } : {}) } : undefined;
   if (operationScope) {
     if (!operationPort.prepareOperation || !operationPort.completeOperation || !operationPort.queryOperation) {
       throw new ForkSessionError("fork_operation_unavailable", "The selected fork provider cannot confirm fork operations.");
@@ -452,12 +473,32 @@ export async function forkWebSession(
     }
     if (parentEntryId !== entry.parentEntryId) preservedSourceEntries[index] = { ...entry, parentEntryId };
   }
+  const carriedMessages = replayTranscriptEntries(preservedSourceEntries).messages;
+  const pendingToolCalls = new Set<string>();
+  for (const message of carriedMessages) {
+    const toolCalls = collectToolCallIds([message]);
+    if (toolCalls.size && pendingToolCalls.size) {
+      throw new ForkSessionError("fork_incomplete_tool_batch", "Cannot fork history with an incomplete tool batch.");
+    }
+    for (const id of toolCalls) pendingToolCalls.add(id);
+    for (const id of collectToolResultIds([message])) {
+      if (!pendingToolCalls.delete(id)) {
+        throw new ForkSessionError("fork_incomplete_tool_batch", "Cannot fork history with an unpaired tool result.");
+      }
+    }
+  }
+  if (pendingToolCalls.size) {
+    throw new ForkSessionError("fork_incomplete_tool_batch", "Cannot fork history with unpaired tool calls.");
+  }
   const forkInputText = extractAcceptedInputText(forkAcceptedInput);
   const prefillText = forkPoint.preserveTarget ? "" : forkInputText;
   const carriedMessageCount = countCarriedUserAssistantMessages(preservedSourceEntries);
 
   const newSessionKey = newWebSessionKey();
-  targetStorage = options.storageForSession?.(newSessionKey);
+  targetStorage = await options.storageForSession?.(newSessionKey);
+  if (chatDir && targetStorage && resolveNativeForkChatDir(targetStorage, newSessionKey) !== chatDir) {
+    throw new ForkSessionError("fork_unsupported_storage", "Fork source and target must use the same native session directory.");
+  }
   const preserved = retargetEntriesToSession(preservedSourceEntries, {
     sessionId: newSessionKey,
     sourceStorage,
@@ -496,11 +537,9 @@ export async function forkWebSession(
     },
   };
 
-  const sessionForkPort = options.sessionForkPort ?? (sourceStorage && targetStorage
+  const sessionForkPort = options.sessionForkPort ?? (sourceStorage && targetStorage && !chatDir
     ? createLegacyStorageForkPort(sourceStorage, targetStorage, preservedSourceEntries)
-    : createProjectSessionForkPort({
-        ...(options.storageProvider ? { storageProvider: options.storageProvider } : {}),
-      }));
+    : operationPort);
   const publicPlan = { newSessionKey, prefillText, carriedMessageCount,
     ...(forkRunMode ? { runMode: forkRunMode } : {}), ...(forkMode ? { mode: forkMode } : {}) };
   if (operationScope) {
@@ -518,6 +557,7 @@ export async function forkWebSession(
     forkResult = await sessionForkPort.fork({
       projectRoot: effectiveProjectRoot,
       pilotHome: options.pilotHome,
+      ...(chatDir ? { chatDir } : {}),
       sourceSessionId: input.sessionKey,
       targetSessionId: newSessionKey,
       ...(sourceCut?.entryId ? { sourcePosition: { entryId: sourceCut.entryId, sequence: sourceCut.sequence } } : {}),
@@ -599,6 +639,9 @@ function createLegacyStorageForkPort(
 ): ProjectSessionForkPort {
   return {
     async fork(input) {
+      if (!targetStorage.replaceTranscript) {
+        throw new ForkSessionError("fork_unsupported_storage", "The configured session storage does not support atomic fork creation.");
+      }
       await targetStorage.copyTranscriptSidechains?.({
         sourceStorage,
         sourceTranscriptEntries: sourceEntries,
@@ -609,13 +652,7 @@ function createLegacyStorageForkPort(
       });
       await targetStorage.copyFileHistoryBackups?.({ sourceStorage, sourceTranscriptEntries: sourceEntries });
       await targetStorage.copyToolResultArtifacts?.({ sourceStorage, sourceTranscriptEntries: sourceEntries });
-      if (targetStorage.replaceTranscript) {
-        await targetStorage.replaceTranscript(input.entries);
-      } else if (targetStorage.externalTranscriptStore) {
-        throw new ForkSessionError("fork_unsupported_storage", "The configured session storage does not support atomic fork creation.");
-      } else {
-        await forkNativeStorage(sourceStorage, targetStorage, input.entries);
-      }
+      await targetStorage.replaceTranscript(input.entries);
       return {
         auxiliary: {
           completeness: "incomplete",
@@ -640,47 +677,6 @@ function unavailableAuxiliary(reason: string): ProjectSessionForkResult["auxilia
     scopes: (["tool-results", "file-history", "subagents"] as const)
       .map(scope => ({ scope, status: "unavailable", reason })),
   };
-}
-
-async function forkNativeStorage(
-  sourceStorage: AgentProjectSessionStorage,
-  targetStorage: AgentProjectSessionStorage,
-  entries: readonly AgentTranscriptEntry[],
-): Promise<void> {
-  const targetSessionDir = dirname(targetStorage.subagentsDir);
-  const temporaryPath = `${targetStorage.transcriptPath}.${randomUUID()}.fork.tmp`;
-  const exists = async (path: string) => stat(path).then(() => true).catch((error: NodeJS.ErrnoException) => {
-    logCaughtError("web/server/forkSession.forkNativeStorage.exists:498", error, () => (error as { code?: string } | null)?.code === "ENOENT" || (error as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
-    if (error.code === "ENOENT") return false;
-    throw error;
-  });
-  if (await exists(targetStorage.transcriptPath) || await exists(targetSessionDir)) {
-    throw new ForkSessionError("fork_target_exists", "Fork target session already exists.");
-  }
-  let createdTargetDir = false;
-  try {
-    await mkdir(targetStorage.chatDir, { recursive: true, mode: 0o700 });
-    await mkdir(targetSessionDir, { recursive: false, mode: 0o700 });
-    createdTargetDir = true;
-    for (const [source, target] of [
-      [sourceStorage.toolResultsDir, targetStorage.toolResultsDir],
-      [sourceStorage.fileHistoryDir, targetStorage.fileHistoryDir],
-      [sourceStorage.subagentsDir, targetStorage.subagentsDir],
-    ] as const) {
-      if (await exists(source)) await cp(source, target, { recursive: true, force: true });
-    }
-    await writeFile(
-      temporaryPath,
-      entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""),
-      { encoding: "utf8", mode: 0o600, flag: "wx" },
-    );
-    await rename(temporaryPath, targetStorage.transcriptPath);
-  } catch (error) {
-    logCaughtError("web/server/forkSession.forkNativeStorage:523", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
-    await rm(temporaryPath, { force: true }).catch((caughtError: unknown) => { logCaughtError("web/server/forkSession.forkNativeStorage:524", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
-    if (createdTargetDir) await rm(targetSessionDir, { recursive: true, force: true }).catch((caughtError: unknown) => { logCaughtError("web/server/forkSession.forkNativeStorage:525", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
-    throw error;
-  }
 }
 
 /**

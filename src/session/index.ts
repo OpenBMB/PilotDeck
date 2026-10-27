@@ -177,7 +177,7 @@ export {
   parseGoalStateSnapshot,
 } from "../goal/projection/GoalProjection.js";
 export type { GoalPhase, GoalPort, GoalSessionPort, GoalSnapshot, GoalStateSnapshot, GoalUpdate } from "../goal/protocol/types.js";
-export { resumeAgentSession, type ResumeAgentSessionOptions, type ResumeAgentSessionResult } from "./resume/resumeAgentSession.js";
+export { resumeAgentSession, resolveQueuedInputRecovery, type ResumeAgentSessionOptions, type ResumeAgentSessionResult, type ResumeQueuedInputRecovery } from "./resume/resumeAgentSession.js";
 export {
   InMemoryTranscriptWriter,
   type InMemoryTranscriptEntry,

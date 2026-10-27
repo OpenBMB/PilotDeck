@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import test from "node:test";
+import { resolveCronPaths } from "../../src/cron/storage/CronPaths.js";
+import { CronTaskStore } from "../../src/cron/storage/CronTaskStore.js";
+import { createCronEntitySource } from "../../src/cron/storage/CronEntitySource.js";
+import { resolveAlwaysOnPaths } from "../../src/always-on/storage/AlwaysOnPaths.js";
+import { AlwaysOnEventStore } from "../../src/always-on/storage/AlwaysOnEventStore.js";
+import { createAlwaysOnEntitySource } from "../../src/always-on/storage/AlwaysOnEntitySource.js";
+
+test("W5 Cron/AO entity sources project existing durable stores and refuse incomplete JSONL", async () => {
+  const root = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "w5-entity-source-"));
+  const project = join(root, "project");
+  const scope = { projectId: project, sessionId: "cron-session" } as const;
+  const cronPaths = resolveCronPaths({ pilotHome: root, projectKey: project });
+  const cronStore = new CronTaskStore(cronPaths);
+  await cronStore.putTask({ schemaVersion: 1, taskId: "task-1", message: "hello", schedule: { type: "once", runAt: new Date(0).toISOString() }, status: "scheduled", sessionKey: scope.sessionId, channelKey: "api", createdAt: new Date(0).toISOString(), updatedAt: new Date(1).toISOString(), revision: 3 });
+  await cronStore.appendRun({ schemaVersion: 1, runId: "run-1", taskId: "task-1", sessionKey: scope.sessionId, startedAt: new Date(2).toISOString(), finishedAt: new Date(3).toISOString(), outcome: "completed" });
+  const cron = createCronEntitySource({ paths: cronPaths, scope });
+  const cronPage = await cron.read({ scope, limit: 10 });
+  assert.equal(cronPage.durability, "durable"); assert.equal(cronPage.completeness, "complete");
+  assert.deepEqual(cronPage.records.map(record => (record.data.entityChange as any).entity.type).sort(), ["cron.run", "cron.task"]);
+  assert.equal((cronPage.records.find(record => (record.data.entityChange as any).entity.type === "cron.task")?.data.entityChange as any).afterRevision, 3);
+  await writeFile(cronPaths.runHistoryFile, '{"schemaVersion":1');
+  const incompleteCron = await cron.read({ scope, entityType: "cron.run", limit: 10 });
+  assert.equal(incompleteCron.completeness, "incomplete"); assert.deepEqual(incompleteCron.reasons, ["cron_source_incomplete"]);
+
+  const aoProject = join(root, "ao-project");
+  const aoPaths = resolveAlwaysOnPaths({ pilotHome: root, projectKey: aoProject });
+  const aoStore = new AlwaysOnEventStore(aoPaths);
+  await aoStore.appendEvent({ schemaVersion: 1, eventId: "event-1", runId: "ao-run", projectKey: aoProject, phase: "run_completed", timestamp: new Date(4).toISOString(), outcome: "executed" });
+  const aoScope = { projectId: aoProject, sessionId: "ao-run" } as const;
+  const ao = createAlwaysOnEntitySource({ paths: aoPaths, scope: aoScope });
+  const aoPage = await ao.read({ scope: aoScope, entityType: "always-on.phase", limit: 10 });
+  assert.equal(aoPage.durability, "durable"); assert.equal(aoPage.completeness, "complete");
+  assert.equal((aoPage.records[0]?.data.entityChange as any).phase, "confirmed");
+  await writeFile(aoPaths.eventsFile, "{\"schemaVersion\":1");
+  const incompleteAo = await ao.read({ scope: aoScope, entityType: "always-on.phase", limit: 10 });
+  assert.equal(incompleteAo.completeness, "incomplete"); assert.deepEqual(incompleteAo.reasons, ["always_on_source_incomplete"]);
+});

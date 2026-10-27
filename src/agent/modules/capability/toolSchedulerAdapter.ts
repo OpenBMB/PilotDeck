@@ -4,6 +4,7 @@ import type {
   PilotDeckToolRuntimeContext,
   PilotDeckToolScheduler,
 } from "../../../tool/index.js";
+import { assertPilotDeckToolContextOptions, assertPilotDeckToolResults } from "../../../tool/index.js";
 import type { AgentExecutionContext, ToolPort } from "../protocol.js";
 import { withOperationDeadlineBudget } from "./executionDeadline.js";
 
@@ -14,10 +15,15 @@ export function createToolSchedulerPort(
 ): ToolPort {
   return {
     list: () => registry.list(),
-    executeAll: (
+    executeAll: async (
       calls: PilotDeckToolCall[],
       context: PilotDeckToolRuntimeContext,
       execution: AgentExecutionContext,
-    ) => scheduler.executeAll(calls, withOperationDeadlineBudget(context, execution)),
+    ) => {
+      assertPilotDeckToolContextOptions(context);
+      const results = await scheduler.executeAll(calls, withOperationDeadlineBudget(context, execution));
+      assertPilotDeckToolResults(results, calls);
+      return results;
+    },
   };
 }

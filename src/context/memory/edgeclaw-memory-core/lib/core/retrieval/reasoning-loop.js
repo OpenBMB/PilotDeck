@@ -290,6 +290,7 @@ export class ReasoningRetriever {
             mode,
             query: normalizeQueryKey(query),
             recent: recentUserMessages(options.recentMessages).map((message) => message.content),
+            modelCall: Boolean(options.modelCall),
             snapshot: this.repository.getSnapshotVersion(),
         });
         const cached = this.recallCache.get(cacheKey);
@@ -331,6 +332,9 @@ export class ReasoningRetriever {
         const route = await this.extractor.decideFileMemoryRoute({
             query,
             recentMessages: options.recentMessages,
+            signal: options.signal,
+            modelCall: options.modelCall,
+            modelExecution: options.modelExecution,
             debugTrace: (debug) => {
                 gateDebug = debug;
             },
@@ -395,6 +399,9 @@ export class ReasoningRetriever {
                     query,
                     recentUserMessages: recentUserMessages(options.recentMessages),
                     shortlist: projectShortlist,
+                    signal: options.signal,
+                    modelCall: options.modelCall,
+                    modelExecution: options.modelExecution,
                     allowEmpty: true,
                     debugTrace: (debug) => {
                         projectSelectionDebug = debug;
@@ -470,8 +477,11 @@ export class ReasoningRetriever {
                 query,
                 route,
                 recentUserMessages: recentUserMessages(options.recentMessages),
+                signal: options.signal,
                 ...(projectMeta ? { projectMeta } : {}),
                 manifest,
+                modelCall: options.modelCall,
+                modelExecution: options.modelExecution,
                 limit: route === "user" ? 1 : DEFAULT_SELECTION_LIMIT,
                 debugTrace: (debug) => {
                     selectionDebug = debug;

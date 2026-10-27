@@ -14,6 +14,9 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { resolve, isAbsolute, join } from "node:path";
+import { resolveAlwaysOnPaths } from "../storage/AlwaysOnPaths.js";
+import { DiscoveryPlanStore } from "../storage/DiscoveryPlanStore.js";
+import { WorkCycleStore } from "../storage/WorkCycleStore.js";
 import {
   computeExecutionStatus,
   computePlanStatus,
@@ -44,6 +47,9 @@ export {
 
 const INDEX_VERSION = 1;
 const STRUCTURE_VERSION = 1;
+
+// Share admission ordering across service instances using the same native cycle.
+const cycleApplyQueues = new Map<string, Promise<void>>();
 
 type PlanIndex = {
   version: number;
@@ -105,7 +111,7 @@ export type WorkspaceManager = {
 };
 
 export type StateManager = {
-  clearActiveWorkCycleId(projectRoot: string): Promise<void>;
+  clearActiveWorkCycleId(projectRoot: string, expectedCycleId: string): Promise<void>;
 };
 
 export type DiscoveryPlanServiceDeps = {
@@ -130,10 +136,6 @@ function resolveProjectDir(pilotHome: string, resolveProjectId: (root: string) =
 
 function indexPath(projectDir: string): string {
   return join(projectDir, "plans", "index.json");
-}
-
-function planMarkdownDir(projectDir: string): string {
-  return join(projectDir, "plans");
 }
 
 function relativePlanPath(planId: string): string {
@@ -250,15 +252,6 @@ async function readPlanStore(projectDir: string): Promise<PlanIndex> {
   }
 }
 
-async function writePlanStore(projectDir: string, store: PlanIndex): Promise<void> {
-  await fs.mkdir(planMarkdownDir(projectDir), { recursive: true });
-  await fs.writeFile(
-    indexPath(projectDir),
-    `${JSON.stringify({ schemaVersion: INDEX_VERSION, plans: store.plans }, null, 2)}\n`,
-    "utf8",
-  );
-}
-
 async function readPlanBody(projectDir: string, planFilePath: string): Promise<string> {
   const absolutePath = isAbsolute(planFilePath) ? planFilePath : resolve(projectDir, planFilePath);
   try {
@@ -277,8 +270,9 @@ async function readRawPlanRecord(projectDir: string, planId: string): Promise<Re
     if (!parsed || !Array.isArray(parsed.plans)) return null;
     return (parsed.plans as Record<string, unknown>[]).find((p) => p.id === planId) ?? null;
   } catch (caughtError) {
-    logCaughtError("src/always-on/web/DiscoveryPlanService.ts:276 readRawPlanRecord", caughtError, {  });
-    return null;
+    logCaughtError("src/always-on/web/DiscoveryPlanService.ts:276 readRawPlanRecord", caughtError, {  }, { expected: (caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT" });
+    if ((caughtError as NodeJS.ErrnoException | null)?.code === "ENOENT") return null;
+    throw caughtError;
   }
 }
 
@@ -325,6 +319,39 @@ export class DiscoveryPlanService {
     return resolveProjectDir(this.deps.pilotHome, this.deps.resolveProjectId, projectRoot);
   }
 
+  private storagePaths(projectRoot: string) {
+    const base = resolveAlwaysOnPaths({
+      pilotHome: this.deps.pilotHome,
+      projectKey: projectRoot,
+    });
+    const projectId = this.deps.resolveProjectId(resolve(projectRoot));
+    const projectDir = join(base.rootDir, "projects", projectId);
+    return {
+      ...base,
+      projectId,
+      projectDir,
+      stateFile: join(projectDir, "state.json"),
+      plansDir: join(projectDir, "plans"),
+      planIndexFile: join(projectDir, "plans", "index.json"),
+      cyclesDir: join(projectDir, "cycles"),
+      cycleIndexFile: join(projectDir, "cycles", "index.json"),
+      reportsDir: join(projectDir, "reports"),
+      runsDir: join(projectDir, "runs"),
+      runHistoryFile: join(projectDir, "run-history.jsonl"),
+      eventsFile: join(projectDir, "events.jsonl"),
+      locksDir: join(projectDir, "locks"),
+      discoveryLockFile: join(projectDir, "locks", "discovery.lock"),
+    };
+  }
+
+  private planStore(projectRoot: string): DiscoveryPlanStore {
+    return new DiscoveryPlanStore(this.storagePaths(projectRoot));
+  }
+
+  private cycleStore(projectRoot: string): WorkCycleStore {
+    return new WorkCycleStore(this.storagePaths(projectRoot));
+  }
+
   async getPlansOverview(projectName: string) {
     const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
     const projectDir = this.projectDir(projectRoot);
@@ -343,7 +370,7 @@ export class DiscoveryPlanService {
 
     const isActive = (id: string) => this.deps.activity.isSessionActive(id);
 
-    const cycleIndex = await readCycleIndex(projectDir);
+    const cycleIndex = await this.cycleStore(projectRoot).readIndex();
     const cycleWorkspaceMap = new Map(cycleIndex.cycles.map((c) => [c.id, c.workspace]));
 
     const plans = await Promise.all(
@@ -370,13 +397,20 @@ export class DiscoveryPlanService {
   async archiveCycle(projectName: string, cycleId: string) {
     const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
     const projectDir = this.projectDir(projectRoot);
-    const cycleIndex = await readCycleIndex(projectDir);
+    const cycleIndex = await this.cycleStore(projectRoot).readIndex();
     const cycle = cycleIndex.cycles.find((c) => c.id === cycleId);
     if (!cycle) throw makeError("Work cycle not found", "NOT_FOUND");
 
     if (cycle.status === "applying") {
       throw makeError("Cannot archive a cycle that is currently being applied", "INVALID_STATE");
     }
+
+    // Reserve terminal status before asynchronous cleanup so no apply can be admitted into it.
+    const archivedCycle = await this.cycleStore(projectRoot).updateStatus(cycleId, "archived", new Date(), {
+      expectedStatus: cycle.status, expectedExecutionToken: cycle.executionToken,
+    });
+    if (!archivedCycle) throw makeError("Work cycle changed before archive was admitted", "INVALID_STATE");
+    Object.assign(cycle, archivedCycle);
 
     if (cycle.workspace?.cwd && this.deps.workspace) {
       try {
@@ -391,23 +425,16 @@ export class DiscoveryPlanService {
       }
     }
 
-    cycle.status = "archived";
-    cycle.archivedAt = new Date().toISOString();
-    await writeCycleIndex(projectDir, cycleIndex);
-
     const store = await readPlanStore(projectDir);
-    const now = new Date().toISOString();
     for (const plan of store.plans) {
       if (cycle.planIds.includes(plan.id) && plan.status !== "archived") {
-        plan.status = "archived";
-        plan.updatedAt = now;
+        await this.planStore(projectRoot).updateStatus(plan.id, { status: "archived" });
       }
     }
-    await writePlanStore(projectDir, store);
 
     if (this.deps.state) {
       try {
-        await this.deps.state.clearActiveWorkCycleId(projectRoot);
+        await this.deps.state.clearActiveWorkCycleId(projectRoot, cycleId);
       } catch (caughtError) {
         logCaughtError("src/always-on/web/DiscoveryPlanService.ts:406 DiscoveryPlanService.archiveCycle", caughtError, {  });
         // Best effort — state cleanup should not block archive.
@@ -424,8 +451,20 @@ export class DiscoveryPlanService {
    */
   async queueCycleApply(projectName: string, cycleId: string) {
     const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
+    const key = JSON.stringify([this.projectDir(projectRoot), cycleId]);
+    const pending = (cycleApplyQueues.get(key) ?? Promise.resolve())
+      .then(() => this.queueCycleApplyInternal(projectRoot, cycleId));
+    const settled = pending.then(() => undefined, () => undefined);
+    cycleApplyQueues.set(key, settled);
+    void settled.then(() => {
+      if (cycleApplyQueues.get(key) === settled) cycleApplyQueues.delete(key);
+    });
+    return pending;
+  }
+
+  private async queueCycleApplyInternal(projectRoot: string, cycleId: string) {
     const projectDir = this.projectDir(projectRoot);
-    const cycleIndex = await readCycleIndex(projectDir);
+    const cycleIndex = await this.cycleStore(projectRoot).readIndex();
     const cycle = cycleIndex.cycles.find((c) => c.id === cycleId);
     if (!cycle) throw makeError("Work cycle not found", "NOT_FOUND");
 
@@ -452,11 +491,16 @@ export class DiscoveryPlanService {
       throw makeError("Cycle has no completed plans to apply", "INVALID_STATE");
     }
 
-    cycle.status = "applying";
-    await writeCycleIndex(projectDir, cycleIndex);
+    const executionToken = randomUUID();
+    const applyingCycle = await this.cycleStore(projectRoot).updateStatus(cycleId, "applying", new Date(), {
+      expectedStatus: "active", expectedExecutionToken: cycle.executionToken, executionToken,
+    });
+    if (!applyingCycle) {
+      throw makeError("Cycle changed before apply was admitted", "INVALID_STATE");
+    }
+    Object.assign(cycle, applyingCycle);
 
     const now = new Date().toISOString();
-    const executionToken = randomUUID();
 
     await this.deps.events.appendRunEvent(projectRoot, {
       runId: executionToken,
@@ -484,17 +528,29 @@ export class DiscoveryPlanService {
     cycleId: string,
     updates: { status: string; executionSessionId?: string; executionToken?: string },
   ) {
+    const normalizedStatus = updates.status;
     const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
     const projectDir = this.projectDir(projectRoot);
-    const cycleIndex = await readCycleIndex(projectDir);
+    const cycleIndex = await this.cycleStore(projectRoot).readIndex();
     const cycle = cycleIndex.cycles.find((c) => c.id === cycleId);
     if (!cycle) throw makeError("Work cycle not found", "NOT_FOUND");
 
-    const normalizedStatus = updates.status;
+    // Tokenless callbacks may settle only pre-token legacy records.
+    if (cycle.executionToken !== updates.executionToken) {
+      throw makeError("Apply execution token does not match the admitted attempt", "INVALID_STATE");
+    }
     const now = new Date().toISOString();
 
+    let appliedNow = false;
     if (cycle.status === "applying") {
       const finalStatus = normalizedStatus === "completed" ? "applied" : normalizedStatus === "result_unknown" ? "result_unknown" : "active";
+
+      const updatedCycle = await this.cycleStore(projectRoot).updateStatus(cycleId, finalStatus, new Date(now), {
+        expectedStatus: "applying", expectedExecutionToken: updates.executionToken,
+      });
+      if (!updatedCycle) throw makeError("Work cycle changed while finalizing apply", "INVALID_STATE");
+      Object.assign(cycle, updatedCycle);
+      appliedNow = finalStatus === "applied";
 
       if (finalStatus === "applied" && cycle.workspace?.cwd && this.deps.workspace) {
         try {
@@ -509,27 +565,21 @@ export class DiscoveryPlanService {
         }
       }
 
-      cycle.status = finalStatus;
-      if (finalStatus === "applied") cycle.appliedAt = now;
-      await writeCycleIndex(projectDir, cycleIndex);
+    }
 
-      if (finalStatus === "applied") {
-        const store = await readPlanStore(projectDir);
-        for (const plan of store.plans) {
-          if (cycle.planIds.includes(plan.id) && plan.status !== "archived") {
-            plan.status = "archived";
-            plan.updatedAt = now;
-          }
-        }
-        await writePlanStore(projectDir, store);
+    if (cycle.status === "applied" && normalizedStatus === "completed") {
+      const store = await readPlanStore(projectDir);
+      const pendingPlans = store.plans.filter(plan => cycle.planIds.includes(plan.id) && plan.status !== "archived");
+      for (const plan of pendingPlans) {
+        await this.planStore(projectRoot).updateStatus(plan.id, { status: "archived" });
+      }
 
-        if (this.deps.state) {
-          try {
-            await this.deps.state.clearActiveWorkCycleId(projectRoot);
-          } catch (caughtError) {
-            logCaughtError("src/always-on/web/DiscoveryPlanService.ts:522 DiscoveryPlanService.updateCycleExecution", caughtError, {  });
-            // Best effort — state cleanup should not block apply finalization.
-          }
+      if ((appliedNow || pendingPlans.length > 0) && this.deps.state) {
+        try {
+          await this.deps.state.clearActiveWorkCycleId(projectRoot, cycleId);
+        } catch (caughtError) {
+          logCaughtError("src/always-on/web/DiscoveryPlanService.ts:522 DiscoveryPlanService.updateCycleExecution", caughtError, {  });
+          // Best effort — state cleanup should not block apply finalization.
         }
       }
     }
@@ -542,8 +592,7 @@ export class DiscoveryPlanService {
    */
   async getCyclesOverview(projectName: string) {
     const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
-    const projectDir = this.projectDir(projectRoot);
-    const cycleIndex = await readCycleIndex(projectDir);
+    const cycleIndex = await this.cycleStore(projectRoot).readIndex();
     return { cycles: cycleIndex.cycles };
   }
 
@@ -593,51 +642,6 @@ export class DiscoveryPlanService {
 // ---------------------------------------------------------------------------
 // Cycle store I/O
 // ---------------------------------------------------------------------------
-
-type CycleIndex = {
-  schemaVersion: number;
-  cycles: Array<{
-    id: string;
-    projectKey: string;
-    status: string;
-    workspace: { strategy: string; cwd: string; metadata?: Record<string, string> };
-    planIds: string[];
-    createdAt: string;
-    createdByRunId?: string;
-    appliedAt?: string;
-    archivedAt?: string;
-  }>;
-};
-
-const EMPTY_CYCLE_INDEX: CycleIndex = { schemaVersion: 1, cycles: [] };
-
-async function readCycleIndex(projectDir: string): Promise<CycleIndex> {
-  const filePath = join(projectDir, "cycles", "index.json");
-  try {
-    const raw = await fs.readFile(filePath, "utf8");
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === "object" && Array.isArray(parsed.cycles)) {
-      return parsed as CycleIndex;
-    }
-    return { ...EMPTY_CYCLE_INDEX };
-  } catch (error) {
-    logCaughtError("src/always-on/web/DiscoveryPlanService.ts:615 readCycleIndex", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-      return { ...EMPTY_CYCLE_INDEX };
-    }
-    throw error;
-  }
-}
-
-async function writeCycleIndex(projectDir: string, index: CycleIndex): Promise<void> {
-  const dir = join(projectDir, "cycles");
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(
-    join(dir, "index.json"),
-    `${JSON.stringify({ schemaVersion: 1, cycles: index.cycles }, null, 2)}\n`,
-    "utf8",
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Error helper

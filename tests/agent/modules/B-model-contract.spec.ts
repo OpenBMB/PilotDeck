@@ -77,19 +77,27 @@ for (const primary of [false, true]) {
     let settlements = 0;
     const main = new Error("primary stream failure");
     const cleanup = new Error("cleanup failure");
+    const settlement = new Error("settlement failure");
     const port = withInvocationAccounting({
       prepare: async ({ request }) => ({ request, provider: "p", model: "m" }),
       stream: () => ({ [Symbol.asyncIterator]: () => ({
         next: async () => { if (primary) throw main; return { done: false, value: { type: "text_delta" as const, text: "partial" } }; },
         return: async () => { throw cleanup; },
       }) }),
-      settleInvocation: async () => { settlements++; throw new Error("settlement failure"); },
+      settleInvocation: async () => { settlements++; throw settlement; },
     });
     const context = { sessionId: "s", turnId: "t", runId: "r", invocationId: "i" };
     const prepared = await port.prepare({ request: { provider: "p", model: "m", messages: [] }, context });
     await assert.rejects(async () => {
       for await (const _event of port.stream({ prepared, context })) break;
-    }, error => error === (primary ? main : cleanup));
+    }, error => {
+      assert.ok(error instanceof AggregateError);
+      const expected = primary ? [main, cleanup, settlement] : [cleanup, settlement];
+      assert.equal(error.cause, expected[0]);
+      assert.equal(error.errors.length, expected.length);
+      for (const [index, failure] of expected.entries()) assert.equal(error.errors[index], failure);
+      return true;
+    });
     assert.equal(settlements, 1);
   });
 }

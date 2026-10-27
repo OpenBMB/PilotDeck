@@ -75,6 +75,7 @@ export {
   PluginRuntime,
   PluginRuntimeView,
   type PluginRuntimeOptions,
+  type PluginRuntimeContributionOwner,
   type PluginRefreshResult,
   type PluginRefreshFailure,
   type PluginContributionSnapshot,

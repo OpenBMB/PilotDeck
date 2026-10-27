@@ -3,7 +3,8 @@ import express from 'express';
 import multer from 'multer';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -20,6 +21,7 @@ import { knowledgeCoreRequest, knowledgeCoreCapabilities } from '../../../src/co
 import { isKnowledgeMutation, knowledgeRequestOutcome, sendKnowledgeRequestError } from '../knowledge-request-outcome.js';
 import { applyProjectBinding, refreshProjectBinding } from '../../../src/pilot/staffdeck/projectBinding.js';
 import { registeredProjectDirectory } from '../projects.js';
+import { parseModuleWebProfileSettings, SOP_MANAGEMENT_OPERATIONS as WEB_SOP_MANAGEMENT_OPERATIONS } from '../../../src/pilot/config/moduleWebProfileSettings.mjs';
 
 const router = express.Router();
 async function independentKnowledgeCall(req, res, binding, operation, input) {
@@ -76,10 +78,18 @@ const PUBLIC_SDK_OPERATIONS = new Set(PUBLIC_APPROVED_OPERATIONS);
 const PUBLIC_SDK_STREAM_OPERATIONS = new Set(['job_events', 'preview_job_events']);
 const PUBLIC_SDK_GLOBAL_OPERATIONS = new Set(['get_job', 'get_job_result', 'job_events', 'cancel_job']);
 const PUBLIC_FILE_OPERATIONS = new Set(['upload_knowledge_document', 'upload_knowledge_document_auto', 'import_knowledge_okf']);
-const SOP_MANAGEMENT_OPERATIONS = new Set([
-  'list', 'create', 'get_draft', 'replace_draft', 'validate',
-  'publish', 'archive', 'list_versions', 'get_version', 'rollback',
-]);
+const SOP_MANAGEMENT_OPERATIONS = new Set(WEB_SOP_MANAGEMENT_OPERATIONS);
+
+function withModuleWebProfileSettings(config) {
+  const { settings, diagnostics } = parseModuleWebProfileSettings(config?.modules);
+  const invalid = diagnostics.find(diagnostic => diagnostic.severity === 'fatal');
+  if (invalid) throw managementError(503, invalid.code, invalid.message);
+  if (!settings.knowledge && !settings.sop) return config;
+  return { ...config, modules: { ...config.modules,
+    ...(settings.knowledge ? { knowledge: { ...config.modules.knowledge, ...settings.knowledge } } : {}),
+    ...(settings.sop ? { sop: { ...config.modules.sop, management: settings.sop.management } } : {}),
+  } };
+}
 
 /**
  * Return the sanitized runtime composition used by the generated frontend.
@@ -104,7 +114,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
         const projectName = req.headers['x-pilotdeck-project'];
         const root = typeof projectName === 'string' ? await registeredProjectDirectory(projectName) : undefined;
         if (root) await refreshProjectBinding(root, { activate: async () => {
-          await (await getGateway()).reloadExtensions({ projectKey: root });
+          return (await getGateway()).reloadExtensions({ projectKey: root });
         } });
         req.staffdeckConfig = applyProjectBinding(readConfig(), root);
         if (!root && req.path !== '/runtime') return res.status(409).json({ error: { code: 'PROJECT_BINDING_PROJECT_REQUIRED', message: 'Select a bound project.' } });
@@ -112,7 +122,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       next();
     } catch { res.status(409).json({ error: { code: 'PROJECT_BINDING_UNAVAILABLE', message: 'Project binding is unavailable.' } }); }
   });
-  const configFor = req => req.staffdeckConfig ?? readConfig();
+  const configFor = req => withModuleWebProfileSettings(req.staffdeckConfig ?? readConfig());
   route.use((req, res, next) => {
     req.moduleRequestSignal = bindModuleRequestAbort(req, res);
     next();
@@ -184,6 +194,31 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       }));
       const gateway = await readGatewayCapabilities(getGateway);
       const unavailable = new Set(unavailableSlots);
+      // The public manifest is a projection, but host-adapter slots must not
+      // look usable until the selected Port binding has declared operations.
+      // Reuse the same binding accessor as host-capability calls; no second
+      // provider or public schema is created here.
+      if (typeof getHostCapabilities === 'function') {
+        try {
+          const copy = config.webui?.staffdeckCopy;
+          const principal = copy && req.user?.id !== undefined
+            ? { pilotDeckUserId: String(req.user.id), tenantId: configuredValue(copy, 'tenantId'),
+              actorUserId: configuredValue(copy, 'actorUserId'), agentId: configuredValue(copy, 'targetAgentId') }
+            : undefined;
+          if (!principal || !principal.tenantId || !principal.actorUserId || !principal.agentId) throw new Error('Selected host identity is unavailable.');
+          const selectedHost = await getHostCapabilities({
+            gateway: await getGateway(),
+            principal,
+            signal: req.moduleRequestSignal,
+          });
+          if (!selectedHost || !Array.isArray(selectedHost.operations) || selectedHost.operations.length === 0) {
+            for (const slot of ['agentLoop', 'skills', 'tools', 'context', 'modelProvider']) unavailable.add(slot);
+          }
+        } catch (__pilotdeckCaught) {
+          logUiServerCatch("ui.ui/server/routes/modules.js:204", __pilotdeckCaught);
+          for (const slot of ['agentLoop', 'skills', 'tools', 'context', 'modelProvider']) unavailable.add(slot);
+        }
+      }
       const sop = config.modules?.sop;
       if (sop?.enabled === true && sop.contract === 'sop.lifecycle/v4') {
         try {
@@ -291,6 +326,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
     }
   });
   route.post('/knowledge/call', async (req, res) => {
+    let unknown;
     try {
       const binding = configFor(req)?.modules?.knowledge;
       const operation = typeof req.body?.operation === 'string' ? req.body.operation : '';
@@ -312,13 +348,21 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       }
       const input = withKnowledgeDefaults(binding, req.body?.input);
       await verifyStaffDeckKnowledgeBinding(configFor(req), req.user, binding, req.body?.input, req.moduleRequestSignal);
+      req.moduleRequestSignal?.throwIfAborted();
+      if (!KNOWLEDGE_READ_OPERATIONS.has(operation)) unknown = knowledgeRequestOutcome(operation, input);
       const response = await callKnowledgeModule(binding, operation, input, req.moduleRequestSignal);
+      const correlated = response.body?.kind === 'response' && response.body.inReplyTo === response.messageId
+        && typeof response.body.ok === 'boolean';
+      if (unknown && !correlated) {
+        return sendKnowledgeRequestError(res, new Error('Knowledge response is not correlated.'), unknown);
+      }
       if (!response.response.ok || !response.body || response.body.kind !== 'response' || response.body.inReplyTo !== response.messageId || response.body.ok !== true) {
-        return res.status(response.response.status === 200 ? 502 : response.response.status).json({ error: { code: response.body?.code || 'MODULE_CALL_FAILED', message: response.body?.error?.message || 'Knowledge module call failed.' } });
+        return res.status(response.response.ok ? 502 : response.response.status).json({ error: { code: response.body?.code || 'MODULE_CALL_FAILED', message: response.body?.error?.message || 'Knowledge module call failed.' } });
       }
       return res.json({ result: response.body.payload?.result ?? response.body.payload });
     } catch (error) {
       logUiServerCatch("ui.ui/server/routes/modules.js:240", error);
+      if (unknown) return sendKnowledgeRequestError(res, error, unknown);
       return res.status(error?.status || 502).json({ error: { code: error?.code || 'MODULE_CALL_UNAVAILABLE', message: error instanceof Error ? error.message : String(error) } });
     }
   });
@@ -345,7 +389,7 @@ export function createModuleRuntimeRouter({ loadConfig, getGateway = getPilotDec
       if (index < 0) return res.status(404).json({ error: { code: 'SOP_DEFINITION_NOT_FOUND', message: 'SOP definition was not found.' } });
       const next = { ...bundle, sops: bundle.sops.map((item, itemIndex) => itemIndex === index ? definition : item) };
       validateSopBundle(next);
-      writeFileSync(binding.definitionsPath, stringifyYaml(next), 'utf8');
+      writeSopDefinitions(binding.definitionsPath, stringifyYaml(next));
       unavailableSlots.add('sop');
       return res.json({ definition, restartRequired: true });
     } catch (error) {
@@ -607,6 +651,42 @@ function withTrustedKnowledgeIdentity(binding, value) {
 function hasKnowledgeIdentity(binding) {
   return typeof binding?.tenantId === 'string' && Boolean(binding.tenantId.trim())
     && typeof binding?.actorUserId === 'string' && Boolean(binding.actorUserId.trim());
+}
+
+function writeSopDefinitions(filePath, contents) {
+  const target = realpathSync(filePath);
+  const temporaryPath = `${target}.${randomUUID()}.tmp`;
+  let descriptor;
+  let ownsTemporary = false;
+  let failure;
+  try {
+    descriptor = openSync(temporaryPath, 'wx', statSync(target).mode & 0o777);
+    ownsTemporary = true;
+    writeFileSync(descriptor, contents, 'utf8');
+    fsyncSync(descriptor);
+    const closing = descriptor;
+    descriptor = undefined;
+    closeSync(closing);
+    renameSync(temporaryPath, target);
+    ownsTemporary = false;
+  } catch (error) {
+    failure = { error };
+  } finally {
+    const cleanupErrors = [];
+    if (descriptor !== undefined) {
+      try { closeSync(descriptor); } catch (error) { cleanupErrors.push(error); }
+    }
+    if (ownsTemporary) {
+      try { unlinkSync(temporaryPath); }
+      catch (error) { if (error?.code !== 'ENOENT') cleanupErrors.push(error); }
+    }
+    if (cleanupErrors.length) throw new AggregateError(
+      failure ? [failure.error, ...cleanupErrors] : cleanupErrors,
+      'Failed to clean up SOP definition publication.',
+      failure ? { cause: failure.error } : undefined,
+    );
+  }
+  if (failure) throw failure.error;
 }
 
 function readSopDefinitions(binding) {

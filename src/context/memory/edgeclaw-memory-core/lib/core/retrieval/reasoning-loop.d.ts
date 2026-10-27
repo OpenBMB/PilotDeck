@@ -5,6 +5,11 @@ export interface RetrievalOptions {
     retrievalMode?: "auto" | "explicit";
     recentMessages?: MemoryMessage[];
     workspaceHint?: string;
+    signal?: AbortSignal;
+    modelCall?: import("../skills/llm-extraction.js").MemoryModelCall;
+    modelExecution?: import("../skills/llm-extraction.js").MemoryModelCall extends (input: infer I) => Promise<string> ? I extends {
+        execution: infer E;
+    } ? E : never : never;
 }
 export interface RetrievalRuntimeOptions {
     getSettings?: () => IndexingSettings;

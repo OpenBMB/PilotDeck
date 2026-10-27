@@ -173,7 +173,7 @@ router.get('/:sessionId/subagent/:subagentId/messages', async (req, res) => {
         },
       });
     }
-    return res.json({ messages: [], total: 0, hasMore: false });
+    return res.status(500).json({ error: { code: 'subagent_history_read_failed', message: error instanceof Error ? error.message : String(error) } });
   }
 });
 

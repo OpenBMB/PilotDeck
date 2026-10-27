@@ -4,11 +4,13 @@ import { randomUUID } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import { resolvePilotHome } from "../paths.js";
 import { parse as parseYaml } from 'yaml';
+import type { ReloadExtensionsResult, RuntimeActivationResult } from '../../gateway/protocol/types.js';
 
 export type ProjectBinding = {
   projectRoot: string; bindingId: string; agentName: string; origin: string; tenantId: string;
   agentId?: string; status: "pending" | "binding" | "bound" | "failed";
   runtimeReady?: boolean;
+  activation?: RuntimeActivationResult;
   error?: { code: string; message: string }; updatedAt: string;
 };
 type Store = { version: 1; installationId: string; projects: ProjectBinding[] };
@@ -82,7 +84,7 @@ export function projectBindingSummary(projectRoot: string, env = process.env) {
   return binding ?? { status: "pending" };
 }
 export async function refreshProjectBinding(projectRoot: string, options: {
-  env?: NodeJS.ProcessEnv; request?: typeof fetch; activate?: () => Promise<void>;
+  env?: NodeJS.ProcessEnv; request?: typeof fetch; activate?: () => Promise<void | ReloadExtensionsResult>;
 } = {}) {
   const env = options.env ?? process.env;
   const current = projectBindingSummary(projectRoot, env);
@@ -179,7 +181,7 @@ export function applyProjectBinding(config: any, projectRoot: string | undefined
 
 export async function ensureProjectBinding(projectRoot: string, options: {
   env?: NodeJS.ProcessEnv; request?: typeof fetch; explicitAgentId?: string;
-  activate?: () => Promise<void>;
+  activate?: () => Promise<void | ReloadExtensionsResult>;
   revalidate?: boolean;
 } = {}): Promise<ReturnType<typeof projectBindingSummary>> {
   const env = options.env ?? process.env;
@@ -206,6 +208,7 @@ export async function ensureProjectBinding(projectRoot: string, options: {
       await save(store, env);
     }
     try {
+      delete binding.activation;
       const localPath = join(root, '.pilotdeck', 'pilotdeck.yaml');
       const explicit = existsSync(localPath) ? parseYaml(readFileSync(localPath, 'utf8')) : {};
       const ids = [options.explicitAgentId, explicit?.modules?.knowledge?.agentId,
@@ -283,7 +286,13 @@ export async function ensureProjectBinding(projectRoot: string, options: {
       binding.runtimeReady = true; await save(store, env);
       const { loadPilotConfig } = await import('../config/loadPilotConfig.js');
       if (options.activate) loadPilotConfig({ projectRoot: root, env });
-      if (options.activate) await options.activate();
+      const receipt = await options.activate?.();
+      if (receipt?.reloaded === true && receipt.activation) {
+        const { status, restartRequired, deferredUntil, generations } = receipt.activation;
+        binding.activation = structuredClone({ status, restartRequired,
+          ...(deferredUntil === undefined ? {} : { deferredUntil }),
+          ...(generations === undefined ? {} : { generations: generations.map(({ projectKey, generationId }) => ({ projectKey, generationId })) }) });
+      }
       binding.status = "bound";
       delete binding.runtimeReady;
     } catch (error: any) {

@@ -146,6 +146,7 @@ async function renderInput(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal.aborted) return cancelled("browser dialog was aborted");
     const value = await requirePrompt(driver)(prompt, placeholder ?? "");
+    if (signal.aborted) return cancelled("browser dialog was aborted");
     if (value === null) return cancelled("browser input was cancelled");
     if (value.length > 0 || allowEmpty) return answered(value);
     await driver.alert?.("A value is required.");
@@ -168,6 +169,7 @@ async function renderSelect(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal.aborted) return cancelled("browser dialog was aborted");
     const raw = await requirePrompt(driver)(message, defaultValue ?? "");
+    if (signal.aborted) return cancelled("browser dialog was aborted");
     if (raw === null) return cancelled("browser selection was cancelled");
     const value = raw.trim();
     const byNumber = Number(value);
@@ -191,7 +193,9 @@ async function renderConfirm(
   const { prompt, confirmLabel, cancelLabel } = request.payload;
   const positive = confirmLabel ?? "OK";
   const negative = cancelLabel ?? "Cancel";
-  return answered(await requireConfirm(driver)(`${prompt}\n\n${positive} = true; ${negative} = false.`));
+  const value = await requireConfirm(driver)(`${prompt}\n\n${positive} = true; ${negative} = false.`);
+  if (signal.aborted) return cancelled("browser dialog was aborted");
+  return answered(value);
 }
 
 async function renderForm(
@@ -205,6 +209,7 @@ async function renderForm(
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (signal.aborted) return cancelled("browser dialog was aborted");
     const raw = await requirePrompt(driver)(message, defaultValue);
+    if (signal.aborted) return cancelled("browser dialog was aborted");
     if (raw === null) return cancelled("browser form was cancelled");
     const value = parseObject(raw);
     if (value !== undefined) return answered(value);

@@ -1,4 +1,5 @@
 import { HostSteerCommit } from "../../../src/agent/modules/steer/HostSteerCommit.js";
+import { createEnterPlanModeTool, createExitPlanModeTool } from "../../../src/tool/builtin/planMode.js";
 import { finalizeDefaultRequestContext } from "../../../src/agent/request/DefaultRequestPolicy.js";
 import { PLAN_MODE_REMINDER_MESSAGE } from "../../../src/plan-todo/runtime/planRequestPolicy.js";
 import assert from "node:assert/strict";
@@ -397,7 +398,7 @@ test("production sidecar does not acknowledge a status event when durable persis
         tools: noopTools(),
         budget: { estimateUsageCost: async () => 1 },
       },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: createAgentLoopSidecarRuntimeFactory({
       connect: () => loopbackConnection(),
@@ -999,6 +1000,7 @@ test("sidecar known terminal keeps host tool checkpoint state and current attach
   const currentAttachment = "/tmp/current-turn-attachment.txt";
   const transcript = new InMemoryTranscriptWriter();
   const oneShotSubagentPort: OneShotSubagentPort = {
+    async consumeA2AObservation() { assert.fail("unused A2A path"); },
     createForkApi(input) {
       return {
         depth: 0,
@@ -1122,7 +1124,7 @@ test("sidecar known terminal keeps host tool checkpoint state and current attach
     dependencies: {
       router: {} as never,
       ports: { model, tools },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
       oneShotSubagentPort,
     },
     transcript,
@@ -1243,7 +1245,7 @@ test("sidecar permission callback uses the canonical host tool cwd", async () =>
       dependencies: {
         router: {} as never,
         ports: { model, tools },
-        tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+        tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
         permission,
       },
       ...(mode === "loopback"
@@ -1279,24 +1281,8 @@ test("sidecar permission callback uses the canonical host tool cwd", async () =>
 });
 
 test("sidecar host owns tool-driven plan mode across callbacks and turns", async () => {
-  const enterPlanTool: PilotDeckToolDefinition = {
-    name: "enter_plan_mode",
-    description: "Enter plan mode.",
-    kind: "session",
-    inputSchema: { type: "object" },
-    isReadOnly: () => true,
-    isConcurrencySafe: () => true,
-    execute: async () => ({ content: [] }),
-  };
-  const exitPlanTool: PilotDeckToolDefinition = {
-    name: "exit_plan_mode",
-    description: "Exit plan mode.",
-    kind: "session",
-    inputSchema: { type: "object" },
-    isReadOnly: () => true,
-    isConcurrencySafe: () => true,
-    execute: async () => ({ content: [] }),
-  };
+  const enterPlanTool = createEnterPlanModeTool();
+  const exitPlanTool = createExitPlanModeTool();
   const writeTool: PilotDeckToolDefinition = {
     name: "write_file",
     description: "Writes a workspace file.",
@@ -1360,17 +1346,18 @@ test("sidecar host owns tool-driven plan mode across callbacks and turns", async
               completedAt: "2026-09-12T00:00:00.001Z",
             };
           }
-          const requestedMode = call.name === "enter_plan_mode"
-            ? "plan"
-            : call.name === "exit_plan_mode"
-              ? "default"
-              : undefined;
+          const output = tool === exitPlanTool
+            ? await exitPlanTool.execute({ plan_file_path: "plan.md" }, { ...context,
+                planDirectory: { path: "/plans", resolve: () => "/plans/plan.md", read: () => "# Plan\nImplement." },
+                elicitation: { askUser: async () => ({ type: "answered", answers: { action: "execute_plan" } }) },
+              } as never)
+            : await tool.execute(call.input, context);
           return {
             type: "success" as const,
             toolCallId: call.id,
             toolName: call.name,
-            content: [{ type: "text" as const, text: `${call.name} complete` }],
-            ...(requestedMode ? { data: { requestedMode } } : {}),
+            content: output.content,
+            data: output.data,
             startedAt: "2026-09-12T00:00:00.000Z",
             completedAt: "2026-09-12T00:00:00.001Z",
           };
@@ -1410,7 +1397,7 @@ test("sidecar host owns tool-driven plan mode across callbacks and turns", async
       dependencies: {
         router: {} as never,
         ports: { model, tools },
-        tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+        tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
         permission,
         lifecycle,
       },
@@ -1438,12 +1425,10 @@ test("sidecar host owns tool-driven plan mode across callbacks and turns", async
     return { runtimeConfig, permissionModes, lifecycle, entered, plannedWrite, exited, defaultWrite, baseMode };
   };
 
-  const results = await Promise.all([
-    run("stdio", "default"),
-    run("loopback", "default"),
-    run("stdio", "bypassPermissions"),
-    run("loopback", "bypassPermissions"),
-  ]);
+  const results = [];
+  for (const kind of ["stdio", "loopback"] as const) {
+    for (const baseMode of ["default", "bypassPermissions"] as const) results.push(await run(kind, baseMode));
+  }
 
   for (const result of results) {
     assert.deepEqual(result.permissionModes, [result.baseMode, "plan", "plan", result.baseMode]);
@@ -1866,7 +1851,7 @@ test("sidecar factory requires a v2 streaming handshake before execute", async (
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: factory,
   });
@@ -1902,7 +1887,7 @@ test("sidecar factory rejects a module identity that differs from the configured
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: factory,
   });
@@ -2122,7 +2107,7 @@ test("sidecar factory resumes an accepted stream on an explicit reconnectable tr
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     transcript,
     agentLoopFactory: factory,
@@ -2184,7 +2169,7 @@ test("sidecar factory reconciles a process-restarted stream without replaying ex
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: factory,
   });
@@ -2237,7 +2222,7 @@ test("sidecar transport observes a replayed pending module call without dispatch
     dependencies: {
       router: {} as never,
       ports: { model: noopModel(), tools: noopTools() },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
     },
     agentLoopFactory: factory,
   });
@@ -3203,6 +3188,7 @@ test("sidecar agent tool delegates through the host-owned one-shot subagent port
   const forkRequests: Array<{ definitionId: string; directive: string; subagentId: string }> = [];
   let transportSeed: AgentLoopSeedState | undefined;
   const oneShotSubagentPort: OneShotSubagentPort = {
+    async consumeA2AObservation() { assert.fail("unused A2A path"); },
     createForkApi(input) {
       forkBindings.push({
         sessionId: input.sessionId,
@@ -3313,7 +3299,7 @@ test("sidecar agent tool delegates through the host-owned one-shot subagent port
     dependencies: {
       router: {} as never,
       ports: { model, tools },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
       oneShotSubagentPort,
     },
     agentLoopFactory: createAgentLoopSidecarRuntimeFactory({
@@ -4038,6 +4024,64 @@ test("production sidecar keeps the host file checkpoint when tool-result durabil
   assert.equal(fileState.readFileState?.get(checkpointPath)?.kind, "text");
   await session.dispose();
 });
+
+for (const protocolCreated of [true, false]) {
+  for (const rejects of [false, true]) {
+    test(`sidecar close owns one awaited ${protocolCreated ? "protocol" : "fallback"} path with ${rejects ? "asynchronous refusal" : "completion"}`, async () => {
+      let enterClose!: () => void, releaseClose!: () => void;
+      const entered = new Promise<void>(resolve => { enterClose = resolve; });
+      const release = new Promise<void>(resolve => { releaseClose = resolve; });
+      const refusal = new Error("original asynchronous connection close refusal");
+      let closes = 0, settled = false;
+      const selectedConfig = config();
+      if (!protocolCreated) selectedConfig.agentLoop = { plugins: [{ id: "pilotdeck.invalid-close-fixture" }] };
+      const runner = createAgentLoopSidecarRuntimeFactory({
+        connect() {
+          const connection = loopbackConnection();
+          return { ...connection, close() {
+            closes++;
+            enterClose();
+            const closing = release.then(() => {
+              connection.close();
+              if (rejects) throw refusal;
+            });
+            void closing.catch(() => undefined);
+            return closing;
+          } };
+        },
+        uuid: deterministicIds(),
+      })({ config: selectedConfig, sidecarModules: createSidecarModuleComposition({ model: noopModel(), toolExecution: noopTools() }) });
+      const input = { turn: { sessionId: "close-session", turnId: "original-close-turn", messages: [] } };
+      const running = drain(runner.run(input as never));
+      const observed = running.then(() => ({ ok: true, error: undefined }), error => ({ ok: false, error }));
+      void observed.then(() => { settled = true; });
+      try {
+        await entered;
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(closes, 1);
+        assert.equal(settled, false, "turn remains admitted while connection close is in flight");
+        await assert.rejects(drain(runner.run(input as never)), /does not support concurrent turns/);
+        releaseClose();
+        const result = await observed;
+        assert.equal(closes, 1, "protocol ownership must exclude the fallback path");
+        if (rejects) assert.equal(result.error, refusal);
+        else if (protocolCreated) assert.equal(result.ok, true);
+        else assert.match(String(result.error), /Unknown builtin AgentLoop plugin/);
+        // Closing success or refusal must release the runner's active admission.
+        await observed;
+        if (!protocolCreated) selectedConfig.agentLoop = { preset: "legacy" };
+        const retried = await drain(runner.run({ ...input, turn: { ...input.turn, turnId: "explicit-next-turn" } } as never))
+          .then(() => undefined, error => error);
+        if (rejects) assert.equal(retried, refusal);
+        else assert.equal(retried, undefined);
+        assert.equal(closes, 2, "one close per explicit turn");
+      } finally {
+        releaseClose();
+        await observed;
+      }
+    });
+  }
+}
 
 function config(): AgentRuntimeConfig {
   return {

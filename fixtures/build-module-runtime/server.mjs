@@ -47,7 +47,10 @@ const http = createServer(async (request, response) => {
     payload: { result: fixtureResult(operation, body?.payload?.input ?? {}) },
   });
 });
-http.listen(port, "0.0.0.0");
+// AgentLoop owns MODULE_PORT through its TCP transport; the other fixture
+// slots use HTTP. Starting both listeners on the same port makes AgentLoop
+// startup fail with EADDRINUSE before the fixture can be used.
+if (slot !== "agentLoop") http.listen(port, "0.0.0.0");
 
 if (slot === "agentLoop") {
   const tcp = createTcpServer((socket) => {

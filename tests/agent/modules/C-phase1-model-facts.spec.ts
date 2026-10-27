@@ -136,8 +136,13 @@ test("host materialization accepts a local prepared copy only in its original po
   const prepared = await port.prepare({ request, context: context(new AbortController().signal) });
   await port.materializePreparedRequest!({ ...prepared }, request);
   assert.equal(materializations, 1);
-  await assert.rejects(other.materializePreparedRequest!({ ...prepared }, request), /not bound/);
-  await assert.rejects(port.materializePreparedRequest!(structuredClone(prepared), request), /not bound/);
+  const invalidCapability = {
+    code: "INVALID_MODEL_RESPONSE",
+    message: "Prepared invocation does not match its original host capability.",
+  };
+  await assert.rejects(other.materializePreparedRequest!({ ...prepared }, request), invalidCapability);
+  assert.equal(materializations, 1);
+  await assert.rejects(port.materializePreparedRequest!(structuredClone(prepared), request), invalidCapability);
   assert.equal(materializations, 1);
 });
 

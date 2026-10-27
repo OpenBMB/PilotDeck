@@ -10,6 +10,7 @@ import type { AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/Ag
 import type { AgentLoopRunner } from "../../src/agent/turn/TurnRunner.js";
 import { createLocalGateway } from "../../src/cli/createLocalGateway.js";
 import type { CanonicalMessage } from "../../src/model/index.js";
+import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 
 const CONFIG = `
 schemaVersion: 1
@@ -33,7 +34,6 @@ model:
 
 test("Gateway sessions admit the body from their frozen extension command generation", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pilotdeck-command-admission-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "pilotdeck.yaml"), CONFIG, "utf8");
   await writePluginCommand(root, "first-generation instruction");
 
@@ -43,13 +43,22 @@ test("Gateway sessions admit the body from their frozen extension command genera
     pilotHome: root,
     __testAgentLoopFactory: () => recordingRunner(messagesBySession),
   });
-  t.after(() => local.dispose());
+  const handles: Array<{ dispose(reason: string): Promise<void> }> = [];
+  t.after(async () => {
+    try {
+      await Promise.all(handles.map(handle => handle.dispose("test_complete")));
+    } finally {
+      try { await local.dispose(); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    }
+  });
 
   const oldHandle = await local.registry.createSession({
     sessionKey: "command-old",
     projectKey: root,
     channelKey: "test",
   });
+  handles.push(oldHandle);
 
   await writePluginCommand(root, "second-generation instruction");
   local.registry.invalidate(root);
@@ -58,8 +67,7 @@ test("Gateway sessions admit the body from their frozen extension command genera
     projectKey: root,
     channelKey: "test",
   });
-  t.after(() => oldHandle.dispose("test_complete"));
-  t.after(() => newHandle.dispose("test_complete"));
+  handles.push(newHandle);
 
   await drain(oldHandle.submit({ type: "text", text: "/demo:deploy api" }, { turnId: "turn-old" }));
   await drain(newHandle.submit({ type: "text", text: "/demo:deploy api" }, { turnId: "turn-new" }));
@@ -74,19 +82,24 @@ test("Gateway sessions admit the body from their frozen extension command genera
 
 test("direct createAgentSession retains native input admission without an extension processor", async () => {
   const messagesBySession = new Map<string, CanonicalMessage[]>();
+  const registry = new ToolRegistry();
   const session = createAgentSession({
     sessionId: "direct-command-admission",
     config: sessionConfig(process.cwd()),
     dependencies: {
       router: {} as never,
-      tools: { registry: { list: () => [] } as never },
+      tools: { registry },
     },
     __agentLoopFactory: () => recordingRunner(messagesBySession),
   });
 
-  await drain(session.submit({ type: "text", text: "/demo:deploy api" }, { turnId: "turn-direct" }));
-
-  assert.equal(userText(messagesBySession.get("direct-command-admission")), "/demo:deploy api");
+  try {
+    await drain(session.submit({ type: "text", text: "/demo:deploy api" }, { turnId: "turn-direct" }));
+    assert.equal(userText(messagesBySession.get("direct-command-admission")), "/demo:deploy api");
+  } finally {
+    await session.dispose();
+    registry.dispose();
+  }
 });
 
 async function writePluginCommand(root: string, content: string): Promise<void> {

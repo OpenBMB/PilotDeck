@@ -1,5 +1,6 @@
 import { logCaughtError } from "../../composition/catchLogging.js";
 import { createInterface } from "node:readline/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
@@ -392,12 +393,15 @@ export async function qrScanForWeComBotInfo(options: {
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? WECOM_QR_TIMEOUT_MS;
   const pollIntervalMs = options.pollIntervalMs ?? WECOM_QR_POLL_INTERVAL_MS;
-  const sleep = options.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const controller = new AbortController();
+  const deadline = Date.now() + timeoutMs;
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const sleep = options.sleep ?? ((ms: number) => delay(ms, undefined, { signal: controller.signal }));
   const log = options.log ?? (() => undefined);
 
   try {
     log("正在连接企业微信生成扫码链接...");
-    const generated = await fetchJson(fetchImpl, `${WECOM_QR_GENERATE_URL}?source=hermes`);
+    const generated = await fetchJson(fetchImpl, `${WECOM_QR_GENERATE_URL}?source=hermes`, controller.signal);
     const data = isPlainObject(generated.data) ? generated.data : {};
     const scode = String(data.scode ?? "").trim();
     const authUrl = String(data.auth_url ?? "").trim();
@@ -412,10 +416,10 @@ export async function qrScanForWeComBotInfo(options: {
     log(`\n如果无法直接扫码，请打开：\n${pageUrl}\n`);
     log("等待扫码结果...");
 
-    const deadline = Date.now() + timeoutMs;
     const queryUrl = `${WECOM_QR_QUERY_URL}?scode=${encodeURIComponent(scode)}`;
-    while (Date.now() < deadline) {
-      const result = await fetchJson(fetchImpl, queryUrl).catch((caughtError: unknown) => { logCaughtError("cli/commands/gatewaySetup.qrScanForWeComBotInfo.result:414", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
+    while (!controller.signal.aborted && Date.now() < deadline) {
+      const result = await fetchJson(fetchImpl, queryUrl, controller.signal).catch((caughtError: unknown) => { logCaughtError("cli/commands/gatewaySetup.qrScanForWeComBotInfo.result:414", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
+      if (controller.signal.aborted) break;
       const resultData = isPlainObject(result?.data) ? result.data : {};
       const status = String(resultData.status ?? "").toLowerCase();
       if (status === "success") {
@@ -428,20 +432,23 @@ export async function qrScanForWeComBotInfo(options: {
         log("扫码成功但未返回完整 Bot 凭据。");
         return null;
       }
-      await sleep(pollIntervalMs);
+      await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
     }
 
     log("企业微信扫码超时。");
     return null;
   } catch (e) {
     logCaughtError("cli/commands/gatewaySetup.qrScanForWeComBotInfo:432", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", {});
-    log(`企业微信扫码失败: ${e instanceof Error ? e.message : String(e)}`);
+    log(controller.signal.aborted ? "企业微信扫码超时。" : `企业微信扫码失败: ${e instanceof Error ? e.message : String(e)}`);
     return null;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
-async function fetchJson(fetchImpl: typeof fetch, url: string): Promise<Record<string, unknown>> {
+async function fetchJson(fetchImpl: typeof fetch, url: string, signal: AbortSignal): Promise<Record<string, unknown>> {
   const res = await fetchImpl(url, {
+    signal,
     headers: { "User-Agent": "PilotDeck/1.0" },
   });
   if (!res.ok) {
@@ -605,7 +612,7 @@ function saveWeixinCredentials(creds: {
   botToken: string;
   accountId: string;
 }): void {
-  mkdirSync(join(homedir(), ".pilotdeck"), { recursive: true });
+  mkdirSync(dirname(WEIXIN_CREDS_PATH), { recursive: true });
   writeFileSync(WEIXIN_CREDS_PATH, JSON.stringify(creds, null, 2), "utf-8");
 }
 

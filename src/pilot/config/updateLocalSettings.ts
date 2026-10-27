@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, open, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { mkdtemp } from "node:fs/promises";
 import { isMap, parseDocument } from "yaml";
 import { getPilotConfigFilePath, resolvePilotHome, type PilotPathEnv } from "../paths.js";
@@ -55,6 +55,8 @@ export type UpdatePilotLocalSettingsOptions = {
   projectRoot?: string;
 };
 
+const settingsTails = new Map<string, Promise<void>>();
+
 /**
  * Validate, atomically persist, and return an allowlisted local settings
  * update.  Validation happens against a temporary PILOT_HOME before the
@@ -66,7 +68,49 @@ export async function updatePilotLocalSettings(
 ): Promise<PilotLocalSettingsUpdateResult> {
   const settings = normalizeSettings(options.settings);
   const env = options.env ?? process.env;
-  const configPath = getPilotConfigFilePath(resolvePilotHome(env));
+  const requestedPath = resolve(getPilotConfigFilePath(resolvePilotHome(env)));
+  const configPath = join(await realpath(dirname(requestedPath)).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new PilotLocalSettingsError("LOCAL_SETTINGS_READ_FAILED", `Unable to read local settings: ${message}`);
+  }), basename(requestedPath));
+  const previous = settingsTails.get(configPath) ?? Promise.resolve();
+  // Serialize the entire transaction, including reading and validation.
+  const update = previous.then(async () => {
+    const lockPath = `${configPath}.settings.lock`;
+    let lock;
+    try { lock = await open(lockPath, "wx", 0o600); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        throw new PilotLocalSettingsError("LOCAL_SETTINGS_BUSY", "Local settings are owned by another update or a residual lock. Retry after the owner finishes; residual locks require explicit cleanup.");
+      }
+      throw error;
+    }
+    try { return await persistSettings(configPath, settings, env, options.projectRoot); }
+    finally {
+      try {
+        const owned = await lock.stat({ bigint: true });
+        const current = await lstat(lockPath, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return undefined;
+          throw error;
+        });
+        // Keep the descriptor open until unlink; never release a path already
+        // observed to belong to a replacement owner (including a symlink).
+        if (current?.dev === owned.dev && current.ino === owned.ino) await rm(lockPath);
+      } finally { await lock.close(); }
+    }
+  });
+  const tail = update.then(() => undefined, () => undefined);
+  settingsTails.set(configPath, tail);
+  try { return await update; }
+  finally { if (settingsTails.get(configPath) === tail) settingsTails.delete(configPath); }
+}
+
+async function persistSettings(
+  configPath: string,
+  settings: PilotLocalSettingsUpdate,
+  env: PilotPathEnv,
+  projectRoot: string | undefined,
+): Promise<PilotLocalSettingsUpdateResult> {
   const original = await readFile(configPath, "utf8").catch((error: unknown) => {
     logLoopCatch("pilot-settings:read", error, "warn");
     const message = error instanceof Error ? error.message : String(error);
@@ -83,7 +127,7 @@ export async function updatePilotLocalSettings(
     return { applied, cleared, changedPaths: [] };
   }
   const updated = document.toString();
-  await validateCandidateConfig(updated, env, options.projectRoot);
+  await validateCandidateConfig(updated, env, projectRoot);
   await atomicWrite(configPath, updated);
   return { applied, cleared, changedPaths: [...applied, ...cleared] };
 }

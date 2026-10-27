@@ -14,7 +14,7 @@ test("confined extension tools require and receive the current execution world",
     extension: { listToolContributions: () => [{ namespace: "example", tool: unbound }] },
     availability: { cwd: process.cwd(), env: {} }, isAlwaysOnSession: false,
   };
-  await assert.rejects(new SessionToolCompositionBundle(options).compose(), /no session execution binding/);
+  await assert.rejects(async () => new SessionToolCompositionBundle(options).compose(), /no session execution binding/);
   let received: ExecutionWorldBundle | undefined;
   unbound.bindExecutionWorld = (binding) => { received = binding; return tool("bound_probe"); };
   const result = await new SessionToolCompositionBundle(options).compose();

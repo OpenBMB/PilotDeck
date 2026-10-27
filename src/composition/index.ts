@@ -1,4 +1,5 @@
 export { HttpModuleClient, type ModuleCallInput } from "./HttpModuleClient.js";
+export { readSelectedPortAssembly, type SelectedPortAssembly } from "./portAssembly.js";
 export {
   assembleModules,
   validateModuleAssembly,
@@ -28,6 +29,7 @@ export {
 export { supportedContract, supportedMethods, validateExternalContract } from "./registry.js";
 export {
   MODULE_HTTP_TRANSPORT,
+  MODULE_DOMAIN_IDS,
   MODULE_SLOT_CONTRACTS,
   isDisabledModuleBinding,
   isExternalAgentLoopBinding,
@@ -39,5 +41,6 @@ export {
   type ExternalAgentLoopBinding,
   type ExternalToolDescriptor,
   type ModuleDeployment,
+  type ModulePortSelection,
   type NativeModuleBinding,
 } from "./types.js";

@@ -6,7 +6,7 @@ import { logCaughtError } from "../diagnostics/catchLog.js";
  *
  *   F1  trackEdit performs a 3-phase commit (check → backup → commit)
  *   F2  Repeated trackEdit on the same file in the same snapshot does NOT
- *       overwrite the v1 backup (idempotent)
+ *       overwrite its existing backup (idempotent)
  *   F3  createBackup: stat-first, ENOENT → null backup, async copyFile,
  *       lazy mkdir, mode preservation
  *   F4  Backup filename = sha256(filePath).slice(0, 16) + '@v' + version
@@ -155,7 +155,7 @@ export class FileHistoryStore {
   /**
    * F1 — capture the current file before an edit. Idempotent within a
    * single open snapshot (F2): repeated calls for the same file inside the
-   * same `messageId` do not overwrite the existing v1 backup.
+   * same `messageId` do not overwrite its existing backup.
    *
    * Phase 1 — open or reuse the snapshot for `messageId`.
    * Phase 2 — backup the file (skip if already in this snapshot).
@@ -168,11 +168,11 @@ export class FileHistoryStore {
 
       const snapshot = this.getOrCreateOpenSnapshot(messageId);
       if (snapshot.trackedFileBackups[absPath]) {
-        // F2 — already backed up at v1 within this snapshot; do nothing.
+        // F2 — already backed up within this snapshot; do nothing.
         return;
       }
 
-      const version = 1;
+      const version = this.nextBackupVersion(absPath);
       const result = await createBackup({
         fs: this.fs,
         filePath: absPath,
@@ -226,7 +226,6 @@ export class FileHistoryStore {
 
         const previousBackup =
           snapshot.trackedFileBackups[absPath] ?? previousSnapshot?.trackedFileBackups[absPath];
-        const previousVersion = previousBackup?.version ?? 0;
         const mtimeChanged = currentMtime !== cachedMtime;
         if (!mtimeChanged && previousBackup) {
           if (!snapshot.trackedFileBackups[absPath]) {
@@ -237,7 +236,7 @@ export class FileHistoryStore {
         const result = await createBackup({
           fs: this.fs,
           filePath: absPath,
-          version: previousVersion + 1,
+          version: this.nextBackupVersion(absPath),
           backupDir: this.options.backupDir,
           maxFileBytes: this.options.maxFileBytes,
           now: this.options.now,
@@ -417,6 +416,14 @@ export class FileHistoryStore {
 
   // ---------------------------------------------------------------------
   // Internals
+
+  private nextBackupVersion(filePath: string): number {
+    let version = 0;
+    for (const snapshot of this.state.snapshots) {
+      version = Math.max(version, snapshot.trackedFileBackups[filePath]?.version ?? 0);
+    }
+    return version + 1;
+  }
 
   private getOrCreateOpenSnapshot(messageId: string): FileHistorySnapshot {
     const existing = this.findSnapshot(messageId);

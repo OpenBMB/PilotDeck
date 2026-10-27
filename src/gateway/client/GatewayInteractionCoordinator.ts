@@ -95,17 +95,42 @@ export class GatewayInteractionCoordinator implements GatewayInteractionCoordina
   }
 
   rejectPendingTurn(sessionKey: string, reason: string): void {
-    this.elicitationBus.rejectSession(sessionKey, reason);
-    this.permissionBus.denySession(sessionKey, reason);
+    drainInteractionCleanup([
+      () => this.elicitationBus.rejectSession(sessionKey, reason),
+      () => this.permissionBus.denySession(sessionKey, reason),
+    ]);
   }
 
   closeSession(sessionKey: string, reason: string): void {
-    this.rejectPendingTurn(sessionKey, reason);
-    this.reconnectPort.disposeOwner(sessionKey);
-    this.permissionGrants.closeSession(sessionKey);
+    drainInteractionCleanup([
+      () => this.rejectPendingTurn(sessionKey, reason),
+      () => this.reconnectPort.disposeOwner(sessionKey),
+      () => this.permissionGrants.closeSession(sessionKey),
+    ]);
   }
 
   respondElicitation(input: GatewayElicitationResponseInput): { delivered: boolean } {
+    validateInteractionIdentity(input);
+    const answer = input.answer;
+    if (!isRecord(answer) || (answer.type !== "answered" && answer.type !== "cancelled")) {
+      throw interactionValidationError("A valid elicitation answer type is required.");
+    }
+    if (answer.type === "cancelled") {
+      if (answer.reason !== undefined && typeof answer.reason !== "string") {
+        throw interactionValidationError("Elicitation cancellation reason must be a string.");
+      }
+    } else {
+      if (!isRecord(answer.answers) || !Object.values(answer.answers).every(value => typeof value === "string"
+        || Array.isArray(value) && value.every(item => typeof item === "string"))) {
+        throw interactionValidationError("Elicitation answers must contain strings or string arrays.");
+      }
+      if (answer.annotations !== undefined && (!isRecord(answer.annotations)
+        || !Object.values(answer.annotations).every(value => isRecord(value)
+          && (value.preview === undefined || typeof value.preview === "string")
+          && (value.notes === undefined || typeof value.notes === "string")))) {
+        throw interactionValidationError("Elicitation annotations must contain optional preview and notes strings.");
+      }
+    }
     const entry = this.elicitationBus.consume(input.sessionKey, input.requestId, input.interactionBinding);
     if (!entry) return { delivered: false };
     entry.resolve(input.answer);
@@ -114,6 +139,12 @@ export class GatewayInteractionCoordinator implements GatewayInteractionCoordina
   }
 
   decidePermission(input: GatewayPermissionDecisionInput): { delivered: boolean } {
+    validateInteractionIdentity(input);
+    if ((input.decision !== "allow" && input.decision !== "deny")
+      || (input.remember !== undefined && typeof input.remember !== "boolean")
+      || (input.reason !== undefined && typeof input.reason !== "string")) {
+      throw interactionValidationError("A valid permission decision, boolean remember and string reason are required.");
+    }
     const entry = this.permissionBus.consume(input.sessionKey, input.requestId, input.interactionBinding);
     if (!entry) return { delivered: false };
     entry.resolve({
@@ -137,9 +168,35 @@ export class GatewayInteractionCoordinator implements GatewayInteractionCoordina
   }
 
   dispose(reason: string): void {
-    this.permissionGrants.dispose();
-    this.elicitationBus.dispose(reason);
-    this.permissionBus.dispose(reason);
-    this.reconnectPort.dispose();
+    drainInteractionCleanup([
+      () => this.permissionGrants.dispose(),
+      () => this.elicitationBus.dispose(reason),
+      () => this.permissionBus.dispose(reason),
+      () => this.reconnectPort.dispose(),
+    ]);
+  }
+}
+
+function drainInteractionCleanup(cleanups: Array<() => void>): void {
+  const errors: unknown[] = [];
+  for (const cleanup of cleanups) {
+    try { cleanup(); }
+    catch (error) { errors.push(error); }
+  }
+  if (errors.length) throw new AggregateError(errors, "Failed to clean up Gateway interactions.");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function interactionValidationError(message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code: "validation_error" });
+}
+
+function validateInteractionIdentity(input: unknown): void {
+  if (!isRecord(input) || typeof input.sessionKey !== "string" || !input.sessionKey.trim()
+    || typeof input.requestId !== "string" || !input.requestId.trim()) {
+    throw interactionValidationError("sessionKey and requestId must be non-empty strings.");
   }
 }

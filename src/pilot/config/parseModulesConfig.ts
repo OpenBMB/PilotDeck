@@ -11,6 +11,7 @@ import {
 } from "../../sop/staffdeck/types.js";
 import type { PilotConfigDiagnostic, PilotModulesConfig } from "./types.js";
 import { logLoopCatch } from "../../agent/loop/catchLogging.js";
+import { parseModuleWebProfileSettings } from "./moduleWebProfileSettings.mjs";
 import {
   MODULE_HTTP_TRANSPORT,
   MODULE_SLOT_CONTRACTS,
@@ -38,6 +39,8 @@ export function parseModulesConfig(
     fatal(diagnostics, "MODULES_INVALID", "modules must be an object.", "modules");
     return undefined;
   }
+  // Web-only settings share validation, but do not enter native module bindings.
+  diagnostics.push(...parseModuleWebProfileSettings(raw).diagnostics);
   for (const key of Object.keys(raw)) {
     if (![...CORE_MODULE_NAMES, "sop"].includes(key as (typeof CORE_MODULE_NAMES)[number] | "sop")) {
       warning(diagnostics, "MODULES_UNKNOWN_FIELD", `Unknown modules field '${key}'.`, `modules.${key}`);
@@ -325,7 +328,7 @@ function parseSopModule(
     );
   }
   warnUnknownKeys(value, [
-    "enabled", "provider", "implementationId", "contract", "transport", "manifestPath", "hostAdapter", "localRuntime", "credentialEnv", "approval",
+    "enabled", "provider", "implementationId", "contract", "transport", "manifestPath", "hostAdapter", "localRuntime", "credentialEnv", "approval", "management",
     "endpoint", "definitionsPath", "defaultSopId", "discoveryEndpoint", "discoveryAgentId",
     "discoveryApiKey", "discoveryPath", "discoveryTimeoutMs", "timeoutMs", "contextMode", "deployment", "frontendModule", "capabilityBindings", "runtimeSopScope",
   ], path, diagnostics);

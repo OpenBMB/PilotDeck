@@ -29,6 +29,7 @@ export type GatewayWsConnectionOptions = {
 
 export class GatewayWsConnection {
   private authed = false;
+  private readonly pluginDeletionCaller = Object.freeze({ scope: Object.freeze({}) });
   private clientName?: GatewayWsClientName;
   private readonly inFlightSessions = new Set<string>();
   /** Sessions whose interaction ownership is bound to this socket. */
@@ -561,6 +562,14 @@ export class GatewayWsConnection {
           return this.options.gateway.reloadExtensions(frame.params as never);
         }
         return Promise.resolve({ reloaded: false, reason: "unsupported" });
+      case "begin_plugin_deletion":
+        return this.options.gateway.beginPluginDeletion
+          ? this.options.gateway.beginPluginDeletion(frame.params as never, this.pluginDeletionCaller)
+          : Promise.resolve({ version: 1, status: "result_unknown", reason: "Deletion protocol unsupported." });
+      case "finish_plugin_deletion":
+        return this.options.gateway.finishPluginDeletion
+          ? this.options.gateway.finishPluginDeletion(frame.params as never, this.pluginDeletionCaller)
+          : Promise.resolve({ version: 1, status: "result_unknown", reason: "Deletion protocol unsupported." });
       case "skill_list":
         return requireSkillMethod(this.options.gateway.skillsList, this.options.gateway)(frame.params as never);
       case "skill_read":

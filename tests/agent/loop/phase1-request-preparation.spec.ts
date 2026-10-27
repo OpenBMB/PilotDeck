@@ -58,7 +58,7 @@ test("default routed budget materializes through the original host port and isol
     assert.equal("host" in view.input, false);
     const copy = calculationFrame(view);
     assert.equal(copy.input.execution, undefined);
-    await assert.rejects(run.port.materializePreparedRequest!(copy.prepared!, copy.prepared!.request), /not bound/);
+    await assert.rejects(run.port.materializePreparedRequest!(copy.prepared!, copy.prepared!.request), /original host capability/);
     return {};
   } } }) }]);
   const result = await collect(run.loop.run(run.input));

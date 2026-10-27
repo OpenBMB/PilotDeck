@@ -22,7 +22,7 @@ for (const deadline of [undefined, "2030-01-02T03:04:05.000Z", "invalid-deadline
     const seen: unknown[] = [];
     const input = inputFor(deadline);
     const builder = createSidecarToolContextBuilder({ config, input, checkpoint: new HostToolCheckpoint({}),
-      ports: { subagent: { oneShot: { createForkApi(value) { seen.push(value); return {} as PilotDeckSubagentForkApi; } } } } });
+      ports: { subagent: { oneShot: { async consumeA2AObservation() { assert.fail("unused A2A path"); }, createForkApi(value) { seen.push(value); return {} as PilotDeckSubagentForkApi; } } } } });
     const execution = builder.executionContext({ kind: "request", method: "module_call", module: "capability",
       messageId: "message", requestId: "request", runId: "run", operationId: "operation", payload: {} });
     const context = builder.toolRuntimeContext({ operationDeadline: "2099-01-01T00:00:00.000Z",
@@ -57,7 +57,7 @@ test("official default stdio preserves the parent deadline through host tool con
           yield { type: "message_end", finishReason: "stop" };
         }
       } },
-    subagent: { oneShot: { createForkApi(value) { seen.push(value); return {} as PilotDeckSubagentForkApi; } } },
+    subagent: { oneShot: { async consumeA2AObservation() { assert.fail("unused A2A path"); }, createForkApi(value) { seen.push(value); return {} as PilotDeckSubagentForkApi; } } },
     toolExecution: { list: () => [{ name: "delegate", description: "fixture", kind: "custom",
       inputSchema: { type: "object" }, isReadOnly: () => true, isConcurrencySafe: () => true,
       async execute() { assert.fail("host ToolPort owns execution"); } }],

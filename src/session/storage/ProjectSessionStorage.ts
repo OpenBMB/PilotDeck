@@ -1,8 +1,8 @@
 import { logCaughtError } from "../diagnostics/catchLog.js";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import type { ModuleAssemblyRecord } from "../../composition/moduleAssembly.js";
-import { sessionModuleAssembly } from "./SessionModuleAssembly.js";
+import { sessionModuleAssembly, sessionModuleAssemblySnapshot, readSessionModuleAssemblySnapshot, combineSessionModuleAssemblySnapshots, type SessionModuleAssemblySnapshot } from "./SessionModuleAssembly.js";
 import type { CanonicalMessage } from "../../model/index.js";
 import { replayTranscriptEntries } from "../transcript/TranscriptReplay.js";
 import { validateSessionEventLog } from "../events/SessionEventLogValidation.js";
@@ -47,6 +47,8 @@ export type AgentProjectSessionStorageOptions = {
   observation?: RuntimeObservation;
   projectRoot: string;
   pilotHome: string;
+  /** Owner-resolved native layout; does not select or infer an external persistence backend. */
+  chatDir?: string;
   sessionId: string;
   now?: () => Date;
   /** Application-selected backend provider; Node JSONL remains the native default. */
@@ -164,6 +166,7 @@ export type AgentProjectToolResultArtifactFork = Readonly<{
 
 export type AgentProjectSessionStorage = {
   readonly moduleAssemblyRecords?: readonly ModuleAssemblyRecord[];
+  readonly getModuleAssemblySnapshot?: () => SessionModuleAssemblySnapshot;
   chatDir: string;
   transcriptPath: string;
   projectionCheckpointPath: string;
@@ -269,7 +272,10 @@ export async function readAgentProjectSessionTranscript(
 ): Promise<AgentTranscriptReadResult> {
   const { replacementRecovery = "legacy", ...readOptions } = options;
   if (replacementRecovery === "legacy") await storage.recoverTranscriptReplacements?.();
-  return storage.readTranscript?.(readOptions) ?? readTranscriptFile(storage.transcriptPath, readOptions);
+  if (storage.readTranscript) return storage.readTranscript(readOptions);
+  const result = await storage.persistence.load(readOptions);
+  validateSessionHistory(result, undefined);
+  return result;
 }
 
 export function createAgentProjectSessionStorage(
@@ -281,18 +287,18 @@ export function createAgentProjectSessionStorage(
 /**
  * Read the selected durable backend without constructing a second session
  * runtime. Read-only consumers such as Web history must use this instead of
- * assuming that the storage provider has a JSONL artifact on disk.
+ * assuming that the storage provider has a JSONL artifact on disk. This owns
+ * the temporary backend's cleanup unless create explicitly returns it borrowed.
  */
 export async function readAgentProjectSessionPersistence(
   options: AgentProjectSessionStorageOptions,
 ): Promise<SessionPersistenceReadResult> {
-  const result = await selectProjectSessionStorageBackends(
+  const selected = selectProjectSessionStorageBackends(
     options,
     agentSessionStoragePaths(options),
     "agent",
-  ).persistence.load();
-  validateSessionHistory(result, options.sessionId);
-  return result;
+  );
+  return readTemporaryProjectSessionPersistence(selected, options.sessionId);
 }
 
 export type ProjectSessionLoadUnresolved = Readonly<{
@@ -304,6 +310,8 @@ export type ProjectSessionLoadResult = Readonly<{
   messages: CanonicalMessage[];
   canContinue: boolean;
   unresolved: readonly ProjectSessionLoadUnresolved[];
+  /** Existing domain owner projection; callers must not reconstruct inbox state. */
+  turnInbox: ReadonlyMap<string, string>;
 }>;
 export type ProjectSessionLoadScope = Readonly<{
   sessionId: string;
@@ -385,7 +393,7 @@ export function validateAgentProjectSessionRecovery(
     if (state !== "terminal") unresolved.push({ kind: "operation", id, state });
   }
   const replay = replayTranscriptEntries(result.entries);
-  return { messages: replay.messages, canContinue: unresolved.length === 0, unresolved };
+  return { messages: replay.messages, canContinue: unresolved.length === 0, unresolved, turnInbox: domain.turnInbox };
 }
 
 /** Durable child storage owned by one exact parent session. */
@@ -404,14 +412,36 @@ export function createSubagentProjectSessionStorage(
 export async function readSubagentProjectSessionPersistence(
   options: SubagentProjectSessionStorageOptions,
 ): Promise<SessionPersistenceReadResult> {
-  const result = await selectProjectSessionStorageBackends(
+  const selected = selectProjectSessionStorageBackends(
     options,
     subagentSessionStoragePaths(options),
     "subagent",
     options.parentSessionId,
-  ).persistence.load();
-  validateSessionHistory(result, options.sessionId);
-  return result;
+  );
+  return readTemporaryProjectSessionPersistence(selected, options.sessionId);
+}
+
+async function readTemporaryProjectSessionPersistence(
+  selected: ProjectSessionStorageBackendsSelection,
+  sessionId: string,
+): Promise<SessionPersistenceReadResult> {
+  let primary: { error: unknown } | undefined;
+  try {
+    const result = await selected.persistence.load();
+    validateSessionHistory(result, sessionId);
+    return result;
+  } catch (error) {
+    primary = { error };
+    throw error;
+  } finally {
+    if (selected.persistenceOwnership !== "borrowed") {
+      try { await selected.persistence.close?.(); }
+      catch (error) {
+        if (primary) throw new AggregateError([primary.error, error], "Session persistence read and cleanup failed", { cause: primary.error });
+        throw error;
+      }
+    }
+  }
 }
 
 type ProjectSessionStoragePaths = {
@@ -432,7 +462,10 @@ function createProjectSessionStorage(
   const {
     projectionCheckpointPath,
     persistence: backendPersistence,
+    persistenceOwnership,
     projectionCheckpointStore,
+    providerSnapshot,
+    providerDependency,
   } = selectProjectSessionStorageBackends(options, paths, kind, parentSessionId);
   const observe = (type: string, id: string, action: string,
     phase: "started" | "confirmed" | "failed" | "result_unknown", reason?: string) => {
@@ -449,6 +482,7 @@ function createProjectSessionStorage(
     sessionModuleAssembly({ moduleId: "session.persistence", scope: { kind: "session", id: options.sessionId },
       implementationId: options.storageProvider && options.storageProvider !== nodeProjectSessionStorageProvider ? "injected-persistence-port" : "JsonlSessionPersistence",
       owner: "ProjectSessionStorage", port: backendPersistence, requiredMethods: ["load", "append", "flush"],
+      dependencies: providerSnapshot?.records, requires: providerDependency ? [providerDependency] : [],
       optionalMethods: ["acquireWriter", "close", "upgradeFormat"], lifecycle, entities: ["session.storage", "session.storage.writer"],
       state: [{ entity: "session.transcript", field: "durable-bytes", kind: "authority", source: "selected persistence",
         revision: "original entryId/sequence", persistenceOwner: "selected backend" }] }),
@@ -462,7 +496,7 @@ function createProjectSessionStorage(
   let restoring = false;
   let disposed = false;
   const persistence: SessionPersistence = {
-    load: () => backendPersistence.load(),
+    load: readOptions => backendPersistence.load(readOptions),
     flush: () => backendPersistence.flush(),
     ...(backendPersistence.acquireWriter ? { acquireWriter: () => backendPersistence.acquireWriter!() } : {}),
     ...(backendPersistence.close ? { close: async () => {
@@ -500,6 +534,18 @@ function createProjectSessionStorage(
   const persistenceBinding = attachSessionPersistence(events, persistence);
   const projectionRegistry = createDefaultSessionProjectionRegistry();
   const projections = new SessionProjectionDriver({ runtime: events, registry: projectionRegistry });
+  // Publish the original registry and subscription without another disposer.
+  const persistenceBindingRecord = sessionModuleAssembly({
+    moduleId: "session.persistence-binding", scope: { kind: "session", id: options.sessionId },
+    implementationId: "SessionCommittedEventSubscription", owner: "ProjectSessionStorage", port: persistenceBinding,
+    requiredMethods: ["dispose"], state: [], entities: ["session.persistence.binding"], lifecycle,
+  });
+  const projectionRegistryRecord = sessionModuleAssembly({
+    moduleId: "session.projection-registry", scope: { kind: "session", id: options.sessionId },
+    implementationId: "SessionProjectionRegistry", owner: "ProjectSessionStorage", port: projectionRegistry,
+    requiredMethods: ["register", "list", "definitionsSnapshot", "resolve", "subscribe", "project"],
+    state: [], entities: ["session.projection.definition"], lifecycle,
+  });
   const projectionCheckpointBinding = new SessionProjectionCheckpointBinding({
     sessionId: options.sessionId,
     runtime: events,
@@ -567,7 +613,7 @@ function createProjectSessionStorage(
         disposed = true;
         for (const cleanup of [
           () => projectionCheckpointBinding.dispose(), () => projections.dispose(),
-          () => persistenceBinding.dispose(), () => persistence.close?.(),
+          () => persistenceBinding.dispose(), () => persistenceOwnership !== "borrowed" ? persistence.close?.() : undefined,
         ]) {
           try { await cleanup(); } catch (error) {
             logCaughtError("src/session/storage/ProjectSessionStorage.ts:413 createProjectSessionStorage.dispose", error, { sessionId: options.sessionId }); errors.push(error); }
@@ -581,10 +627,41 @@ function createProjectSessionStorage(
   const transcript = new JsonlTranscriptWriter({
     path: transcriptPath, now: options.now, subagentTranscriptPath, eventStore: events,
   });
+  const dependencyRecords = [...(providerSnapshot?.records ?? []), ...moduleAssemblyRecords];
+  const dependency = (record: ModuleAssemblyRecord) => ({ providerId: record.instanceId, port: record.provides[0]!.port,
+    version: record.provides[0]!.version, methods: record.provides[0]!.methods });
+  const facadeRecord = sessionModuleAssembly({ moduleId: "session.persistence.facade", providedPort: "SessionPersistence", scope: { kind: "session", id: options.sessionId },
+      implementationId: "ProjectSessionStorage.persistence", owner: "ProjectSessionStorage", port: persistence,
+      requiredMethods: ["load", "append", "flush"], optionalMethods: ["acquireWriter", "close", "upgradeFormat"],
+      dependencies: dependencyRecords, requires: [dependency(moduleAssemblyRecords[0]!)], state: [], entities: [], lifecycle });
+  const eventRecord = sessionModuleAssembly({ moduleId: "SessionEventStore", scope: { kind: "session", id: options.sessionId },
+    implementationId: "SessionRuntime", owner: "ProjectSessionStorage", port: events,
+    requiredMethods: ["append", "appendRecorded", "read", "flush", "subscribe", "restore"],
+    dependencies: [...dependencyRecords, facadeRecord], requires: [dependency(facadeRecord)],
+    state: [], entities: ["session.entry"], lifecycle });
+  const transcriptRecord = sessionModuleAssembly({ moduleId: "AgentTranscriptWriter", scope: { kind: "session", id: options.sessionId },
+      implementationId: "JsonlTranscriptWriter", owner: "ProjectSessionStorage", port: transcript,
+      requiredMethods: ["recordSessionEvent"], optionalMethods: ["close"],
+      dependencies: [...dependencyRecords, facadeRecord, eventRecord], requires: [dependency(eventRecord)],
+      state: [], entities: ["session.entry"], lifecycle });
+  const projectionRecord = sessionModuleAssembly({ moduleId: "SessionProjectionDriver", scope: { kind: "session", id: options.sessionId },
+      implementationId: "SessionProjectionDriver", owner: "ProjectSessionStorage", port: projections,
+      requiredMethods: ["snapshot"], optionalMethods: ["dispose"],
+      dependencies: [...dependencyRecords, facadeRecord, eventRecord], requires: [dependency(eventRecord)],
+      state: [{ entity: "session.projections", field: "snapshot", kind: "projection", source: "original committed session events",
+        revision: "projection definition version/asOfSequence", persistenceOwner: "session.persistence; checkpoint is a rebuildable cache" }],
+      entities: ["session.projection.cache"], lifecycle });
+  const checkpointBindingRecord = sessionModuleAssembly({ moduleId: "SessionProjectionCheckpointBinding", scope: { kind: "session", id: options.sessionId },
+    implementationId: "SessionProjectionCheckpointBinding", owner: "ProjectSessionStorage", port: projectionCheckpointBinding,
+    requiredMethods: ["flush", "dispose"], dependencies: [...dependencyRecords, facadeRecord, eventRecord, projectionRecord],
+    requires: [dependency(moduleAssemblyRecords[1]!), dependency(eventRecord), dependency(projectionRecord)],
+    state: [], entities: ["session.projection.cache"], lifecycle });
+  const producerRecords = [facadeRecord, eventRecord, transcriptRecord, projectionRecord,
+    checkpointBindingRecord, persistenceBindingRecord, projectionRegistryRecord];
   const runtimeRecord = sessionModuleAssembly({ moduleId: "session.storage-runtime", scope: { kind: "session", id: options.sessionId },
     implementationId: "ProjectSessionStorage", owner: "ProjectSessionStorage", port: { restore, flush, dispose },
-    requiredMethods: ["restore", "flush", "dispose"], dependencies: moduleAssemblyRecords,
-    requires: moduleAssemblyRecords.map(record => ({ providerId: record.instanceId, port: record.provides[0].port,
+    requiredMethods: ["restore", "flush", "dispose"], dependencies: [...dependencyRecords, ...producerRecords],
+    requires: [...moduleAssemblyRecords, ...producerRecords].map(record => ({ providerId: record.instanceId, port: record.provides[0].port,
       version: record.provides[0].version, methods: record.provides[0].methods })), lifecycle,
     state: [{ entity: "session.runtime", field: "event-sequence", kind: "authority", source: "original SessionRuntime", revision: "entryId/sequence",
       persistenceOwner: "session.persistence" }], entities: ["session.storage", "session.projection.cache", "session.projection.definition"],
@@ -609,8 +686,11 @@ function createProjectSessionStorage(
     }
     return { state: "settled", accounting: structuredClone(first.accounting) };
   };
-  return {
-    moduleAssemblyRecords: Object.freeze([...moduleAssemblyRecords, runtimeRecord]),
+  const allRecords = Object.freeze([...dependencyRecords, runtimeRecord, ...producerRecords]);
+  let snapshot: SessionModuleAssemblySnapshot;
+  const storage: AgentProjectSessionStorage = {
+    moduleAssemblyRecords: allRecords,
+    getModuleAssemblySnapshot: () => snapshot,
     chatDir,
     transcriptPath,
     projectionCheckpointPath,
@@ -627,7 +707,7 @@ function createProjectSessionStorage(
     projectionCheckpointBinding,
     transcript,
     readTranscript: async (readOptions) => {
-      const result = await readTranscriptFile(transcriptPath, readOptions);
+      const result = await persistence.load(readOptions);
       validateSessionHistory(result, options.sessionId);
       return result;
     },
@@ -643,19 +723,37 @@ function createProjectSessionStorage(
     flush,
     dispose,
   };
+  snapshot = combineSessionModuleAssemblySnapshots([...(providerSnapshot ? [providerSnapshot] : []), { records: allRecords, bindings: [
+    { value: backendPersistence, record: moduleAssemblyRecords[0]! },
+    { value: projectionCheckpointStore, record: moduleAssemblyRecords[1]! },
+    { value: persistence, record: facadeRecord }, { value: events, record: eventRecord },
+    { value: transcript, record: transcriptRecord }, { value: projections, record: projectionRecord },
+    { value: projectionCheckpointBinding, record: checkpointBindingRecord },
+    { value: persistenceBinding, record: persistenceBindingRecord },
+    { value: projectionRegistry, record: projectionRegistryRecord },
+    { value: storage, record: runtimeRecord },
+  ] }]);
+  return storage;
 }
 
-function validateSessionHistory(result: SessionPersistenceReadResult, sessionId: string): void {
+function validateSessionHistory(result: SessionPersistenceReadResult, sessionId: string | undefined): void {
   if (result.diagnostics.some(item => item.severity === "error")) throw new Error("Session transcript has error diagnostics; recovery refused");
-  if (result.entries.some(entry => entry.sessionId !== sessionId)) throw new Error("Session transcript identity conflict");
+  const expectedSessionId = sessionId ?? result.entries[0]?.sessionId;
+  if (result.entries.some(entry => entry.sessionId !== expectedSessionId)) throw new Error("Session transcript identity conflict");
   validateSessionEventLog(result.entries);
   validateSessionDomainLog(result.entries);
+}
+
+function projectSessionChatDir(options: AgentProjectSessionStorageOptions): string {
+  if (options.chatDir === undefined) return getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  if (typeof options.chatDir !== "string" || !isAbsolute(options.chatDir)) throw new TypeError("Native session chatDir must be an absolute directory");
+  return resolve(options.chatDir);
 }
 
 function agentSessionStoragePaths(
   options: AgentProjectSessionStorageOptions,
 ): ProjectSessionStoragePaths {
-  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  const chatDir = projectSessionChatDir(options);
   const safeId = sanitizeSessionIdForPath(options.sessionId);
   return {
     chatDir,
@@ -673,7 +771,7 @@ function agentSessionStoragePaths(
 function subagentSessionStoragePaths(
   options: SubagentProjectSessionStorageOptions,
 ): ProjectSessionStoragePaths {
-  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  const chatDir = projectSessionChatDir(options);
   const safeParentId = sanitizeSessionIdForPath(options.parentSessionId);
   const safeChildId = sanitizeSessionIdForPath(options.sidechainId ?? options.sessionId);
   const parentSubagentsDir = resolve(chatDir, safeParentId, "subagents");
@@ -702,18 +800,28 @@ function selectProjectSessionStorageBackends(
   const projectionCheckpointPath = `${paths.transcriptPath}.projections.json`;
   const provider = options.storageProvider ?? nodeProjectSessionStorageProvider;
   if (typeof provider.create !== "function") throw new TypeError("Session persistence provider requires create.");
-  const { persistence, projectionCheckpointStore } = provider.create({
+  const providerSnapshot = readSessionModuleAssemblySnapshot(provider);
+  const candidates = providerSnapshot?.bindings.flatMap(binding => binding.value === provider
+    ? binding.record.provides.filter(port => port.methods.includes("create")).map(port => ({ binding, port })) : []) ?? [];
+  if (providerSnapshot && candidates.length !== 1) throw new TypeError("Exact selected session persistence producer binding is required.");
+  const producer = candidates[0];
+  const providerDependency = producer ? { providerId: producer.binding.record.instanceId, port: producer.port.port,
+    version: producer.port.version, methods: ["create"] } : undefined;
+  const { persistence, projectionCheckpointStore, persistenceOwnership } = provider.create({
     kind,
     sessionId: options.sessionId,
     ...(parentSessionId ? { parentSessionId } : {}),
     transcriptPath: paths.transcriptPath,
     projectionCheckpointPath,
   });
-  return { projectionCheckpointPath, persistence, projectionCheckpointStore };
+  return { projectionCheckpointPath, persistence, projectionCheckpointStore, persistenceOwnership, providerSnapshot, providerDependency };
 }
 
 type ProjectSessionStorageBackendsSelection = {
   projectionCheckpointPath: string;
   persistence: SessionPersistence;
+  persistenceOwnership?: "owned" | "borrowed";
   projectionCheckpointStore: SessionProjectionCheckpointStore;
+  providerSnapshot?: SessionModuleAssemblySnapshot;
+  providerDependency?: ModuleAssemblyRecord["requires"][number];
 };

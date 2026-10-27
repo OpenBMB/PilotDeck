@@ -20,6 +20,14 @@ export function createGatewayConnectionCache({
   let reconnectTimer = null;
   let reconnectAttempt = 0;
 
+  const notify = (observer, ...args) => {
+    try {
+      observer(...args);
+    } catch (error) {
+      logUiServerCatch('ui/server/services/gatewayConnectionCache.js:notify', error);
+    }
+  };
+
   const clearScheduledReconnect = () => {
     if (reconnectTimer === null) return;
     clearTimeoutFn(reconnectTimer);
@@ -31,7 +39,7 @@ export function createGatewayConnectionCache({
     const invalidatedGateway = current;
     pending = null;
     current = null;
-    if (invalidatedGateway) onInvalidated(invalidatedGateway);
+    if (invalidatedGateway) notify(onInvalidated, invalidatedGateway);
     return true;
   };
 
@@ -61,12 +69,12 @@ export function createGatewayConnectionCache({
         if (pending !== attempt) return gateway;
         current = gateway;
         reconnectAttempt = 0;
-        onConnected(gateway);
         gateway.onDisconnect?.((error) => {
           if (!invalidate(gateway)) return;
-          onDisconnected(error, gateway);
+          notify(onDisconnected, error, gateway);
           scheduleReconnect();
         });
+        if (pending === attempt && current === gateway) onConnected(gateway);
         return gateway;
       })
       .catch((error) => { logUiServerCatch("ui/server/services/gatewayConnectionCache.js:57", error);

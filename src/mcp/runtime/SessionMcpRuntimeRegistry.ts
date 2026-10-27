@@ -63,23 +63,20 @@ export class SessionMcpRuntimeRegistry {
 
   private async disposeEntries(): Promise<void> {
     const entries = [...this.entriesBySession.entries()];
-    try {
-      const results = await Promise.allSettled(
-        entries.flatMap(([sessionKey, sessionEntries]) =>
-          [...sessionEntries].map((entry) => this.release(sessionKey, entry)),
-        ),
-      );
-      const failures = results
-        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-        .map((result) => result.reason);
-      for (const error of failures) logCatch("warn", "mcp.runtime.SessionMcpRuntimeRegistry.dispose", error);
-      if (failures.length === 1) throw failures[0];
-      if (failures.length > 1) {
-        throw new AggregateError(failures, "Failed to dispose per-session MCP runtimes.");
-      }
-    } finally {
-      this.state_ = "disposed";
+    const results = await Promise.allSettled(
+      entries.flatMap(([sessionKey, sessionEntries]) =>
+        [...sessionEntries].map((entry) => this.release(sessionKey, entry)),
+      ),
+    );
+    const failures = results
+      .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+      .map((result) => result.reason);
+    for (const error of failures) logCatch("warn", "mcp.runtime.SessionMcpRuntimeRegistry.dispose", error);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, "Failed to dispose per-session MCP runtimes.");
     }
+    this.state_ = "disposed";
   }
 
   private release(sessionKey: string, entry: Entry): Promise<void> {

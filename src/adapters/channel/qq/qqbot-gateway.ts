@@ -57,6 +57,10 @@ export class QQBotGateway extends EventEmitter {
   private intentionalClose = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private tokenRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private identifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private generation = 0;
+  private connectionAbort = new AbortController();
+  private readonly retiringSockets = new Map<WebSocket, Promise<void>>();
 
   constructor(credentials: QQBotCredentials) {
     super();
@@ -64,39 +68,58 @@ export class QQBotGateway extends EventEmitter {
   }
 
   async connect(): Promise<void> {
+    this.close();
     this.intentionalClose = false;
-    await this.ensureAccessToken();
+    this.connectionAbort = new AbortController();
+    const generation = this.generation;
+    try {
+      await this.ensureAccessToken(generation);
+      if (!this.isCurrent(generation)) return;
 
-    const gatewayUrl = await this.getGatewayUrl();
-    this.ws = new WebSocket(gatewayUrl);
+      const gatewayUrl = await this.getGatewayUrl();
+      if (!this.isCurrent(generation)) return;
+      const ws = new WebSocket(gatewayUrl);
+      this.ws = ws;
+      const current = () => this.isCurrent(generation) && this.ws === ws;
 
-    this.ws.on("open", () => {
-      this.emit("connected");
-    });
+      ws.on("open", () => {
+        if (!current()) return;
+        this.emit("connected");
+      });
 
-    this.ws.on("message", (data) => {
-      try {
-        const msg = JSON.parse(data.toString()) as QQBotGatewayEvent;
-        this.handleGatewayMessage(msg);
-      } catch (caughtError) { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.connect:80", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId })); /* ignore malformed */ }
-    });
+      ws.on("message", (data) => {
+        if (!current()) return;
+        try {
+          const msg = JSON.parse(data.toString()) as QQBotGatewayEvent;
+          this.handleGatewayMessage(msg);
+        } catch (caughtError) { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.connect:80", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId })); /* ignore malformed */ }
+      });
 
-    this.ws.on("close", (code) => {
-      this.stopHeartbeat();
-      if (!this.intentionalClose) {
+      ws.on("close", (code) => {
+        if (!current()) return;
+        this.ws = null;
+        this.stopHeartbeat();
+        this.clearIdentifyTimer();
         this.emit("disconnected", { code });
-        this.scheduleReconnect();
-      }
-    });
+        if (this.isCurrent(generation)) this.scheduleReconnect();
+      });
 
-    this.ws.on("error", (err) => {
-      this.emit("error", err);
-    });
+      ws.on("error", (err) => {
+        if (!current()) return;
+        this.emit("error", err);
+      });
+    } catch (error) {
+      if (this.isCurrent(generation)) this.close();
+      throw error;
+    }
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.intentionalClose = true;
+    this.generation++;
+    this.connectionAbort.abort();
     this.stopHeartbeat();
+    this.clearIdentifyTimer();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
@@ -105,12 +128,37 @@ export class QQBotGateway extends EventEmitter {
       clearTimeout(this.tokenRefreshTimer);
       this.tokenRefreshTimer = null;
     }
-    this.ws?.close();
+    const ws = this.ws;
     this.ws = null;
+    if (ws && ws.readyState !== WebSocket.CLOSED && !this.retiringSockets.has(ws)) {
+      let release!: () => void;
+      const closed = new Promise<void>(resolve => { release = resolve; });
+      const onClose = () => { this.retiringSockets.delete(ws); release(); };
+      this.retiringSockets.set(ws, closed);
+      ws.once("close", onClose);
+      try { ws.close(); }
+      catch (error) {
+        ws.off("close", onClose);
+        this.retiringSockets.delete(ws);
+        throw error;
+      }
+    }
+    return Promise.all(this.retiringSockets.values()).then(() => undefined);
+  }
+
+  private isCurrent(generation: number): boolean {
+    return !this.intentionalClose && generation === this.generation;
+  }
+
+  private clearIdentifyTimer(): void {
+    if (this.identifyTimer) clearTimeout(this.identifyTimer);
+    this.identifyTimer = null;
   }
 
   async sendGroupMessage(groupOpenId: string, content: string, msgId?: string, msgSeq?: number): Promise<void> {
-    await this.ensureAccessToken();
+    const generation = this.generation;
+    await this.ensureAccessToken(generation);
+    if (!this.isCurrent(generation)) throw new Error("QQ Gateway connection closed before message admission");
     const url = `${API_BASE}/v2/groups/${groupOpenId}/messages`;
     const body: Record<string, unknown> = {
       content,
@@ -132,10 +180,13 @@ export class QQBotGateway extends EventEmitter {
       const text = await resp.text();
       throw new Error(`sendGroupMessage failed: ${resp.status} ${text}`);
     }
+    await resp.arrayBuffer();
   }
 
   async sendC2CMessage(userOpenId: string, content: string, msgId?: string, msgSeq?: number): Promise<void> {
-    await this.ensureAccessToken();
+    const generation = this.generation;
+    await this.ensureAccessToken(generation);
+    if (!this.isCurrent(generation)) throw new Error("QQ Gateway connection closed before message admission");
     const url = `${API_BASE}/v2/users/${userOpenId}/messages`;
     const body: Record<string, unknown> = {
       content,
@@ -157,6 +208,7 @@ export class QQBotGateway extends EventEmitter {
       const text = await resp.text();
       throw new Error(`sendC2CMessage failed: ${resp.status} ${text}`);
     }
+    await resp.arrayBuffer();
   }
 
   private handleGatewayMessage(msg: QQBotGatewayEvent): void {
@@ -188,13 +240,25 @@ export class QQBotGateway extends EventEmitter {
       case 9: // Invalid Session
         this.sessionId = null;
         this.lastSeq = null;
-        setTimeout(() => this.sendIdentify(), 2000);
+        this.clearIdentifyTimer();
+        {
+          const generation = this.generation;
+          const ws = this.ws;
+          this.identifyTimer = setTimeout(() => {
+            if (!this.isCurrent(generation) || this.ws !== ws) return;
+            this.identifyTimer = null;
+            this.sendIdentify();
+          }, 2000);
+        }
         break;
     }
   }
 
   private handleDispatch(msg: QQBotGatewayEvent): void {
+    const generation = this.generation;
+    const ws = this.ws;
     this.emit("raw_dispatch", { type: msg.t, data: msg.d });
+    if (!this.isCurrent(generation) || this.ws !== ws) return;
 
     if (msg.t === "READY") {
       const data = msg.d as { session_id?: string };
@@ -254,9 +318,11 @@ export class QQBotGateway extends EventEmitter {
 
   private startHeartbeat(): void {
     this.stopHeartbeat();
+    const generation = this.generation;
+    const ws = this.ws;
     this.heartbeatInterval = setInterval(() => {
-      if (this.ws?.readyState === WebSocket.OPEN) {
-        this.ws.send(JSON.stringify({ op: 1, d: this.lastSeq }));
+      if (this.isCurrent(generation) && this.ws === ws && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ op: 1, d: this.lastSeq }));
       }
     }, this.heartbeatMs);
   }
@@ -269,18 +335,25 @@ export class QQBotGateway extends EventEmitter {
   }
 
   private scheduleReconnect(): void {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    const generation = this.generation;
     this.reconnectTimer = setTimeout(() => {
+      if (!this.isCurrent(generation)) return;
       this.reconnectTimer = null;
       this.emit("reconnecting");
+      if (!this.isCurrent(generation)) return;
       void this.connect().catch((e) => { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.scheduleReconnect:274", e, () => e instanceof Error && (e.name === "AbortError" || e.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId })); return this.emit("error", e); });
     }, 5000);
   }
 
-  private async ensureAccessToken(): Promise<void> {
-    if (this.tokenInfo && Date.now() < this.tokenInfo.expiresAt - 120_000) {
+  private async ensureAccessToken(generation = this.generation, refresh = false): Promise<void> {
+    if (!this.isCurrent(generation)) return;
+    if (!refresh && this.tokenInfo && Date.now() < this.tokenInfo.expiresAt - 120_000) {
+      this.scheduleTokenRefresh(generation);
       return;
     }
     const resp = await fetch(TOKEN_URL, {
+      signal: this.connectionAbort.signal,
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -292,20 +365,29 @@ export class QQBotGateway extends EventEmitter {
       throw new Error(`getAppAccessToken failed: ${resp.status} ${await resp.text()}`);
     }
     const data = await resp.json() as { access_token: string; expires_in: string };
+    if (!this.isCurrent(generation)) return;
     this.tokenInfo = {
       accessToken: data.access_token,
       expiresAt: Date.now() + Number(data.expires_in) * 1000,
     };
 
+    this.scheduleTokenRefresh(generation);
+  }
+
+  private scheduleTokenRefresh(generation: number): void {
+    if (!this.tokenInfo || !this.isCurrent(generation)) return;
     if (this.tokenRefreshTimer) clearTimeout(this.tokenRefreshTimer);
-    const refreshIn = (Number(data.expires_in) - 300) * 1000;
+    const refreshIn = Math.max(0, this.tokenInfo.expiresAt - Date.now() - 300_000);
     this.tokenRefreshTimer = setTimeout(() => {
-      void this.ensureAccessToken().catch((caughtError: unknown) => { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.ensureAccessToken:302", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId }));});
+      if (!this.isCurrent(generation)) return;
+      this.tokenRefreshTimer = null;
+      void this.ensureAccessToken(generation, true).catch((caughtError: unknown) => { logCaughtError("adapters/channel/qq/qqbot-gateway.QQBotGateway.ensureAccessToken:302", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ channelSessionId: this?.sessionId }));});
     }, refreshIn);
   }
 
   private async getGatewayUrl(): Promise<string> {
     const resp = await fetch(GATEWAY_URL, {
+      signal: this.connectionAbort.signal,
       headers: { "Authorization": `QQBot ${this.tokenInfo!.accessToken}` },
     });
     if (!resp.ok) {

@@ -10,7 +10,6 @@ import { DEFAULT_MODEL_CAPABILITIES } from "../../src/model/protocol/capabilitie
 
 test("Local Gateway composes the selected LSP provider into a real model tool turn", async (t) => {
   const root = await mkdtemp(join(tmpdir(), "pilotdeck-lsp-composition-"));
-  t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, "pilotdeck.yaml"), [
     "schemaVersion: 1",
     "agent:",
@@ -51,6 +50,7 @@ test("Local Gateway composes the selected LSP provider into a real model tool tu
     await local.dispose();
     await release();
     await service.dispose();
+    await rm(root, { recursive: true, force: true });
   });
 
   const events = [];

@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parse } from 'yaml';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -49,12 +50,19 @@ export async function waitForSopHealth(endpoint, { timeoutMs = 90000, signal, re
   while (Date.now() < deadline) {
     signal?.throwIfAborted();
     try {
-      const response = await request(`${endpoint}/healthz`, { signal: AbortSignal.timeout(1000) });
+      const attempt = AbortSignal.timeout(Math.max(1, Math.ceil(Math.min(1000, deadline - Date.now()))));
+      const response = await request(`${endpoint}/healthz`, { signal: signal ? AbortSignal.any([signal, attempt]) : attempt });
       const health = await response.json();
+      signal?.throwIfAborted();
+      if (Date.now() >= deadline) break;
       if (response.ok && health.status === 'ok' && health.contract === 'sop.lifecycle/v3'
         && health.state?.ownership === 'runtime') return health;
     } catch { /* Retry while the Python server starts. */ }
-    await new Promise(resolveWait => setTimeout(resolveWait, 100));
+    signal?.throwIfAborted();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    try { await delay(Math.min(100, remaining), undefined, { signal }); }
+    catch (error) { signal?.throwIfAborted(); throw error; }
   }
   throw new Error(`SOP Runtime health check timed out: ${endpoint}`);
 }

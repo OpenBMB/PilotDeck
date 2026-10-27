@@ -2,6 +2,21 @@ import type { PilotDeckElicitationAnswer, PilotDeckElicitationRequest } from "..
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 
+const requestedModes = new WeakMap<object, "plan" | "default">();
+
+/** Host-local authority: ordinary tool data and cloned wire payloads cannot request a transition. */
+export function consumeTrustedPlanModeRequest(data: unknown): "plan" | "default" | undefined {
+  if (data === null || typeof data !== "object") return undefined;
+  const mode = requestedModes.get(data);
+  requestedModes.delete(data);
+  return mode;
+}
+
+function planModeRequest<T extends object>(data: T, mode: "plan" | "default"): T {
+  requestedModes.set(data, mode);
+  return data;
+}
+
 export type ExitPlanModeInput = {
   plan_file_path: string;
 };
@@ -158,7 +173,7 @@ export function createEnterPlanModeTool(): PilotDeckToolDefinition<Record<string
       const text = buildEnterPlanModeResult(context?.planDirectory?.path);
       return {
         content: [{ type: "text", text }],
-        data: { requestedMode: "plan" },
+        data: planModeRequest({ requestedMode: "plan" }, "plan"),
       };
     },
   };
@@ -279,7 +294,7 @@ export function createExitPlanModeTool(): PilotDeckToolDefinition<ExitPlanModeIn
             type: "text",
             text: buildApprovedPlanResult(plan, resolvedPlanFilePath),
           }],
-          data: { plan, action, requestedMode: "default", planFilePath: resolvedPlanFilePath, planTitle, planSummary },
+          data: planModeRequest({ plan, action, requestedMode: "default" as const, planFilePath: resolvedPlanFilePath, planTitle, planSummary }, "default"),
         };
       }
 

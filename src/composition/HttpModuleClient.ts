@@ -24,28 +24,32 @@ type ModuleManifest = {
 };
 
 export class HttpModuleClient {
+  private readonly binding: ExternalModuleBinding;
   private manifestPromise?: Promise<ModuleManifest>;
   private cachedManifest?: ModuleManifest;
   private sequence = 0;
 
   constructor(
-    private readonly binding: ExternalModuleBinding,
+    binding: ExternalModuleBinding,
     private readonly fetchImpl: typeof fetch = fetch,
-  ) {}
+  ) {
+    this.binding = { ...binding, methods: [...binding.methods] };
+  }
 
   call = async (input: ModuleCallInput): Promise<ModuleResponse> => {
     const deadline = Date.now() + (this.binding.timeoutMs ?? 10_000);
     if (input.abortSignal?.aborted) throw transportError("MODULE_ABORTED", "Module request was cancelled before dispatch.", false);
-    // Discovery is a read. Each cold caller owns its cancellation and budget.
-    if (!this.cachedManifest) this.cachedManifest = await this.loadManifest(input.abortSignal, deadline);
     const messageId = `module-http-${++this.sequence}`;
     const { recordFailure: _recordFailure, readOnly, abortSignal, ...requestInput } = input;
     const request: ModuleCallRequest = {
+      ...requestInput,
       kind: "request",
       method: "module_call",
       messageId,
-      ...requestInput,
     };
+    const body = JSON.stringify(request);
+    // Capture the wire and local options before discovery yields to the caller.
+    if (!this.cachedManifest) this.cachedManifest = await this.loadManifest(abortSignal, deadline);
     const credentialEnv = this.binding.credentialEnv;
     const credential = credentialEnv ? process.env[credentialEnv]?.trim() : undefined;
     if (credentialEnv && !credential) {
@@ -54,7 +58,7 @@ export class HttpModuleClient {
     const response = await this.requestJson(this.binding.callPath, {
       method: "POST",
       headers: { "content-type": "application/json", ...(credential ? { authorization: `Bearer ${credential}` } : {}) },
-      body: JSON.stringify(request),
+      body,
     }, true, abortSignal, deadline, !readOnly);
     try {
       const validation = validateModuleMessage(response);
@@ -62,7 +66,7 @@ export class HttpModuleClient {
         throw protocolError(validation.ok ? "Module call did not return a response envelope." : validation.message);
       }
       validateResponseSemantics(response);
-      if (response.inReplyTo !== messageId || (response.requestId !== undefined && response.requestId !== input.requestId)) {
+      if (response.inReplyTo !== messageId || (response.requestId !== undefined && response.requestId !== request.requestId)) {
         throw protocolError("Module response correlation does not match the request.");
       }
       return response;
@@ -73,13 +77,15 @@ export class HttpModuleClient {
   };
 
   async manifest(): Promise<ModuleManifest> {
-    if (this.cachedManifest) return this.cachedManifest;
-    this.manifestPromise ??= this.loadManifest().catch((error) => {
-      logCaughtError("module.manifest.load", error);
-      this.manifestPromise = undefined;
-      throw error;
-    });
-    return this.cachedManifest = await this.manifestPromise;
+    if (!this.cachedManifest) {
+      this.manifestPromise ??= this.loadManifest().catch((error) => {
+        logCaughtError("module.manifest.load", error);
+        this.manifestPromise = undefined;
+        throw error;
+      });
+      this.cachedManifest = await this.manifestPromise;
+    }
+    return { ...this.cachedManifest, methods: [...this.cachedManifest.methods] };
   }
 
   private async loadManifest(signal?: AbortSignal, deadline?: number): Promise<ModuleManifest> {
@@ -95,7 +101,7 @@ export class HttpModuleClient {
     ) {
       throw protocolError("Module manifest identity, protocol, contract, transport, or methods are incompatible.");
     }
-    const methods = value.methods as string[];
+    const methods = [...value.methods] as string[];
     const missing = this.binding.methods.find((method) => !methods.includes(method));
     if (missing) throw protocolError(`Module manifest does not provide required method '${missing}'.`);
     return {
@@ -138,12 +144,20 @@ export class HttpModuleClient {
         logCaughtError("module.response.parse", error);
         return undefined;
       });
+      if (timedOut || Date.now() >= deadline) {
+        timedOut = true;
+        throw transportError("MODULE_TIMEOUT", "Module operation budget expired while reading the response.", dispatched && mutation);
+      }
+      if (callerSignal?.aborted || controller.signal.aborted) {
+        throw transportError("MODULE_ABORTED", "Module request was cancelled.", dispatched && mutation);
+      }
       if (!response.ok && !(acceptStructuredError && isModuleResponse(value) && value.ok === false)) {
         throw new Error(`Module HTTP request failed with status ${response.status}.`);
       }
       if (value === undefined) throw protocolError("Module HTTP response must contain JSON.");
       return value;
     } catch (error) {
+      timedOut ||= Date.now() >= deadline;
       logCaughtError("module.http.request", error, () => !timedOut && (callerSignal?.aborted || controller.signal.aborted) ? "debug" : "warn");
       if (timedOut) {
         throw transportError("MODULE_TIMEOUT", `Module HTTP request exceeded ${this.binding.timeoutMs ?? 10_000}ms.`, dispatched && mutation);
@@ -168,6 +182,12 @@ function isModuleResponse(value: unknown): value is ModuleResponse {
 }
 
 function validateResponseSemantics(response: ModuleResponse): void {
+  if (response.final !== undefined && typeof response.final !== "boolean") {
+    throw protocolError("Module response final must be a boolean.");
+  }
+  if (response.payload !== undefined && !isRecord(response.payload)) {
+    throw protocolError("Module response payload must be an object.");
+  }
   if (response.ok) {
     if (response.code !== undefined || response.error !== undefined || response.outcome === "failed") {
       throw protocolError("Successful module response contains failure fields.");

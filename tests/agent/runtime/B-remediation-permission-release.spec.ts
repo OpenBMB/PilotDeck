@@ -23,7 +23,9 @@ test("native tool permission cancellation drains with no effect and cold approva
     },
   });
   try {
-    await requested.promise;
+    await Promise.race([requested.promise, run.finished.then(outcome => {
+      throw new Error(`Turn finished before requesting permission: ${JSON.stringify(outcome)}`);
+    })]);
     assert.ok(waiting);
     assert.equal(waiting.toolName, "write_file");
     assert.equal(fixture.effects.writes, 0);

@@ -111,7 +111,7 @@ test("router uses injected token meter for subagent budget admission", async () 
   await router.shutdown();
 });
 
-test("router uses injected token meter for success and failure usage fallback", async () => {
+test("router keeps token estimates separate from unknown provider billing", async () => {
   const observations: unknown[] = [];
   const disposed = { value: false };
   let inputCalls = 0;
@@ -135,9 +135,7 @@ test("router uses injected token meter for success and failure usage fallback", 
     provider: "provider", model: "model", scenarioType: "default", isSubagent: false,
     orchestrating: false, resolvedFrom: "scenario", mutations: {},
   }, request, { sessionId: "token-success", turnId: "turn-success" })) {}
-  assert.deepEqual((observations.at(-1) as { usage: unknown }).usage, {
-    inputTokens: 7, outputTokens: 3, totalTokens: 10,
-  });
+  assert.deepEqual((observations.at(-1) as { usage: unknown }).usage, {});
   await successRouter.shutdown();
 
   const failureModel = runtime((async function* () {
@@ -155,11 +153,9 @@ test("router uses injected token meter for success and failure usage fallback", 
     provider: "provider", model: "model", scenarioType: "default", isSubagent: false,
     orchestrating: false, resolvedFrom: "scenario", mutations: {},
   }, request, { sessionId: "token-failure", turnId: "turn-failure" })) {}
-  assert.deepEqual((observations.at(-1) as { usage: unknown }).usage, {
-    inputTokens: 7, outputTokens: 3, totalTokens: 10,
-  });
-  assert.equal(inputCalls >= 2, true);
-  assert.equal(outputCalls >= 2, true);
+  assert.deepEqual((observations.at(-1) as { usage: unknown }).usage, {});
+  assert.equal(inputCalls >= 1, true);
+  assert.equal(outputCalls >= 1, true);
   await failureRouter.shutdown();
   assert.equal(disposed.value, true);
 });

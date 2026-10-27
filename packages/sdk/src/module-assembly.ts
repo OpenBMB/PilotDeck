@@ -262,7 +262,9 @@ export function sdkServerAssemblyRecords(kind: HostedServerKind): readonly SdkMo
     lifecycle: {
       activate: "Original start owns one listener generation.", ready: "Original start awaits listen and publishes its endpoint.",
       stopAccepting: "Original close aborts active call signals and closes the listener.",
-      drain: "Original close waits pending start and HTTP listener closure; callbacks that ignore abort are not certified drained.",
+      drain: kind === "hooks"
+        ? "Original close waits pending start, HTTP listener/request closure and original admitted callback settlement, including callbacks pending after abort or timeout."
+        : "Original close waits pending start and HTTP listener closure; callbacks that ignore abort are not certified drained.",
       dispose: "Original close releases the listener, preserving caller ownership of callback resources.",
       rollback: "Original failed start closes its partially acquired HTTP server before rejecting.",
     },

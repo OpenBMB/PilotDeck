@@ -1,4 +1,6 @@
-import { randomUUID } from "node:crypto";
+import { constructionScope, domainModuleAssembly, domainModuleAssemblySnapshot, combineDomainModuleAssemblySnapshots,
+  type DomainModuleAssemblySnapshot } from "../../agent/runtime/DomainModuleAssembly.js";
+import { bindNativeAutomationStorageAssembly, readNativeAutomationDependencyAssembly } from "./NativeAutomationStorageAssembly.js";
 import type { RuntimeObservationSink } from "../../agent/runtime/observation/RuntimeObservation.js";
 import type { SessionCatalogPort } from "../../session/catalog/SessionCatalogPort.js";
 import {
@@ -6,10 +8,9 @@ import {
   type ProjectSessionStorageProvider,
   type SessionTranscriptReaderPort,
 } from "../../session/index.js";
-import { DiscoveryFire, type DiscoveryFireDependencies } from "./DiscoveryFire.js";
+import type { DiscoveryFireDependencies } from "./DiscoveryFire.js";
+import { createAlwaysOnManager } from "./AlwaysOnManager.js";
 import { SessionConfigOverrides } from "./SessionConfigOverrides.js";
-import { WorkspaceProviderRegistry } from "../workspace/WorkspaceProviderRegistry.js";
-import { AlwaysOnRunContextRegistry } from "./AlwaysOnRunContextRegistry.js";
 import {
   createNativeAlwaysOnProjectStorageProvider,
   type AlwaysOnProjectStorageProvider,
@@ -25,9 +26,10 @@ import type {
   AlwaysOnRerunPlanInput,
   AlwaysOnRerunPlanResult,
 } from "../protocol/AlwaysOnControlPort.js";
-import type { AlwaysOnAgentGatewayPort, GatewayEvent } from "./AlwaysOnAgentGatewayPort.js";
+import type { AlwaysOnAgentGatewayPort } from "./AlwaysOnAgentGatewayPort.js";
 
 export type CreateApplyHandlerDeps = {
+  moduleAssembly?: DomainModuleAssemblySnapshot;
   entityObservationSink?: RuntimeObservationSink;
   /** Narrow turn facade; a full Gateway structurally satisfies this type. */
   agentGateway: AlwaysOnAgentGatewayPort;
@@ -58,84 +60,44 @@ export type CreateStandaloneAlwaysOnControlDeps = Omit<
   storageProvider?: ProjectSessionStorageProvider;
 };
 
+export type ApplyHandler = ((input: AlwaysOnApplyInput) => Promise<AlwaysOnApplyResult>) & {
+  stop(): Promise<void>;
+  getModuleAssemblySnapshot(): DomainModuleAssemblySnapshot;
+};
+
+export type StandaloneAlwaysOnControl = AlwaysOnControlPort & {
+  stop(): Promise<void>;
+  getModuleAssemblySnapshot(): DomainModuleAssemblySnapshot;
+};
+
 /**
- * Build a lightweight apply handler that does NOT depend on
- * `AlwaysOnManager` or `DiscoveryScheduler`. It reads the cycle from
- * disk and delegates to `DiscoveryFire.runApplyPhase`, which only
- * requires the turn facade, `sessionOverrides`, and the cycle record.
+ * Adapt persisted-cycle apply to the original manager/runtime owner without
+ * starting discovery scheduling. Admission, storage and drain remain there.
  */
 export function createApplyHandler(
   deps: CreateApplyHandlerDeps,
-): (input: AlwaysOnApplyInput) => Promise<AlwaysOnApplyResult> {
-  return async (input) => {
-    const storage = (deps.alwaysOnStorageProvider ?? createNativeAlwaysOnProjectStorageProvider()).create({
-      pilotHome: deps.pilotHome,
-      projectKey: input.projectKey,
+): ApplyHandler {
+  const provider = deps.alwaysOnStorageProvider ?? createNativeAlwaysOnProjectStorageProvider();
+  const producers = combineDomainModuleAssemblySnapshots([
+    ...(deps.moduleAssembly ? [deps.moduleAssembly] : []),
+    ...(provider.getModuleAssemblySnapshot ? [provider.getModuleAssemblySnapshot()] : []),
+    ...readNativeAutomationDependencyAssembly({ port: 'SessionCatalogPort', value: deps.sessionCatalog, methods: ['list'] }),
+    ...readNativeAutomationDependencyAssembly({ port: 'SessionTranscriptReaderPort', value: deps.sessionTranscriptReader, methods: ['read', 'readUserPromptDigest'] }),
+  ]);
+  const manager = createAlwaysOnManager({ ...deps, alwaysOnStorageProvider: provider, config: deps.alwaysOnConfig ?? defaultAlwaysOnConfig(),
+    applyOnly: true, moduleAssembly: producers, skipToolCreation: true });
+  manager.bindAgentGateway(deps.agentGateway, deps.moduleAssembly ? { moduleAssembly: deps.moduleAssembly } : undefined);
+  const apply = (input: AlwaysOnApplyInput): Promise<AlwaysOnApplyResult> => {
+    const operation = manager.applyCycle(input);
+    return operation.then(result => {
+      if (result.error?.code === "not_ready") throw new Error("Standalone Always-On apply is draining or stopped.");
+      return result;
     });
-    const {
-      paths,
-      cycleStore,
-      planStore,
-      stateStore,
-      reportStore,
-      eventStore,
-    } = storage;
-
-    const cycle = await cycleStore.getRecord(input.workCycleId);
-    if (!cycle) {
-      return {
-        sessionKey: "",
-        error: { code: "cycle_not_found", message: `Work cycle ${input.workCycleId} not found` },
-      };
-    }
-
-    if (!cycle.workspace?.cwd) {
-      return {
-        sessionKey: "",
-        error: { code: "missing_workspace", message: "Cycle has no associated workspace to apply" },
-      };
-    }
-
-    const planIndex = await planStore.readIndex();
-    const cyclePlans = planIndex.plans
-      .filter((p) => cycle.planIds.includes(p.id))
-      .map((p) => ({ id: p.id, title: p.title }));
-
-    const baseConfig = deps.alwaysOnConfig ?? defaultAlwaysOnConfig();
-    const minimalDeps: DiscoveryFireDependencies = {
-      entityObservationSink: deps.entityObservationSink,
-      config: baseConfig,
-      paths,
-      projectKey: input.projectKey,
-      gateway: deps.agentGateway,
-      runContexts: new AlwaysOnRunContextRegistry(),
-      workspaceRegistry: new WorkspaceProviderRegistry(),
-      sessionOverrides: deps.sessionOverrides,
-      stateStore,
-      planStore,
-      cycleStore,
-      reportStore,
-      eventStore,
-      sessionCatalog: deps.sessionCatalog,
-      sessionTranscriptReader: deps.sessionTranscriptReader,
-      uuid: () => randomUUID(),
-      now: () => new Date(),
-      onTurnEvent: deps.onTurnEvent,
-      telemetry: deps.telemetry,
-    };
-
-    const fire = new DiscoveryFire(minimalDeps);
-    const runId = randomUUID();
-    const result = await fire.runApplyPhase({
-      runId,
-      cycle,
-      plans: cyclePlans,
-      projectName: input.projectName,
-      projectRoot: input.projectKey,
-    });
-
-    return { sessionKey: result.sessionKey, error: result.error };
   };
+  return Object.assign(apply, {
+    getModuleAssemblySnapshot: () => manager.getModuleAssemblySnapshot(),
+    stop: () => manager.stop(),
+  });
 }
 
 /**
@@ -144,15 +106,15 @@ export function createApplyHandler(
  */
 export function createStandaloneAlwaysOnControl(
   deps: CreateStandaloneAlwaysOnControlDeps,
-): AlwaysOnControlPort {
+): StandaloneAlwaysOnControl {
   const readSide = createProjectSessionReadSideBundle(deps);
-  const applyCycle = createApplyHandler({
-    ...deps,
-    sessionCatalog: readSide.catalog,
-    sessionTranscriptReader: readSide.transcriptReader,
-  });
-  return {
-    applyCycle,
+  const provider = deps.alwaysOnStorageProvider ?? createNativeAlwaysOnProjectStorageProvider();
+  let applyCycle: ApplyHandler;
+  let assembly: DomainModuleAssemblySnapshot;
+  const control: StandaloneAlwaysOnControl = {
+    applyCycle: input => applyCycle(input),
+    stop: () => applyCycle.stop(),
+    getModuleAssemblySnapshot: () => combineDomainModuleAssemblySnapshots([assembly, applyCycle.getModuleAssemblySnapshot()]),
     async abortRun(input: AlwaysOnAbortInput): Promise<AlwaysOnAbortResult> {
       return {
         aborted: false,
@@ -173,4 +135,23 @@ export function createStandaloneAlwaysOnControl(
       };
     },
   };
+  const dependencies = [
+    { port: "AlwaysOnProjectStorageProvider", value: provider, methods: ["create"] },
+    { port: "SessionCatalogPort", value: readSide.catalog, methods: ["list"] },
+    { port: "SessionTranscriptReaderPort", value: readSide.transcriptReader, methods: ["read", "readUserPromptDigest"] },
+    { port: "AlwaysOnAgentGatewayPort", value: deps.agentGateway, methods: ["submitTurn", "abortTurn", "closeSession"] },
+  ];
+  const records = domainModuleAssembly({ moduleId: "AlwaysOnControlPort", implementation: control, scope: constructionScope(),
+    methods: ["applyCycle", "abortRun", "rerunPlan", "stop"], dependencies, state: [], entities: ["always-on.phase"],
+    lifecycle: { activate: "Apply-only adapter delegates to AlwaysOnManager; scheduler is not started", ready: "Selected dependency graph validated before admission",
+      stopAccepting: "Original manager/runtime stopping guards", drain: "Original runtime control promises and DiscoveryFire event drain",
+      dispose: "Original manager stop promise; borrowed Gateway/read-side not disposed", rollback: "Original runtime/provider errors propagate; no adapter cleanup owner" } });
+  assembly = bindNativeAutomationStorageAssembly(domainModuleAssemblySnapshot(records, control, dependencies), [
+    ...(deps.moduleAssembly ? [deps.moduleAssembly] : []),
+    ...(provider.getModuleAssemblySnapshot ? [provider.getModuleAssemblySnapshot()] : []),
+    readSide.getModuleAssemblySnapshot(),
+  ]);
+  applyCycle = createApplyHandler({ ...deps, moduleAssembly: assembly, alwaysOnStorageProvider: provider,
+    sessionCatalog: readSide.catalog, sessionTranscriptReader: readSide.transcriptReader });
+  return control;
 }

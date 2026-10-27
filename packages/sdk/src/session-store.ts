@@ -172,9 +172,10 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
     append: async (key, entries) => {
       if (entries.length === 0) return;
       const normalized = normalizeSessionKey(key);
+      const admittedEntries = structuredClone(entries);
       await serialized(normalized, async () => {
         const current = await readSnapshot(normalized);
-        const { entries: merged } = mergeEntries(current?.entries ?? [], entries);
+        const { entries: merged } = mergeEntries(current?.entries ?? [], admittedEntries);
         const snapshot: SessionStoreSnapshot = {
           schemaVersion: 1,
           key: normalized,
@@ -240,7 +241,7 @@ export function createSessionStoreFromAdapter(adapter: SessionStorePersistenceAd
     store.delete = async (key) => {
       const normalized = normalizeSessionKey(key);
       try {
-        await adapter.delete!(structuredClone(normalized));
+        await serialized(normalized, () => adapter.delete!(structuredClone(normalized)));
       } catch (cause) {
         logCaughtError("session-store.createSessionStoreFromAdapter:238", cause, () => cause instanceof Error && (cause.name === "AbortError" || cause.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: normalized?.sessionId }));
         throw new SessionStoreError("SESSION_STORE_INVALID", "SessionStore persistence adapter failed to delete a snapshot.", { cause });
@@ -275,15 +276,17 @@ export class FileSessionStore implements SessionStore {
 
   async append(key: SessionKey, entries: SessionStoreEntry[]): Promise<void> {
     if (entries.length === 0) return;
-    const path = this.pathFor(key);
+    const normalized = normalizeSessionKey(key);
+    const admittedEntries = structuredClone(entries);
+    const path = this.pathFor(normalized);
     await this.serialized(path, async () => {
-      const current = await this.readSnapshotAtPath(path, key);
+      const current = await this.readSnapshotAtPath(path, normalized);
       const existing = current?.entries ?? [];
-      const { entries: merged } = mergeEntries(existing, entries);
+      const { entries: merged } = mergeEntries(existing, admittedEntries);
       const mtime = nextMtime(current?.mtime);
       await this.writeSnapshotAtPath(path, {
         schemaVersion: 1,
-        key: normalizeSessionKey(key),
+        key: normalized,
         mtime,
         entries: merged,
       });
@@ -313,15 +316,16 @@ export class FileSessionStore implements SessionStore {
   }
 
   async listSubkeys(key: { projectKey: string; sessionId: string }): Promise<string[]> {
-    const directory = join(this.sessionDir(key), "subpaths");
+    const normalized = normalizeSessionKey(key);
+    const directory = join(this.sessionDir(normalized), "subpaths");
     const files = await listFiles(directory);
     const snapshots = await Promise.all(files
       .filter((file) => file.endsWith(".json"))
       .map(async (file) => await this.readSnapshotAtPath(join(directory, file))));
     return snapshots
       .filter((snapshot): snapshot is SessionStoreSnapshot => snapshot !== null
-        && snapshot.key.projectKey === key.projectKey
-        && snapshot.key.sessionId === key.sessionId
+        && snapshot.key.projectKey === normalized.projectKey
+        && snapshot.key.sessionId === normalized.sessionId
         && typeof snapshot.key.subpath === "string")
       .map((snapshot) => snapshot.key.subpath!)
       .sort((a, b) => a.localeCompare(b));
@@ -378,7 +382,8 @@ export class FileSessionStore implements SessionStore {
   }
 
   private async readSnapshot(key: SessionKey): Promise<SessionStoreSnapshot | null> {
-    return await this.readSnapshotAtPath(this.pathFor(key), key);
+    const normalized = normalizeSessionKey(key);
+    return await this.readSnapshotAtPath(this.pathFor(normalized), normalized);
   }
 
   private async readSnapshotAtPath(path: string, expectedKey?: SessionKey): Promise<SessionStoreSnapshot | null> {
@@ -479,10 +484,14 @@ export async function importSessionToStore(
   entries: SessionStoreEntry[],
   options: { projectKey: string; subpath?: string; batchSize?: number },
 ): Promise<void> {
+  if (options.batchSize !== undefined && !Number.isFinite(options.batchSize)) {
+    throw new SessionStoreError("SESSION_STORE_INVALID", "SessionStore batchSize must be a finite number.");
+  }
   const size = Math.max(1, Math.floor(options.batchSize ?? 500));
   const key: SessionKey = { projectKey: options.projectKey, sessionId, subpath: options.subpath };
-  for (let offset = 0; offset < entries.length; offset += size) {
-    await store.append(key, entries.slice(offset, offset + size));
+  const admittedEntries = structuredClone(entries);
+  for (let offset = 0; offset < admittedEntries.length; offset += size) {
+    await store.append(key, admittedEntries.slice(offset, offset + size));
   }
 }
 

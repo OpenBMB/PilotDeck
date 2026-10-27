@@ -961,19 +961,30 @@ router.post('/load', async (req, res) => {
       });
     }
 
-    // Security: Prevent path traversal. Allow paths under any
     const resolvedPath = path.resolve(commandPath);
-    const inHome = resolvedPath.startsWith(path.resolve(os.homedir()));
-    const inPilotdeckSubdir = /\.pilotdeck\/(commands|skills)\//.test(resolvedPath);
-    if (!inHome && !inPilotdeckSubdir) {
+    const home = path.resolve(os.homedir());
+    let selectedRoot;
+    for (let directory = path.dirname(resolvedPath); ; directory = path.dirname(directory)) {
+      if (['commands', 'skills'].includes(path.basename(directory)) && path.basename(path.dirname(directory)) === '.pilotdeck') {
+        selectedRoot = directory;
+        break;
+      }
+      if (path.dirname(directory) === directory) break;
+    }
+    if (!selectedRoot && resolvedPath !== home && isPathInsideOrEqual(home, resolvedPath)) selectedRoot = home;
+    if (!selectedRoot) {
       return res.status(403).json({
         error: 'Access denied',
         message: 'Command must be in a .pilotdeck/commands or .pilotdeck/skills directory'
       });
     }
 
-    // Read and parse the command file
-    const content = await fs.readFile(commandPath, 'utf8');
+    const realRoot = await fs.realpath(selectedRoot);
+    const realTarget = await fs.realpath(resolvedPath);
+    if (realTarget === realRoot || !isPathInsideOrEqual(realRoot, realTarget)) {
+      return res.status(403).json({ error: 'Access denied', message: 'Command must remain inside the selected directory' });
+    }
+    const content = await fs.readFile(realTarget, 'utf8');
     const { data: metadata, content: commandContent } = parseFrontmatter(content);
 
     res.json({
@@ -1085,6 +1096,7 @@ router.post('/execute', async (req, res) => {
 
     // Load command content
     // Security: validate commandPath is within allowed directories.
+    let resolvedCommandPath;
     {
       const resolvedPath = path.resolve(commandPath);
       const pilotHome = resolvePilotHome(process.env);
@@ -1099,26 +1111,33 @@ router.post('/execute', async (req, res) => {
         );
       }
       const isUnder = (base) => isPathInsideOrEqual(base, resolvedPath) && path.resolve(base) !== resolvedPath;
-      if (!allowedBases.some(isUnder)) {
+      const selectedBases = allowedBases.filter(isUnder);
+      if (!selectedBases.length) {
         return res.status(403).json({
           error: 'Access denied',
           message: 'Command must be in a .pilotdeck/commands or .pilotdeck/skills directory'
         });
       }
+      resolvedCommandPath = await fs.realpath(resolvedPath);
+      let insideSelectedRoot = false;
+      for (const base of selectedBases) {
+        const realBase = await fs.realpath(base);
+        if (realBase !== resolvedCommandPath && isPathInsideOrEqual(realBase, resolvedCommandPath)) {
+          insideSelectedRoot = true;
+          break;
+        }
+      }
+      if (!insideSelectedRoot) {
+        return res.status(403).json({ error: 'Access denied', message: 'Command must remain inside the selected command directory' });
+      }
     }
-    const content = await fs.readFile(commandPath, 'utf8');
+    const content = await fs.readFile(resolvedCommandPath, 'utf8');
     const { data: metadata, content: commandContent } = parseFrontmatter(content);
-    // Basic argument replacement (will be enhanced in command parser utility)
-    let processedContent = commandContent;
-
-    // Replace $ARGUMENTS with all arguments joined
     const argsString = args.join(' ');
-    processedContent = processedContent.replace(/\$ARGUMENTS/g, argsString);
-
-    // Replace $1, $2, etc. with positional arguments
-    args.forEach((arg, index) => {
-      const placeholder = `$${index + 1}`;
-      processedContent = processedContent.replace(new RegExp(`\\${placeholder}\\b`, 'g'), arg);
+    const processedContent = commandContent.replace(/\$(ARGUMENTS|[1-9]\d*\b)/g, (match, key) => {
+      if (key === 'ARGUMENTS') return argsString;
+      const index = Number(key) - 1;
+      return index < args.length && String(index + 1) === key ? args[index] : match;
     });
 
     res.json({

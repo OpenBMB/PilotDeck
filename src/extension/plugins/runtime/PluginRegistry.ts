@@ -2,6 +2,7 @@ import { logCaughtError } from "../../../composition/catchLogging.js";
 import type { PilotDeckLoadedPlugin } from "../protocol/plugin.js";
 import { RuntimeObservation } from "../../../agent/runtime/observation/RuntimeObservation.js";
 import { validateModuleAssembly } from "../../../composition/moduleAssembly.js";
+import { resolve } from "node:path";
 
 export type PluginRegistryState = "active" | "draining" | "disposed";
 
@@ -26,12 +27,43 @@ export type PluginRegistryReplacement = {
   disposeRemoved(): Promise<void>;
 };
 
+export type PluginDeletionTarget = Readonly<{
+  name: string;
+  path: string;
+  source?: PilotDeckLoadedPlugin["source"];
+}>;
+
+export type PluginDeletionOutcome = "deleted" | "cancelled";
+
+export type PluginDeletionAuthorization = Readonly<{
+  target: PluginDeletionTarget;
+  generation: number;
+  finish(outcome: PluginDeletionOutcome, rebuild?: () => Promise<readonly PilotDeckLoadedPlugin[]>): Promise<void>;
+}>;
+
+export type PluginDeletionResult =
+  | { status: "authorized"; authorization: PluginDeletionAuthorization }
+  | { status: "refused" | "deferred" | "result_unknown"; reason: string };
+
+type PluginDeletionFence = {
+  readonly key: string;
+  readonly target: PluginDeletionTarget;
+  readonly plugins: readonly PilotDeckLoadedPlugin[];
+  readonly generation: number;
+  state: "draining" | "authorized" | "result_unknown" | "finished";
+  drain: Promise<void>;
+  finishOutcome?: PluginDeletionOutcome;
+  finishPromise?: Promise<void>;
+};
+
 export class PluginRegistry {
   private readonly plugins = new Map<string, PilotDeckLoadedPlugin>();
   private readonly retiredPlugins = new Set<PilotDeckLoadedPlugin>();
   private readonly pluginLeaseCounts = new Map<PilotDeckLoadedPlugin, number>();
   private readonly pendingDisposals = new Map<PilotDeckLoadedPlugin, Promise<void>>();
+  private readonly disposedPlugins = new WeakSet<PilotDeckLoadedPlugin>();
   private readonly leaseWaiters = new Set<() => void>();
+  private readonly deletionFences = new Map<string, PluginDeletionFence>();
   private registryState: PluginRegistryState = "active";
   private generation = 0;
   private disposalPromise?: Promise<void>;
@@ -69,6 +101,95 @@ export class PluginRegistry {
     };
   }
 
+  /**
+   * Seal one exact loaded plugin, revoke it from new snapshots, and wait for
+   * every existing registry lease plus the exact plugin disposer. The fence
+   * remains installed until the owner reports its file/configuration commit.
+   */
+  beginDeletion(target: PluginDeletionTarget): Promise<PluginDeletionResult> {
+    this.assertActive("delete a plugin");
+    const normalizedTarget = normalizeDeletionTarget(target);
+    const existing = [...this.deletionFences.values()]
+      .find((fence) => matchesDeletionTarget(fence.target, normalizedTarget));
+    if (existing) {
+      return Promise.resolve({ status: "result_unknown", reason: "Plugin deletion is already fenced." });
+    }
+    const plugins = this.findDeletionCandidates(normalizedTarget);
+    if (plugins.length === 0) {
+      return Promise.resolve({ status: "refused", reason: "The exact plugin instance is not loaded." });
+    }
+    const key = deletionKey(normalizedTarget);
+    const beforeRevision = this.generation;
+    const fence: PluginDeletionFence = {
+      key,
+      target: normalizedTarget,
+      plugins,
+      generation: ++this.generation,
+      state: "draining",
+      drain: Promise.resolve(),
+    };
+    this.deletionFences.set(key, fence);
+    for (const plugin of plugins) {
+      if (this.plugins.get(`${plugin.name}@${plugin.source}`) === plugin) {
+        this.plugins.delete(`${plugin.name}@${plugin.source}`);
+      }
+      this.retiredPlugins.add(plugin);
+    }
+    this.notifyLeaseWaiters();
+    this.observe(key, "delete-fence", "started", beforeRevision);
+    fence.drain = settlePluginDisposals(
+      plugins.map((plugin) => this.disposePluginWhenUnreferenced(plugin)),
+      "Failed to dispose plugin deletion targets.",
+    );
+    return fence.drain.then(() => {
+      fence.state = "authorized";
+      this.observe(key, "delete-fence", "confirmed", beforeRevision);
+      const authorization: PluginDeletionAuthorization = {
+        target: fence.target,
+        generation: fence.generation,
+        finish: (outcome, rebuild) => this.finishDeletion(fence, outcome, rebuild),
+      };
+      return { status: "authorized", authorization };
+    }, (error: unknown) => {
+      fence.state = "result_unknown";
+      this.observe(key, "delete-fence", "result_unknown", beforeRevision);
+      return { status: "result_unknown", reason: error instanceof Error ? error.message : String(error) };
+    });
+  }
+
+  isDeletionFenced(target: PluginDeletionTarget): boolean {
+    const normalizedTarget = normalizeDeletionTarget(target);
+    return [...this.deletionFences.values()]
+      .some((fence) => matchesDeletionTarget(fence.target, normalizedTarget));
+  }
+
+  isDeletionFencedPath(name: string | undefined, contributionPath: string, source?: PilotDeckLoadedPlugin["source"]): boolean {
+    if (!name) return false;
+    const path = resolve(contributionPath);
+    return [...this.deletionFences.values()].some((fence) => {
+      if (fence.target.name !== name || (fence.target.source !== undefined && fence.target.source !== source)) return false;
+      const root = resolve(fence.target.path);
+      return path === root || path.startsWith(`${root}/`);
+    });
+  }
+
+  /** Return every live or retired object covered by an exact owner target. */
+  findDeletionCandidates(target: PluginDeletionTarget): PilotDeckLoadedPlugin[] {
+    const normalizedTarget = normalizeDeletionTarget(target);
+    return [...this.list(), ...this.retiredPlugins, ...this.pendingDisposals.keys()]
+      .filter((plugin, index, all) => all.indexOf(plugin) === index)
+      .filter((plugin) => matchesDeletionTarget(plugin, normalizedTarget));
+  }
+
+  findActivePlugin(target: PluginDeletionTarget): PilotDeckLoadedPlugin | undefined {
+    const normalizedTarget = normalizeDeletionTarget(target);
+    return this.list().find((plugin) => matchesDeletionTarget(plugin, normalizedTarget));
+  }
+
+  isDisposed(plugin: PilotDeckLoadedPlugin): boolean {
+    return this.disposedPlugins.has(plugin);
+  }
+
   replaceAll(plugins: PilotDeckLoadedPlugin[]): PluginRegistryReplacement {
     this.assertActive("replace plugins");
     validateModuleAssembly(plugins.map(plugin => ({
@@ -84,7 +205,9 @@ export class PluginRegistry {
         gaps: "Process-local generation/retirement observations; loaded plugin package version is optional and not a contract version." },
     })));
     const previous = this.list();
-    const next = [...plugins];
+    // A deletion fence wins over a concurrent refresh. A rediscovered target
+    // must not re-enter the published generation before the owner commits.
+    const next = plugins.filter((plugin) => !this.isDeletionFenced(plugin) && !this.disposedPlugins.has(plugin));
     const nextKeys = new Set(next.map((plugin) => `${plugin.name}@${plugin.source}`));
     const removed = previous.filter((plugin) => !nextKeys.has(`${plugin.name}@${plugin.source}`));
     // Key equality is not instance equality. A disk reload can replace a
@@ -129,10 +252,10 @@ export class PluginRegistry {
     this.disposalPromise = (async () => {
       const pending = [...new Set([...this.pendingDisposals.values(), disposeActive])];
       const results = await Promise.allSettled(pending).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("extension/plugins/runtime/PluginRegistry.ts.settle:107", result.reason); return results; });
-      this.registryState = "disposed";
       const errors = results
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .map((result) => result.reason);
+      if (errors.length === 0) this.registryState = "disposed";
       if (errors.length === 1) throw errors[0];
       if (errors.length > 1) throw new AggregateError(errors, "Failed to dispose plugins.");
     })();
@@ -175,16 +298,23 @@ export class PluginRegistry {
       }
       const id = `${plugin.name}@${plugin.source}`;
       this.observe(id, "retire", "started");
-      try { await plugin.dispose?.(); this.observe(id, "retire", "confirmed"); }
+      try {
+        await plugin.dispose?.();
+        this.disposedPlugins.add(plugin);
+        this.observe(id, "retire", "confirmed");
+      }
       catch (error) { this.observe(id, "retire", "result_unknown"); throw error; }
     })();
     this.pendingDisposals.set(plugin, disposal);
     // A caller may intentionally defer retirement disposal until a session
     // releases its snapshot. Keep the rejection owned by the returned handle.
     void disposal.catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRegistry.PluginRegistry.disposePluginWhenUnreferenced:156", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
-    void disposal.finally(() => {
+    void disposal.then(() => {
       this.pendingDisposals.delete(plugin);
       this.retiredPlugins.delete(plugin);
+    }, () => {
+      // Retain failed retired owners and their rejected promise so a later
+      // total dispose remains draining/rejected without replaying disposal.
     }).catch((caughtError: unknown) => { logCaughtError("extension/plugins/runtime/PluginRegistry.PluginRegistry.disposePluginWhenUnreferenced:157", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; });
     return disposal;
   }
@@ -208,6 +338,74 @@ export class PluginRegistry {
       throw new Error(`Cannot ${action}; plugin registry is ${this.registryState}.`);
     }
   }
+
+  private finishDeletion(
+    fence: PluginDeletionFence,
+    outcome: PluginDeletionOutcome,
+    rebuild?: () => Promise<readonly PilotDeckLoadedPlugin[]>,
+  ): Promise<void> {
+    if (fence.state === "result_unknown") {
+      return Promise.reject(new Error("Plugin deletion drain is result_unknown; reconciliation is required."));
+    }
+    if (fence.state !== "authorized") {
+      return Promise.reject(new Error("Plugin deletion is not authorized."));
+    }
+    if (outcome === "cancelled" && !rebuild) {
+      return Promise.reject(Object.assign(new Error("Cancelled plugin deletion requires rebuild validation."), { code: "result_unknown" }));
+    }
+    if (fence.finishPromise) {
+      return fence.finishOutcome === outcome
+        ? fence.finishPromise
+        : Promise.reject(new Error("Plugin deletion outcome conflicts with its original completion."));
+    }
+    fence.finishOutcome = outcome;
+    const attempt = Promise.resolve().then(async () => {
+      if (outcome === "cancelled") {
+        let restored: readonly PilotDeckLoadedPlugin[];
+        try {
+          restored = await rebuild!();
+        } catch (error) {
+          throw Object.assign(error instanceof Error ? error : new Error(String(error)), { code: "result_unknown" });
+        }
+        if (restored.length === 0 || restored.some((plugin) => !matchesDeletionTarget(plugin, fence.target) || this.disposedPlugins.has(plugin))) {
+          throw Object.assign(new Error("Cancelled plugin deletion rebuild did not produce usable fresh contributions."), { code: "result_unknown" });
+        }
+        const identities = new Set(restored.map((plugin) => `${plugin.name}@${plugin.source}`));
+        if (identities.size !== restored.length) {
+          throw Object.assign(new Error("Cancelled plugin deletion rebuild produced duplicate identities."), { code: "result_unknown" });
+        }
+        for (const plugin of restored) this.plugins.set(`${plugin.name}@${plugin.source}`, plugin);
+        this.notifyLeaseWaiters();
+        this.generation++;
+      }
+      fence.state = "finished";
+      this.deletionFences.delete(fence.key);
+      this.observe(fence.key, "delete-fence", "confirmed", fence.generation);
+    });
+    fence.finishPromise = attempt.then(undefined, (error: unknown) => {
+      fence.finishPromise = undefined;
+      fence.finishOutcome = undefined;
+      throw error;
+    });
+    return fence.finishPromise;
+  }
+}
+
+function normalizeDeletionTarget(target: PluginDeletionTarget): PluginDeletionTarget {
+  return Object.freeze({
+    name: target.name,
+    path: resolve(target.path),
+    ...(target.source ? { source: target.source } : {}),
+  });
+}
+
+function deletionKey(plugin: PilotDeckLoadedPlugin | PluginDeletionTarget): string {
+  return `${plugin.name}@${plugin.source ?? "*"}@${resolve(plugin.path)}`;
+}
+
+function matchesDeletionTarget(plugin: PilotDeckLoadedPlugin | PluginDeletionTarget, target: PluginDeletionTarget): boolean {
+  return plugin.name === target.name && resolve(plugin.path) === target.path
+    && (target.source === undefined || plugin.source === undefined || plugin.source === target.source);
 }
 
 async function settlePluginDisposals(

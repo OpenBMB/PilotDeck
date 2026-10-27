@@ -115,7 +115,8 @@ export class SessionExecutionProviderError extends Error {
 /** Project-scoped provider registry. Provider selection is host configuration. */
 export class SessionExecutionProviderRegistry {
   private readonly providers = new Map<string, SessionExecutionProvider>();
-  private state: "active" | "disposed" = "active";
+  private state: "active" | "draining" | "disposed" = "active";
+  private disposePromise?: Promise<void>;
 
   register(provider: SessionExecutionProvider): void {
     this.assertActive();
@@ -136,20 +137,28 @@ export class SessionExecutionProviderRegistry {
     return [...this.providers.values()];
   }
 
-  async dispose(): Promise<void> {
-    if (this.state === "disposed") return;
-    this.state = "disposed";
-    const results = await Promise.allSettled([...this.providers.values()].map((provider) => provider.dispose()));
-    this.providers.clear();
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
+    this.state = "draining";
+    this.disposePromise = this.drain();
+    return this.disposePromise;
+  }
+
+  private async drain(): Promise<void> {
+    const results = await Promise.allSettled([...this.providers.values()].map((provider) => Promise.resolve().then(async () => {
+      await provider.dispose();
+      if (this.providers.get(provider.id) === provider) this.providers.delete(provider.id);
+    })));
     const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected").map((r) => {
       logCatch("warn", "sandbox.providerRegistry.dispose", r.reason);
       return r.reason;
     });
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) throw new AggregateError(failures, "Failed to dispose execution providers.");
+    this.state = "disposed";
   }
 
   private assertActive(): void {
-    if (this.state === "disposed") throw new SessionExecutionProviderError("Execution provider registry is disposed.", "provider_unavailable");
+    if (this.state !== "active") throw new SessionExecutionProviderError(`Execution provider registry is ${this.state}.`, "provider_unavailable");
   }
 }

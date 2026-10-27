@@ -100,7 +100,8 @@ export async function createCommandClient({ projectRoot = ROOT, env = process.en
       while (Date.now() < deadline) {
         const status = await (await request('status')).json();
         if (status.lastUpdateResult?.updateId === updateId) {
-          if (status.lastUpdateResult.success) return;
+          if (status.lastUpdateResult.success === true) return;
+          if (status.lastUpdateResult.success !== false) throw failure('updateUnconfirmed', 'Update outcome is unconfirmed. Check settings before retrying or restarting.');
           throw failure(status.lastUpdateResult.reason || 'applyFailed', 'The server reported that the update failed.');
         }
         if (!status.updateInProgress || status.currentUpdateId !== updateId) throw failure('updateUnconfirmed', 'Update outcome is unconfirmed. Check settings before retrying or restarting.');

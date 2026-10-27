@@ -9,7 +9,13 @@ import type { ManualCompactionResult } from "../session/ManualCompactionControll
 import { createTurnObservation } from "../runtime/observation/TraceStore.js";
 import type { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 import { logCaughtError } from "../../session/diagnostics/catchLog.js";
-import { sessionModuleAssembly } from "../../session/storage/SessionModuleAssembly.js";
+import {
+  combineSessionModuleAssemblySnapshots,
+  readSessionModuleAssemblySnapshot,
+  sessionModuleAssembly,
+  sessionModuleAssemblySnapshot,
+  type SessionModuleAssemblySnapshot,
+} from "../../session/storage/SessionModuleAssembly.js";
 
 export type AgentHandleState = "active" | "draining" | "disposed" | "dispose_failed";
 
@@ -48,6 +54,7 @@ export type AgentCompactOptions = {
 
 export class AgentHandle {
   readonly moduleAssemblyRecords;
+  private readonly moduleAssembly: SessionModuleAssemblySnapshot;
   private readonly handleId = randomUUID();
   private handleState: AgentHandleState = "active";
   private activeRuns = 0;
@@ -67,16 +74,30 @@ export class AgentHandle {
     readonly session: AgentSession,
     private readonly options: AgentHandleOptions = {},
   ) {
-    this.moduleAssemblyRecords = Object.freeze([sessionModuleAssembly({ moduleId: "session.handle",
-      scope: { kind: "session", id: this.sessionId }, implementationId: "AgentHandle", owner: "AgentHandle",
+    this.moduleAssemblyRecords = Object.freeze([Object.freeze({ ...sessionModuleAssembly({ moduleId: "session.handle",
+      scope: { kind: "session", id: `${this.sessionId}:${this.handleId}` }, implementationId: "AgentHandle", owner: "AgentHandle",
       port: this, requiredMethods: ["submit", "dispose", "abort", "followup"],
       state: [{ entity: "agent.handle", field: "admission", kind: "authority", source: "AgentHandle",
         revision: "handle instance", persistenceOwner: "process-local lifecycle" }], entities: ["agent.handle"],
       lifecycle: { activate: "Constructor opens admission.", ready: "Session must already be constructed.",
         stopAccepting: "dispose synchronously enters draining.", drain: "Wait admitted commands and active iterators.",
         dispose: "Confirm disposed only after successful owned cleanup.", rollback: "Retain dispose_failed and original rejection." },
-    })]);
+    }), instanceId: `session.handle:${this.handleId}`, instancePolicy: "parallel" as const })]);
+    const sessionAssembly = readSessionModuleAssemblySnapshot(session);
+    if (sessionAssembly && sessionAssembly.bindings.filter(binding => binding.value === session
+      && !binding.record.owner.startsWith("borrowed;")).length !== 1) {
+      throw new TypeError("Exact selected AgentSession producer binding is required.");
+    }
+    this.moduleAssembly = combineSessionModuleAssemblySnapshots([
+      ...(sessionAssembly ? [sessionAssembly] : []),
+      sessionModuleAssemblySnapshot(this.moduleAssemblyRecords,
+        this.moduleAssemblyRecords.map(record => ({ value: this, record }))),
+    ]);
     this.recordState("created");
+  }
+
+  getModuleAssemblySnapshot(): SessionModuleAssemblySnapshot {
+    return this.moduleAssembly;
   }
 
   private recordState(action: string): void {
@@ -159,6 +180,21 @@ export class AgentHandle {
   }
 
   /**
+   * Explicit cold-recovery admission for the original durable queue owner.
+   * The caller must supply the exact pending item and turn identities; this
+   * does not create a replacement inbox item or rerun a completed child.
+   */
+  recoverQueuedTurn(itemId: string, turnId: string): void {
+    this.assertActive("recover a queued turn");
+    const pending = this.session.pendingTurns()[0];
+    if (!pending || pending.itemId !== itemId || pending.turnId !== turnId) {
+      throw new Error(`Queued turn ${itemId} is not the next FIFO admission.`);
+    }
+    this.queuedPumpBlocked = false;
+    this.startQueuedPump();
+  }
+
+  /**
    * Reserve the next admission slot for a non-turn maintenance operation.
    * Ordinary follow-ups admitted after this call remain FIFO behind it; a
    * direct turn or a second maintenance request is rejected while it owns the
@@ -207,17 +243,13 @@ export class AgentHandle {
         const abortSignal = options.abortSignal
           ? AbortSignal.any([maintenanceSignal, options.abortSignal])
           : maintenanceSignal;
-        try {
-          return await observation.run(() => this.session.compact({
-            abortSignal,
-            turnId,
-            execution: options.execution,
-            observation,
-          }));
-        } finally {
-          releaseObservation();
-        }
-      });
+        return await observation.run(() => this.session.compact({
+          abortSignal,
+          turnId,
+          execution: options.execution,
+          observation,
+        }));
+      }).finally(releaseObservation);
     } catch (error) {
       logCaughtError("src/agent/scope/AgentHandle.ts:197 compact admission", error, { sessionId: this.sessionId, turnId });
       releaseObservation();

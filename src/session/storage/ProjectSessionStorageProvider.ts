@@ -9,6 +9,7 @@ import type { ProjectSessionForkPort } from "../fork/ProjectSessionForkPort.js";
 import type { ProjectSessionReplacementPort } from "../replacement/ProjectSessionReplacementPort.js";
 import { nodeProjectSessionReplacementPort } from "../replacement/NodeProjectSessionReplacementPort.js";
 import type { SessionSearchPort } from "../search/SessionSearchPort.js";
+import { sessionModuleAssembly, sessionModuleAssemblySnapshot, type SessionModuleAssemblySnapshot } from "./SessionModuleAssembly.js";
 
 /** The storage layout being composed for one durable Agent session. */
 export type ProjectSessionStorageKind = "agent" | "subagent";
@@ -26,6 +27,8 @@ export type ProjectSessionStorageProviderInput = {
 export type ProjectSessionStorageBackends = {
   persistence: SessionPersistence;
   projectionCheckpointStore: SessionProjectionCheckpointStore;
+  /** create transfers persistence cleanup unless its original owner explicitly lends it. */
+  persistenceOwnership?: "owned" | "borrowed";
 };
 
 /**
@@ -36,6 +39,7 @@ export type ProjectSessionStorageBackends = {
  */
 export type ProjectSessionPersistenceProvider = {
   create(input: ProjectSessionStorageProviderInput): ProjectSessionStorageBackends;
+  getModuleAssemblySnapshot?(): SessionModuleAssemblySnapshot;
 };
 
 /**
@@ -84,6 +88,17 @@ export const nodeProjectSessionStorageProvider: ProjectSessionStorageProvider = 
   catalog: {
     list: listProjectSessions,
   },
-  fork: nodeProjectSessionForkPort,
+  // Read the fork port after module initialization so direct fork imports do
+  // not evaluate a live binding during the storage/provider cycle.
+  get fork(): ProjectSessionForkPort {
+    return nodeProjectSessionForkPort;
+  },
   replacement: nodeProjectSessionReplacementPort,
+  getModuleAssemblySnapshot: () => nativeProviderSnapshot,
 });
+const nativeProviderRecord = sessionModuleAssembly({ moduleId: "ProjectSessionPersistenceProvider", scope: { kind: "process", id: "native" },
+  implementationId: "nodeProjectSessionStorageProvider", owner: "ProjectSessionStorageProvider", port: nodeProjectSessionStorageProvider, requiredMethods: ["create"],
+  state: [{ entity: "session.storage", field: "backend-selection", kind: "ephemeral", source: "native provider", revision: "composition selection", persistenceOwner: "selected backend" }],
+  entities: ["session.storage"], lifecycle: { activate: "provider selected", ready: "backend created on demand", stopAccepting: "caller cutoff",
+    drain: "caller awaits backend operations", dispose: "provider owns no per-session resource", rollback: "propagate original backend error" } });
+const nativeProviderSnapshot = sessionModuleAssemblySnapshot([nativeProviderRecord], [{ value: nodeProjectSessionStorageProvider, record: nativeProviderRecord }]);

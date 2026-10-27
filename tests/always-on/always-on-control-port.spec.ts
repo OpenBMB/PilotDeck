@@ -234,7 +234,7 @@ test("runtime abort validates an active Always-On session and delegates only thr
       await runtime.abortRun({ projectKey, sessionKey, reason: "operator_stop" }),
       { aborted: true, sessionKey, runId: "run-abort" },
     );
-    assert.deepEqual(aborts, [{ sessionKey, runId: "run-abort", reason: "operator_stop" }]);
+    assert.deepEqual(aborts, [{ sessionKey, runId: "run-abort.execute", reason: "operator_stop" }]);
 
     release();
     await rerun;

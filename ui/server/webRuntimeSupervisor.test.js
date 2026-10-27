@@ -210,7 +210,7 @@ describe('web runtime supervisor', () => {
     await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(1));
   });
 
-  it('retries Gateway without duplicating it', () => {
+  it('retries Gateway without duplicating it', async () => {
     const { supervisor, spawnImpl } = createHarness();
     const server = supervisor.children.get('server');
     server.emit('message', {
@@ -221,11 +221,11 @@ describe('web runtime supervisor', () => {
     firstGateway.emit('close', 1, null);
     server.emit('message', { type: 'pilotdeck:retry-gateway' });
 
-    expect(spawnImpl).toHaveBeenCalledTimes(3);
+    await vi.waitFor(() => expect(spawnImpl).toHaveBeenCalledTimes(3));
     expect(supervisor.children.get('gateway')).not.toBe(firstGateway);
   });
 
-  it('stops Gateway when configuration is no longer ready', () => {
+  it('stops Gateway when configuration is no longer ready', async () => {
     const { supervisor } = createHarness();
     const server = supervisor.children.get('server');
     server.emit('message', {
@@ -239,7 +239,7 @@ describe('web runtime supervisor', () => {
     });
 
     expect(gateway.kill).toHaveBeenCalledWith('SIGTERM');
-    expect(supervisor.children.has('gateway')).toBe(false);
+    await vi.waitFor(() => expect(supervisor.children.has('gateway')).toBe(false));
     expect(server.send).toHaveBeenLastCalledWith({
       type: 'pilotdeck:gateway-state',
       state: 'stopped',

@@ -42,7 +42,7 @@ export function createConnectionTestTasks({ prepare, persist, getRecord, applyIm
       update(task, { status: 'success' });
     } catch (error) {
       logUiServerCatch("ui.ui/server/services/connectionTestTasks.js:42", error);
-      update(task, { status: error.code === 'TEST_EXPIRED' ? 'error' : 'saveError', message: error.message, code: error.code || 'TEST_SAVE_FAILED' });
+      update(task, { status: error?.code === 'TEST_EXPIRED' ? 'error' : 'saveError', message: error?.message || 'Failed to save connection test.', code: error?.code || 'TEST_SAVE_FAILED' });
     }
   };
   return {
@@ -68,7 +68,7 @@ export function createConnectionTestTasks({ prepare, persist, getRecord, applyIm
           else update(task, { status: 'error', message: result.error?.message || 'Connection failed.', code: result.error?.code || 'TEST_FAILED' });
         } catch (error) {
       logUiServerCatch("ui.ui/server/services/connectionTestTasks.js:67", error);
-          if (!task.controller.signal.aborted) update(task, { status: 'error', message: error.message, code: error.code || 'TEST_FAILED' });
+          if (!task.controller.signal.aborted) update(task, { status: 'error', message: error?.message || 'Connection test failed.', code: error?.code || 'TEST_FAILED' });
         } finally {
           if (task.controller.signal.aborted) update(task, { status: 'cancelled', message: '', code: '' });
         }

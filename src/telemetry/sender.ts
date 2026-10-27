@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type {
   AnalyticsEvent,
@@ -25,7 +26,9 @@ export class TelemetrySender {
   };
 
   private timer: NodeJS.Timeout | undefined;
-  private flushing = false;
+  private flushPromise?: Promise<void>;
+  private shutdownPromise?: Promise<void>;
+  private closed = false;
 
   constructor(
     private config: TelemetryConfig,
@@ -42,6 +45,7 @@ export class TelemetrySender {
   }
 
   setEnabled(enabled: boolean): void {
+    if (this.closed) return;
     if (this.config.enabled === enabled) return;
     this.config = { ...this.config, enabled };
     if (enabled) {
@@ -61,7 +65,7 @@ export class TelemetrySender {
   }
 
   enqueue(event: AnalyticsEvent): void {
-    if (!this.config.enabled) {
+    if (this.closed || !this.config.enabled) {
       return;
     }
     if (this.queue.length >= this.config.maxQueueSize) {
@@ -77,12 +81,15 @@ export class TelemetrySender {
     }
   }
 
-  async flush(): Promise<void> {
-    if (!this.config.enabled || this.flushing || this.queue.length === 0) {
-      return;
-    }
-    this.flushing = true;
-    try {
+  flush(): Promise<void> {
+    if (this.flushPromise) return this.flushPromise;
+    if (this.closed) return this.shutdownPromise ?? Promise.resolve();
+    if (!this.config.enabled || this.queue.length === 0) return Promise.resolve();
+    this.flushPromise = this.flushQueue().finally(() => { this.flushPromise = undefined; });
+    return this.flushPromise;
+  }
+
+  private async flushQueue(): Promise<void> {
       while (this.queue.length > 0) {
         const batch = this.queue.splice(0, this.config.batchSize);
         try {
@@ -92,7 +99,7 @@ export class TelemetrySender {
         } catch (error) {
           logCatch("warn", "telemetry.flush.send_batch", error);
           this.metrics.sendFailures += 1;
-          for (const item of batch) {
+          for (const item of batch.reverse()) {
             if (item.attempts + 1 > this.config.maxRetries) {
               this.metrics.dropped += 1;
               continue;
@@ -105,18 +112,21 @@ export class TelemetrySender {
           this.syncQueueDepth();
         }
       }
-    } finally {
-      this.flushing = false;
-    }
   }
 
-  async shutdown(): Promise<void> {
+  shutdown(): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
+    const flushing = this.flush();
+    this.closed = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
     }
-    await this.flush();
-    this.persistQueue();
+    this.shutdownPromise = flushing.then(() => {
+      // Keep admission closed; only a failed disk operation may be retried.
+      if (!this.persistQueue()) this.shutdownPromise = undefined;
+    });
+    return this.shutdownPromise;
   }
 
   snapshot(): TelemetrySenderMetrics {
@@ -134,8 +144,16 @@ export class TelemetrySender {
         body: JSON.stringify(batch),
         signal: controller.signal,
       });
-      if (!response.ok) {
-        throw new Error(`Telemetry upload failed (${response.status}).`);
+      try {
+        if (!response.ok) {
+          throw new Error(`Telemetry upload failed (${response.status}).`);
+        }
+      } finally {
+        try {
+          await response.body?.cancel();
+        } catch (error) {
+          logCatch("warn", "telemetry.send_batch.response_release", error);
+        }
       }
     } finally {
       clearTimeout(timeout);
@@ -168,22 +186,35 @@ export class TelemetrySender {
     }
   }
 
-  private persistQueue(): void {
+  private persistQueue(): boolean {
+    let temporaryPath: string | undefined;
     try {
       if (this.queue.length === 0) {
         rmSync(this.config.queueFilePath, { force: true });
-        return;
+        return true;
       }
       mkdirSync(dirname(this.config.queueFilePath), { recursive: true });
       const lines = this.queue.map((item) => JSON.stringify(item));
+      temporaryPath = `${this.config.queueFilePath}.${randomUUID()}.tmp`;
       writeFileSync(
-        this.config.queueFilePath,
+        temporaryPath,
         `${lines.join("\n")}\n`,
-        "utf8",
+        { encoding: "utf8", flag: "wx" },
       );
+      renameSync(temporaryPath, this.config.queueFilePath);
+      temporaryPath = undefined;
+      return true;
     } catch (error) {
       logCatch("warn", "telemetry.queue.persist", error);
-      // noop
+      return false;
+    } finally {
+      if (temporaryPath) {
+        try {
+          rmSync(temporaryPath, { force: true });
+        } catch (error) {
+          logCatch("warn", "telemetry.queue.persist_cleanup", error);
+        }
+      }
     }
   }
 

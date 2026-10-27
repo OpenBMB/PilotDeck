@@ -1,0 +1,117 @@
+import { logCatch } from "../../catchLogging.js";
+import { createHash } from "node:crypto";
+import { PilotDeckToolRuntimeError } from "../../protocol/errors.js";
+import { createNodeFsPort } from "../../execution-world/NodeFsPort.js";
+import { readTextFile } from "./readTextFile.js";
+export function getWriteSnapshot(context, absolutePath) {
+    return context.writeSnapshots?.get(absolutePath);
+}
+export function recordWriteSnapshot(context, absolutePath, content, mtimeMs, range) {
+    context.writeSnapshots ??= new Map();
+    context.writeSnapshots.set(absolutePath, {
+        absolutePath,
+        mtimeMs: Math.floor(mtimeMs),
+        contentHash: hashText(content),
+        offset: range?.offset,
+        limit: range?.limit,
+    });
+}
+export function invalidateReadFileState(context, absolutePath) {
+    if (!context.readFileState)
+        return;
+    const prefix = `${absolutePath}::`;
+    for (const key of context.readFileState.keys()) {
+        if (key.startsWith(prefix)) {
+            context.readFileState.delete(key);
+        }
+    }
+}
+export async function validateWriteSnapshotFresh(context, absolutePath, fs = createNodeFsPort()) {
+    const fileStat = await fs.stat(absolutePath).catch((error) => {
+        logCatch(isNodeError(error) && error.code === "ENOENT" ? "debug" : "warn", "tool.builtin.filesystem.writeSnapshots.fileStat.catch53", error, { sessionId: context.sessionId, turnId: context.turnId });
+        if (isNodeError(error) && error.code === "ENOENT") {
+            return undefined;
+        }
+        throw error;
+    });
+    if (!fileStat) {
+        return { exists: false };
+    }
+    if (fileStat.kind !== "file") {
+        throw new PilotDeckToolRuntimeError("file_conflict", `${absolutePath} is not a regular file.`);
+    }
+    const snapshot = getWriteSnapshot(context, absolutePath);
+    if (!snapshot) {
+        throw new PilotDeckToolRuntimeError("invalid_tool_input", "File has not been read yet. Read it first before writing to it.");
+    }
+    const normalizedMtime = Math.floor(fileStat.mtimeMs);
+    if (normalizedMtime === snapshot.mtimeMs) {
+        return { exists: true };
+    }
+    const isFullRead = snapshot.offset === undefined && snapshot.limit === undefined;
+    if (isFullRead) {
+        const previousContent = await readTextFile(absolutePath, fs);
+        const currentHash = hashText(previousContent);
+        if (currentHash === snapshot.contentHash) {
+            return { exists: true };
+        }
+    }
+    throw new PilotDeckToolRuntimeError("invalid_tool_input", "File has changed since the last read. Read it again before writing to it.", {
+        absolutePath,
+        expectedMtimeMs: snapshot.mtimeMs,
+        actualMtimeMs: normalizedMtime,
+    });
+}
+export async function ensureWriteSnapshotFresh(context, absolutePath, fs = createNodeFsPort()) {
+    const fileStat = await fs.stat(absolutePath).catch((error) => {
+        logCatch(isNodeError(error) && error.code === "ENOENT" ? "debug" : "warn", "tool.builtin.filesystem.writeSnapshots.fileStat.catch106", error, { sessionId: context.sessionId, turnId: context.turnId });
+        if (isNodeError(error) && error.code === "ENOENT") {
+            return undefined;
+        }
+        throw error;
+    });
+    if (!fileStat) {
+        return { exists: false, previousContent: null, mtimeMs: null };
+    }
+    if (fileStat.kind !== "file") {
+        throw new PilotDeckToolRuntimeError("file_conflict", `${absolutePath} is not a regular file.`);
+    }
+    const snapshot = getWriteSnapshot(context, absolutePath);
+    if (!snapshot) {
+        throw new PilotDeckToolRuntimeError("invalid_tool_input", "File has not been read yet. Read it first before writing to it.");
+    }
+    const normalizedMtime = Math.floor(fileStat.mtimeMs);
+    const previousContent = await readTextFile(absolutePath, fs);
+    const isFullRead = snapshot.offset === undefined && snapshot.limit === undefined;
+    if (normalizedMtime !== snapshot.mtimeMs) {
+        if (isFullRead) {
+            const currentHash = hashText(previousContent);
+            if (currentHash === snapshot.contentHash) {
+                return { exists: true, previousContent, mtimeMs: normalizedMtime };
+            }
+        }
+        throw new PilotDeckToolRuntimeError("invalid_tool_input", "File has changed since the last read. Read it again before writing to it.", {
+            absolutePath,
+            expectedMtimeMs: snapshot.mtimeMs,
+            actualMtimeMs: normalizedMtime,
+        });
+    }
+    if (!isFullRead) {
+        return { exists: true, previousContent, mtimeMs: normalizedMtime };
+    }
+    const currentHash = hashText(previousContent);
+    if (currentHash !== snapshot.contentHash) {
+        throw new PilotDeckToolRuntimeError("invalid_tool_input", "File has changed since the last read. Read it again before writing to it.", {
+            absolutePath,
+            expectedMtimeMs: snapshot.mtimeMs,
+            actualMtimeMs: normalizedMtime,
+        });
+    }
+    return { exists: true, previousContent, mtimeMs: normalizedMtime };
+}
+function hashText(value) {
+    return createHash("sha256").update(value, "utf8").digest("hex");
+}
+function isNodeError(error) {
+    return error instanceof Error && "code" in error;
+}

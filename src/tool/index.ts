@@ -8,6 +8,9 @@ export type {
 export { ToolRuntime, createToolErrorResult } from "./execution/ToolRuntime.js";
 export { validateToolInput } from "./execution/validateToolInput.js";
 export {
+  PILOTDECK_TOOL_ERROR_CODES,
+  isPilotDeckToolErrorCode,
+  isPilotDeckToolError,
   normalizeToolError,
   PilotDeckToolRuntimeError,
   toolError,
@@ -16,6 +19,10 @@ export {
 } from "./protocol/errors.js";
 export {
   applyResultSizeLimit,
+  isPilotDeckToolResultContent,
+  isPilotDeckToolResult,
+  assertPilotDeckToolResult,
+  assertPilotDeckToolResults,
   contentToText,
   estimateResultContentBytes,
   toCanonicalToolResultBlock,
@@ -24,6 +31,11 @@ export {
   type PilotDeckToolResultSizeMetadata,
   type PilotDeckToolSuccessResult,
 } from "./protocol/result.js";
+export {
+  isPilotDeckToolResultProjection,
+  assertPilotDeckToolResultProjection,
+  type PilotDeckToolResultProjection,
+} from "./protocol/projectedResult.js";
 export type {
   PilotDeckJsonSchema,
   PilotDeckToolInputSchema,
@@ -57,6 +69,7 @@ export type {
   PilotDeckWriteSnapshotEntry,
   PilotDeckWriteSnapshotMap,
 } from "./protocol/types.js";
+export { assertPilotDeckToolContextOptions } from "./protocol/types.js";
 export {
   ToolRegistry,
   type ToolRegistryOptions,

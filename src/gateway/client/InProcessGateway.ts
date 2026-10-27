@@ -181,7 +181,6 @@ import { GatewayAgentEventProjector } from "./GatewayAgentEventProjector.js";
 import type { GatewayAgentEventProjectorPort } from "./GatewayAgentEventProjectorPort.js";
 import { GatewayAgentEventTelemetryObserver } from "./GatewayAgentEventTelemetryObserver.js";
 import type { GatewayAgentEventTelemetryObserverPort } from "./GatewayAgentEventTelemetryObserverPort.js";
-import { GatewayToolResultArtifactStore } from "./GatewayToolResultArtifactStore.js";
 import type { GatewayToolResultArtifactStorePort } from "./GatewayToolResultArtifactStorePort.js";
 import type { GatewayTurnReplayStorePort } from "./GatewayTurnReplayStorePort.js";
 import { GatewayTurnEventCoordinator } from "./GatewayTurnEventCoordinator.js";
@@ -398,6 +397,10 @@ export type InProcessGatewayOptions = {
    * Unlike `reloadConfig`, this does not depend on `pilotdeck.yaml` changing.
    */
   reloadExtensions?: (input?: import("../protocol/types.js").ReloadExtensionsInput) => Promise<import("../protocol/types.js").ReloadExtensionsResult>;
+  beginPluginDeletion?: (input: import("../protocol/types.js").BeginPluginDeletionInput,
+    caller: import("../protocol/types.js").PluginDeletionCaller) => Promise<import("../protocol/types.js").BeginPluginDeletionResult>;
+  finishPluginDeletion?: (input: import("../protocol/types.js").FinishPluginDeletionInput,
+    caller: import("../protocol/types.js").PluginDeletionCaller) => Promise<import("../protocol/types.js").FinishPluginDeletionResult>;
   /**
    * Optional pre-turn hook that lets the host re-read disk config before
    * `submitTurn` resolves a session and starts streaming. Wired by
@@ -426,9 +429,9 @@ export type InProcessGatewayOptions = {
   dispatchHookForSession?: (sessionKey: string, event: string, payload: Record<string, unknown>) => void;
   /** Directory to persist large tool outputs for TUI/Web viewing. */
   toolResultsDir?: string;
-  /** Application-selected best-effort result artifact provider. */
+  /** Borrowed best-effort result artifact provider; never sealed by this Gateway. */
   toolResultArtifacts?: GatewayToolResultArtifactStorePort;
-  /** Application-selected Agent-to-Gateway live-event projection provider. */
+  /** Borrowed projection provider; only optional non-sealing drain is called. */
   agentEventProjector?: GatewayAgentEventProjectorPort;
   /** Application-selected Agent event telemetry observer. */
   agentEventTelemetryObserver?: GatewayAgentEventTelemetryObserverPort;
@@ -535,17 +538,31 @@ export class InProcessGateway implements Gateway {
   private readonly uuid: () => string;
   private readonly attachmentTurnComposer: GatewayAttachmentTurnComposerPort;
   private readonly agentEventProjector: GatewayAgentEventProjectorPort;
+  private readonly ownsAgentEventProjector: boolean;
+  private disposed = false;
+  private projectionClosePromise?: Promise<void>;
+  private disposeAsyncPromise?: Promise<void>;
+  private disposalFailed = false;
+  private disposalFailure: unknown;
   private readonly agentEventTelemetryObserver: GatewayAgentEventTelemetryObserverPort;
   private readonly turnEventCoordinator: GatewayTurnEventCoordinatorPort;
   private readonly turnTelemetryContextResolver: GatewayTurnTelemetryContextResolverPort;
   private readonly turnReplacementCoordinator: GatewayTurnReplacementCoordinatorPort;
   private readonly interactionCoordinator: GatewayInteractionCoordinatorPort;
   private readonly permissionModes: GatewaySessionPermissionModePort;
+  private readonly permissionMutations = new Map<string, Promise<unknown>>();
+  private readonly sessionCloseDrains = new Map<string, Promise<void>>();
+  private readonly permissionProjectKeys = new Map<string, string>();
+  private readonly projectCloseDrains = new Map<string, Promise<{ sessionKeys: string[] }>>();
+  private readonly pausedPermissionProjects = new Set<string>();
+  private permissionLifecycleDrain?: Promise<void>;
   private readonly turnCompletionFence: GatewayTurnCompletionFencePort;
   private readonly manualCompactionCoordinator: GatewayManualCompactionCoordinatorPort;
   private readonly abortTurnTimeoutMs: number;
   private readonly pendingAsyncHooks = new Map<string, PendingAsyncHook>();
   private readonly asyncHookOutcomes = new Map<string, AsyncHookOutcome>();
+  private readonly asyncHookDeliveries = new Set<Promise<GatewayAsyncHookResult>>();
+  private asyncHookDrain?: Promise<void>;
   private readonly userDialogBus: GatewayUserDialogBus;
   /** Project identity used only to scope observational dialog notifications. */
   private readonly dialogProjectKeys = new Map<string, string>();
@@ -579,10 +596,10 @@ export class InProcessGateway implements Gateway {
     this.attachmentTurnComposer = options.attachmentTurnComposer ?? new GatewayAttachmentTurnComposer({
       ...(options.attachmentResolver ? { attachmentResolver: options.attachmentResolver } : {}),
     });
+    this.ownsAgentEventProjector = !options.agentEventProjector;
     this.agentEventProjector = options.agentEventProjector ?? new GatewayAgentEventProjector({
-      toolResultArtifacts: options.toolResultArtifacts ?? new GatewayToolResultArtifactStore({
-        ...(options.toolResultsDir ? { rootDir: options.toolResultsDir } : {}),
-      }),
+      toolResultArtifacts: options.toolResultArtifacts,
+      toolResultsDir: options.toolResultsDir,
     });
     this.agentEventTelemetryObserver = options.agentEventTelemetryObserver
       ?? new GatewayAgentEventTelemetryObserver({ telemetry: options.telemetry });
@@ -711,6 +728,7 @@ export class InProcessGateway implements Gateway {
     timeoutMs?: number;
     includeHookEvents: boolean;
   }): void {
+    if (this.disposed) return;
     const runId = this.router.activeTurnRunId(input.sessionKey);
     if (!runId || !input.invocationId.trim()) return;
     const existing = this.pendingAsyncHooks.get(input.invocationId);
@@ -769,6 +787,11 @@ export class InProcessGateway implements Gateway {
   }
 
   async *submitTurn(input: GatewaySubmitTurnInput): AsyncIterable<GatewayEvent> {
+    const permissionProjectKey = input.projectKey ? resolve(input.projectKey) : this.permissionProjectKeys.get(input.sessionKey);
+    if (permissionProjectKey && this.pausedPermissionProjects.has(permissionProjectKey)) {
+      yield { type: "error", code: "SESSION_BUSY", message: "Project is closed.", recoverable: true };
+      return;
+    }
     if (this.preparingSessions.has(input.sessionKey)) {
       yield { type: "error", code: "SESSION_BUSY", message: "Session preparation is in progress.", recoverable: true };
       return;
@@ -1904,6 +1927,11 @@ export class InProcessGateway implements Gateway {
   }
 
   async steerTurn(input: GatewaySteerTurnInput): Promise<GatewaySteerTurnResult> {
+    return this.steerTurnWithAdmission(input, () => true);
+  }
+
+  private async steerTurnWithAdmission(input: GatewaySteerTurnInput, isCurrent: () => boolean): Promise<GatewaySteerTurnResult> {
+    if (this.disposed || !isCurrent()) return { accepted: false, reason: "no_active_turn" };
     const activeRunId = this.router.activeTurnRunId(input.sessionKey);
     if (!activeRunId) return { accepted: false, reason: "no_active_turn" };
     if (activeRunId !== input.runId) return { accepted: false, reason: "turn_mismatch" };
@@ -1922,6 +1950,7 @@ export class InProcessGateway implements Gateway {
         : agentInput.content,
       metadata: { purpose: "mid_turn_steer", queueItemId: input.itemId },
     };
+    if (this.disposed || !isCurrent()) return { accepted: false, reason: "no_active_turn" };
     return this.router.steer(input.sessionKey, {
       turnId: input.runId,
       itemId: input.itemId,
@@ -1941,6 +1970,7 @@ export class InProcessGateway implements Gateway {
   }
 
   async submitAsyncHookResult(input: GatewayAsyncHookResultInput): Promise<GatewayAsyncHookResult> {
+    if (this.disposed) return { invocationId: input.invocationId, status: "unknown" };
     if (!input.sessionKey?.trim() || !input.invocationId?.trim()) {
       throw new DialogGatewayError("INVALID_ASYNC_HOOK_RESULT", "sessionKey and invocationId are required.");
     }
@@ -1968,11 +1998,13 @@ export class InProcessGateway implements Gateway {
       };
     }
     const context = deferredHookContext(input.output, pending.hookEvent);
-    pending.delivery = this.deliverAsyncHookContext(pending, context);
+    const delivery = pending.delivery = Promise.resolve().then(() => this.deliverAsyncHookContext(pending, context));
+    this.asyncHookDeliveries.add(delivery);
     try {
-      return await pending.delivery;
+      return await delivery;
     } finally {
       pending.delivery = undefined;
+      this.asyncHookDeliveries.delete(delivery);
     }
   }
 
@@ -1980,14 +2012,20 @@ export class InProcessGateway implements Gateway {
     pending: PendingAsyncHook,
     context: string,
   ): Promise<GatewayAsyncHookResult> {
+    const isCurrent = () => this.pendingAsyncHooks.get(pending.invocationId) === pending && Date.now() < pending.expiresAt;
+    if (this.disposed || !isCurrent()) {
+      this.expireAsyncHook(pending);
+      return { invocationId: pending.invocationId, status: "expired" };
+    }
     const result = context
-      ? await this.steerTurn({
+      ? await this.steerTurnWithAdmission({
           sessionKey: pending.sessionKey,
           runId: pending.runId,
           itemId: `async-hook:${pending.invocationId}`,
           message: context,
-        })
+        }, isCurrent)
       : { accepted: this.router.activeTurnRunId(pending.sessionKey) === pending.runId };
+    if (this.disposed) return { invocationId: pending.invocationId, status: result.accepted ? "delivered" : "expired" };
     if (!result.accepted) {
       this.expireAsyncHook(pending);
       return { invocationId: pending.invocationId, status: "expired" };
@@ -2006,6 +2044,7 @@ export class InProcessGateway implements Gateway {
   }
 
   private expireAsyncHook(pending: PendingAsyncHook): void {
+    if (this.disposed) return;
     if (this.pendingAsyncHooks.get(pending.invocationId) !== pending) return;
     this.settleAsyncHook(pending, "expired");
     if (pending.includeHookEvents) {
@@ -2020,6 +2059,7 @@ export class InProcessGateway implements Gateway {
   }
 
   private settleAsyncHook(pending: PendingAsyncHook, status: AsyncHookOutcome["status"]): void {
+    if (this.disposed) return;
     if (this.pendingAsyncHooks.get(pending.invocationId) === pending) {
       this.pendingAsyncHooks.delete(pending.invocationId);
     }
@@ -2119,6 +2159,8 @@ export class InProcessGateway implements Gateway {
   }
 
   async prepareSession(input: GatewayPrepareSessionInput): Promise<{ sessionKey: string }> {
+    const permissionProjectKey = input.projectKey ? resolve(input.projectKey) : this.permissionProjectKeys.get(input.sessionKey);
+    if (permissionProjectKey && this.pausedPermissionProjects.has(permissionProjectKey)) throw new DialogGatewayError("SESSION_BUSY", "Project is closed.");
     this.assertSessionCanPrepare(input.sessionKey);
     if (!input.channelKey?.trim()) throw new DialogGatewayError("INVALID_CHANNEL_KEY", "channelKey is required.");
     if (input.workspaceCwd !== undefined && !isAbsolute(input.workspaceCwd)) {
@@ -2151,35 +2193,102 @@ export class InProcessGateway implements Gateway {
   async closeProjectSessions(input: { projectKey: string; resume?: boolean }): Promise<{ sessionKeys: string[] }> {
     if (!input.projectKey?.trim()) throw new Error("projectKey is required.");
     const projectKey = resolve(input.projectKey);
-    if (input.resume) { this.router.resumeProject(projectKey); return { sessionKeys: [] }; }
-    const sessionKeys = await this.router.closeProject(projectKey);
-    for (const key of sessionKeys) {
-      this.interactionCoordinator.closeSession(key, "project_closed");
-      this.permissionModes.clear(key);
-      this.dialogProjectKeys.delete(key);
+    const existing = this.projectCloseDrains.get(projectKey);
+    if (input.resume && existing) throw new DialogGatewayError("SESSION_BUSY", "Project is closing.");
+    if (!input.resume && existing) return existing;
+    if (this.disposed) throw new DialogGatewayError("GATEWAY_DISPOSED", "Gateway is disposed.");
+    if (input.resume) {
+      this.router.resumeProject(projectKey);
+      this.pausedPermissionProjects.delete(projectKey);
+      return { sessionKeys: [] };
     }
-    return { sessionKeys };
+    this.pausedPermissionProjects.add(projectKey);
+    const permissionKeys = [...this.permissionProjectKeys].filter(([, key]) => key === projectKey).map(([key]) => key);
+    const closing = Promise.resolve().then(async () => {
+      await Promise.allSettled(permissionKeys.flatMap(key => [this.permissionMutations.get(key), this.sessionCloseDrains.get(key)]));
+      const sessionKeys = [...new Set([...await this.router.closeProject(projectKey), ...permissionKeys])];
+      for (const key of sessionKeys) {
+        this.interactionCoordinator.closeSession(key, "project_closed");
+        this.permissionModes.clear(key);
+        this.dialogProjectKeys.delete(key);
+      }
+      return { sessionKeys };
+    }).finally(() => { this.projectCloseDrains.delete(projectKey); });
+    this.projectCloseDrains.set(projectKey, closing);
+    return closing;
   }
 
-  async closeSession(input: { sessionKey: string; reason?: string }): Promise<void> {
-    await this.preparationDrains.get(input.sessionKey);
-    await this.router.close(input.sessionKey);
-    this.interactionCoordinator.closeSession(input.sessionKey, input.reason ?? "session_closed");
-    this.permissionModes.clear(input.sessionKey);
-    this.dialogProjectKeys.delete(input.sessionKey);
+  closeSession(input: { sessionKey: string; reason?: string }): Promise<void> {
+    const { sessionKey, reason } = input;
+    const existing = this.sessionCloseDrains.get(sessionKey);
+    if (existing) return existing;
+    if (this.disposed) return Promise.reject(new DialogGatewayError("GATEWAY_DISPOSED", "Gateway is disposed."));
+    const closing = Promise.resolve().then(async () => {
+      await Promise.allSettled([this.permissionMutations.get(sessionKey)]);
+      await this.preparationDrains.get(sessionKey);
+      await this.router.close(sessionKey);
+      this.interactionCoordinator.closeSession(sessionKey, reason ?? "session_closed");
+      this.permissionModes.clear(sessionKey);
+      const projectKey = this.permissionProjectKeys.get(sessionKey);
+      if (!projectKey || !this.pausedPermissionProjects.has(projectKey)) this.permissionProjectKeys.delete(sessionKey);
+      this.dialogProjectKeys.delete(sessionKey);
+    }).finally(() => { this.sessionCloseDrains.delete(sessionKey); });
+    this.sessionCloseDrains.set(sessionKey, closing);
+    return closing;
   }
 
   /**
    * Gateway ownership boundary. Session scopes own their individual channels;
-   * this drains any remaining host round-trips and then releases the shared
-   * reconnect provider when the process-level Gateway exits.
+   * Synchronously releases host interaction state and initiates advisory
+   * projection cleanup. Async owners must await disposeAsync for completion.
    */
   dispose(reason = "gateway_disposed"): void {
-    this.turnReplacementCoordinator.dispose();
-    this.turnEventCoordinator.dispose();
-    this.interactionCoordinator.dispose(reason);
-    this.userDialogBus.dispose(reason);
-    this.permissionModes.dispose();
+    if (this.disposed) return;
+    this.disposed = true;
+    this.permissionLifecycleDrain = Promise.allSettled([...this.permissionMutations.values(), ...this.sessionCloseDrains.values(), ...this.projectCloseDrains.values()]).then(() => undefined);
+    this.asyncHookDrain = Promise.allSettled([...this.asyncHookDeliveries]).then(() => undefined);
+    for (const pending of this.pendingAsyncHooks.values()) if (pending.timeout) clearTimeout(pending.timeout);
+    for (const outcome of this.asyncHookOutcomes.values()) if (outcome.timeout) clearTimeout(outcome.timeout);
+    this.pendingAsyncHooks.clear();
+    this.asyncHookOutcomes.clear();
+    try {
+      this.turnReplacementCoordinator.dispose();
+      this.turnEventCoordinator.dispose();
+      this.interactionCoordinator.dispose(reason);
+      this.userDialogBus.dispose(reason);
+      this.permissionModes.dispose();
+      this.permissionProjectKeys.clear();
+      this.pausedPermissionProjects.clear();
+    } catch (error) {
+      this.disposalFailed = true;
+      this.disposalFailure = error;
+      throw error;
+    } finally {
+      try {
+        this.projectionClosePromise = this.ownsAgentEventProjector
+          ? this.agentEventProjector.close?.() : this.agentEventProjector.drain?.();
+      } catch (error) { this.projectionClosePromise = Promise.reject(error); }
+      void this.projectionClosePromise?.catch(error => {
+        logCaughtError("gateway/client/InProcessGateway.dispose.projection", error, "warn", {});
+      });
+    }
+  }
+
+  /** Await admitted hook/permission work, session close and projection cleanup. */
+  disposeAsync(reason = "gateway_disposed"): Promise<void> {
+    if (this.disposeAsyncPromise) return this.disposeAsyncPromise;
+    this.disposeAsyncPromise = Promise.resolve().then(async () => {
+      await this.asyncHookDrain;
+      await this.permissionLifecycleDrain;
+      try { await this.projectionClosePromise; }
+      catch (error) {
+        if (this.disposalFailed) throw new AggregateError([this.disposalFailure, error], "Gateway disposal failed.", { cause: this.disposalFailure });
+        throw error;
+      }
+      if (this.disposalFailed) throw this.disposalFailure;
+    });
+    try { this.dispose(reason); } catch { /* The original failure is retained for async owners. */ }
+    return this.disposeAsyncPromise;
   }
 
   async recordAgentStatusMessage(input: GatewayRecordAgentStatusMessageInput): Promise<{ recorded: boolean }> {
@@ -2452,19 +2561,46 @@ export class InProcessGateway implements Gateway {
   }
 
   async setPermissionMode(input: import("../protocol/types.js").GatewaySetPermissionModeInput): Promise<{ applied: boolean }> {
+    if (this.disposed) throw new DialogGatewayError("GATEWAY_DISPOSED", "Gateway is disposed.");
+    if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
     if (input.mode !== "default" && input.mode !== "plan" && input.mode !== "bypassPermissions") {
       throw new DialogGatewayError("INVALID_PERMISSION_MODE", `Unsupported permission mode: ${input.mode}`);
     }
     if (this.router.hasActiveTurn(input.sessionKey)) throw new DialogGatewayError("SESSION_BUSY", "Cannot change permission mode during an active turn.");
-    this.permissionModes.set(input.sessionKey, input.mode);
-    if (this.options.setPermissionMode) return this.options.setPermissionMode(input);
-    return { applied: true };
+    return this.runPermissionMutation(input, "change the permission mode", async () => {
+      const result = await this.options.setPermissionMode?.(input) ?? { applied: true };
+      if (result.applied && !this.disposed) this.permissionModes.set(input.sessionKey, input.mode);
+      return result;
+    });
   }
 
   async clearPermissionMode(input: { sessionKey: string; projectKey?: string }): Promise<void> {
+    if (this.disposed) throw new DialogGatewayError("GATEWAY_DISPOSED", "Gateway is disposed.");
+    if (!input.sessionKey?.trim()) throw new DialogGatewayError("INVALID_SESSION_KEY", "sessionKey is required.");
     if (this.router.hasActiveTurn(input.sessionKey)) throw new DialogGatewayError("SESSION_BUSY", "Cannot clear permission mode during an active turn.");
-    this.permissionModes.clear(input.sessionKey);
-    await this.options.clearPermissionMode?.(input);
+    await this.runPermissionMutation(input, "clear the permission mode", async () => {
+      await this.options.clearPermissionMode?.(input);
+      if (!this.disposed) this.permissionModes.clear(input.sessionKey);
+    });
+  }
+
+  private runPermissionMutation<T>(input: { sessionKey: string; projectKey?: string }, operation: string, apply: () => Promise<T>): Promise<T> {
+    const { sessionKey } = input;
+    if (this.sessionCloseDrains.has(sessionKey)) throw new DialogGatewayError("SESSION_BUSY", "Session is closing.");
+    const projectKey = input.projectKey ? resolve(input.projectKey) : this.permissionProjectKeys.get(sessionKey);
+    if (projectKey && this.pausedPermissionProjects.has(projectKey)) throw new DialogGatewayError("SESSION_BUSY", "Project is closed.");
+    this.turnReplacementCoordinator.reserveTranscriptWrite(sessionKey, operation);
+    if (projectKey) this.permissionProjectKeys.set(sessionKey, projectKey);
+    // Publish settlement before invoking the host, including reentrant close.
+    const pending = Promise.resolve().then(() => {
+      if (this.disposed) throw new DialogGatewayError("GATEWAY_DISPOSED", "Gateway is disposed.");
+      return apply();
+    }).finally(() => {
+      this.permissionMutations.delete(sessionKey);
+      this.turnReplacementCoordinator.releaseTranscriptWrite(sessionKey);
+    });
+    this.permissionMutations.set(sessionKey, pending);
+    return pending;
   }
 
   async applyFlagSettings(input: GatewayApplyFlagSettingsInput): Promise<GatewayApplyFlagSettingsResult> {
@@ -3097,6 +3233,24 @@ export class InProcessGateway implements Gateway {
       return { reloaded: false, reason: "unsupported" };
     }
     return this.options.reloadExtensions(input);
+  }
+
+  private readonly pluginDeletionCaller = Object.freeze({ scope: Object.freeze({}) });
+
+  async beginPluginDeletion(input: import("../protocol/types.js").BeginPluginDeletionInput,
+    caller = this.pluginDeletionCaller): Promise<import("../protocol/types.js").BeginPluginDeletionResult> {
+    if (input?.version !== 1 || !this.options.beginPluginDeletion) {
+      return { version: 1, status: "result_unknown", reason: "Deletion protocol version or owner is unsupported." };
+    }
+    return this.options.beginPluginDeletion(input, caller);
+  }
+
+  async finishPluginDeletion(input: import("../protocol/types.js").FinishPluginDeletionInput,
+    caller = this.pluginDeletionCaller): Promise<import("../protocol/types.js").FinishPluginDeletionResult> {
+    if (input?.version !== 1 || !this.options.finishPluginDeletion) {
+      return { version: 1, status: "result_unknown", reason: "Deletion protocol version or owner is unsupported." };
+    }
+    return this.options.finishPluginDeletion(input, caller);
   }
 
   setCronController(cron: GatewayCronController | undefined): void {

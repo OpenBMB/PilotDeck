@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AgentLoopSidecarServer } from "../../../src/agent/modules/transport/agentLoopSidecarServer.js";
@@ -63,7 +64,7 @@ test("B Hook response loss resumes the original TCP operation without invoking t
         ports: { model: { async prepare({ request }) { return { request, provider: "p", model: "m" }; },
           async *stream() { models++; yield { type: "text_delta", text: "done" }; yield { type: "message_end", finishReason: "stop" }; } },
           tools: { list: () => [], executeAll: async () => [] } },
-        tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never } },
+        tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never } },
       agentLoopFactory: createAgentLoopSidecarRuntimeFactory({ connect: async input => wrap(await connect(input)) }),
     });
     const events: AgentEvent[] = [];

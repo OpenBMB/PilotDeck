@@ -199,7 +199,10 @@ export const nodeProjectSessionForkPort: ProjectSessionForkPort = Object.freeze(
   completeOperation: completeSessionForkOperation,
   queryOperation: querySessionForkOperation,
   async fork(input) {
-    const chatDir = getPilotProjectChatDir(input.projectRoot, input.pilotHome);
+    if (input.chatDir !== undefined && (typeof input.chatDir !== "string" || !isAbsolute(input.chatDir))) {
+      throw new TypeError("Fork native chatDir must be an absolute directory");
+    }
+    const chatDir = input.chatDir === undefined ? getPilotProjectChatDir(input.projectRoot, input.pilotHome) : resolve(input.chatDir);
     const sourceSafeId = sanitizeSessionIdForPath(input.sourceSessionId);
     const targetSafeId = sanitizeSessionIdForPath(input.targetSessionId);
     const sourceSessionDir = resolve(chatDir, sourceSafeId);

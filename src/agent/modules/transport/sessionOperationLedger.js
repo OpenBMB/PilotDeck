@@ -1,0 +1,369 @@
+import { logCaughtError } from "../../../session/diagnostics/catchLog.js";
+import { parseAgentLoopSeedStateProjection, serializeAgentLoopSeedStateProjection } from "../checkpoint/seedStateProjection.js";
+/**
+ * Session-owned durable operation ledger for sidecar attempts. It is a
+ * provider for the transport capability, not a second Session or operation
+ * state machine: all writes remain regular events in the current transcript.
+ */
+export class SessionAgentLoopOperationLedger {
+    options;
+    records = new Map();
+    writeTail = Promise.resolve();
+    constructor(options) {
+        this.options = options;
+        for (const entry of options.restoredEntries ?? [])
+            this.restore(entry);
+    }
+    recover(input) {
+        this.assertSession(input);
+        const record = this.records.get(input.operationId);
+        if (!record || !sameDurableOperation(record.identity, input))
+            return undefined;
+        if (!record.terminal)
+            return { state: "incomplete" };
+        if (isKnownTerminal(record.terminal)) {
+            return { state: "terminal", resolution: resolutionFromTerminal(record.terminal) };
+        }
+        return { state: "result_unknown", unknown: cloneUnknownTerminal(record.terminal) };
+    }
+    start(input) {
+        input = cloneIdentity(input);
+        return this.enqueue(async () => {
+            this.assertSession(input);
+            const existing = this.records.get(input.operationId);
+            if (existing) {
+                if (!sameIdentity(existing.identity, input)) {
+                    throw new Error(`AgentLoop operation ${input.operationId} conflicts with its durable identity.`);
+                }
+                return;
+            }
+            await this.options.transcript.recordSessionEvent(input.sessionId, input.turnId, {
+                type: "agent_loop_operation_started",
+                runId: input.runId,
+                operationId: input.operationId,
+                requestId: input.requestId,
+                binding: cloneBinding(input.binding),
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            });
+            this.records.set(input.operationId, { identity: cloneIdentity(input) });
+        });
+    }
+    accept(input) {
+        input = { ...cloneIdentity(input), streamId: input.streamId };
+        return this.enqueue(async () => {
+            this.assertSession(input);
+            const record = this.requireActive(input);
+            if (record.streamId) {
+                if (record.streamId !== input.streamId) {
+                    throw new Error(`AgentLoop operation ${input.operationId} changed its stream identity.`);
+                }
+                return;
+            }
+            await this.options.transcript.recordSessionEvent(input.sessionId, input.turnId, {
+                type: "agent_loop_operation_accepted",
+                runId: input.runId,
+                operationId: input.operationId,
+                requestId: input.requestId,
+                binding: cloneBinding(input.binding),
+                streamId: input.streamId,
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+            });
+            record.streamId = input.streamId;
+        });
+    }
+    terminal(input) {
+        input = cloneKnownTerminal(input);
+        return this.enqueue(async () => {
+            this.assertSession(input);
+            validateKnownTerminal(input);
+            const record = this.requireActive(input, input.streamId);
+            assertTerminalTransition(record.terminal, input);
+            if (record.terminal) {
+                if (isKnownTerminal(record.terminal) && sameKnownTerminal(record.terminal, input))
+                    return;
+                if (isKnownTerminal(record.terminal)) {
+                    throw new Error(`AgentLoop operation ${input.operationId} already has a different durable terminal.`);
+                }
+            }
+            await this.options.transcript.recordSessionEvent(input.sessionId, input.turnId, {
+                type: "agent_loop_operation_terminal",
+                runId: input.runId,
+                operationId: input.operationId,
+                requestId: input.requestId,
+                binding: cloneBinding(input.binding),
+                ...(input.streamId ? { streamId: input.streamId } : {}),
+                lastAppliedSequence: input.lastAppliedSequence,
+                outcome: input.outcome,
+                result: structuredClone(input.result),
+                messages: structuredClone(input.messages),
+                ...(input.seedState
+                    ? { seedState: serializeAgentLoopSeedStateProjection(input.seedState) }
+                    : {}),
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+                ...(input.code ? { code: input.code } : {}),
+                ...(input.error === undefined ? {} : { error: structuredClone(input.error) }),
+            });
+            record.streamId ??= input.streamId;
+            record.lastAppliedSequence = input.lastAppliedSequence;
+            record.terminal = cloneKnownTerminal(input);
+        });
+    }
+    resultUnknown(input) {
+        input = cloneUnknownTerminal(input);
+        return this.enqueue(async () => {
+            this.assertSession(input);
+            validateUnknownTerminal(input);
+            const record = this.requireActive(input, input.streamId);
+            assertTerminalTransition(record.terminal, input);
+            if (record.terminal) {
+                if (!isKnownTerminal(record.terminal) && sameUnknownTerminal(record.terminal, input))
+                    return;
+                throw new Error(`AgentLoop operation ${input.operationId} already has a different unresolved terminal.`);
+            }
+            await this.options.transcript.recordSessionEvent(input.sessionId, input.turnId, {
+                type: "agent_loop_operation_terminal",
+                runId: input.runId,
+                operationId: input.operationId,
+                requestId: input.requestId,
+                binding: cloneBinding(input.binding),
+                streamId: input.streamId,
+                lastAppliedSequence: input.lastAppliedSequence,
+                outcome: "result_unknown",
+                ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+                ...(input.code ? { code: input.code } : {}),
+                ...(input.error === undefined ? {} : { error: structuredClone(input.error) }),
+            });
+            record.lastAppliedSequence = input.lastAppliedSequence;
+            record.terminal = cloneUnknownTerminal(input);
+        });
+    }
+    reconcile(input) {
+        this.assertSession(input);
+        const record = this.records.get(input.operationId);
+        if (!record || !sameIdentity(record.identity, input) || record.streamId !== input.streamId)
+            return undefined;
+        if (!record.terminal || !isKnownTerminal(record.terminal))
+            return undefined;
+        return resolutionFromTerminal(record.terminal);
+    }
+    requireActive(input, streamId) {
+        const record = this.records.get(input.operationId);
+        if (!record || !sameIdentity(record.identity, input)) {
+            throw new Error(`AgentLoop operation ${input.operationId} is not durably started.`);
+        }
+        if (streamId && record.streamId && record.streamId !== streamId) {
+            throw new Error(`AgentLoop operation ${input.operationId} stream does not match its durable binding.`);
+        }
+        return record;
+    }
+    assertSession(input) {
+        if (input.sessionId !== this.options.sessionId) {
+            throw new Error("AgentLoop operation ledger cannot write another session.");
+        }
+    }
+    enqueue(work) {
+        const next = this.writeTail.then(work);
+        this.writeTail = next.then(() => undefined, (error) => {
+            logCaughtError("SessionAgentLoopOperationLedger.enqueue rejection continuation", error, { sessionId: this.options.sessionId });
+        });
+        return next;
+    }
+    restore(entry) {
+        if (entry.sessionId !== this.options.sessionId)
+            return;
+        if (entry.type === "agent_loop_operation_started") {
+            const identity = entryIdentity(entry);
+            const existing = this.records.get(identity.operationId);
+            if (existing && !sameIdentity(existing.identity, identity)) {
+                throw new Error(`Restored AgentLoop operation ${identity.operationId} has conflicting identity.`);
+            }
+            this.records.set(identity.operationId, existing ?? { identity });
+            return;
+        }
+        if (entry.type === "agent_loop_operation_accepted") {
+            const record = this.records.get(entry.operationId);
+            const identity = entryIdentity(entry);
+            if (!record || !sameIdentity(record.identity, identity)) {
+                throw new Error(`Restored AgentLoop operation ${entry.operationId} was accepted before it started.`);
+            }
+            if (record.streamId && record.streamId !== entry.streamId) {
+                throw new Error(`Restored AgentLoop operation ${entry.operationId} has conflicting stream ids.`);
+            }
+            record.streamId = entry.streamId;
+            return;
+        }
+        if (entry.type !== "agent_loop_operation_terminal")
+            return;
+        const record = this.records.get(entry.operationId);
+        const identity = entryIdentity(entry);
+        if (!record || !sameIdentity(record.identity, identity)) {
+            throw new Error(`Restored AgentLoop operation ${entry.operationId} terminated before it started.`);
+        }
+        if (entry.streamId && record.streamId && entry.streamId !== record.streamId) {
+            throw new Error(`Restored AgentLoop operation ${entry.operationId} terminal has the wrong stream id.`);
+        }
+        const terminal = terminalFromEntry(entry);
+        if (isKnownTerminal(terminal))
+            validateKnownTerminal(terminal);
+        else
+            validateUnknownTerminal(terminal);
+        assertTerminalTransition(record.terminal, terminal);
+        record.streamId ??= entry.streamId;
+        record.lastAppliedSequence = entry.lastAppliedSequence;
+        record.terminal = terminal;
+    }
+}
+function entryIdentity(entry) {
+    return {
+        runId: entry.runId,
+        operationId: entry.operationId,
+        requestId: entry.requestId,
+        sessionId: entry.sessionId,
+        turnId: entry.turnId,
+        binding: cloneBinding(entry.binding),
+        ...(entry.idempotencyKey ? { idempotencyKey: entry.idempotencyKey } : {}),
+    };
+}
+function terminalFromEntry(entry) {
+    const identity = entryIdentity(entry);
+    if (entry.outcome === "result_unknown") {
+        if (!entry.streamId)
+            throw new Error(`Restored AgentLoop operation ${entry.operationId} result_unknown lacks a stream id.`);
+        return {
+            ...identity,
+            streamId: entry.streamId,
+            lastAppliedSequence: entry.lastAppliedSequence,
+            ...(entry.code ? { code: entry.code } : {}),
+            ...(entry.error === undefined ? {} : { error: structuredClone(entry.error) }),
+        };
+    }
+    if (!entry.result || !entry.messages) {
+        throw new Error(`Restored AgentLoop operation ${entry.operationId} terminal lacks a result projection.`);
+    }
+    return {
+        ...identity,
+        ...(entry.streamId ? { streamId: entry.streamId } : {}),
+        lastAppliedSequence: entry.lastAppliedSequence,
+        outcome: entry.outcome,
+        result: structuredClone(entry.result),
+        messages: structuredClone(entry.messages),
+        ...(entry.seedState === undefined ? {} : { seedState: parseAgentLoopSeedStateProjection(entry.seedState) }),
+        ...(entry.code ? { code: entry.code } : {}),
+        ...(entry.error === undefined ? {} : { error: structuredClone(entry.error) }),
+    };
+}
+function validateKnownTerminal(input) {
+    if (!Number.isInteger(input.lastAppliedSequence) || input.lastAppliedSequence < -1) {
+        throw new Error("AgentLoop operation terminal sequence is invalid.");
+    }
+    if (input.result.sessionId !== input.sessionId || input.result.turnId !== input.turnId) {
+        throw new Error("AgentLoop operation terminal result does not match its session or turn.");
+    }
+    if (!Array.isArray(input.messages)) {
+        throw new Error("AgentLoop operation terminal messages are invalid.");
+    }
+}
+function validateUnknownTerminal(input) {
+    if (!input.streamId || !Number.isInteger(input.lastAppliedSequence) || input.lastAppliedSequence < -1) {
+        throw new Error("AgentLoop unresolved terminal binding or sequence is invalid.");
+    }
+}
+function assertTerminalTransition(previous, next) {
+    if (!previous)
+        return;
+    if (isKnownTerminal(previous)) {
+        if (isKnownTerminal(next) && sameKnownTerminal(previous, next))
+            return;
+    }
+    else if (isKnownTerminal(next)) {
+        if (next.streamId === previous.streamId && next.lastAppliedSequence >= previous.lastAppliedSequence)
+            return;
+    }
+    else if (sameUnknownTerminal(previous, next))
+        return;
+    throw new Error("AgentLoop operation has conflicting durable terminals.");
+}
+function sameIdentity(left, right) {
+    return left.runId === right.runId
+        && left.operationId === right.operationId
+        && left.requestId === right.requestId
+        && left.sessionId === right.sessionId
+        && left.turnId === right.turnId
+        && left.idempotencyKey === right.idempotencyKey
+        && left.binding.moduleInstanceId === right.binding.moduleInstanceId
+        && left.binding.connectionGeneration === right.binding.connectionGeneration;
+}
+/** Request, stream, and module binding identify a single transport attempt. */
+function sameDurableOperation(left, right) {
+    return left.runId === right.runId
+        && left.operationId === right.operationId
+        && left.sessionId === right.sessionId
+        && left.turnId === right.turnId
+        && left.idempotencyKey === right.idempotencyKey;
+}
+function resolutionFromTerminal(terminal) {
+    return {
+        outcome: terminal.outcome,
+        result: structuredClone(terminal.result),
+        messages: structuredClone(terminal.messages),
+        ...(terminal.seedState ? { seedState: cloneSeedState(terminal.seedState) } : {}),
+    };
+}
+function sameKnownTerminal(left, right) {
+    return left.outcome === right.outcome
+        && left.streamId === right.streamId
+        && left.lastAppliedSequence === right.lastAppliedSequence
+        && left.code === right.code
+        && JSON.stringify(left.error) === JSON.stringify(right.error)
+        && JSON.stringify(left.result) === JSON.stringify(right.result)
+        && JSON.stringify(left.messages) === JSON.stringify(right.messages)
+        && JSON.stringify(left.seedState ? serializeAgentLoopSeedStateProjection(left.seedState) : undefined)
+            === JSON.stringify(right.seedState ? serializeAgentLoopSeedStateProjection(right.seedState) : undefined);
+}
+function sameUnknownTerminal(left, right) {
+    return left.streamId === right.streamId
+        && left.lastAppliedSequence === right.lastAppliedSequence
+        && left.code === right.code
+        && JSON.stringify(left.error) === JSON.stringify(right.error);
+}
+function isKnownTerminal(value) {
+    return "outcome" in value;
+}
+function cloneIdentity(input) {
+    return {
+        ...input,
+        binding: cloneBinding(input.binding),
+    };
+}
+function cloneBinding(binding) {
+    return {
+        moduleInstanceId: binding.moduleInstanceId,
+        connectionGeneration: binding.connectionGeneration,
+    };
+}
+function cloneKnownTerminal(input) {
+    return {
+        ...cloneIdentity(input),
+        ...(input.streamId ? { streamId: input.streamId } : {}),
+        lastAppliedSequence: input.lastAppliedSequence,
+        outcome: input.outcome,
+        result: structuredClone(input.result),
+        messages: structuredClone(input.messages),
+        ...(input.seedState ? { seedState: cloneSeedState(input.seedState) } : {}),
+        ...(input.code ? { code: input.code } : {}),
+        ...(input.error === undefined ? {} : { error: structuredClone(input.error) }),
+    };
+}
+function cloneUnknownTerminal(input) {
+    return {
+        ...cloneIdentity(input),
+        streamId: input.streamId,
+        lastAppliedSequence: input.lastAppliedSequence,
+        ...(input.code ? { code: input.code } : {}),
+        ...(input.error === undefined ? {} : { error: structuredClone(input.error) }),
+    };
+}
+function cloneSeedState(seedState) {
+    const projection = serializeAgentLoopSeedStateProjection(seedState);
+    return parseAgentLoopSeedStateProjection(projection);
+}

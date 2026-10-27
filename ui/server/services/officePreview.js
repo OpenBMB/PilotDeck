@@ -440,13 +440,15 @@ async function convertOfficeDocumentToPdfWithCache({
       ]);
     }
   } finally {
-    if (releaseLock) {
-      await releaseLock();
+    try {
+      const entries = await fsPromises.readdir(cacheDir).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/officePreview.js:440", __pilotdeckCaught); return  []; });
+      await Promise.all(entries
+        .filter((entry) => entry.startsWith('convert-') || entry.endsWith('.tmp'))
+        .map((entry) => fsPromises.rm(path.join(cacheDir, entry), { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:450", __pilotdeckCaught); })));
+    } finally {
+      if (releaseLock) {
+        await releaseLock();
+      }
     }
-
-    const entries = await fsPromises.readdir(cacheDir).catch((__pilotdeckCaught) =>{ logUiServerCatch("ui.ui/server/services/officePreview.js:440", __pilotdeckCaught); return  []; });
-    await Promise.all(entries
-      .filter((entry) => entry.startsWith('convert-') || entry.endsWith('.tmp'))
-      .map((entry) => fsPromises.rm(path.join(cacheDir, entry), { recursive: true, force: true }).catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/officePreview.js:450", __pilotdeckCaught); })));
   }
 }

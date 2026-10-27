@@ -136,6 +136,17 @@ async function networkFetchResponse<T>(
   }
 }
 
+/** Consume bytes before releasing the shared cancellation and timeout budget. */
+export async function networkFetchBytes(
+  input: string | URL | Request,
+  init: RequestInit = {},
+  options: NetworkFetchOptions = {},
+): Promise<{ response: Response; bytes: ArrayBuffer }> {
+  return networkFetchResponse(input, init, options, async (response) => ({
+    response, bytes: await response.arrayBuffer(),
+  }));
+}
+
 export async function networkFetchJson<T = unknown>(
   input: string | URL | Request,
   init: RequestInit = {},

@@ -1,5 +1,6 @@
 import { logCatch } from "../catchLogging.js";
 import { spawn, type ChildProcess } from "node:child_process";
+import { readdir, readFile } from "node:fs/promises";
 import { resolveDefaultCommandShell } from "../../runtime/commandShell.js";
 
 /** Host-independent request for one detached shell task. */
@@ -21,6 +22,10 @@ export type DetachedShellExit = {
 export type DetachedShellHandle = {
   readonly pid?: number;
   readonly exit: Promise<DetachedShellExit>;
+  /** Provider-owned group lifetime, which may outlive the immediate leader. */
+  readonly closed?: Promise<void>;
+  /** Stop and drain the held group without changing the leader's exit result. */
+  dispose?(options?: { graceMs?: number }): Promise<void>;
   terminate(signal: NodeJS.Signals): void;
 };
 
@@ -67,17 +72,7 @@ export function createNodeDetachedExecutableStarter(
     child.stdout?.on("data", (chunk: Buffer | string) => request.onStdout?.(chunk));
     child.stderr?.on("data", (chunk: Buffer | string) => request.onStderr?.(chunk));
     child.on("error", (error) => { logCatch("warn", "tool.execution-world.DetachedShellPort.error69", error); return request.onError?.(error); });
-    const exit = new Promise<DetachedShellExit>((resolve) => {
-      child.on("exit", (exitCode, exitSignal) => resolve({ exitCode, exitSignal }));
-    });
-
-    return {
-      pid: typeof child.pid === "number" ? child.pid : undefined,
-      exit,
-      terminate(signal) {
-        terminateDetachedChild(child, signal);
-      },
-    };
+    return createDetachedHandle(child);
   };
 }
 
@@ -106,27 +101,87 @@ export function createNodeDetachedShellPort(
       child.stdout?.on("data", (chunk: Buffer | string) => request.onStdout?.(chunk));
       child.stderr?.on("data", (chunk: Buffer | string) => request.onStderr?.(chunk));
       child.on("error", (error) => { logCatch("warn", "tool.execution-world.DetachedShellPort.error108", error); return request.onError?.(error); });
-      let exited = false;
-      const exit = new Promise<DetachedShellExit>((resolve) => {
-        child.on("exit", (exitCode, exitSignal) => {
-          exited = true;
-          resolve({ exitCode, exitSignal });
-        });
-      });
-
-      return {
-        pid: typeof child.pid === "number" ? child.pid : undefined,
-        exit,
-        terminate(signal) {
-          if (exited) return;
-          terminateDetachedChild(child, signal);
-        },
-      };
+      return createDetachedHandle(child);
     },
   };
 }
 
-function terminateDetachedChild(child: ChildProcess, signal: NodeJS.Signals): void {
+function createDetachedHandle(child: ChildProcess): DetachedShellHandle {
+  const pid = child.pid;
+  let leaderExited = false;
+  let groupClosed = false;
+  let disposal: Promise<void> | undefined;
+  const exit = new Promise<DetachedShellExit>((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (exitCode, exitSignal) => {
+      leaderExited = true;
+      resolve({ exitCode, exitSignal });
+    });
+  });
+  const closed = exit.then(async () => {
+    if (process.platform !== "win32" && pid) {
+      while (await detachedGroupIsLive(pid)) await new Promise<void>(resolve => setTimeout(resolve, 20).unref());
+    }
+    groupClosed = true;
+  });
+  // Callers may consume only exit; disposal still observes any group-check error.
+  void closed.catch(error => logCatch("warn", "tool.detachedShell.groupLifetime", error));
+  const terminate = (signal: NodeJS.Signals) => {
+    if (groupClosed || (process.platform === "win32" && leaderExited)) return;
+    terminateDetachedChild(child, signal, leaderExited);
+  };
+  return {
+    pid, exit, closed, terminate,
+    dispose(options) {
+      disposal ??= (async () => {
+        if (groupClosed) return;
+        const keepAlive = setInterval(() => undefined, 1000);
+        try {
+          terminate("SIGTERM");
+          if (!await waitForDetachedClose(closed, options?.graceMs ?? 1000)) {
+            terminate("SIGKILL");
+            if (!await waitForDetachedClose(closed, 5000)) throw new Error("Owned detached process group did not drain.");
+          }
+        } finally { clearInterval(keepAlive); }
+      })();
+      return disposal;
+    },
+  };
+}
+
+async function detachedGroupIsLive(group: number): Promise<boolean> {
+  if (process.platform === "linux") {
+    // The detached spawn creates this session/group; never infer ownership from a PID tree or age.
+    for (const name of await readdir("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      let stat: string;
+      try { stat = await readFile(`/proc/${name}/stat`, "utf8"); }
+      catch (error) {
+        if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+        throw error;
+      }
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (Number(fields[2]) === group && Number(fields[3]) === group && !["Z", "X"].includes(fields[0])) return true;
+    }
+    return false;
+  }
+  try { process.kill(-group, 0); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function waitForDetachedClose(closed: Promise<void>, timeoutMs: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([closed.then(() => true), new Promise<false>(resolve => {
+      timer = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
+    })]);
+  } finally { if (timer) clearTimeout(timer); }
+}
+
+function terminateDetachedChild(child: ChildProcess, signal: NodeJS.Signals, leaderExited = false): void {
   if (process.platform === "win32" && child.pid) {
     try {
       const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
@@ -152,10 +207,12 @@ function terminateDetachedChild(child: ChildProcess, signal: NodeJS.Signals): vo
     try {
       process.kill(-child.pid, signal);
       return;
-    } catch (caughtError) { logCatch("warn", "tool.execution-world.DetachedShellPort.terminateDetachedChild.catch153", caughtError);
+    } catch (caughtError) { logCatch("warn", "tool.execution-world.DetachedShellPort.terminateDetachedChild.catch153", caughtError, {}, ["ESRCH"]);
+      if ((caughtError as NodeJS.ErrnoException).code !== "ESRCH") throw caughtError;
       // Fall back to the process handle when no detached group remains.
     }
   }
+  if (leaderExited) return;
   try {
     child.kill(signal);
   } catch (caughtError) { logCatch("warn", "tool.execution-world.DetachedShellPort.terminateDetachedChild.catch159", caughtError, {}, ["ESRCH"]);

@@ -261,7 +261,7 @@ test("buffer loss retains its reasons and provider unknown outcome without retry
   assert.equal(calls.create, 1);
   const history = assertSameSource(tracking);
   assert.equal(history.completeness, "incomplete");
-  assert.deepEqual(history.reasons, ["buffer_overflow", "sequence_gap"]);
+  assert.deepEqual(history.reasons, ["buffer_overflow"]);
   assert.deepEqual(history.records.map(record => record.phase), ["result_unknown"]);
 });
 

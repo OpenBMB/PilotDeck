@@ -11,6 +11,8 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { promises as fs } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
+import { readJsonlSource } from "../storage/JsonlSource.js";
+import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -548,29 +550,16 @@ export class AlwaysOnRunHistoryService {
   }
 
   private async readRecords(projectRoot: string): Promise<RunRecord[]> {
-    let raw = "";
-    try {
-      raw = await fs.readFile(this.runHistoryPath(projectRoot), "utf8");
-    } catch (error) {
-      logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:548 AlwaysOnRunHistoryService.readRecords", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
-      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return [];
-      throw error;
-    }
+    const entries = await readJsonlSource(this.runHistoryPath(projectRoot));
     const recordsById = new Map<string, RunRecord>();
-    for (const line of raw.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      try {
-        const event = normalizeRunEvent(JSON.parse(line));
+    for (const entry of entries) {
+        const event = normalizeRunEvent(entry as Record<string, unknown>);
         if (!event) continue;
         const existing = recordsById.get(event.runId);
         recordsById.set(
           event.runId,
           existing ? mergeRunEvent(existing, event) : createRecordFromEvent(event),
         );
-      } catch (caughtError) {
-        logCaughtError("src/always-on/web/AlwaysOnRunHistoryService.ts:563 AlwaysOnRunHistoryService.readRecords", caughtError, {  });
-        // corrupt line
-      }
     }
     return Array.from(recordsById.values()).sort((a, b) => {
       const aTime = Date.parse(a.startedAt || a.updatedAt || a.createdAt || "") || 0;
@@ -583,8 +572,11 @@ export class AlwaysOnRunHistoryService {
     const normalized = normalizeRunEvent({ ...event, projectRoot });
     if (!normalized) return null;
     const root = this.deps.paths.getAlwaysOnRoot(projectRoot);
-    await fs.mkdir(root, { recursive: true });
-    await fs.appendFile(this.runHistoryPath(projectRoot), `${JSON.stringify(normalized)}\n`, "utf8");
+    await withStoreWriteLock(root, async () => {
+      await readJsonlSource(this.runHistoryPath(projectRoot));
+      await fs.mkdir(root, { recursive: true });
+      await fs.appendFile(this.runHistoryPath(projectRoot), `${JSON.stringify(normalized)}\n`, "utf8");
+    });
     return normalized;
   }
 

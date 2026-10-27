@@ -312,6 +312,7 @@ test("CronFire never executes an edited snapshot and claims a current snapshot o
     const gateway = {
       submitTurn: async function* () {
         submitCount += 1;
+        yield { type: "turn_completed", usage: {}, finishReason: "completed" } as GatewayEvent;
       },
     } as unknown as Gateway;
     const fire = createFire(store, gateway, now);

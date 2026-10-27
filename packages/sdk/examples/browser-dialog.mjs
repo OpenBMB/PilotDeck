@@ -29,8 +29,22 @@ const run = query({
   },
 });
 
-for await (const message of run) {
-  if (message.type === "assistant.message") console.log(message.text);
+let failed = false;
+let failure;
+try {
+  for await (const message of run) {
+    if (message.type === "assistant.message") console.log(message.text);
+  }
+  console.log(await run.result());
+} catch (error) {
+  failed = true;
+  failure = error;
+} finally {
+  try {
+    await run[Symbol.asyncDispose]();
+  } catch (cleanup) {
+    if (failed) throw new AggregateError([failure, cleanup], "Browser query and cleanup failed.");
+    throw cleanup;
+  }
 }
-
-console.log(await run.result());
+if (failed) throw failure;

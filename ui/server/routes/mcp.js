@@ -35,6 +35,8 @@ router.get('/config', async (req, res) => {
   }
 });
 
+router.get('/config/read', readLegacyMcpConfig);
+
 router.get('/config/:scope', async (req, res) => {
   try {
     const { scope } = req.params;
@@ -417,7 +419,7 @@ router.get('/cli/get/:name', async (req, res) => {
   }
 });
 
-router.get('/config/read', async (req, res) => {
+async function readLegacyMcpConfig(req, res) {
   try {
     console.log('📖 Reading MCP servers from Claude config files');
     
@@ -534,7 +536,7 @@ router.get('/config/read', async (req, res) => {
       details: error.message 
     });
   }
-});
+}
 
 function parseClaudeListOutput(output) {
   const servers = [];

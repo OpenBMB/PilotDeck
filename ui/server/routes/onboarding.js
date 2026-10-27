@@ -308,6 +308,7 @@ export function prepareConnectionTest(body, userId, allowPresetEndpointOverride 
           if (signal.aborted) throw error;
           textProbe = { ok: false, code: 'ENDPOINT_UNREACHABLE', error: error?.message || 'Connection failed.' };
         }
+        signal.throwIfAborted();
         if (!textProbe.ok) {
           results.push({ modelId, textInput: 'unsupported', imageInput: 'unknown', error: { code: textProbe.code || 'TEXT_TEST_FAILED', message: textProbe.error, modelId } });
           continue;
@@ -562,30 +563,40 @@ router.post('/workspaces', async (req, res) => {
       logUiServerCatch("ui.ui/server/routes/onboarding.js:548", __pilotdeckCaught); /* expected */ }
         const lockPath = `${projectPath}.pilotdeck-clone.lock`;
         let lockHandle;
+        let lockAcquired = false;
         try {
-          lockHandle = await fs.open(lockPath, 'wx');
-          await lockHandle.close();
-        } catch (__pilotdeckCaught) {
-      logUiServerCatch("ui.ui/server/routes/onboarding.js:554", __pilotdeckCaught);
-          return apiError(res, 409, 'WORKSPACE_CONFLICT', 'A clone is already in progress for this destination.');
-        }
-        const stagingPath = path.join(workspacePath, `.${repoName}.pilotdeck-clone-${randomUUID()}`);
-        try {
-          await cloneGitHubRepository(cloneUrl.url, stagingPath, null, { signal: requestAbort.signal, timeoutMs: CLONE_TIMEOUT_MS });
-          requestAbort.signal.throwIfAborted();
-          await fs.rename(stagingPath, projectPath);
-        } catch (error) {
-      logUiServerCatch("ui.ui/server/routes/onboarding.js:562", error);
-          try { await fs.rm(stagingPath, { recursive: true, force: true }); } catch (__pilotdeckCaught) {
-      logUiServerCatch("ui.ui/server/routes/onboarding.js:563", __pilotdeckCaught); /* Staging path is owned by this request. */ }
-          if (requestAbort.signal.aborted) return;
-          if (error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') {
-            return apiError(res, 409, 'WORKSPACE_CONFLICT', 'Clone destination already exists.');
+          try {
+            lockHandle = await fs.open(lockPath, 'wx');
+            lockAcquired = true;
+            await lockHandle.close();
+            lockHandle = undefined;
+          } catch (__pilotdeckCaught) {
+            logUiServerCatch("ui.ui/server/routes/onboarding.js:554", __pilotdeckCaught);
+            return apiError(res, 409, 'WORKSPACE_CONFLICT', 'A clone is already in progress for this destination.');
           }
-          return apiError(res, 409, 'GIT_CLONE_FAILED', error?.code === 'GIT_CLONE_TIMEOUT' ? 'Repository clone timed out.' : 'Unable to clone the repository.');
+          const stagingPath = path.join(workspacePath, `.${repoName}.pilotdeck-clone-${randomUUID()}`);
+          try {
+            await cloneGitHubRepository(cloneUrl.url, stagingPath, null, { signal: requestAbort.signal, timeoutMs: CLONE_TIMEOUT_MS });
+            requestAbort.signal.throwIfAborted();
+            await fs.rename(stagingPath, projectPath);
+          } catch (error) {
+            logUiServerCatch("ui.ui/server/routes/onboarding.js:562", error);
+            try { await fs.rm(stagingPath, { recursive: true, force: true }); } catch (__pilotdeckCaught) {
+              logUiServerCatch("ui.ui/server/routes/onboarding.js:563", __pilotdeckCaught); /* Staging path is owned by this request. */ }
+            if (requestAbort.signal.aborted) return;
+            if (error?.code === 'EEXIST' || error?.code === 'ENOTEMPTY') {
+              return apiError(res, 409, 'WORKSPACE_CONFLICT', 'Clone destination already exists.');
+            }
+            return apiError(res, 409, 'GIT_CLONE_FAILED', error?.code === 'GIT_CLONE_TIMEOUT' ? 'Repository clone timed out.' : 'Unable to clone the repository.');
+          }
         } finally {
-          try { await fs.unlink(lockPath); } catch (__pilotdeckCaught) {
-      logUiServerCatch("ui.ui/server/routes/onboarding.js:570", __pilotdeckCaught); /* Do not mask the clone result if lock cleanup fails. */ }
+          if (lockHandle) {
+            try { await lockHandle.close(); } catch (error) { logUiServerCatch('onboarding:clone-lock-close', error); }
+          }
+          if (lockAcquired) {
+            try { await fs.unlink(lockPath); } catch (__pilotdeckCaught) {
+              logUiServerCatch("ui.ui/server/routes/onboarding.js:570", __pilotdeckCaught); /* Do not mask the clone result if lock cleanup fails. */ }
+          }
         }
       } finally {
         requestAbort.cleanup();

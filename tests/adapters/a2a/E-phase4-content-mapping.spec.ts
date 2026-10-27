@@ -35,8 +35,24 @@ test("direct user messages remain messages and unavailable usage never becomes a
   for (const key of ["attemptId", "stopReason", "receipt", "status"]) assert.equal(Object.hasOwn(output.value, key), false);
 });
 
-test("unsupported raw/data/media, malformed oneof and legacy shapes reject the whole message", () => {
-  for (const part of [{ raw: "YQ==", mediaType: "image/png" }, { data: { text: "x" } }, { kind: "text", text: "legacy" },
+test("raw and data preserve source values, identities and positions without mutating the input", () => {
+  const input = message([{ text: "first" }, { raw: "YQ==", mediaType: "image/png" }, { data: { text: "x" } }]);
+  const before = structuredClone(input); freeze(input);
+  const output = mapA2AMessage(input); assert.equal(output.ok, true); if (!output.ok) return;
+  assert.deepEqual(output.value.parts.map(part => [part.index, part.content, part.value]),
+    [[0, "text", "first"], [1, "raw", "YQ=="], [2, "data", { text: "x" }]]);
+  assert.equal(output.value.parts[1].mediaType, "image/png");
+  assert.equal(output.value.source.messageId, "remote-message");
+  assert.equal(output.value.source.contextId, "remote-context");
+  assert.deepEqual(output.value.canonical.content, [{ type: "text", text: "first" },
+    { type: "text", text: "[Inline resource content]\nBase64: YQ==\nMedia type: image/png" },
+    { type: "text", text: '{"text":"x"}' }]);
+  (output.value.parts[2].value as { text: string }).text = "changed";
+  assert.deepEqual(input, before);
+});
+
+test("malformed raw/data, oneof and legacy shapes reject the whole message", () => {
+  for (const part of [{ raw: "!invalid" }, { data: { value: Infinity } }, { kind: "text", text: "legacy" },
     { content: { $case: "text", value: "SDK object" } }, { text: "a", url: "https://example.test" }, { url: "" }, { unknown: "media" }]) {
     const input = message([{ text: "must not partially return" }, part]);
     const result = mapA2AMessage(input); assert.equal(result.ok, false); assert.equal(Object.hasOwn(result, "value"), false);

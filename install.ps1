@@ -355,17 +355,34 @@ function Install-OrUpdateRepo {
     } else {
       Push-Location $InstallDir
       try {
-        $oldHead = (& git rev-parse HEAD).Trim()
-        & git fetch --depth 1 origin $Branch
-        & git checkout $Branch
-        & git reset --hard "origin/$Branch"
-        $newHead = (& git rev-parse HEAD).Trim()
-        $script:RepoChanged = $oldHead -ne $newHead
+        $dirty = @(& git status --porcelain --untracked-files=all)
+        $statusExitCode = $LASTEXITCODE
+        if ($statusExitCode -ne 0) {
+          Write-Fail "git status failed while checking $InstallDir (exit code $statusExitCode). Refusing to update."
+        }
+        if ($dirty.Count -gt 0) {
+          if (-not $ForceInstall) {
+            Write-Fail "$InstallDir has local changes. Re-run with -ForceInstall to preserve it as a backup before updating."
+          }
+          $backup = "$InstallDir.backup.$(Get-Date -Format yyyyMMdd-HHmmss)"
+          Pop-Location
+          Move-Item -LiteralPath $InstallDir -Destination $backup
+          Write-Step "Moved dirty checkout to $backup before update"
+        } else {
+          $oldHead = (& git rev-parse HEAD).Trim()
+          & git fetch --depth 1 origin $Branch
+          & git checkout $Branch
+          & git reset --hard "origin/$Branch"
+          $newHead = (& git rev-parse HEAD).Trim()
+          $script:RepoChanged = $oldHead -ne $newHead
+        }
       } finally {
-        Pop-Location
+        if ((Get-Location).Path -eq $InstallDir) { Pop-Location }
       }
-      Write-Ok "Repository updated at $InstallDir"
-      return
+      if (Test-Path (Join-Path $InstallDir '.git')) {
+        Write-Ok "Repository updated at $InstallDir"
+        return
+      }
     }
   }
 

@@ -114,6 +114,11 @@ export class SubagentProviderRegistry {
     const normalized = normalizeName(name);
     const previous = this.providers.get(normalized);
     if (!previous) throw new Error(`Subagent provider is not registered: ${normalized}`);
+    if (previous.provider === provider) {
+      throw new Error(
+        `Cannot replace subagent provider "${normalized}" with the same object; use a distinct provider or an explicit generation-safe disposer.`,
+      );
+    }
     const registration = this.createRegistration(normalized, provider, options);
     this.providers.set(normalized, registration);
     this.emitLifecycle({
@@ -289,10 +294,11 @@ export class SubagentProviderRegistry {
     domainModuleAssembly({ moduleId: "SubagentProvider", implementation: provider, scope: { kind: "operation", id: `${name}:${this.nextGeneration + 1}` }, methods, dependencies: [],
       state: [], entities: ["subagent.provider"], lifecycle: { activate: "publish registration after validation", ready: "required methods and continuation capability validated", stopAccepting: "registration.stop", drain: "generation leases", dispose: "original registration disposal callback", rollback: "invalid provider never published" } });
     const dispose = options.dispose ?? ((owned: SubagentProvider) => owned.dispose?.());
-    return new RegistrationImpl(name, provider, ++this.nextGeneration, dispose, (event) => {
+    const registration = new RegistrationImpl(name, provider, ++this.nextGeneration, dispose, (event) => {
       this.emitLifecycle(event);
-      if (this.providers.get(name)?.provider === provider) this.providers.delete(name);
+      if (this.providers.get(name) === registration) this.providers.delete(name);
     });
+    return registration;
   }
 
   private emitLifecycle(event: SubagentProviderLifecycleEvent): void {

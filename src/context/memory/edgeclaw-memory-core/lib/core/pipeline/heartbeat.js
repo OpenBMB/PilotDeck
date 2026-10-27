@@ -1,6 +1,7 @@
+import { assertMemoryOperationScope, } from "../skills/llm-extraction.js";
 import { traceI18n } from "../trace-i18n.js";
 import { buildL0IndexId, hashText, nowIso } from "../utils/id.js";
-import { decodeEscapedUnicodeText, decodeEscapedUnicodeValue } from "../utils/text.js";
+import { decodeEscapedUnicodeText, decodeEscapedUnicodeValue, logMemoryCatch } from "../utils/text.js";
 const LAST_INDEXED_AT_STATE_KEY = "lastIndexedAt";
 const GENERAL_INDEX_PROJECT_CANDIDATE_LIMIT = 30;
 function sameMessage(left, right) {
@@ -364,6 +365,7 @@ export class HeartbeatIndexer {
             : "No existing General projects are available.";
         if (shortlist.length > 0) {
             const selection = await this.extractor.selectIndexProject({
+                scope: input.scope,
                 candidate: input.candidate,
                 candidatePreview,
                 focusTurn: input.focusTurn,
@@ -429,7 +431,8 @@ export class HeartbeatIndexer {
         this.repository.insertL0Session(record);
         return record;
     }
-    async runHeartbeat(options = {}) {
+    async runHeartbeat(options = {}, scope) {
+        assertMemoryOperationScope(scope);
         const stats = emptyStats();
         const sessionKeys = this.repository.listPendingSessionKeys(Math.max(1, options.batchSize ?? this.batchSize), options.sessionKeys);
         if (sessionKeys.length === 0)
@@ -505,6 +508,7 @@ export class HeartbeatIndexer {
                         const currentProjectMeta = this.repository.getProjectMeta() ?? store.getProjectMeta() ?? null;
                         let classificationPromptDebug;
                         const classification = await this.extractor.classifyMemoryTurn({
+                            scope,
                             timestamp: session.timestamp,
                             sessionKey: session.sessionKey,
                             focusUserTurn: focusTurn,
@@ -537,6 +541,7 @@ export class HeartbeatIndexer {
                             let createPromptDebug;
                             const candidate = label.type === "user"
                                 ? await this.extractor.createUserMemoryNote({
+                                    scope,
                                     timestamp: session.timestamp,
                                     sessionKey: session.sessionKey,
                                     focusUserTurn: focusTurn,
@@ -549,6 +554,7 @@ export class HeartbeatIndexer {
                                 })
                                 : label.type === "project"
                                     ? await this.extractor.createProjectMemoryNote({
+                                        scope,
                                         timestamp: session.timestamp,
                                         sessionKey: session.sessionKey,
                                         focusUserTurn: focusTurn,
@@ -560,6 +566,7 @@ export class HeartbeatIndexer {
                                         },
                                     })
                                     : await this.extractor.createFeedbackMemoryNote({
+                                        scope,
                                         timestamp: session.timestamp,
                                         sessionKey: session.sessionKey,
                                         focusUserTurn: focusTurn,
@@ -597,6 +604,7 @@ export class HeartbeatIndexer {
                             if (!candidate)
                                 continue;
                             const routed = await this.routeGeneralCandidate({
+                                scope,
                                 candidate,
                                 focusTurn,
                                 batchContextMessages,
@@ -687,13 +695,15 @@ export class HeartbeatIndexer {
                     this.repository.setPipelineState(`lastIndexedCursor:${session.sessionKey}`, session.timestamp);
                 }
                 catch (error) {
+                    logMemoryCatch("heartbeat-session", error);
+                    if (scope !== undefined)
+                        throw error;
                     stats.failedSessions += 1;
                     sessionHadError = true;
                     createStep(trace, "index_finished", "Index Error", "error", session.l0IndexId, error instanceof Error ? error.message : String(error), {
                         titleI18n: traceI18n("trace.text.index_error.title", "Index Error"),
                         details: [noteDetail(`index-error-${session.l0IndexId}`, "Index Error", error instanceof Error ? error.message : String(error), traceI18n("trace.detail.index_error", "Index Error"))],
                     });
-                    this.logger?.warn?.(`[clawxmemory] heartbeat file-memory extraction failed for ${session.l0IndexId}: ${String(error)}`);
                 }
             }
             if (processedIds.length > 0) {

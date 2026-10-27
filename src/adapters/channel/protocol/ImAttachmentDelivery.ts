@@ -1,5 +1,5 @@
 import { logCaughtError } from "../../../composition/catchLogging.js";
-import { readFile } from "node:fs/promises";
+import { open } from "node:fs/promises";
 import type { GatewayOutboundAttachment } from "../../../gateway/index.js";
 
 export type PreparedImAttachment = {
@@ -43,7 +43,7 @@ export class ImAttachmentDelivery {
     const buffer = attachment.content
       ? Buffer.from(attachment.content, "base64")
       : attachment.path
-        ? await readFile(attachment.path)
+        ? await this.readBoundedFile(attachment.path, name)
         : undefined;
     if (!buffer) throw new Error("attachment has neither content nor path");
     if (buffer.byteLength > this.options.maxBytes) {
@@ -52,6 +52,30 @@ export class ImAttachmentDelivery {
     const mimeType = attachment.mimeType ?? guessMimeTypeFromName(name);
     const fileType = attachment.type === "image" || mimeType?.startsWith("image/") ? "image" : "file";
     return { name, mimeType, buffer, fileType, ...(attachment.path ? { path: attachment.path } : {}) };
+  }
+
+  private async readBoundedFile(path: string, name: string): Promise<Buffer> {
+    const file = await open(path, "r");
+    try {
+      const stat = await file.stat();
+      if (stat.size > this.options.maxBytes) {
+        throw new Error(`attachment ${name} is ${stat.size} bytes (limit ${this.options.maxBytes})`);
+      }
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      // One extra byte detects growth after stat without reading the whole file.
+      while (bytes <= this.options.maxBytes) {
+        const chunk = Buffer.alloc(Math.min(64 * 1024, this.options.maxBytes + 1 - bytes));
+        const { bytesRead } = await file.read(chunk, 0, chunk.length, null);
+        if (bytesRead === 0) break;
+        bytes += bytesRead;
+        if (bytes > this.options.maxBytes) {
+          throw new Error(`attachment ${name} exceeds ${this.options.maxBytes} bytes`);
+        }
+        chunks.push(chunk.subarray(0, bytesRead));
+      }
+      return Buffer.concat(chunks, bytes);
+    } finally { await file.close(); }
   }
 }
 

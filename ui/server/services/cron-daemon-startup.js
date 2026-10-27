@@ -1,6 +1,6 @@
 import { logUiServerCatch } from "../utils/catchLog.js";
 import path from 'path';
-import { promises as fs, openSync } from 'fs';
+import { promises as fs, openSync, closeSync } from 'fs';
 import { mkdirSync } from 'fs';
 import os from 'os';
 import { spawn } from 'child_process';
@@ -161,6 +161,8 @@ export function startCronDaemonDetached({
   } catch (err) {
     console.warn(`[WARN] Cron daemon spawn failed: ${err.message}`);
     return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
   child.on('error', (err) => {
     console.warn(`[WARN] Cron daemon process error: ${err.message}`);

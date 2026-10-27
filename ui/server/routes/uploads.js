@@ -144,17 +144,59 @@ export function createUploadRoutes(lifecycle = store) {
   router.get('/:uploadId/events', async (req, res) => {
     let pendingRecord;
     let ready = false;
-    let unsubscribe = () => {};
+    let closed = false;
+    let blocked = false;
+    let pendingWrite;
+    let terminalSeen = false;
+    let unsubscribe;
+    const releaseSubscription = () => {
+      const release = unsubscribe;
+      unsubscribe = undefined;
+      release?.();
+    };
+    const close = () => {
+      closed = true;
+      req.off('close', close);
+      res.off('close', close);
+      res.off('error', close);
+      res.off('drain', drain);
+      pendingWrite = undefined;
+      releaseSubscription();
+    };
+    const writeRecord = (record) => {
+      blocked = sendEvent(res, eventName(record), record) === false;
+      if (closed) return;
+      if (isTerminal(record.status)) { close(); res.end(); }
+      else if (blocked) res.once('drain', drain);
+    };
+    const drain = () => {
+      if (closed) return;
+      blocked = false;
+      const record = pendingWrite;
+      pendingWrite = undefined;
+      if (record) writeRecord(record);
+    };
+    const publish = (record) => {
+      if (closed || terminalSeen) return;
+      if (isTerminal(record.status)) { terminalSeen = true; releaseSubscription(); }
+      if (blocked) pendingWrite = record;
+      else writeRecord(record);
+    };
+    req.on('close', close);
+    res.on('close', close);
+    res.on('error', close);
     try {
       unsubscribe = lifecycle.subscribe(req.params.uploadId, (record) => {
+        if (closed) return;
         if (!ready) {
           pendingRecord = record;
           return;
         }
-        sendEvent(res, eventName(record), record);
-        if (isTerminal(record.status)) { unsubscribe(); res.end(); }
+        publish(record);
       });
+      if (closed) { releaseSubscription(); return; }
       const snapshot = await lifecycle.get(req.params.uploadId);
+      if (closed || res.destroyed || res.writableEnded) { close(); return; }
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -162,12 +204,13 @@ export function createUploadRoutes(lifecycle = store) {
       res.flushHeaders?.();
       ready = true;
       const current = pendingRecord ?? snapshot;
-      sendEvent(res, eventName(current), current);
-      if (isTerminal(current.status)) { unsubscribe(); return res.end(); }
-      req.on('close', unsubscribe);
+      publish(current);
     } catch (error) {
       logUiServerCatch("ui.ui/server/routes/uploads.js:161", error);
-      unsubscribe();
+      const disconnected = closed || res.destroyed || res.writableEnded;
+      close();
+      if (disconnected) return;
+      if (res.headersSent) { res.destroy(); return; }
       return sendError(res, error, req.id);
     }
   });
@@ -225,7 +268,7 @@ function publicRecord(record) {
 }
 
 function sendEvent(res, event, record) {
-  res.write(`event: ${event}\ndata: ${JSON.stringify(publicRecord(record))}\n\n`);
+  return res.write(`event: ${event}\ndata: ${JSON.stringify(publicRecord(record))}\n\n`);
 }
 function eventName(record) {
   if (record.status === 'created') return 'upload_started';

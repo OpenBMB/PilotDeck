@@ -290,7 +290,7 @@ test("E alternating producers keep buffer records and loss metadata bounded and 
   assert.equal(snapshot.records.length, 2);
   assert.equal(snapshot.gaps.length, 2);
   assert.equal(snapshot.historyLost, true);
-  snapshot.records[0].data.changed = true;
+  (snapshot.records[0].data as Record<string, unknown>).changed = true;
   snapshot.gaps.pop();
   assert.equal(buffer.snapshot().records[0].data.changed, undefined);
   assert.equal(buffer.snapshot().gaps.length, 2);

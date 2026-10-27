@@ -30,6 +30,7 @@ test("observation negotiation is optional and sustained records stream before bu
       } } as unknown as AgentLoop }));
     const serving = server.serve(input, output);
     input.write(`${JSON.stringify({ kind: "request", messageId: "hello", method: "hello", payload: negotiated ? { runtimeObservation: 1 } : {} })}\n`);
+    input.write(`${JSON.stringify({ kind: "request", messageId: "capabilities", method: "capabilities", payload: {} })}\n`);
     input.write(`${JSON.stringify({ kind: "request", messageId: "execute", method: "execute", runId: "r", operationId: "o", requestId: "q", payload: {} })}\n`);
     for (let i = 0; !messages.some(message => message.final) && i < 1000; i++) await new Promise(resolve => setImmediate(resolve));
     input.end();

@@ -1,0 +1,339 @@
+import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
+import { parseThinkingSettings } from "../thinking/settings.js";
+import { ANTHROPIC_DEFAULT_CAPABILITIES } from "../providers/anthropic/defaults.js";
+import { OPENAI_DEFAULT_CAPABILITIES } from "../providers/openai/defaults.js";
+import { GOOGLE_DEFAULT_CAPABILITIES } from "../providers/google/defaults.js";
+import { mergeCapabilities } from "../protocol/capabilities.js";
+import { ModelConfigError } from "../protocol/errors.js";
+import { logCatch } from "../../telemetry/catchLog.js";
+import { DEFAULT_MULTIMODAL_CONSTRAINTS, isInputModality, } from "../protocol/multimodal.js";
+import { lookupCatalogModel, lookupCatalogProvider } from "../catalog/index.js";
+import { resolveApiKey, resolveApiKeySource, } from "./resolveCredentials.js";
+import { resolveCatalogProviderApiKeyEnvVar, resolveCatalogProviderDefaultUrl, } from "./providerCredentialScope.js";
+import { isModelProtocol, isRecord, } from "./schema.js";
+export function parseModelConfig(rawConfig, options = {}) {
+    if (!isRecord(rawConfig)) {
+        throw new ModelConfigError("invalid_model_config", "Model config must be an object.");
+    }
+    if (!isRecord(rawConfig.providers) || Object.keys(rawConfig.providers).length === 0) {
+        throw new ModelConfigError("missing_provider", "Model config must contain at least one provider.");
+    }
+    const providers = {};
+    for (const [providerId, rawProvider] of Object.entries(rawConfig.providers)) {
+        try {
+            providers[providerId] = parseProvider(providerId, rawProvider, options.env);
+        }
+        catch (error) {
+            logCatch("warn", "model.config.parse_provider", error);
+            if (!options.onInvalidProvider || !(error instanceof ModelConfigError))
+                throw error;
+            options.onInvalidProvider(providerId, error);
+        }
+    }
+    return {
+        providers,
+    };
+}
+function parseProvider(providerId, rawProvider, env) {
+    if (!isRecord(rawProvider)) {
+        throw new ModelConfigError("invalid_provider", `Provider ${providerId} must be an object.`);
+    }
+    const provider = rawProvider;
+    const catalogProvider = lookupCatalogProvider(providerId);
+    const protocol = isModelProtocol(provider.protocol)
+        ? provider.protocol
+        : catalogProvider?.protocol;
+    if (!protocol) {
+        throw new ModelConfigError("unsupported_protocol", `Provider ${providerId} has unsupported protocol.`, {
+            providerId,
+            protocol: provider.protocol,
+        });
+    }
+    const trimmedUrl = typeof provider.url === "string" ? provider.url.trim() : "";
+    const rawUrl = trimmedUrl.length > 0
+        ? trimmedUrl
+        : resolveCatalogProviderDefaultUrl(providerId, protocol);
+    if (!rawUrl) {
+        throw new ModelConfigError("invalid_config_value", `Provider ${providerId} requires a url.`, { providerId });
+    }
+    assertValidUrl(rawUrl, providerId);
+    if (!isRecord(provider.models) || Object.keys(provider.models).length === 0) {
+        throw new ModelConfigError("empty_models", `Provider ${providerId} must contain at least one model.`, {
+            providerId,
+        });
+    }
+    const models = {};
+    for (const [modelId, rawModel] of Object.entries(provider.models)) {
+        models[modelId] = parseModelDefinition(modelId, protocol, rawModel, providerId);
+    }
+    const effectiveApiKeyEnvVar = resolveCatalogProviderApiKeyEnvVar(providerId, protocol, rawUrl);
+    const credential = resolveProviderCredential(providerId, provider.apiKey, env, effectiveApiKeyEnvVar);
+    return {
+        id: providerId,
+        protocol,
+        url: rawUrl,
+        apiKey: credential.apiKey,
+        credentialSource: credential.source,
+        timeoutMs: readOptionalPositiveNumber(provider.timeoutMs, "timeoutMs"),
+        headers: readStringRecord(provider.headers, "headers"),
+        extraBody: isRecord(provider.extraBody) ? sanitizeProviderBody(provider.extraBody) : undefined,
+        speedMapping: parseSpeedMapping(provider.speedMapping, providerId, protocol, catalogProvider !== undefined),
+        retry: parseRetryConfig(provider.retry),
+        models,
+    };
+}
+function parseSpeedMapping(raw, providerId, protocol, isCatalogProvider) {
+    if (raw !== undefined) {
+        if (raw === "openai_service_tier" && (protocol === "openai" || protocol === "openai-responses"))
+            return raw;
+        if (raw === "anthropic_speed" && protocol === "anthropic")
+            return raw;
+        throw new ModelConfigError("invalid_config_value", "speedMapping must match the provider protocol: openai_service_tier for OpenAI or anthropic_speed for Anthropic.", { providerId });
+    }
+    if (!isCatalogProvider)
+        return undefined;
+    if (providerId === "openai" && (protocol === "openai" || protocol === "openai-responses")) {
+        return "openai_service_tier";
+    }
+    if (providerId === "anthropic" && protocol === "anthropic")
+        return "anthropic_speed";
+    return undefined;
+}
+function resolveProviderCredential(providerId, value, env, catalogEnvVar) {
+    if (providerId === "ollama" && value === undefined) {
+        return { apiKey: "ollama", source: "provider_default" };
+    }
+    const hasBlankString = typeof value === "string" && value.trim().length === 0;
+    const hasConfigValue = value !== undefined && value !== null && !hasBlankString;
+    const effectiveValue = hasConfigValue
+        ? value
+        : catalogEnvVar ? `\${${catalogEnvVar}}` : value;
+    return {
+        apiKey: resolveApiKey(effectiveValue, env),
+        source: resolveApiKeySource(effectiveValue),
+    };
+}
+function parseRetryConfig(raw) {
+    if (raw === undefined)
+        return undefined;
+    if (!isRecord(raw))
+        return undefined;
+    const result = {};
+    const numFields = [
+        "requestMaxRetries", "streamMaxRetries", "streamIdleTimeoutMs",
+        "maxStreamingDurationMs", "repeatedChunkLimit",
+        "baseDelayMs", "maxDelayMs", "jitter",
+    ];
+    for (const key of numFields) {
+        const value = raw[key];
+        if (value !== undefined) {
+            if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+                throw new ModelConfigError("invalid_config_value", `retry.${key} must be a non-negative number.`);
+            }
+            result[key] = value;
+        }
+    }
+    return Object.keys(result).length > 0 ? result : undefined;
+}
+function parseModelDefinition(modelId, protocol, rawModel, providerId) {
+    const effectiveRaw = rawModel ?? {};
+    if (!isRecord(effectiveRaw)) {
+        throw new ModelConfigError("invalid_model", `Model ${modelId} must be an object.`);
+    }
+    const model = effectiveRaw;
+    const catalogHit = lookupCatalogModel(providerId, modelId);
+    const catalogModel = catalogHit.model;
+    const capabilities = parseCapabilities(protocol, model.capabilities, catalogModel?.capabilities, providerId);
+    // Cross-provider model-name matches are useful for token/capability hints,
+    // but they must not silently opt a custom model into image delivery. Aliases
+    // declared by the selected catalog provider are trusted like exact matches.
+    const catalogMultimodal = catalogHit.matchType === "exact" || catalogHit.matchType === "alias"
+        ? catalogModel?.multimodal
+        : undefined;
+    const multimodal = parseMultimodal(model.multimodal, catalogMultimodal);
+    let thinking;
+    try {
+        thinking = parseThinkingSettings(model.thinking, protocol);
+    }
+    catch (error) {
+        logCatch("warn", "model.config.parse_thinking", error, { providerId, modelId });
+        throw new ModelConfigError("invalid_config_value", error instanceof Error ? error.message : String(error), { providerId, modelId });
+    }
+    return {
+        thinking,
+        id: modelId,
+        displayName: typeof model.displayName === "string"
+            ? model.displayName
+            : catalogModel?.displayName,
+        capabilities,
+        multimodal,
+        aliases: readStringArray(model.aliases, "aliases"),
+    };
+}
+function parseCapabilities(protocol, rawCapabilities, catalogCapabilities, providerId) {
+    const protocolDefaults = protocol === "anthropic"
+        ? ANTHROPIC_DEFAULT_CAPABILITIES
+        : protocol === "google"
+            ? GOOGLE_DEFAULT_CAPABILITIES
+            : OPENAI_DEFAULT_CAPABILITIES;
+    const defaults = catalogCapabilities ?? protocolDefaults;
+    if (rawCapabilities === undefined) {
+        return applyOfficialSpeedDefault(defaults, providerId);
+    }
+    if (!isRecord(rawCapabilities)) {
+        throw new ModelConfigError("invalid_capabilities", "Model capabilities must be an object.");
+    }
+    const capabilities = rawCapabilities;
+    const overrides = {};
+    for (const key of [
+        "supportsToolUse",
+        "supportsStreaming",
+        "supportsParallelToolCalls",
+        "supportsThinking",
+        "supportsSpeed",
+        "supportsJsonSchema",
+        "supportsSystemPrompt",
+        "supportsPromptCache",
+    ]) {
+        if (capabilities[key] !== undefined) {
+            if (typeof capabilities[key] !== "boolean") {
+                throw new ModelConfigError("invalid_capabilities", `Capability ${key} must be boolean.`);
+            }
+            overrides[key] = capabilities[key];
+        }
+    }
+    // Accept `contextWindow` as an alias for `maxContextTokens` so that
+    // YAML configs using the friendlier name are not silently ignored.
+    const raw = rawCapabilities;
+    if (raw.contextWindow !== undefined && capabilities.maxContextTokens === undefined) {
+        overrides.maxContextTokens = readPositiveNumber(raw.contextWindow, "contextWindow");
+    }
+    for (const key of ["maxContextTokens", "maxOutputTokens"]) {
+        if (capabilities[key] !== undefined) {
+            overrides[key] = readPositiveNumber(capabilities[key], key);
+        }
+    }
+    return applyOfficialSpeedDefault({
+        ...mergeCapabilities(defaults, overrides),
+        ...(capabilities.supportsThinking !== undefined
+            ? { supportsThinkingExplicit: capabilities.supportsThinking }
+            : {}),
+    }, providerId, overrides.supportsSpeed);
+}
+function applyOfficialSpeedDefault(capabilities, providerId, explicitSpeed) {
+    if (explicitSpeed !== undefined)
+        return capabilities;
+    if (providerId !== "openai" && providerId !== "anthropic")
+        return capabilities;
+    return { ...capabilities, supportsSpeed: true };
+}
+function parseMultimodal(rawMultimodal, catalogMultimodal) {
+    // Unknown/custom models are text-only until their model definition explicitly
+    // opts into additional modalities. Protocol compatibility alone does not imply
+    // that the upstream model accepts images.
+    const defaults = catalogMultimodal ?? DEFAULT_MULTIMODAL_CONSTRAINTS;
+    if (rawMultimodal === undefined) {
+        return defaults;
+    }
+    if (!isRecord(rawMultimodal)) {
+        throw new ModelConfigError("invalid_multimodal", "Model multimodal config must be an object.");
+    }
+    const multimodal = rawMultimodal;
+    if (!Array.isArray(multimodal.input)) {
+        throw new ModelConfigError("invalid_multimodal_input", "multimodal.input must be a string list.");
+    }
+    const input = multimodal.input.map((value) => {
+        if (!isInputModality(value)) {
+            throw new ModelConfigError("invalid_multimodal_input", "multimodal.input contains unsupported modality.", {
+                modality: value,
+            });
+        }
+        return value;
+    });
+    return {
+        ...defaults,
+        input,
+        maxImagesPerRequest: readOptionalPositiveNumber(multimodal.maxImagesPerRequest, "maxImagesPerRequest"),
+        maxImageBytes: readOptionalPositiveNumber(multimodal.maxImageBytes, "maxImageBytes"),
+        supportedImageMimeTypes: readStringArray(multimodal.supportedImageMimeTypes, "supportedImageMimeTypes"),
+        maxPdfPages: readOptionalPositiveNumber(multimodal.maxPdfPages, "maxPdfPages"),
+        maxPdfBytes: readOptionalPositiveNumber(multimodal.maxPdfBytes, "maxPdfBytes"),
+        maxAudioSeconds: readOptionalPositiveNumber(multimodal.maxAudioSeconds, "maxAudioSeconds"),
+        imageDetail: parseImageDetail(multimodal.imageDetail),
+    };
+}
+function readRequiredString(value, key) {
+    if (typeof value !== "string" || value.length === 0) {
+        throw new ModelConfigError("invalid_config_value", `${key} must be a non-empty string.`);
+    }
+    return value;
+}
+function readOptionalString(value, key) {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (typeof value !== "string" || value.length === 0) {
+        throw new ModelConfigError("invalid_config_value", `${key} must be a non-empty string.`);
+    }
+    return value;
+}
+function readPositiveNumber(value, key) {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+        throw new ModelConfigError("invalid_config_value", `${key} must be a positive number.`);
+    }
+    return value;
+}
+function readOptionalPositiveNumber(value, key) {
+    if (value === undefined) {
+        return undefined;
+    }
+    return readPositiveNumber(value, key);
+}
+function readStringRecord(value, key) {
+    if (value === undefined) {
+        return {};
+    }
+    if (!isRecord(value)) {
+        throw new ModelConfigError("invalid_config_value", `${key} must be an object.`);
+    }
+    const output = {};
+    for (const [recordKey, recordValue] of Object.entries(value)) {
+        if (typeof recordValue !== "string") {
+            throw new ModelConfigError("invalid_config_value", `${key}.${recordKey} must be a string.`);
+        }
+        output[recordKey] = recordValue;
+    }
+    return output;
+}
+function readStringArray(value, key) {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+        throw new ModelConfigError("invalid_config_value", `${key} must be a string list.`);
+    }
+    return value;
+}
+function parseImageDetail(value) {
+    if (value === undefined) {
+        return undefined;
+    }
+    if (value === "auto" || value === "low" || value === "high") {
+        return value;
+    }
+    throw new ModelConfigError("invalid_multimodal", "multimodal.imageDetail must be auto, low or high.");
+}
+function assertValidUrl(value, providerId) {
+    try {
+        const url = new URL(value);
+        if (url.protocol !== "http:" && url.protocol !== "https:")
+            throw new Error("Unsupported URL scheme");
+    }
+    catch (error) {
+        logCatch("debug", "model.config.parse_optional_value", error);
+        throw new ModelConfigError("invalid_url", `Provider ${providerId} url is invalid.`, {
+            providerId,
+            url: value,
+        });
+    }
+}

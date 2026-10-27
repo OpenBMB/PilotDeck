@@ -1,3 +1,4 @@
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import { createTestAgentLoop } from "../../helpers/agentLoopFixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -10,6 +11,7 @@ import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntime
 import type { AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
 import type { ModelInvokerPort, ToolPort } from "../../../src/agent/modules/index.js";
 import type { CanonicalModelEvent } from "../../../src/model/index.js";
+import type { AgentEvent } from "../../../src/agent/index.js";
 import { createDefaultPermissionContext } from "../../../src/permission/index.js";
 import type { LifecycleDispatchInput } from "../../../src/lifecycle/index.js";
 import { InMemoryTranscriptWriter } from "../../../src/session/transcript/InMemoryTranscriptWriter.js";
@@ -94,7 +96,7 @@ test("AgentLoop capability adapters expose only turn context and lifecycle dispa
   const capabilities = createAgentTurnCapabilities(config, {
     router: {} as AgentRuntimeDependencies["router"],
     tools: {
-      registry: { list: () => [] } as never,
+      registry: new ToolRegistry(),
       scheduler: { executeAll: async () => [] },
     },
     context,
@@ -135,7 +137,7 @@ test("compaction persistence failure prevents a direct runner from reaching the 
       },
       tools: { list: () => [], executeAll: async () => [] },
     },
-    tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } },
+    tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } },
     context: {
       async prepareForModel(input) {
         return { messages: input.messages, tools: input.tools, systemPromptParts: [], diagnostics: [], boundaries: [] };
@@ -182,7 +184,7 @@ test("compaction persistence failure prevents a direct runner from reaching the 
   assert.equal(modelCalls, 0);
 });
 
-test("session compaction persistence failure remains an aborted durable turn without a model call", async () => {
+test("session compaction persistence failure fences the pending durable replacement without a model call", async () => {
   class FailingCompactionTranscript extends InMemoryTranscriptWriter {
     override recordCompactionReplacement(): Promise<void> {
       return Promise.reject(new Error("replacement unavailable"));
@@ -207,7 +209,7 @@ test("session compaction persistence failure remains an aborted durable turn wit
         },
         tools: { list: () => [], executeAll: async () => [] },
       },
-      tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never },
+      tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never },
       context: {
         async prepareForModel(input) {
           return { messages: input.messages, tools: input.tools, systemPromptParts: [], diagnostics: [], boundaries: [] };
@@ -236,19 +238,20 @@ test("session compaction persistence failure remains an aborted durable turn wit
     },
   });
 
-  const events = [];
-  for await (const event of session.submit({ type: "text", text: "compact" }, {
-    turnId: "persist-failure-turn",
-  })) events.push(event);
+  const events: AgentEvent[] = [];
+  await assert.rejects(async () => {
+    for await (const event of session.submit({ type: "text", text: "compact" }, {
+      turnId: "persist-failure-turn",
+    })) events.push(event);
+  }, { code: "AGENT_LOOP_RESULT_UNKNOWN" });
 
   assert.equal(modelCalls, 0);
   assert.deepEqual(transcript.entries.filter((entry) => entry.type.startsWith("compaction_")).map((entry) => entry.type), [
     "compaction_started",
-    "compaction_failed",
   ]);
   const terminal = events.find((event) => event.type === "turn_completed");
-  assert.equal(terminal?.type, "turn_completed");
-  assert.equal(terminal?.result.type, "aborted");
+  assert.equal(terminal, undefined);
+  assert.equal(transcript.entries.some(entry => entry.type === "turn_result"), false);
   await session.dispose();
 });
 
@@ -317,7 +320,7 @@ test("AgentLoop capability adapters expose consumer-specific ports and retain a 
     oneShotSubagentPort: oneShot,
     goalManager: goal,
     tools: {
-      registry: { list: () => [] } as never,
+      registry: new ToolRegistry(),
       scheduler: { executeAll: async () => [] },
     },
   });
@@ -404,7 +407,7 @@ test("AgentLoop tool execution port preserves injected method binding", async ()
     router: {} as AgentRuntimeDependencies["router"],
     ports: { tools },
     tools: {
-      registry: { list: () => [] } as never,
+      registry: new ToolRegistry(),
       scheduler: { executeAll: async () => [] },
     },
   });
@@ -432,7 +435,7 @@ test("AgentLoop budget view preserves TokenAccountingRuntime method binding", ()
     router: {} as AgentRuntimeDependencies["router"],
     tokenAccounting,
     tools: {
-      registry: { list: () => [] } as never,
+      registry: new ToolRegistry(),
       scheduler: { executeAll: async () => [] },
     },
   });
@@ -443,7 +446,7 @@ test("AgentLoop capability composition supplies a no-op context port when no run
   const capabilities = createAgentTurnCapabilities(config, {
     router: {} as AgentRuntimeDependencies["router"],
     tools: {
-      registry: { list: () => [] } as never,
+      registry: new ToolRegistry(),
       scheduler: { executeAll: async () => [] },
     },
   });
@@ -597,6 +600,7 @@ test("AgentLoop uses injected ToolPort for tool loops without changing result pa
 test("AgentLoop obtains one-shot delegation from the composition-bound port", async () => {
   const bindings: Array<{ sessionId: string; turnId: string; parentFiles: number }> = [];
   const oneShotSubagentPort = {
+    async consumeA2AObservation() { assert.fail("unused A2A path"); },
     createForkApi: (input: { sessionId: string; turnId: string; parentReadFileState?: Map<string, unknown> }) => {
       bindings.push({
         sessionId: input.sessionId,

@@ -48,6 +48,11 @@ import type {
 } from "./ManualCompactionController.js";
 import type { RuntimeObservation } from "../runtime/observation/RuntimeObservation.js";
 import { planColdSteerSeed } from "./ColdSteerRecovery.js";
+import {
+  sessionModuleAssembly,
+  sessionModuleAssemblySnapshot,
+  type SessionModuleAssemblySnapshot,
+} from "../../session/storage/SessionModuleAssembly.js";
 
 export type AgentSessionOptions = {
   sessionId: string;
@@ -79,6 +84,9 @@ export type AgentSessionRuntimeReloadSnapshot = {
 };
 
 export class AgentSession {
+  readonly moduleAssemblyRecords;
+  private readonly moduleAssembly: SessionModuleAssemblySnapshot;
+  private readonly assemblyGenerationId = randomUUID();
   private state: AgentSessionStateShape;
   private readonly steerMailbox: SteerMailbox;
   private readonly eventRecorder: AgentSessionEventRecorder;
@@ -96,6 +104,24 @@ export class AgentSession {
     this.steerMailbox = new SteerMailbox({
       recordMutation: (turnId, mutation) => recorder.recordInboxMutation(options.sessionId, turnId, mutation),
     });
+    this.moduleAssemblyRecords = Object.freeze([Object.freeze({ ...sessionModuleAssembly({
+      moduleId: "session.agent", scope: { kind: "session", id: `${options.sessionId}:${this.assemblyGenerationId}` },
+      implementationId: "AgentSession", owner: "AgentSession", port: this,
+      requiredMethods: ["submit", "abort", "snapshot", "enqueueTurn", "discardQueuedTurns"],
+      state: [{ entity: "agent.session", field: "turn state/inbox/steer", kind: "authority",
+        source: "Original AgentSession", revision: "session instance", persistenceOwner: "Original transcript and projection owners" }],
+      entities: ["agent.session"],
+      lifecycle: { activate: "Original constructor initializes state and inbox.", ready: "Original TurnRunner and recorder selected.",
+        stopAccepting: "Original AgentHandle owns admission cutoff.", drain: "Original Handle waits admitted work and active iterators.",
+        dispose: "Original runtime resources retain cleanup ownership; session adds no disposer.",
+        rollback: "Original Handle retains failed cleanup and cached rejection." },
+    }), instanceId: `session.agent:${this.assemblyGenerationId}`, instancePolicy: "parallel" as const })]);
+    this.moduleAssembly = sessionModuleAssemblySnapshot(this.moduleAssemblyRecords,
+      this.moduleAssemblyRecords.map(record => ({ value: this, record })));
+  }
+
+  getModuleAssemblySnapshot(): SessionModuleAssemblySnapshot {
+    return this.moduleAssembly;
   }
 
   get sessionId(): string {

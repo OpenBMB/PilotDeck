@@ -45,6 +45,7 @@ import type {
 } from "./protocol/types.js";
 import { logCaughtError } from "../session/diagnostics/catchLog.js";
 import { RuntimeObservation } from "../agent/runtime/observation/RuntimeObservation.js";
+import { recordNativeContextPreparation } from "./ContextRuntime.js";
 
 export type CompactionTier = "micro" | "snip" | "full" | "emergency";
 export type { AutoCompactResult } from "./compaction/CompactionPort.js";
@@ -136,8 +137,15 @@ export class DefaultContextRuntime implements ContextRuntime {
   private readonly truncateSecondKeepRatio: number;
   private readonly memoryRetrievalTimeoutMs: number;
   private readonly now: () => Date;
+  private readonly opaquePreparationProducers: string[];
 
   constructor(options: DefaultContextRuntimeOptions = {}) {
+    this.opaquePreparationProducers = [
+      ...(options.extension ? ["extension_attribution_unavailable"] : []),
+      ...(options.promptContributions ? ["contribution_upstream_attribution_unavailable"] : []),
+      ...(options.memoryResolver ? ["memory_upstream_attribution_unavailable"] : []),
+      ...(options.promptCacheCoordinator ? ["custom_cache_policy_attribution_unavailable"] : []),
+    ];
     this.moduleAssembly = domainModuleAssembly({ moduleId: "ContextRuntime", implementation: this, scope: constructionScope(), methods: ["prepareForModel", "captureTurn", "dispose"],
       dependencies: [
         ...(options.extension ? [{ port: "ExtensionResolver", value: options.extension, methods: ["listCommands", "listSkills", "listMcpInstructions"] }] : []),
@@ -184,6 +192,33 @@ export class DefaultContextRuntime implements ContextRuntime {
   }
 
   async prepareForModel(input: ContextPrepareInput): Promise<ModelContext> {
+    const { abortSignal: _localSignal, ...serializableInput } = input;
+    const producerSnapshots: Record<string, unknown> = {};
+    const mappingReasons = [
+      ...this.opaquePreparationProducers,
+      ...(this.messageProjector.constructor !== MessageProjector ? ["custom_message_projector_attribution_unavailable"] : []),
+      ...(this.promptAssembler.constructor !== PromptAssembler ? ["custom_prompt_assembler_attribution_unavailable"] : []),
+    ];
+    const snapshot = <T>(value: T): T | null => {
+      try { return structuredClone(value); }
+      catch { mappingReasons.push("native_snapshot_unserializable"); return null; }
+    };
+    const originalInput = snapshot(serializableInput);
+    const finish = (result: ModelContext): ModelContext => {
+      const evidence = {
+        producer: "DefaultContextRuntime.prepareForModel/v1",
+        inputBoundary: "context-prepare-input", outputBoundary: "model-context",
+        localExecutionControlsExcluded: ["abortSignal"],
+        request: { input: originalInput, output: snapshot(result) },
+        mapping: mappingReasons.length ? "unavailable" : "complete", reasons: mappingReasons,
+        snapshots: producerSnapshots,
+        edges: [{ outputPath: "", relation: "transform", rule: "DefaultContextRuntime.prepareForModel/v1",
+          sources: [{ kind: "input", path: "" }, { kind: "producer", path: "/snapshots" }] }],
+      };
+      recordNativeContextPreparation(result, evidence);
+      if (!input.previewOnly) RuntimeObservation.current()?.record("request", "context.prepared", evidence);
+      return result;
+    };
     const diagnostics: ContextDiagnostic[] = [];
     const runtimeContextSurface = input.runtimeContextSurface ?? this.runtimeContextSurface;
 
@@ -233,6 +268,8 @@ export class DefaultContextRuntime implements ContextRuntime {
     const effectiveTools = contributionSnapshot
       ? [...contributionSnapshot.tools]
       : input.tools;
+    producerSnapshots.contributions = snapshot(contributionSnapshot ?? null);
+    producerSnapshots.projection = snapshot(projection);
 
     // Track the unchanged prefix so pruning only relocates date notices after
     // the first changed message, without retaining another copy of large media.
@@ -304,6 +341,11 @@ export class DefaultContextRuntime implements ContextRuntime {
       includeUserContextInSystemPrompt: runtimeContextSurface === "system_prompt",
       now: () => new Date(promptTimestamp),
     });
+    producerSnapshots.prompt = snapshot(prompt);
+    producerSnapshots.promptConfig = { runtimeContextSurface, promptTimestamp,
+      includeExtensionsWithCustomSystemPrompt: this.includeExtensionsWithCustomSystemPrompt,
+      platform: process.platform, node: process.version };
+    producerSnapshots.dateUpdates = snapshot(dateUpdates);
     const hasCompleteContribution = contributionSnapshot?.sections.some((section) => section.complete) === true;
     const parts = hasCompleteContribution
       ? [...contributedSections]
@@ -332,6 +374,7 @@ export class DefaultContextRuntime implements ContextRuntime {
         modelCallRequired: true,
         timeoutMs: this.memoryRetrievalTimeoutMs,
       });
+      producerSnapshots.memory = snapshot(memory);
       for (const [blockIndex, block] of memory.attachments.entries()) {
         for (const [contentIndex, content] of block.content.entries()) {
           if (content.type === "text" && content.text.trim().length > 0) {
@@ -355,7 +398,7 @@ export class DefaultContextRuntime implements ContextRuntime {
       if (input.abortSignal?.aborted) {
         const runtimeContextMessages = this.buildRuntimeContextMessages(runtimeContexts, runtimeContextSurface);
         const projectedMessages = insertBeforeLatestUserRequest(requestMessages, runtimeContextMessages);
-        return {
+        return finish({
           messages: projectedMessages,
           systemPrompt: parts.join("\n\n"),
           systemPromptParts: parts,
@@ -372,7 +415,7 @@ export class DefaultContextRuntime implements ContextRuntime {
             runtimeContexts,
             ...(runtimeContextMessages.length > 0 ? { runtimeContextMessages } : {}),
           },
-        };
+        });
       }
     }
 
@@ -381,6 +424,7 @@ export class DefaultContextRuntime implements ContextRuntime {
       try {
         const layers = await this.instructionDiscovery.discover();
         instructionLayers = layers.map((layer) => ({ ...layer }));
+        producerSnapshots.instructions = snapshot(instructionLayers);
         if (layers.length > 0) {
           const blocks = layers.map(l => {
             const desc = instructionScopeDescription(l.scope);
@@ -418,13 +462,14 @@ export class DefaultContextRuntime implements ContextRuntime {
     const cachePlan = this.promptCacheCoordinator.createPlan(input.sessionId, cachePlanInput, {
       commit: !input.previewOnly,
     });
+    producerSnapshots.cache = snapshot({ input: cachePlanInput, output: cachePlan ?? null });
 
     // Budget probes must not consume resets or commit hypothetical histories.
     if (!input.previewOnly) {
       this.promptTimeState.set(input.sessionId, { timestamp: promptTimestamp, messages: messageFingerprints, dateUpdates });
     }
 
-    return {
+    return finish({
       messages: projectedMessages,
       systemPrompt: joined,
       systemPromptParts: parts,
@@ -444,7 +489,7 @@ export class DefaultContextRuntime implements ContextRuntime {
       },
       cacheBreakpoints: cachePlan?.messages,
       cachePlan,
-    };
+    });
   }
 
   async applyToolResults(input: ContextToolResultInput): Promise<ContextToolResultResult> {

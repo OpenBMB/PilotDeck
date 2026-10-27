@@ -270,12 +270,15 @@ export function createNodeExecutionWorldBundle(
       executionSignal?.throwIfAborted();
       const handle = await selectedDetachedShell.start(request);
       detachedHandles.add(handle);
-      const abort = () => handle.terminate("SIGTERM");
+      const abort = () => {
+        handle.terminate("SIGTERM");
+        void handle.dispose?.().catch(error => logCatch("warn", "tool.nativeExecutionWorld.abortDetached", error));
+      };
       executionSignal?.addEventListener("abort", abort, { once: true });
-      void handle.exit.then(() => {
+      void (handle.closed ?? handle.exit).then(() => {
         detachedHandles.delete(handle);
         executionSignal?.removeEventListener("abort", abort);
-      });
+      }, error => logCatch("warn", "tool.nativeExecutionWorld.detachedLifetime", error));
       if (closing || executionSignal?.aborted) abort();
       return handle;
     }),
@@ -346,18 +349,28 @@ export function createNodeExecutionWorldBundle(
       closing = true;
       const worldDisposal = world.dispose();
       disposal = (async () => {
-        for (const handle of detachedHandles) handle.terminate("SIGTERM");
+        const failures: unknown[] = [];
+        const terminateGroups = (signal: NodeJS.Signals) => {
+          for (const handle of detachedHandles) {
+            try { handle.terminate(signal); }
+            catch (error) { failures.push(error); }
+          }
+        };
+        terminateGroups("SIGTERM");
         const escalation = setInterval(() => {
-          for (const handle of detachedHandles) handle.terminate("SIGKILL");
+          terminateGroups("SIGKILL");
         }, 1_000);
         escalation.unref();
         try {
-          await worldDisposal;
-        } finally {
+          try { await worldDisposal; }
+          catch (error) { failures.push(error); }
           await Promise.allSettled([...activeCalls]);
-          await Promise.allSettled([...detachedHandles].map((handle) => handle.exit));
-          clearInterval(escalation);
-        }
+          const results = await Promise.allSettled([...detachedHandles].map((handle) =>
+            Promise.resolve().then(async () => { await (handle.dispose ? handle.dispose() : handle.closed ?? handle.exit); })));
+          for (const result of results) if (result.status === "rejected") failures.push(result.reason);
+        } finally { clearInterval(escalation); }
+        if (failures.length === 1) throw failures[0];
+        if (failures.length > 1) throw new AggregateError(failures, "Failed to dispose execution world and detached process groups.");
       })();
       return disposal;
     },

@@ -100,6 +100,7 @@ type RuntimeEntry = {
   observation?: RuntimeObservation;
   task: PilotDeckBackgroundBashTask;
   child?: DetachedShellHandle;
+  childDisposal?: Promise<void>;
   output: TaskOutputStore;
   /** Resolved when the child has fully exited (success, failure, or kill). */
   done: Promise<void>;
@@ -284,16 +285,17 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       );
     }
 
+    const command = structuredClone(spec);
     const taskId = randomUUID();
     const startedAt = this.options.now();
     const task: PilotDeckBackgroundBashTask = {
       taskId,
       type: "local_bash",
-      agentId: spec.agentId,
-      sessionId: spec.sessionId,
-      kind: spec.kind ?? "bash",
-      command: spec.command,
-      cwd: spec.cwd,
+      agentId: command.agentId,
+      sessionId: command.sessionId,
+      kind: command.kind ?? "bash",
+      command: command.command,
+      cwd: command.cwd,
       status: "pending",
       completionStatusSentInAttachment: false,
       lastReportedTotalLines: 0,
@@ -332,9 +334,9 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     let child: DetachedShellHandle;
     try {
       child = await this.options.shell.start({
-        command: spec.command,
-        cwd: spec.cwd,
-        env: spec.env,
+        command: command.command,
+        cwd: command.cwd,
+        env: command.env,
         onStdout: (chunk) => this.appendOutput(entry, chunk),
         onStderr: (chunk) => this.appendOutput(entry, chunk),
         onError: (err) => {
@@ -407,7 +409,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
 
   /**
    * Stop a task: SIGTERM, wait `graceMs`, then SIGKILL if still alive.
-   * Idempotent: stopping an already-finished task is a no-op.
+   * Finished tasks retain their result while any provider-owned group drains.
    */
   async stop(
     taskId: string,
@@ -418,6 +420,15 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     if (!entry) throw new Error(`Unknown taskId: ${taskId}`);
     const { task, child, done } = entry;
     if (task.status === "unknown") throw new BackgroundTaskStateUnknownError(taskId);
+    if (child?.dispose) {
+      if (task.status === "running") task.interrupted = true;
+      entry.childDisposal ??= (async () => {
+        await child.dispose!({ graceMs: options.graceMs ?? DEFAULT_GRACE_MS });
+      })();
+      await entry.childDisposal;
+      await done;
+      return;
+    }
     if (task.status !== "running") return;
     if (!child) return;
     task.interrupted = true;
@@ -455,14 +466,14 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   /** Kill every task created with `agentId`. */
   async killForAgent(agentId: string): Promise<void> {
     const targets = [...this.entries.values()].filter(
-      (e) => e.task.agentId === agentId && e.task.status === "running",
+      (e) => e.task.agentId === agentId && (e.task.status === "running" || e.child?.dispose),
     );
     await Promise.all(targets.map((e) => this.stop(e.task.taskId)));
   }
 
-  /** Kill every running task (intended for SessionRouter onSessionEnd). */
+  /** Drain running tasks and any retained provider groups on session end. */
   async killAll(): Promise<void> {
-    const targets = [...this.entries.values()].filter((e) => e.task.status === "running");
+    const targets = [...this.entries.values()].filter((e) => e.task.status === "running" || e.child?.dispose);
     await Promise.all(targets.map((e) => this.stop(e.task.taskId)));
   }
 

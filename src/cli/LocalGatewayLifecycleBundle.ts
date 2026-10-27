@@ -9,7 +9,8 @@ import type { RuntimeObservation } from "../agent/runtime/observation/RuntimeObs
  */
 export type LocalGatewayLifecycleBundleOptions = {
   observation?: RuntimeObservation;
-  gateway: { dispose?: (reason: string) => void };
+  gateway: { dispose?: (reason: string) => void; disposeAsync?: (reason: string) => Promise<void> };
+  drainStartup?: () => Promise<void>;
   subagentManager: { dispose(reason: string): Promise<void> };
   subagentProviders: { dispose(): Promise<void> };
   router?: { shutdown(): Promise<void> };
@@ -22,7 +23,7 @@ export type LocalGatewayLifecycleBundleOptions = {
   telemetry: { dispose(): Promise<void> };
   stopConfigWatching: () => void;
   stopExtensionWatching: () => void;
-  disposeRuntimeRefresh?: () => void;
+  disposeRuntimeRefresh?: () => void | Promise<void>;
   warn: (message: string, error: unknown) => void;
 };
 
@@ -43,13 +44,16 @@ export class LocalGatewayLifecycleBundle {
     const stopResults = await Promise.allSettled([
       this.disposeStep(
       "[pilotdeck] failed to dispose local Gateway:",
-      () => this.options.gateway.dispose?.("local_gateway_disposed"),
+      () => this.options.gateway.disposeAsync
+        ? this.options.gateway.disposeAsync("local_gateway_disposed")
+        : this.options.gateway.dispose?.("local_gateway_disposed"),
       ),
       this.disposeStep("[pilotdeck] failed to stop config watching:", this.options.stopConfigWatching),
       this.disposeStep("[pilotdeck] failed to stop extension watching:", this.options.stopExtensionWatching),
       this.disposeStep("[pilotdeck] failed to dispose Gateway runtime refresh:", () => this.options.disposeRuntimeRefresh?.()),
     ]);
     this.requireSuccess(stopResults);
+    await this.disposeStep("[pilotdeck] failed to drain Gateway startup:", () => this.options.drainStartup?.());
     const drains = await Promise.allSettled([this.disposeStep(
       "[pilotdeck] failed to stop background subagents:",
       () => this.options.registry.stopBackgroundSubagents?.(),

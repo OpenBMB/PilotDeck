@@ -208,6 +208,7 @@ function createSubagentForkApi(
           turnId: options.turnId,
           subagentId,
           subagentType: definition.id,
+          toolCallId,
           prompt: directive,
           transcriptRelativePath: sidechain?.transcriptRelativePath ?? "",
           subagentSessionId,

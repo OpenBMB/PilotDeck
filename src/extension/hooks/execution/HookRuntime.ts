@@ -143,7 +143,7 @@ export class HookRuntime {
       throw new Error("Cannot run hooks from a reentrant handler on the same runtime.");
     }
     const execution = copyHookExecutionIdentity(input.execution, input.hookInput);
-    const admittedInput = execution ? { ...input, execution } : input;
+    const admittedInput = { ...input, hookInput: structuredClone(input.hookInput), ...(execution ? { execution } : {}) };
     const observation = RuntimeObservation.current()?.child({ sessionId: input.hookInput.sessionId,
       ...(execution ? { turnId: execution.turnId, runId: execution.runId, parentOperationId: execution.operationId,
         requestId: execution.requestId } : {}) });

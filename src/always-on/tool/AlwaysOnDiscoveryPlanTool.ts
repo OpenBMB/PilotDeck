@@ -75,9 +75,10 @@ export function createAlwaysOnDiscoveryPlanTool(
         );
       }
 
+      const command = structuredClone(input);
       let parsed;
       try {
-        parsed = parsePlanMarkdown(input.content, options.contract);
+        parsed = parsePlanMarkdown(command.content, options.contract);
       } catch (error) {
         logCaughtError("src/always-on/tool/AlwaysOnDiscoveryPlanTool.ts:80 createAlwaysOnDiscoveryPlanTool", error, { sessionId: context.sessionId, turnId: context.turnId });
         if (error instanceof AlwaysOnError) {
@@ -93,12 +94,12 @@ export function createAlwaysOnDiscoveryPlanTool(
       const filePath = await ctx.planStore.writePlanMarkdown(planId, parsed.rawContent);
       const record: DiscoveryPlanRecord = {
         id: planId,
-        title: input.title.trim() || parsed.title,
+        title: command.title.trim() || parsed.title,
         createdAt: now().toISOString(),
         status: "ready",
-        summary: input.summary.trim(),
-        rationale: input.rationale.trim(),
-        dedupeKey: input.dedupeKey.trim() || parsed.metadata.dedupeKey,
+        summary: command.summary.trim(),
+        rationale: command.rationale.trim(),
+        dedupeKey: command.dedupeKey.trim() || parsed.metadata.dedupeKey,
         sourceRunId: parsed.metadata.sourceRunId || ctx.runId,
         planFilePath: filePath,
       };

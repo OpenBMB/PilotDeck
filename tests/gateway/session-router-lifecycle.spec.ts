@@ -18,6 +18,7 @@ test("session router close aborts and waits for the active agent handle", async 
   });
   const lifecycle: string[] = [];
   const handle = new AgentHandle({
+    sessionId: "session-1",
     async *submit() {
       yield { type: "session_started", sessionId: "session-1" } as const;
       await turnFinished;

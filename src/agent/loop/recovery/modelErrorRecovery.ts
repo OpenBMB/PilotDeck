@@ -76,61 +76,21 @@ export async function* modelErrorRecovery(
     // Reactive recovery: ask context runtime if it can recover from the
     // model error (e.g. `prompt_too_long` → truncate head and retry).
     // Single-shot per turn — see legacy parity §3.1 #8.
-    const reactive = await env.tryReactiveRecover(input, assembled.error, messages, recovery.attempted("compact"));
-    if (reactive && reactive.type === "adjust_output_and_retry" && !recovery.attempted("outputRetry")) {
-      recovery.markAttempt("outputRetry");
-      const target = modelErrorTarget(assembled.error, decision.provider, decision.model);
-      const previousOutput = env.modelState.currentMaxOutputTokens(target.provider, target.model);
-      env.modelState.updateTokenCaps(target.provider, target.model, reactive.scope === "attempt"
-        ? { attemptMaxOutputTokens: reactive.maxOutputTokens }
-        : { hardMaxOutputTokens: reactive.maxOutputTokens });
-      if (target.provider !== decision.provider || target.model !== decision.model) {
-        env.modelState.updateTokenCaps(decision.provider, decision.model, { attemptMaxOutputTokens: reactive.maxOutputTokens });
-      }
-      messages = stripTrailingErrorPair(messages);
-      yield {
-        type: "token_cap_adjusted",
-        sessionId: input.turn.sessionId,
-        turnId: input.turn.turnId,
-        provider: target.provider,
-        model: target.model,
-        cap: "output",
-        previous: previousOutput,
-        next: reactive.maxOutputTokens,
-        reason: reactive.reason,
-      };
-      yield {
-        type: "turn_continued",
-        sessionId: input.turn.sessionId,
-        turnId: input.turn.turnId,
-        reason: "model_error",
-      };
-      return { type: "retry", messages, finalMessage };
-    }
-
-    if (reactive && reactive.type === "compact_and_retry" && !recovery.attempted("compact")) {
-      const target = modelErrorTarget(assembled.error, decision.provider, decision.model);
-      const previousContext = env.modelState.currentMaxContextTokens(target.provider, target.model);
-      if (reactive.maxContextTokens !== undefined) {
-        env.modelState.updateTokenCaps(target.provider, target.model, { maxContextTokens: reactive.maxContextTokens });
-        yield {
-          type: "token_cap_adjusted",
-          sessionId: input.turn.sessionId,
-          turnId: input.turn.turnId,
-          provider: target.provider,
-          model: target.model,
-          cap: "context",
-          previous: previousContext,
-          next: reactive.maxContextTokens,
-          reason: reactive.reason,
-        };
-      }
-      if (reactive.maxOutputTokens !== undefined) {
+    let reactive = await env.tryReactiveRecover(input, assembled.error, messages, recovery.attempted("compact"));
+    let compactFallback = false;
+    // A skipped/failed compaction returns policy selection to the same owner.
+    while (reactive) {
+      if (reactive && reactive.type === "adjust_output_and_retry" && !recovery.attempted("outputRetry")) {
+        recovery.markAttempt("outputRetry");
+        const target = modelErrorTarget(assembled.error, decision.provider, decision.model);
         const previousOutput = env.modelState.currentMaxOutputTokens(target.provider, target.model);
-        env.modelState.updateTokenCaps(target.provider, target.model, { attemptMaxOutputTokens: reactive.maxOutputTokens });
+        env.modelState.updateTokenCaps(target.provider, target.model, reactive.scope === "attempt"
+          ? { attemptMaxOutputTokens: reactive.maxOutputTokens }
+          : { hardMaxOutputTokens: reactive.maxOutputTokens });
         if (target.provider !== decision.provider || target.model !== decision.model) {
           env.modelState.updateTokenCaps(decision.provider, decision.model, { attemptMaxOutputTokens: reactive.maxOutputTokens });
         }
+        if (!compactFallback) messages = stripTrailingErrorPair(messages);
         yield {
           type: "token_cap_adjusted",
           sessionId: input.turn.sessionId,
@@ -142,103 +102,147 @@ export async function* modelErrorRecovery(
           next: reactive.maxOutputTokens,
           reason: reactive.reason,
         };
+        yield {
+          type: "turn_continued",
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
+          reason: "model_error",
+        };
+        return { type: "retry", messages, finalMessage };
       }
-      messages = stripTrailingErrorPair(messages);
-      if (ctx?.tryAutoCompact) {
-        try {
-          const maxContextTokens = env.modelState.currentMaxContextTokens(target.provider, target.model);
-          const reservedOutputTokens = env.modelState.getReservedOutputTokens(target.provider, target.model);
-          const recoveryDecision = {
-            ...decision,
-            provider: target.provider,
-            model: target.model,
-          };
-          const compact = yield* env.eventPump.awaitCompactionWithEvents(ctx.tryAutoCompact({
+
+      if (reactive && reactive.type === "compact_and_retry" && !recovery.attempted("compact")) {
+        const target = modelErrorTarget(assembled.error, decision.provider, decision.model);
+        const previousContext = env.modelState.currentMaxContextTokens(target.provider, target.model);
+        if (reactive.maxContextTokens !== undefined) {
+          env.modelState.updateTokenCaps(target.provider, target.model, { maxContextTokens: reactive.maxContextTokens });
+          yield {
+            type: "token_cap_adjusted",
             sessionId: input.turn.sessionId,
             turnId: input.turn.turnId,
-            messages,
-            abortSignal: input.execution?.abortSignal,
-            budgetStage: "recovery",
-            maxContextTokens,
-            reservedOutputTokens,
-            budgetRequest: await env.requests.createBudgetRequest(input, messages, {
-              decision: recoveryDecision,
-              baseRequest: { ...request, provider: target.provider, model: target.model },
-              maxContextTokens,
-              reservedOutputTokens,
-            }),
-            budgetPreparation: await env.requests.createBudgetPreparation(messages, input),
-            budgetCalibration: env.modelState.budgetCalibrationFor(target.provider, target.model),
-            budgetEvaluator: env.requests.createBudgetEvaluator(input, {
-              decision: recoveryDecision,
-              baseRequest: { ...request, provider: target.provider, model: target.model },
-              maxContextTokens,
-              reservedOutputTokens,
-            }),
-            allowFallbackOnFailure: true,
-          }));
-          if (compact.type === "compacted") {
-            messages = compact.messages;
-            env.modelState.clearCalibration();
-            yield { type: "loop_compact", compact: compact };
-            if (compact.error) {
-              return yield* stopAfterCompactionOverflow(input, compact, messages, finalMessage, {
-                lifecycle: env.lifecycle, emitStatus: env.emitStatus, now: env.now,
-              });
-            }
-          } else {
-            messages = truncateHeadKeepRatio(messages, 0.5);
-            env.modelState.clearCalibration();
-          }
-        } catch (error: unknown) {
-          logAutoCompactFailure("model-error-recovery", input.turn, error);
-          if (isFatalCompactionError(error)) throw error;
-          messages = truncateHeadKeepRatio(messages, 0.5);
-          env.modelState.clearCalibration();
+            provider: target.provider,
+            model: target.model,
+            cap: "context",
+            previous: previousContext,
+            next: reactive.maxContextTokens,
+            reason: reactive.reason,
+          };
         }
-      } else {
-        messages = truncateHeadKeepRatio(messages, 0.5);
-        env.modelState.clearCalibration();
+        if (reactive.maxOutputTokens !== undefined) {
+          const previousOutput = env.modelState.currentMaxOutputTokens(target.provider, target.model);
+          env.modelState.updateTokenCaps(target.provider, target.model, { attemptMaxOutputTokens: reactive.maxOutputTokens });
+          if (target.provider !== decision.provider || target.model !== decision.model) {
+            env.modelState.updateTokenCaps(decision.provider, decision.model, { attemptMaxOutputTokens: reactive.maxOutputTokens });
+          }
+          yield {
+            type: "token_cap_adjusted",
+            sessionId: input.turn.sessionId,
+            turnId: input.turn.turnId,
+            provider: target.provider,
+            model: target.model,
+            cap: "output",
+            previous: previousOutput,
+            next: reactive.maxOutputTokens,
+            reason: reactive.reason,
+          };
+        }
+        messages = stripTrailingErrorPair(messages);
+        let compacted = false;
+        if (ctx?.tryAutoCompact) {
+          try {
+            const maxContextTokens = env.modelState.currentMaxContextTokens(target.provider, target.model);
+            const reservedOutputTokens = env.modelState.getReservedOutputTokens(target.provider, target.model);
+            const recoveryDecision = {
+              ...decision,
+              provider: target.provider,
+              model: target.model,
+            };
+            const compact = yield* env.eventPump.awaitCompactionWithEvents(ctx.tryAutoCompact({
+              sessionId: input.turn.sessionId,
+              turnId: input.turn.turnId,
+              messages,
+              abortSignal: input.execution?.abortSignal,
+              budgetStage: "recovery",
+              maxContextTokens,
+              reservedOutputTokens,
+              budgetRequest: await env.requests.createBudgetRequest(input, messages, {
+                decision: recoveryDecision,
+                baseRequest: { ...request, provider: target.provider, model: target.model },
+                maxContextTokens,
+                reservedOutputTokens,
+              }),
+              budgetPreparation: await env.requests.createBudgetPreparation(messages, input),
+              budgetCalibration: env.modelState.budgetCalibrationFor(target.provider, target.model),
+              budgetEvaluator: env.requests.createBudgetEvaluator(input, {
+                decision: recoveryDecision,
+                baseRequest: { ...request, provider: target.provider, model: target.model },
+                maxContextTokens,
+                reservedOutputTokens,
+              }),
+              allowFallbackOnFailure: true,
+            }));
+            if (compact.type === "compacted") {
+              compacted = true;
+              messages = compact.messages;
+              env.modelState.clearCalibration();
+              yield { type: "loop_compact", compact: compact };
+              if (compact.error) {
+                return yield* stopAfterCompactionOverflow(input, compact, messages, finalMessage, {
+                  lifecycle: env.lifecycle, emitStatus: env.emitStatus, now: env.now,
+                });
+              }
+            }
+          } catch (error: unknown) {
+            logAutoCompactFailure("model-error-recovery", input.turn, error);
+            if (isFatalCompactionError(error)) throw error;
+          }
+        }
+        recovery.markAttempt("compact");
+        if (!compacted) {
+          compactFallback = true;
+          reactive = await env.tryReactiveRecover(input, assembled.error, messages, true);
+          continue;
+        }
+        yield {
+          type: "turn_continued",
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
+          reason: "model_error",
+        };
+        return { type: "retry", messages, finalMessage };
       }
-      recovery.markAttempt("compact");
-      yield {
-        type: "turn_continued",
-        sessionId: input.turn.sessionId,
-        turnId: input.turn.turnId,
-        reason: "model_error",
-      };
-      return { type: "retry", messages, finalMessage };
-    }
 
-    if (reactive && reactive.type === "truncate_head_and_retry") {
-      // Drop the failed assistant message + any synthetic tool_result we just
-      // pushed so the retry doesn't carry a half-baked tool_call. Then apply
-      // keepRatio so the cap is computed against valid history only.
-      messages = stripTrailingErrorPair(messages);
-      messages = truncateHeadKeepRatio(messages, reactive.keepRatio);
-      env.modelState.clearCalibration();
-      recovery.markAttempt("compact");
-      yield {
-        type: "turn_continued",
-        sessionId: input.turn.sessionId,
-        turnId: input.turn.turnId,
-        reason: "model_error",
-      };
-      return { type: "retry", messages, finalMessage };
-    }
+      if (reactive && reactive.type === "truncate_head_and_retry" && (!recovery.attempted("compact") || compactFallback)) {
+        // Drop the failed assistant message + any synthetic tool_result we just
+        // pushed so the retry doesn't carry a half-baked tool_call. Then apply
+        // keepRatio so the cap is computed against valid history only.
+        if (!compactFallback) messages = stripTrailingErrorPair(messages);
+        messages = truncateHeadKeepRatio(messages, reactive.keepRatio);
+        env.modelState.clearCalibration();
+        recovery.markAttempt("compact");
+        yield {
+          type: "turn_continued",
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
+          reason: "model_error",
+        };
+        return { type: "retry", messages, finalMessage };
+      }
 
-    if (reactive && reactive.type === "strip_images_and_retry" && !recovery.attempted("imageStrip")) {
-      recovery.markAttempt("imageStrip");
-      messages = stripTrailingErrorPair(messages);
-      messages = stripImagesFromMessages(messages);
-      env.modelState.clearCalibration();
-      yield {
-        type: "turn_continued",
-        sessionId: input.turn.sessionId,
-        turnId: input.turn.turnId,
-        reason: "model_error",
-      };
-      return { type: "retry", messages, finalMessage };
+      if (reactive && reactive.type === "strip_images_and_retry" && !recovery.attempted("imageStrip")) {
+        recovery.markAttempt("imageStrip");
+        if (!compactFallback) messages = stripTrailingErrorPair(messages);
+        messages = stripImagesFromMessages(messages);
+        env.modelState.clearCalibration();
+        yield {
+          type: "turn_continued",
+          sessionId: input.turn.sessionId,
+          turnId: input.turn.turnId,
+          reason: "model_error",
+        };
+        return { type: "retry", messages, finalMessage };
+      }
+      break;
     }
 
     // `max_output_reached`: output token limit hit (or truncated JSON

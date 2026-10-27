@@ -286,7 +286,7 @@ test("session filesystem provider rejects reads and writes outside the bound wor
     workspaceRoot: workspace,
   });
   try {
-    assert.throws(() => fs.readFile(join(other, "secret.txt")), (error: unknown) => error instanceof Error && error.message.includes("outside the session workspace"));
+    await assert.rejects(fs.readFile(join(other, "secret.txt")), (error: unknown) => error instanceof Error && error.message.includes("outside the session workspace"));
     await assert.rejects(fs.writeText(join(other, "out.txt"), "nope"), (error: unknown) => error instanceof Error && error.message.includes("outside the session workspace"));
     await fs.writeText(join(workspace, "own.txt"), "ok");
     assert.equal(await fs.readFile(join(workspace, "own.txt"), { encoding: "utf8" }), "ok");

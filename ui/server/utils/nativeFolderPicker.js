@@ -51,7 +51,7 @@ const runDialog = async (execFileAsync, command, args) => {
       return null;
     }
     const details = [error?.stderr, error?.message].filter(Boolean).join('\n');
-    throw new Error(details || 'Failed to open native folder dialog');
+    throw Object.assign(new Error(details || 'Failed to open native folder dialog', { cause: error }), { code: error?.code });
   }
 };
 

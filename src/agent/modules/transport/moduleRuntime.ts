@@ -224,6 +224,24 @@ export class InProcessModuleAdapter {
       yield { kind: "error", messageId: this.nextId("error"), code: validation.code, message: validation.message, retryability: "unsafe" };
       return;
     }
+    const executeMethod = this.handler.capabilities.methods.find((method) => method.name === "execute" && method.enabled !== false);
+    if (!executeMethod) {
+      yield { kind: "response", messageId: this.nextId("unavailable"), inReplyTo: request.messageId,
+        requestId: request.requestId, ok: false, code: "CAPABILITY_UNAVAILABLE" };
+      return;
+    }
+    const existing = this.host.status(request.operationId);
+    const previousOperation = this.requestOperations.get(request.requestId);
+    if (existing || (previousOperation && previousOperation !== request.operationId)) {
+      yield {
+        kind: "response", messageId: this.nextId("execute-rejected"), inReplyTo: request.messageId,
+        requestId: request.requestId, ok: false,
+        code: (previousOperation && previousOperation !== request.operationId) || (existing && existing.runId !== request.runId)
+          ? "OPERATION_IDENTITY_MISMATCH" : "OPERATION_ALREADY_EXISTS",
+        ...(existing ? { payload: existing as unknown as Record<string, unknown> } : {}),
+      };
+      return;
+    }
     this.host.accept(request);
     this.requestOperations.set(request.requestId, request.operationId);
     const deadline = request.attemptDeadline ?? request.operationDeadline;
@@ -241,15 +259,16 @@ export class InProcessModuleAdapter {
       };
       return;
     }
-    const executeMethod = this.handler.capabilities.methods.find((method) => method.name === "execute");
     const streaming = executeMethod?.profiles?.includes("streaming") === true;
     if (!streaming) {
       let payload: Record<string, unknown> = {};
       let outcome: ModuleOutcome = "completed";
       try {
         for await (const item of this.handler.execute(request)) {
+          assertHandlerMessage({ kind: "response", messageId: "handler-result", inReplyTo: request.messageId,
+            ok: true, ...(item.outcome !== undefined ? { outcome: item.outcome } : {}) });
           payload = item.payload;
-          if (item.outcome) outcome = item.outcome;
+          if (item.outcome !== undefined) outcome = item.outcome;
         }
         this.host.recordFinal(request.operationId, request.requestId, outcome);
         yield {
@@ -264,7 +283,8 @@ export class InProcessModuleAdapter {
         };
       } catch (error) {
         logCaughtError("agent/modules/transport/moduleRuntime.InProcessModuleAdapter.execute:264", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: request?.sessionId, turnId: request?.turnId, runId: request?.runId, operationId: request?.operationId, requestId: request?.requestId, messageId: request?.messageId }));
-        this.host.recordFinal(request.operationId, request.requestId, "failed");
+        const invalidResult = error instanceof InvalidModuleHandlerResult;
+        this.host.recordFinal(request.operationId, request.requestId, invalidResult ? "result_unknown" : "failed");
         yield {
           kind: "response",
           messageId: this.nextId("failed"),
@@ -272,8 +292,8 @@ export class InProcessModuleAdapter {
           requestId: request.requestId,
           ok: false,
           final: true,
-          outcome: "failed",
-          code: "MODULE_EXECUTION_FAILED",
+          outcome: invalidResult ? "result_unknown" : "failed",
+          code: invalidResult ? "MODULE_RESULT_INVALID" : "MODULE_EXECUTION_FAILED",
           error: { message: error instanceof Error ? error.message : String(error) },
         };
       }
@@ -301,15 +321,17 @@ export class InProcessModuleAdapter {
           kind: "event",
           eventType: item.eventType,
           streamId,
-          sequence: sequence++,
+          sequence,
           runId: request.runId,
           operationId: request.operationId,
           requestId: request.requestId,
           ...(item.toolCallId ? { toolCallId: item.toolCallId } : {}),
           final: item.final === true,
-          ...(item.outcome ? { outcome: item.outcome } : {}),
+          ...(item.outcome !== undefined ? { outcome: item.outcome } : item.final === true ? { outcome: "completed" as const } : {}),
           payload: item.payload,
         };
+        assertHandlerMessage(event);
+        sequence++;
         const acceptedSequence = this.host.acceptSequence(request.operationId, streamId, event.sequence);
         if (!acceptedSequence.accepted) {
           if (acceptedSequence.gap) throw new Error("SEQUENCE_GAP");
@@ -341,6 +363,17 @@ export class InProcessModuleAdapter {
       }
     } catch (error) {
       logCaughtError("agent/modules/transport/moduleRuntime.InProcessModuleAdapter.execute:340", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: request?.sessionId, turnId: request?.turnId, runId: request?.runId, operationId: request?.operationId, requestId: request?.requestId, messageId: request?.messageId }));
+      if (error instanceof InvalidModuleHandlerResult) {
+        // Dispatch may already have produced effects; retain the original operation for reconciliation.
+        this.host.recordFinal(request.operationId, request.requestId, "result_unknown");
+        const event: ModuleEvent = { kind: "event", eventType: "execute.result_unknown", streamId, sequence,
+          runId: request.runId, operationId: request.operationId, requestId: request.requestId,
+          final: true, outcome: "result_unknown", payload: { code: "MODULE_RESULT_INVALID" } };
+        this.host.acceptSequence(request.operationId, streamId, sequence);
+        history.push(event);
+        yield event;
+        return;
+      }
       this.host.recordFinal(request.operationId, request.requestId, "failed");
       yield {
         kind: "error",
@@ -428,6 +461,13 @@ export class InProcessModuleAdapter {
   private nextId(prefix: string): string {
     return `${prefix}-${this.uuid()}`;
   }
+}
+
+class InvalidModuleHandlerResult extends Error {}
+
+function assertHandlerMessage(message: unknown): void {
+  const validation = validateModuleMessage(message);
+  if (!validation.ok) throw new InvalidModuleHandlerResult(`${validation.code}: ${validation.message}`);
 }
 
 function cloneSnapshot(snapshot: ModuleOperationSnapshot): ModuleOperationSnapshot {

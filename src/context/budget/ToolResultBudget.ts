@@ -76,8 +76,8 @@ export function createToolResultBudgetState(): ToolResultBudgetState {
 /**
  * Replace tool_result blocks whose serialized text exceeds the budget with
  * structured `tool_result_reference` blocks. Persists the original body to
- * `{toolResultsDir}/{turnId}-{toolCallId}.{json|txt}` when a turn id is
- * available (write flag 'wx' to avoid overwriting on resume).
+ * a tuple-encoded filename under toolResultsDir (write flag 'wx' to avoid
+ * overwriting on resume).
  */
 export class ToolResultBudget {
   private readonly maxResultSizeChars: number;
@@ -471,13 +471,7 @@ function mediaOriginalBytes(block: Extract<CanonicalContentBlock, { type: "image
 }
 
 function scopedToolResultKey(toolCallId: string, turnId: string | undefined): string {
-  const safeToolCallId = safePathPart(toolCallId) || "tool-call";
-  const safeTurnId = turnId === undefined ? undefined : safePathPart(turnId);
-  return safeTurnId ? `${safeTurnId}-${safeToolCallId}` : safeToolCallId;
-}
-
-function safePathPart(value: string): string {
-  return value.trim().replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "");
+  return Buffer.from(JSON.stringify([turnId ?? null, toolCallId]), "utf8").toString("base64url");
 }
 
 function isFileExistsError(error: unknown): boolean {

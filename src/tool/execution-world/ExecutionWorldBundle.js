@@ -1,0 +1,321 @@
+import { logCatch } from "../catchLogging.js";
+import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
+import { randomUUID } from "node:crypto";
+import { BackgroundTaskRuntime } from "../../task/runtime/BackgroundTaskRuntime.js";
+import { JsonFileBackgroundTaskSnapshotStore } from "../../task/storage/BackgroundTaskSnapshotStore.js";
+import { join } from "node:path";
+import { createNodeAttachmentDeliveryPort, } from "./AttachmentDeliveryPort.js";
+import { createNodeCodeRuntimePort } from "./NodeCodeRuntimePort.js";
+import { createNodeSandboxedCodeRuntimePort } from "./SandboxedCodeRuntimePort.js";
+import { createNodeExecutionWorkspacePort } from "./NodeExecutionWorkspacePort.js";
+import { createNodeFsPort } from "./NodeFsPort.js";
+import { createNodeSandboxPort } from "./NodeSandboxPort.js";
+import { createNodePlanStoragePort } from "./PlanStoragePort.js";
+import { createNodeDetachedShellPort } from "./DetachedShellPort.js";
+import { createNodeExecutionTransportPort } from "./ExecutionTransportPort.js";
+import { DEFAULT_SANDBOX_MODE, } from "./SandboxPort.js";
+import { createNodeSandboxedFsPort } from "./SandboxedFsPort.js";
+import { createNodeShellPort } from "./ShellPort.js";
+import { createNodeSandboxedDetachedShellPort } from "./SandboxedDetachedShellPort.js";
+import { createNodeSandboxedShellPort } from "./SandboxedShellPort.js";
+import { createNodeSandboxedSubprocessPort } from "./SandboxedSubprocessPort.js";
+import { createNodeSubprocessPort } from "./SubprocessPort.js";
+/** Compose selected execution providers into one lifecycle owner. */
+export function createExecutionWorldBundle(parts, observation = RuntimeObservation.current()) {
+    return createExecutionWorldBundleWithOwner(parts, () => disposeOwnedProviders(parts), observation);
+}
+/** Internal composition for session overrides that retain their native lifecycle owner. */
+export function createExecutionWorldBundleWithOwner(parts, disposeProviders, rootObservation = RuntimeObservation.current()) {
+    let disposePromise;
+    let closed = false;
+    const worldId = randomUUID();
+    const observe = (action, phase, operationId) => {
+        const current = RuntimeObservation.current();
+        const root = rootObservation ?? current;
+        const fields = { operationId, parentOperationId: current?.correlation.operationId };
+        const observation = current ? root?.remote(current.correlation, fields) : root?.child(fields);
+        observation?.record("lifecycle", "execution.world", { entityChange: { entity: { type: "execution.world", id: worldId,
+                    owner: "ExecutionWorldBundle", scope: observation.correlation.sessionId ?? observation.correlation.projectId ?? "process" }, action, phase } });
+    };
+    const active = new Set();
+    const assertActive = () => {
+        if (closed)
+            throw new Error("Execution world is closed; refusing new work.");
+    };
+    const track = (invoke) => {
+        if (closed)
+            return Promise.reject(new Error("Execution world is closed; refusing new work."));
+        let pending;
+        try {
+            pending = Promise.resolve(invoke());
+        }
+        catch (error) {
+            logCatch("warn", "tool.execution-world.ExecutionWorldBundle.track.catch119", error);
+            return Promise.reject(error);
+        }
+        active.add(pending);
+        void pending.then(() => active.delete(pending), (error) => {
+            logCatch("warn", "tool.executionWorld.settle", error);
+            active.delete(pending);
+        });
+        return pending;
+    };
+    const fence = (port, synchronous = [], cleanup = []) => new Proxy(port, {
+        get(target, key) {
+            const value = Reflect.get(target, key);
+            if (typeof value !== "function")
+                return value;
+            const name = String(key);
+            if (cleanup.includes(name))
+                return value.bind(target);
+            if (synchronous.includes(name))
+                return (...args) => {
+                    assertActive();
+                    return Reflect.apply(value, target, args);
+                };
+            return (...args) => track(() => Reflect.apply(value, target, args));
+        },
+    });
+    const executionWorkspace = {
+        create: (options) => track(async () => {
+            const workspace = await parts.executionWorkspace.create(options);
+            return fence(workspace, [], ["cleanup"]);
+        }),
+    };
+    observe("create", "confirmed", randomUUID());
+    return {
+        ...parts,
+        fs: fence(parts.fs),
+        subprocess: fence(parts.subprocess),
+        shell: fence(parts.shell),
+        detachedShell: fence(parts.detachedShell),
+        attachmentDelivery: fence(parts.attachmentDelivery),
+        planStorage: fence(parts.planStorage, ["ensureDirectory", "readText"]),
+        executionWorkspace,
+        codeRuntime: fence(parts.codeRuntime, [], ["dispose"]),
+        executionTransport: fence(parts.executionTransport, ["create"], ["cleanup"]),
+        executeCodeSandbox: {
+            ...parts.executeCodeSandbox,
+            port: fence(parts.executeCodeSandbox.port),
+            resolvePolicy: (input) => {
+                assertActive();
+                return parts.executeCodeSandbox.resolvePolicy(input);
+            },
+        },
+        backgroundTasks: fence(parts.backgroundTasks, ["list", "get", "getOutput", "subscribeCompletionEvents"], ["dispose", "stop", "killAll", "killForAgent"]),
+        ...(parts.network ? { network: fence(parts.network) } : {}),
+        ...(parts.contextStorage ? { contextStorage: {
+                ...parts.contextStorage,
+                fileHistoryFs: fence(parts.contextStorage.fileHistoryFs),
+                instructionStorage: fence(parts.contextStorage.instructionStorage),
+                toolResultSpill: fence(parts.contextStorage.toolResultSpill),
+            } } : {}),
+        dispose: () => {
+            closed = true;
+            disposePromise ??= (async () => {
+                const operationId = randomUUID();
+                observe("dispose", "started", operationId);
+                // Provider shutdown must unblock task waiters before the call drain can finish.
+                const results = await Promise.allSettled([
+                    Promise.allSettled([...active]),
+                    Promise.resolve().then(disposeProviders),
+                ]);
+                const failure = results.find((result) => result.status === "rejected");
+                if (failure?.status === "rejected") {
+                    observe("dispose", "result_unknown", operationId);
+                    logCatch("warn", "tool.executionWorld.dispose", failure.reason);
+                    throw failure.reason;
+                }
+                observe("dispose", "confirmed", operationId);
+            })();
+            return disposePromise;
+        },
+    };
+}
+/** Native project-scoped execution-world provider selection. */
+export function createNodeExecutionWorldBundle(options = {}) {
+    const nativeSubprocess = createNodeSubprocessPort(undefined, { maxOutputBytes: options.maxSubprocessOutputBytes });
+    const executionSignal = options.executionSignal;
+    const activeCalls = new Set();
+    const track = (operation) => {
+        const pending = operation();
+        activeCalls.add(pending);
+        void pending.then(() => activeCalls.delete(pending), (error) => {
+            logCatch("warn", "tool.nativeExecutionWorld.settle", error);
+            activeCalls.delete(pending);
+        });
+        return pending;
+    };
+    const withSignal = (request) => ({
+        ...request,
+        signal: executionSignal
+            ? request.signal ? AbortSignal.any([executionSignal, request.signal]) : executionSignal
+            : request.signal,
+    });
+    const subprocess = {
+        execute: (request) => track(() => nativeSubprocess.execute(withSignal(request))),
+        executeFile: (request) => track(() => nativeSubprocess.executeFile(withSignal(request))),
+    };
+    const sandboxMode = options.sandboxMode ?? DEFAULT_SANDBOX_MODE;
+    const sandbox = options.sandboxPort ?? createNodeSandboxPort();
+    const nodeFs = createNodeFsPort();
+    const useSandbox = options.forceSandbox === true || sandboxMode !== "danger-full-access";
+    const exposedSubprocess = !useSandbox
+        ? subprocess
+        : createNodeSandboxedSubprocessPort({
+            sandbox,
+            subprocess,
+            resolvePolicy: ({ workspaceRoot }) => ({ mode: sandboxMode, workspaceRoot: options.workspaceRoot ?? workspaceRoot }),
+        });
+    const fs = !useSandbox
+        ? nodeFs
+        : createNodeSandboxedFsPort({ fs: nodeFs, sandboxMode, workspaceRoot: options.workspaceRoot });
+    const selectedDetachedShell = !useSandbox
+        ? createNodeDetachedShellPort()
+        : createNodeSandboxedDetachedShellPort({
+            sandbox,
+            resolvePolicy: ({ workspaceRoot }) => ({ mode: sandboxMode, workspaceRoot }),
+        });
+    const detachedHandles = new Set();
+    let closing = false;
+    const detachedShell = {
+        start: (request) => track(async () => {
+            executionSignal?.throwIfAborted();
+            const handle = await selectedDetachedShell.start(request);
+            detachedHandles.add(handle);
+            const abort = () => {
+                handle.terminate("SIGTERM");
+                void handle.dispose?.().catch(error => logCatch("warn", "tool.nativeExecutionWorld.abortDetached", error));
+            };
+            executionSignal?.addEventListener("abort", abort, { once: true });
+            void (handle.closed ?? handle.exit).then(() => {
+                detachedHandles.delete(handle);
+                executionSignal?.removeEventListener("abort", abort);
+            }, error => logCatch("warn", "tool.nativeExecutionWorld.detachedLifetime", error));
+            if (closing || executionSignal?.aborted)
+                abort();
+            return handle;
+        }),
+    };
+    const shell = !useSandbox
+        ? createNodeShellPort(subprocess)
+        : createNodeSandboxedShellPort({
+            sandbox,
+            subprocess,
+            resolvePolicy: ({ workspaceRoot }) => ({ mode: sandboxMode, workspaceRoot }),
+        });
+    const backgroundTaskStateDir = options.backgroundTaskStateDir
+        ?? (options.projectRoot ? join(options.projectRoot, ".pilotdeck", "background-tasks") : undefined);
+    const snapshotStore = backgroundTaskStateDir
+        ? new JsonFileBackgroundTaskSnapshotStore({ filePath: join(backgroundTaskStateDir, "state.json") })
+        : undefined;
+    const selectedCodeRuntime = !useSandbox
+        ? createNodeCodeRuntimePort()
+        : createNodeSandboxedCodeRuntimePort({
+            sandbox,
+            runtime: createNodeCodeRuntimePort(),
+            probeCwd: options.workspaceRoot ?? options.projectRoot,
+            resolvePolicy: ({ workspaceRoot }) => ({ mode: sandboxMode, workspaceRoot }),
+        });
+    const codeRuntime = {
+        enforcesSandbox: selectedCodeRuntime.enforcesSandbox,
+        resolveExecutable: (candidates, env, signal) => selectedCodeRuntime.resolveExecutable(candidates, env, withSignal({ signal }).signal),
+        run: (request) => selectedCodeRuntime.run(withSignal(request)),
+        dispose: () => selectedCodeRuntime.dispose?.() ?? Promise.resolve(),
+    };
+    const world = createExecutionWorldBundle({
+        fs,
+        subprocess: exposedSubprocess,
+        shell,
+        detachedShell,
+        attachmentDelivery: createNodeAttachmentDeliveryPort(),
+        planStorage: createNodePlanStoragePort(),
+        executionWorkspace: createNodeExecutionWorkspacePort(),
+        codeRuntime,
+        executionTransport: createNodeExecutionTransportPort(),
+        executeCodeSandbox: {
+            port: sandbox,
+            mode: sandboxMode,
+            resolvePolicy: ({ workspaceRoot, executionRoot }) => ({
+                mode: sandboxMode,
+                workspaceRoot,
+                executionRoot,
+            }),
+        },
+        backgroundTasks: new BackgroundTaskRuntime({
+            observation: options.observation ?? RuntimeObservation.current(),
+            entityObservationSink: options.entityObservationSink,
+            projectId: options.projectId,
+            now: options.now,
+            shell: detachedShell,
+            onCompletion: options.onBackgroundTaskCompletion,
+            ...(backgroundTaskStateDir ? { diskSpillDir: join(backgroundTaskStateDir, "output") } : {}),
+            ...(snapshotStore ? { snapshotStore } : {}),
+        }),
+    }, options.observation ?? RuntimeObservation.current());
+    let disposal;
+    return {
+        ...world,
+        dispose() {
+            if (disposal)
+                return disposal;
+            closing = true;
+            const worldDisposal = world.dispose();
+            disposal = (async () => {
+                const failures = [];
+                const terminateGroups = (signal) => {
+                    for (const handle of detachedHandles) {
+                        try {
+                            handle.terminate(signal);
+                        }
+                        catch (error) {
+                            failures.push(error);
+                        }
+                    }
+                };
+                terminateGroups("SIGTERM");
+                const escalation = setInterval(() => {
+                    terminateGroups("SIGKILL");
+                }, 1_000);
+                escalation.unref();
+                try {
+                    try {
+                        await worldDisposal;
+                    }
+                    catch (error) {
+                        failures.push(error);
+                    }
+                    await Promise.allSettled([...activeCalls]);
+                    const results = await Promise.allSettled([...detachedHandles].map((handle) => Promise.resolve().then(async () => { await (handle.dispose ? handle.dispose() : handle.closed ?? handle.exit); })));
+                    for (const result of results)
+                        if (result.status === "rejected")
+                            failures.push(result.reason);
+                }
+                finally {
+                    clearInterval(escalation);
+                }
+                if (failures.length === 1)
+                    throw failures[0];
+                if (failures.length > 1)
+                    throw new AggregateError(failures, "Failed to dispose execution world and detached process groups.");
+            })();
+            return disposal;
+        },
+    };
+}
+async function disposeOwnedProviders(parts) {
+    const results = await Promise.allSettled([
+        Promise.resolve().then(() => parts.codeRuntime.dispose?.()),
+        Promise.resolve().then(() => parts.backgroundTasks.dispose()),
+    ]);
+    const failures = results
+        .filter((result) => result.status === "rejected")
+        .map((result) => result.reason);
+    for (const error of failures)
+        logCatch("warn", "tool.execution-world.ExecutionWorldBundle.dispose", error);
+    if (failures.length === 1)
+        throw failures[0];
+    if (failures.length > 1) {
+        throw new AggregateError(failures, "Failed to dispose execution-world providers.");
+    }
+}

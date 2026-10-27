@@ -11,6 +11,7 @@ export const DEFAULT_TERMINAL_BUFFER_ENTRIES = 5000;
  */
 export class TerminalSessionRegistry {
   #sessions = new Map();
+  #registrations = new Map();
   #disposed = false;
   #timeoutMs;
   #maxBufferEntries;
@@ -52,19 +53,29 @@ export class TerminalSessionRegistry {
       return null;
     }
 
-    const prior = this.#sessions.get(key);
-    if (prior) this.#stop(key, prior);
-
-    const session = {
-      pty,
-      ws: ws ?? null,
-      buffer: [],
-      timeoutId: null,
-      projectPath,
-      sessionId,
-    };
-    this.#sessions.set(key, session);
-    return this.#snapshot(key, session);
+    const registration = Symbol();
+    this.#registrations.set(key, registration);
+    try {
+      const prior = this.#sessions.get(key);
+      if (prior) this.#stop(key, prior);
+      if (this.#disposed || this.#registrations.get(key) !== registration) {
+        if (this.#sessions.get(key)?.pty !== pty) killPty(pty);
+        return null;
+      }
+      const session = {
+        pty,
+        ws: ws ?? null,
+        buffer: [],
+        timeoutId: null,
+        timeoutToken: null,
+        projectPath,
+        sessionId,
+      };
+      this.#sessions.set(key, session);
+      return this.#snapshot(key, session);
+    } finally {
+      if (this.#registrations.get(key) === registration) this.#registrations.delete(key);
+    }
   }
 
   /** Stop the current PTY before a login command replaces it. */
@@ -118,9 +129,11 @@ export class TerminalSessionRegistry {
     if (!session || session.ws !== ws) return null;
     session.ws = null;
     this.#cancelTimeout(session);
+    const timeoutToken = Symbol();
+    session.timeoutToken = timeoutToken;
     session.timeoutId = this.#setTimeout(() => {
       const timedOut = this.#current(key, pty);
-      if (!timedOut || timedOut.ws) return;
+      if (!timedOut || timedOut.ws || timedOut.timeoutToken !== timeoutToken) return;
       this.#stop(key, timedOut);
     }, this.#timeoutMs);
     return this.#snapshot(key, session);
@@ -148,6 +161,7 @@ export class TerminalSessionRegistry {
   }
 
   #cancelTimeout(session) {
+    session.timeoutToken = null;
     if (session.timeoutId === null) return;
     this.#clearTimeout(session.timeoutId);
     session.timeoutId = null;

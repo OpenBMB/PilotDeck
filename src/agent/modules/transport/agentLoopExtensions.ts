@@ -67,16 +67,14 @@ export class AgentLoopExtensionRegistry {
       }
     });
     const disposers: Array<() => void | Promise<void>> = [];
-    let disposed = false;
-    const dispose = async () => {
-      if (disposed) return;
-      disposed = true;
+    let disposal: Promise<void> | undefined;
+    const dispose = (): Promise<void> => disposal ??= Promise.resolve().then(async () => {
       const failures: unknown[] = [];
       for (const cleanup of disposers.reverse()) {
         try { await cleanup(); } catch (error) { logCaughtError("agent/modules/transport/agentLoopExtensions.AgentLoopExtensionRegistry.bindTurn.dispose:74", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: input?.turn?.sessionId, turnId: input?.turn?.turnId, runId: input?.execution?.identity?.runId, operationId: input?.execution?.identity?.operationId })); failures.push(error); }
       }
       if (failures.length) throw new AggregateError(failures, "AgentLoop extension cleanup failed.");
-    };
+    });
     let modules = Object.freeze({ ...context.modules });
     try {
       for (const { definition, value } of parsed) {

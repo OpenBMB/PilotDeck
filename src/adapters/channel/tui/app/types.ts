@@ -5,7 +5,7 @@ export type TuiConnectionMode = "remote" | "in_process";
 export type TuiMessage =
   | { role: "system"; text: string }
   | { role: "user"; text: string }
-  | { role: "assistant"; text: string; thinking?: string }
+  | { role: "assistant"; text: string; thinking?: string; blockId?: string; runId?: string; blockKind?: "text" | "thinking" }
   | { role: "tool"; text: string; ok?: boolean; toolCallId?: string; toolName?: string; lineCount?: number; resultPath?: string; fullText?: string; expanded?: boolean }
   | { role: "error"; text: string };
 
@@ -56,10 +56,15 @@ export function applyGatewayEventToTuiState(state: TuiEventReducerResult, event:
         activity: [],
         pendingPermissions: [],
       };
+    case "assistant_block":
+      return updateAssistantBlock(state, event, event.kind, true);
     case "assistant_text_delta":
+      if (event.blockId) return updateAssistantBlock(state, event, "text", false);
       return appendAssistantText(state, event.text);
     case "assistant_thinking_delta": {
-      const updated = appendAssistantThinking(state, event.text);
+      const updated = event.blockId
+        ? updateAssistantBlock(state, event, "thinking", false)
+        : appendAssistantThinking(state, event.text);
       const last = updated.messages.at(-1);
       const thinkLen = last?.role === "assistant" ? (last.thinking?.length ?? 0) : 0;
       return {
@@ -128,12 +133,31 @@ export function applyGatewayEventToTuiState(state: TuiEventReducerResult, event:
   return state;
 }
 
+function updateAssistantBlock(
+  state: TuiEventReducerResult,
+  event: { text: string; blockId?: string; runId?: string },
+  kind: "text" | "thinking",
+  final: boolean,
+): TuiEventReducerResult {
+  const index = state.messages.findIndex(message => message.role === "assistant"
+    && message.blockId === event.blockId && message.runId === event.runId && message.blockKind === kind);
+  const previous = index >= 0 ? state.messages[index] as Extract<TuiMessage, { role: "assistant" }> : undefined;
+  const value = final ? event.text : `${kind === "text" ? previous?.text ?? "" : previous?.thinking ?? ""}${event.text}`;
+  const message: Extract<TuiMessage, { role: "assistant" }> = {
+    role: "assistant", text: kind === "text" ? value : "",
+    ...(kind === "thinking" ? { thinking: value } : {}),
+    blockId: event.blockId, runId: event.runId, blockKind: kind,
+  };
+  return { ...state, messages: index < 0 ? [...state.messages, message]
+    : state.messages.map((current, ordinal) => ordinal === index ? message : current) };
+}
+
 function appendAssistantText(state: TuiEventReducerResult, text: string): TuiEventReducerResult {
   if (!text) {
     return state;
   }
   const last = state.messages.at(-1);
-  if (last?.role === "assistant") {
+  if (last?.role === "assistant" && !last.blockId) {
     return {
       ...state,
       messages: [...state.messages.slice(0, -1), { role: "assistant", text: `${last.text}${text}`, thinking: last.thinking }],
@@ -150,7 +174,7 @@ function appendAssistantThinking(state: TuiEventReducerResult, text: string): Tu
     return state;
   }
   const last = state.messages.at(-1);
-  if (last?.role === "assistant") {
+  if (last?.role === "assistant" && !last.blockId) {
     return {
       ...state,
       messages: [...state.messages.slice(0, -1), { role: "assistant", text: last.text, thinking: `${last.thinking ?? ""}${text}` }],

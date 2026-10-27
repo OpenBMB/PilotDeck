@@ -24,6 +24,7 @@ test("sidecar capabilities do not advertise unsupported stream resume", async ()
     throw new Error("capabilities handshake must not start an execution");
   };
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.end(`${JSON.stringify({
     kind: "request",
     messageId: "capabilities-1",
@@ -263,6 +264,7 @@ test("sidecar resume replays a pending module call and fences a stale host respo
   const server = new AgentLoopSidecarServer(factory, { capabilities, uuid: sequentialIds() });
   const servingFirst = server.serve(firstInput, firstOutput);
   firstInput.write(`${JSON.stringify({ kind: "request", messageId: "pending-hello-a", method: "hello", payload: {} })}\n`);
+  firstInput.write(`${JSON.stringify({ kind: "request", messageId: "pending-capabilities-a", method: "capabilities", payload: {} })}\n`);
   firstInput.write(`${JSON.stringify({
     kind: "request",
     messageId: "pending-execute",
@@ -381,6 +383,7 @@ test("sidecar status returns the live snapshot of an accepted execution", async 
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({
     kind: "request",
     messageId: "execute-status",
@@ -463,7 +466,9 @@ test("sidecar server round-trips host module calls and emits one terminal event"
   });
   const server = new AgentLoopSidecarServer(factory, { moduleId: "test-sidecar" });
   const serving = server.serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({ kind: "request", messageId: "hello-1", method: "hello", payload: {} })}\n`);
+  input.write(`${JSON.stringify({ kind: "request", messageId: "capabilities-after-hello", method: "capabilities", payload: {} })}\n`);
   input.write(`${JSON.stringify({
     kind: "request",
     messageId: "execute-1",
@@ -538,6 +543,7 @@ test("default sidecar server preserves a host model preparation through AgentLoo
   });
 
   const serving = new AgentLoopSidecarServer(createSidecarExecution).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({
     kind: "request",
     messageId: "execute-model-preparation",
@@ -636,6 +642,7 @@ test("sidecar retry keeps operation identity and clears a recovered module failu
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({
     kind: "request",
     messageId: "execute-1",
@@ -716,6 +723,7 @@ test("sidecar terminal preserves the AgentLoop error instead of replacing it wit
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({ kind: "request", messageId: "execute-1", method: "execute", runId: "run-1", operationId: "op-1", requestId: "request-1", payload: {} })}\n`);
   await new Promise((resolve) => setTimeout(resolve, 25));
   input.end();
@@ -747,6 +755,7 @@ for (const code of ["RESULT_UNKNOWN", "AGENT_LOOP_RESULT_UNKNOWN"]) test(`sideca
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({
     kind: "request",
     messageId: "execute-fenced",
@@ -791,6 +800,7 @@ test("sidecar does not continue after a host capability result_unknown response"
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   output.on("data", () => {
     const call = lines.find((message) => message.kind === "request" && message.method === "module_call");
     if (!call || lines.some((message) => message.inReplyTo === call.messageId)) return;
@@ -847,6 +857,7 @@ test("sidecar preserves a terminal host capability failure without another model
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   output.on("data", () => {
     const call = lines.find((message) => message.kind === "request" && message.method === "module_call");
     if (!call || lines.some((message) => message.inReplyTo === call.messageId)) return;
@@ -916,6 +927,7 @@ test("sidecar abort releases a pending module call", async () => {
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({ kind: "request", messageId: "execute-1", method: "execute", runId: "run-1", operationId: "op-1", requestId: "request-1", payload: {} })}\n`);
   await serving;
   const terminal = lines.find((message) => message.kind === "event" && message.final === true);
@@ -972,6 +984,7 @@ test("sidecar classifies a matching host timeout cancel as result_unknown", asyn
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({
     kind: "request",
     messageId: "execute-timeout",
@@ -1064,6 +1077,7 @@ test("sidecar fences stale cancel and duplicate execute against the active opera
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({
     kind: "request",
     messageId: "execute-1",
@@ -1123,6 +1137,7 @@ test("sidecar maps max_turns to a failed protocol outcome with the original resu
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({ kind: "request", messageId: "execute-1", method: "execute", runId: "run-1", operationId: "op-1", requestId: "request-1", payload: {} })}\n`);
   await new Promise((resolve) => setTimeout(resolve, 10));
   input.end();
@@ -1176,6 +1191,7 @@ test("sidecar supplies the canonical max_turns code when the result has no error
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({ kind: "request", messageId: "execute-1", method: "execute", runId: "run-1", operationId: "op-1", requestId: "request-1", payload: {} })}\n`);
   await new Promise((resolve) => setTimeout(resolve, 10));
   input.end();
@@ -1201,6 +1217,7 @@ test("sidecar rejects an execute whose deadline expires before it starts", async
     throw new Error("expired execute must not start");
   };
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.end(`${JSON.stringify({
     kind: "request",
     messageId: "expired-execute",
@@ -1241,6 +1258,7 @@ test("sidecar resolves an active deadline as result_unknown for the host operati
     input: {} as never,
   });
   const serving = new AgentLoopSidecarServer(factory).serve(input, output);
+  negotiate(input);
   input.write(`${JSON.stringify({ kind: "request", messageId: "execute-1", method: "execute", runId: "run-1", operationId: "op-1", requestId: "request-1", operationDeadline: new Date(Date.now() + 20).toISOString(), payload: {} })}\n`);
   await new Promise((resolve) => setTimeout(resolve, 50));
   input.end();
@@ -1250,3 +1268,9 @@ test("sidecar resolves an active deadline as result_unknown for the host operati
   assert.equal(terminal?.code, "DEADLINE_EXCEEDED");
   assert.deepEqual(terminal?.payload, {});
 });
+
+function negotiate(input: PassThrough): void {
+  for (const method of ["hello", "capabilities"]) {
+    input.write(`${JSON.stringify({ kind: "request", messageId: `fixture-${method}`, method, payload: {} })}\n`);
+  }
+}

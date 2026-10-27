@@ -4,7 +4,6 @@ import path from "node:path";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../protocol/types.js";
 import { contentToText, type PilotDeckToolResult } from "../protocol/result.js";
 import type { PilotDeckToolValidationIssue } from "../protocol/schema.js";
-import { isReadOnlyShellCommand } from "./bash/permissions.js";
 import type { PilotDeckCommandRunner } from "./bash/commandRunner.js";
 import { collectPythonSyntaxDiagnostics } from "./filesystem/syntaxDiagnostics.js";
 import { createNodeExecutionWorkspacePort } from "../execution-world/NodeExecutionWorkspacePort.js";
@@ -231,7 +230,7 @@ export function createExecuteCodeTool(
         tool_call_log: { type: "array" },
       },
     },
-    isReadOnly: (input) => isExecuteCodeReadOnly(input),
+    isReadOnly: () => false,
     isConcurrencySafe: () => false,
     validateInput: async (input) => validateExecuteCodeInput(input as ExecuteCodeInput),
     execute: async (input, context) => {
@@ -301,97 +300,6 @@ async function validateExecuteCodeInput(input: ExecuteCodeInput) {
     }
   }
   return issues.length === 0 ? { ok: true as const, input } : { ok: false as const, issues };
-}
-
-function isExecuteCodeReadOnly(input: ExecuteCodeInput): boolean {
-  const code = typeof input?.code === "string" ? input.code : undefined;
-  if (!code) {
-    return false;
-  }
-  return !containsWriteCapableHelper(code) && readOnlyBashCallsOnly(code);
-}
-
-function containsWriteCapableHelper(code: string): boolean {
-  return /\b(?:write_file|edit_file)\s*\(/u.test(stripPythonCommentsAndStrings(code));
-}
-
-function readOnlyBashCallsOnly(code: string): boolean {
-  const searchable = stripPythonCommentsAndStrings(code);
-  const bashCallPattern = /\bbash\s*\(/gu;
-  let match: RegExpExecArray | null;
-  while ((match = bashCallPattern.exec(searchable)) !== null) {
-    const command = readFirstPythonStringArgument(code, bashCallPattern.lastIndex);
-    if (!command || !isReadOnlyShellCommand(command)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function readFirstPythonStringArgument(code: string, offset: number): string | undefined {
-  let index = offset;
-  while (index < code.length && /\s/u.test(code[index]!)) index += 1;
-  const quote = code[index];
-  if (quote !== '"' && quote !== "'") return undefined;
-  const isTriple = code.slice(index, index + 3) === quote.repeat(3);
-  const delimiterLength = isTriple ? 3 : 1;
-  index += delimiterLength;
-  let value = "";
-  while (index < code.length) {
-    if (code[index] === "\\") {
-      const escaped = code[index + 1];
-      if (escaped === undefined) return undefined;
-      value += escaped === "n" ? "\n" : escaped === "t" ? "\t" : escaped;
-      index += 2;
-      continue;
-    }
-    if (code.slice(index, index + delimiterLength) === quote.repeat(delimiterLength)) {
-      return value;
-    }
-    value += code[index]!;
-    index += 1;
-  }
-  return undefined;
-}
-
-function stripPythonCommentsAndStrings(code: string): string {
-  let output = "";
-  let index = 0;
-  while (index < code.length) {
-    const char = code[index]!;
-    if (char === "#") {
-      while (index < code.length && code[index] !== "\n") {
-        output += " ";
-        index += 1;
-      }
-      continue;
-    }
-    if (char === '"' || char === "'") {
-      const quote = char;
-      const isTriple = code.slice(index, index + 3) === quote.repeat(3);
-      const length = isTriple ? 3 : 1;
-      output += " ".repeat(length);
-      index += length;
-      while (index < code.length) {
-        if (code[index] === "\\") {
-          output += "  ";
-          index += 2;
-          continue;
-        }
-        if (code.slice(index, index + length) === quote.repeat(length)) {
-          output += " ".repeat(length);
-          index += length;
-          break;
-        }
-        output += code[index] === "\n" ? "\n" : " ";
-        index += 1;
-      }
-      continue;
-    }
-    output += char;
-    index += 1;
-  }
-  return output;
 }
 
 async function runExecuteCode(

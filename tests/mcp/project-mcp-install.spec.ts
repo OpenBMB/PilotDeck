@@ -22,6 +22,14 @@ test("packaged FunASR installation command runs the bundled Node without npm", a
     const compiled = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022}});
     const moduleFile = join(moduleDir, "projectMcpSpec.mjs");
     await writeFile(moduleFile, compiled.outputText);
+    for (const file of ["src/tool/catchLogging.ts", "src/agent/runtime/observation/RuntimeObservation.ts", "src/agent/runtime/observation/EntityTracking.ts"]) {
+      const destination = join(root, "dist", file.replace(/\.ts$/, ".js"));
+      await mkdir(join(destination, ".."), { recursive: true });
+      const dependency = await readFile(join(process.cwd(), file), "utf8");
+      await writeFile(destination, ts.transpileModule(dependency, { compilerOptions: {
+        module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022,
+      } }).outputText);
+    }
     const {getPilotDeckInstallCommand} = await import(pathToFileURL(moduleFile).href);
     delete process.env.PILOTDECK_RUNTIME_ROOT;
     assert.equal(getPilotDeckInstallCommand(), `npm --prefix "${root}" run install:asr`);

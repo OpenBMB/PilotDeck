@@ -102,7 +102,12 @@ import {
   createSkillModulePort,
   isDisabledModuleBinding,
   isExternalModuleBinding,
+  readSelectedPortAssembly,
 } from "../composition/index.js";
+import type { ModuleAssemblyRecord } from "../composition/moduleAssembly.js";
+import { combineModuleAssemblyAssociations, readModuleAssemblyAssociation, type ModuleAssemblyAssociation } from "./ModuleAssemblyAssociation.js";
+import { randomUUID } from "node:crypto";
+import { sessionModuleAssembly } from "../session/storage/SessionModuleAssembly.js";
 
 /**
  * The project-generation services consumed while composing one Agent session.
@@ -144,7 +149,19 @@ export type ProjectSessionPermissionRuleSet = {
   release(): void | Promise<void>;
 };
 
+export type ExtensionBindingRelease = (() => Promise<void>) & {
+  markPrepared?(): void;
+  markActive?(): void;
+  markReleasing?(): void;
+  markCleanupFailed?(error: unknown): void;
+};
+
 export type ProjectSessionRuntimeBundleResult = {
+  getModuleAssemblySnapshot(): ModuleAssemblyAssociation;
+  markExtensionActive?(): void;
+  markExtensionReleasing?(): void;
+  /** Exact selected module records retained by this session composition owner. */
+  moduleAssemblyRecords: readonly ModuleAssemblyRecord[];
   sessionExecution?: SessionExecutionHandle;
   /** Retains the exact project, plugin, MCP and permission resources used here. */
   resources: GatewaySessionResourceLeaseBundle;
@@ -170,6 +187,7 @@ export type ProjectSessionRuntimeBundleOptions = {
   runtime: ProjectSessionRuntime;
   sdkSessionConfig?: GatewaySessionSdkConfig;
   sdkSessionPlugins?: readonly PilotDeckLoadedPlugin[];
+  retainExtensionBinding?(snapshot: PluginSessionContributionSnapshot): ExtensionBindingRelease;
   sdkOutputStyleContent?: string;
   sdkMcpServers?: Readonly<Record<string, unknown>>;
   strictMcpPreparation?: SessionMcpRuntimeBundleOptions["strictPreparation"];
@@ -206,6 +224,12 @@ export type ProjectSessionRuntimeBundleOptions = {
   testOnAutomaticCompactionTrigger?: (observation: CompactionAutomaticTriggerObservation) => void;
   collectFileArtifacts: boolean;
   onDiagnostic?: (message: string, error?: unknown) => void;
+  /** @internal Test-only observation of the exact published session assembly inventory. */
+  __testObserveModuleAssemblyRecords?: (records: readonly ModuleAssemblyRecord[]) => void;
+  /** @internal Test-only capture of the original selected record before inventory publication. */
+  __testObserveSelectedModuleAssemblyRecord?: (record: ModuleAssemblyRecord) => void;
+  /** @internal Test-only notification that an unpublished session registry was disposed. */
+  __testOnSessionToolRegistryDispose?: () => void;
 };
 
 /**
@@ -217,7 +241,37 @@ export type ProjectSessionRuntimeBundleOptions = {
  * their established owners.
  */
 export class ProjectSessionRuntimeBundle {
-  constructor(private readonly options: ProjectSessionRuntimeBundleOptions) {}
+  private assemblyRecords: ModuleAssemblyRecord[] = [];
+  private nativeAssembly: ModuleAssemblyAssociation = { records: [], bindings: [] };
+  private readonly assemblySources: { getModuleAssemblySnapshot(): ModuleAssemblyAssociation }[] = [];
+  private readonly assemblyOwner: ModuleAssemblyRecord;
+  private readonly assemblyOwnership = new WeakMap<ModuleAssemblyRecord, NonNullable<ModuleAssemblyAssociation["ownership"]>[number]>();
+  private assemblyRetired = false;
+
+  constructor(private readonly options: ProjectSessionRuntimeBundleOptions) {
+    this.assemblyOwner = sessionModuleAssembly({ moduleId: "ProjectSessionRuntimeBundle",
+      scope: { kind: "session", id: JSON.stringify([options.runtime.projectRoot, options.context.sessionKey, randomUUID()]) },
+      implementationId: "ProjectSessionRuntimeBundle", owner: "ProjectSessionFactory", port: this, requiredMethods: ["compose"],
+      state: [], entities: [], lifecycle: { activate: "Original session composition acquires existing leases.",
+        ready: "Original preparation returns selected dependencies.", stopAccepting: "Original Handle admission cutoff.",
+        drain: "Original session resource lease bundle.", dispose: "Original Handle and resource cleanup only.",
+        rollback: "Original preparation rollback; failed cleanup retains selected producer snapshots." } });
+  }
+
+  getModuleAssemblySnapshot(externalRecords: readonly ModuleAssemblyRecord[] = []): ModuleAssemblyAssociation {
+    if (this.assemblyRetired) return { records: [], bindings: [] };
+    const selected = combineModuleAssemblyAssociations([{ records: this.assemblyRecords, bindings: [] }, this.nativeAssembly,
+      ...this.assemblySources.map(source => source.getModuleAssemblySnapshot())]);
+    const members = selected.records.filter(record => !externalRecords.includes(record)
+      && !selected.ownership?.some(relation => relation.member === record));
+    const ownership = members.map(member => {
+      let relation = this.assemblyOwnership.get(member);
+      if (!relation) { relation = Object.freeze({ owner: this.assemblyOwner, member }); this.assemblyOwnership.set(member, relation); }
+      return relation;
+    });
+    return combineModuleAssemblyAssociations([{ records: [this.assemblyOwner], bindings: [{ value: this, record: this.assemblyOwner }] },
+      selected, { records: [], bindings: [], ownership }]);
+  }
 
   async compose(): Promise<ProjectSessionRuntimeBundleResult> {
     return this.options.entityObservation
@@ -226,8 +280,11 @@ export class ProjectSessionRuntimeBundle {
 
   private async composeObserved(): Promise<ProjectSessionRuntimeBundleResult> {
     const { context, runtime } = this.options;
-    const resources = new GatewaySessionResourceLeaseBundle();
-    resources.add("project runtime lease", this.options.acquireRuntimeLease());
+    let releaseBinding: ExtensionBindingRelease | undefined;
+    const resources = new GatewaySessionResourceLeaseBundle(error => releaseBinding?.markCleanupFailed?.(error));
+    const moduleAssemblyRecords = this.assemblyRecords;
+    const getModuleAssemblySnapshot = () => this.getModuleAssemblySnapshot();
+    resources.add("project runtime lease", this.options.acquireRuntimeLease(), { requiresConfirmedCleanup: true });
     try {
       const permissionRuleSet = this.options.acquirePermissionRuleSet();
       resources.add("permission rule-set lease", async () => permissionRuleSet.release());
@@ -259,12 +316,20 @@ export class ProjectSessionRuntimeBundle {
 
       await runtime.pluginRuntime.refresh();
       const extensionLease = runtime.pluginRuntime.acquireSessionContributions(this.options.sdkSessionPlugins);
-      resources.add("plugin contribution lease", extensionLease.release);
+      resources.add("plugin contribution lease", async () => {
+        await extensionLease.release();
+        await releaseBinding?.();
+      }, { requiresConfirmedCleanup: true });
       const skillBinding = runtime.snapshot.config.modules?.skills;
       const skillsDisabled = isDisabledModuleBinding(skillBinding);
       const externalSkillPort = isExternalModuleBinding(skillBinding)
-        ? createSkillModulePort(skillBinding)
+        ? createSkillModulePort(skillBinding, { scope: { kind: "session", id: context.sessionKey } })
         : undefined;
+      if (externalSkillPort && !readSelectedPortAssembly(externalSkillPort)) {
+        throw new Error("Selected Skill discovery port did not retain its assembly metadata.");
+      }
+      const selectedSkillAssembly = externalSkillPort && readSelectedPortAssembly(externalSkillPort);
+      if (selectedSkillAssembly) moduleAssemblyRecords.push(selectedSkillAssembly.record);
       const selectedContributions = externalSkillPort
         ? await replaceSkillContributions(
             extensionLease.contributions,
@@ -274,6 +339,7 @@ export class ProjectSessionRuntimeBundle {
           ? await replaceSkillContributions(extensionLease.contributions, [])
         : extensionLease.contributions;
       const contributions = filterSessionSkills(selectedContributions, this.options.sdkSessionConfig?.skills);
+      releaseBinding = this.options.retainExtensionBinding?.(contributions);
       const extension = new PluginRuntimeExtensionResolver(contributions);
       const inputProcessor = new InputProcessor({ extension });
       const routerRegistration = runtime.routerSessionCustomRouters.register(
@@ -285,7 +351,8 @@ export class ProjectSessionRuntimeBundle {
       const sessionToolComposition = await new SessionToolCompositionBundle({
         sessionKey: context.sessionKey,
         ...(sessionExecution ? { sessionExecutionWorld: executionWorld } : {}),
-        composeMcpTools: () => new SessionMcpRuntimeBundle({
+        composeMcpTools: () => {
+          const bundle = new SessionMcpRuntimeBundle({
           strictPreparation: this.options.strictMcpPreparation,
           networkFetch: executionWorld.network?.fetch,
           sessionKey: context.sessionKey,
@@ -303,7 +370,10 @@ export class ProjectSessionRuntimeBundle {
             storageRoot: sessionExecution?.handle.hostStorageRoot,
           }),
           onDiagnostic: (message, error) => this.options.onDiagnostic?.(message, error),
-        }).compose(),
+          });
+          this.assemblySources.push(bundle);
+          return bundle.compose();
+        },
         extension,
         availability: { cwd: runtime.projectRoot, env: this.options.env },
         excludeTools: this.options.sessionOverride?.excludeTools,
@@ -311,6 +381,13 @@ export class ProjectSessionRuntimeBundle {
         alwaysOnToolNames: this.options.alwaysOnToolNames,
       }).compose();
       const sessionTools = sessionToolComposition.registry;
+      let toolsTransferred = false;
+      resources.add("unpublished session tool registry", async () => {
+        if (!toolsTransferred) {
+          sessionTools.dispose();
+          this.options.__testOnSessionToolRegistryDispose?.();
+        }
+      });
       if (skillsDisabled && sessionTools.has("read_skill")) {
         sessionTools.unregister("read_skill");
       }
@@ -333,7 +410,14 @@ export class ProjectSessionRuntimeBundle {
       }
       const knowledgeBinding = runtime.snapshot.config.modules?.knowledge;
       if (isExternalModuleBinding(knowledgeBinding)) {
-        for (const tool of await createKnowledgeAgentTools(knowledgeBinding)) {
+        const knowledgeTools = await createKnowledgeAgentTools(knowledgeBinding, {
+          scope: { kind: "session", id: context.sessionKey },
+        });
+        if (knowledgeTools.selection) {
+          this.options.__testObserveSelectedModuleAssemblyRecord?.(knowledgeTools.selection.record);
+          moduleAssemblyRecords.push(knowledgeTools.selection.record);
+        }
+        for (const tool of knowledgeTools) {
           if (sessionTools.has(tool.name)) throw new Error(`${tool.name} is already owned by this session.`);
           sessionTools.register(tool);
         }
@@ -350,7 +434,15 @@ export class ProjectSessionRuntimeBundle {
         }
         sessionTools.register(tool);
       }
-      const externalTools = createRuntimeModulePorts({ tools: runtime.snapshot.config.modules?.tools }, context.sessionKey).tools?.list() ?? [];
+      const descriptorTools = createRuntimeModulePorts({ tools: runtime.snapshot.config.modules?.tools }, context.sessionKey, {
+        scope: { kind: "operation", id: `${context.sessionKey}:tool-descriptors` },
+      }).tools;
+      if (descriptorTools && !readSelectedPortAssembly(descriptorTools)) {
+        throw new Error("Selected descriptor-only tools port did not retain its assembly metadata.");
+      }
+      const selectedDescriptorAssembly = descriptorTools && readSelectedPortAssembly(descriptorTools);
+      if (selectedDescriptorAssembly) moduleAssemblyRecords.push(selectedDescriptorAssembly.record);
+      const externalTools = descriptorTools?.list() ?? [];
       const policyBlockedTools = blockedToolNames({
         organization: this.options.organizationToolPolicy,
         managed: this.options.sdkSessionConfig?.managedTools,
@@ -551,6 +643,8 @@ export class ProjectSessionRuntimeBundle {
         storage: ReturnType<typeof createAgentProjectSessionStorage>,
         entries: readonly AgentTranscriptEntry[] = [],
       ) => {
+        const producerAssembly = readModuleAssemblyAssociation(storage);
+        if (producerAssembly) this.nativeAssembly = combineModuleAssemblyAssociations([this.nativeAssembly, producerAssembly]);
         const agentModel = runtime.snapshot.config.agent.model;
         const caps = runtime.model.getCapabilities(agentModel.provider, agentModel.model);
         const compactionModelBinding = createSessionCompactionModelBinding();
@@ -676,6 +770,8 @@ export class ProjectSessionRuntimeBundle {
           storage,
           planStorage: executionWorld.planStorage,
         }).compose();
+        this.nativeAssembly = combineModuleAssemblyAssociations([this.nativeAssembly, planTodo.moduleAssembly]);
+        this.options.__testObserveModuleAssemblyRecords?.(getModuleAssemblySnapshot().records);
         const goal = new SessionGoalBundle({
           observation: this.options.entityObservation,
           sessionKey: context.sessionKey,
@@ -753,7 +849,15 @@ export class ProjectSessionRuntimeBundle {
       this.options.strictMcpPreparation?.onPermissionReady?.({
         available: sessionInteraction.hasGatewayPermissionAnswerer && agentConfig.permissionContext?.canPrompt === true,
       });
+      const publishedModuleAssemblyRecords = getModuleAssemblySnapshot().records;
+      this.options.__testObserveModuleAssemblyRecords?.(publishedModuleAssemblyRecords);
+      toolsTransferred = true;
+      releaseBinding?.markPrepared?.();
       return {
+        markExtensionActive: () => releaseBinding?.markActive?.(),
+        markExtensionReleasing: () => releaseBinding?.markReleasing?.(),
+        getModuleAssemblySnapshot,
+        get moduleAssemblyRecords() { return getModuleAssemblySnapshot().records; },
         ...(sessionExecution ? { sessionExecution: sessionExecution.handle } : {}),
         resources,
         permissionRules: permissionRuleSet.rules,
@@ -768,12 +872,10 @@ export class ProjectSessionRuntimeBundle {
       };
     } catch (error) {
       logCaughtError("cli/ProjectSessionRuntimeBundle.ProjectSessionRuntimeBundle.compose:716", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: context?.sessionKey }));
-      try { await resources.release(); }
+      try { await resources.release(); this.assemblyRetired = true; }
       catch (cleanupError) {
         logCaughtError("cli.projectSession.rollback", cleanupError, "warn", { sessionId: context.sessionKey });
-        if (this.options.strictMcpPreparation) {
-          throw Object.assign(new AggregateError([error, cleanupError], "Session preparation rollback could not be confirmed.", { cause: error }), { code: "result_unknown" });
-        }
+        throw Object.assign(new AggregateError([error, cleanupError], "Session preparation rollback could not be confirmed.", { cause: error }), { code: "result_unknown" });
       }
       throw error;
     }

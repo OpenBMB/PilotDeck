@@ -17,6 +17,7 @@ import { commitTranscript } from "../../src/agent/runtime/context/CommitReceipt.
 import { commitLoopPluginStateHistory, readLoopPluginStateHistory } from "../../src/session/plugins/LoopPluginStateHistory.js";
 import { createAgentSession } from "../../src/agent/session/createAgentSession.js";
 import { createDefaultPermissionContext } from "../../src/permission/index.js";
+import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 
 const recovery: NonNullable<ProjectSessionForkResult["recovery"]> = {
   history: { status: "restored", entryId: "confirmed-entry", sequence: 3 },
@@ -154,7 +155,7 @@ test("native middle-history fork restores the matching earlier plugin snapshot a
           config: { provider: "fixture", model: "fixture", cwd: root, permissionMode: "default",
             permissionContext: createDefaultPermissionContext({ cwd: root, canPrompt: false }) },
           dependencies: { router: {} as never,
-            tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never } },
+            tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never } },
           agentLoopFactory(input) {
             restoredInput = input.pluginState;
             return { snapshotFileState: () => ({}), async *run() { return assert.fail("restore must not replay an effect"); } };

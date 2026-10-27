@@ -20,9 +20,10 @@ import { createTelemetryCollector } from "../telemetry/index.js";
 import {
   createProjectSessionDataPlane,
   createProjectSessionSearchPort,
-  createProjectSessionTranscriptReader,
+  createProjectSessionReadSideBundle,
 } from "../session/index.js";
 import { ProjectAutomationBundle } from "./ProjectAutomationBundle.js";
+import { collectModuleAssemblyAssociations } from "./ModuleAssemblyAssociation.js";
 import { PilotDeckServerShutdownBundle } from "./PilotDeckServerShutdownBundle.js";
 import { PilotDeckServerBootstrapBundle } from "./PilotDeckServerBootstrapBundle.js";
 import { ChannelAdapterBundle } from "./ChannelAdapterBundle.js";
@@ -64,10 +65,13 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       observation: new RuntimeObservation({ projectId: projectRoot }, entityStore) });
     const sessionCatalog = sessionDataPlane.catalog;
     const sessionSearch = sessionDataPlane.search;
-    const sessionTranscriptReader = createProjectSessionTranscriptReader({
+    const readSide = createProjectSessionReadSideBundle({
       storageProvider: sessionDataPlane.persistence,
+      sessionCatalog,
     });
+    const sessionTranscriptReader = readSide.transcriptReader;
     const automation = new ProjectAutomationBundle({
+      moduleAssembly: collectModuleAssemblyAssociations([sessionDataPlane, readSide, sessionDataPlane.persistence, sessionCatalog, sessionTranscriptReader]),
       config: snapshot.config,
       pilotHome,
       telemetry,
@@ -114,7 +118,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const initialAutomation = automation.getInitialGatewayOptions();
 
     const {
-      gateway, configStore, dispose: disposeGateway, ready: gatewayReady,
+      gateway, configStore, dispose: disposeGateway, ready: gatewayReady, getRootModuleAssemblySnapshot,
       bindServer, isProjectBusy, updateSubsystems, getPublicHostCapabilities, getPublicApprovals,
     } = createLocalGateway({
       projectRoot,
@@ -133,11 +137,19 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const abortKnowledgeStartup = () => knowledgeAbort.abort();
     process.once('SIGINT', abortKnowledgeStartup);
     process.once('SIGTERM', abortKnowledgeStartup);
+    let stopReloads: () => Promise<void> = async () => {};
     const disposeWithKnowledge = async () => {
-      try { await disposeGateway(); } finally { await knowledge?.stop(); }
+      process.removeListener('SIGINT', abortKnowledgeStartup);
+      process.removeListener('SIGTERM', abortKnowledgeStartup);
+      await withMainCleanup(() => stopReloads(), async () => {
+        await withMainCleanup(() => disposeGateway(), () => knowledge?.stop());
+      });
     };
     const bootstrap = new PilotDeckServerBootstrapBundle({
-      automation,
+      automation: {
+        start: () => automation.start(),
+        stop: () => withMainCleanup(() => stopReloads(), () => automation.stop()),
+      },
       disposeGateway: disposeWithKnowledge,
       telemetry,
       warn: (message, error) => console.warn(message, String(error)),
@@ -153,19 +165,24 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       } else {
         await gatewayReady;
       }
+      knowledgeAbort.signal.throwIfAborted();
       automation.attach({
+        moduleAssembly: getRootModuleAssemblySnapshot(),
         agentGateway: gateway,
         isProjectBusy,
         updateSubsystems,
       });
       await bootstrap.startAutomation();
+      knowledgeAbort.signal.throwIfAborted();
     });
 
     // --- Subsystem hot-reload on config change ---
 
     let reloadChain = Promise.resolve();
+    let reloadsClosed = false;
 
-    configStore.subscribe((event) => {
+    const unsubscribeReload = configStore.subscribe((event) => {
+      if (reloadsClosed) return;
       if (event.changedPaths.some((p) => p.startsWith("telemetry.") || p === "telemetry")) {
         telemetry.setEnabled(event.nextSnapshot.config.telemetry?.enabled ?? false);
       }
@@ -177,7 +194,12 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
 
       if (proxyChanged) {
         const proxyConfig = event.nextSnapshot.config.proxy;
-        void reinstallGlobalProxy(proxyConfig?.url, proxyConfig?.noProxy);
+        reloadChain = reloadChain
+          .then(() => reinstallGlobalProxy(proxyConfig?.url, proxyConfig?.noProxy))
+          .then(() => undefined)
+          .catch((error) => {
+            logCaughtError("cli/pilotdeck.main.proxy_reload", error, () => "warn", {});
+          });
       }
 
       if (adapterChanged) {
@@ -196,6 +218,13 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
           { logCaughtError("cli/pilotdeck.main:169", err, () => err instanceof Error && (err.name === "AbortError" || err.name === "SidecarAbortError") ? "debug" : "warn", {}); return undefined; },
         );
     });
+    let reloadDrain: Promise<void> | undefined;
+    stopReloads = () => {
+      if (reloadDrain) return reloadDrain;
+      reloadsClosed = true;
+      reloadDrain = withMainCleanup(() => unsubscribeReload(), () => reloadChain);
+      return reloadDrain;
+    };
 
     async function handleSubsystemReload(
       aoChanged: boolean,
@@ -239,6 +268,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       const host = readStringFlag(argv, "--host") ?? env.PILOTDECK_GATEWAY_HOST;
       const allowRemoteHost = env.PILOTDECK_GATEWAY_ALLOW_REMOTE === "1";
       const startupChannels = await channelAdapters.createStartupAdapters(snapshot.config);
+      knowledgeAbort.signal.throwIfAborted();
       const nextServer = await startPilotDeckServer({
         entityObservationSink: entityStore, projectId: projectRoot,
         publicHostCapabilities: (principal) => getPublicHostCapabilities(principal),
@@ -257,24 +287,31 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         pilotHome,
         sessionSearch,
       });
-      serverRef = nextServer;
-      (
-        gateway as {
-          setPrepareWeixinLogin?: (
-            handler: () => Promise<{ requested: boolean; requestedAt: string; reason?: "unsupported" }>
-          ) => void;
-        }
-      ).setPrepareWeixinLogin?.(async () => {
-        const requestedAt = new Date().toISOString();
-        if (!serverRef) {
-          return { requested: false, requestedAt, reason: "unsupported" };
-        }
-        await hotStartWeixinChannel();
-        return { requested: true, requestedAt };
-      });
-      bindServer(nextServer);
-      deferredBroadcast = (name, payload) => nextServer.broadcastNotification(name, payload);
-      return nextServer;
+      try {
+        knowledgeAbort.signal.throwIfAborted();
+        serverRef = nextServer;
+        (
+          gateway as {
+            setPrepareWeixinLogin?: (
+              handler: () => Promise<{ requested: boolean; requestedAt: string; reason?: "unsupported" }>
+            ) => void;
+          }
+        ).setPrepareWeixinLogin?.(async () => {
+          const requestedAt = new Date().toISOString();
+          if (!serverRef) {
+            return { requested: false, requestedAt, reason: "unsupported" };
+          }
+          await hotStartWeixinChannel();
+          return { requested: true, requestedAt };
+        });
+        bindServer(nextServer);
+        knowledgeAbort.signal.throwIfAborted();
+        deferredBroadcast = (name, payload) => nextServer.broadcastNotification(name, payload);
+        return nextServer;
+      } catch (error) {
+        serverRef = undefined;
+        return await withMainCleanup(() => { throw error; }, () => nextServer.close());
+      }
     });
     console.log(`PilotDeck server listening: ${server.url}`);
     console.log(`WebSocket: ${server.wsUrl}`);
@@ -290,7 +327,9 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       log: (message) => console.log(message),
     });
     bootstrap.commit();
-    const shutdownAndExit = createShutdownAndExit(() => shutdown.stop(), (exitCode) => process.exit(exitCode));
+    const shutdownAndExit = createShutdownAndExit(async () => {
+      await withMainCleanup(() => stopReloads(), () => shutdown.stop());
+    }, (exitCode) => process.exit(exitCode));
     process.on("uncaughtException", (error) => {
       telemetry.trackError(error, { module: "runtime", metadata: { source: "uncaughtException" } });
       void shutdownAndExit(1);
@@ -354,15 +393,23 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const gatewayPort = snapshot.config.gateway?.port ?? 18789;
     const probeUrl = `http://127.0.0.1:${gatewayPort}`;
     const fallbackGateway = createFallbackGateway();
+    let localRoot: ReturnType<typeof createLocalGateway> | undefined;
+    let cleanupFailed = false;
     try {
-      const { gateway: local } = createLocalGateway({ projectRoot: process.cwd() });
-      await new TuiChannel({
-        projectKey: process.cwd(),
-        cwd: process.cwd(),
-        model: "PilotDeck",
-        probe: { url: probeUrl },
-      }).start({ gateway: local });
+      await withMainCleanup(async () => {
+        localRoot = createLocalGateway({ projectRoot: process.cwd() });
+        await new TuiChannel({
+          projectKey: process.cwd(),
+          cwd: process.cwd(),
+          model: "PilotDeck",
+          probe: { url: probeUrl },
+        }).start({ gateway: localRoot.gateway });
+      }, async () => {
+        try { await localRoot?.dispose(); }
+        catch (error) { cleanupFailed = true; throw error; }
+      });
     } catch (error) {
+      if (cleanupFailed) throw error;
       logCaughtError("cli/pilotdeck.main:340", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", {});
       await new TuiChannel({
         projectKey: process.cwd(),
@@ -374,8 +421,29 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
 
-  const { gateway: fallbackGateway } = createLocalGateway({ projectRoot: process.cwd() });
-  await new CliChannel({ argv }).start({ gateway: fallbackGateway });
+  const localRoot = createLocalGateway({ projectRoot: process.cwd() });
+  await withMainCleanup(
+    () => new CliChannel({ argv }).start({ gateway: localRoot.gateway }),
+    () => localRoot.dispose(),
+  );
+}
+
+async function withMainCleanup<T>(operation: () => T | Promise<T>, cleanup: () => void | Promise<void>): Promise<T> {
+  let failed = false;
+  let primary: unknown;
+  try {
+    return await operation();
+  } catch (error) {
+    failed = true;
+    primary = error;
+    throw error;
+  } finally {
+    try { await cleanup(); }
+    catch (error) {
+      if (failed) throw new AggregateError([primary, error], "PilotDeck operation and cleanup failed.", { cause: primary });
+      throw error;
+    }
+  }
 }
 
 async function handleUpdateCommand(argv: string[]): Promise<void> {

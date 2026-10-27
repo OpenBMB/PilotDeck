@@ -128,7 +128,7 @@ test("each retry attempt gets its own audit record", async () => {
     invocation: invocation(sink),
     fetch: async () => {
       fetchCalls += 1;
-      if (fetchCalls === 1) throw new Error("fetch failed");
+      if (fetchCalls === 1) throw Object.assign(new Error("connect failed before send"), { code: "ECONNREFUSED" });
       return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" } }] }), { status: 200 });
     },
   });
@@ -193,7 +193,7 @@ test("streamModel records an incomplete provider stream before returning its err
   assert.equal(appended[0]?.responseComplete, false);
 });
 
-test("streamModel audits an incomplete stream retry as separate attempts", async () => {
+test("streamModel audits an incomplete stream once without resending an unknown result", async () => {
   const retryConfig = parseModelConfig({
     providers: {
       test: {
@@ -227,12 +227,12 @@ test("streamModel audits an incomplete stream retry as separate attempts", async
     events.push(event);
   }
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(fetchCalls, 2);
-  assert.deepEqual(staged.map((record) => record.attempt), [1, 2]);
-  assert.deepEqual(appended.map((record) => record.outcome), ["incomplete", "success"]);
+  assert.equal(fetchCalls, 1);
+  assert.deepEqual(staged.map((record) => record.attempt), [1]);
+  assert.deepEqual(appended.map((record) => record.outcome), ["incomplete"]);
   assert.equal(appended[0]?.responseComplete, false);
-  assert.equal(appended[1]?.responseComplete, true);
-  assert.equal(events.some((event) => event.type === "text_delta" && event.text === "ok"), true);
+  assert.equal(events.some((event) => event.type === "text_delta" && event.text === "partial"), true);
+  assert.equal(events.some((event) => event.type === "error"), true);
 });
 
 test("complete preserves subagent invocation provenance in the audit record", async () => {
@@ -262,9 +262,9 @@ test("complete preserves subagent invocation provenance in the audit record", as
 });
 
 test("invocation audit finalization failures are visible without changing the provider result", async () => {
-  const errors: unknown[][] = [];
-  const originalError = console.error;
-  console.error = (...args: unknown[]) => { errors.push(args); };
+  const errors: string[] = [];
+  const originalWrite = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { errors.push(chunk); return true; }) as typeof process.stderr.write;
   try {
     const result = await complete(request, config, {
       invocation: invocation({
@@ -277,11 +277,15 @@ test("invocation audit finalization failures are visible without changing the pr
     assert.equal(result.content[0]?.type, "text");
     assert.equal(result.content[0]?.text, "ok");
     assert.equal(errors.length, 1);
-    assert.match(String(errors[0]?.[0]), /failed to persist model invocation audit/);
-    assert.match(String(errors[0]?.[0]), /requestLogId=/);
-    assert.equal(errors[0]?.some((value) => String(value).includes("audit append failed")), true);
+    const row = JSON.parse(errors[0]!);
+    assert.equal(row.operation, "model.invocation_audit.append");
+    assert.equal(row.level, "error");
+    assert.equal(row.invocationId, invocation({ stage() {}, async append() {} }).context.logicalCallId);
+    assert.equal(row.sessionId, "session");
+    assert.equal(row.error.name, "Error");
+    assert.equal(errors[0]!.includes("audit append failed"), false);
   } finally {
-    console.error = originalError;
+    process.stderr.write = originalWrite;
   }
 });
 

@@ -31,7 +31,7 @@ router.get('/:projectName/staffdeck-binding', async (req, res) => {
     const root = await registeredProjectDirectory(req.params.projectName);
     if (!root) return res.status(404).json(bindingFailure('PROJECT_NOT_FOUND', 'Project not found'));
     return res.json(await refreshProjectBinding(root, {
-      activate: async () => { await (await getPilotDeckGateway()).reloadExtensions({ projectKey: root }); },
+      activate: async () => { return (await getPilotDeckGateway()).reloadExtensions({ projectKey: root }); },
     }));
   } catch (error) { return res.status(error?.status || 503).json(bindingFailure(error?.code || 'PROJECT_BINDING_UNAVAILABLE', 'Cannot read StaffDeck binding')); }
 });
@@ -43,7 +43,7 @@ router.post('/:projectName/staffdeck-binding/ensure', async (req, res) => {
     const root = await registeredProjectDirectory(req.params.projectName);
     if (!root) return res.status(404).json(bindingFailure('PROJECT_NOT_FOUND', 'Project not found'));
     const binding = await ensureProjectBinding(root, {
-      activate: async () => { await (await getPilotDeckGateway()).reloadExtensions({ projectKey: root }); } });
+      activate: async () => { return (await getPilotDeckGateway()).reloadExtensions({ projectKey: root }); } });
     return res.json(binding);
   } catch (error) { return res.status(error?.status || 503).json(bindingFailure(error?.code || 'PROJECT_BINDING_UNAVAILABLE', 'Cannot initialize StaffDeck binding')); }
 });
@@ -443,9 +443,6 @@ router.post('/create-workspace', async (req, res) => {
 
     // Handle new workspace creation
     if (workspaceType === 'new') {
-      // Create the directory if it doesn't exist
-      await fs.mkdir(absolutePath, { recursive: true });
-
       // If GitHub URL is provided, clone the repository
       if (githubUrl) {
         let githubToken = null;
@@ -455,14 +452,14 @@ router.post('/create-workspace', async (req, res) => {
           // Fetch token from database
           const token = await getGithubTokenById(githubTokenId, req.user.id);
           if (!token) {
-            // Clean up created directory
-            await fs.rm(absolutePath, { recursive: true, force: true });
             return res.status(404).json({ error: 'GitHub token not found' });
           }
           githubToken = token.github_token;
         } else if (newGithubToken) {
           githubToken = newGithubToken;
         }
+
+        await fs.mkdir(absolutePath, { recursive: true });
 
         // Extract repo name from URL for the clone destination
         const normalizedUrl = githubUrl.replace(/\/+$/, '').replace(/\.git$/, '');
@@ -510,6 +507,7 @@ router.post('/create-workspace', async (req, res) => {
       }
 
       // Add the new workspace to the project list (no clone)
+      await fs.mkdir(absolutePath, { recursive: true });
       const project = await addProjectManually(absolutePath);
 
       return res.json({
@@ -581,13 +579,10 @@ router.get('/clone-progress', async (req, res) => {
 
     const absolutePath = validation.resolvedPath;
 
-    await fs.mkdir(absolutePath, { recursive: true });
-
     let githubToken = null;
     if (githubTokenId) {
       const token = await getGithubTokenById(parseInt(githubTokenId), req.user.id);
       if (!token) {
-        await fs.rm(absolutePath, { recursive: true, force: true });
         sendEvent('error', { message: 'GitHub token not found' });
         res.end();
         return;
@@ -596,6 +591,8 @@ router.get('/clone-progress', async (req, res) => {
     } else if (newGithubToken) {
       githubToken = newGithubToken;
     }
+
+    await fs.mkdir(absolutePath, { recursive: true });
 
     const normalizedUrl = githubUrl.replace(/\/+$/, '').replace(/\.git$/, '');
     const repoName = normalizedUrl.split('/').pop() || 'repository';
@@ -770,7 +767,6 @@ export function cloneGitHubRepository(githubUrl, destinationPath, githubToken = 
       if (settled) return;
       forceKillTimer = setTimeout(() => {
         gitProcess.kill('SIGKILL');
-        finish(terminationError);
       }, 5_000);
       forceKillTimer.unref?.();
     };
@@ -810,6 +806,10 @@ export function cloneGitHubRepository(githubUrl, destinationPath, githubToken = 
     });
 
     gitProcess.on('error', (error) => {
+      if (terminationError) {
+        logUiServerCatch('projects:clone-termination', error);
+        return;
+      }
       if (error.code === 'ENOENT') {
         finish(new Error('Git is not installed or not in PATH'));
       } else {

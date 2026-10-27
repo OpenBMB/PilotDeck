@@ -5,7 +5,7 @@ import {
   type CanonicalModelError,
   type CanonicalModelEvent,
 } from "../../model/index.js";
-import { contentToText } from "../../tool/index.js";
+import { assertPilotDeckToolResult, contentToText } from "../../tool/index.js";
 import type { GatewayEvent } from "../protocol/types.js";
 import { GatewayToolResultArtifactStore } from "./GatewayToolResultArtifactStore.js";
 import type { GatewayToolResultArtifactStorePort } from "./GatewayToolResultArtifactStorePort.js";
@@ -18,7 +18,10 @@ const MAX_GATEWAY_TOOL_RESULT_PREVIEW_CHARS = 20_000;
 const MAX_GATEWAY_TOOL_DATA_STRING_CHARS = 4_000;
 
 export type GatewayAgentEventProjectorOptions = {
+  /** Borrowed store; close drains it when supported and never seals it. */
   toolResultArtifacts?: GatewayToolResultArtifactStorePort;
+  /** Root for the default owned store; ignored when a store is injected. */
+  toolResultsDir?: string;
 };
 
 /**
@@ -30,13 +33,19 @@ export type GatewayAgentEventProjectorOptions = {
  */
 export class GatewayAgentEventProjector implements GatewayAgentEventProjectorPort {
   private readonly toolResultArtifacts: GatewayToolResultArtifactStorePort;
+  private readonly ownsToolResultArtifacts: boolean;
+  private closed = false;
+  private closePromise?: Promise<void>;
+  private readonly artifactProjection: GatewayToolResultArtifactStorePort;
 
   constructor(options: GatewayAgentEventProjectorOptions = {}) {
-    this.toolResultArtifacts = options.toolResultArtifacts ?? new GatewayToolResultArtifactStore();
+    this.ownsToolResultArtifacts = !options.toolResultArtifacts;
+    this.toolResultArtifacts = options.toolResultArtifacts ?? new GatewayToolResultArtifactStore({ rootDir: options.toolResultsDir });
+    this.artifactProjection = { persist: input => this.closed ? undefined : this.toolResultArtifacts.persist(input) };
   }
 
   project(input: GatewayAgentEventProjectionInput): GatewayEvent[] {
-    return projectAgentEventForTurn(input.event, input.runId, this.toolResultArtifacts, input.forwardSubagentText === true).map((event) =>
+    return projectAgentEventForTurn(input.event, input.runId, this.artifactProjection, input.forwardSubagentText === true).map((event) =>
       withGatewayRunId({
         ...event,
         ...(input.event.timeline && event.type !== "assistant_attachment"
@@ -45,6 +54,23 @@ export class GatewayAgentEventProjector implements GatewayAgentEventProjectorPor
         ...(input.event.streamBoundary ? { streamBoundary: input.event.streamBoundary } : {}),
       }, input.runId)
     );
+  }
+
+  drain(): Promise<void> {
+    try { return this.toolResultArtifacts.drain?.() ?? Promise.resolve(); }
+    catch (error) { return Promise.reject(error); }
+  }
+
+  close(): Promise<void> {
+    if (this.closePromise) return this.closePromise;
+    this.closed = true;
+    let resolve!: (value: void | PromiseLike<void>) => void;
+    let reject!: (error: unknown) => void;
+    this.closePromise = new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+    try {
+      resolve(this.ownsToolResultArtifacts ? this.toolResultArtifacts.close?.() : this.toolResultArtifacts.drain?.());
+    } catch (error) { reject(error); }
+    return this.closePromise;
   }
 }
 
@@ -139,6 +165,7 @@ function projectAgentEventForTurn(
         createdAt: event.createdAt,
       }];
     case "tool_result": {
+      assertPilotDeckToolResult(event.result);
       const fullText = event.result.content.map(contentToText).join("\n");
       const resultPreview = limitGatewayToolResultPreview(fullText);
       const lines = fullText.split("\n");
@@ -416,6 +443,7 @@ function projectAgentEventForTurn(
         },
       }));
     case "subagent_tool_result": {
+      assertPilotDeckToolResult(event.result);
       const fullText = event.result.content.map(contentToText).join("\n");
       const resultPreview = limitGatewayToolResultPreview(fullText);
       const lines = fullText.split("\n");

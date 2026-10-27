@@ -7,6 +7,7 @@ import type { LifecycleDispatchResult } from "../../../lifecycle/index.js";
 import { isPilotDeckHookEvent } from "../../../extension/hooks/protocol/events.js";
 import { copyHookExecutionIdentity } from "../../../extension/hooks/protocol/input.js";
 import type { PilotDeckToolCall, PilotDeckToolDefinition } from "../../../tool/index.js";
+import { assertPilotDeckToolResults } from "../../../tool/index.js";
 import { HostToolCheckpoint } from "../checkpoint/hostToolCheckpoint.js";
 import type { AgentLoopInput } from "../../loop/AgentLoop.js";
 import type { AgentRuntimeConfig } from "../../runtime/AgentRuntimeConfig.js";
@@ -272,14 +273,15 @@ export function createSidecarDefaultModuleDispatcher(options: {
           ? call.payload.calls.map(parseToolCall)
           : (() => { throw new Error("Capability batch call must contain calls."); })();
         const results = await options.modules.capability.execution.executeAll(calls, context, execution);
-        if (results.length !== calls.length) throw new Error("Capability port returned an incomplete batch result.");
+        assertPilotDeckToolResults(results, calls);
         await options.capabilityResultObserver.onCapabilityResults(results);
         return { results };
       }
       if (operation === "execute") {
         const tool = parseToolCall({ toolCallId: call.payload.toolCallId, name: call.payload.name, arguments: call.payload.arguments });
-        const [result] = await options.modules.capability.execution.executeAll([tool], context, execution);
-        if (!result) throw new Error("Capability port returned no result.");
+        const results = await options.modules.capability.execution.executeAll([tool], context, execution);
+        assertPilotDeckToolResults(results, [tool]);
+        const [result] = results;
         await options.capabilityResultObserver.onCapabilityResults([result]);
         return result as unknown as Record<string, unknown>;
       }

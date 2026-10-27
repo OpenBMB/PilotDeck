@@ -13,6 +13,8 @@ const HEALTH_CHECK_FAIL_THRESHOLD = 3;
 
 let chromeProcess = null;
 let _consecutiveHealthFailures = 0;
+let chromeGeneration = 0;
+let healthCheckGeneration = 0;
 
 function _ts() {
   return new Date().toISOString();
@@ -105,18 +107,17 @@ function isCDPPortOpen() {
 }
 
 export async function isCDPHealthy() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CDP_HEALTH_TIMEOUT_MS);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), CDP_HEALTH_TIMEOUT_MS);
     const res = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/version`, {
       signal: controller.signal,
     });
-    clearTimeout(timer);
     return res.ok;
   } catch (__pilotdeckCaught) {
       logUiServerCatch("ui.ui/server/utils/globalChrome.js:113", __pilotdeckCaught);
     return false;
-  }
+  } finally { clearTimeout(timer); }
 }
 
 function cleanSingletonLocks(dir) {
@@ -149,10 +150,12 @@ function launchChrome(executablePath, userDataDir) {
   return proc;
 }
 
-async function waitForCDP(maxMs = 10_000) {
+async function waitForCDP(maxMs = 10_000, isCurrent = () => true) {
   const deadline = Date.now() + maxMs;
-  while (Date.now() < deadline) {
-    if (await isCDPHealthy()) return true;
+  while (isCurrent() && Date.now() < deadline) {
+    const healthy = await isCDPHealthy();
+    if (!isCurrent()) return false;
+    if (healthy) return true;
     await new Promise((r) => setTimeout(r, 250));
   }
   return false;
@@ -161,7 +164,8 @@ async function waitForCDP(maxMs = 10_000) {
 const CHROME_STOP_TIMEOUT_MS = 2500;
 const CHROME_STOP_POLL_MS = 100;
 
-async function killCDPPort() {
+async function killCDPPort(isCurrent = () => true) {
+  if (!isCurrent()) return;
   const caller = _caller();
   let pidList = [];
   try {
@@ -203,13 +207,16 @@ async function killCDPPort() {
 
   const deadline = Date.now() + CHROME_STOP_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    if (!(await isCDPHealthy())) {
+    const healthy = await isCDPHealthy();
+    if (!isCurrent()) return;
+    if (!healthy) {
       chromeProcess = null;
       return;
     }
     await new Promise((r) => setTimeout(r, CHROME_STOP_POLL_MS));
   }
 
+  if (!isCurrent()) return;
   if (process.platform !== 'win32') {
     console.warn(`[BROWSER ${_ts()}] killCDPPort: SIGTERM timeout, sending SIGKILL to pids=${JSON.stringify(pidList)}`);
     for (const pid of pidList) {
@@ -218,17 +225,25 @@ async function killCDPPort() {
     }
   }
   await new Promise((r) => setTimeout(r, 300));
+  if (!isCurrent()) return;
   chromeProcess = null;
 }
 
 export async function ensureGlobalChrome() {
-  if (await isCDPHealthy()) {
+  const generation = chromeGeneration;
+  const isCurrent = () => generation === chromeGeneration;
+  const healthy = await isCDPHealthy();
+  if (!isCurrent()) return null;
+  if (healthy) {
     return `http://${CDP_HOST}:${CDP_PORT}`;
   }
 
-  if (await isCDPPortOpen()) {
+  const portOpen = await isCDPPortOpen();
+  if (!isCurrent()) return null;
+  if (portOpen) {
     console.warn(`[BROWSER ${_ts()}] ensureGlobalChrome: port open but unhealthy, killing stale Chrome`);
-    await killCDPPort();
+    await killCDPPort(isCurrent);
+    if (!isCurrent()) return null;
   }
 
   const executablePath = findChromePath();
@@ -241,7 +256,9 @@ export async function ensureGlobalChrome() {
   console.log(`[BROWSER ${_ts()}] ensureGlobalChrome: launched Chrome pid=${chromeProcess.pid}`);
   writeLock();
 
-  if (await waitForCDP()) {
+  const ready = await waitForCDP(10_000, isCurrent);
+  if (!isCurrent()) return null;
+  if (ready) {
     return `http://${CDP_HOST}:${CDP_PORT}`;
   }
   removeLock();
@@ -249,8 +266,16 @@ export async function ensureGlobalChrome() {
 }
 
 export async function restartGlobalChrome() {
+  return restartChromeIfCurrent();
+}
+
+async function restartChromeIfCurrent(isRequested = () => true) {
+  const generation = chromeGeneration;
+  const isCurrent = () => generation === chromeGeneration && isRequested();
+  if (!isCurrent()) return null;
   console.warn(`[BROWSER ${_ts()}] restartGlobalChrome: killing and relaunching | caller: ${_caller()}`);
-  await killCDPPort();
+  await killCDPPort(isCurrent);
+  if (!isCurrent()) return null;
 
   const executablePath = findChromePath();
   if (!executablePath) return null;
@@ -262,7 +287,9 @@ export async function restartGlobalChrome() {
   console.log(`[BROWSER ${_ts()}] restartGlobalChrome: launched Chrome pid=${chromeProcess.pid}`);
   writeLock();
 
-  if (await waitForCDP()) {
+  const ready = await waitForCDP(10_000, isCurrent);
+  if (!isCurrent()) return null;
+  if (ready) {
     return `http://${CDP_HOST}:${CDP_PORT}`;
   }
   removeLock();
@@ -273,33 +300,44 @@ let healthCheckTimer = null;
 
 export function startChromeHealthCheck(intervalMs = HEALTH_CHECK_INTERVAL_MS) {
   stopChromeHealthCheck();
+  const generation = healthCheckGeneration;
+  const isCurrent = () => generation === healthCheckGeneration;
+  let pending = false;
   _consecutiveHealthFailures = 0;
   healthCheckTimer = setInterval(async () => {
-    if (!(await isCDPHealthy())) {
-      _consecutiveHealthFailures++;
-      console.warn(`[BROWSER ${_ts()}] Health check failed (${_consecutiveHealthFailures}/${HEALTH_CHECK_FAIL_THRESHOLD})`);
-      if (_consecutiveHealthFailures >= HEALTH_CHECK_FAIL_THRESHOLD) {
-        console.warn(`[BROWSER ${_ts()}] ${HEALTH_CHECK_FAIL_THRESHOLD} consecutive failures, restarting Chrome...`);
-        _consecutiveHealthFailures = 0;
-        const url = await restartGlobalChrome();
-        if (url) {
-          process.env.CDP_URL = url;
-          console.log(`[BROWSER ${_ts()}] Chrome restarted at ${url}`);
-        } else {
-          console.error(`[BROWSER ${_ts()}] Chrome restart failed`);
+    if (pending || !isCurrent()) return;
+    pending = true;
+    try {
+      const healthy = await isCDPHealthy();
+      if (!isCurrent()) return;
+      if (!healthy) {
+        _consecutiveHealthFailures++;
+        console.warn(`[BROWSER ${_ts()}] Health check failed (${_consecutiveHealthFailures}/${HEALTH_CHECK_FAIL_THRESHOLD})`);
+        if (_consecutiveHealthFailures >= HEALTH_CHECK_FAIL_THRESHOLD) {
+          console.warn(`[BROWSER ${_ts()}] ${HEALTH_CHECK_FAIL_THRESHOLD} consecutive failures, restarting Chrome...`);
+          _consecutiveHealthFailures = 0;
+          const url = await restartChromeIfCurrent(isCurrent);
+          if (!isCurrent()) return;
+          if (url) {
+            process.env.CDP_URL = url;
+            console.log(`[BROWSER ${_ts()}] Chrome restarted at ${url}`);
+          } else {
+            console.error(`[BROWSER ${_ts()}] Chrome restart failed`);
+          }
         }
+      } else {
+        if (_consecutiveHealthFailures > 0) {
+          console.log(`[BROWSER ${_ts()}] Health check recovered after ${_consecutiveHealthFailures} failures`);
+        }
+        _consecutiveHealthFailures = 0;
       }
-    } else {
-      if (_consecutiveHealthFailures > 0) {
-        console.log(`[BROWSER ${_ts()}] Health check recovered after ${_consecutiveHealthFailures} failures`);
-      }
-      _consecutiveHealthFailures = 0;
-    }
+    } finally { pending = false; }
   }, intervalMs);
   healthCheckTimer.unref();
 }
 
 export function stopChromeHealthCheck() {
+  healthCheckGeneration++;
   if (healthCheckTimer) {
     clearInterval(healthCheckTimer);
     healthCheckTimer = null;
@@ -307,6 +345,8 @@ export function stopChromeHealthCheck() {
 }
 
 export function shutdownGlobalChrome() {
+  chromeGeneration++;
+  _cdpInitPromise = null;
   console.warn(`[BROWSER ${_ts()}] shutdownGlobalChrome called | caller: ${_caller()}`);
   stopChromeHealthCheck();
   if (chromeProcess) {
@@ -328,13 +368,12 @@ let _cdpInitPromise = null;
 const CDP_INCOMPATIBLE_CHROME_MAJOR = 147;
 
 async function getChromeMajorFromCDP() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3_000);
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3_000);
     const res = await fetch(`http://${CDP_HOST}:${CDP_PORT}/json/version`, {
       signal: controller.signal,
     });
-    clearTimeout(timer);
     if (!res.ok) return 0;
     const data = await res.json();
     const match = data.Browser?.match(/Chrome\/(\d+)/);
@@ -342,7 +381,7 @@ async function getChromeMajorFromCDP() {
   } catch (__pilotdeckCaught) {
       logUiServerCatch("ui.ui/server/utils/globalChrome.js:332", __pilotdeckCaught);
     return 0;
-  }
+  } finally { clearTimeout(timer); }
 }
 
 /**
@@ -355,18 +394,23 @@ async function getChromeMajorFromCDP() {
  * of attempting connectOverCDP (which hangs on 147+).
  */
 export async function ensureCDPUrl() {
-  if (process.env.CDP_URL && await isCDPHealthy()) {
-    return process.env.CDP_URL;
+  const generation = chromeGeneration;
+  const isCurrent = () => generation === chromeGeneration;
+  if (process.env.CDP_URL) {
+    const healthy = await isCDPHealthy();
+    if (!isCurrent()) return null;
+    if (healthy) return process.env.CDP_URL;
   }
 
   if (_cdpInitPromise) return _cdpInitPromise;
 
-  _cdpInitPromise = (async () => {
+  const pending = (async () => {
     try {
       const cdpUrl = await ensureGlobalChrome();
-      if (!cdpUrl) return null;
+      if (!isCurrent() || !cdpUrl) return null;
 
       const major = await getChromeMajorFromCDP();
+      if (!isCurrent()) return null;
       if (major >= CDP_INCOMPATIBLE_CHROME_MAJOR) {
         console.log(
           `[BROWSER ${_ts()}] Chrome ${major} detected — skipping CDP_URL ` +
@@ -380,9 +424,10 @@ export async function ensureCDPUrl() {
       console.log(`[BROWSER ${_ts()}] Global Chrome ready (lazy) at ${cdpUrl}`);
       return cdpUrl;
     } finally {
-      _cdpInitPromise = null;
+      if (_cdpInitPromise === pending) _cdpInitPromise = null;
     }
   })();
 
-  return _cdpInitPromise;
+  _cdpInitPromise = pending;
+  return pending;
 }

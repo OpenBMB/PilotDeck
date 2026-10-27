@@ -110,6 +110,8 @@ export type WorkCycleRecord = {
   planIds: string[];
   createdAt: string;
   createdByRunId: string;
+  /** Identity of the latest admitted apply attempt; absent only on legacy cycles. */
+  executionToken?: string;
   appliedAt?: string;
   archivedAt?: string;
 };

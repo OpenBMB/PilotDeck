@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import fs from '/Users/a1/.codex/worktrees/standalone-alpha1-claen-1009/PilotDeck/tests/nonfrontend-conformance/W8-archive-input-fs-20261026.mjs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+const local = process.argv[2] || '/Users/a1/.codex/artifacts/pilotdeck-nonfrontend-20261022/W8/remediation/linux-web-20261025';
+const remote = process.argv[3] || '/data2/liyishan/w8-nonfrontend-linux-web-20261025-0640';
+const node = '/data2/liyishan/pilotdeck-linux-debug-1015/node-v22.23.1-linux-x64/bin/node';
+const inputs = JSON.parse(fs.readFileSync(path.join(local, 'source-inputs.json')));
+const script = `const fs=require('fs'),path=require('path');const root=${JSON.stringify(remote)};const input=JSON.parse(fs.readFileSync(path.join(root,'source-inputs.json')));process.stdout.write(JSON.stringify(input.files.map(file=>[file,fs.readFileSync(path.join(root,'PilotDeck',file)).toString('base64')])));`;
+const startedAt = new Date().toISOString();
+const files = JSON.parse(execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', 'jinan40', node], { input: script, encoding: 'utf8', maxBuffer: 128 * 1024 ** 2, timeout: 60000 }));
+assert.deepEqual(files.map(([file]) => file), inputs.files);
+for (const [file, bytes] of files) assert.ok(fs.readFileSync(path.join(local, 'PilotDeck', file)).equals(Buffer.from(bytes, 'base64')), file);
+const result = { startedAt, endedAt: new Date().toISOString(), remote, local, comparedRegularFiles: files.length, allEqual: true, dependencyLinksExcluded: true };
+fs.writeFileSync(path.join(local, 'remote-source-comparison.json'), JSON.stringify(result, null, 2));
+console.log(JSON.stringify(result));

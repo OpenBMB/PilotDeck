@@ -2,6 +2,7 @@ import { logCatch } from "../../tool/catchLogging.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { lspQueryObservation } from "../runtime/lspObservation.js";
 import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -103,11 +104,8 @@ export function createNodeStdioLspProvider(options: NodeStdioLspProviderOptions)
     extensionToLanguage: normalizeExtensions(options.extensionToLanguage),
     bindSession: (sessionExecution) => createNodeStdioLspProvider({ ...options, sessionExecution }),
     query: (request, signal) => {
-      const current = RuntimeObservation.current();
-      const root = rootObservation ?? current;
       const operationId = randomUUID();
-      const observation = current ? root?.remote(current.correlation, { operationId,
-        parentOperationId: current.correlation.operationId }) : root?.child({ operationId });
+      const observation = lspQueryObservation(rootObservation, operationId);
       const record = (phase: "started" | "confirmed" | "failed") => observation?.record("lifecycle", "lsp.query", {
         operation: request.operation, entityChange: { entity: { type: "lsp.query", id: operationId,
           owner: "NodeStdioLspProvider", scope: observation.correlation.sessionId ?? "project" }, action: "query", phase },

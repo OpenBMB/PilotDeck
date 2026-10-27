@@ -12,6 +12,8 @@ import type {
   PermissionResult,
 } from "../../permission/index.js";
 import type { AgentRunMode } from "../../agent/protocol/input.js";
+import { parseAgentRunMode } from "../../agent/protocol/input.js";
+import { isPermissionMode } from "../../permission/protocol/types.js";
 import type { PilotDeckToolAuditRecorder } from "../audit/ToolAuditRecorder.js";
 import type { PilotDeckElicitationChannel } from "../elicitation/PilotDeckElicitationChannel.js";
 import type { PilotDeckUserDialogChannel } from "../dialog/PilotDeckUserDialogChannel.js";
@@ -19,6 +21,17 @@ import type { PilotDeckToolInputSchema, PilotDeckToolValidationResult } from "./
 import type { LspServicePort } from "../../lsp/index.js";
 import type { GoalSessionPort } from "../../goal/protocol/types.js";
 import type { HookExecutionIdentity } from "../../extension/hooks/protocol/input.js";
+import type { PilotDeckPlanTodoStateHandle } from "../../plan-todo/protocol/types.js";
+
+export type {
+  PilotDeckTodoItem,
+  PilotDeckTodoUpdate,
+  PilotDeckTodoDiagnostics,
+  PilotDeckTodoWriteHistoryEntry,
+  PilotDeckPlanTodoStateSnapshot,
+  PilotDeckPlanTodoMutationOptions,
+  PilotDeckPlanTodoStateHandle,
+} from "../../plan-todo/protocol/types.js";
 
 /**
  * File-history sink used by `edit_file` / `write_file` to backup files
@@ -190,85 +203,6 @@ export type PilotDeckToolProgressEvent = {
 };
 
 export type PilotDeckToolProgressSink = (event: PilotDeckToolProgressEvent) => void;
-
-export type PilotDeckTodoItem = {
-  id?: string;
-  content: string;
-  status: "pending" | "in_progress" | "completed" | "cancelled";
-  priority?: string;
-};
-
-export type PilotDeckTodoUpdate = {
-  id?: string;
-  content?: string;
-  status?: PilotDeckTodoItem["status"];
-  priority?: string;
-};
-
-export type PilotDeckTodoDiagnostics = {
-  writeCount: number;
-  todoCount: number;
-  activeCount: number;
-  completedCount: number;
-  cancelledCount: number;
-  largeRewriteCount: number;
-  deletedOpenItemCount: number;
-  completedWithoutActiveCount: number;
-  lastWrite?: {
-    mode: "markdown" | "structured";
-    merge: boolean;
-    reason?: string;
-    addedCount: number;
-    removedCount: number;
-    changedCount: number;
-    deletedOpenItemCount: number;
-    largeRewrite: boolean;
-    allCompleted: boolean;
-  };
-};
-
-export type PilotDeckTodoWriteHistoryEntry = {
-  createdAt: string;
-  mode: "markdown" | "structured";
-  merge: boolean;
-  reason?: string;
-  markdown?: string;
-  todos: PilotDeckTodoItem[];
-  diagnostics: PilotDeckTodoDiagnostics;
-};
-
-export type PilotDeckPlanTodoStateSnapshot = {
-  approvedPlan?: string;
-  requiresInitialization: boolean;
-  toolCallsSinceLastTodoWrite: number;
-  lastMarkdown?: string;
-  todos: PilotDeckTodoItem[];
-  activeTodos: PilotDeckTodoItem[];
-  todoHistory: PilotDeckTodoWriteHistoryEntry[];
-  todoDiagnostics: PilotDeckTodoDiagnostics;
-};
-
-export type PilotDeckPlanTodoMutationOptions = {
-  /** The active turn that owns this durable session mutation. */
-  turnId: string;
-};
-
-export type PilotDeckPlanTodoStateHandle = {
-  getSnapshot(): PilotDeckPlanTodoStateSnapshot;
-  markPlanApproved(plan: string, options: PilotDeckPlanTodoMutationOptions): Promise<void>;
-  recordTodoWrite(
-    markdown: string,
-    todos: PilotDeckTodoItem[],
-    options: PilotDeckPlanTodoMutationOptions & { reason?: string },
-  ): Promise<PilotDeckTodoItem[]>;
-  writeTodos(
-    todos: PilotDeckTodoUpdate[],
-    options: PilotDeckPlanTodoMutationOptions & { markdown?: string; merge?: boolean; reason?: string },
-  ): Promise<PilotDeckTodoItem[]>;
-  markToolProgressChanged(toolName: string, options: PilotDeckPlanTodoMutationOptions): Promise<void>;
-  buildPromptAddendum(): string | undefined;
-  blockingMessageFor(toolName: string, isReadOnly: boolean): string | undefined;
-};
 
 export type PilotDeckToolRuntimeContext = {
   sessionId: string;
@@ -466,3 +400,20 @@ export type PilotDeckToolDefinition<Input = unknown, Output = unknown> = {
 };
 
 export type PilotDeckToolCall = CanonicalToolCall;
+
+/** Validate closed options at a ToolPort boundary without inspecting host service objects. */
+export function assertPilotDeckToolContextOptions(value: unknown): void {
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid tool context.");
+  const context = value as Record<string, unknown>;
+  const permission = context.permissionContext;
+  if (!isPermissionMode(context.permissionMode) || !permission || typeof permission !== "object"
+    || Array.isArray(permission) || !isPermissionMode((permission as Record<string, unknown>).mode)) {
+    throw new Error("Invalid tool permission mode.");
+  }
+  if (context.runMode !== undefined && parseAgentRunMode(context.runMode) === undefined) {
+    throw new Error("Invalid tool run mode.");
+  }
+  // Negative integer budgets retain the native applyResultSizeLimit opt-out.
+  if (context.maxResultBytes !== undefined && (typeof context.maxResultBytes !== "number"
+    || !Number.isSafeInteger(context.maxResultBytes))) throw new Error("Invalid tool result byte budget.");
+}

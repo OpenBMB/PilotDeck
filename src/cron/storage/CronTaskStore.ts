@@ -5,16 +5,21 @@ import { dirname } from "node:path";
 import type { GatewayEvent } from "../../gateway/index.js";
 import type { CronRunRecord, CronTask } from "../protocol/types.js";
 import { cronRunEventsPath, type CronPaths } from "./CronPaths.js";
+import { withCronStoreLock } from "./CronStoreLock.js";
+import { withCronTaskExecutionLock } from "./CronTaskExecutionLock.js";
+import { readCronJsonlSource } from "./JsonlSource.js";
 
 type CronTaskFile = {
   schemaVersion: 1;
   tasks: CronTask[];
 };
 
-const taskFileMutationTails = new Map<string, Promise<void>>();
-
 export class CronTaskStore {
   constructor(private readonly paths: CronPaths) {}
+
+  withTaskExecutionLock<T>(taskId: string, operation: () => Promise<T>): Promise<T | undefined> {
+    return withCronTaskExecutionLock(this.paths.projectDir, taskId, operation);
+  }
 
   async listTasks(): Promise<CronTask[]> {
     return (await this.readTaskFile()).tasks;
@@ -53,13 +58,16 @@ export class CronTaskStore {
   async updateTask(taskId: string, update: (task: CronTask) => CronTask | undefined): Promise<CronTask | undefined> {
     return this.mutateTaskFile(async (file) => {
       let updated: CronTask | undefined;
+      let matched = false;
       const tasks = file.tasks.flatMap((task) => {
         if (task.taskId !== taskId) {
           return [task];
         }
+        matched = true;
         updated = update(task);
         return updated ? [updated] : [];
       });
+      if (!matched) return undefined;
       await this.writeTaskFile({ schemaVersion: 1, tasks: sortTasks(tasks) });
       return updated;
     });
@@ -77,40 +85,38 @@ export class CronTaskStore {
   }
 
   async appendRun(record: CronRunRecord): Promise<void> {
-    await mkdir(dirname(this.paths.runHistoryFile), { recursive: true });
-    await appendFile(this.paths.runHistoryFile, `${JSON.stringify(record)}\n`, "utf-8");
+    await withCronStoreLock(this.paths.rootDir, async () => {
+      await readCronJsonlSource(this.paths.runHistoryFile, value => normalizeRun(value) !== undefined);
+      await mkdir(dirname(this.paths.runHistoryFile), { recursive: true });
+      await appendFile(this.paths.runHistoryFile, `${JSON.stringify(record)}\n`, "utf-8");
+    });
   }
 
   async listRuns(limit = 50): Promise<CronRunRecord[]> {
-    let raw: string;
-    try {
-      raw = await readFile(this.paths.runHistoryFile, "utf-8");
-    } catch (error) {
-      logCaughtError("src/cron/storage/CronTaskStore.ts:87 CronTaskStore.listRuns", error, {  }, { expected: (error as NodeJS.ErrnoException | null)?.code === "ENOENT" });
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        return [];
-      }
-      throw error;
-    }
-    const records = raw
-      .split("\n")
-      .filter((line) => line.trim().length > 0)
-      .flatMap((line) => {
-        try {
-          const parsed = JSON.parse(line);
-          return normalizeRun(parsed) ? [normalizeRun(parsed)!] : [];
-        } catch (caughtError) {
-          logCaughtError("src/cron/storage/CronTaskStore.ts:100 CronTaskStore.listRuns.records", caughtError, {  });
-          return [];
-        }
-      });
+    if (limit <= 0) return [];
+    const records = (await readCronJsonlSource(this.paths.runHistoryFile, value => normalizeRun(value) !== undefined))
+      .map(value => normalizeRun(value)!);
     return records.slice(-Math.max(0, limit)).reverse();
   }
 
   async appendRunEvent(runId: string, event: GatewayEvent): Promise<void> {
-    const path = cronRunEventsPath(this.paths, runId);
-    await mkdir(dirname(path), { recursive: true });
-    await appendFile(path, `${JSON.stringify({ schemaVersion: 1, runId, event })}\n`, "utf-8");
+    await withCronStoreLock(this.paths.rootDir, async () => {
+      const path = cronRunEventsPath(this.paths, runId);
+      await readCronJsonlSource(path);
+      await mkdir(dirname(path), { recursive: true });
+      await appendFile(path, `${JSON.stringify({ schemaVersion: 1, runId, event })}\n`, "utf-8");
+    });
+  }
+
+  async readRunEvents(runId: string): Promise<readonly { type: string }[]> {
+    const rows = await readCronJsonlSource(cronRunEventsPath(this.paths, runId), value => {
+      if (!value || typeof value !== "object") return false;
+      const row = value as { schemaVersion?: unknown; runId?: unknown; event?: { type?: unknown; runId?: unknown } };
+      return row.schemaVersion === 1 && row.runId === runId && !!row.event
+        && typeof row.event === "object" && typeof row.event.type === "string" && !!row.event.type.trim()
+        && (row.event.runId === undefined || row.event.runId === runId);
+    }, true);
+    return rows.map(value => ({ type: (value as { event: { type: string } }).event.type }));
   }
 
   private async readTaskFile(): Promise<CronTaskFile> {
@@ -128,19 +134,27 @@ export class CronTaskStore {
     try {
       const parsed = JSON.parse(raw) as Partial<CronTaskFile>;
       if (parsed.schemaVersion !== 1 || !Array.isArray(parsed.tasks)) {
-        return { schemaVersion: 1, tasks: [] };
+        throw new Error("Unsupported cron task file schema; recovery is required.");
       }
+      const tasks = parsed.tasks.map((task) => {
+        const normalized = normalizeTask(task);
+        if (!normalized) throw new Error("Invalid cron task record; recovery is required.");
+        return normalized;
+      });
       return {
         schemaVersion: 1,
-        tasks: parsed.tasks.flatMap((task) => (normalizeTask(task) ? [normalizeTask(task)!] : [])),
+        tasks,
       };
     } catch (caughtError) {
       logCaughtError("src/cron/storage/CronTaskStore.ts:133 CronTaskStore.readTaskFile", caughtError, {  });
-      return { schemaVersion: 1, tasks: [] };
+      throw caughtError;
     }
   }
 
   private async writeTaskFile(file: CronTaskFile): Promise<void> {
+    if (file.tasks.some(task => !normalizeTask(task))) {
+      throw new Error("Invalid cron task record; recovery is required.");
+    }
     await mkdir(dirname(this.paths.tasksFile), { recursive: true });
     const tempPath = `${this.paths.tasksFile}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
     try {
@@ -163,20 +177,7 @@ export class CronTaskStore {
   }
 
   private async mutateTaskFile<T>(mutation: (file: CronTaskFile) => Promise<T>): Promise<T> {
-    const key = this.paths.tasksFile;
-    const previous = taskFileMutationTails.get(key) ?? Promise.resolve();
-    const operation = previous
-      .catch((caughtError: unknown) => { logCaughtError("src/cron/storage/CronTaskStore.ts:161 CronTaskStore.mutateTaskFile.operation", caughtError, {  }); return undefined; })
-      .then(async () => mutation(await this.readTaskFile()));
-    const tail = operation.then(() => undefined, (caughtError: unknown) => { logCaughtError("src/cron/storage/CronTaskStore.ts:171 CronTaskStore.mutateTaskFile.tail rejection continuation", caughtError, {  }); return undefined; });
-    taskFileMutationTails.set(key, tail);
-    try {
-      return await operation;
-    } finally {
-      if (taskFileMutationTails.get(key) === tail) {
-        taskFileMutationTails.delete(key);
-      }
-    }
+    return withCronStoreLock(this.paths.rootDir, async () => mutation(await this.readTaskFile()));
   }
 }
 
@@ -199,6 +200,12 @@ function normalizeTask(value: unknown): CronTask | undefined {
   ) {
     return undefined;
   }
+  if (candidate.status !== "scheduled" && candidate.status !== "running" && candidate.status !== "result_unknown") {
+    return undefined;
+  }
+  if (candidate.schedule.type !== "once" && candidate.schedule.type !== "cron") {
+    return undefined;
+  }
   if (candidate.schedule.type === "once" && typeof candidate.schedule.runAt !== "string") {
     return undefined;
   }
@@ -210,7 +217,7 @@ function normalizeTask(value: unknown): CronTask | undefined {
     taskId: candidate.taskId,
     message: candidate.message,
     schedule: candidate.schedule,
-    status: candidate.status === "result_unknown" ? "result_unknown" : candidate.status === "running" ? "running" : "scheduled",
+    status: candidate.status,
     sessionKey: candidate.sessionKey,
     channelKey: candidate.channelKey,
     projectKey: typeof candidate.projectKey === "string" ? candidate.projectKey : undefined,

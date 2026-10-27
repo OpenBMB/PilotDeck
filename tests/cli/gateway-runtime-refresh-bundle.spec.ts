@@ -145,7 +145,7 @@ test("local Gateway management callbacks delegate to refresh composition and rel
     projectKey: root,
     changedPaths: ["plugin.ts"],
   });
-  assert.deepEqual(extensionResult, { reloaded: true, changedPaths: ["plugin.ts"],
+  assert.deepEqual(extensionResult, { reloaded: true, changedPaths: ["plugin.ts"], reason: "result_unknown",
     activation: { status: "deferred", restartRequired: false, deferredUntil: "next-runtime" } });
   assert.deepEqual(invalidated, [root]);
 

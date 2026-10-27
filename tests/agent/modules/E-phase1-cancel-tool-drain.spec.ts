@@ -19,6 +19,7 @@ import { readTranscript } from "../../../src/session/transcript/TranscriptReader
 import { replayTranscriptEntries } from "../../../src/session/transcript/TranscriptReplay.js";
 import type { CanonicalMessage, CanonicalModelRequest } from "../../../src/model/index.js";
 import type { SidecarModuleCall } from "../../../src/agent/modules/transport/sidecarPorts.js";
+import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 
 function gate() {
   let resolve!: () => void;
@@ -88,7 +89,7 @@ test("cancel drains the original TCP tool and result persistence before terminal
         return [{ type: "error" as const, toolCallId: "command", toolName: "bash", error: { code: "tool_execution_failed" as const,
           message: "original tool cancelled after side effect" }, content: [], startedAt: "now", completedAt: "now" }];
       } },
-    }, tools: { registry: { list: () => [] } as never, scheduler: { executeAll: async () => [] } as never } };
+    }, tools: { registry: new ToolRegistry(), scheduler: { executeAll: async () => [] } as never } };
     session = createAgentSession({ sessionId: "s", config, dependencies, transcript: writer, agentLoopFactory: loopFactory, collectFileArtifacts: false });
     const active = (async () => { for await (const _event of session!.submit({ type: "text", text: "LONG" },
       { turnId: "long", execution: { runId: "long-run", operationId: "long-op" } })) {} })().finally(() => { finished = true; });

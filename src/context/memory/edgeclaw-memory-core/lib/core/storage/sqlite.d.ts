@@ -36,6 +36,7 @@ export interface RepairMemoryResult {
     rebuilt: boolean;
 }
 export declare class MemoryRepository {
+    private closed;
     private readonly dbPath;
     private readonly db;
     private readonly workspaceDir;

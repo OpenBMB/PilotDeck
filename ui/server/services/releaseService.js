@@ -11,7 +11,7 @@ export function normalizeRepository(value = RELEASE_REPOSITORY) {
 }
 
 export function releaseVersion(tag) {
-  if (!RELEASE_TAG.test(tag || '')) throw new Error('Invalid release tag.');
+  if (typeof tag !== 'string' || !RELEASE_TAG.test(tag)) throw new Error('Invalid release tag.');
   const [year, month, day, releaseNumber = 1] = tag.match(/\d+/g).map(Number);
   const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
   if (month < 1 || month > 12 || day < 1 || day > days || !Number.isSafeInteger(releaseNumber) || releaseNumber < 1) throw new Error('Invalid release date or revision.');
@@ -49,7 +49,7 @@ export async function getLatestRelease(options = {}) {
   catch (__pilotdeckCaught) {
       logUiServerCatch("ui.ui/server/services/releaseService.js:48", __pilotdeckCaught); throw new Error('Release manifest does not match the published release.'); }
   if (manifest.schemaVersion !== 1 || manifest.repository !== repository
-      || !COMMIT_SHA.test(manifest.sourceSha || '')
+      || typeof manifest.sourceSha !== 'string' || !COMMIT_SHA.test(manifest.sourceSha)
       || manifest.version !== expectedVersion
       || manifest.date !== manifest.tag.slice(1, 11).replaceAll('.', '-')
       || !Array.isArray(manifest.assets) || !manifest.assets.length) {
@@ -58,9 +58,10 @@ export async function getLatestRelease(options = {}) {
   const base = `https://github.com/${repository}/releases/download/${manifest.tag}`;
   const names = new Set();
   const assets = manifest.assets.map((asset) => {
-    if (!/^[\w.-]+$/.test(asset.name || '') || /^\.+$/.test(asset.name) || names.has(asset.name)
-        || !/^[a-f0-9]{64}$/i.test(asset.sha256 || '') || !Number.isSafeInteger(asset.size) || asset.size <= 0
-        || !/^[A-Za-z0-9+/]{86}==$/.test(asset.sha512 || '')
+    if (!asset || typeof asset !== 'object' || Array.isArray(asset)
+        || typeof asset.name !== 'string' || !/^[\w.-]+$/.test(asset.name) || /^\.+$/.test(asset.name) || names.has(asset.name)
+        || typeof asset.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(asset.sha256) || !Number.isSafeInteger(asset.size) || asset.size <= 0
+        || typeof asset.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(asset.sha512)
         || typeof asset.platform !== 'string' || typeof asset.arch !== 'string') throw new Error('Invalid installer manifest.');
     names.add(asset.name);
     return { ...asset, sha256: asset.sha256.toLowerCase(), downloadUrl: `${base}/${encodeURIComponent(asset.name)}` };

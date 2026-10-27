@@ -19,6 +19,7 @@ import type { LifecycleUnitEvent } from "../../../src/agent/lifecycle/lifecycleU
 import type { PilotDeckToolResult } from "../../../src/tool/index.js";
 import { ContextStore } from "../../../src/agent/runtime/context/ContextStore.js";
 import { bindLoopContext } from "../../../src/agent/runtime/context/loopContext.js";
+import { RuntimeObservation, type RuntimeRecord } from "../../../src/agent/runtime/observation/RuntimeObservation.js";
 
 const done: CanonicalModelEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_end", finishReason: "stop" }];
 
@@ -333,10 +334,9 @@ for (const preset of ["minimal", "legacy"] as const) test(`${preset} unit invent
 });
 
 test("unit observers cannot change outcomes and invocation IDs are unique across runs", async () => {
-  const f = fixture(); const events: LifecycleUnitEvent[] = []; const warnings: unknown[] = [];
-  const originalWarn = console.warn;
-  console.warn = (...args) => { warnings.push(args); };
-  try {
+  const f = fixture(); const events: LifecycleUnitEvent[] = []; const records: RuntimeRecord[] = [];
+  const observation = new RuntimeObservation({}, { emit: record => records.push(record) });
+  await observation.run(async () => {
     f.loop.subscribeUnitEvents(() => { throw new Error("sync observer"); });
     f.loop.subscribeUnitEvents(async () => { throw new Error("async observer"); });
     f.loop.subscribeUnitEvents(event => { events.push(event); });
@@ -344,8 +344,8 @@ test("unit observers cannot change outcomes and invocation IDs are unique across
     assert.equal((await f.run()).result.type, "success");
     const starts = events.filter(event => event.type === "started");
     assert.equal(new Set(starts.map(event => event.invocationId)).size, starts.length);
-    assert.ok(warnings.length > 0);
-  } finally { console.warn = originalWarn; }
+    assert.ok(records.some(record => record.kind === "diagnostic" && record.data.level === "warn"));
+  });
 });
 
 test("stopped and failed units report the decision or failure and skip only remaining entered-stage units", async () => {
@@ -495,7 +495,7 @@ const forbiddenResultEffects: Array<{
     { type: "toolResults", results: results.map(result => ({ ...result, metadata: { lifecycle: { decision: "stop" } } })) },
     { type: "toolResults", results: results.map(result => ({ ...result, metadata: {} })) },
   ] },
-  { name: "Context", error: /Context effects are not allowed at beforeToolCommit/, effects: () => [
+  { name: "Context", error: /(?:Context effects are|appendContext is|replaceContext is|commitMessage is|compact is) not allowed at beforeToolCommit/, effects: () => [
     { type: "appendContext", messages: [{ role: "user", content: [{ type: "text", text: "forbidden append" }] }] },
     { type: "replaceContext", messages: [] },
     { type: "commitMessage", message: { role: "user", content: [{ type: "text", text: "forbidden save" }] } },

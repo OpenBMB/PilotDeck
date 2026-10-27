@@ -36,6 +36,7 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
   run(command: string, options: PilotDeckCommandOptions): Promise<PilotDeckCommandResult> {
     const startedAt = Date.now();
     return new Promise((resolve, reject) => {
+      options.signal?.throwIfAborted();
       const isWindows = process.platform === "win32";
       const shell = resolveDefaultCommandShell({ env: options.env });
       const child = this.spawnShell(shell.shell, shell.args(command), {
@@ -100,6 +101,7 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
         forceResolveAfterKill();
       };
       options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
 
       function cleanup() {
         settled = true;

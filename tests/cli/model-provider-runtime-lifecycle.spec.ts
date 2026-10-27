@@ -19,7 +19,7 @@ import {
   type RouterSessionCustomRouterPort,
   type RouterSessionStateProvider,
 } from "../../src/router/index.js";
-import type { ExecutionWorldBundle } from "../../src/tool/execution-world/ExecutionWorldBundle.js";
+import { createNodeExecutionWorldBundle, type ExecutionWorldBundle } from "../../src/tool/execution-world/ExecutionWorldBundle.js";
 import type { PilotDeckToolDefinition } from "../../src/tool/protocol/types.js";
 import type { SessionExecutionProvider } from "../../src/sandbox/SessionExecutionProvider.js";
 
@@ -742,7 +742,9 @@ router:
     maxAttempts: 1
 `);
   let created = 0;
-  let checks = 0;
+  const failures: Array<{ generation: number; sessionId: string; providerId: string }> = [];
+  const checks: Array<{ generation: number; sessionId: string }> = [];
+  let explicitRejection = false;
   const disposed: number[] = [];
   const local = createLocalGateway({
     projectRoot: root,
@@ -754,9 +756,10 @@ router:
           error: {
             provider: "test",
             protocol: "openai",
-            code: "server_error",
+            code: explicitRejection ? "model_not_found" : "server_error",
             message: "primary unavailable",
-            retryable: true,
+            retryable: !explicitRejection,
+            ...(explicitRejection ? { status: 404 } : {}),
           },
         };
       },
@@ -764,11 +767,11 @@ router:
     routerProviderHealthFactory: () => {
       const generation = ++created;
       return {
-        shouldSkip() {
-          checks += 1;
+        shouldSkip(input) {
+          checks.push({ generation, sessionId: input.sessionId });
           return false;
         },
-        recordFailure() {},
+        recordFailure(input) { failures.push({ generation, sessionId: input.sessionId, providerId: input.providerId }); },
         recordSuccess() {},
         dispose() {
           disposed.push(generation);
@@ -778,19 +781,37 @@ router:
   });
   try {
     const first = local.registry.resolve(root);
-    for await (const _event of first.router.stream(request(), {
+    const errors: string[] = [];
+    for await (const event of first.router.stream(request(), {
       sessionId: "router-health",
       turnId: "turn-1",
       projectPath: root,
       isMainAgent: true,
     })) {
-      // The stream drives RouterRuntime's provider-health consumer.
+      if (event.type === "error") errors.push(event.error.code);
     }
-    assert.ok(checks > 0);
+    assert.deepEqual(failures, [{ generation: 1, sessionId: "router-health", providerId: "test" }]);
+    assert.deepEqual(errors, ["RESULT_UNKNOWN"]);
+    assert.deepEqual(checks, []);
+    explicitRejection = true;
+    for await (const _event of first.router.stream(request(), {
+      sessionId: "router-health-explicit", turnId: "turn-explicit", projectPath: root, isMainAgent: true,
+    })) {}
+    assert.deepEqual(checks, [{ generation: 1, sessionId: "router-health-explicit" }]);
+    explicitRejection = false;
     local.registry.invalidate(root);
     const replacement = local.registry.resolve(root);
     assert.notEqual(replacement, first);
     assert.equal(created, 2);
+    for await (const _event of replacement.router.stream(request(), {
+      sessionId: "router-health-new", turnId: "turn-2", projectPath: root, isMainAgent: true,
+    })) {}
+    assert.deepEqual(failures, [
+      { generation: 1, sessionId: "router-health", providerId: "test" },
+      { generation: 1, sessionId: "router-health-explicit", providerId: "test" },
+      { generation: 1, sessionId: "router-health-explicit", providerId: "test" },
+      { generation: 2, sessionId: "router-health-new", providerId: "test" },
+    ]);
   } finally {
     await local.dispose();
   }
@@ -807,15 +828,23 @@ test("E-16 shutdown cancels and drains background and observer tasks before proj
   const runtime = local.registry.resolve(root);
   const releases: Array<() => void> = [];
   const ready: Promise<void>[] = [];
+  const aborted: Promise<void>[] = [];
   for (const kind of ["background", "observer"] as const) {
     let started!: () => void;
+    let didAbort!: () => void;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    releases.push(release);
     ready.push(new Promise<void>((resolve) => { started = resolve; }));
+    aborted.push(new Promise<void>((resolve) => { didAbort = resolve; }));
     runtime.backgroundSubagents.start({
       kind, sessionId: "shutdown", parentTurnId: "parent", subagentId: kind, subagentType: "fixture",
       async run(signal) {
         started();
-        await new Promise<void>((resolve) => signal.addEventListener("abort", () => { events.push(`${kind}:abort`); resolve(); }, { once: true }));
-        await new Promise<void>((resolve) => { releases.push(resolve); });
+        await new Promise<void>((resolve) => signal.addEventListener("abort", () => {
+          events.push(`${kind}:abort`); didAbort(); resolve();
+        }, { once: true }));
+        await held;
         events.push(`${kind}:drained`);
       },
     });
@@ -823,15 +852,15 @@ test("E-16 shutdown cancels and drains background and observer tasks before proj
   await Promise.all(ready);
   const disposal = local.dispose();
   try {
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(events.sort(), ["background:abort", "observer:abort"]);
+    await Promise.all(aborted);
+    assert.deepEqual([...events].sort(), ["background:abort", "observer:abort"]);
     assert.throws(() => runtime.backgroundSubagents.start({
       sessionId: "late", parentTurnId: "parent", subagentId: "late", subagentType: "fixture", async run() {},
     }), /shut down/);
   } finally {
-    runtime.backgroundSubagents.shutdown();
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    const shutdown = runtime.backgroundSubagents.shutdown();
     for (const release of releases) release();
+    await shutdown;
     await disposal;
   }
   assert.equal(events.at(-1), "provider");
@@ -1004,16 +1033,14 @@ test("E-14 synchronous custom router disposal failure still releases model and e
         throw cleanupFailure;
       },
     }),
-    executionWorldBundleFactory: () => ({
-      dispose: async () => { calls.push("world"); },
-    }) as ExecutionWorldBundle,
+    executionWorldBundleFactory: () => lifecycleExecutionWorld(() => { calls.push("world"); }),
   });
   try {
     await assert.rejects(() => local.registry.disposeProjectRuntimes(), (error) => error === cleanupFailure);
     assert.equal(calls.filter((name) => name === "world").length, 1);
     assert.equal(calls.filter((name) => name === "model").length, 1);
   } finally {
-    await local.dispose();
+    await assert.rejects(async () => { await local.dispose(); }, (error: unknown) => error === cleanupFailure);
   }
 });
 
@@ -1022,11 +1049,9 @@ test("project runtime shutdown clears shared Router state even when resource cle
   const local = createLocalGateway({
     projectRoot: root,
     pilotHome: root,
-    __testExecutionWorldBundleFactory: () => ({
-      async dispose() {
-        throw new Error("execution-world cleanup failed");
-      },
-    }) as unknown as ExecutionWorldBundle,
+    __testExecutionWorldBundleFactory: () => lifecycleExecutionWorld(() => {
+      throw new Error("execution-world cleanup failed");
+    }),
   });
   const registryWithState = local.registry as unknown as {
     sharedSessionState: RouterSessionStateProvider;
@@ -1047,7 +1072,7 @@ test("project runtime shutdown clears shared Router state even when resource cle
     );
     assert.equal(state.get("failed-cleanup-state", false), undefined);
   } finally {
-    await local.dispose();
+    await assert.rejects(async () => { await local.dispose(); }, /execution-world cleanup failed/);
   }
 });
 
@@ -1173,9 +1198,15 @@ function duplicateBuiltinTool(): PilotDeckToolDefinition {
 }
 
 function fakeExecutionWorldBundle(generation: number, disposed: number[]): ExecutionWorldBundle {
+  return lifecycleExecutionWorld(() => { disposed.push(generation); });
+}
+
+function lifecycleExecutionWorld(onDispose: () => void): ExecutionWorldBundle {
+  const world = createNodeExecutionWorldBundle();
   return {
-    dispose: async () => { disposed.push(generation); },
-  } as ExecutionWorldBundle;
+    ...world,
+    async dispose() { await world.dispose(); onDispose(); },
+  };
 }
 
 async function waitFor(predicate: () => boolean): Promise<void> {

@@ -80,7 +80,8 @@ test("shared MCP startup cannot hide a rejected cleanup", async () => {
   });
   await assert.rejects(provider.acquireSharedRuntime({ broken_server: { url: "http://127.0.0.1:1/broken" } }),
     error => error instanceof AggregateError && error.errors.some(cause => cause.message === "stop rejected"));
-  await provider.dispose();
+  await assert.rejects(provider.dispose(), /stop rejected/);
+  assert.equal(provider.state, "draining");
 });
 
 function runtimeFor(

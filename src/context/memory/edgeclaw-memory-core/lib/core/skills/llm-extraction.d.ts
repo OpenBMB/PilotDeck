@@ -1,10 +1,37 @@
 import type { MemoryCandidate, MemoryMessage, MemoryRoute, MemoryUserSummary, ProjectIdentityHint, ProjectMetaRecord, ProjectShortlistCandidate, RecallHeaderEntry, RetrievalPromptDebug } from "../types.js";
 type LoggerLike = {
+    debug?: (...args: unknown[]) => void;
     info?: (...args: unknown[]) => void;
     warn?: (...args: unknown[]) => void;
     error?: (...args: unknown[]) => void;
 };
 type PromptDebugSink = (debug: RetrievalPromptDebug) => void;
+export type MemoryModelCall = {
+    (input: {
+        provider: string;
+        model: string;
+        systemPrompt: string;
+        userPrompt: string;
+        signal?: AbortSignal;
+        execution: {
+            sessionId: string;
+            turnId: string;
+            runId: string;
+            operationId?: string;
+            idempotencyKey?: string;
+            operationDeadline?: string;
+            abortSignal?: AbortSignal;
+        };
+    }): Promise<string>;
+};
+/** Structural boundary for the standalone package; the host owns admission. */
+export type MemoryOperationScope = Readonly<{
+    execution: Parameters<MemoryModelCall>[0]["execution"] & {
+        operationId: string;
+    };
+    modelCall: MemoryModelCall;
+}>;
+export declare function assertMemoryOperationScope(scope: MemoryOperationScope | undefined): void;
 export interface FileMemoryExtractionDiscardedCandidate {
     reason: string;
     candidateType?: "user" | "feedback" | "project";
@@ -69,6 +96,7 @@ export interface LlmDreamFileRecordInput {
     };
 }
 export interface LlmDreamFileGlobalPlanInput {
+    scope?: MemoryOperationScope;
     currentProjects: LlmDreamFileProjectMetaInput[];
     records: LlmDreamFileRecordInput[];
     agentId?: string;
@@ -94,6 +122,7 @@ export interface LlmDreamFileGlobalPlanOutput {
     deletedEntryIds: string[];
 }
 export interface LlmDreamFileProjectRewriteInput {
+    scope?: MemoryOperationScope;
     project: LlmDreamFileGlobalPlanProject & {
         projectId: string;
     };
@@ -130,6 +159,7 @@ export interface LlmDreamFileProjectRewriteOutput {
     deletedEntryIds: string[];
 }
 export interface LlmGeneralProjectMetaMergeInput {
+    scope?: MemoryOperationScope;
     projectMetas: LlmDreamFileProjectMetaInput[];
     agentId?: string;
     timeoutMs?: number;
@@ -155,6 +185,7 @@ export interface LlmDreamCluster {
     reason: string;
 }
 export interface LlmDreamClusterPlanInput {
+    scope?: MemoryOperationScope;
     kind: "project" | "feedback";
     headers: LlmDreamClusterHeaderInput[];
     agentId?: string;
@@ -166,6 +197,7 @@ export interface LlmDreamClusterPlanOutput {
     clusters: LlmDreamCluster[];
 }
 export interface LlmDreamClusterRefineInput {
+    scope?: MemoryOperationScope;
     kind: "project" | "feedback";
     records: LlmDreamFileRecordInput[];
     agentId?: string;
@@ -181,6 +213,7 @@ export interface LlmDreamClusterRefineOutput {
     } | null;
 }
 export interface LlmDreamProjectMetaReviewInput {
+    scope?: MemoryOperationScope;
     currentMeta: LlmDreamFileProjectMetaInput;
     recentProjectRecords: LlmDreamFileRecordInput[];
     recentFeedbackRecords: LlmDreamFileRecordInput[];
@@ -207,6 +240,7 @@ export declare class LlmMemoryExtractor {
     private callStructuredJson;
     private callStructuredJsonWithDebug;
     rewriteUserProfile(input: {
+        scope?: MemoryOperationScope;
         existingProfile: MemoryUserSummary | null;
         candidates: MemoryCandidate[];
         agentId?: string;
@@ -214,6 +248,7 @@ export declare class LlmMemoryExtractor {
         debugTrace?: PromptDebugSink;
     }): Promise<MemoryCandidate | null>;
     classifyMemoryTurn(input: {
+        scope?: MemoryOperationScope;
         timestamp: string;
         sessionKey?: string;
         focusUserTurn: MemoryMessage;
@@ -225,6 +260,7 @@ export declare class LlmMemoryExtractor {
     }): Promise<FileMemoryClassificationResult>;
     private createMemoryNote;
     createUserMemoryNote(input: {
+        scope?: MemoryOperationScope;
         timestamp: string;
         sessionKey?: string;
         focusUserTurn: MemoryMessage;
@@ -236,6 +272,7 @@ export declare class LlmMemoryExtractor {
         debugTrace?: PromptDebugSink;
     }): Promise<MemoryCandidate | null>;
     createProjectMemoryNote(input: {
+        scope?: MemoryOperationScope;
         timestamp: string;
         sessionKey?: string;
         focusUserTurn: MemoryMessage;
@@ -247,6 +284,7 @@ export declare class LlmMemoryExtractor {
         debugTrace?: PromptDebugSink;
     }): Promise<MemoryCandidate | null>;
     createFeedbackMemoryNote(input: {
+        scope?: MemoryOperationScope;
         timestamp: string;
         sessionKey?: string;
         focusUserTurn: MemoryMessage;
@@ -264,25 +302,34 @@ export declare class LlmMemoryExtractor {
     planDreamFileMemory(input: LlmDreamFileGlobalPlanInput): Promise<LlmDreamFileGlobalPlanOutput>;
     rewriteDreamFileProject(input: LlmDreamFileProjectRewriteInput): Promise<LlmDreamFileProjectRewriteOutput>;
     decideFileMemoryRoute(input: {
+        scope?: MemoryOperationScope;
         query: string;
         recentMessages?: MemoryMessage[];
         agentId?: string;
         timeoutMs?: number;
+        signal?: AbortSignal;
         debugTrace?: PromptDebugSink;
+        modelCall?: MemoryModelCall;
+        modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
     }): Promise<MemoryRoute>;
     selectRecallProject(input: {
+        scope?: MemoryOperationScope;
         query: string;
         recentUserMessages?: MemoryMessage[];
         shortlist: ProjectShortlistCandidate[];
         allowEmpty?: boolean;
         agentId?: string;
         timeoutMs?: number;
+        signal?: AbortSignal;
         debugTrace?: PromptDebugSink;
+        modelCall?: MemoryModelCall;
+        modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
     }): Promise<{
         projectId?: string;
         reason?: string;
     }>;
     selectIndexProject(input: {
+        scope?: MemoryOperationScope;
         candidate: MemoryCandidate;
         candidatePreview: string;
         focusTurn: MemoryMessage;
@@ -297,6 +344,7 @@ export declare class LlmMemoryExtractor {
         reason?: string;
     }>;
     selectFileManifestEntries(input: {
+        scope?: MemoryOperationScope;
         query: string;
         route: MemoryRoute;
         recentUserMessages?: MemoryMessage[];
@@ -305,9 +353,13 @@ export declare class LlmMemoryExtractor {
         limit?: number;
         agentId?: string;
         timeoutMs?: number;
+        signal?: AbortSignal;
         debugTrace?: PromptDebugSink;
+        modelCall?: MemoryModelCall;
+        modelExecution?: Parameters<MemoryModelCall>[0]["execution"];
     }): Promise<string[]>;
     extractFileMemoryCandidates(input: {
+        scope?: MemoryOperationScope;
         timestamp: string;
         sessionKey?: string;
         messages: MemoryMessage[];

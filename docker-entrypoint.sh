@@ -4,6 +4,10 @@ set -euo pipefail
 PILOT_HOME="${PILOT_HOME:-/root/.pilotdeck}"
 CONFIG_FILE="$PILOT_HOME/pilotdeck.yaml"
 
+yaml_scalar() {
+  printf '%s' "$1" | node -e 'process.stdout.write(JSON.stringify(require("node:fs").readFileSync(0, "utf8")))'
+}
+
 mkdir -p \
   "$PILOT_HOME/projects" \
   "$PILOT_HOME/router" \
@@ -35,33 +39,44 @@ if [ ! -f "$CONFIG_FILE" ]; then
     echo "[pilotdeck-docker] No model credential supplied; starting the Web UI for onboarding."
   else
 
+  MODEL_YAML="$(yaml_scalar "$MODEL")"
+  LIGHT_MODEL_YAML="$(yaml_scalar "$LIGHT_MODEL")"
+  PROVIDER_YAML="$(yaml_scalar "$PROVIDER")"
+  LIGHT_PROVIDER_YAML="$(yaml_scalar "$LIGHT_PROVIDER")"
+  MODEL_ID_YAML="$(yaml_scalar "$MODEL_ID")"
+  LIGHT_MODEL_ID_YAML="$(yaml_scalar "$LIGHT_MODEL_ID")"
+  API_URL_YAML="$(yaml_scalar "$API_URL")"
+  API_KEY_YAML="$(yaml_scalar "$API_KEY")"
+  GENERATED_CONFIG_FILE="$(mktemp "$PILOT_HOME/.pilotdeck.yaml.XXXXXX")"
+  trap 'rm -f -- "$GENERATED_CONFIG_FILE"' EXIT
+
   # Router section shared by both same-provider and cross-provider branches
   ROUTER_SECTION="router:
   scenarios:
-    default: ${MODEL}
+    default: ${MODEL_YAML}
   fallback:
     default:
-      - ${MODEL}
+      - ${MODEL_YAML}
   zeroUsageRetry:
     enabled: true
     maxAttempts: 2
   tokenSaver:
     enabled: true
-    judge: ${LIGHT_MODEL}
+    judge: ${LIGHT_MODEL_YAML}
     defaultTier: medium
     judgeTimeoutMs: 15000
     tiers:
       simple:
-        model: ${LIGHT_MODEL}
+        model: ${LIGHT_MODEL_YAML}
         description: \"Simple greetings, confirmations, single-step Q&A, trivial file writes, remembering rules\"
       medium:
-        model: ${LIGHT_MODEL}
+        model: ${LIGHT_MODEL_YAML}
         description: \"Single tool call, short text generation, 1-2 file read/write, code generation\"
       complex:
-        model: ${MODEL}
+        model: ${MODEL_YAML}
         description: \"Needs sub-agent orchestration: parallel workstreams, delegation to specialized agents\"
       reasoning:
-        model: ${MODEL}
+        model: ${MODEL_YAML}
         description: \"Deep single-agent work: multi-file operations, data analysis, multi-step workflows, web research, structured reports from many sources\"
     rules:
       - \"complex is ONLY for tasks that need sub-agent orchestration or parallel delegation — do NOT use it for single-agent multi-step work\"
@@ -84,23 +99,27 @@ if [ ! -f "$CONFIG_FILE" ]; then
 
   if [ "$PROVIDER" = "$LIGHT_PROVIDER" ]; then
     # Same provider for both models
-    cat > "$CONFIG_FILE" <<YAML
+    LIGHT_MODEL_SECTION=""
+    if [ "$MODEL_ID" != "$LIGHT_MODEL_ID" ]; then
+      LIGHT_MODEL_SECTION="
+        ${LIGHT_MODEL_ID_YAML}:
+          capabilities:
+            maxOutputTokens: 16384"
+    fi
+    cat > "$GENERATED_CONFIG_FILE" <<YAML
 schemaVersion: 1
 agent:
-  model: ${MODEL}
+  model: ${MODEL_YAML}
 model:
   providers:
-    ${PROVIDER}:
+    ${PROVIDER_YAML}:
       protocol: openai
-      url: ${API_URL}
-      apiKey: ${API_KEY}
+      url: ${API_URL_YAML}
+      apiKey: ${API_KEY_YAML}
       models:
-        ${MODEL_ID}:
+        ${MODEL_ID_YAML}:
           capabilities:
-            maxOutputTokens: 32768
-        ${LIGHT_MODEL_ID}:
-          capabilities:
-            maxOutputTokens: 16384
+            maxOutputTokens: 32768${LIGHT_MODEL_SECTION}
 cron:
   enabled: true
 ${ROUTER_SECTION}
@@ -109,26 +128,28 @@ YAML
     # Different providers — declare both
     LIGHT_API_URL="${PILOTDECK_LIGHT_API_URL:-${API_URL}}"
     LIGHT_API_KEY="${PILOTDECK_LIGHT_API_KEY:-${API_KEY}}"
-    cat > "$CONFIG_FILE" <<YAML
+    LIGHT_API_URL_YAML="$(yaml_scalar "$LIGHT_API_URL")"
+    LIGHT_API_KEY_YAML="$(yaml_scalar "$LIGHT_API_KEY")"
+    cat > "$GENERATED_CONFIG_FILE" <<YAML
 schemaVersion: 1
 agent:
-  model: ${MODEL}
+  model: ${MODEL_YAML}
 model:
   providers:
-    ${PROVIDER}:
+    ${PROVIDER_YAML}:
       protocol: openai
-      url: ${API_URL}
-      apiKey: ${API_KEY}
+      url: ${API_URL_YAML}
+      apiKey: ${API_KEY_YAML}
       models:
-        ${MODEL_ID}:
+        ${MODEL_ID_YAML}:
           capabilities:
             maxOutputTokens: 32768
-    ${LIGHT_PROVIDER}:
+    ${LIGHT_PROVIDER_YAML}:
       protocol: openai
-      url: ${LIGHT_API_URL}
-      apiKey: ${LIGHT_API_KEY}
+      url: ${LIGHT_API_URL_YAML}
+      apiKey: ${LIGHT_API_KEY_YAML}
       models:
-        ${LIGHT_MODEL_ID}:
+        ${LIGHT_MODEL_ID_YAML}:
           capabilities:
             maxOutputTokens: 16384
 cron:
@@ -137,7 +158,16 @@ ${ROUTER_SECTION}
 YAML
   fi
 
-  echo "[pilotdeck-docker] Generated config at $CONFIG_FILE (provider=$PROVIDER, model=$MODEL, light=$LIGHT_MODEL)"
+  if ln "$GENERATED_CONFIG_FILE" "$CONFIG_FILE" 2>/dev/null; then
+    echo "[pilotdeck-docker] Generated config at $CONFIG_FILE (provider=$PROVIDER, model=$MODEL, light=$LIGHT_MODEL)"
+  elif [ -f "$CONFIG_FILE" ]; then
+    echo "[pilotdeck-docker] Existing config retained after concurrent generation."
+  else
+    echo "[pilotdeck-docker] Cannot publish generated config at $CONFIG_FILE." >&2
+    exit 1
+  fi
+  rm -f -- "$GENERATED_CONFIG_FILE"
+  trap - EXIT
   fi
 fi
 
@@ -152,6 +182,16 @@ if [ -n "${PILOTDECK_STAFFDECK_SOP_ENDPOINT:-}" ]; then
   if grep -q '^modules:' "$CONFIG_FILE"; then
     echo "[pilotdeck-docker] Existing modules config retained; StaffDeck SOP environment settings were not applied."
   elif [ -w "$CONFIG_FILE" ]; then
+    SOP_TIMEOUT_JSON=""
+    if [ -n "${PILOTDECK_STAFFDECK_SOP_TIMEOUT_MS:-}" ]; then
+      if ! SOP_TIMEOUT_JSON="$(printf '%s' "$PILOTDECK_STAFFDECK_SOP_TIMEOUT_MS" | node -e 'const value = Number(require("node:fs").readFileSync(0, "utf8")); if (!Number.isInteger(value) || value <= 0) process.exit(1); process.stdout.write(JSON.stringify(value));')"; then
+        echo "[pilotdeck-docker] StaffDeck SOP timeoutMs must be a positive integer." >&2
+        exit 1
+      fi
+    fi
+    SOP_ENDPOINT_YAML="$(yaml_scalar "$PILOTDECK_STAFFDECK_SOP_ENDPOINT")"
+    SOP_DEFINITIONS_YAML="$(yaml_scalar "$PILOTDECK_STAFFDECK_SOP_DEFINITIONS_PATH")"
+    SOP_ID_YAML="$(yaml_scalar "$PILOTDECK_STAFFDECK_SOP_DEFAULT_ID")"
     cat >> "$CONFIG_FILE" <<YAML
 modules:
   agentLoop: { enabled: true, provider: pilotdeck }
@@ -160,12 +200,12 @@ modules:
   sop:
     enabled: true
     provider: staffdeck
-    endpoint: ${PILOTDECK_STAFFDECK_SOP_ENDPOINT}
-    definitionsPath: ${PILOTDECK_STAFFDECK_SOP_DEFINITIONS_PATH}
-    defaultSopId: ${PILOTDECK_STAFFDECK_SOP_DEFAULT_ID}
+    endpoint: ${SOP_ENDPOINT_YAML}
+    definitionsPath: ${SOP_DEFINITIONS_YAML}
+    defaultSopId: ${SOP_ID_YAML}
 YAML
-    if [ -n "${PILOTDECK_STAFFDECK_SOP_TIMEOUT_MS:-}" ]; then
-      printf '    timeoutMs: %s\n' "$PILOTDECK_STAFFDECK_SOP_TIMEOUT_MS" >> "$CONFIG_FILE"
+    if [ -n "$SOP_TIMEOUT_JSON" ]; then
+      printf '    timeoutMs: %s\n' "$SOP_TIMEOUT_JSON" >> "$CONFIG_FILE"
     fi
     echo "[pilotdeck-docker] Enabled StaffDeck SOP module profile."
   else

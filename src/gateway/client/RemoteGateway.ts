@@ -470,6 +470,32 @@ export class RemoteGateway implements Gateway {
     return (await this.client.request("reload_extensions", input)) as ReloadExtensionsResult;
   }
 
+  async beginPluginDeletion(input: import("../protocol/types.js").BeginPluginDeletionInput): Promise<import("../protocol/types.js").BeginPluginDeletionResult> {
+    const unknown = { version: 1 as const, status: "result_unknown" as const, reason: "Deletion response is unsupported or unconfirmed." };
+    if (input?.version !== 1) return unknown;
+    try {
+      const result = await this.client.request("begin_plugin_deletion", input) as Record<string, unknown> | null;
+      if (result?.version !== 1) return unknown;
+      if (result.status === "result_unknown" && typeof result.reason === "string") return { ...unknown, reason: result.reason };
+      if (result.status !== "permitted" || result.operationId !== input.operationId
+        || result.pluginName !== input.pluginName || result.pluginPath !== input.pluginPath
+        || typeof result.permitId !== "string" || !result.permitId) return unknown;
+      return { version: 1, status: "permitted", operationId: input.operationId, permitId: result.permitId,
+        pluginName: input.pluginName, pluginPath: input.pluginPath };
+    } catch { return unknown; }
+  }
+
+  async finishPluginDeletion(input: import("../protocol/types.js").FinishPluginDeletionInput): Promise<import("../protocol/types.js").FinishPluginDeletionResult> {
+    const unknown = { version: 1 as const, status: "result_unknown" as const, reason: "Deletion completion is unsupported or unconfirmed." };
+    if (input?.version !== 1) return unknown;
+    try {
+      const result = await this.client.request("finish_plugin_deletion", input) as Record<string, unknown> | null;
+      if (result?.version !== 1) return unknown;
+      if (result.status === "released") return { version: 1, status: "released" };
+      return result.status === "result_unknown" && typeof result.reason === "string" ? { ...unknown, reason: result.reason } : unknown;
+    } catch { return unknown; }
+  }
+
   async skillsList(input: SkillsListInput): Promise<SkillsListResult> {
     return (await this.client.request("skill_list", input)) as SkillsListResult;
   }

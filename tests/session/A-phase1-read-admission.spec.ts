@@ -56,9 +56,9 @@ test("list and digest reject middle corruption, mixed identities and duplicate e
   ];
   for (const body of bodies) {
     await writeFile(path, body);
-    assert.deepEqual(await listProjectSessions(options), []);
-    assert.deepEqual(await listAllSessions({ pilotHome: root }), []);
-    assert.deepEqual(await searchSessionsByTitle({ ...options, query: "original" }), []);
+    await assert.rejects(listProjectSessions(options), /history is invalid or unavailable/);
+    await assert.rejects(listAllSessions({ pilotHome: root }), /history is invalid or unavailable/);
+    await assert.rejects(searchSessionsByTitle({ ...options, query: "original" }), /history is invalid or unavailable/);
     await assert.rejects(reader.read(request));
     await assert.rejects(reader.readUserPromptDigest(request));
     assert.equal(await readFile(path, "utf8"), body);

@@ -8,6 +8,13 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const text = value => typeof value === 'string' && value.trim().length > 0;
 const error = (code, message) => Object.assign(new Error(message), { code });
 
+function projectActivation(receipt, runtime) {
+  if (!record(receipt.activation)) return;
+  runtime.activation = Object.fromEntries(['status', 'restartRequired', 'deferredUntil', 'generations']
+    .filter(key => Object.hasOwn(receipt.activation, key))
+    .map(key => [key, structuredClone(receipt.activation[key])]));
+}
+
 /** This is configuration consistency, not authentication or proof of model readiness. */
 export function validatePublishRuntimeBinding(binding, owner) {
   if (!record(owner) || !['tenantId', 'actorUserId', 'agentId', 'credentialId'].every(key => text(owner[key]))) {
@@ -133,6 +140,7 @@ export function createPublishRuntimeCoordinator({ store = createAtomicBundleStor
           phase = 'refresh';
           const receipt = await requestRefresh({ definitionsPath: profile.definitionsPath, owner, sopId });
           if (receipt?.reloaded !== true) throw error('SOP_RUNTIME_REFRESH_REJECTED', 'Runtime extension refresh did not acknowledge invalidation.');
+          projectActivation(receipt, runtime);
           runtime.refreshRequested = true;
           runtime.status = 'awaiting-runtime-observation';
         } catch (cause) {
@@ -166,6 +174,7 @@ export function createPublishRuntimeCoordinator({ store = createAtomicBundleStor
           if (typeof requestRefresh !== 'function') throw error('SOP_RUNTIME_REFRESH_UNAVAILABLE', 'No runtime extension refresh port is configured.');
           const receipt = await requestRefresh({ definitionsPath: profile.definitionsPath, owner: ownerContext, sopId: definition.id, version: definition.version });
           if (receipt?.reloaded !== true) throw error('SOP_RUNTIME_REFRESH_REJECTED', 'Runtime extension refresh did not acknowledge invalidation.');
+          projectActivation(receipt, runtime);
           runtime.refreshRequested = true;
           runtime.status = 'awaiting-runtime-observation';
         } catch (cause) {

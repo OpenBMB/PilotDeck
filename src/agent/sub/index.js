@@ -1,0 +1,14 @@
+export { SUBAGENT_DEFINITIONS, buildSubagentSystemPrompt, getSubagentDefinition, listSubagentDefinitionIds, } from "./builtinSubagentTypes.js";
+export { FORK_BOILERPLATE_TAG, FORK_PLACEHOLDER_RESULT, buildChildMessage, buildForkedMessages, } from "./buildForkedMessages.js";
+export { filterIncompleteToolCalls } from "./filterIncompleteToolCalls.js";
+export { applySystemPromptFilters, cloneReadFileState, cloneWriteSnapshots, } from "./contextInheritance.js";
+export { SubAgentSession, } from "./SubAgentSession.js";
+export { createOneShotSubagentPort, } from "./OneShotSubagentPort.js";
+export { createSidecarSubagentProvider, } from "./SubagentProvider.js";
+export { SUBAGENT_CONTINUABLE_DESCRIPTOR_VERSION, SUBAGENT_DESCRIPTOR_VERSION, foldSubagentDescriptor, parseSubagentDescriptor, snapshotSubagentDescriptor, } from "./SubagentDescriptor.js";
+export { SUBAGENT_DESCRIPTOR_METADATA_KEY, recordSubagentAcceptedInputWithDescriptor, } from "./SubagentDescriptorPersistence.js";
+export { SubagentProviderRegistry, } from "./SubagentProviderRegistry.js";
+export { SubagentContinuationManager, } from "./SubagentContinuationManager.js";
+export { bindSubagentContinuationPort } from "./SubagentContinuationPort.js";
+export { SubagentSessionHost, } from "./SubagentSessionHost.js";
+export { buildSubagentRuntimeConfig, createSubagentRuntimeComposition, } from "./SubagentRuntimeComposition.js";
