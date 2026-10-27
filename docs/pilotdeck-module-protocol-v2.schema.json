@@ -2,6 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://pilotdeck.dev/schema/module-protocol-2.0.json",
   "title": "PilotDeck Module Protocol v2.0",
+  "allOf": [{
+    "if": { "required": ["kind"], "properties": { "kind": { "enum": ["request", "response", "event", "error"] } } },
+    "then": { "properties": { "runtimeCorrelation": {
+      "type": "object", "required": ["traceId", "spanId"],
+      "properties": { "traceId": { "$ref": "#/$defs/id" }, "spanId": { "$ref": "#/$defs/id" } }
+    } } }
+  }],
   "oneOf": [
     { "$ref": "#/$defs/executeRequest" },
     { "$ref": "#/$defs/moduleCallRequest" },
@@ -21,6 +28,7 @@
         "messageId": { "$ref": "#/$defs/id" }, "runId": { "$ref": "#/$defs/id" },
         "operationId": { "$ref": "#/$defs/id" }, "requestId": { "$ref": "#/$defs/id" },
         "payload": { "type": "object" }, "runtimeCorrelation": { "$ref": "#/$defs/correlation" },
+        "operationDeadline": { "type": "string" }, "attemptDeadline": { "type": "string" },
         "idempotencyKey": { "$ref": "#/$defs/id" }
       },
       "not": { "anyOf": [{ "required": ["attemptId"] }, { "required": ["stepId"] }] }
