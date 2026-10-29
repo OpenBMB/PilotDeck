@@ -15,8 +15,19 @@ export type PersistedBackgroundTask = {
   };
   output: {
     totalBytes: number;
+    /** Spill storage was configured; restore separately validates actual bytes. */
     persisted: boolean;
+    /** Continuous successful spill prefix, absent on legacy metadata. */
+    confirmedBytes?: number;
   };
+};
+
+/** Published metadata only; output files are validated separately on recovery. */
+export type PublishedBackgroundTaskSnapshot = {
+  version: typeof BACKGROUND_TASK_SNAPSHOT_VERSION;
+  /** Absent on legacy v1 files; never inferred from task status or schema version. */
+  snapshotId?: string;
+  tasks: readonly PersistedBackgroundTask[];
 };
 
 /**
@@ -52,10 +63,11 @@ export class JsonFileBackgroundTaskSnapshotStore implements BackgroundTaskSnapsh
   private readonly filePath: string;
   private readonly entries = new Map<string, PersistedBackgroundTask>();
   private writeTail: Promise<void> = Promise.resolve();
+  private latestWrite: Promise<void> = this.writeTail;
 
   constructor(options: JsonFileBackgroundTaskSnapshotStoreOptions) {
     this.filePath = resolve(options.filePath);
-    for (const entry of loadSnapshotFile(this.filePath)) {
+    for (const entry of loadSnapshotFile(this.filePath)?.tasks ?? []) {
       this.entries.set(entry.task.taskId, entry);
     }
   }
@@ -64,10 +76,16 @@ export class JsonFileBackgroundTaskSnapshotStore implements BackgroundTaskSnapsh
     return [...this.entries.values()].map(cloneSnapshot);
   }
 
+  /** Read the physically published file without waiting for admitted writes. */
+  readPublished(): PublishedBackgroundTaskSnapshot | undefined {
+    return loadSnapshotFile(this.filePath);
+  }
+
   write(snapshot: PersistedBackgroundTask): Promise<void> {
     const stable = validateSnapshot(cloneSnapshot(snapshot));
     this.entries.set(stable.task.taskId, stable);
     const write = this.writeTail.then(() => this.writeCurrent());
+    this.latestWrite = write;
     // A failed write must reject its caller, but later attempts still need a
     // chance to persist a newly settled task.
     this.writeTail = write.catch((caughtError: unknown) => { logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:72 JsonFileBackgroundTaskSnapshotStore.write", caughtError, {  }); return undefined; });
@@ -75,12 +93,14 @@ export class JsonFileBackgroundTaskSnapshotStore implements BackgroundTaskSnapsh
   }
 
   async flush(): Promise<void> {
-    await this.writeTail;
+    // Queue recovery must not turn the latest publication refusal into success.
+    await this.latestWrite;
   }
 
   private async writeCurrent(): Promise<void> {
     const payload = JSON.stringify({
       version: BACKGROUND_TASK_SNAPSHOT_VERSION,
+      snapshotId: randomUUID(),
       tasks: [...this.entries.values()],
     });
     const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
@@ -90,13 +110,13 @@ export class JsonFileBackgroundTaskSnapshotStore implements BackgroundTaskSnapsh
   }
 }
 
-function loadSnapshotFile(filePath: string): PersistedBackgroundTask[] {
+function loadSnapshotFile(filePath: string): PublishedBackgroundTaskSnapshot | undefined {
   let text: string;
   try {
     text = readFileSync(filePath, "utf8");
   } catch (error) {
     logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:96 loadSnapshotFile", error, {  }, { expected: isMissingFile(error) });
-    if (isMissingFile(error)) return [];
+    if (isMissingFile(error)) return undefined;
     throw new BackgroundTaskSnapshotRecoveryError(
       `Could not read background task snapshot ${filePath}.`,
       { cause: error },
@@ -118,9 +138,14 @@ function loadSnapshotFile(filePath: string): PersistedBackgroundTask[] {
       `Background task snapshot ${filePath} has an unsupported schema; recovery is required.`,
     );
   }
+  if (value.snapshotId !== undefined && (typeof value.snapshotId !== "string" || !value.snapshotId.trim())) {
+    throw new BackgroundTaskSnapshotRecoveryError(
+      `Background task snapshot ${filePath} has an invalid snapshotId; recovery is required.`,
+    );
+  }
 
   const seen = new Set<string>();
-  return value.tasks.map((entry, index) => {
+  const tasks = value.tasks.map((entry, index) => {
     let snapshot: PersistedBackgroundTask;
     try {
       snapshot = validateSnapshot(entry);
@@ -139,6 +164,11 @@ function loadSnapshotFile(filePath: string): PersistedBackgroundTask[] {
     seen.add(snapshot.task.taskId);
     return snapshot;
   });
+  return {
+    version: BACKGROUND_TASK_SNAPSHOT_VERSION,
+    ...(value.snapshotId === undefined ? {} : { snapshotId: value.snapshotId }),
+    tasks,
+  };
 }
 
 function validateSnapshot(value: unknown): PersistedBackgroundTask {
@@ -166,6 +196,12 @@ function validateSnapshot(value: unknown): PersistedBackgroundTask {
   assertNonNegativeSafeInteger(task.outputBytes, "task.outputBytes");
   assertNonNegativeSafeInteger(output.totalBytes, "output.totalBytes");
   assertBoolean(output.persisted, "output.persisted");
+  if (output.confirmedBytes !== undefined) {
+    assertNonNegativeSafeInteger(output.confirmedBytes, "output.confirmedBytes");
+    if (output.confirmedBytes > output.totalBytes || (!output.persisted && output.confirmedBytes > 0)) {
+      throw new TypeError("output.confirmedBytes must fit the configured output byte range.");
+    }
+  }
   if (task.outputBytes !== output.totalBytes) {
     throw new TypeError("task.outputBytes must equal output.totalBytes.");
   }

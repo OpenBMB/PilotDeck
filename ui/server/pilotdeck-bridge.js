@@ -1,4 +1,31 @@
 import { logUiServerCatch } from "./utils/catchLog.js";
+import {createWebChatRequestOwner} from './services/webChatRequestOwner.js';
+import {createWebGatewayTransportOwner} from './services/webGatewayTransportOwner.js';
+
+const gatewayChatOperations = createWebChatRequestOwner();
+const gatewayTransports = createWebGatewayTransportOwner();
+const activeReplayStates = new Set();
+const activeGatewayTurns = new Set();
+let gatewayChatDisposal;
+
+export function disposeGatewayChatOperations({beforeTransportClose = Promise.resolve()} = {}) {
+    if (gatewayChatDisposal) return gatewayChatDisposal;
+    const draining = gatewayChatOperations.disposeAsync();
+    for (const state of activeReplayStates) clearActiveTurnReplayPolling(state);
+    const cancellations = [...activeGatewayTurns]
+        .filter(turn => !turn.completed && typeof turn.gateway.abortTurn === 'function')
+        .map(async turn => turn.gateway.abortTurn({
+            sessionKey: turn.sessionKey, runId: turn.runId, reason: 'web_shutdown',
+        }));
+    gatewayChatDisposal = Promise.allSettled([draining, beforeTransportClose, gatewayConnections.stopReconnecting(), ...cancellations])
+        .then(async results => {
+            const closed = await Promise.allSettled([gatewayTransports.disposeAsync()]);
+            results.push(...closed);
+            const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+            if (failures.length) throw new AggregateError(failures, 'Web Gateway cancellation or drain is unconfirmed');
+        });
+    return gatewayChatDisposal;
+}
 /**
  * PilotDeck bridge — the only chat-execution entry point in `ui/server/`.
  *
@@ -124,6 +151,26 @@ function isTerminalParentError(code) {
     return !nonTerminalParentErrorCodes.has(String(code || ''));
 }
 
+function projectAssistantAttachment(attachment) {
+    if (!attachment || typeof attachment !== 'object') {
+        return { content: 'Attachment unavailable: Gateway supplied no attachment details.', attachmentStatus: 'unavailable' };
+    }
+    const name = attachment.name || attachment.path?.split(/[\\/]/).pop() || attachment.type || 'attachment';
+    const projected = {
+        ...attachment,
+        ...(attachment.metadata ? { metadata: { ...attachment.metadata } } : {}),
+    };
+    if (attachment.type === 'text' && typeof attachment.content === 'string' && attachment.content) {
+        return { attachment: projected, attachmentStatus: 'inline-text', content: `Attachment: ${name}\n\n${attachment.content}` };
+    }
+    const hasReference = Boolean(attachment.path || attachment.content);
+    return {
+        attachment: projected,
+        attachmentStatus: hasReference ? 'reference-only' : 'unavailable',
+        content: `Attachment: ${name}\n\nPreview unavailable in this Web view.${attachment.path ? `\nSource path: ${attachment.path}` : ''}`,
+    };
+}
+
 function normalizeToolDisplayName(name) {
     const aliases = {
         agent: 'Task',
@@ -175,7 +222,7 @@ function limitToolResultPreview(value) {
 
 function isVisibleFailureAgentStatus(event) {
     return event?.type === 'agent_status'
-        && (visibleFailureAgentStatusEvents.has(event.event) || isVisibleFailureStatusDetail(event.detail))
+        && (event.kind === 'error' || visibleFailureAgentStatusEvents.has(event.event) || isVisibleFailureStatusDetail(event.detail))
         && event.detail?.visible !== false;
 }
 
@@ -220,10 +267,12 @@ async function connectWithRetry() {
     const deadline = Date.now() + GATEWAY_CONNECT_TIMEOUT_MS;
     let lastError;
     while (Date.now() < deadline) {
+        if (gatewayChatOperations.isDisposed) throw new Error('Web Gateway connection recovery is shutting down.');
         const token = await readGatewayToken();
+        if (gatewayChatOperations.isDisposed) throw new Error('Web Gateway connection recovery is shutting down.');
         if (token) {
             try {
-                const gateway = await createRemoteGateway({
+                const gateway = await gatewayTransports.connect({
                     url: GATEWAY_URL,
                     token,
                     clientName: 'web',
@@ -237,6 +286,7 @@ async function connectWithRetry() {
                 lastError = error;
             }
         }
+        if (gatewayChatOperations.isDisposed) throw new Error('Web Gateway connection recovery is shutting down.');
         await new Promise((resolve) =>
             setTimeout(resolve, GATEWAY_CONNECT_RETRY_INTERVAL_MS),
         );
@@ -249,7 +299,7 @@ async function connectWithRetry() {
 
 const gatewayConnections = createGatewayConnectionCache({
     connect: connectWithRetry,
-    shouldReconnect: () => gatewayNotificationHandlers.size > 0,
+    shouldReconnect: () => !gatewayChatOperations.isDisposed && gatewayNotificationHandlers.size > 0,
     onConnected(gateway) {
         for (const handler of gatewayNotificationHandlers) {
             gateway.onNotification(handler);
@@ -338,6 +388,7 @@ export function interactionReplayRequestToGatewayEvent(request) {
 
 function clearActiveTurnReplayPolling(state) {
     if (!state) return;
+    activeReplayStates.delete(state);
     state.activeTurnReplayGeneration = (state.activeTurnReplayGeneration ?? 0) + 1;
     if (state.activeTurnReplayPollTimer) clearTimeout(state.activeTurnReplayPollTimer);
     state.activeTurnReplayPollTimer = null;
@@ -358,6 +409,10 @@ function emitReplayFrames(
     if (!writer?.send) return;
     for (let index = 0; index < events.length; index += 1) {
         const event = events[index];
+        // Generic waits come from listUserDialogs; suggestions are live-only.
+        // Historical snapshots cannot reopen waits or restore stale guidance.
+        if (event?.type === 'user_dialog_request' || event?.type === 'user_dialog_cancelled'
+            || event?.type === 'prompt_suggestion') continue;
         const isInteractionRequest = event?.type === 'permission_request' || event?.type === 'elicitation_request';
         if (isInteractionRequest && (suppressSnapshotInteractions || replayedRequestIds.has(event.requestId))) {
             continue;
@@ -370,6 +425,22 @@ function emitReplayFrames(
             });
         }
     }
+}
+
+function createIncompleteReplayFrame(sessionId, runId, provider) {
+    return createNormalizedMessage({
+        id: `gateway_replay_gap:${sessionId}:${runId || 'unknown'}`,
+        sessionId,
+        provider,
+        ...(runId ? { runId } : {}),
+        kind: 'error',
+        terminal: false,
+        recoverable: true,
+        code: 'gateway_replay_incomplete',
+        replayIncomplete: true,
+        content: 'Live replay is incomplete because its original event prefix is unavailable. Partial replay has been withheld.',
+        userHint: 'Refresh the saved conversation after this turn finishes. The current run has not been stopped.',
+    });
 }
 
 function applyActiveTurnSnapshotReplay(
@@ -387,10 +458,23 @@ function applyActiveTurnSnapshotReplay(
     const previousCount = sameRun && Number.isSafeInteger(state.activeTurnReplayEventCount)
         ? state.activeTurnReplayEventCount
         : 0;
-    // The Gateway bounds this buffer. A truncated snapshot no longer has a
-    // trustworthy prefix, so redraw its remaining view once and keep polling
-    // from that visible cursor rather than inventing a second event stream.
-    const start = snapshot.truncated || previousCount > events.length ? 0 : previousCount;
+    const lostPrefix = snapshot.truncated === true || (sameRun && previousCount > events.length);
+    const unresolvedGap = state.activeTurnReplayIncomplete === true && state.activeTurnReplayGapRunId === runId;
+    if (lostPrefix || unresolvedGap) {
+        if (!unresolvedGap && writer?.send) {
+            writer.send(createIncompleteReplayFrame(state.sessionKey, runId, provider));
+        }
+        state.activeTurnReplayIncomplete = true;
+        state.activeTurnReplayGapRunId = runId;
+        state.activeTurnReplayRunId = runId;
+        state.activeTurnReplayEventCount = events.length;
+        state.activeTurnReplayTruncated = snapshot.truncated === true;
+        if (runId && snapshot.active === true) setLocalActiveRun(state, runId);
+        return false;
+    }
+    state.activeTurnReplayIncomplete = false;
+    state.activeTurnReplayGapRunId = undefined;
+    const start = previousCount;
     emitReplayFrames(
         writer,
         events.slice(start),
@@ -409,14 +493,17 @@ function applyActiveTurnSnapshotReplay(
 }
 
 function scheduleActiveTurnReplayPolling(state, gateway, writer, provider) {
-    if (!state || !gateway?.getActiveTurnSnapshot || !writer?.send) return;
+    if (gatewayChatOperations.isDisposed || !state || !gateway?.getActiveTurnSnapshot || !writer?.send) return;
     if (state.activeTurnReplayGateway === gateway && state.activeTurnReplayPollTimer) return;
     clearActiveTurnReplayPolling(state);
+    activeReplayStates.add(state);
     state.activeTurnReplayGateway = gateway;
     const generation = state.activeTurnReplayGeneration;
 
     const poll = async () => {
         if (state.activeTurnReplayGateway !== gateway || state.activeTurnReplayGeneration !== generation) return;
+        const release = gatewayChatOperations.admit();
+        if (!release) return;
         try {
             const snapshot = await gateway.getActiveTurnSnapshot({
                 sessionKey: state.sessionKey,
@@ -452,6 +539,8 @@ function scheduleActiveTurnReplayPolling(state, gateway, writer, provider) {
                 return;
             }
             console.warn('[pilotdeck-bridge] failed to replay active turn:', error?.message || error);
+        } finally {
+            release();
         }
         if (state.activeTurnReplayGateway !== gateway || state.activeTurnReplayGeneration !== generation) return;
         const timer = setTimeout(() => {
@@ -478,13 +567,33 @@ export async function reconnectBridgeInteraction({
     provider = 'pilotdeck',
     schedulePolling = true,
 }) {
+    const release = gatewayChatOperations.admit();
+    if (!release) return {outcome: 'skipped', requests: []};
+    try {
+        return await reconnectBridgeInteractionOperation({gateway, state, previousBinding, writer, provider, schedulePolling});
+    } finally {release();}
+}
+
+async function reconnectBridgeInteractionOperation({
+    gateway,
+    state,
+    previousBinding,
+    writer,
+    provider = 'pilotdeck',
+    schedulePolling = true,
+}) {
     if (!gateway?.reconnectInteraction || !state?.sessionKey || !previousBinding) {
         return { outcome: 'skipped', requests: [] };
     }
+    const reconnectOperation = claimInteractionReconnectOperation(state, gateway, previousBinding);
     const replay = await gateway.reconnectInteraction({
         sessionKey: state.sessionKey,
         previousBinding,
     });
+    if (!isCurrentInteractionReconnectOperation(state, reconnectOperation)) {
+        return { outcome: 'skipped', requests: [] };
+    }
+    if (gatewayChatOperations.isDisposed) return {outcome: 'skipped', requests: []};
     if (replay?.outcome === 'stale_binding') {
         state.awaitingGatewayReconnect = false;
         clearActiveRunIfCurrent(state, state.runId);
@@ -514,6 +623,10 @@ export async function reconnectBridgeInteraction({
             sessionKey: state.sessionKey,
             includeEvents: true,
         });
+        if (!isCurrentInteractionReconnectOperation(state, reconnectOperation)) {
+            return { outcome: 'skipped', requests: [] };
+        }
+        if (gatewayChatOperations.isDisposed) return {outcome: 'skipped', requests: []};
         if (snapshot?.active) {
             state.awaitingGatewayReconnect = false;
             applyActiveTurnSnapshotReplay(state, snapshot, writer, provider, replayedRequestIds, {
@@ -532,7 +645,32 @@ export async function reconnectBridgeInteraction({
     return replay;
 }
 
+function claimInteractionReconnectOperation(state, gateway, previousBinding) {
+    const generation = (state.interactionReconnectGeneration ?? 0) + 1;
+    const operation = {
+        generation,
+        gateway,
+        previousBinding,
+        binding: interactionBindingFromGateway(gateway),
+    };
+    state.interactionReconnectGeneration = generation;
+    state.interactionReconnectOperation = operation;
+    return operation;
+}
+
+function isCurrentInteractionReconnectOperation(state, operation) {
+    return state?.interactionReconnectOperation === operation
+        && state.interactionReconnectGeneration === operation.generation
+        && (operation.binding === null
+            || sameInteractionBinding(interactionBindingFromGateway(operation.gateway), operation.binding));
+}
+
+function sameInteractionBinding(left, right) {
+    return left?.connectionId === right?.connectionId && left?.generation === right?.generation;
+}
+
 async function reconnectActiveInteractionsAfterGatewayReconnect(gateway) {
+    if (gatewayChatOperations.isDisposed) return;
     const previousBinding = disconnectedInteractionBinding;
     if (!previousBinding || reconnectingInteractionsPromise) return reconnectingInteractionsPromise;
     const pending = (async () => {
@@ -973,6 +1111,8 @@ function ensureSessionState(sessionKey, projectKey, channelKey) {
             interactionProvider: undefined,
             awaitingGatewayReconnect: false,
             interactionReconnectPromise: null,
+            interactionReconnectGeneration: 0,
+            interactionReconnectOperation: null,
             activeTurnReplayGateway: null,
             activeTurnReplayPollTimer: null,
             activeTurnReplayPollPromise: null,
@@ -1083,6 +1223,17 @@ export function getSessionTokenBudget(sessionKey) {
         total: 0,
         unknown: true,
     };
+}
+
+function tokenBudgetFromEvent(event) {
+    const fields = [
+        'used', 'displayUsed', 'budgetUsed', 'localEstimateTokens', 'displayTokens', 'estimateSource', 'usageTokens',
+        'calibrationActualInputTokens', 'calibrationEstimatedInputTokens', 'total', 'totalContextTokens',
+        'maxContextTokens', 'effectiveTotal', 'effectiveContextTokens', 'maxOutputTokens', 'reservedOutputTokens',
+        'warningRatio', 'blockingRatio', 'ratio', 'state', 'source', 'exact', 'estimatorError', 'breakdown',
+    ];
+    return Object.fromEntries(fields.filter(field => event[field] !== undefined)
+        .map(field => [field, structuredClone(event[field])]));
 }
 
 function finitePositiveNumber(value) {
@@ -1263,12 +1414,14 @@ export function gatewayEventToFrames(event, sessionId, provider) {
             ];
         case 'model_selection_changed':
             return [{
+                ...base,
                 type: 'model-selection-changed',
-                sessionId: base.sessionId,
-                runId: event.runId,
                 modelProvider: event.provider,
                 model: event.model,
                 source: event.source,
+                ...(event.reasoning !== undefined ? { reasoning: event.reasoning } : {}),
+                ...(event.temperature !== undefined ? { temperature: event.temperature } : {}),
+                ...(event.speed !== undefined ? { speed: event.speed } : {}),
             }];
         case 'model_request_started':
             return [
@@ -1280,6 +1433,8 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     provider: event.provider,
                 }),
             ];
+        case 'prompt_suggestion':
+            return [{...base, type: 'prompt-suggestion', suggestion: event.suggestion}];
         case 'assistant_stream_end':
             return [createNormalizedMessage({ ...base, kind: 'stream_end' })];
         case 'assistant_block':
@@ -1306,6 +1461,15 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     ...(event.blockId ? { blockId: event.blockId } : {}),
                 }),
             ];
+        case 'subagent_text_delta':
+            return createSubagentDetailFrames({ event: 'subagent_text_delta' }, base, event) || [];
+        case 'assistant_attachment':
+            return [createNormalizedMessage({
+                ...base,
+                kind: 'text',
+                role: 'assistant',
+                ...projectAssistantAttachment(event.attachment),
+            })];
         case 'file_artifacts':
             return [
                 createNormalizedMessage({
@@ -1332,6 +1496,21 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                 }),
             ];
         }
+        case 'tool_progress':
+            return [createNormalizedMessage({
+                ...base,
+                kind: 'status',
+                text: event.message,
+                toolId: event.toolCallId,
+                toolName: event.toolName,
+                toolProgress: {
+                    message: event.message,
+                    ...(event.metadata !== undefined ? { metadata: structuredClone(event.metadata) } : {}),
+                    createdAt: event.createdAt,
+                },
+                timestamp: event.createdAt,
+                canInterrupt: true,
+            })];
         case 'tool_call_finished': {
             const normalizedErrorCode = normalizeToolErrorCode(event.errorCode, event.resultPreview);
             return [
@@ -1375,7 +1554,9 @@ export function gatewayEventToFrames(event, sessionId, provider) {
             ];
         }
         case 'tool_result_detail_available': {
-            const detailText = event.resultPath ? `Full tool result persisted at ${event.resultPath}` : 'Full tool result is available.';
+            const detailText = event.resultPath
+                ? `Full tool result persisted at ${event.resultPath}`
+                : typeof event.fullText === 'string' ? limitToolResultPreview(event.fullText) : 'Full tool result is available.';
             return [
                 createNormalizedMessage({
                     ...base,
@@ -1387,6 +1568,43 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                 }),
             ];
         }
+        case 'hook_started':
+        case 'hook_response':
+            return [createHookExecutionStatusFrame(event.type, {
+                hookName: event.hookName,
+                hookEvent: event.hookEvent,
+                ...(event.type === 'hook_response' ? {
+                    stdout: event.stdout,
+                    stderr: event.stderr,
+                    ...(event.exitCode !== undefined ? { exitCode: event.exitCode } : {}),
+                    outcome: event.outcome,
+                    ...(event.asyncInvocationId !== undefined ? { asyncInvocationId: event.asyncInvocationId } : {}),
+                    ...(event.asyncTimeoutMs !== undefined ? { asyncTimeoutMs: event.asyncTimeoutMs } : {}),
+                } : {}),
+            }, base)];
+        case 'hook_async_result':
+            return [createNormalizedMessage({
+                ...base,
+                kind: 'status',
+                text: `Hook ${event.hookName} (${event.hookEvent}): ${event.status}`,
+                hookExecution: {
+                    event: event.type,
+                    invocationId: event.invocationId,
+                    hookName: event.hookName,
+                    hookEvent: event.hookEvent,
+                    status: event.status,
+                },
+                canInterrupt: true,
+            })];
+        case 'permission_denied':
+            return [createNormalizedMessage({
+                ...base,
+                kind: 'status',
+                text: `Permission denied for ${event.toolName}: ${event.reason}`,
+                toolName: event.toolName,
+                permissionDenied: { toolName: event.toolName, reason: event.reason },
+                canInterrupt: true,
+            })];
         case 'permission_request':
             return [
                 createNormalizedMessage({
@@ -1398,6 +1616,10 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     context: { provider },
                 }),
             ];
+        case 'user_dialog_request':
+            return [{...base, type: 'user-dialog-request', request: structuredClone(event)}];
+        case 'user_dialog_cancelled':
+            return [{...base, type: 'user-dialog-cancelled', cancellation: structuredClone(event)}];
         case 'elicitation_request':
             // Route structured elicitation through the same `permission_request`
             // shape the UI already uses for the permission banner, so the
@@ -1467,33 +1689,33 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     text: `mode:${event.mode}`,
                 }),
             ];
-        case 'turn_completed':
+        case 'turn_completed': {
+            const success = event.finishReason === 'completed'
+                && (event.resultType === undefined || event.resultType === 'success');
+            const aborted = event.resultType === 'aborted'
+                || (event.resultType === undefined
+                    && (event.finishReason === 'aborted_streaming' || event.finishReason === 'aborted_tools'));
             return [
                 createNormalizedMessage({
                     ...base,
                     kind: 'complete',
-                    exitCode: 0,
-                    success: true,
+                    exitCode: success ? 0 : 1,
+                    success,
+                    ...(aborted ? { aborted: true } : {}),
+                    ...(event.resultType !== undefined ? { resultType: event.resultType } : {}),
+                    ...(event.errors !== undefined ? { errors: event.errors } : {}),
                     finishReason: event.finishReason,
                     usage: event.usage,
                 }),
             ];
+        }
         case 'context_budget':
             return [
                 createNormalizedMessage({
                     ...base,
                     kind: 'status',
                     text: 'token_budget',
-                    tokenBudget: {
-                        used: event.used,
-                        displayUsed: event.displayUsed,
-                        budgetUsed: event.budgetUsed,
-                        total: event.total,
-                        effectiveTotal: event.effectiveTotal,
-                        reservedOutputTokens: event.reservedOutputTokens,
-                        ratio: event.ratio,
-                        state: event.state,
-                    },
+                    tokenBudget: tokenBudgetFromEvent(event),
                 }),
             ];
         case 'error':
@@ -1506,6 +1728,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     code: event.code,
                     recoverable: event.recoverable,
                     userHint: event.userHint,
+                    ...(event.providerError !== undefined ? { providerError: structuredClone(event.providerError) } : {}),
                 }),
             ];
         case 'agent_status': {
@@ -1513,6 +1736,17 @@ export function gatewayEventToFrames(event, sessionId, provider) {
             if (subagentFrames && subagentFrames.length > 0) return subagentFrames;
 
             const detail = event.detail || {};
+            if (['warning', 'token_cap_adjusted', 'empty_output_recovery', 'turn_continued', 'model_recovery_failed'].includes(event.event)) {
+                return [createNormalizedMessage({
+                    ...base,
+                    kind: 'status',
+                    text: detail.message ?? event.event,
+                    agentStatus: { event: event.event, detail: structuredClone(detail) },
+                })];
+            }
+            if (event.event === 'hook_execution_started' || event.event === 'hook_execution_completed') {
+                return [createHookExecutionStatusFrame(event.event, detail, base)];
+            }
             if (event.event === 'compact_started') {
                 const compactProgress = {
                     compaction_id: detail.compactionId,
@@ -1642,11 +1876,41 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     }),
                 ];
             }
+            if (event.kind === 'status' || event.kind === 'error') {
+                return [createNormalizedMessage({
+                    ...base,
+                    kind: event.kind,
+                    content: event.text ?? detail.message,
+                    contentI18n: detail.messageI18n,
+                    code: event.event,
+                    userHint: detail.userHint,
+                    userHintI18n: detail.userHintI18n,
+                    agentStatus: {
+                        event: event.event, kind: event.kind,
+                        ...(event.text !== undefined ? { text: event.text } : {}),
+                        ...(event.detail !== undefined ? { detail: structuredClone(event.detail) } : {}),
+                    },
+                    ...(event.kind === 'error' ? { terminal: isTerminalParentError(event.event), recoverable: false } : {}),
+                })];
+            }
             return [];
         }
         default:
             return [];
     }
+}
+
+function createHookExecutionStatusFrame(event, detail, base) {
+    const started = event === 'hook_started' || event === 'hook_execution_started';
+    return createNormalizedMessage({
+        ...base,
+        kind: 'status',
+        text: started
+            ? `Hook ${detail.hookName} started (${detail.hookEvent})`
+            : `Hook ${detail.hookName} (${detail.hookEvent}): ${detail.outcome}`,
+        hookExecution: { event, ...structuredClone(detail) },
+        canInterrupt: true,
+    });
 }
 
 function createSubagentStatusFrames(event, base) {
@@ -1794,9 +2058,12 @@ function createSubagentDetailFrames(event, base, detail) {
                 id: `${detailSessionId}-tool-${toolCallId}-result`,
                 kind: 'tool_result',
                 toolId: toolCallId,
+                ...(detail.toolName !== undefined ? { toolName: detail.toolName } : {}),
                 content: detail.content || detail.preview || '',
                 isError: detail.ok === false,
                 ...(detail.errorCode ? { errorCode: detail.errorCode } : {}),
+                ...(detail.resultLineCount !== undefined ? { resultLineCount: detail.resultLineCount } : {}),
+                ...(detail.resultBytes !== undefined ? { resultBytes: detail.resultBytes } : {}),
             })];
         }
         case 'subagent_model_error':
@@ -1804,6 +2071,8 @@ function createSubagentDetailFrames(event, base, detail) {
                 ...detailBase,
                 id: `subagent_detail_error_${sanitizeMessageId(detailSessionId)}_${detail.errorId || randomUUID()}`,
                 kind: 'error',
+                ...(detail.code !== undefined ? { code: detail.code } : {}),
+                terminal: false,
                 content: detail.message || detail.error || 'Subagent model error',
             })];
         default:
@@ -1923,6 +2192,19 @@ export async function runChatViaGateway(
     provider = 'pilotdeck',
     hooks = {},
 ) {
+    const release = gatewayChatOperations.admit();
+    if (!release) throw new Error('Web Gateway chat operations are shutting down.');
+    try { return await runChatOperation(command, options, writer, provider, hooks); }
+    finally { release(); }
+}
+
+async function runChatOperation(
+    command,
+    options = {},
+    writer,
+    provider = 'pilotdeck',
+    hooks = {},
+) {
     const projectKey = options.projectPath || options.cwd || GENERAL_HOME;
     const isGeneralConversation = path.resolve(projectKey) === path.resolve(GENERAL_HOME);
     // Never trust a browser-provided cwd for General. Its transcript identity
@@ -1978,9 +2260,13 @@ export async function runChatViaGateway(
     let sawTurnCompleted = false;
     let sawGatewayError = false;
     let turnFinishReason = null;
+    let ownedTurn;
     try {
         gw = await (hooks.getGateway ? hooks.getGateway() : ensureGateway());
         if (state.deleted || state.deleting) throw new Error('Project is being deleted.');
+        if (gatewayChatOperations.isDisposed) {
+            return { sessionKey, runId, inputAccepted, sawTurnCompleted, sawGatewayError };
+        }
 
         if (staleRunId) {
             const message = 'This session already has an active turn. Queue the message or stop the current response first.';
@@ -1996,6 +2282,8 @@ export async function runChatViaGateway(
             return { sessionKey, runId, inputAccepted, sawTurnCompleted, sawGatewayError: true };
         }
 
+        ownedTurn = { gateway: gw, sessionKey, runId, completed: false };
+        activeGatewayTurns.add(ownedTurn);
         const stream = gw.submitTurn({
             sessionKey,
             channelKey,
@@ -2054,16 +2342,7 @@ export async function runChatViaGateway(
                 );
             }
             if (event && event.type === 'context_budget') {
-                state.tokenBudget = {
-                    used: event.used,
-                    displayUsed: event.displayUsed,
-                    budgetUsed: event.budgetUsed,
-                    total: event.total,
-                    effectiveTotal: event.effectiveTotal,
-                    reservedOutputTokens: event.reservedOutputTokens,
-                    ratio: event.ratio,
-                    state: event.state,
-                };
+                state.tokenBudget = tokenBudgetFromEvent(event);
             }
             const compactTokenBudget = event && event.type === 'agent_status' && event.event === 'compact_completed'
                 ? tokenBudgetFromCompact(state.tokenBudget, event.detail)
@@ -2102,6 +2381,7 @@ export async function runChatViaGateway(
             // input box) does NOT trigger the stale-abort path while we
             // wait for the async generator to fully close.
             if (event && event.type === 'turn_completed') {
+                ownedTurn.completed = true;
                 sawTurnCompleted = true;
                 turnFinishReason = event.finishReason || null;
                 clearActiveRunIfCurrent(state, runId);
@@ -2185,6 +2465,7 @@ export async function runChatViaGateway(
         state.hasVisibleFailureStatus = true;
         sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider);
     } finally {
+        if (ownedTurn) activeGatewayTurns.delete(ownedTurn);
         if (state.pendingGatewayRunId === runId) {
             setPendingGatewayRun(state, undefined);
         }
@@ -2256,6 +2537,13 @@ export function queuedUserFrame(item, sessionKey, runId, provider) {
 }
 
 async function dispatchNextQueuedInput(state, writer, provider = 'pilotdeck') {
+    const release = gatewayChatOperations.admit();
+    if (!release) return false;
+    try { return await dispatchQueuedInputOperation(state, writer, provider); }
+    finally { release(); }
+}
+
+async function dispatchQueuedInputOperation(state, writer, provider = 'pilotdeck') {
     if (state.deleted || state.deleting || state.active || state.queuePaused || state.queueDispatching) return false;
     const item = state.inputQueue[0];
     if (!item) return false;
@@ -2397,6 +2685,8 @@ export function scheduleQueuedDispatchAfterActivityCheck(
     } = {},
 ) {
     if (!state || state.queueDispatchCheckPromise) return;
+    const release = gatewayChatOperations.admit();
+    if (!release) return;
 
     let retryAfterNewerSnapshot = false;
     const pending = (async () => {
@@ -2428,13 +2718,14 @@ export function scheduleQueuedDispatchAfterActivityCheck(
 
         // If the snapshot was rejected because a local run started or ended,
         // the local state is newer and authoritative for this decision.
-        if (!state.active && !state.queuePaused) {
+        if (!gatewayChatOperations.isDisposed && !state.active && !state.queuePaused) {
             void dispatch(state, writer, provider);
         }
     })().finally(() => {
         if (state.queueDispatchCheckPromise === pending) {
             state.queueDispatchCheckPromise = null;
         }
+        release();
         if (retryAfterNewerSnapshot && !state.active && !state.queuePaused) {
             scheduleQueuedDispatchAfterActivityCheck(state, writer, provider, { getGateway, dispatch });
         }
@@ -2903,7 +3194,12 @@ export async function getSessionActivityViaGateway(
                 ? snapshot.runId
                 : null,
             activeTurnMessages: includeActiveTurnMessages && snapshot.active && Array.isArray(snapshot.events)
-                ? snapshot.events.flatMap((event) => gatewayEventToFrames(event, sessionId, provider) || [])
+                ? snapshot.truncated === true || (localState?.activeTurnReplayIncomplete === true && localState.activeTurnReplayGapRunId === snapshot.runId)
+                    ? [{ ...createIncompleteReplayFrame(sessionId, snapshot.runId, provider), kind: 'text', role: 'assistant' }]
+                    : snapshot.events.flatMap((event) => event?.type === 'prompt_suggestion'
+                        || event?.type === 'user_dialog_request' || event?.type === 'user_dialog_cancelled'
+                        ? []
+                        : gatewayEventToFrames(event, sessionId, provider) || [])
                 : [],
         };
     } catch (error) {
@@ -3807,11 +4103,16 @@ export function isTerminalAlwaysOnTurnEvent(event) {
  * without opening a Gateway socket.
  *
  * @param {(sessionId: string, frame: object) => void} forwardFrame
+ * @param {(name: string, payload: unknown) => void} [forwardGlobalNotification]
  */
-export function createAlwaysOnTurnEventForwarder(forwardFrame) {
+export function createAlwaysOnTurnEventForwarder(forwardFrame, forwardGlobalNotification) {
     const knownSessions = new Set();
 
     return (name, payload) => {
+        if (name === 'config_changed' || name === 'worktree_created' || name === 'worktree_removed') {
+            forwardGlobalNotification?.(name, payload);
+            return;
+        }
         if (name !== 'always-on:turn-event') return;
         const { sessionKey, channelKey, event } = payload ?? {};
         if (!sessionKey || !event) return;
@@ -3833,16 +4134,7 @@ export function createAlwaysOnTurnEventForwarder(forwardFrame) {
 
         if (event.type === 'context_budget') {
             const aoState = ensureSessionState(sessionKey, '', channelKey || 'web');
-            aoState.tokenBudget = {
-                used: event.used,
-                displayUsed: event.displayUsed,
-                budgetUsed: event.budgetUsed,
-                total: event.total,
-                effectiveTotal: event.effectiveTotal,
-                reservedOutputTokens: event.reservedOutputTokens,
-                ratio: event.ratio,
-                state: event.state,
-            };
+            aoState.tokenBudget = tokenBudgetFromEvent(event);
         }
         const aoState = ensureSessionState(sessionKey, '', channelKey || 'web');
         const compactTokenBudget = event.type === 'agent_status' && event.event === 'compact_completed'
@@ -3880,8 +4172,9 @@ export function createAlwaysOnTurnEventForwarder(forwardFrame) {
  *
  * @param {Set<import('ws').WebSocket>} clients
  * @param {(sessionId: string, frame: object) => void} [forwardToSessionWatchers]
+ * @param {(name: string, payload: unknown) => void} [forwardGlobalNotification]
  */
-export function registerAlwaysOnNotificationForwarding(clients, forwardToSessionWatchers) {
+export function registerAlwaysOnNotificationForwarding(clients, forwardToSessionWatchers, forwardGlobalNotification) {
     const forwardFrame = (sessionId, frame) => {
         if (typeof forwardToSessionWatchers === 'function') {
             forwardToSessionWatchers(sessionId, frame);
@@ -3895,7 +4188,7 @@ export function registerAlwaysOnNotificationForwarding(clients, forwardToSession
             if (client.readyState === 1) client.send(msg);
         }
     };
-    const onNotification = createAlwaysOnTurnEventForwarder(forwardFrame);
+    const onNotification = createAlwaysOnTurnEventForwarder(forwardFrame, forwardGlobalNotification);
     gatewayNotificationHandlers.add(onNotification);
 
     const gateway = gatewayConnections.current();
@@ -3923,4 +4216,33 @@ export async function elicitationRespondViaGateway(requestId, answer) {
         }
     }
     return false;
+}
+
+/** Pass the original generic-dialog protocol through without settling it locally. */
+export async function userDialogCommandViaGateway(data, {getGateway = ensureGateway} = {}) {
+    const method = {
+        'user-dialog-list': 'listUserDialogs',
+        'user-dialog-claim': 'claimUserDialog',
+        'user-dialog-release': 'releaseUserDialog',
+        'user-dialog-respond': 'respondUserDialog',
+    }[data.type];
+    if (!method || typeof data.sessionId !== 'string' || !data.sessionId.trim()) {
+        throw Object.assign(new Error('A dialog command and sessionId are required.'), {code: 'INVALID_USER_DIALOG_COMMAND'});
+    }
+    const release = gatewayChatOperations.admit();
+    if (!release) throw Object.assign(new Error('Web Gateway operations are shutting down.'), {code: 'WEB_SHUTTING_DOWN'});
+    try {
+        const gateway = await getGateway();
+        if (typeof gateway[method] !== 'function') {
+            throw Object.assign(new Error('Gateway does not support generic dialogs.'), {code: 'USER_DIALOG_UNAVAILABLE'});
+        }
+        return await gateway[method]({
+            sessionKey: data.sessionId,
+            ...(data.projectKey !== undefined ? {projectKey: data.projectKey} : {}),
+            ...(method !== 'listUserDialogs' ? {requestId: data.requestId} : {}),
+            ...(method === 'claimUserDialog' && data.ttlMs !== undefined ? {ttlMs: data.ttlMs} : {}),
+            ...(data.leaseId !== undefined && method !== 'listUserDialogs' ? {leaseId: data.leaseId} : {}),
+            ...(method === 'respondUserDialog' ? {wait: data.wait, result: data.result} : {}),
+        });
+    } finally {release();}
 }

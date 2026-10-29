@@ -23,6 +23,7 @@ const productionPaths = [
   ".github/workflows/desktop-build.yml", ".github/workflows/desktop-windows.yml",
   ".github/workflows/desktop-linux.yml", ".github/workflows/desktop-macos.yml",
   ".github/workflows/release.yml", ".github/workflows/release-retry.yml",
+  "products/pilotdeck-staffdeck-sop/profiles/native.yaml",
 ];
 
 const shouldBuild = process.env.FORCE_RELEASE === "true"

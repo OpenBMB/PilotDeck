@@ -85,7 +85,7 @@ export type ProjectSessionFactoryOptions<Runtime extends ProjectSessionFactoryRu
   getSessionLoadRequirement?(sessionKey: string): import("../session/storage/ProjectSessionStorage.js").ProjectSessionLoadScope | undefined;
   sessionAdmission?(runtime: Runtime): Promise<import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['staffDeckAdmission'] | import('../session/transcript/TranscriptEntry.js').SessionMetadataValue['pilotDeckAdmission']>;
   registerSessionExecution?: (sessionKey: string, handle: SessionExecutionHandle) => () => void;
-  resolveRuntime(projectKey?: string): Runtime;
+  resolveRuntime(projectKey?: string): Runtime | Promise<Runtime>;
   getProjectModuleAssemblySnapshot?(runtime: Runtime): ModuleAssemblyAssociation;
   acquireRuntimeLease(runtime: Runtime): () => Promise<void>;
   acquirePermissionRuleSet(input: {
@@ -402,7 +402,7 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
   private async prepare(
     context: GatewaySessionContext,
   ): Promise<PreparedProjectSessionRuntime<Runtime>> {
-    const runtime = this.options.resolveRuntime(context.projectKey);
+    const runtime = await this.options.resolveRuntime(context.projectKey);
     const override = this.options.getSessionOverride(context.sessionKey);
     const gateway = this.options.getGateway();
     const gatewayInteraction = gateway
@@ -518,6 +518,8 @@ export class ProjectSessionFactory<Runtime extends ProjectSessionFactoryRuntime>
     assembly: SessionA2AAssembly,
   ): NonNullable<CreateAgentSessionOptions["__configure"]> {
     return (input) => {
+      // Scope effects can still consume the selected world after fetch returns headers.
+      prepared.resources.add("Agent scope drain", () => input.scope.dispose());
       const configured = configure(input);
       let removeListener: (() => void) | undefined;
       let unregisterFacts: (() => void | Promise<void>) | undefined;

@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, relative } from "node:path";
 import { planMarkdownPath } from "./AlwaysOnPaths.js";
 import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
+import { assertLegacyMigrationComplete, readWithLegacyMigrationGuard } from "./LegacyWorkspaceMigration.js";
 const DEFAULT_INDEX = { schemaVersion: 1, plans: [] };
 const indexMutationTails = new Map();
 export class DiscoveryPlanStore {
@@ -11,6 +12,9 @@ export class DiscoveryPlanStore {
         this.paths = paths;
     }
     async readIndex() {
+        return readWithLegacyMigrationGuard(this.paths, () => this.readIndexUnlocked());
+    }
+    async readIndexUnlocked() {
         let raw;
         try {
             raw = await readFile(this.paths.planIndexFile, "utf-8");
@@ -39,7 +43,10 @@ export class DiscoveryPlanStore {
         throw new Error("Unsupported Always-On plan index schema; recovery is required.");
     }
     async writeIndex(index) {
-        await withStoreWriteLock(this.paths.projectDir, () => this.writeIndexUnlocked(index));
+        await withStoreWriteLock(this.paths.projectDir, async () => {
+            await assertLegacyMigrationComplete(this.paths);
+            await this.writeIndexUnlocked(index);
+        });
     }
     async writeIndexUnlocked(index) {
         await mkdir(dirname(this.paths.planIndexFile), { recursive: true });

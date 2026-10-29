@@ -9,7 +9,9 @@ export async function discoverPluginPaths(directories) {
             entries = await readdir(directory.path);
         }
         catch (caughtError) {
-            logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverPluginPaths:18", caughtError, () => caughtError?.code === "ENOENT" || caughtError?.code === "ESRCH" ? "debug" : "warn", {});
+            if (caughtError.code !== "ENOENT")
+                throw caughtError;
+            logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverPluginPaths:18", caughtError, "debug", {});
             continue;
         }
         for (const entry of entries) {
@@ -20,7 +22,9 @@ export async function discoverPluginPaths(directories) {
                 }
             }
             catch (caughtError) {
-                logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverPluginPaths:28", caughtError, () => caughtError?.code === "ENOENT" || caughtError?.code === "ESRCH" ? "debug" : "warn", {});
+                if (caughtError.code !== "ENOENT")
+                    throw caughtError;
+                logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverPluginPaths:28", caughtError, "debug", {});
                 continue;
             }
         }
@@ -39,7 +43,9 @@ export async function discoverSkillPaths(directories) {
             entries = await readdir(directory.path);
         }
         catch (caughtError) {
-            logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverSkillPaths:48", caughtError, () => caughtError?.code === "ENOENT" || caughtError?.code === "ESRCH" ? "debug" : "warn", {});
+            if (caughtError.code !== "ENOENT")
+                throw caughtError;
+            logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverSkillPaths:48", caughtError, "debug", {});
             continue;
         }
         for (const entry of entries) {
@@ -53,7 +59,9 @@ export async function discoverSkillPaths(directories) {
                 }
             }
             catch (caughtError) {
-                logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverSkillPaths:59", caughtError, () => caughtError?.code === "ENOENT" || caughtError?.code === "ESRCH" ? "debug" : "warn", {});
+                if (caughtError.code !== "ENOENT")
+                    throw caughtError;
+                logCaughtError("extension/plugins/discovery/discoverLocalPlugins.discoverSkillPaths:59", caughtError, "debug", {});
                 continue;
             }
         }

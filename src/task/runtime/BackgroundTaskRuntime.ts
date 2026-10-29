@@ -5,9 +5,9 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
  * LocalShellTask behaviour (T1-T11).
  *
  * Process model:
- *   - `start(spec)` asks the injected detached-shell provider to spawn a
- *     *detached* child and immediately returns a task handle so the PilotDeck
- *     process can exit without waiting for the child. (T11)
+ *   - `start(spec)` awaits configured snapshot admission, detached child
+ *     creation and the running snapshot attempt before returning a task view.
+ *     Child exit is a separate wait/cleanup boundary. (T11)
  *   - stdout / stderr are piped into a `TaskOutputStore` (1 MB ring buffer
  *     + optional disk spill). The runtime never blocks on the stream — the
  *     child runs free until either it exits or `stop` is called.
@@ -101,6 +101,8 @@ type RuntimeEntry = {
   task: PilotDeckBackgroundBashTask;
   child?: DetachedShellHandle;
   childDisposal?: Promise<void>;
+  starting?: Promise<void>;
+  settling?: boolean;
   output: TaskOutputStore;
   /** Resolved when the child has fully exited (success, failure, or kill). */
   done: Promise<void>;
@@ -254,9 +256,9 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   }
 
   /**
-   * Spawn the command in the background. Resolves once the child has been
-   * forked (typically <10 ms). `task.status` flips to `running` on spawn
-   * and `completed` / `failed` / `cancelled` later via the `exit` listener.
+   * Start the detached command after configured snapshot admission, then await
+   * its running snapshot attempt. Exit can settle before this call returns;
+   * callers use wait/stop for the separate task and provider cleanup boundary.
    */
   async start(spec: StartTaskSpec): Promise<PilotDeckBackgroundBashTask> {
     if (this.state !== "active") {
@@ -318,93 +320,100 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     const parent = RuntimeObservation.current();
     const observation = parent && parent.correlation.projectId === this.options.projectId && parent.correlation.sessionId === task.sessionId
       ? parent.child({ sessionId: task.sessionId }) : this.options.observation?.child({ sessionId: task.sessionId });
-    const entry: RuntimeEntry = { task, output, done, observation };
+    let resolveStarting!: () => void;
+    const starting = new Promise<void>((resolve) => { resolveStarting = resolve; });
+    const entry: RuntimeEntry = { task, output, done, observation, starting };
     this.entries.set(taskId, entry);
     try {
-      // Admission becomes durable before a provider can create a child.
-      await this.persistEntry(entry);
-      this.observeTask(entry, "admitted");
-    } catch (error) {
-      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:300 BackgroundTaskRuntime.startTask", error, { taskId: taskId, sessionId: task.sessionId });
-      this.entries.delete(taskId);
-      await output.close();
-      throw error;
-    }
-
-    let child: DetachedShellHandle;
-    try {
-      child = await this.options.shell.start({
-        command: command.command,
-        cwd: command.cwd,
-        env: command.env,
-        onStdout: (chunk) => this.appendOutput(entry, chunk),
-        onStderr: (chunk) => this.appendOutput(entry, chunk),
-        onError: (err) => {
-          logCaughtError("BackgroundTaskRuntime detached shell error", err,
-            { taskId, sessionId: task.sessionId });
-          this.appendOutput(entry, Buffer.from(`error: ${err.message}\n`));
-        },
-      });
-    } catch (err) {
-      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:316 BackgroundTaskRuntime.startTask", err, { taskId: taskId, sessionId: task.sessionId });
-      task.status = "failed";
-      task.completionStatusSentInAttachment = true;
-      task.endedAt = this.options.now();
-      const message = err instanceof Error ? err.message : String(err);
-      this.appendOutput(entry, Buffer.from(`spawn error: ${message}\n`));
-      await this.settleEntry(entry);
-      resolveDone();
-      return structuredClone(task);
-    }
-
-    entry.child = child;
-    task.status = "running";
-    this.observeTask(entry, "running");
-    task.pid = typeof child.pid === "number" ? child.pid : undefined;
-
-    child.exit.then(
-      ({ exitCode: code, exitSignal: signal }) => {
-        task.endedAt = this.options.now();
-        task.exitCode = code ?? null;
-        task.outputBytes = output.totalBytes();
-        if (task.interrupted || signal === "SIGTERM" || signal === "SIGKILL") {
-          task.status = "cancelled";
-        } else if (typeof code === "number" && code === 0) {
-          task.status = "completed";
-        } else {
-          task.status = "failed";
-        }
-        task.completionStatusSentInAttachment = true;
-        void this.settleEntry(entry).finally(resolveDone);
-      },
-      (error: unknown) => {
-      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:334 BackgroundTaskRuntime.startTask rejection continuation", error, { taskId: taskId, sessionId: task.sessionId });
-        task.endedAt = this.options.now();
-        task.exitCode = null;
-        task.status = "failed";
-        const message = error instanceof Error ? error.message : String(error);
-        this.appendOutput(entry, Buffer.from(`exit error: ${message}\n`));
-        task.completionStatusSentInAttachment = true;
-        void this.settleEntry(entry).finally(resolveDone);
-      },
-    );
-
-    try {
-      // Synchronous provider output may arrive before start() resolves.
-      await this.persistEntry(entry, { flushOutput: true });
-    } catch (error) {
-      logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:360 BackgroundTaskRuntime.startTask", error, { taskId: taskId, sessionId: task.sessionId });
-      task.interrupted = true;
-      this.reportDiagnostic(error);
       try {
-        child.terminate("SIGTERM");
-      } catch (caughtError) {
-        logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:365 BackgroundTaskRuntime.startTask", caughtError, { taskId: taskId, sessionId: task.sessionId });
-        // The provider may have already reported an exit.
+        // Configured snapshot admission must acknowledge before child creation.
+        await this.persistEntry(entry);
+        this.observeTask(entry, "admitted");
+      } catch (error) {
+        logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:300 BackgroundTaskRuntime.startTask", error, { taskId: taskId, sessionId: task.sessionId });
+        this.entries.delete(taskId);
+        await output.close();
+        throw error;
       }
-      throw error;
+
+      let child: DetachedShellHandle;
+      try {
+        child = await this.options.shell.start({
+          command: command.command,
+          cwd: command.cwd,
+          env: command.env,
+          onStdout: (chunk) => this.appendOutput(entry, chunk),
+          onStderr: (chunk) => this.appendOutput(entry, chunk),
+          onError: (err) => {
+            logCaughtError("BackgroundTaskRuntime detached shell error", err,
+              { taskId, sessionId: task.sessionId });
+            this.appendOutput(entry, Buffer.from(`error: ${err.message}\n`));
+          },
+        });
+      } catch (err) {
+        logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:316 BackgroundTaskRuntime.startTask", err, { taskId: taskId, sessionId: task.sessionId });
+        task.status = "failed";
+        task.completionStatusSentInAttachment = true;
+        task.endedAt = this.options.now();
+        const message = err instanceof Error ? err.message : String(err);
+        this.appendOutput(entry, Buffer.from(`spawn error: ${message}\n`));
+        await this.settleEntry(entry);
+        resolveDone();
+        return structuredClone(task);
+      }
+
+      entry.child = child;
+      task.status = "running";
+      this.observeTask(entry, "running");
+      task.pid = typeof child.pid === "number" ? child.pid : undefined;
+
+      child.exit.then(
+        ({ exitCode: code, exitSignal: signal }) => {
+          task.endedAt = this.options.now();
+          task.exitCode = code ?? null;
+          task.outputBytes = output.totalBytes();
+          if (task.interrupted || signal === "SIGTERM" || signal === "SIGKILL") {
+            task.status = "cancelled";
+          } else if (typeof code === "number" && code === 0) {
+            task.status = "completed";
+          } else {
+            task.status = "failed";
+          }
+          task.completionStatusSentInAttachment = true;
+          void this.settleEntry(entry).finally(resolveDone);
+        },
+        (error: unknown) => {
+        logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:334 BackgroundTaskRuntime.startTask rejection continuation", error, { taskId: taskId, sessionId: task.sessionId });
+          task.endedAt = this.options.now();
+          task.exitCode = null;
+          task.status = "failed";
+          const message = error instanceof Error ? error.message : String(error);
+          this.appendOutput(entry, Buffer.from(`exit error: ${message}\n`));
+          task.completionStatusSentInAttachment = true;
+          void this.settleEntry(entry).finally(resolveDone);
+        },
+      );
+
+      try {
+        // Synchronous provider output may arrive before start() resolves.
+        await this.persistEntry(entry, { flushOutput: true });
+      } catch (error) {
+        logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:360 BackgroundTaskRuntime.startTask", error, { taskId: taskId, sessionId: task.sessionId });
+        task.interrupted = true;
+        this.reportDiagnostic(error);
+        try {
+          child.terminate("SIGTERM");
+        } catch (caughtError) {
+          logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:365 BackgroundTaskRuntime.startTask", caughtError, { taskId: taskId, sessionId: task.sessionId });
+          // The provider may have already reported an exit.
+        }
+        throw error;
+      }
+      return structuredClone(task);
+    } finally {
+      entry.starting = undefined;
+      resolveStarting();
     }
-    return structuredClone(task);
   }
 
   /**
@@ -418,18 +427,23 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   ): Promise<void> {
     const entry = this.findEntry(taskId, access);
     if (!entry) throw new Error(`Unknown taskId: ${taskId}`);
+    if (entry.starting) await entry.starting;
     const { task, child, done } = entry;
     if (task.status === "unknown") throw new BackgroundTaskStateUnknownError(taskId);
     if (child?.dispose) {
       if (task.status === "running") task.interrupted = true;
-      entry.childDisposal ??= (async () => {
+      // Publish drain ownership before a provider can synchronously reenter stop().
+      entry.childDisposal ??= Promise.resolve().then(async () => {
         await child.dispose!({ graceMs: options.graceMs ?? DEFAULT_GRACE_MS });
-      })();
+      });
       await entry.childDisposal;
       await done;
       return;
     }
-    if (task.status !== "running") return;
+    if (task.status !== "running") {
+      if (isTerminalTaskStatus(task.status)) await done;
+      return;
+    }
     if (!child) return;
     task.interrupted = true;
     if (process.platform === "win32") {
@@ -466,15 +480,20 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   /** Kill every task created with `agentId`. */
   async killForAgent(agentId: string): Promise<void> {
     const targets = [...this.entries.values()].filter(
-      (e) => e.task.agentId === agentId && (e.task.status === "running" || e.child?.dispose),
+      (e) => e.task.agentId === agentId && (e.task.status === "pending" || e.task.status === "running" || e.settling || e.child?.dispose),
     );
-    await Promise.all(targets.map((e) => this.stop(e.task.taskId)));
+    await this.drainTaskGroups(targets);
   }
 
   /** Drain running tasks and any retained provider groups on session end. */
   async killAll(): Promise<void> {
-    const targets = [...this.entries.values()].filter((e) => e.task.status === "running" || e.child?.dispose);
-    await Promise.all(targets.map((e) => this.stop(e.task.taskId)));
+    const targets = [...this.entries.values()].filter((e) => e.task.status === "pending" || e.task.status === "running" || e.settling || e.child?.dispose);
+    await this.drainTaskGroups(targets);
+  }
+
+  private async drainTaskGroups(targets: readonly RuntimeEntry[]): Promise<void> {
+    await settleTaskCleanup(targets.map((entry) => this.stop(entry.task.taskId)),
+      "Failed to drain background task groups.");
   }
 
   /**
@@ -487,10 +506,23 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     this.state = "draining";
     this.disposePromise = (async () => {
       await this.whenStartsDrained();
-      await this.killAll();
-      await Promise.all([...this.entries.values()].map((entry) => entry.done));
-      await Promise.all([...this.entries.values()].map((entry) => entry.output.close()));
-      await this.options.snapshotStore?.flush();
+      const results = await Promise.allSettled([...this.entries.values()].map(async (entry) => {
+        if (entry.task.status === "pending" || entry.task.status === "running" || entry.settling || entry.child?.dispose) {
+          // A refused provider drain may still own an active output producer.
+          await this.stop(entry.task.taskId);
+        }
+        await entry.done;
+        await entry.output.close();
+      }));
+      const errors = results
+        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+        .map((result) => result.reason);
+      try {
+        await this.options.snapshotStore?.flush();
+      } catch (error) {
+        errors.push(error);
+      }
+      throwTaskCleanupErrors(errors, "Failed to dispose background tasks.");
       this.completionEvents.dispose();
       this.state = "disposed";
     })();
@@ -534,7 +566,8 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   private restoreSnapshots(): void {
     const store = this.options.snapshotStore;
     if (!store) return;
-    for (const snapshot of store.load()) {
+    // Validate every output before recovery publishes observations or writes.
+    const restored = store.load().map((snapshot) => {
       const task = restoreTask(snapshot.task);
       const wasUnsettled = task.status === "pending" || task.status === "running";
       if (wasUnsettled) {
@@ -547,16 +580,19 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       const output = new TaskOutputStore({
         taskId: task.taskId,
         diskSpillDir: this.options.diskSpillDir,
-        restore: { expectedTotalBytes: snapshot.output.totalBytes },
+        restore: { expectedTotalBytes: snapshot.output.totalBytes, confirmedBytes: snapshot.output.confirmedBytes },
       });
       const entry: RuntimeEntry = { task, output, done: Promise.resolve(), observation: this.options.observation?.child({ sessionId: task.sessionId }) };
-      this.entries.set(task.taskId, entry);
+      return { entry, wasUnsettled };
+    });
+    for (const { entry, wasUnsettled } of restored) {
+      this.entries.set(entry.task.taskId, entry);
       this.observeTask(entry, "restored");
       if (wasUnsettled) {
         // The live runtime never exposes the old running state. Persisting the
         // reconciliation is best effort here; a later successful write keeps
         // future restarts fail-closed even after this process exits quickly.
-        void this.persistEntry(entry).catch((error) => { logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:510 BackgroundTaskRuntime.restoreSnapshots", error, { sessionId: task.sessionId, taskId: task.taskId }); return this.reportDiagnostic(error); });
+        void this.persistEntry(entry).catch((error) => { logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:510 BackgroundTaskRuntime.restoreSnapshots", error, { sessionId: entry.task.sessionId, taskId: entry.task.taskId }); return this.reportDiagnostic(error); });
       }
     }
   }
@@ -568,10 +604,20 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
   }
 
   private async settleEntry(entry: RuntimeEntry): Promise<void> {
+    entry.settling = true;
+    try {
+      await this.publishSettlement(entry);
+    } finally {
+      entry.settling = false;
+    }
+  }
+
+  private async publishSettlement(entry: RuntimeEntry): Promise<void> {
     entry.task.outputBytes = entry.output.totalBytes();
     try {
       await this.persistEntry(entry, { flushOutput: true });
     } catch (error) {
+      entry.task.completionStatusSentInAttachment = false;
       logCaughtError("src/task/runtime/BackgroundTaskRuntime.ts:525 BackgroundTaskRuntime.settleEntry", error, {  });
       this.reportDiagnostic(error);
       return;
@@ -603,6 +649,7 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
       output: {
         totalBytes: entry.output.totalBytes(),
         persisted: entry.output.hasDurableOutput(),
+        confirmedBytes: entry.output.confirmedBytes(),
       },
     });
   }
@@ -639,6 +686,19 @@ export class BackgroundTaskRuntime implements BackgroundTaskPort {
     }
     this.completionEvents.emit(event);
   }
+}
+
+async function settleTaskCleanup(operations: readonly Promise<void>[], message: string): Promise<void> {
+  const results = await Promise.allSettled(operations);
+  const errors = results
+    .filter((result): result is PromiseRejectedResult => result.status === "rejected")
+    .map((result) => result.reason);
+  throwTaskCleanupErrors(errors, message);
+}
+
+function throwTaskCleanupErrors(errors: readonly unknown[], message: string): void {
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, message);
 }
 
 async function keepEventLoopAlive<T>(promise: Promise<T>): Promise<T> {

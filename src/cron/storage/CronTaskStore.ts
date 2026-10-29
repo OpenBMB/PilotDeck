@@ -141,6 +141,7 @@ export class CronTaskStore {
         if (!normalized) throw new Error("Invalid cron task record; recovery is required.");
         return normalized;
       });
+      assertUniqueTaskIds(tasks);
       return {
         schemaVersion: 1,
         tasks,
@@ -155,6 +156,7 @@ export class CronTaskStore {
     if (file.tasks.some(task => !normalizeTask(task))) {
       throw new Error("Invalid cron task record; recovery is required.");
     }
+    assertUniqueTaskIds(file.tasks);
     await mkdir(dirname(this.paths.tasksFile), { recursive: true });
     const tempPath = `${this.paths.tasksFile}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`;
     try {
@@ -178,6 +180,16 @@ export class CronTaskStore {
 
   private async mutateTaskFile<T>(mutation: (file: CronTaskFile) => Promise<T>): Promise<T> {
     return withCronStoreLock(this.paths.rootDir, async () => mutation(await this.readTaskFile()));
+  }
+}
+
+function assertUniqueTaskIds(tasks: readonly CronTask[]): void {
+  const seen = new Set<string>();
+  for (const task of tasks) {
+    if (seen.has(task.taskId)) {
+      throw new Error(`Duplicate cron taskId ${JSON.stringify(task.taskId)}; recovery is required.`);
+    }
+    seen.add(task.taskId);
   }
 }
 
@@ -212,6 +224,10 @@ function normalizeTask(value: unknown): CronTask | undefined {
   if (candidate.schedule.type === "cron" && typeof candidate.schedule.expression !== "string") {
     return undefined;
   }
+  if (candidate.revision !== undefined
+    && (!Number.isSafeInteger(candidate.revision) || candidate.revision < 0)) {
+    return undefined;
+  }
   return {
     schemaVersion: 1,
     taskId: candidate.taskId,
@@ -227,9 +243,7 @@ function normalizeTask(value: unknown): CronTask | undefined {
     updatedAt: candidate.updatedAt,
     nextRunAt: typeof candidate.nextRunAt === "string" ? candidate.nextRunAt : undefined,
     lastRunId: typeof candidate.lastRunId === "string" ? candidate.lastRunId : undefined,
-    revision: Number.isSafeInteger(candidate.revision) && candidate.revision! >= 0
-      ? candidate.revision
-      : 0,
+    revision: candidate.revision ?? 0,
     scheduleComputationVersion: candidate.scheduleComputationVersion === 2 || candidate.scheduleComputationVersion === 3
       ? candidate.scheduleComputationVersion
       : undefined,

@@ -25,7 +25,7 @@ export function createNativeAlwaysOnProjectStorageProvider() {
             const definitions = [
                 ['DiscoveryStateStorePort', storage.stateStore, ['read', 'markFireStarted', 'markFireCompleted', 'setActiveWorkCycleId', 'setDormant', 'clearDormant'], 'always-on.discovery-state'],
                 ['DiscoveryPlanStorePort', storage.planStore, ['readIndex', 'writePlanMarkdown', 'readPlanMarkdown', 'upsert', 'updateStatus', 'getRecord'], 'always-on.plan'],
-                ['WorkCycleStorePort', storage.cycleStore, ['getRecord', 'create', 'addPlan', 'updateStatus'], 'always-on.cycle'],
+                ['WorkCycleStorePort', storage.cycleStore, ['getRecord', 'create', 'addPlan', 'updateStatus', 'migrateFromLegacy'], 'always-on.cycle'],
                 ['DiscoveryReportStorePort', storage.reportStore, ['writeReport', 'appendRunEvent', 'appendHistory'], 'always-on.report'],
                 ['AlwaysOnEventStorePort', storage.eventStore, ['appendEvent'], 'always-on.phase'],
             ];

@@ -79,8 +79,8 @@ async function loadHooksConfig(pluginPath: string, manifest: PilotDeckPluginMani
     const raw = JSON.parse(await readFile(join(pluginPath, hookPath), "utf8")) as unknown;
     return parseHooksConfig(raw).settings;
   } catch (caughtError) {
-    logCaughtError("extension/plugins/loading/PluginLoader.loadHooksConfig:80", caughtError,
-      () => manifest.hooks === undefined && (caughtError as { code?: string } | null)?.code === "ENOENT" ? "debug" : "warn");
+    if (manifest.hooks !== undefined || (caughtError as NodeJS.ErrnoException).code !== "ENOENT") throw caughtError;
+    logCaughtError("extension/plugins/loading/PluginLoader.loadHooksConfig:80", caughtError, "debug");
     return undefined;
   }
 }
@@ -93,7 +93,7 @@ async function loadConfiguredMarkdown(
 ) {
   const dirs = configured === undefined ? [fallbackDir] : Array.isArray(configured) ? configured : [configured];
   const loaded = await Promise.all(
-    dirs.map((dir) => loadPluginCommands({ pluginName, baseDir: join(pluginPath, dir) }).catch((caughtError: unknown) => { logCaughtError("extension/plugins/loading/PluginLoader.loadConfiguredMarkdown.loaded:93", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return []; })),
+    dirs.map((dir) => loadPluginCommands({ pluginName, baseDir: join(pluginPath, dir) })),
   );
   return loaded.flat()
     .filter((command) => fallbackDir !== "skills" || command.isSkill)

@@ -437,6 +437,9 @@ export class PluginRuntime {
                 }
             }
             catch (caughtError) {
+                const code = caughtError.code;
+                if (code !== undefined && code !== "ENOENT")
+                    throw caughtError;
                 logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.reloadOutputStyles:416", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
                 // A malformed style is omitted from the new registry; unrelated
                 // plugin contributions remain available and are not reloaded.
@@ -533,7 +536,7 @@ export class PluginRuntime {
             Promise.all((this.options.builtinPlugins ?? []).map((plugin) => loadPluginFromPath(plugin.path, "builtin").catch((caughtError) => {
                 logCaughtError("extension/plugins/runtime/PluginRuntime.PluginRuntime.performRefreshWithReport:511", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {});
                 const active = this.registry.findActivePlugin({ name: plugin.name, path: plugin.path, source: "builtin" });
-                return active && this.registry.isDisposed(plugin) ? active : plugin;
+                return active ?? plugin;
             }))),
         ]);
         const [pluginAttempts, skillAttempts] = await Promise.all([

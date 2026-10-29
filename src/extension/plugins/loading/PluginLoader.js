@@ -63,13 +63,15 @@ async function loadHooksConfig(pluginPath, manifest) {
         return parseHooksConfig(raw).settings;
     }
     catch (caughtError) {
-        logCaughtError("extension/plugins/loading/PluginLoader.loadHooksConfig:80", caughtError, () => manifest.hooks === undefined && caughtError?.code === "ENOENT" ? "debug" : "warn");
+        if (manifest.hooks !== undefined || caughtError.code !== "ENOENT")
+            throw caughtError;
+        logCaughtError("extension/plugins/loading/PluginLoader.loadHooksConfig:80", caughtError, "debug");
         return undefined;
     }
 }
 async function loadConfiguredMarkdown(pluginPath, configured, fallbackDir, pluginName) {
     const dirs = configured === undefined ? [fallbackDir] : Array.isArray(configured) ? configured : [configured];
-    const loaded = await Promise.all(dirs.map((dir) => loadPluginCommands({ pluginName, baseDir: join(pluginPath, dir) }).catch((caughtError) => { logCaughtError("extension/plugins/loading/PluginLoader.loadConfiguredMarkdown.loaded:93", caughtError, () => caughtError instanceof Error && (caughtError.name === "AbortError" || caughtError.name === "SidecarAbortError") ? "debug" : "warn", {}); return []; })));
+    const loaded = await Promise.all(dirs.map((dir) => loadPluginCommands({ pluginName, baseDir: join(pluginPath, dir) })));
     return loaded.flat()
         .filter((command) => fallbackDir !== "skills" || command.isSkill)
         .map((command) => ({

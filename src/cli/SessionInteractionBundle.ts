@@ -282,7 +282,7 @@ export class SessionInteractionBundle {
    * scope. A failing scope ownership operation immediately rolls registration
    * back, leaving no callback able to create future Gateway pending entries.
    */
-  attach(scope: SessionInteractionScope): void {
+  attach(scope: SessionInteractionScope, onRollback?: (drain: Promise<void>) => void): void {
     if (this.attached) {
       throw new Error("SessionInteractionBundle is already attached.");
     }
@@ -355,7 +355,9 @@ export class SessionInteractionBundle {
       this.attached = true;
     } catch (error) {
       logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach:350", error, () => error instanceof Error && (error.name === "AbortError" || error.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
-      void dispose().catch((cleanupError: unknown) => {
+      const rollback = dispose();
+      onRollback?.(rollback);
+      void rollback.catch((cleanupError: unknown) => {
         logCaughtError("cli/SessionInteractionBundle.SessionInteractionBundle.attach:351", cleanupError, () => cleanupError instanceof Error && (cleanupError.name === "AbortError" || cleanupError.name === "SidecarAbortError") ? "debug" : "warn", () => ({ sessionId: this.options?.sessionKey }));
 
       });

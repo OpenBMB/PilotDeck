@@ -52,7 +52,7 @@ import { completeAbortedResponse } from "./completeAbortedResponse.js";
 import { streamModelResponse, assertModelResponseKnown, isModelResultUnknown } from "./model/streamModelResponse.js";
 import { LifecycleUnitEvents, type LifecycleUnitDescriptor, type LifecycleUnitEventHandler } from "../lifecycle/lifecycleUnits.js";
 import { LoopCommitUnitRuntime, type AgentLoopUnitStage } from "./LoopCommitUnitRuntime.js";
-import { isAgentLoopResultUnknownError } from "../modules/transport/operationLedger.js";
+import { AgentLoopResultUnknownError, isAgentLoopResultUnknownError } from "../modules/transport/operationLedger.js";
 import { logLoopCatch } from "./catchLogging.js";
 import { isTerminalToolError } from "../status/agentLoopStatus.js";
 
@@ -162,40 +162,46 @@ export class AgentLoop {
     let completed = false;
     let terminal: AgentTurnResult | undefined;
     let returned: AgentLoopRunResult | undefined;
+    const failures: unknown[] = [];
     try {
-      verifySeededSteerProjections(orderedInput);
-      await run.plugins.initialize(orderedInput, run.executionRunId);
-      this.lastUnits = [...run.plugins.describeUnits(), ...commitUnits.describeUnits()];
-      initialized = true;
-      while (true) {
-        const next = await generator.next();
-        if (next.done) { completed = true; terminal = next.value.result; returned = { ...next.value }; return returned; }
-        if (next.value.type === "turn_completed") terminal = next.value.result;
-        await run.plugins.observe(next.value);
-        yield timeline.event(next.value);
+      try {
+        verifySeededSteerProjections(orderedInput);
+        await run.plugins.initialize(orderedInput, run.executionRunId);
+        this.lastUnits = [...run.plugins.describeUnits(), ...commitUnits.describeUnits()];
+        initialized = true;
+        while (true) {
+          const next = await generator.next();
+          if (next.done) { completed = true; terminal = next.value.result; returned = { ...next.value }; return returned; }
+          if (next.value.type === "turn_completed") terminal = next.value.result;
+          await run.plugins.observe(next.value);
+          yield timeline.event(next.value);
+        }
+      } catch (error) {
+        logLoopCatch("agent-loop:run", error, "error", { runId: run.executionRunId, sessionId: input.turn.sessionId, turnId: input.turn.turnId });
+        if (isTerminalToolError(error)) {
+          commits.suppressCompensation();
+          throw error;
+        }
+        if (isAgentLoopResultUnknownError(error) || isModelResultUnknown(error)) {
+          commits.suppressCompensation();
+          throw error;
+        }
+        if (error && typeof error === "object" && "code" in error && error.code === "INVALID_SAVED_STEER_INPUT") throw error;
+        if (!(error instanceof LoopPluginError) && !input.execution?.abortSignal?.aborted) throw error;
+        const completion = input.execution?.abortSignal?.aborted
+          ? completeAborted(run)
+          : completeRunStop(run, run.plugins.stop({ input: orderedInput, messages: run.state.messages, finalMessage: run.state.finalMessage }, error instanceof Error ? error.message : String(error)));
+        while (true) {
+          const next = await completion.next();
+          if (next.done) { terminal = next.value.result; returned = { ...next.value }; return returned; }
+          if (next.value.type === "turn_completed") terminal = next.value.result;
+          await run.plugins.observe(next.value);
+          yield timeline.event(next.value);
+        }
       }
     } catch (error) {
-      logLoopCatch("agent-loop:run", error, "error", { runId: run.executionRunId, sessionId: input.turn.sessionId, turnId: input.turn.turnId });
-      if (isTerminalToolError(error)) {
-        commits.suppressCompensation();
-        throw error;
-      }
-      if (isAgentLoopResultUnknownError(error) || isModelResultUnknown(error)) {
-        commits.suppressCompensation();
-        throw error;
-      }
-      if (error && typeof error === "object" && "code" in error && error.code === "INVALID_SAVED_STEER_INPUT") throw error;
-      if (!(error instanceof LoopPluginError) && !input.execution?.abortSignal?.aborted) throw error;
-      const completion = input.execution?.abortSignal?.aborted
-        ? completeAborted(run)
-        : completeRunStop(run, run.plugins.stop({ input: orderedInput, messages: run.state.messages, finalMessage: run.state.finalMessage }, error instanceof Error ? error.message : String(error)));
-      while (true) {
-        const next = await completion.next();
-        if (next.done) { terminal = next.value.result; returned = { ...next.value }; return returned; }
-        if (next.value.type === "turn_completed") terminal = next.value.result;
-        await run.plugins.observe(next.value);
-        yield timeline.event(next.value);
-      }
+      failures.push(error);
+      throw error;
     } finally {
       try {
         if (!completed) {
@@ -207,19 +213,32 @@ export class AgentLoop {
           }
         }
         if (initialized) await commitUnits.execute("loop.commit.close-pairs", undefined);
-      }
-      finally {
+      } catch (error) {
+        failures.push(error);
+        if (failures.length > 1) throw new AggregateError([...failures], "Execution and generator cleanup failed.");
+        throw error;
+      } finally {
         await run.plugins.finish(terminal);
+        let candidate: LoopPluginState | undefined;
         try {
           if (returned && initialized && terminal?.type === "success" && !input.execution?.abortSignal?.aborted) {
-            const candidate = run.plugins.snapshot();
-            this.pluginState = structuredClone(candidate);
-            returned.pluginStateCandidate = structuredClone(candidate);
+            candidate = run.plugins.snapshot();
           }
         }
         catch (error) { logLoopCatch("agent-loop:state", error, "warn", { runId: run.executionRunId, sessionId: input.turn.sessionId, turnId: input.turn.turnId }); }
         finally {
-          try { await run.plugins.dispose(); }
+          try {
+            await run.plugins.dispose();
+            if (candidate !== undefined && returned && failures.length === 0) {
+              this.pluginState = structuredClone(candidate);
+              returned.pluginStateCandidate = structuredClone(candidate);
+            }
+          } catch (error) {
+            if (failures.length === 0) throw error;
+            const unknown = new AgentLoopResultUnknownError("AgentLoop execution and plugin resource cleanup failed.");
+            unknown.cause = new AggregateError([...failures, error], "Execution failures followed by plugin resource cleanup failure.");
+            throw unknown;
+          }
           finally {
             unsubscribeUnits();
           }

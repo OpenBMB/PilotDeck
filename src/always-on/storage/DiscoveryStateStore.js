@@ -2,6 +2,7 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
+import { assertLegacyMigrationComplete, readWithLegacyMigrationGuard } from "./LegacyWorkspaceMigration.js";
 const stateMutationTails = new Map();
 export function getDayKey(date) {
     return date.toISOString().slice(0, 10);
@@ -20,6 +21,9 @@ export class DiscoveryStateStore {
         this.paths = paths;
     }
     async read(now) {
+        return readWithLegacyMigrationGuard(this.paths, () => this.readUnlocked(now));
+    }
+    async readUnlocked(now) {
         let raw;
         try {
             raw = await readFile(this.paths.stateFile, "utf-8");
@@ -42,7 +46,10 @@ export class DiscoveryStateStore {
         return resetDailyBudgetIfNeeded(normalizeState(parsed, now), now);
     }
     async write(state) {
-        await withStoreWriteLock(this.paths.projectDir, () => this.writeUnlocked(state));
+        await withStoreWriteLock(this.paths.projectDir, async () => {
+            await assertLegacyMigrationComplete(this.paths);
+            await this.writeUnlocked(state);
+        });
     }
     async markFireStarted(runId, now) {
         return this.mutateState(now, (current) => ({

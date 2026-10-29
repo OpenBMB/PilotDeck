@@ -52,7 +52,7 @@ export type DiscoveryPlanStorePort = Pick<
 export type WorkCycleStorePort = Pick<
   WorkCycleStore,
   "getRecord" | "create" | "addPlan" | "updateStatus"
->;
+> & Partial<Pick<WorkCycleStore, "migrateFromLegacy">>;
 
 /** Durable report operations used by turn projection and report-tool consumers. */
 export type DiscoveryReportStorePort = Pick<
@@ -98,7 +98,7 @@ export function createNativeAlwaysOnProjectStorageProvider(): AlwaysOnProjectSto
       const definitions = [
         ['DiscoveryStateStorePort', storage.stateStore, ['read', 'markFireStarted', 'markFireCompleted', 'setActiveWorkCycleId', 'setDormant', 'clearDormant'], 'always-on.discovery-state'],
         ['DiscoveryPlanStorePort', storage.planStore, ['readIndex', 'writePlanMarkdown', 'readPlanMarkdown', 'upsert', 'updateStatus', 'getRecord'], 'always-on.plan'],
-        ['WorkCycleStorePort', storage.cycleStore, ['getRecord', 'create', 'addPlan', 'updateStatus'], 'always-on.cycle'],
+        ['WorkCycleStorePort', storage.cycleStore, ['getRecord', 'create', 'addPlan', 'updateStatus', 'migrateFromLegacy'], 'always-on.cycle'],
         ['DiscoveryReportStorePort', storage.reportStore, ['writeReport', 'appendRunEvent', 'appendHistory'], 'always-on.report'],
         ['AlwaysOnEventStorePort', storage.eventStore, ['appendEvent'], 'always-on.phase'],
       ] as const;

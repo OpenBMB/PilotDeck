@@ -192,6 +192,9 @@ export class PluginRegistry {
 
   replaceAll(plugins: PilotDeckLoadedPlugin[]): PluginRegistryReplacement {
     this.assertActive("replace plugins");
+    if (plugins.some((plugin) => this.retiredPlugins.has(plugin) && !this.disposedPlugins.has(plugin))) {
+      throw new Error("Cannot publish a retired plugin instance; load a fresh instance.");
+    }
     validateModuleAssembly(plugins.map(plugin => ({
       moduleId: `plugin:${plugin.name}`, instanceId: `${plugin.name}@${plugin.source}`, contract: "PilotDeckLoadedPlugin", contractVersion: "1",
       implementationId: plugin.name, scope: { kind: "project" as const, id: this.observation?.correlation.projectId ?? plugin.path }, instancePolicy: "parallel" as const,
@@ -245,14 +248,21 @@ export class PluginRegistry {
     if (this.disposalPromise) return this.disposalPromise;
     if (this.registryState === "disposed") return;
     this.registryState = "draining";
-    const plugins = [...new Set([...this.retiredPlugins, ...this.list()])];
+    const plugins = new Set([...this.retiredPlugins, ...this.list()]);
+    const finishes = [...this.deletionFences.values()]
+      .flatMap((fence) => fence.finishPromise ? [fence.finishPromise] : []);
     this.plugins.clear();
     this.notifyLeaseWaiters();
-    const disposeActive = this.disposeWhenUnreferenced(plugins);
     this.disposalPromise = (async () => {
+      const finishResults = await Promise.allSettled(finishes);
+      // An admitted cancellation can finish reconstructing after admission closes.
+      for (const plugin of [...this.retiredPlugins, ...this.list()]) plugins.add(plugin);
+      this.plugins.clear();
+      this.notifyLeaseWaiters();
+      const disposeActive = this.disposeWhenUnreferenced([...plugins]);
       const pending = [...new Set([...this.pendingDisposals.values(), disposeActive])];
       const results = await Promise.allSettled(pending).then((results) => { for (const result of results) if (result.status === "rejected") logCaughtError("extension/plugins/runtime/PluginRegistry.ts.settle:107", result.reason); return results; });
-      const errors = results
+      const errors = [...finishResults, ...results]
         .filter((result): result is PromiseRejectedResult => result.status === "rejected")
         .map((result) => result.reason);
       if (errors.length === 0) this.registryState = "disposed";
@@ -289,10 +299,12 @@ export class PluginRegistry {
   }
 
   private disposePluginWhenUnreferenced(plugin: PilotDeckLoadedPlugin): Promise<void> {
+    if (this.disposedPlugins.has(plugin)) return Promise.resolve();
     const pending = this.pendingDisposals.get(plugin);
     if (pending) return pending;
 
-    const disposal = (async () => {
+    // Register ownership before a plugin callback can reenter retirement.
+    const disposal = Promise.resolve().then(async () => {
       while (this.isPluginReferenced(plugin)) {
         await this.waitForLeaseChange();
       }
@@ -304,7 +316,7 @@ export class PluginRegistry {
         this.observe(id, "retire", "confirmed");
       }
       catch (error) { this.observe(id, "retire", "result_unknown"); throw error; }
-    })();
+    });
     this.pendingDisposals.set(plugin, disposal);
     // A caller may intentionally defer retirement disposal until a session
     // releases its snapshot. Keep the rejection owned by the returned handle.
@@ -344,6 +356,9 @@ export class PluginRegistry {
     outcome: PluginDeletionOutcome,
     rebuild?: () => Promise<readonly PilotDeckLoadedPlugin[]>,
   ): Promise<void> {
+    if (this.registryState !== "active") {
+      return Promise.reject(new Error(`Cannot finish plugin deletion; plugin registry is ${this.registryState}.`));
+    }
     if (fence.state === "result_unknown") {
       return Promise.reject(new Error("Plugin deletion drain is result_unknown; reconciliation is required."));
     }
@@ -374,9 +389,20 @@ export class PluginRegistry {
         if (identities.size !== restored.length) {
           throw Object.assign(new Error("Cancelled plugin deletion rebuild produced duplicate identities."), { code: "result_unknown" });
         }
+        const displaced = restored.flatMap((plugin) => {
+          const active = this.plugins.get(`${plugin.name}@${plugin.source}`);
+          return active && active !== plugin ? [active] : [];
+        });
+        for (const plugin of displaced) this.retiredPlugins.add(plugin);
         for (const plugin of restored) this.plugins.set(`${plugin.name}@${plugin.source}`, plugin);
         this.notifyLeaseWaiters();
         this.generation++;
+        try {
+          await this.disposeWhenUnreferenced(displaced);
+        } catch (error) {
+          fence.state = "result_unknown";
+          throw error;
+        }
       }
       fence.state = "finished";
       this.deletionFences.delete(fence.key);

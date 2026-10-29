@@ -20,30 +20,38 @@ export class JsonFileBackgroundTaskSnapshotStore {
     filePath;
     entries = new Map();
     writeTail = Promise.resolve();
+    latestWrite = this.writeTail;
     constructor(options) {
         this.filePath = resolve(options.filePath);
-        for (const entry of loadSnapshotFile(this.filePath)) {
+        for (const entry of loadSnapshotFile(this.filePath)?.tasks ?? []) {
             this.entries.set(entry.task.taskId, entry);
         }
     }
     load() {
         return [...this.entries.values()].map(cloneSnapshot);
     }
+    /** Read the physically published file without waiting for admitted writes. */
+    readPublished() {
+        return loadSnapshotFile(this.filePath);
+    }
     write(snapshot) {
         const stable = validateSnapshot(cloneSnapshot(snapshot));
         this.entries.set(stable.task.taskId, stable);
         const write = this.writeTail.then(() => this.writeCurrent());
+        this.latestWrite = write;
         // A failed write must reject its caller, but later attempts still need a
         // chance to persist a newly settled task.
         this.writeTail = write.catch((caughtError) => { logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:72 JsonFileBackgroundTaskSnapshotStore.write", caughtError, {}); return undefined; });
         return write;
     }
     async flush() {
-        await this.writeTail;
+        // Queue recovery must not turn the latest publication refusal into success.
+        await this.latestWrite;
     }
     async writeCurrent() {
         const payload = JSON.stringify({
             version: BACKGROUND_TASK_SNAPSHOT_VERSION,
+            snapshotId: randomUUID(),
             tasks: [...this.entries.values()],
         });
         const temporaryPath = `${this.filePath}.${process.pid}.${randomUUID()}.tmp`;
@@ -60,7 +68,7 @@ function loadSnapshotFile(filePath) {
     catch (error) {
         logCaughtError("src/task/storage/BackgroundTaskSnapshotStore.ts:96 loadSnapshotFile", error, {}, { expected: isMissingFile(error) });
         if (isMissingFile(error))
-            return [];
+            return undefined;
         throw new BackgroundTaskSnapshotRecoveryError(`Could not read background task snapshot ${filePath}.`, { cause: error });
     }
     let value;
@@ -74,8 +82,11 @@ function loadSnapshotFile(filePath) {
     if (!isRecord(value) || value.version !== BACKGROUND_TASK_SNAPSHOT_VERSION || !Array.isArray(value.tasks)) {
         throw new BackgroundTaskSnapshotRecoveryError(`Background task snapshot ${filePath} has an unsupported schema; recovery is required.`);
     }
+    if (value.snapshotId !== undefined && (typeof value.snapshotId !== "string" || !value.snapshotId.trim())) {
+        throw new BackgroundTaskSnapshotRecoveryError(`Background task snapshot ${filePath} has an invalid snapshotId; recovery is required.`);
+    }
     const seen = new Set();
-    return value.tasks.map((entry, index) => {
+    const tasks = value.tasks.map((entry, index) => {
         let snapshot;
         try {
             snapshot = validateSnapshot(entry);
@@ -90,6 +101,11 @@ function loadSnapshotFile(filePath) {
         seen.add(snapshot.task.taskId);
         return snapshot;
     });
+    return {
+        version: BACKGROUND_TASK_SNAPSHOT_VERSION,
+        ...(value.snapshotId === undefined ? {} : { snapshotId: value.snapshotId }),
+        tasks,
+    };
 }
 function validateSnapshot(value) {
     if (!isRecord(value) || !isRecord(value.task) || !isRecord(value.output)) {
@@ -124,6 +140,12 @@ function validateSnapshot(value) {
     assertNonNegativeSafeInteger(task.outputBytes, "task.outputBytes");
     assertNonNegativeSafeInteger(output.totalBytes, "output.totalBytes");
     assertBoolean(output.persisted, "output.persisted");
+    if (output.confirmedBytes !== undefined) {
+        assertNonNegativeSafeInteger(output.confirmedBytes, "output.confirmedBytes");
+        if (output.confirmedBytes > output.totalBytes || (!output.persisted && output.confirmedBytes > 0)) {
+            throw new TypeError("output.confirmedBytes must fit the configured output byte range.");
+        }
+    }
     if (task.outputBytes !== output.totalBytes) {
         throw new TypeError("task.outputBytes must equal output.totalBytes.");
     }

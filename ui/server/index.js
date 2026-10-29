@@ -68,6 +68,9 @@ import { browseDirectories } from './utils/browseDirectories.js';
 import { getOpenUrlSpawnCommand } from './utils/processSpawn.js';
 import { TerminalSessionRegistry } from './services/terminalSessionRegistry.js';
 import { createNodeTerminalPtyPort } from './services/terminalPtyPort.js';
+import { createWebSocketSendOwner } from './services/webSocketSendOwner.js';
+import { createWebChatRequestOwner } from './services/webChatRequestOwner.js';
+import { createWebHttpRequestOwner } from './services/webHttpRequestOwner.js';
 import { createProjectUpdateScheduler } from './projectUpdateScheduler.js';
 
 import { getProjectsSnapshot, getProjectCronJobsOverview, getSessions, renameProject, deleteSession, deleteProject, addProjectManually, extractProjectDirectory, clearProjectDirectoryCache, searchConversations } from './projects.js';
@@ -81,6 +84,7 @@ import {
     getSessionActivityViaGateway,
     getActiveSessionIdsViaGateway,
     elicitationRespondViaGateway,
+    userDialogCommandViaGateway,
     getRouterDashboardData,
     getRouterSessionStats,
     getRouterStatsSummary,
@@ -88,6 +92,7 @@ import {
     getPilotDeckHostCapabilities,
     isGatewayUnavailableError,
     registerAlwaysOnNotificationForwarding,
+    disposeGatewayChatOperations,
     registerSessionInputNotificationForwarding,
     getSessionTokenBudget,
     getInputQueueStateViaGateway,
@@ -156,6 +161,7 @@ import { getConnectableHost } from '../shared/networkHosts.js';
 import { contentDispositionAttachment } from './utils/downloadHeaders.js';
 import { createSessionWatchRegistry } from './session-watch-registry.js';
 import { isPathInsideOrEqual } from './utils/pathSafety.js';
+import { ProjectFileService, WorkspaceBoundaryError } from '../../src/adapters/web/projectFiles.js';
 import { isVirtualProjectPath, resolvePilotHome } from './utils/pilotPaths.js';
 
 // PilotDeck-only mode: chat execution always goes through src/gateway via
@@ -210,6 +216,8 @@ const WATCHER_DEBOUNCE_MS = 300;
 let projectsWatchers = [];
 let projectUpdateScheduler = null;
 const connectedClients = new Set();
+const webSocketSends = createWebSocketSendOwner();
+const webChatRequests = createWebChatRequestOwner();
 const sessionActivityRegistry = createSessionActivityRegistry();
 function broadcastSessionActivity(frame, userId) {
     const activity = sessionActivityRegistry.receive(userId, frame);
@@ -226,7 +234,14 @@ registerAlwaysOnNotificationForwarding(connectedClients, createBackgroundSession
     getUserId: () => userDb.getFirstUser()?.id,
     broadcastActivity: broadcastSessionActivity,
     forwardToWatchers: broadcastToSessionWatchers,
-}));
+}), broadcastGatewayNotification);
+
+function broadcastGatewayNotification(name, payload) {
+    const message = JSON.stringify({ type: name, payload });
+    for (const client of connectedClients) {
+        if (client.readyState === WebSocket.OPEN) client.send(message);
+    }
+}
 
 function normalizeSessionId(value) {
     if (typeof value !== 'string') return null;
@@ -315,7 +330,7 @@ process.on('pilotdeck:config-broadcast', broadcastConfigReloaded);
 async function setupProjectsWatcher() {
     const chokidar = (await import('chokidar')).default;
 
-    projectUpdateScheduler?.dispose();
+    await projectUpdateScheduler?.dispose();
 
     await Promise.all(
         projectsWatchers.map(async (watcher) => {
@@ -400,6 +415,7 @@ async function setupProjectsWatcher() {
 
 
 const app = express();
+const webHttpRequests = createWebHttpRequestOwner(app);
 app.locals.restartInstanceInfo = {
     instanceId: serverInstanceId,
     startedAt: serverStartedAt,
@@ -1947,8 +1963,9 @@ app.put('/api/projects/:projectName/file', authenticateToken, requireRealProject
             return res.status(403).json({ error: 'Path must be under project root' });
         }
 
-        // Write the new content
-        await fsPromises.writeFile(resolved, content, 'utf8');
+        const fileService = new ProjectFileService({ projectRoot });
+        const safePath = await fileService.resolveSafeWriting(path.relative(projectRoot, resolved));
+        await fsPromises.writeFile(safePath, content, 'utf8');
 
         res.json({
             success: true,
@@ -1957,7 +1974,9 @@ app.put('/api/projects/:projectName/file', authenticateToken, requireRealProject
         });
     } catch (error) {
         console.error('Error saving file:', error);
-        if (error.code === 'ENOENT') {
+        if (error instanceof WorkspaceBoundaryError) {
+            res.status(403).json({ error: 'Path must be under project root' });
+        } else if (error.code === 'ENOENT') {
             res.status(404).json({ error: 'File or directory not found' });
         } else if (error.code === 'EACCES') {
             res.status(403).json({ error: 'Permission denied' });
@@ -2309,6 +2328,7 @@ function handlePluginWsProxy(clientWs, pathname) {
         if (clientWs.readyState === WebSocket.OPEN) clientWs.send(data);
     });
     clientWs.on('message', (data) => {
+        if (webSocketSends.isDisposed) return;
         if (upstream.readyState === WebSocket.OPEN) upstream.send(data);
     });
 
@@ -2321,10 +2341,12 @@ function handlePluginWsProxy(clientWs, pathname) {
         if (clientWs.readyState === WebSocket.OPEN) clientWs.close(4502, 'Upstream error');
     });
     clientWs.on('error', closeUpstream);
+    webSocketSends.attach(upstream);
 }
 
 // WebSocket connection handler that routes based on URL path
 wss.on('connection', (ws, request) => {
+    if (!webSocketSends.attach(ws)) return;
     const url = request.url;
     console.log('[INFO] Client connected to:', url);
 
@@ -2409,6 +2431,9 @@ function handleChatConnection(ws, request) {
     };
 
     ws.on('message', async (message) => {
+        if (webSocketSends.isDisposed) return;
+        const releaseRequest = webChatRequests.admit();
+        if (!releaseRequest) return;
         try {
             const data = JSON.parse(message);
 
@@ -2623,6 +2648,16 @@ function handleChatConnection(ws, request) {
                         );
                     }
                 }
+            } else if (['user-dialog-list', 'user-dialog-claim', 'user-dialog-release', 'user-dialog-respond'].includes(data.type)) {
+                try {
+                    const result = await userDialogCommandViaGateway(data);
+                    if (requestSessionId) sessionWatchRegistry.watch(requestSessionId, ws);
+                    writer.send({type: `${data.type}-result`, sessionId: data.sessionId,
+                        requestId: data.requestId, result});
+                } catch (error) {
+                    writer.send({type: `${data.type}-result`, sessionId: data.sessionId,
+                        requestId: data.requestId, error: {code: error.code || 'USER_DIALOG_COMMAND_FAILED', message: error.message}});
+                }
             } else if (data.type === 'check-session-status') {
                 const sessionId = data.sessionId;
                 if (normalizeSessionId(sessionId)) {
@@ -2675,6 +2710,8 @@ function handleChatConnection(ws, request) {
                 type: 'error',
                 error: error.message
             });
+        } finally {
+            releaseRequest();
         }
     });
 
@@ -2712,6 +2749,7 @@ function handleShellConnection(ws) {
     };
 
     ws.on('message', async (message) => {
+        if (webSocketSends.isDisposed) return;
         try {
             const data = JSON.parse(message);
             console.log('📨 Shell message received:', data.type);
@@ -2900,6 +2938,10 @@ function handleShellConnection(ws) {
                     const termRows = data.rows || 24;
                     console.log('📐 Using terminal dimensions:', termCols, 'x', termRows);
 
+                    if (terminalSessions.isDisposed) {
+                        ws.send(JSON.stringify({ type: 'error', message: 'Terminal server is shutting down' }));
+                        return;
+                    }
                     const spawnedPty = terminalPty.spawn({
                         shell,
                         args: shellArgs,
@@ -3689,6 +3731,7 @@ async function ensureLocalUserWhenAuthDisabled() {
 
 // Initialize database and start server
 async function startServer() {
+    webHttpRequests.trackHandlers();
     let knowledge;
     let knowledgeStarting;
     let pluginsStarting;
@@ -3726,8 +3769,21 @@ async function startServer() {
             const release = async (operation) => {
                 try { await operation(); } catch (error) { failures.push(error); }
             };
+            const sendsDrained = webSocketSends.disposeAsync();
+            const chatDrained = webChatRequests.disposeAsync();
+            const httpDrained = webHttpRequests.disposeAsync();
+            const gatewayChatDrained = disposeGatewayChatOperations({
+                beforeTransportClose: Promise.allSettled([httpDrained, chatDrained]),
+            });
+            // Observe rejection immediately while listener close is still pending.
+            sendsDrained.catch(() => {});
+            gatewayChatDrained.catch(() => {});
             if (httpAcquired) await release(closeListeners);
-            await release(() => terminalSessions.dispose());
+            await release(() => httpDrained);
+            await release(() => chatDrained);
+            await release(() => gatewayChatDrained);
+            await release(() => sendsDrained);
+            await release(() => terminalSessions.disposeAsync());
             await release(() => stopPilotDeckConfigWatcher());
             await release(() => stopAllPlugins());
             await release(() => pluginsStarting);

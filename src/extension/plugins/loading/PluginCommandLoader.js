@@ -55,7 +55,9 @@ async function collectMarkdownFiles(directory) {
         entries = await readdir(directory);
     }
     catch (caughtError) {
-        logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:84", caughtError, () => caughtError?.code === "ENOENT" || caughtError?.code === "ESRCH" ? "debug" : "warn", {});
+        if (caughtError.code !== "ENOENT")
+            throw caughtError;
+        logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:84", caughtError, "debug", {});
         return output;
     }
     for (const entry of entries) {
@@ -65,7 +67,9 @@ async function collectMarkdownFiles(directory) {
             entryStat = await stat(fullPath);
         }
         catch (caughtError) {
-            logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:93", caughtError, () => caughtError?.code === "ENOENT" || caughtError?.code === "ESRCH" ? "debug" : "warn", {});
+            if (caughtError.code !== "ENOENT")
+                throw caughtError;
+            logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:93", caughtError, "debug", {});
             continue;
         }
         if (entryStat.isDirectory()) {

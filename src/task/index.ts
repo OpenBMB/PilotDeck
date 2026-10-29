@@ -28,6 +28,7 @@ export {
   type BackgroundTaskSnapshotStore,
   type JsonFileBackgroundTaskSnapshotStoreOptions,
   type PersistedBackgroundTask,
+  type PublishedBackgroundTaskSnapshot,
 } from "./storage/BackgroundTaskSnapshotStore.js";
 export type {
   PilotDeckBackgroundBashTask,

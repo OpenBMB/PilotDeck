@@ -274,7 +274,7 @@ export class ProjectSessionFactory {
         };
     }
     async prepare(context) {
-        const runtime = this.options.resolveRuntime(context.projectKey);
+        const runtime = await this.options.resolveRuntime(context.projectKey);
         const override = this.options.getSessionOverride(context.sessionKey);
         const gateway = this.options.getGateway();
         const gatewayInteraction = gateway
@@ -374,6 +374,8 @@ export class ProjectSessionFactory {
     }
     composeDisposer(prepared, configure, assembly) {
         return (input) => {
+            // Scope effects can still consume the selected world after fetch returns headers.
+            prepared.resources.add("Agent scope drain", () => input.scope.dispose());
             const configured = configure(input);
             let removeListener;
             let unregisterFacts;

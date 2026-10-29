@@ -19,6 +19,8 @@ export function createGatewayConnectionCache({
   let current = null;
   let reconnectTimer = null;
   let reconnectAttempt = 0;
+  let reconnectStopped = false;
+  let reconnectStopping;
 
   const notify = (observer, ...args) => {
     try {
@@ -44,7 +46,7 @@ export function createGatewayConnectionCache({
   };
 
   const scheduleReconnect = () => {
-    if (pending || current || reconnectTimer !== null || !shouldReconnect()) return;
+    if (reconnectStopped || pending || current || reconnectTimer !== null || !shouldReconnect()) return;
     const delay = Math.min(
       reconnectMaxDelayMs,
       reconnectBaseDelayMs * (2 ** reconnectAttempt),
@@ -52,6 +54,7 @@ export function createGatewayConnectionCache({
     reconnectAttempt += 1;
     reconnectTimer = setTimeoutFn(() => {
       reconnectTimer = null;
+      if (reconnectStopped) return;
       void get().catch((__pilotdeckCaught) => { logUiServerCatch("ui/server/services/gatewayConnectionCache.js:46", __pilotdeckCaught);
         // `get` schedules the next bounded retry while subscribers still exist.
       });
@@ -74,7 +77,7 @@ export function createGatewayConnectionCache({
           notify(onDisconnected, error, gateway);
           scheduleReconnect();
         });
-        if (pending === attempt && current === gateway) onConnected(gateway);
+        if (!reconnectStopped && pending === attempt && current === gateway) onConnected(gateway);
         return gateway;
       })
       .catch((error) => { logUiServerCatch("ui/server/services/gatewayConnectionCache.js:57", error);
@@ -93,5 +96,14 @@ export function createGatewayConnectionCache({
     get,
     invalidate,
     current: () => current,
+    stopReconnecting: () => {
+      if (reconnectStopping) return reconnectStopping;
+      reconnectStopped = true;
+      clearScheduledReconnect();
+      // Existing callers retain their setup result; stopping recovery does not
+      // close a transport still serving an admitted request.
+      reconnectStopping = pending ? pending.then(() => {}, () => {}) : Promise.resolve();
+      return reconnectStopping;
+    },
   };
 }

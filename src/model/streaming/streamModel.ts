@@ -29,7 +29,7 @@ import { createNativeRetryPolicy, type RetryPolicy } from "../policy/index.js";
 import type { InvocationLogContext, ModelInvocationLogSink } from "../../storage/invocationStorage.js";
 import { RuntimeObservation } from "../../agent/runtime/observation/RuntimeObservation.js";
 import type { ModelAttemptAccounting } from "../protocol/accounting.js";
-import { markModelCleanupFailure } from "./cleanupErrorSource.js";
+import { isModelCleanupFailure, markModelCleanupFailure } from "./cleanupErrorSource.js";
 import { logCatch } from "../../telemetry/catchLog.js";
 import { applyCanonicalUsage } from "./usageMode.js";
 import { messageContent } from "../protocol/clone.js";
@@ -396,6 +396,10 @@ async function* streamNative(
       finishInvocation(invocation, options, "success", getRawResponse(), response.status, undefined, true, rawResponseBytes);
     } catch (error) {
       logCatch(options.signal?.aborted ? "debug" : "warn", "model.stream.events", error, { providerId: provider.id });
+      if (options.signal?.aborted && Object.is(error, options.signal.reason)) {
+        finishInvocation(invocation, options, "transport_error", getRawResponse(), response.status, error, false, rawResponseBytes);
+        throw error;
+      }
       if (isRetryableStreamError(error)) {
         finishInvocation(invocation, options, "incomplete", getRawResponse(), response.status, error, false, rawResponseBytes);
         yield {
@@ -648,6 +652,7 @@ function streamInterruptionError(
 
 function terminalTransportError(provider: ProviderConfig, error: unknown): ModelProviderError {
   if (isAbortError(error)) throw error;
+  if (isModelCleanupFailure(error)) throw error;
   if (error instanceof AggregateError) throw error;
   if (!(error instanceof ModelProviderError) && !isRetryableStreamError(error) && !(error instanceof SyntaxError)) throw error;
   const normalized = toProviderError(provider, error).error;
@@ -682,7 +687,7 @@ function extractStatus(error: unknown): number | undefined {
 }
 
 function isRetryableStreamError(error: unknown): boolean {
-  if (isAbortError(error)) {
+  if (isAbortError(error) || isModelCleanupFailure(error) || error instanceof AggregateError) {
     return false;
   }
   if (error instanceof ModelProviderError) {
@@ -701,6 +706,12 @@ function isRetryableStreamError(error: unknown): boolean {
     return true;
   }
   if (error instanceof Error) {
+    // Undici reports a broken response body with a generic message and a socket cause.
+    if (error instanceof TypeError && error.message === "terminated"
+      && error.cause instanceof Error && "code" in error.cause
+      && error.cause.code === "UND_ERR_SOCKET") {
+      return true;
+    }
     const msg = error.message.toLowerCase();
     return (
       msg.includes("network") ||
@@ -1266,6 +1277,7 @@ async function* readServerSentEvents(
       if (failed && error !== primaryError) {
         throw new AggregateError([primaryError, error], "Model stream reading and cleanup failed.", { cause: primaryError });
       }
+      if (!failed) markModelCleanupFailure(error);
       throw error;
     } finally {
       reader.releaseLock();

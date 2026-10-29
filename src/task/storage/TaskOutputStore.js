@@ -5,8 +5,8 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
  * Implementation notes:
  *   - In-memory ring buffer holds up to `maxMemoryBytes` (default 1 MB).
  *   - On overflow, oldest bytes are dropped (`truncated = true`) — the spec
- *     calls for "1 MB ring buffer + disk spill". Disk spill is *optional*
- *     (cb provided via `diskSpill`); the default constructor stores
+ *     calls for "1 MB ring buffer + disk spill". Disk spill is optional
+ *     (configured via `diskSpillDir`); the default constructor stores
  *     in-memory only, sufficient for tests and a forwards-compatible
  *     persistence hook.
  *   - `readSlice(offset, maxBytes)` returns the bytes from `offset` to the
@@ -17,7 +17,7 @@ import { logCaughtError } from "../../session/diagnostics/catchLog.js";
  *     volume seen, not the buffer size. Callers can use it as the next
  *     polling offset.
  */
-import { closeSync, openSync, promises as fs, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, fstatSync, openSync, promises as fs, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 const DEFAULT_MEMORY_BYTES = 1_000_000;
 export class TaskOutputStore {
@@ -29,23 +29,33 @@ export class TaskOutputStore {
     maxMemoryBytes;
     diskSpillPath;
     spillReady = false;
+    confirmedSpillBytes = 0;
+    spillHasGap = false;
     spillTail = Promise.resolve();
     closed = false;
     closePromise;
+    restoredFile;
+    restoredFromMissingFile = false;
     constructor(options) {
         this.options = options;
         this.maxMemoryBytes = options.maxMemoryBytes ?? DEFAULT_MEMORY_BYTES;
         this.diskSpillPath = options.diskSpillDir
             ? path.join(options.diskSpillDir, `${options.taskId}.log`)
             : null;
-        if (options.restore)
-            this.restoreFromSpill(options.restore.expectedTotalBytes);
+        if (options.restore) {
+            const { expectedTotalBytes, confirmedBytes } = options.restore;
+            if (confirmedBytes !== undefined && (!Number.isSafeInteger(confirmedBytes)
+                || confirmedBytes < 0 || confirmedBytes !== expectedTotalBytes)) {
+                throw new Error("Task output snapshot does not confirm the complete spill prefix.");
+            }
+            this.restoreFromSpill(expectedTotalBytes);
+        }
     }
     /** Append a stdout/stderr chunk. */
     append(chunk) {
         if (this.closed)
             return;
-        const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+        const buf = Buffer.from(chunk);
         if (buf.length === 0)
             return;
         this.totalSeenBytes += buf.length;
@@ -75,6 +85,12 @@ export class TaskOutputStore {
      * `maxBytes` to bound the return size.
      */
     readSlice(offset, maxBytes) {
+        this.assertRestoredFileUnchanged();
+        const slice = this.readSliceUnchecked(offset, maxBytes);
+        this.assertRestoredFileUnchanged();
+        return slice;
+    }
+    readSliceUnchecked(offset, maxBytes) {
         const head = this.totalSeenBytes;
         let cursor = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
         const cap = maxBytes ?? Infinity;
@@ -147,12 +163,17 @@ export class TaskOutputStore {
     totalBytes() {
         return this.totalSeenBytes;
     }
-    /** Wait until accepted spill writes are durable without discarding readable output. */
+    /** Wait for accepted spill attempts; handled write failures do not reject this drain. */
     flush() {
         return this.spillTail;
     }
+    /** Whether spill storage is configured, not whether every byte was persisted. */
     hasDurableOutput() {
         return this.diskSpillPath !== null;
+    }
+    /** Successfully appended continuous prefix; later writes cannot heal a gap. */
+    confirmedBytes() {
+        return this.confirmedSpillBytes;
     }
     /** Flush accepted spill writes before releasing the in-memory buffer. */
     close() {
@@ -178,8 +199,11 @@ export class TaskOutputStore {
                 this.spillReady = true;
             }
             await fs.appendFile(this.diskSpillPath, chunk);
+            if (!this.spillHasGap)
+                this.confirmedSpillBytes += chunk.length;
         }
         catch (caughtError) {
+            this.spillHasGap = true;
             logCaughtError("src/task/storage/TaskOutputStore.ts:210 TaskOutputStore.writeSpill", caughtError, { taskId: this.options.taskId });
             // Disk spill is best-effort; never crash the runtime over a write
             // error. Subsequent appends retry through the same ordered chain.
@@ -194,22 +218,35 @@ export class TaskOutputStore {
             throw new Error("Task output cannot be restored without durable spill storage.");
         }
         let output;
+        let handle;
         try {
-            output = readFileSync(this.diskSpillPath);
+            handle = openSync(this.diskSpillPath, "r");
+            const before = fstatSync(handle, { bigint: true });
+            output = readFileSync(handle);
+            const after = fstatSync(handle, { bigint: true });
+            if (!sameFileVersion(before, after))
+                throw new Error("Task output changed during recovery.");
+            this.restoredFile = after;
         }
         catch (error) {
             logCaughtError("src/task/storage/TaskOutputStore.ts:227 TaskOutputStore.restoreFromSpill", error, { taskId: this.options.taskId }, { expected: expectedTotalBytes === 0 && isMissingFile(error) });
             if (expectedTotalBytes === 0 && isMissingFile(error)) {
                 output = Buffer.alloc(0);
+                this.restoredFromMissingFile = true;
             }
             else {
                 throw new Error(`Could not restore task output from ${this.diskSpillPath}.`, { cause: error });
             }
         }
+        finally {
+            if (handle !== undefined)
+                closeSync(handle);
+        }
         if (output.length !== expectedTotalBytes) {
             throw new Error(`Task output at ${this.diskSpillPath} has ${output.length} bytes; expected ${expectedTotalBytes}.`);
         }
         this.totalSeenBytes = output.length;
+        this.confirmedSpillBytes = output.length;
         const retainedStart = Math.max(0, output.length - this.maxMemoryBytes);
         const retained = output.subarray(retainedStart);
         if (retained.length > 0)
@@ -217,6 +254,23 @@ export class TaskOutputStore {
         this.memBytes = retained.length;
         this.droppedBytes = retainedStart;
         this.spillReady = true;
+        this.assertRestoredFileUnchanged();
+    }
+    assertRestoredFileUnchanged() {
+        if (!this.diskSpillPath || (!this.restoredFile && !this.restoredFromMissingFile))
+            return;
+        let current;
+        try {
+            current = statSync(this.diskSpillPath, { bigint: true });
+        }
+        catch (error) {
+            if (this.restoredFromMissingFile && isMissingFile(error))
+                return;
+            throw new Error("Restored task output is unavailable; recovery is required.", { cause: error });
+        }
+        if (!this.restoredFile || !sameFileVersion(this.restoredFile, current)) {
+            throw new Error("Restored task output changed after recovery; recovery is required.");
+        }
     }
     readDiskSlice(offset, maxBytes) {
         if (!this.diskSpillPath || maxBytes <= 0)
@@ -226,23 +280,35 @@ export class TaskOutputStore {
             size = statSync(this.diskSpillPath).size;
         }
         catch (caughtError) {
+            if (this.restoredFile || this.restoredFromMissingFile)
+                throw caughtError;
             logCaughtError("src/task/storage/TaskOutputStore.ts:253 TaskOutputStore.readDiskSlice", caughtError, { taskId: this.options.taskId });
             return undefined;
         }
-        const readable = Math.min(size, this.totalSeenBytes) - offset;
+        // A failed append can leave later physical bytes at the wrong logical offset.
+        const readable = Math.min(size, this.confirmedSpillBytes) - offset;
         if (readable <= 0)
             return undefined;
         const wanted = Math.min(readable, maxBytes);
         let handle;
         try {
             handle = openSync(this.diskSpillPath, "r");
+            if (this.restoredFile && !sameFileVersion(this.restoredFile, fstatSync(handle, { bigint: true }))) {
+                throw new Error("Restored task output changed before reading; recovery is required.");
+            }
             const target = Buffer.allocUnsafe(wanted);
             const read = readSync(handle, target, 0, wanted, offset);
+            if (this.restoredFile && !sameFileVersion(this.restoredFile, fstatSync(handle, { bigint: true }))) {
+                throw new Error("Restored task output changed while reading; recovery is required.");
+            }
+            this.assertRestoredFileUnchanged();
             if (read === 0)
                 return undefined;
             return { content: target.subarray(0, read), nextOffset: offset + read };
         }
         catch (caughtError) {
+            if (this.restoredFile || this.restoredFromMissingFile)
+                throw caughtError;
             logCaughtError("src/task/storage/TaskOutputStore.ts:266 TaskOutputStore.readDiskSlice", caughtError, { taskId: this.options.taskId });
             return undefined;
         }
@@ -251,6 +317,10 @@ export class TaskOutputStore {
                 closeSync(handle);
         }
     }
+}
+function sameFileVersion(left, right) {
+    return left.dev === right.dev && left.ino === right.ino && left.size === right.size
+        && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 }
 function isMissingFile(error) {
     return typeof error === "object"

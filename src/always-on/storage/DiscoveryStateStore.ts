@@ -9,6 +9,7 @@ import type {
 } from "../protocol/types.js";
 import type { AlwaysOnPaths } from "./AlwaysOnPaths.js";
 import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
+import { assertLegacyMigrationComplete, readWithLegacyMigrationGuard } from "./LegacyWorkspaceMigration.js";
 
 const stateMutationTails = new Map<string, Promise<void>>();
 
@@ -29,6 +30,10 @@ export class DiscoveryStateStore {
   constructor(private readonly paths: AlwaysOnPaths) {}
 
   async read(now: Date): Promise<AlwaysOnDiscoveryState> {
+    return readWithLegacyMigrationGuard(this.paths, () => this.readUnlocked(now));
+  }
+
+  private async readUnlocked(now: Date): Promise<AlwaysOnDiscoveryState> {
     let raw: string;
     try {
       raw = await readFile(this.paths.stateFile, "utf-8");
@@ -50,7 +55,10 @@ export class DiscoveryStateStore {
   }
 
   async write(state: AlwaysOnDiscoveryState): Promise<void> {
-    await withStoreWriteLock(this.paths.projectDir, () => this.writeUnlocked(state));
+    await withStoreWriteLock(this.paths.projectDir, async () => {
+      await assertLegacyMigrationComplete(this.paths);
+      await this.writeUnlocked(state);
+    });
   }
 
   async markFireStarted(runId: string, now: Date): Promise<AlwaysOnDiscoveryState> {

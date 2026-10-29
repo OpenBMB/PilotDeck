@@ -138,7 +138,7 @@ export class ProjectRuntimeRegistry {
                 };
             },
             registerSessionExecution: options.registerSessionExecution,
-            resolveRuntime: (projectKey) => this.resolve(projectKey),
+            resolveRuntime: (projectKey) => this.resolveForSession(projectKey),
             acquireRuntimeLease: (runtime) => this.acquireRuntimeLease(runtime),
             acquirePermissionRuleSet: ({ sessionKey, permissionRules }) => {
                 const lease = this.permissionRuleSets.acquire(sessionKey, permissionRules);
@@ -1845,6 +1845,16 @@ export class ProjectRuntimeRegistry {
         this.runtimes.set(projectRoot, runtime);
         this.observeRuntime(runtime, "publish", "confirmed");
         return runtime;
+    }
+    async resolveForSession(projectKey) {
+        const projectRoot = resolve(projectKey ?? this.options.fallbackProjectRoot);
+        try {
+            return this.resolve(projectKey);
+        }
+        catch (error) {
+            await this.failedBuildRollbacks.get(projectRoot);
+            throw error;
+        }
     }
     recoverNativeSessionStorage(projectRoot) {
         if (!this.options.nativeSessionStorage)

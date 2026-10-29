@@ -18,7 +18,7 @@ import { commitLoopSteer } from "../../runtime/context/loopContext.js";
 import { appendLoopContext, replaceLoopContext, persistLoopMessage, readLoopContext, commitContextCompaction } from "../../runtime/context/loopContext.js";
 import { RuntimeObservation, observeGenerator } from "../../runtime/observation/RuntimeObservation.js";
 import { LifecycleUnitEvents, type InternalLifecycleUnit, type LifecycleUnitDescriptor, type LifecycleUnitEvent, type LifecycleUnitEventHandler } from "./lifecycleUnits.js";
-import { isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
+import { AgentLoopResultUnknownError, isAgentLoopResultUnknownError } from "../../modules/transport/operationLedger.js";
 import { bindPolicyCapabilities, isPolicyHandler } from "./builtin/policyPlugin.js";
 import { logLoopCatch } from "../catchLogging.js";
 import { bindHostLifecycleCall } from "./builtin/hostLifecycleBinding.js";
@@ -36,6 +36,8 @@ export class LoopPluginRuntime {
   private initialized = false;
   private dispatching = false;
   private disposed = false;
+  private disposePromise?: Promise<void>;
+  private disposalError?: LoopPluginDisposalError;
   private finished = false;
   private retries = 0;
   private teardownDeadline?: number;
@@ -438,6 +440,7 @@ export class LoopPluginRuntime {
     }
   }
   snapshot(): LoopPluginState {
+    if (this.disposalError) throw this.disposalError;
     if (!this.initialized || this.signal?.aborted) return structuredClone(this.restored);
     const state: LoopPluginState = structuredClone(this.restored);
     for (const entry of this.entries) {
@@ -452,12 +455,25 @@ export class LoopPluginRuntime {
     }
     return state;
   }
-  async dispose(): Promise<void> {
-    if (this.disposed) return; this.disposed = true; this.teardownDeadline ??= Date.now() + 1000;
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
+    this.disposed = true;
+    this.teardownDeadline ??= Date.now() + 1000;
+    this.disposePromise = this.disposeEntries(this.teardownDeadline);
+    return this.disposePromise;
+  }
+
+  private async disposeEntries(deadline: number): Promise<void> {
+    const failures: Array<{ pluginId: string; error: unknown }> = [];
     for (const entry of [...this.entries].reverse()) try {
-      await bounded(Promise.resolve().then(() => entry.plugin?.dispose?.()), undefined, Math.max(0, this.teardownDeadline - Date.now()));
+      await bounded(Promise.resolve().then(() => entry.plugin?.dispose?.()), undefined, Math.max(0, deadline - Date.now()));
     } catch (error) {
       logLoopCatch("agent-loop:plugin-dispose", error, "warn", { pluginId: entry.id });
+      failures.push({ pluginId: entry.id, error });
+    }
+    if (failures.length > 0) {
+      this.disposalError = new LoopPluginDisposalError(failures);
+      throw this.disposalError;
     }
   }
 }
@@ -494,6 +510,15 @@ function freeze<T>(value: T): T {
   return value;
 }
 export class LoopPluginError extends Error {}
+/** Resource release is separate from any business result already committed. */
+export class LoopPluginDisposalError extends AgentLoopResultUnknownError {
+  constructor(readonly failures: ReadonlyArray<{ pluginId: string; error: unknown }>) {
+    super(`AgentLoop plugin resource release is unconfirmed: ${failures.map(failure => failure.pluginId).join(", ")}.`);
+    this.name = "LoopPluginDisposalError";
+    this.cause = failures.length === 1 ? failures[0]!.error
+      : new AggregateError(failures.map(failure => failure.error), "Plugin resource disposals failed.");
+  }
+}
 class LoopPersistenceError extends Error {}
 function assertPaired(messages: readonly CanonicalMessage[]) {
   try { validateCompletedToolProjection(messages); }

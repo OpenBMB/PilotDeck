@@ -136,7 +136,7 @@ function assertExecutionWorldPorts(world: ExecutionWorldBundle): void {
   const methods = {
     fs: ["readFile", "stat"], subprocess: ["execute"], shell: ["execute"], detachedShell: ["start"],
     attachmentDelivery: ["realpath", "stat"], executionWorkspace: ["create"], codeRuntime: ["resolveExecutable", "run"],
-    executionTransport: ["create", "cleanup"], backgroundTasks: ["start", "get", "list", "dispose"],
+    executionTransport: ["create", "cleanup"], backgroundTasks: ["start", "get", "list", "getOutput", "wait", "stop", "dispose"],
   };
   if (typeof world?.dispose !== "function") throw new TypeError("ExecutionWorldBundle is missing dispose.");
   for (const [port, names] of Object.entries(methods)) {

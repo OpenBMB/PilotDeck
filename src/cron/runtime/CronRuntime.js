@@ -731,6 +731,9 @@ function normalizeSchedule(input, configTimezone, now) {
         }
         return { type: "once", runAt: runAt.toISOString() };
     }
+    if (input.schedule.type !== "cron") {
+        throw new Error("Unsupported Cron schedule type.");
+    }
     const requestedTimezone = input.schedule.timezone ?? input.timezone;
     if (requestedTimezone && !isValidCronTimezone(requestedTimezone)) {
         throw new Error(`Invalid Cron timezone: ${requestedTimezone}`);

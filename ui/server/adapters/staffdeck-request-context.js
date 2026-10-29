@@ -13,7 +13,9 @@ export function createStaffDeckRequestContext(req, res, timeoutMs) {
     : undefined;
   timer?.unref?.();
   return {
-    signal: controller.signal,
+    signal: req.webHttpRequestSignal
+      ? AbortSignal.any([controller.signal, req.webHttpRequestSignal])
+      : controller.signal,
     dispose() {
       clearTimeout(timer);
       req.off('aborted', abort);

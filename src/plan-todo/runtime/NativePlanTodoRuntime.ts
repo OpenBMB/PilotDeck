@@ -31,18 +31,34 @@ export type NativePlanTodoRuntimeOptions = {
   observation?: RuntimeObservation;
 };
 
+type PlanTodoMutationQueue = { tail: Promise<void> };
+
+// Runtimes reading the same projection must serialize the full read/merge/write.
+const mutationQueues = new WeakMap<SessionProjectionDriver, Map<string, PlanTodoMutationQueue>>();
+
 /** Native provider backed exclusively by the SessionRuntime event projection. */
 export class NativePlanTodoRuntime implements PlanTodoPort {
   readonly moduleAssembly;
   private readonly storageAssembly: DomainModuleAssemblySnapshot;
   private readonly handle: PilotDeckPlanTodoStateHandle;
-  private mutationTail: Promise<void> = Promise.resolve();
+  private readonly mutationQueue: PlanTodoMutationQueue;
 
   constructor(private readonly options: NativePlanTodoRuntimeOptions) {
+    let sessionQueues = mutationQueues.get(options.projections);
+    if (!sessionQueues) {
+      sessionQueues = new Map();
+      mutationQueues.set(options.projections, sessionQueues);
+    }
+    let mutationQueue = sessionQueues.get(options.sessionId);
+    if (!mutationQueue) {
+      mutationQueue = { tail: Promise.resolve() };
+      sessionQueues.set(options.sessionId, mutationQueue);
+    }
+    this.mutationQueue = mutationQueue;
     this.moduleAssembly = domainModuleAssembly({ moduleId: "PlanTodoPort", implementation: this, scope: { kind: "session", id: options.sessionId }, methods: ["forSession"],
       dependencies: [{ port: "AgentTranscriptWriter", value: options.transcript, methods: ["recordSessionEvent"] }, { port: "SessionProjectionDriver", value: options.projections, methods: ["snapshot"] }],
       state: [{ entity: "plan-todo", field: "snapshot", kind: "projection", source: "plan_todo events", revision: "session event order", persistenceOwner: "shared session transcript" }], entities: ["plan-todo"],
-      lifecycle: { activate: "constructor", ready: "session projection already bound", stopAccepting: "session owner closes tool admission", drain: "mutationTail awaited by admitted mutations", dispose: "no owned resources; transcript borrowed", rollback: "no resource acquired" } });
+      lifecycle: { activate: "constructor", ready: "session projection already bound", stopAccepting: "session owner closes tool admission", drain: "shared projection/session mutation queue awaited by admitted mutations", dispose: "no owned resources; transcript borrowed", rollback: "no resource acquired" } });
     this.storageAssembly = bindNativeAutomationStorageAssembly(domainModuleAssemblySnapshot(this.moduleAssembly, this, [
       { port: "AgentTranscriptWriter", value: options.transcript, methods: ["recordSessionEvent"] },
       { port: "SessionProjectionDriver", value: options.projections, methods: ["snapshot"] },
@@ -92,8 +108,8 @@ export class NativePlanTodoRuntime implements PlanTodoPort {
   }
 
   private enqueue<Result>(operation: () => Promise<Result>): Promise<Result> {
-    const run = this.mutationTail.then(operation, operation);
-    this.mutationTail = run.then(() => undefined, () => undefined);
+    const run = this.mutationQueue.tail.then(operation, operation);
+    this.mutationQueue.tail = run.then(() => undefined, () => undefined);
     return run;
   }
 

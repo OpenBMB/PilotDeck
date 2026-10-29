@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DiscoveryPlanStore } from "./DiscoveryPlanStore.js";
 import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
+import { assertLegacyMigrationComplete, publishLegacyWorkspaceMigration, readLegacyWorkspaceMigration, readOptionalMigrationFile, readWithLegacyMigrationGuard, writeLegacyWorkspaceMigration, } from "./LegacyWorkspaceMigration.js";
 const DEFAULT_INDEX = { schemaVersion: 1, cycles: [] };
 const cycleIndexMutationTails = new Map();
 export class WorkCycleStore {
@@ -13,6 +14,9 @@ export class WorkCycleStore {
         this.paths = paths;
     }
     async readIndex() {
+        return readWithLegacyMigrationGuard(this.paths, () => this.readIndexUnlocked());
+    }
+    async readIndexUnlocked() {
         let raw;
         try {
             raw = await readFile(this.paths.cycleIndexFile, "utf-8");
@@ -44,7 +48,10 @@ export class WorkCycleStore {
         throw new Error("Unsupported Always-On cycle index schema; recovery is required.");
     }
     async writeIndex(index) {
-        await withStoreWriteLock(this.paths.projectDir, () => this.writeIndexUnlocked(index));
+        await withStoreWriteLock(this.paths.projectDir, async () => {
+            await assertLegacyMigrationComplete(this.paths);
+            await this.writeIndexUnlocked(index);
+        });
     }
     async writeIndexUnlocked(index) {
         await mkdir(dirname(this.paths.cycleIndexFile), { recursive: true });
@@ -88,19 +95,35 @@ export class WorkCycleStore {
         });
     }
     /**
-     * Migrate legacy workspace linkage, resuming partial state/plan writes with
-     * the original cycle identity on a later attempt.
+     * Publish legacy linkage behind a recoverable migration record retaining
+     * original bytes. Other native readers refuse an unfinished publication.
      */
     async migrateFromLegacy() {
-        return this.mutateIndex(async (existing) => {
+        return withStoreWriteLock(this.paths.projectDir, async () => {
+            const pending = await readLegacyWorkspaceMigration(this.paths);
+            if (pending?.status === "prepared") {
+                await publishLegacyWorkspaceMigration(this.paths, pending);
+                return (await this.readIndexUnlocked()).cycles.find(cycle => cycle.id === pending.cycleId);
+            }
+            const existing = await this.readIndexUnlocked();
+            let raw;
+            try {
+                raw = await readFile(this.paths.stateFile, "utf-8");
+            }
+            catch (caughtError) {
+                const missing = caughtError?.code === "ENOENT";
+                logCaughtError("src/always-on/storage/WorkCycleStore.ts:113 WorkCycleStore.migrateFromLegacy", caughtError, {}, { expected: missing });
+                if (missing)
+                    return undefined;
+                throw caughtError;
+            }
             let state;
             try {
-                const raw = await readFile(this.paths.stateFile, "utf-8");
                 state = JSON.parse(raw);
             }
             catch (caughtError) {
-                logCaughtError("src/always-on/storage/WorkCycleStore.ts:113 WorkCycleStore.migrateFromLegacy", caughtError, {});
-                return undefined;
+                logCaughtError("src/always-on/storage/WorkCycleStore.ts:121 WorkCycleStore.migrateFromLegacy", caughtError, {});
+                throw new Error("Invalid Always-On state JSON; recovery is required.", { cause: caughtError });
             }
             if (state?.schemaVersion !== 1) {
                 throw new Error("Unsupported Always-On state schema; recovery is required.");
@@ -108,6 +131,12 @@ export class WorkCycleStore {
             // Validate both inputs before committing a cycle or replacing legacy linkage.
             const planStore = new DiscoveryPlanStore(this.paths);
             const planIndex = await planStore.readIndex();
+            if (pending?.status === "committed") {
+                if (state.currentWorkspace) {
+                    throw new Error("Legacy linkage appeared after committed Always-On migration; recovery is required.");
+                }
+                return undefined;
+            }
             const ws = state?.currentWorkspace;
             let record = ws
                 ? existing.cycles.find(cycle => cycle.createdByRunId === ws.runId && cycle.workspace.cwd === ws.cwd)
@@ -133,42 +162,36 @@ export class WorkCycleStore {
                     createdByRunId: ws.runId,
                 };
                 existing.cycles.push(record);
-                await this.writeIndexUnlocked(existing);
             }
             else {
                 const originalPlanIds = record.planIds;
                 if (planIds.some(id => !originalPlanIds.includes(id))) {
                     record.planIds = [...new Set([...originalPlanIds, ...planIds])];
-                    await this.writeIndexUnlocked(existing);
                 }
             }
-            // Update state.json to replace currentWorkspace with activeWorkCycleId
+            const beforeState = raw;
+            const beforePlans = await readOptionalMigrationFile(this.paths.planIndexFile);
+            const beforeCycles = await readOptionalMigrationFile(this.paths.cycleIndexFile);
             if (ws) {
-                try {
-                    const rawState = await readFile(this.paths.stateFile, "utf-8");
-                    const stateObj = JSON.parse(rawState);
-                    if (stateObj.schemaVersion !== 1)
-                        throw new Error("Unsupported Always-On state schema; recovery is required.");
-                    stateObj.activeWorkCycleId = record.id;
-                    delete stateObj.currentWorkspace;
-                    await writeFile(this.paths.stateFile, JSON.stringify(stateObj, null, 2), "utf-8");
-                }
-                catch (caughtError) {
-                    logCaughtError("src/always-on/storage/WorkCycleStore.ts:163 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
-                    // best effort; the original cycle is reused on retry.
+                state.activeWorkCycleId = record.id;
+                delete state.currentWorkspace;
+            }
+            for (const plan of planIndex.plans) {
+                if (planIds.includes(plan.id)) {
+                    plan.workCycleId = record.id;
+                    delete plan.workspace;
                 }
             }
-            // Update plan records to set workCycleId
-            if (planIds.length > 0) {
-                try {
-                    for (const planId of planIds)
-                        await planStore.updateStatusWithHeldStoreLock(planId, { workCycleId: record.id });
-                }
-                catch (caughtError) {
-                    logCaughtError("src/always-on/storage/WorkCycleStore.ts:179 WorkCycleStore.migrateFromLegacy", caughtError, { projectKey: record.projectKey });
-                    // best effort
-                }
-            }
+            const migration = {
+                schemaVersion: 1, status: "prepared", cycleId: record.id,
+                files: {
+                    state: { before: beforeState, after: JSON.stringify(state, null, 2) },
+                    plans: { before: beforePlans, after: beforePlans === null ? null : JSON.stringify(planIndex, null, 2) },
+                    cycles: { before: beforeCycles, after: JSON.stringify(existing, null, 2) },
+                },
+            };
+            await writeLegacyWorkspaceMigration(this.paths, migration);
+            await publishLegacyWorkspaceMigration(this.paths, migration);
             return record;
         });
     }

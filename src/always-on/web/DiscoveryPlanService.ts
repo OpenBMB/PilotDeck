@@ -396,7 +396,6 @@ export class DiscoveryPlanService {
    */
   async archiveCycle(projectName: string, cycleId: string) {
     const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
-    const projectDir = this.projectDir(projectRoot);
     const cycleIndex = await this.cycleStore(projectRoot).readIndex();
     const cycle = cycleIndex.cycles.find((c) => c.id === cycleId);
     if (!cycle) throw makeError("Work cycle not found", "NOT_FOUND");
@@ -425,12 +424,7 @@ export class DiscoveryPlanService {
       }
     }
 
-    const store = await readPlanStore(projectDir);
-    for (const plan of store.plans) {
-      if (cycle.planIds.includes(plan.id) && plan.status !== "archived") {
-        await this.planStore(projectRoot).updateStatus(plan.id, { status: "archived" });
-      }
-    }
+    await this.archiveLinkedPlans(projectRoot, cycle.planIds);
 
     if (this.deps.state) {
       try {
@@ -442,6 +436,25 @@ export class DiscoveryPlanService {
     }
 
     return { archived: true };
+  }
+
+  private async archiveLinkedPlans(projectRoot: string, planIds: readonly string[]): Promise<number> {
+    const store = this.planStore(projectRoot);
+    const index = await store.readIndex();
+    let archived = 0;
+    for (const planId of planIds) {
+      const plan = index.plans.find(entry => entry.id === planId);
+      if (!plan) {
+        throw makeError(`Linked plan ${planId} has no archival acknowledgement`, "RESULT_UNKNOWN");
+      }
+      if (plan.status === "archived") continue;
+      const updated = await store.updateStatus(planId, { status: "archived" });
+      if (!updated) {
+        throw makeError(`Linked plan ${planId} disappeared during archival`, "RESULT_UNKNOWN");
+      }
+      archived++;
+    }
+    return archived;
   }
 
   /**
@@ -530,7 +543,6 @@ export class DiscoveryPlanService {
   ) {
     const normalizedStatus = updates.status;
     const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
-    const projectDir = this.projectDir(projectRoot);
     const cycleIndex = await this.cycleStore(projectRoot).readIndex();
     const cycle = cycleIndex.cycles.find((c) => c.id === cycleId);
     if (!cycle) throw makeError("Work cycle not found", "NOT_FOUND");
@@ -568,13 +580,9 @@ export class DiscoveryPlanService {
     }
 
     if (cycle.status === "applied" && normalizedStatus === "completed") {
-      const store = await readPlanStore(projectDir);
-      const pendingPlans = store.plans.filter(plan => cycle.planIds.includes(plan.id) && plan.status !== "archived");
-      for (const plan of pendingPlans) {
-        await this.planStore(projectRoot).updateStatus(plan.id, { status: "archived" });
-      }
+      const archivedPlans = await this.archiveLinkedPlans(projectRoot, cycle.planIds);
 
-      if ((appliedNow || pendingPlans.length > 0) && this.deps.state) {
+      if ((appliedNow || archivedPlans > 0) && this.deps.state) {
         try {
           await this.deps.state.clearActiveWorkCycleId(projectRoot, cycleId);
         } catch (caughtError) {

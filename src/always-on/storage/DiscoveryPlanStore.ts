@@ -4,6 +4,7 @@ import { dirname, relative } from "node:path";
 import type { DiscoveryPlanIndex, DiscoveryPlanRecord, DiscoveryPlanStatus } from "../protocol/types.js";
 import { planMarkdownPath, type AlwaysOnPaths } from "./AlwaysOnPaths.js";
 import { withStoreWriteLock } from "../../storage/StoreWriteLock.js";
+import { assertLegacyMigrationComplete, readWithLegacyMigrationGuard } from "./LegacyWorkspaceMigration.js";
 
 const DEFAULT_INDEX: DiscoveryPlanIndex = { schemaVersion: 1, plans: [] };
 const indexMutationTails = new Map<string, Promise<void>>();
@@ -12,6 +13,10 @@ export class DiscoveryPlanStore {
   constructor(private readonly paths: AlwaysOnPaths) {}
 
   async readIndex(): Promise<DiscoveryPlanIndex> {
+    return readWithLegacyMigrationGuard(this.paths, () => this.readIndexUnlocked());
+  }
+
+  private async readIndexUnlocked(): Promise<DiscoveryPlanIndex> {
     let raw: string;
     try {
       raw = await readFile(this.paths.planIndexFile, "utf-8");
@@ -39,7 +44,10 @@ export class DiscoveryPlanStore {
   }
 
   async writeIndex(index: DiscoveryPlanIndex): Promise<void> {
-    await withStoreWriteLock(this.paths.projectDir, () => this.writeIndexUnlocked(index));
+    await withStoreWriteLock(this.paths.projectDir, async () => {
+      await assertLegacyMigrationComplete(this.paths);
+      await this.writeIndexUnlocked(index);
+    });
   }
 
   protected async writeIndexUnlocked(index: DiscoveryPlanIndex): Promise<void> {

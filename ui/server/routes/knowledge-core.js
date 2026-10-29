@@ -61,7 +61,8 @@ export function createKnowledgeCoreRouter({ loadConfig, fetchImpl = fetch }) {
       }
       return res.status(response.status).send(Buffer.from(await response.arrayBuffer()));
     } catch (error) {
-      if (res.destroyed || req.moduleRequestSignal?.aborted) return;
+      if (res.destroyed) return;
+      if (req.moduleRequestSignal?.aborted) { res.destroy(); return; }
       return sendKnowledgeRequestError(res, error, unknown);
     }
   });

@@ -184,8 +184,12 @@ export function createNodeExecutionWorldBundle(options = {}) {
             const handle = await selectedDetachedShell.start(request);
             detachedHandles.add(handle);
             const abort = () => {
-                handle.terminate("SIGTERM");
-                void handle.dispose?.().catch(error => logCatch("warn", "tool.nativeExecutionWorld.abortDetached", error));
+                if (handle.dispose) {
+                    void handle.dispose().catch(error => logCatch("warn", "tool.nativeExecutionWorld.abortDetached", error));
+                }
+                else {
+                    handle.terminate("SIGTERM");
+                }
             };
             executionSignal?.addEventListener("abort", abort, { once: true });
             void (handle.closed ?? handle.exit).then(() => {

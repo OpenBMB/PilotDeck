@@ -260,7 +260,6 @@ export class DiscoveryPlanService {
      */
     async archiveCycle(projectName, cycleId) {
         const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
-        const projectDir = this.projectDir(projectRoot);
         const cycleIndex = await this.cycleStore(projectRoot).readIndex();
         const cycle = cycleIndex.cycles.find((c) => c.id === cycleId);
         if (!cycle)
@@ -284,12 +283,7 @@ export class DiscoveryPlanService {
                 // Best effort — workspace may already be gone.
             }
         }
-        const store = await readPlanStore(projectDir);
-        for (const plan of store.plans) {
-            if (cycle.planIds.includes(plan.id) && plan.status !== "archived") {
-                await this.planStore(projectRoot).updateStatus(plan.id, { status: "archived" });
-            }
-        }
+        await this.archiveLinkedPlans(projectRoot, cycle.planIds);
         if (this.deps.state) {
             try {
                 await this.deps.state.clearActiveWorkCycleId(projectRoot, cycleId);
@@ -300,6 +294,25 @@ export class DiscoveryPlanService {
             }
         }
         return { archived: true };
+    }
+    async archiveLinkedPlans(projectRoot, planIds) {
+        const store = this.planStore(projectRoot);
+        const index = await store.readIndex();
+        let archived = 0;
+        for (const planId of planIds) {
+            const plan = index.plans.find(entry => entry.id === planId);
+            if (!plan) {
+                throw makeError(`Linked plan ${planId} has no archival acknowledgement`, "RESULT_UNKNOWN");
+            }
+            if (plan.status === "archived")
+                continue;
+            const updated = await store.updateStatus(planId, { status: "archived" });
+            if (!updated) {
+                throw makeError(`Linked plan ${planId} disappeared during archival`, "RESULT_UNKNOWN");
+            }
+            archived++;
+        }
+        return archived;
     }
     /**
      * Mark a cycle as "applying" and return its metadata. The actual apply
@@ -368,7 +381,6 @@ export class DiscoveryPlanService {
     async updateCycleExecution(projectName, cycleId, updates) {
         const normalizedStatus = updates.status;
         const projectRoot = await this.deps.paths.extractProjectDirectory(projectName);
-        const projectDir = this.projectDir(projectRoot);
         const cycleIndex = await this.cycleStore(projectRoot).readIndex();
         const cycle = cycleIndex.cycles.find((c) => c.id === cycleId);
         if (!cycle)
@@ -399,12 +411,8 @@ export class DiscoveryPlanService {
             }
         }
         if (cycle.status === "applied" && normalizedStatus === "completed") {
-            const store = await readPlanStore(projectDir);
-            const pendingPlans = store.plans.filter(plan => cycle.planIds.includes(plan.id) && plan.status !== "archived");
-            for (const plan of pendingPlans) {
-                await this.planStore(projectRoot).updateStatus(plan.id, { status: "archived" });
-            }
-            if ((appliedNow || pendingPlans.length > 0) && this.deps.state) {
+            const archivedPlans = await this.archiveLinkedPlans(projectRoot, cycle.planIds);
+            if ((appliedNow || archivedPlans > 0) && this.deps.state) {
                 try {
                     await this.deps.state.clearActiveWorkCycleId(projectRoot, cycleId);
                 }

@@ -907,7 +907,14 @@ class SidecarTurnProtocol {
         if (cached) {
             this.assertModuleCallIdentity(call);
             if (!sameModuleCall(cached.call, call)) {
-                throw new Error("Sidecar replayed a module_call with a conflicting immutable identity.");
+                // A conflicting replay is a protocol-level rejection. Keep
+                // the original cached response untouched so a later
+                // byte-identical replay can complete without repeating the
+                // host effect.
+                return {
+                    response: moduleResponse(call, this.options.uuid, false, undefined, new Error("Sidecar replayed a module_call with a conflicting immutable identity.")),
+                    replayed: true,
+                };
             }
             this.observe({ type: "pending_module_call_replayed", module: call.module });
             return { response: cached.response, replayed: true };

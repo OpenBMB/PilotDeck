@@ -83,7 +83,8 @@ async function collectMarkdownFiles(directory: string): Promise<string[]> {
   try {
     entries = await readdir(directory);
   } catch (caughtError) {
-    logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:84", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
+    if ((caughtError as NodeJS.ErrnoException).code !== "ENOENT") throw caughtError;
+    logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:84", caughtError, "debug", {});
     return output;
   }
 
@@ -93,7 +94,8 @@ async function collectMarkdownFiles(directory: string): Promise<string[]> {
     try {
       entryStat = await stat(fullPath);
     } catch (caughtError) {
-      logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:93", caughtError, () => (caughtError as { code?: string } | null)?.code === "ENOENT" || (caughtError as { code?: string } | null)?.code === "ESRCH" ? "debug" : "warn", {});
+      if ((caughtError as NodeJS.ErrnoException).code !== "ENOENT") throw caughtError;
+      logCaughtError("extension/plugins/loading/PluginCommandLoader.collectMarkdownFiles:93", caughtError, "debug", {});
       continue;
     }
     if (entryStat.isDirectory()) {

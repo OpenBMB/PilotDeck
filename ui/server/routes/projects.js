@@ -53,6 +53,16 @@ function sanitizeGitError(message, token) {
   return message.replace(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '***');
 }
 
+async function reserveCloneDestination(clonePath) {
+  try {
+    await fs.mkdir(clonePath);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
 // Default root used by the folder browser when no path is provided.
 export const WORKSPACES_ROOT = process.env.WORKSPACES_ROOT || os.homedir();
 
@@ -466,16 +476,12 @@ router.post('/create-workspace', async (req, res) => {
         const repoName = normalizedUrl.split('/').pop() || 'repository';
         const clonePath = path.join(absolutePath, repoName);
 
-        // Check if clone destination already exists to prevent data loss
-        try {
-          await fs.access(clonePath);
+        // Claim the destination before spawning Git so another request cannot clean it up.
+        if (!await reserveCloneDestination(clonePath)) {
           return res.status(409).json({
             error: 'Directory already exists',
             details: `The destination path "${clonePath}" already exists. Please choose a different location or remove the existing directory.`
           });
-        } catch (err) {
-      logUiServerCatch("ui.ui/server/routes/projects.js:439", err);
-          // Directory doesn't exist, which is what we want
         }
 
         // Clone the repository into a subfolder
@@ -598,15 +604,10 @@ router.get('/clone-progress', async (req, res) => {
     const repoName = normalizedUrl.split('/').pop() || 'repository';
     const clonePath = path.join(absolutePath, repoName);
 
-    // Check if clone destination already exists to prevent data loss
-    try {
-      await fs.access(clonePath);
+    if (!await reserveCloneDestination(clonePath)) {
       sendEvent('error', { message: `Directory "${repoName}" already exists. Please choose a different location or remove the existing directory.` });
       res.end();
       return;
-    } catch (err) {
-      logUiServerCatch("ui.ui/server/routes/projects.js:567", err);
-      // Directory doesn't exist, which is what we want
     }
 
     let cloneUrl = githubUrl;

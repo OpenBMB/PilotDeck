@@ -799,8 +799,19 @@ export function createLocalGateway(options = {}) {
                     const runtime = registry.resolve(scope.projectId);
                     const cronPaths = resolveCronPaths({ pilotHome, projectKey: scope.projectId });
                     const alwaysOnPaths = resolveAlwaysOnPaths({ pilotHome, projectKey: scope.projectId });
+                    const alwaysOnSource = createAlwaysOnEntitySource({ paths: alwaysOnPaths, scope });
+                    const observedAlwaysOnSource = Object.freeze({ ...alwaysOnSource,
+                        read: async (request) => {
+                            const page = await alwaysOnSource.read(request);
+                            if (request.entityType && request.entityType !== "always-on.phase" || page.completeness === "unavailable")
+                                return page;
+                            // Advisory phase appends have no durable attempted-phase coverage receipt.
+                            return { ...page, completeness: "incomplete",
+                                reasons: [...new Set([...page.reasons, "always_on_phase_observed_records_only"])] };
+                        },
+                    });
                     return [source, entityStore.source(scope), createCronEntitySource({ paths: cronPaths, scope }),
-                        createAlwaysOnEntitySource({ paths: alwaysOnPaths, scope }), ...(invocationStorageConfig ? [createRuntimeTraceEntitySource({ scope,
+                        observedAlwaysOnSource, ...(invocationStorageConfig ? [createRuntimeTraceEntitySource({ scope,
                                 workspaceId: resolveProjectStorageId(runtime.projectRoot, pilotHome), config: invocationStorageConfig })] : []), createModelStatsEntitySource({ scope,
                             projectRoot: runtime.projectRoot, collector: runtime.router.stats })];
                 },

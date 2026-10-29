@@ -173,6 +173,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
   private fire?: DiscoveryFire;
   private scheduler?: DiscoveryScheduler;
   private stopping = false;
+  private startPromise?: Promise<void>;
   private stopPromise?: Promise<void>;
   private readonly activeControlRuns = new Map<string, ActiveControlRun>();
   private readonly pendingAbortRequests = new Set<Promise<AlwaysOnAbortResult>>();
@@ -191,7 +192,7 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     this.moduleAssembly = domainModuleAssembly({ moduleId: "AlwaysOnControlPort", implementation: this, scope: { kind: "project", id: resolve(options.projectKey) }, methods: ["applyCycle", "rerunPlan", "abortRun", "start", "stop"],
       dependencies: this.assemblyDependencies,
       state: [{ entity: "always-on", field: "plans/cycles/discovery", kind: "authority", source: "original project storage", revision: "run and cycle identity", persistenceOwner: "AlwaysOnProjectStorageProvider" }], entities: ["always-on.phase"],
-      lifecycle: { activate: "bindAgentGateway then start", ready: "storage migration before scheduler", stopAccepting: "stopping guard", drain: "scheduler plus activeControlRuns", dispose: "original session overrides and contexts", rollback: "original provider acquisition ownership" } });
+      lifecycle: { activate: "bindAgentGateway then start", ready: "provider-supported storage migration before scheduler", stopAccepting: "stopping guard", drain: "startup, scheduler plus activeControlRuns", dispose: "original session overrides and contexts", rollback: "original provider acquisition ownership" } });
     const consumer = bindNativeAutomationStorageAssembly(
       domainModuleAssemblySnapshot(this.moduleAssembly, this, this.assemblyDependencies), [producers]);
     this.entityObservationSink = options.entityObservationSink;
@@ -343,11 +344,22 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
   async start(): Promise<void> {
     if (this.stopping) throw new Error("Always-On runtime is draining.");
     this.getModuleAssemblySnapshot();
-    if (!this.scheduler) {
+    const scheduler = this.scheduler;
+    if (!scheduler) {
       throw new Error("AlwaysOnRuntime.start called before bindGateway.");
     }
-    await this.scheduler.start();
-    this.logger.info("always-on runtime started", { projectKey: this.projectKey });
+    if (this.startPromise) return this.startPromise;
+    const starting = Promise.resolve().then(async () => {
+      await this.cycleStore.migrateFromLegacy?.();
+      if (this.stopping) return;
+      await scheduler.start();
+      this.logger.info("always-on runtime started", { projectKey: this.projectKey });
+    });
+    this.startPromise = starting;
+    void starting.catch(() => {
+      if (this.startPromise === starting) this.startPromise = undefined;
+    });
+    return starting;
   }
 
   stop(): Promise<void> {
@@ -358,6 +370,9 @@ export class AlwaysOnRuntime implements AlwaysOnControlPort {
     const admittedAborts = [...this.pendingAbortRequests];
     this.stopPromise = (async () => {
       const obligations = await Promise.allSettled([
+        (async () => { await this.startPromise?.catch((error: unknown) => {
+          logCaughtError("AlwaysOnRuntime.stop startup", error, { projectKey: this.projectKey }, { logger: this.logger });
+        }); })(),
         (async () => { await this.scheduler?.stop(); })(),
         ...admittedControls,
         ...admittedAborts,

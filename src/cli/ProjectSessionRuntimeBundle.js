@@ -142,7 +142,7 @@ export class ProjectSessionRuntimeBundle {
             const inputProcessor = new InputProcessor({ extension });
             const routerRegistration = runtime.routerSessionCustomRouters.register(context.sessionKey, contributions.routers.map(({ contribution }) => contribution.createCustomRouter()));
             resources.add("session custom-router registration", async () => routerRegistration.release());
-            const sessionToolComposition = await new SessionToolCompositionBundle({
+            const sessionToolCompositionBundle = new SessionToolCompositionBundle({
                 sessionKey: context.sessionKey,
                 ...(sessionExecution ? { sessionExecutionWorld: executionWorld } : {}),
                 composeMcpTools: () => {
@@ -173,7 +173,9 @@ export class ProjectSessionRuntimeBundle {
                 excludeTools: this.options.sessionOverride?.excludeTools,
                 isAlwaysOnSession: context.sessionKey.startsWith("always-on/"),
                 alwaysOnToolNames: this.options.alwaysOnToolNames,
-            }).compose();
+            });
+            const sessionToolComposition = await sessionToolCompositionBundle.compose();
+            moduleAssemblyRecords.push(...sessionToolCompositionBundle.moduleAssemblyRecords);
             const sessionTools = sessionToolComposition.registry;
             let toolsTransferred = false;
             resources.add("unpublished session tool registry", async () => {
@@ -615,7 +617,9 @@ export class ProjectSessionRuntimeBundle {
                         emit: this.options.gateway.emit,
                     }).attach();
                 }
-                sessionInteraction.attach(input.scope);
+                sessionInteraction.attach(input.scope, drain => {
+                    resources.add("interaction rollback drain", () => drain);
+                });
                 const continuationDisposer = new SessionSubagentContinuationBundle({
                     runtime: this.options.continuations,
                 }).attach({
