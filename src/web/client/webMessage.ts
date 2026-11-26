@@ -142,6 +142,7 @@ export type WebMessage = {
   resultPath?: string;
   /** UUID of the subagent spawned by this tool_use (agent/Task) call. */
   subagentId?: string;
+  workerState?: "running" | "completed" | "failed";
   payload?: unknown;
   source: "live" | "history";
   finishReason?: string;

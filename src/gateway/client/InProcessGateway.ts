@@ -219,6 +219,7 @@ export type InProcessGatewayOptions = {
    * coalesce project-level memory maintenance after a turn has fully ended.
    */
   afterTurnCompleted?: (input: {
+    routed: boolean;
     sessionKey: string;
     projectKey?: string;
     runId: string;
@@ -505,6 +506,7 @@ export class InProcessGateway implements Gateway {
       timingPrevious = current;
     };
     let completedEventAt: number | undefined;
+    let routedTurn = false;
     let pumpFinished = false;
     let finishing: Promise<void> | undefined;
     const finish = (): Promise<void> => finishing ??= (async () => {
@@ -531,7 +533,7 @@ export class InProcessGateway implements Gateway {
             sessionKey: input.sessionKey, runId, phase: "released", releaseMs,
           }));
         }
-        this.options.afterTurnCompleted?.({ sessionKey: input.sessionKey, projectKey: input.projectKey, runId });
+        this.options.afterTurnCompleted?.({ routed: routedTurn, sessionKey: input.sessionKey, projectKey: input.projectKey, runId });
       }
     })();
 
@@ -656,6 +658,7 @@ export class InProcessGateway implements Gateway {
             : input.modelSelection?.mode === "model" || input.modelOverride
               ? { selection: input.modelSelection?.mode === "model" ? input.modelSelection : input.modelOverride, source: "turn" as const }
               : { source: "default" as const };
+        routedTurn = modelSelection.source === "router";
         markTiming("selectionMs");
         if (cancelled) return;
         let lastEmittedModel: string | undefined;

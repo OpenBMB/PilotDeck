@@ -109,6 +109,8 @@ export class AgentSession {
       modelSelection: submitOptions.modelSelection,
       abortSignal: this.state.abortController.signal,
       openSteerMailbox: () => this.steerMailbox.start(turnId),
+      hasPendingSteer: () => this.steerMailbox.hasPending(turnId),
+      onSteerAvailable: cb => this.steerMailbox.subscribe(cb),
       drainSteerMessages: () => this.steerMailbox.drain(turnId),
       drainOrCloseSteerMailbox: () => this.steerMailbox.drainOrClose(turnId),
       closeSteerMailbox: () => this.steerMailbox.close(turnId),

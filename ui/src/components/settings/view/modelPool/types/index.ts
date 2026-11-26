@@ -97,6 +97,8 @@ export type PilotDeckConfig = {
   };
   customEnv?: Record<string, string>;
   router?: {
+    mode?: "savings" | "edgeCloud";
+    edgeCloud?: { local?: string; cloud?: string };
     enabled?: boolean;
     scenarios?: Record<string, string>;
     zeroUsageRetry?: {

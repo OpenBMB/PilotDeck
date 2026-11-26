@@ -397,12 +397,20 @@ function validateOptionalSubagentDefault(config, warnings) {
 function validateRouterModelRefs(config, errors) {
   const router = config.router;
   if (!isRecord(router)) return;
-  if (router.enabled === false) return;
-  validateBaselineModelRef(config, router.stats?.baselineModel, errors);
-
   if (router.enabled !== undefined && typeof router.enabled !== 'boolean') {
     errors.push('router.enabled must be a boolean');
   }
+  if (router.enabled === false) return;
+  if (router.mode !== undefined && !['savings', 'edgeCloud'].includes(router.mode)) errors.push('Unknown router.mode');
+  if (router.mode === 'edgeCloud') {
+    if (router.edgeCloud !== undefined && !isRecord(router.edgeCloud)) errors.push('router.edgeCloud must be an object');
+    for (const role of ['local', 'cloud']) {
+      const ref = router.edgeCloud?.[role];
+      if (ref !== undefined) validateRequiredModelRef(config, ref, 'router.edgeCloud.' + role, errors);
+    }
+    return;
+  }
+  validateBaselineModelRef(config, router.stats?.baselineModel, errors);
 
   if (isRecord(router.scenarios)) {
     for (const [key, ref] of Object.entries(router.scenarios)) {

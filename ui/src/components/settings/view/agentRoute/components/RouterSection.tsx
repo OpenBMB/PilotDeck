@@ -146,6 +146,7 @@ export default function RouterSection({
   }, [modelOpts, r.stats?.modelPricing]);
 
   const seedRouterDefaults = (base: PilotDeckConfig) => {
+    if (base.router?.mode === "edgeCloud") return patch(base, ["router", "enabled"], true);
     const model =
       base.router?.scenarios?.default ||
       base.agent?.model ||
@@ -343,6 +344,39 @@ export default function RouterSection({
         </button>
       </section>
 
+      {enabled && (
+        <section className="route-card route-models-card">
+          <div className="route-model-row">
+            <label htmlFor="router-mode">{t("pilotDeckConfig.panels.router.ui.mode")}</label>
+            <div className="route-select-wrap">
+              <select
+                id="router-mode"
+                value={r.mode ?? "savings"}
+                onChange={event => onChange(patch(config, ["router", "mode"], event.target.value))}
+              >
+                <option value="savings">{t("pilotDeckConfig.panels.router.ui.savings")}</option>
+                <option value="edgeCloud">{t("pilotDeckConfig.panels.router.ui.edgeCloud")}</option>
+              </select>
+              <ChevronDown size={14} aria-hidden="true" />
+            </div>
+          </div>
+          {r.mode === "edgeCloud" && (["local", "cloud"] as const).map(role => (
+            <div className="route-model-row" key={role}>
+              <div className="route-model-copy">
+                <div>
+                  <strong>{t(`pilotDeckConfig.panels.router.ui.${role}Model`)}</strong>
+                  <p>{t(`pilotDeckConfig.panels.router.ui.${role}Description`)}</p>
+                </div>
+              </div>
+              {renderModelSelect(
+                r.edgeCloud?.[role] ?? "",
+                t(`pilotDeckConfig.panels.router.ui.${role}Model`),
+                value => updateModel(["router", "edgeCloud", role], value),
+              )}
+            </div>
+          ))}
+        </section>
+      )}
       {!enabled ? (
         <section className="route-card route-subagent-model-card" data-model-reference="agent.subagents.default" tabIndex={-1}>
           <div className="route-subagent-model-setting">
@@ -367,7 +401,7 @@ export default function RouterSection({
             )}
           </div>
         </section>
-      ) : (
+      ) : r.mode !== "edgeCloud" ? (
         <fieldset
           className="route-config-stack"
           aria-label={t("pilotDeckConfig.panels.router.ui.routingConfig")}
@@ -921,7 +955,7 @@ export default function RouterSection({
             ) : null}
           </section>
         </fieldset>
-      )}
+      ) : null}
     </div>
   );
 }

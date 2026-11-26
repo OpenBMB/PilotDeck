@@ -201,6 +201,7 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
       prompt: string;
       transcriptRelativePath: string;
       subagentSessionId?: string;
+      toolCallId?: string;
     },
   ): Promise<void> {
     const { preview, truncated } = truncatePreview(args.prompt, SUBAGENT_PROMPT_PREVIEW_BYTES);
@@ -213,6 +214,7 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
       promptTruncated: truncated,
       transcriptRelativePath: args.transcriptRelativePath,
       subagentSessionId: args.subagentSessionId,
+      ...(args.toolCallId ? { toolCallId: args.toolCallId } : {}),
     };
     return this.recordEntry(entry);
   }

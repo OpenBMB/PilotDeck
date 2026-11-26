@@ -9,6 +9,9 @@ Routing settings use authenticated GET/PUT `/api/config` and POST `/api/config/v
 | Path | Contract |
 | --- | --- |
 | router.enabled | Boolean, default true; false bypasses inactive router subconfiguration validation |
+| router.mode | `savings` (default) or `edgeCloud`, selected on Auto turns |
+| router.edgeCloud.local | Trusted provider/model for full context, coordination, disclosure review and local workers |
+| router.edgeCloud.cloud | Provider/model for delegated cloud workers |
 | router.scenarios.default | Configured provider/model reference |
 | router.tokenSaver.judge | Configured judge model |
 | router.tokenSaver.enabled | Boolean, default true; disabled settings are retained |
@@ -28,6 +31,16 @@ Routing settings use authenticated GET/PUT `/api/config` and POST `/api/config/v
 The existing wire values for unit are `$/\u767e\u4e07 Token` and `\u00a5/\u767e\u4e07 Token` (JSON escapes shown). Omission means USD for display without rewriting YAML. Do not translate these protocol literals or infer a cacheWrite backend field. Pricing keys must reference configured models. Prices retain their configured currency, and Auto compares input costs only within one currency.
 
 The baseline model takes precedence over scenarios.default for unrouted cost comparison. agent.subagents.default belongs to agent configuration: inherit or omission uses agent.model; an unresolvable explicit value produces a warning and inherits rather than becoming fatal. judge policy sends subagents through Token Saver; skip bypasses that decision.
+
+## Edge–cloud delegation
+
+Both roles must be selected before an Auto turn can run in this mode. The local role is a trust designation. Choosing a network provider for it sends the complete conversation and locally inspected material to that provider. Manual model selections follow the ordinary single-model path.
+
+The coordinator inspects workspace files, chooses workers, supplies a task and names its deliverables. A separate inference on the trusted endpoint reviews the exact outgoing assignment, material contents and filenames. Invalid or negative decisions withhold dispatch. Requests for further material repeat this check. The cloud worker starts with a fresh message history. Uploaded attachments, workspace paths, parent instruction files, environment variables, credentials, MCP tools and other workers' histories are excluded from that history. An endpoint selected for either role stays fixed throughout its calls.
+
+Workers stage UTF-8 outputs under `.pilotdeck/sandboxes/<task-id>/workspace` within the current project. Material preparation supports UTF-8 text and excerpts, metadata-stripped PNG/JPEG images and locally extracted PDF text. Workspace commands use a temporary copy with operating-system-enforced isolation. macOS uses sandbox-exec and Linux requires bubblewrap; platforms without a supported runner offer scoped file tools. The worker can stage declared text outputs using the file tool or a successful isolated build command. Verification commands use a disposable snapshot. The coordinator can require a passing check on the current snapshot. Acceptance checks project write permissions and each destination's original hash, and records edits in file history.
+
+The Gateway keeps the parent turn open during worker execution. A worker result, material request or user adjustment wakes the coordinator. Independent tasks may overlap in time, dependent tasks start after acceptance, and cancellation revokes an outstanding proposal. The chat links each worker to its own execution transcript. After an interruption, the next Auto turn can recover a completed proposal using the session journal and verified staged hashes. Interrupted inference requires reassignment.
 
 ## Candidate order and failover
 

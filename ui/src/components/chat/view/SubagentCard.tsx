@@ -31,6 +31,7 @@ export default function SubagentCard({
   const parsed = useMemo(() => parseToolInput(message.toolInput), [message.toolInput]);
 
   const subagentType = (parsed.subagent_type || parsed.subagentType || 'agent') as string;
+  const delegated = subagentType === "local" || subagentType === "cloud";
   const description = (parsed.description || t('subagent.defaultDescription')) as string;
   const childTools = message.subagentState?.childTools ?? [];
   const isComplete = message.subagentState?.isComplete ?? false;
@@ -50,6 +51,7 @@ export default function SubagentCard({
       if (state === 'completed') {
         return { icon: 'completed' as const, text: text || t('subagent.status.completed') };
       }
+      if (delegated && state === 'running') return { icon: 'running' as const, text: text || t('subagent.status.thinking') };
       if (state === 'cancelled') {
         return { icon: 'failed' as const, text: t('subagent.status.stopped') };
       }
@@ -57,7 +59,7 @@ export default function SubagentCard({
     if (isFailed) {
       return { icon: 'failed' as const, text: t('subagent.status.stopped') };
     }
-    if (isComplete || hasToolResult) {
+    if (isComplete || (hasToolResult && !delegated)) {
       return { icon: 'completed' as const, text: t('subagent.status.completed') };
     }
     if (sessionRuntimeState === 'inactive') {
@@ -74,7 +76,7 @@ export default function SubagentCard({
       return { icon: 'running' as const, text: t('subagent.status.executingTool', { toolName: currentTool.toolName }) };
     }
     return { icon: 'running' as const, text: t('subagent.status.thinking') };
-  }, [isComplete, isFailed, hasToolResult, currentTool, liveActivity, sessionRuntimeState, subagentId, t]);
+  }, [delegated, isComplete, isFailed, hasToolResult, currentTool, liveActivity, sessionRuntimeState, subagentId, t]);
 
   const handleClick = () => {
     if (subagentId && onOpenDetail) {
@@ -114,7 +116,7 @@ export default function SubagentCard({
         <div className="flex min-w-0 items-center gap-2">
           <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--pd-accent,#a855f7)] dark:text-[var(--pd-accent-strong,#c084fc)]" strokeWidth={1.8} />
           <span className="shrink-0 rounded bg-[var(--pd-accent-soft,#f3e8ff)] px-1.5 py-0.5 text-[10px] font-medium uppercase leading-none text-[var(--pd-accent-strong,#9333ea)] dark:bg-[var(--pd-accent-soft,#581c87)] dark:text-[var(--pd-accent-strong,#d8b4fe)]">
-            {subagentType}
+            {delegated ? t(`subagent.roles.${subagentType}`) : subagentType}
           </span>
           <span className="truncate text-[13px] font-medium text-neutral-700 dark:text-neutral-200">
             {description}

@@ -77,6 +77,25 @@ export function parseRouterConfig(
     };
   }
 
+  if (raw.mode === "edgeCloud") {
+    if (raw.edgeCloud !== undefined && !isRecord(raw.edgeCloud)) {
+      diagnostics.push({ severity: "fatal", code: "ROUTER_EDGE_CLOUD_INVALID", path: "router.edgeCloud", message: "router.edgeCloud must be an object." });
+    }
+    const pair = isRecord(raw.edgeCloud) ? raw.edgeCloud : {};
+    return {
+      config: {
+        enabled, mode: raw.mode,
+        edgeCloud: {
+          local: optionalRef(pair.local, "router.edgeCloud.local", modelConfig, diagnostics),
+          cloud: optionalRef(pair.cloud, "router.edgeCloud.cloud", modelConfig, diagnostics),
+        },
+      },
+      diagnostics,
+    };
+  }
+  if (raw.mode !== undefined && raw.mode !== "savings") {
+    diagnostics.push({ severity: "fatal", code: "ROUTER_MODE_INVALID", path: "router.mode", message: "Unknown routing mode." });
+  }
   const scenarios = parseScenarios(raw.scenarios, modelConfig, diagnostics);
   // Don't early-return on `scenarios === undefined`: that's the legitimate
   // "user only filled in tokenSaver" case. `ensureRouterConfig`
@@ -89,7 +108,6 @@ export function parseRouterConfig(
   const autoOrchestrate = parseAutoOrchestrate(raw.autoOrchestrate, modelConfig, tokenSaver, diagnostics);
   const stats = parseStats(raw.stats, modelConfig, diagnostics);
   const customRouter = parseCustomRouter(raw.customRouter, diagnostics);
-
   return {
     config: {
       enabled,

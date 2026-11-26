@@ -245,6 +245,7 @@ function mapWebMessageToNormalized(message, sessionId) {
         toolName: message.toolName,
         toolInput: message.payload,
         toolId: message.toolCallId,
+        ...(message.workerState ? { workerState: message.workerState } : {}),
         ...(message.subagentId ? { subagentId: message.subagentId } : {}),
       });
     case 'tool_result': {

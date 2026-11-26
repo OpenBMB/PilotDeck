@@ -128,3 +128,12 @@ describe('SubagentCard', () => {
     expect(screen.queryByText('思考中')).toBeNull();
   });
 });
+
+it('keeps a delegated worker clickable and running after its dispatch receipt', () => {
+  const open = vi.fn();
+  const message = {...createSubagentMessage(), toolInput: {subagent_type:'cloud', description:'Build score module'}, toolResult: {content:'queued'}};
+  render(<SubagentCard message={message} onOpenDetail={open} sessionRuntimeState="running" />);
+  screen.getByRole('button', {name:/Build score module/}).click();
+  expect(open).toHaveBeenCalledWith('subagent-1');
+  expect(screen.queryByText('已完成')).toBeNull();
+});

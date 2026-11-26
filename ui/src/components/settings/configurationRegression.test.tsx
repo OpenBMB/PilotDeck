@@ -141,3 +141,20 @@ it('allows switching an implicit UTC scheduler to Shanghai', () => {
   fireEvent.click(screen.getByRole('button', { name: 'settingsPage.actions.save' }));
   expect(onChange.mock.calls[0][0].cron.timezone).toBe('Asia/Shanghai');
 });
+
+it('switches collaboration and savings modes while preserving the other policy', async () => {
+  const { default: RouterSection } = await import('./view/agentRoute/components/RouterSection');
+  const config = { agent: {model:'p/edge'}, model:{providers:{p:{models:{edge:{},cloud:{}}}}},
+    router:{enabled:true, mode:'savings', edgeCloud:{local:'p/edge',cloud:'p/cloud'},
+      tokenSaver:{enabled:true,judge:'p/edge',tiers:{simple:{model:'p/edge'},complex:{model:'p/cloud'}}}} } as import('./view/modelPool/types').PilotDeckConfig;
+  const save = vi.fn();
+  const view=render(<RouterSection config={config} onChange={save} />);
+  const modeLabel='pilotDeckConfig.panels.router.ui.mode';
+  fireEvent.change(screen.getByLabelText(modeLabel),{target:{value:'edgeCloud'}});
+  const edge=save.mock.lastCall?.[0];
+  expect(edge.router.tokenSaver).toEqual(config.router?.tokenSaver);
+  view.rerender(<RouterSection config={edge} onChange={save}/>);
+  expect((screen.getByLabelText('pilotDeckConfig.panels.router.ui.localModel') as HTMLSelectElement).value).toEqual('p/edge');
+  fireEvent.change(screen.getByLabelText(modeLabel),{target:{value:'savings'}});
+  expect(save.mock.lastCall?.[0].router.edgeCloud).toEqual(config.router?.edgeCloud);
+});

@@ -105,6 +105,9 @@ type AgentStatusMessage = {
 };
 
 export type AgentLoopInput = {
+  hasPendingSteer?: () => boolean;
+  onSteerAvailable?: (callback: () => void) => () => void;
+  beforeFinalResponse?: () => Promise<string | undefined>;
   sessionId: string;
   turnId: string;
   messages: CanonicalMessage[];
@@ -1192,6 +1195,15 @@ export class AgentLoop {
         return { result, messages };
       }
 
+      if (input.beforeFinalResponse && !assembled.error && !assistantMessage.content.some(block => block.type === "tool_call")) {
+        const pending = await input.beforeFinalResponse();
+        if (pending) {
+          if (input.maxTurns && turnCount >= input.maxTurns) throw new Error("Delegation did not finish within the turn budget.");
+          pushTransientSyntheticPrompt(pending, "delegation_pending");
+          turnCount++;
+          continue;
+        }
+      }
       messages.push(assistantMessage);
       yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: assistantMessage };
       await input.onDurableMessage?.(assistantMessage);
@@ -2446,6 +2458,7 @@ export class AgentLoop {
           prompt: directive,
           transcriptRelativePath,
           subagentSessionId,
+          toolCallId,
         });
         await this.dispatchLifecycle(input, "SubagentStart", {
           subagentId,

@@ -386,6 +386,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const modelResult = async (projectKey: string, sessionKey: string, saved?: SessionModelSelection) => {
     const snapshot = loadPilotConfig({ projectRoot: projectKey, env }).config;
     const explicit = saved?.mode === "model" ? saved : undefined;
+    const autoModel = snapshot.router?.mode === "edgeCloud" && snapshot.router.edgeCloud?.local
+      ? snapshot.router.edgeCloud.local : snapshot.agent.model;
     return {
       projectKey,
       sessionKey,
@@ -397,8 +399,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         reasoning: explicit.reasoning,
         speed: explicit.speed,
       } : {
-        provider: snapshot.agent.model.provider,
-        model: snapshot.agent.model.model,
+        provider: autoModel.provider,
+        model: autoModel.model,
         source: snapshot.router?.enabled ? "router" as const : "default" as const,
       },
     };
@@ -685,7 +687,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       const result = await registry.refreshPython(configStore.getSnapshot().config.runtime?.python.enabled ?? true);
       if (result.changed) router?.markAllDirty('python_environment_changed');
     },
-    afterTurnCompleted: ({ sessionKey, projectKey, runId }) => {
+    afterTurnCompleted: ({ sessionKey, projectKey, runId, routed }) => {
       if (memoryDiagnosticsEnabled) {
         const snapshot = router?.snapshotSession(sessionKey);
         logGatewayMemoryDiagnostic({
@@ -699,7 +701,10 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
           },
         });
       }
-      registry.scheduleMemoryMaintenance(projectKey ?? projectRoot);
+      const policy = registry.resolve(projectKey ?? projectRoot).snapshot.config.router;
+      if (!(routed && policy?.enabled && policy.mode === "edgeCloud")) {
+        registry.scheduleMemoryMaintenance(projectKey ?? projectRoot);
+      }
     },
   });
   // Hand the gateway back to the registry so per-session creation can
@@ -1532,6 +1537,8 @@ class ProjectRuntimeRegistry {
     const imageStore = new ImageStore(resolve(this.options.pilotHome, "generated-images"));
 
     const baseDependencies: CreateAgentSessionOptions["dependencies"] = {
+      ...(runtime.snapshot.config.router?.enabled && runtime.snapshot.config.router.mode === "edgeCloud"
+        ? { collaboration: { models: runtime.snapshot.config.router.edgeCloud ?? {}, model: runtime.model } } : {}),
       releaseSessionResources,
       refreshToolCatalog: catalog.refresh,
       acquireTurnResources: () => {
@@ -1704,6 +1711,7 @@ class ProjectRuntimeRegistry {
             prompt: args.prompt,
             transcriptRelativePath: args.transcriptRelativePath,
             subagentSessionId: args.subagentSessionId,
+            toolCallId: args.toolCallId,
           }),
         recordSubagentCompleted: (args) =>
           storage.transcript.recordSubagentCompleted(args.sessionId, args.turnId, {
@@ -1940,6 +1948,7 @@ function ensureRouterConfig(
   if (!router || !isOptionalFeatureEnabled(router)) {
     return { enabled: false };
   }
+  if (router.mode === "edgeCloud") return { enabled: false };
   // Fill missing settings only for an explicitly configured router.
   return {
     enabled: true,

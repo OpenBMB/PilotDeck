@@ -73,6 +73,8 @@ export type RouterCustomRouterConfig = {
 };
 
 export type RouterConfig = {
+  mode?: "savings" | "edgeCloud";
+  edgeCloud?: { local?: RouterModelRef; cloud?: RouterModelRef };
   /**
    * Master switch for all router behavior. When false, router-specific
    * model refs are ignored and requests pass through to agent.model.

@@ -701,6 +701,7 @@
     "noProject": "今天想做点什么？"
   },
   "subagent": {
+    "roles": { "local": "端侧执行", "cloud": "云端沙盒" },
     "detailTitle": "子任务详情",
     "loadError": "加载子任务消息失败：{{error}}",
     "noMessages": "没有可显示的子任务消息。",

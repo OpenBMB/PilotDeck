@@ -55,6 +55,7 @@ export type AgentSubagentTranscriptHooks = {
     prompt: string;
     transcriptRelativePath: string;
     subagentSessionId?: string;
+    toolCallId?: string;
   }): Promise<void>;
   recordSubagentCompleted?(args: {
     sessionId: string;
@@ -86,6 +87,7 @@ export type AgentSubagentTranscriptHooks = {
 };
 
 export type AgentRuntimeDependencies = {
+  collaboration?: import("../collaboration/CollaborationRun.js").CollaborationConfig;
   releaseSessionResources?: () => void;
   acquireTurnResources?: () => () => void;
   /** Refresh only the supplied registry at a request boundary; child scopes stay restricted. */

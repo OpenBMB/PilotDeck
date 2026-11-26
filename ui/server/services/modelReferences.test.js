@@ -200,3 +200,11 @@ describe('planModelRemoval', () => {
     expect(planModelRemoval(reportedConfig(), { providerId: 'HX API', modelId: 'nope' }).blocked?.code).toBe('NOT_FOUND');
   });
 });
+
+it('clears a deleted trust binding even when other references receive a replacement', () => {
+  const config = reportedConfig();
+  config.router.mode = 'edgeCloud';
+  config.router.edgeCloud = { local: 'HX API/qwen3.6-27b', cloud:'deepseek/deepseek-chat' };
+  const result = planModelRemoval(config,{providerId:'HX API'},{replacement:'deepseek/deepseek-chat'});
+  expect(result.config.router.edgeCloud).toEqual({cloud:'deepseek/deepseek-chat'});
+});

@@ -163,6 +163,7 @@ export const SUBAGENT_SUMMARY_PREVIEW_BYTES = 4 * 1024;
 
 export type AgentSubagentStartedTranscriptEntry = AgentTranscriptEntryBase & {
   type: "subagent_started";
+  toolCallId?: string;
   /** UUID v4 of the forked subagent (matches sidechain filename). */
   subagentId: string;
   /** Definition id (`general-purpose` / `explore` / `plan`). */

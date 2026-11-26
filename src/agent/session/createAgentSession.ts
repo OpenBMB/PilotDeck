@@ -91,6 +91,7 @@ export function createAgentSessionWithStorage(options: CreateAgentSessionOptions
     runtimeContext,
     {
       fileHistory: dependencies.fileHistory,
+      collaboration: dependencies.collaboration ? { settings: dependencies.collaboration, config: options.config, deps: dependencies } : undefined,
       metadataStore,
       sessionTitleGenerator: options.sessionTitleGenerator,
       autoGenerateSessionTitle: options.config.isSubagent !== true,

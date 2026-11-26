@@ -216,8 +216,8 @@ function convertSingleMessage(
           ? {
               childTools,
               currentToolIndex: childTools.length > 0 ? childTools.length - 1 : -1,
-              isComplete: Boolean(toolResult),
-              isFailed: Boolean(toolResult?.isError),
+              isComplete: msg.workerState ? msg.workerState === "completed" : Boolean(toolResult),
+              isFailed: msg.workerState === "failed" || Boolean(toolResult?.isError),
             }
           : undefined,
       };

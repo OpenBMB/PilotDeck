@@ -1094,26 +1094,27 @@ function attachSubagentIds(
   entries: AgentTranscriptEntry[],
   allMessages: WebMessage[],
 ): Map<string, WebMessage> {
-  const subagentQueue: string[] = [];
-  const toolUseBySubagentId = new Map<string, WebMessage>();
-  for (let index = 0; index < entries.length; index += 1) {
-    const entry = entries[index];
-    if (entry.type === "subagent_started") {
-      subagentQueue.push(entry.subagentId);
-    }
+  const started = entries.filter(entry => entry.type === "subagent_started");
+  const completed = new Map(entries.filter(entry => entry.type === "subagent_completed").map(entry => [entry.subagentId, entry]));
+  const byCall = new Map(started.filter(entry => entry.toolCallId).map(entry => [entry.turnId + "\0" + entry.toolCallId, entry]));
+  const legacy = new Map<string, typeof started>();
+  for (const entry of started) {
+    if (entry.toolCallId) continue;
+    const siblings = legacy.get(entry.turnId) ?? [];
+    siblings.push(entry);
+    legacy.set(entry.turnId, siblings);
   }
-  if (subagentQueue.length === 0) return toolUseBySubagentId;
-
-  let qi = 0;
+  const toolUseBySubagentId = new Map<string, WebMessage>();
   for (const msg of allMessages) {
-    if (qi >= subagentQueue.length) break;
-    if (msg.kind !== "tool_use") continue;
-    const name = String(msg.toolName ?? "").toLowerCase();
-    if (name !== "agent" && name !== "task") continue;
-    const subagentId = subagentQueue[qi];
-    msg.subagentId = subagentId;
-    toolUseBySubagentId.set(subagentId, msg);
-    qi += 1;
+    if (msg.kind !== "tool_use" || !["agent", "task"].includes(String(msg.toolName).toLowerCase())) continue;
+    const child = byCall.get(msg.turnId + "\0" + msg.toolCallId) ?? legacy.get(msg.turnId ?? "")?.shift();
+    if (!child) continue;
+    msg.subagentId = child.subagentId;
+    if (child.subagentType === "local" || child.subagentType === "cloud") {
+      const end = completed.get(child.subagentId);
+      msg.workerState = end ? (end.errored ? "failed" : "completed") : "running";
+    }
+    toolUseBySubagentId.set(child.subagentId, msg);
   }
   return toolUseBySubagentId;
 }

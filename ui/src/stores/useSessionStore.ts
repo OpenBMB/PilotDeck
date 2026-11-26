@@ -131,6 +131,7 @@ export interface NormalizedMessage {
   actualSessionId?: string;
   parentToolUseId?: string;
   subagentId?: string;
+  workerState?: "running" | "completed" | "failed";
   isSubagentDetail?: boolean;
   subagentTools?: unknown[];
   taskId?: string;

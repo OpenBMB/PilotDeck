@@ -24,6 +24,14 @@ export type AgentCancelSteerResult = {
  * terminal-turn race where accepted guidance could otherwise be lost.
  */
 export class SteerMailbox {
+  private listeners = new Set<() => void>();
+  hasPending(turnId: string): boolean {
+    return this.turnId === turnId && this.pending.length > 0;
+  }
+  subscribe(callback: () => void): () => void {
+    this.listeners.add(callback);
+    return () => this.listeners.delete(callback);
+  }
   private turnId: string | undefined;
   private open = false;
   private readonly pending: AgentSteerMessage[] = [];
@@ -46,6 +54,7 @@ export class SteerMailbox {
     if (this.seenItemIds.has(input.itemId)) return { accepted: true };
     this.seenItemIds.add(input.itemId);
     this.pending.push(input);
+    for (const listener of this.listeners) listener();
     return { accepted: true };
   }
 

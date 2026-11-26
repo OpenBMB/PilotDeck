@@ -87,6 +87,13 @@ function collectReferenceSlots(config) {
       });
     }
   }
+  for (const role of ['local', 'cloud']) {
+    add(`router.edgeCloud.${role}`, router?.edgeCloud?.[role], 'remove', {
+      router: true,
+      // Trust is explicitly assigned. Removing a model clears the binding.
+      remove: () => { delete router.edgeCloud[role]; },
+    });
+  }
   const tokenSaver = router?.tokenSaver;
   add('router.tokenSaver.judge', tokenSaver?.judge, 'replace', {
     router: true,
@@ -270,6 +277,11 @@ export function rewriteModelReferences(config, { providerRenames = new Map(), mo
   if (isRecord(router?.scenarios)) {
     for (const [name, value] of Object.entries(router.scenarios)) {
       router.scenarios[name] = renameRef(value, providerRenames, modelRenames);
+    }
+  }
+  if (isRecord(router?.edgeCloud)) {
+    for (const role of ['local', 'cloud']) {
+      if (router.edgeCloud[role]) router.edgeCloud[role] = renameRef(router.edgeCloud[role], providerRenames, modelRenames);
     }
   }
   if (router?.tokenSaver) {

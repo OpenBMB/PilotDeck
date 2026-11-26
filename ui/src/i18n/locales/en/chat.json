@@ -715,6 +715,7 @@
     "welcomePlaceholder": "Tell PilotDeck what you want to get done…"
   },
   "subagent": {
+    "roles": { "local": "Local worker", "cloud": "Cloud sandbox" },
     "detailTitle": "Subagent Detail",
     "loadError": "Failed to load subagent messages: {{error}}",
     "noMessages": "No displayable subagent messages found.",

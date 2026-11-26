@@ -4,7 +4,7 @@ import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentModelOverride } from "../protocol/input.js";
 import type { AgentRunMode } from "../protocol/input.js";
 import type { AgentTurnResult } from "../protocol/result.js";
-import type { AgentLoop, AgentLoopSeedState } from "../loop/AgentLoop.js";
+import type { AgentLoop, AgentLoopInput, AgentLoopSeedState } from "../loop/AgentLoop.js";
 import type { AgentTranscriptWriter } from "../../session/transcript/TranscriptWriter.js";
 import { TurnInputProcessor } from "./TurnInputProcessor.js";
 import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
@@ -17,6 +17,9 @@ import type { SessionTitleGenerator } from "../../session/title/SessionTitleGene
 import { createVisibleErrorStatusDetail } from "../../status/agentStatus.js";
 import { FileArtifactCollector, type FileArtifact } from "../../session/artifacts/index.js";
 import type { AgentSteerMessage } from "../session/SteerMailbox.js";
+import { CollaborationRun, type CollaborationConfig } from "../collaboration/CollaborationRun.js";
+import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
+import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
 
 export type TurnRunnerOptions = {
   sessionId: string;
@@ -39,6 +42,8 @@ export type TurnRunnerOptions = {
   modelOverride?: AgentModelOverride;
   modelSelection?: NonNullable<SessionMetadataValue["modelSelection"]>;
   openSteerMailbox?: () => void;
+  hasPendingSteer?: () => boolean;
+  onSteerAvailable?: (callback: () => void) => () => void;
   drainSteerMessages?: () => AgentSteerMessage[];
   drainOrCloseSteerMailbox?: () => { messages: AgentSteerMessage[]; closed: boolean };
   closeSteerMailbox?: () => AgentSteerMessage[];
@@ -63,6 +68,7 @@ export type TurnRunnerRuntimeReloadSnapshot = {
 };
 
 export type TurnRunnerDependencies = {
+  collaboration?: { settings: CollaborationConfig; config: AgentRuntimeConfig; deps: AgentRuntimeDependencies };
   fileHistory?: import("../../tool/protocol/types.js").PilotDeckToolFileHistorySink;
   metadataStore?: SessionMetadataStore;
   sessionTitleGenerator?: SessionTitleGenerator;
@@ -204,8 +210,9 @@ export class TurnRunner {
             now: this.now,
           }).catch(() => undefined);
 
+      const collaboration = options.modelOverride || options.modelSelection?.mode === "model" ? undefined : this.turnDependencies.collaboration;
       const prompt = inputToPromptText(options.input);
-      const userPromptHooks = await this.lifecycle?.dispatch({
+      const userPromptHooks = collaboration ? undefined : await this.lifecycle?.dispatch({
         event: "UserPromptSubmit",
         baseInput: {
           sessionId: options.sessionId,
@@ -237,7 +244,7 @@ export class TurnRunner {
       }
       messages.push(...(userPromptHooks?.messages ?? []));
 
-      const sessionTitle = this.maybeGenerateSessionTitle(options, accepted.messages);
+      const sessionTitle = collaboration ? undefined : this.maybeGenerateSessionTitle(options, accepted.messages);
 
       if (!accepted.shouldCallModel) {
         const error = agentError("agent_unsupported_feature", "Input was accepted but model execution was not requested.");
@@ -261,7 +268,7 @@ export class TurnRunner {
       options.openSteerMailbox?.();
       try {
         let hasRecordedVisibleFailureStatus = false;
-        const generator = this.loop.run({
+        const loopInput: AgentLoopInput = {
           sessionId: options.sessionId,
           turnId: options.turnId,
           messages,
@@ -275,6 +282,8 @@ export class TurnRunner {
           permissionRules: options.permissionRules,
           modelOverride: options.modelOverride,
           abortSignal: options.abortSignal,
+          hasPendingSteer: options.hasPendingSteer,
+          onSteerAvailable: options.onSteerAvailable,
           drainSteerMessages: options.drainSteerMessages
             ? () => trackDrainedSteers(options.drainSteerMessages?.() ?? [])
             : undefined,
@@ -306,7 +315,12 @@ export class TurnRunner {
               snapshot: { version: 1, messages: compactMessages },
             });
           },
-        });
+        };
+        const generator = collaboration
+          ? new CollaborationRun(
+              collaboration.settings, collaboration.config, collaboration.deps, loopInput, this.runtimeContext.transcriptPath,
+            ).run()
+          : this.loop.run(loopInput);
         let runResult: TurnRunnerResult | undefined;
         let turnCompletedEvent: Extract<AgentEvent, { type: "turn_completed" }> | undefined;
         while (true) {

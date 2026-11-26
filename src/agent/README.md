@@ -16,6 +16,8 @@ The optional `refreshToolCatalog` dependency updates the owning registry before 
 
 Use structured todo updates for multi-step work and verify outcomes before reporting completion; todo tool ownership stays in the tool module.
 
+In edge–cloud Auto, [CollaborationRun](collaboration/CollaborationRun.ts) runs a read-only planner with delegation and acceptance tools. Worker loops have independent transcripts and bounded tool registries. The [routing contract](../../docs/trd/53-router-settings-api.md#edgecloud-delegation) defines material review, execution isolation and publication.
+
 Tests: [tests/agent](../../tests/agent). See the [test guide](../../docs/testing.md) for runner selection.
 
 Focused boundary coverage: [request preparation](../../tests/agent/loop/request-preparation.spec.ts), [tool failure propagation](../../tests/agent/loop/tool-failure-propagation.spec.ts), [model overrides](../../tests/agent/loop/model-override-defaults.spec.ts), and [Python awareness](../../tests/context/python-awareness.spec.ts).
