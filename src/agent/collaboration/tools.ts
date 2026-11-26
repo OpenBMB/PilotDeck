@@ -72,8 +72,11 @@ export function tool(
   };
 }
 // Virtual names avoid putting a host upload path in a worker workspace.
-export function turnAttachments(paths: string[], messages: CanonicalMessage[]) {
-  const attachments = new Map<string, () => Promise<Buffer | undefined>>();
+export function turnAttachments(
+  paths: string[],
+  messages: CanonicalMessage[],
+  attachments = new Map<string, () => Promise<Buffer | undefined>>(),
+) {
   for (const path of paths) {
     const name = basename(path);
     try {
@@ -127,6 +130,15 @@ export function readTools(
       { directory: string },
       [],
       async (a) => listFiles(root, String(a.directory ?? "")),
+    ),
+  );
+  registry.register(
+    tool(
+      "list_attachments",
+      "List the current user attachment names available to read_file, including files added with later guidance.",
+      {},
+      [],
+      async () => [...attachments.keys()],
     ),
   );
   registry.register({

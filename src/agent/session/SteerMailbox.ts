@@ -74,6 +74,7 @@ export class SteerMailbox {
     if (index >= 0) {
       this.pending.splice(index, 1);
       this.cancelledItemIds.add(itemId);
+      for (const listener of this.listeners) listener();
       return { cancelled: true };
     }
     if (this.seenItemIds.has(itemId)) {

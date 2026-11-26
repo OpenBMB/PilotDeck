@@ -95,6 +95,7 @@ export type WorkerTask = {
     fingerprint: string;
   };
   releasedNotes?: string[];
+  approvedRevision?: number;
   controller: AbortController;
   run?: Promise<void>;
   request?: { reason: string; answer: (text: string) => void };
