@@ -168,3 +168,42 @@ export function textMaterial(bytes: Buffer): string {
   if (bytes.includes(0)) throw new Error("This tool requires a text material.");
   return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
+
+// Exact files and directory grants share a namespace on case-insensitive hosts.
+export function scopesOverlap(a: string, b: string): boolean {
+  const left = a.normalize("NFC").toLowerCase(),
+    right = b.normalize("NFC").toLowerCase();
+  return (
+    left === right ||
+    left.startsWith(right + "/") ||
+    right.startsWith(left + "/")
+  );
+}
+
+export async function scopeExists(root: string, name: string) {
+  return Boolean(await lstat(await safePath(root, name)).catch(missing));
+}
+
+export async function collectOutputFiles(
+  root: string,
+  directories: readonly string[],
+) {
+  const files: string[] = [];
+  let visited = 0;
+  const walk = async (name: string) => {
+    const path = await safePath(root, name);
+    const entry = await lstat(path).catch(missing);
+    if (!entry) return;
+    if (++visited > 512)
+      throw new Error("Output directory exceeds the entry limit.");
+    if (entry.isFile()) {
+      files.push(name);
+      return;
+    }
+    if (!entry.isDirectory()) throw new Error("Unsupported output entry.");
+    for (const child of await readdir(path))
+      await walk(relativeName(name + "/" + child));
+  };
+  for (const directory of directories) await walk(directory);
+  return files;
+}

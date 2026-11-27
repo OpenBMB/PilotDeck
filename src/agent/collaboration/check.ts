@@ -3,7 +3,12 @@ import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { putFile, snapshot, textMaterial } from "./workspace.js";
+import {
+  collectOutputFiles,
+  putFile,
+  snapshot,
+  textMaterial,
+} from "./workspace.js";
 
 const mac =
   process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec");
@@ -16,6 +21,7 @@ export async function runIsolatedCommand(
   command: string,
   signal?: AbortSignal,
   outputPaths: readonly string[] = [],
+  outputDirectories: readonly string[] = [],
 ): Promise<{ passed: boolean; log: string; outputs: Map<string, Buffer> }> {
   if (!hasIsolatedCommands)
     throw new Error("An isolated command runner is unavailable.");
@@ -48,7 +54,7 @@ export async function runIsolatedCommand(
     const shell = [
       "/bin/sh",
       "-c",
-      'ulimit -f 8192 && ulimit -t 15 && exec /bin/sh -c "$1"',
+      'ulimit -f 8192 && ulimit -t 300 && exec /bin/sh -c "$1"',
       "worker",
       command,
     ];
@@ -111,10 +117,29 @@ export async function runIsolatedCommand(
               /* exited */
             }
         };
+        // Pipe EOF survives an abrupt Gateway exit. The independent supervisor
+        // then stops the command group and removes its disposable workspace.
+        const monitor =
+          child.pid &&
+          spawn(
+            "/bin/sh",
+            [
+              "-c",
+              'if ! IFS= read -r completed; then kill -KILL -- "-$1" 2>/dev/null; /bin/rm -rf "$2"; fi',
+              "worker-supervisor",
+              String(child.pid),
+              dir,
+            ],
+            { stdio: ["pipe", "ignore", "ignore"], env: {}, detached: true },
+          );
+        if (monitor) {
+          monitor.once("error", kill);
+          monitor.stdin.on("error", kill);
+        }
         const timer = setTimeout(() => {
           timedOut = true;
           kill();
-        }, 20000);
+        }, 5 * 60_000);
         const capture = (chunk: Buffer) => {
           text = (text + chunk.toString()).slice(-16000);
         };
@@ -126,6 +151,8 @@ export async function runIsolatedCommand(
           clearTimeout(timer);
           signal?.removeEventListener("abort", kill);
           kill();
+          if (monitor && !monitor.stdin.writableEnded)
+            monitor.stdin.end("done\n");
         };
         child.once("error", (e) => {
           cleanup();
@@ -150,10 +177,22 @@ export async function runIsolatedCommand(
     signal?.throwIfAborted();
     const outputs = new Map<string, Buffer>();
     if (result.passed) {
-      for (const p of outputPaths) {
+      for (const p of new Set([
+        ...outputPaths,
+        ...(await collectOutputFiles(dir, outputDirectories)),
+      ])) {
         const bytes = await snapshot(dir, p);
         if (bytes && !files.get(p)?.equals(bytes)) {
           textMaterial(bytes);
+          if (
+            outputs.size >= 128 ||
+            [...outputs.values()].reduce(
+              (sum, b) => sum + b.length,
+              bytes.length,
+            ) >
+              8 * 1024 * 1024
+          )
+            throw new Error("Output change set exceeds workspace limits.");
           outputs.set(p, bytes);
         }
       }

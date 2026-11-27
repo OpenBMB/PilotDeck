@@ -5,16 +5,27 @@ import { digest, relativeName, sandboxRoot, snapshot } from "./workspace.js";
 import type { WorkerTask } from "./worker.js";
 
 export type TaskRecord = {
+  checkpoint?: {
+    prompt: string;
+    notes: string[];
+    updates: NonNullable<WorkerTask["updates"]>;
+    attempt: number;
+    progress?: string;
+    question?: string;
+  };
+  outputDirectories?: string[];
   requiresCheck?: boolean;
   lastCheck?: WorkerTask["lastCheck"];
   releases: string[];
   assignmentDigest: string;
+  trust?: string;
   id: string;
   key: string;
   role: WorkerTask["role"];
   description: string;
   state: WorkerTask["state"] | "publishing";
   turn: string;
+  originTurn?: string;
   providerModel: string;
   outputs: string[];
   baseline: Record<string, string | null>;
@@ -44,7 +55,12 @@ export class CollaborationJournal {
   store(row: TaskRecord) {
     this.records.set(row.id, row);
     if (!this.path) return Promise.resolve();
-    const records = [...this.records.values()].slice(-100);
+    const rows = [...this.records.values()];
+    const recent = new Set(rows.slice(-100));
+    const records = rows.filter(
+      (r) =>
+        recent.has(r) || !["accepted", "cancelled", "failed"].includes(r.state),
+    );
     const body = JSON.stringify(records),
       path = this.path;
     const persist = async () => {
@@ -54,6 +70,14 @@ export class CollaborationJournal {
     };
     this.tail = this.tail.then(persist, persist);
     return this.tail;
+  }
+  dependencyAccepted(turn: string, key: string) {
+    return [...this.records.values()].some(
+      (r) =>
+        (r.turn === turn || r.originTurn === turn) &&
+        r.key === key &&
+        r.state === "accepted",
+    );
   }
   unfinished(turn: string) {
     return [...this.records.values()].filter(
@@ -68,16 +92,26 @@ export class CollaborationJournal {
     turn: string,
   ): Promise<WorkerTask> {
     const row = this.unfinished(turn).find((r) => r.id === id);
-    if (!row || !["publishing", "review"].includes(row.state))
+    const resume =
+      !!row?.checkpoint &&
+      ["queued", "running", "needs_material", "blocked"].includes(row.state);
+    if (!row || (!resume && !["publishing", "review"].includes(row.state)))
       throw new Error(
         "No completed proposal to restore. Reassign interrupted execution.",
       );
-    if (row.requiresCheck && !row.lastCheck?.passed)
+    if (!resume && row.requiresCheck && !row.lastCheck?.passed)
       throw new Error("The persisted proposal has no successful verification.");
     const root = join(await sandboxRoot(project, row.id), "workspace");
     const generated = new Map<string, Buffer>(),
       baseline = new Map<string, string | null>();
-    for (const p of row.outputs) {
+    for (const p of new Set([...row.outputs, ...Object.keys(row.generated)])) {
+      if (resume && !(p in row.generated)) {
+        const existing = await snapshot(project, p);
+        if ((existing ? digest(existing) : null) !== row.baseline[p])
+          throw new Error("Project changed since dispatch.");
+        baseline.set(p, row.baseline[p]);
+        continue;
+      }
       relativeName(p);
       const bytes = await snapshot(root, p);
       if (!bytes || digest(bytes) !== row.generated[p])
@@ -96,21 +130,32 @@ export class CollaborationJournal {
     }
     const approved = new Map<string, Buffer>();
     for (const [name, hash] of Object.entries(row.materials)) {
-      if (row.generated[name]) continue;
-      const bytes = await snapshot(root, name);
+      if (!resume && row.generated[name]) continue;
+      const bytes =
+        (row.checkpoint &&
+          (await snapshot(join(root, "..", "inputs"), name))) ||
+        (await snapshot(root, name));
       if (!bytes || digest(bytes) !== hash)
         throw new Error("Reviewed material changed after interruption.");
       approved.set(name, bytes);
     }
     return {
       id: row.id,
+      originTurn: row.originTurn ?? row.turn,
       key: row.key,
       role: row.role,
       description: row.description,
-      state: "review",
-      prompt: "",
+      state: row.state === "blocked" ? "blocked" : resume ? "queued" : "review",
+      releaseHeld: row.state === "blocked",
+      prompt: row.checkpoint?.prompt ?? "",
+      releasedNotes: row.checkpoint?.notes,
+      updates: row.checkpoint?.updates.map((u) => ({ ...u })),
+      attempt: (row.checkpoint?.attempt ?? 0) + 1,
+      progress: row.checkpoint?.progress,
+      question: row.checkpoint?.question,
+      outputDirectories: row.outputDirectories,
       depends: [],
-      outputs: [...generated.keys()],
+      outputs: resume ? row.outputs : [...generated.keys()],
       requiresCheck: row.state !== "publishing" && row.requiresCheck,
       lastCheck: row.lastCheck,
       report: row.report,

@@ -16,6 +16,7 @@ import {
 } from "../extension/skills/index.js";
 import { loadPilotConfig, resolvePilotHome } from "../pilot/index.js";
 import { createLocalGateway } from "./createLocalGateway.js";
+import { collaborationTrust, resumeCollaborationTurns } from "../agent/collaboration/restart.js";
 import { startPilotDeckServer } from "./pilotdeckServer.js";
 import { installGlobalProxy, reinstallGlobalProxy } from "./proxy.js";
 import { createShutdownAndExit } from "./shutdownCoordinator.js";
@@ -102,10 +103,12 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     alwaysOn = buildAlwaysOn(snapshot.config.alwaysOn);
     cron = buildCron(snapshot.config.cron);
 
+    let shuttingDown = false;
     const {
-      gateway, configStore, generateTaskDetails, dispose: disposeGateway,
+      gateway, configStore, registry, generateTaskDetails, dispose: disposeGateway,
       bindServer, isProjectBusy, updateSubsystems,
     } = createLocalGateway({
+      collaborationHostStopping: () => shuttingDown,
       projectRoot,
       pilotHome,
       env,
@@ -446,6 +449,14 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     });
     bindServer(server);
     deferredBroadcast = (name, payload) => server.broadcastNotification(name, payload);
+    void resumeCollaborationTurns(pilotHome, gateway, (ticket, event) => {
+      server.broadcastNotification("collaboration:turn-event", { sessionKey: ticket.session, projectKey: ticket.project, channelKey: "web", event });
+    }, ticket => {
+      const runtime = registry.resolve(ticket.project);
+      const router = runtime.snapshot.config.router;
+      return Boolean(router?.enabled && router.mode === "edgeCloud" && router.edgeCloud &&
+        ticket.trust === collaborationTrust({models: router.edgeCloud, model: runtime.model}));
+    }).catch(error => console.warn("[collaboration] Recovery scan failed:", String(error)));
     console.log(`PilotDeck server listening: ${server.url}`);
     console.log(`WebSocket: ${server.wsUrl}`);
     if (process.send && process.connected) {
@@ -455,6 +466,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       console.log(`Token: ${server.tokenPath}`);
     }
     const stop = async () => {
+      shuttingDown = true;
       try {
         await channelStatePersistence.flush();
         console.log(`[telemetry] shutdown snapshot ${JSON.stringify(telemetry.snapshot())}`);

@@ -44,6 +44,7 @@ for (const scenario of [
   "conflict",
   "request",
   "dependency",
+  "revise-directory",
 ] as const) {
   test("edge-cloud gateway: " + scenario, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "pilotdeck-delegation-"));
@@ -105,8 +106,29 @@ model:
               });
             else if (!has("write"))
               c = call("write", "write_file", {
-                file_path: "answer.txt",
-                content: "done",
+                file_path:
+                  scenario === "revise-directory"
+                    ? "app/main.txt"
+                    : "answer.txt",
+                content: JSON.stringify(r.messages).includes("Revised label")
+                  ? "revised"
+                  : "done",
+              });
+            else if (
+              scenario === "revise-directory" &&
+              !has("verify") &&
+              r.messages.some((m) =>
+                m.content.some(
+                  (b) =>
+                    b.type === "text" &&
+                    b.text.includes(
+                      "Run a sandbox check on the final staged files",
+                    ),
+                ),
+              )
+            )
+              c = call("verify", "run_check", {
+                command: "test -s app/main.txt",
               });
           } else if (r.systemPrompt?.includes("executing worker")) {
             if (!has("write-local"))
@@ -126,7 +148,13 @@ model:
                 prompt: "Implement the public score contract",
                 subagent_type: "cloud",
                 materials: ["public.txt"],
-                outputs: ["answer.txt"],
+                outputs: scenario === "revise-directory" ? [] : ["answer.txt"],
+                ...(scenario === "revise-directory"
+                  ? {
+                      output_directories: ["app/"],
+                      requires_check: hasIsolatedCommands,
+                    }
+                  : {}),
               });
             else if (scenario === "withhold" && !has("direct"))
               c = call("direct", "respond_directly");
@@ -159,7 +187,19 @@ model:
               ) {
                 if (scenario === "conflict")
                   await writeFile(join(project, "answer.txt"), "external edit");
-                c = call("accept", "accept_task", { key: "first" });
+                if (scenario === "revise-directory" && !has("update")) {
+                  c = call("update", "update_task", {
+                    key: "first",
+                    message: "Revised label",
+                  });
+                } else if (
+                  scenario === "revise-directory" &&
+                  !wait.content.some(
+                    (b) => b.type === "text" && b.text.includes('"read":true'),
+                  )
+                ) {
+                  c = call("wait-" + results.length, "wait_tasks");
+                } else c = call("accept", "accept_task", { key: "first" });
               } else c = call("wait-" + results.length, "wait_tasks");
             } else if (scenario === "dependency" && !has("accept-second")) {
               if (
@@ -226,7 +266,10 @@ model:
       ).slice(-2500),
     );
     const cloud = requests.filter((r) => r.model === "cloud");
-    assert.equal(reviews.length, scenario === "request" ? 2 : 1);
+    assert.equal(
+      reviews.length,
+      scenario === "request" || scenario === "revise-directory" ? 2 : 1,
+    );
     assert.ok(JSON.stringify(reviews[0]).includes(contract));
     assert.ok(JSON.stringify(reviews[0]).includes(privateMarker));
     assert.equal(JSON.stringify(cloud).includes(privateMarker), false);
@@ -245,8 +288,18 @@ model:
       if (scenario === "request")
         assert.ok(JSON.stringify(cloud).includes("public constant: 17"));
       assert.equal(
-        await readFile(join(project, "answer.txt"), "utf8"),
-        scenario === "conflict" ? "external edit" : "done",
+        await readFile(
+          join(
+            project,
+            scenario === "revise-directory" ? "app/main.txt" : "answer.txt",
+          ),
+          "utf8",
+        ),
+        scenario === "conflict"
+          ? "external edit"
+          : scenario === "revise-directory"
+            ? "revised"
+            : "done",
       );
       if (scenario === "dependency")
         assert.equal(
@@ -276,6 +329,133 @@ model:
     }
   });
 }
+
+test("workers awaiting material free their slots and resume under the normal concurrency limit", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilot-material-slots-"));
+  const project = join(root, "project"),
+    home = join(root, "home");
+  const record = join(home, "projects", createProjectId(project));
+  await mkdir(project);
+  await mkdir(record, { recursive: true });
+  await mkdir(join(home, "skills"));
+  await writeFile(join(record, ".cwd"), project);
+  await writeFile(
+    join(home, "pilotdeck.yaml"),
+    `schemaVersion: 1
+agent: { model: test/local }
+memory: { enabled: false }
+router: { enabled: true, mode: edgeCloud, edgeCloud: { local: test/local, cloud: test/cloud } }
+model:
+  providers:
+    test: { protocol: openai, url: "https://example.test/v1", apiKey: test-key, models: { local: {}, cloud: {} } }
+`,
+  );
+  const blocked = new Set<string>(),
+    resumed = new Set<string>();
+  let fifthRan = false;
+  const app = createLocalGateway({
+    projectRoot: project,
+    pilotHome: home,
+    builtinSkillsRoot: join(home, "skills"),
+    env: {
+      ...process.env,
+      PILOT_HOME: home,
+      PILOTDECK_CONFIG_PATH: join(home, "pilotdeck.yaml"),
+      PILOT_AGENT_MODEL: undefined,
+    },
+    __testModelFactory: (snapshot) => ({
+      ...createModelRuntime(snapshot.config.model),
+      async *stream(
+        r: CanonicalModelRequest,
+      ): AsyncIterable<CanonicalModelEvent> {
+        const results = r.messages.flatMap((m) =>
+          m.content.filter((b) => b.type === "tool_result"),
+        );
+        const has = (id: string) => results.some((b) => b.toolCallId === id);
+        let next: CanonicalToolCall | undefined;
+        if (r.systemPrompt?.includes("executing worker")) {
+          const key = /worker-\d/.exec(JSON.stringify(r.messages))![0];
+          if (key === "worker-4") fifthRan = true;
+          else if (!has("ask")) {
+            blocked.add(key);
+            next = call("ask", "request_material", {
+              reason: "Need a public fixture.",
+            });
+          } else resumed.add(key);
+        } else {
+          const keys = Array.from({ length: 5 }, (_, i) => "worker-" + i);
+          const dispatch = keys.find((key) => !has(key));
+          if (dispatch)
+            next = call(dispatch, "agent", {
+              key: dispatch,
+              description: dispatch,
+              prompt: dispatch,
+              subagent_type: "local",
+              outputs: [],
+            });
+          else {
+            const wait = results
+              .filter((b) => b.toolCallId.startsWith("wait"))
+              .at(-1);
+            const rows: { key: string; status: string }[] =
+              wait?.content[0]?.type === "text"
+                ? JSON.parse(wait.content[0].text)
+                : [];
+            const question = rows.find(
+              (row) =>
+                row.status === "needs_material" && !has("answer-" + row.key),
+            );
+            const proposal = rows.find(
+              (row) => row.status === "review" && !has("apply-" + row.key),
+            );
+            if (question && fifthRan)
+              next = call("answer-" + question.key, "answer_material", {
+                key: question.key,
+                reply: "public",
+              });
+            else if (proposal)
+              next = call("apply-" + proposal.key, "accept_task", {
+                key: proposal.key,
+              });
+            else if (!keys.every((key) => has("apply-" + key))) {
+              if (!fifthRan)
+                await new Promise((resolve) => setTimeout(resolve, 10));
+              next = call("wait" + results.length, "wait_tasks");
+            }
+          }
+        }
+        yield { type: "message_start", role: "assistant" };
+        if (next) {
+          yield { type: "tool_call_start", id: next.id, name: next.name };
+          yield { type: "tool_call_end", toolCall: next };
+        } else yield { type: "text_delta", text: "Finished." };
+        yield {
+          type: "message_end",
+          finishReason: next ? "tool_call" : "stop",
+        };
+      },
+    }),
+  });
+  t.after(async () => {
+    app.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  let finish: string | undefined;
+  for await (const event of app.gateway.submitTurn({
+    sessionKey: "web:slots",
+    projectKey: project,
+    channelKey: "web",
+    mode: "bypassPermissions",
+    modelSelection: { mode: "auto" },
+    message: "Run independent tasks",
+    maxTurns: 50,
+  }))
+    if (event.type === "turn_completed") finish = event.finishReason;
+  assert.equal(finish, "completed");
+  assert.ok(fifthRan);
+  assert.equal(blocked.size, 4);
+  assert.deepEqual(resumed, blocked);
+});
 
 test("reviewed image excludes original metadata and reserved project paths are rejected", async () => {
   const png = await sharp({
@@ -416,5 +596,78 @@ test(
     const result = await runIsolatedCommand(files, '"$NODE" check.cjs');
     assert.equal(result.log.trim(), "Exit 0\nblocked");
     assert.equal(received, false);
+  },
+);
+
+test("partial work recovers with its checked inputs, undelivered update and original output scope", async (t) => {
+  const { CollaborationJournal } = await import(
+    "../../src/agent/collaboration/journal.js"
+  );
+  const { digest, sandboxRoot, putFile } = await import(
+    "../../src/agent/collaboration/workspace.js"
+  );
+  const { randomUUID } = await import("node:crypto");
+  const project = await mkdtemp(join(tmpdir(), "pilot-resume-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  const id = randomUUID(),
+    base = await sandboxRoot(project, id);
+  await mkdir(join(base, "inputs"));
+  await mkdir(join(base, "workspace"));
+  await putFile(join(base, "inputs"), "public.txt", "source");
+  await putFile(join(base, "workspace"), "app/part.txt", "partial");
+  const journal = new CollaborationJournal(join(project, "journal"));
+  await journal.store({
+    id,
+    turn: "one",
+    role: "cloud",
+    key: "work",
+    description: "public job",
+    providerModel: "p/cloud",
+    state: "running",
+    report: "",
+    depends: [],
+    materials: { "public.txt": digest("source") },
+    baseline: { "app/part.txt": null },
+    generated: { "app/part.txt": digest("partial") },
+    releases: [],
+    assignmentDigest: digest("finish app"),
+    outputs: [],
+    outputDirectories: ["app"],
+    checkpoint: {
+      prompt: "finish app",
+      notes: [],
+      updates: [{ id: "note", text: "add tests", read: false }],
+      attempt: 0,
+    },
+  });
+  const disk = new CollaborationJournal(join(project, "journal"));
+  await disk.load();
+  const restored = await disk.restore(project, id, "two");
+  assert.equal(restored.state, "queued");
+  assert.equal(restored.generated.get("app/part.txt")?.toString(), "partial");
+  assert.equal(restored.approved.get("public.txt")?.toString(), "source");
+  assert.deepEqual(restored.outputDirectories, ["app"]);
+  assert.equal(restored.updates?.[0].read, false);
+  assert.equal(restored.attempt, 1);
+  await putFile(join(base, "workspace"), "app/part.txt", "changed");
+  await assert.rejects(disk.restore(project, id, "two"), /no longer matches/);
+});
+
+test(
+  "sandbox command collects newly chosen files only inside the granted directory",
+  { skip: !hasIsolatedCommands },
+  async () => {
+    const result = await runIsolatedCommand(
+      new Map(),
+      "mkdir -p draft/sub; echo one > draft/a; echo two > draft/sub/b; echo scratch > other",
+      undefined,
+      [],
+      ["draft"],
+    );
+    assert.equal(result.passed, true);
+    assert.deepEqual([...result.outputs.keys()].sort(), [
+      "draft/a",
+      "draft/sub/b",
+    ]);
   },
 );

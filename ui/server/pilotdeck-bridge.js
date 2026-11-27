@@ -2613,14 +2613,23 @@ export function createAlwaysOnTurnEventForwarder(forwardFrame) {
     const knownSessions = new Set();
 
     return (name, payload) => {
-        if (name !== 'always-on:turn-event') return;
+        if (name !== 'always-on:turn-event' && name !== 'collaboration:turn-event') return;
         const { sessionKey, channelKey } = payload ?? {};
         let event = payload?.event;
         if (!sessionKey || !event) return;
 
         const provider = 'pilotdeck';
-        const aoState = ensureSessionState(sessionKey, event.detail?.projectKey || '', channelKey || 'web');
+        const aoState = ensureSessionState(sessionKey, payload.projectKey || event.detail?.projectKey || '', channelKey || 'web');
         const writer = { send: frame => forwardFrame(sessionKey, frame) };
+        if (name === 'collaboration:turn-event') {
+            if (event.type === 'turn_started' || event.type === 'input_accepted') setLocalActiveRun(aoState, event.runId);
+            if (event.type === 'steer_applied') event = consumeQueuedSteer(aoState, event, writer);
+            if (event.type === 'steer_unapplied') resetSteeringItemForRun(aoState, event.itemId, event.runId, writer);
+            if (isTerminalAlwaysOnTurnEvent(event)) {
+                clearActiveRunIfCurrent(aoState, event.runId);
+                if (event.finishReason === 'completed' && aoState.inputQueue.length && !aoState.queuePaused) scheduleQueuedDispatchAfterActivityCheck(aoState, writer, provider);
+            }
+        }
         if (sessionKey.startsWith('cron:')) {
             if (event.type === 'agent_status' && event.event === 'cron_settled') {
                 if (aoState.active && aoState.runId !== event.runId) return;

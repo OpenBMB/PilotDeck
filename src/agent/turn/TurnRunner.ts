@@ -17,6 +17,7 @@ import type { SessionTitleGenerator } from "../../session/title/SessionTitleGene
 import { createVisibleErrorStatusDetail } from "../../status/agentStatus.js";
 import { FileArtifactCollector, type FileArtifact } from "../../session/artifacts/index.js";
 import type { AgentSteerMessage } from "../session/SteerMailbox.js";
+import { collaborationTrust } from "../collaboration/restart.js";
 import { CollaborationRun, type CollaborationConfig } from "../collaboration/CollaborationRun.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
@@ -105,6 +106,16 @@ export class TurnRunner {
 
   async *run(options: TurnRunnerOptions): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
     yield { type: "turn_started", sessionId: options.sessionId, turnId: options.turnId };
+    const restart = options.syntheticMessages?.find(m => m.metadata?.purpose === "collaboration_restart");
+    const settings = this.turnDependencies.collaboration?.settings;
+    if (restart && (!settings || options.modelOverride || options.modelSelection?.mode !== "auto" ||
+        !restart.content.some(b => b.type === "text" && b.text === collaborationTrust(settings)))) {
+      const error = agentError("agent_unsupported_feature", "The collaboration endpoints changed. Resume interactively to review the destination.");
+      const result = this.createErrorResult(options, error);
+      yield { type: "turn_failed", sessionId: options.sessionId, turnId: options.turnId, error };
+      yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result };
+      return { result, messages: options.messages };
+    }
     let artifactCollector: FileArtifactCollector | undefined;
     let ownedPaths: string[] | undefined;
     let checkpointsFinished = false;
@@ -164,7 +175,8 @@ export class TurnRunner {
         return artifacts;
       };
       const accepted = this.inputProcessor.accept(options.input);
-      const allAcceptedMessages = [...accepted.messages, ...(options.syntheticMessages ?? [])];
+      const acceptedMessages = restart ? accepted.messages.map(m => ({ ...m, metadata: { ...m.metadata, synthetic: true, purpose: "collaboration_resume_instruction" } })) : accepted.messages;
+      const allAcceptedMessages = [...acceptedMessages, ...(options.syntheticMessages ?? [])];
       const messages = [...options.messages, ...allAcceptedMessages];
 
       try {
@@ -184,8 +196,8 @@ export class TurnRunner {
         return { result, messages: options.messages };
       }
 
-      await this.persistListingPromptMetadata(options, accepted.messages);
-      yield { type: "input_accepted", sessionId: options.sessionId, turnId: options.turnId, messages: accepted.messages };
+      if (!restart) await this.persistListingPromptMetadata(options, acceptedMessages);
+      yield { type: "input_accepted", sessionId: options.sessionId, turnId: options.turnId, messages: acceptedMessages };
 
       try {
         await this.turnDependencies.fileHistory?.beginTurn?.(options.sessionId, options.turnId, options.messages, options.abortSignal);

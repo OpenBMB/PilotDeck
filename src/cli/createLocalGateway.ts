@@ -126,6 +126,7 @@ import type { SessionModelSelection } from "../gateway/protocol/types.js";
 import { listCommands } from "../gateway/dialog/commands.js";
 
 export type CreateLocalGatewayOptions = {
+  collaborationHostStopping?: () => boolean;
   projectRoot?: string;
   pilotHome?: string;
   /** Read-only skills shipped with this PilotDeck build. Auto-discovered when omitted. */
@@ -270,6 +271,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   });
   const fallbackProjectRoot = options.fallbackProjectRoot ?? projectRoot;
   registry = new ProjectRuntimeRegistry({
+    collaborationHostStopping: options.collaborationHostStopping,
     fallbackProjectRoot,
     pilotHome,
     builtinSkillsRoot,
@@ -764,6 +766,7 @@ function resolveBuiltinSkillsRoot(
 }
 
 type ProjectRuntimeRegistryOptions = {
+  collaborationHostStopping?: () => boolean;
   fallbackProjectRoot: string;
   pilotHome: string;
   builtinSkillsRoot?: string;
@@ -1538,7 +1541,7 @@ class ProjectRuntimeRegistry {
 
     const baseDependencies: CreateAgentSessionOptions["dependencies"] = {
       ...(runtime.snapshot.config.router?.enabled && runtime.snapshot.config.router.mode === "edgeCloud"
-        ? { collaboration: { models: runtime.snapshot.config.router.edgeCloud ?? {}, model: runtime.model } } : {}),
+        ? { collaboration: { restartHome: this.options.collaborationHostStopping ? this.options.pilotHome : undefined, isHostStopping: this.options.collaborationHostStopping, models: runtime.snapshot.config.router.edgeCloud ?? {}, model: runtime.model } } : {}),
       releaseSessionResources,
       refreshToolCatalog: catalog.refresh,
       acquireTurnResources: () => {
