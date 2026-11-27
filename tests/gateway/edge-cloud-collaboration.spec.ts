@@ -287,6 +287,14 @@ model:
       requests.every((r) => r.model === "local" || r.model === "cloud"),
     );
     if (scenario === "withhold") {
+      assert.ok(
+        events.some(
+          (e) =>
+            e.type === "agent_status" &&
+            e.event === "edge_cloud_collaboration" &&
+            e.detail?.withheld === 1,
+        ),
+      );
       assert.equal(cloud.length, 0);
       await assert.rejects(readFile(join(project, "answer.txt")), {
         code: "ENOENT",
@@ -329,16 +337,108 @@ model:
       assert.ok(transcript.includes("write_file"));
     }
     if (scenario === "accept") {
-      for await (const _ of gateway.gateway.submitTurn({
+      const status = events.flatMap((e) =>
+        e.type === "agent_status" && e.event === "edge_cloud_collaboration"
+          ? [e.detail!]
+          : [],
+      );
+      const cards = status.map(
+        (s) =>
+          s.task as
+            | import("../../src/agent/collaboration/presentation.js").CollaborationTaskView
+            | undefined,
+      );
+      assert.equal(status[0].coordinator, "test/local");
+      assert.equal(cards[0], undefined);
+      assert.ok(cards.some((view) => view?.state === "review"));
+      const delivered = cards.at(-1)!;
+      assert.equal(delivered.state, "accepted");
+      assert.deepEqual(delivered.files, ["answer.txt"]);
+      assert.deepEqual(delivered.readMaterials, ["public.txt"]);
+      assert.equal(JSON.stringify(status).includes(privateMarker), false);
+      const history = await gateway.gateway.readSessionMessages({
+        projectKey: project,
+        sessionKey: "web:collaboration",
+      });
+      const historyCards = history.messages
+        .map(
+          (m) => m.payload as { event?: string; detail?: unknown } | undefined,
+        )
+        .filter((p) => p?.event === "edge_cloud_collaboration");
+      assert.deepEqual(
+        historyCards.map((p) => p!.detail),
+        [status[0], status.at(-1)],
+      );
+      for await (const event of gateway.gateway.submitTurn({
         projectKey: project,
         sessionKey: "web:manual",
         channelKey: "web",
         modelSelection: { mode: "model", provider: "test", model: "ordinary" },
         message: "hello",
       })) {
-        /* drain */
+        assert.ok(
+          event.type !== "agent_status" ||
+            event.event !== "edge_cloud_collaboration",
+        );
       }
       assert.ok(requests.some((r) => r.model === "ordinary"));
+      const configPath = join(home, "pilotdeck.yaml");
+      const settings = await readFile(configPath, "utf8");
+      for (const mode of ["off", "savings"] as const) {
+        const next =
+          mode === "off"
+            ? settings.replace(
+                "router: { enabled: true",
+                "router: { enabled: false",
+              )
+            : settings.replace(
+                "mode: edgeCloud",
+                "mode: savings, tokenSaver: { enabled: true, judge: test/local, defaultTier: simple, tiers: { simple: { model: test/ordinary } } }",
+              );
+        await writeFile(configPath, next);
+        await gateway.gateway.reloadConfig!();
+        const normalEvents: GatewayEvent[] = [];
+        for await (const event of gateway.gateway.submitTurn({
+          projectKey: project,
+          sessionKey: "web:collaboration",
+          channelKey: "web",
+          modelSelection:
+            mode === "off"
+              ? { mode: "model", provider: "test", model: "ordinary" }
+              : { mode: "auto" },
+          message: "Normal conversation",
+        })) {
+          assert.ok(
+            event.type !== "agent_status" ||
+              event.event !== "edge_cloud_collaboration",
+          );
+          normalEvents.push(event);
+        }
+        assert.ok(
+          normalEvents.some(
+            (e) =>
+              e.type === "turn_completed" && e.finishReason === "completed",
+          ),
+          JSON.stringify(
+            normalEvents.filter(
+              (e) => e.type === "error" || e.type === "turn_completed",
+            ),
+          ),
+        );
+      }
+      const mixed = await gateway.gateway.readSessionMessages({
+        projectKey: project,
+        sessionKey: "web:collaboration",
+      });
+      const marked = mixed.messages.filter(
+        (m) =>
+          (m.payload as { event?: string })?.event ===
+          "edge_cloud_collaboration",
+      );
+      assert.deepEqual(
+        new Set(marked.map((m) => m.turnId)),
+        new Set([events[0].runId]),
+      );
     }
   });
 }

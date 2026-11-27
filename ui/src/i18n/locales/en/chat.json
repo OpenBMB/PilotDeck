@@ -714,6 +714,37 @@
     "placeholder": "Tell PilotDeck what you want to get done…",
     "welcomePlaceholder": "Tell PilotDeck what you want to get done…"
   },
+  "collaboration": {
+    "withheld_one": "Local review withheld {{count}} cloud assignment",
+    "withheld_other": "Local review withheld {{count}} cloud assignments",
+    "title": "Edge–cloud collaboration",
+    "coordinator": "Local coordinator",
+    "taskCount_one": "{{count}} task",
+    "taskCount_other": "{{count}} tasks",
+    "materials": "Sandbox inputs",
+    "published": "Written to project",
+    "staged": "Staged files",
+    "read": "Read",
+    "instructionsOnly": "Instructions sent without file attachments",
+    "receipts": "Updates received {{received}} / {{total}}",
+    "open": "View execution",
+    "openTask": "View execution · {{name}}",
+    "more": "+{{count}} more",
+    "less": "Show less",
+    "state": {
+      "queued": "Queued",
+      "running": "Running",
+      "needs_material": "Awaiting materials",
+      "blocked": "Cloud release on hold",
+      "review": "Awaiting review",
+      "publishing": "Writing to project",
+      "accepted": "Accepted",
+      "written": "Written to project",
+      "failed": "Failed",
+      "stopping": "Stopping",
+      "cancelled": "Cancelled"
+    }
+  },
   "subagent": {
     "roles": { "local": "Local worker", "cloud": "Cloud sandbox" },
     "detailTitle": "Subagent Detail",

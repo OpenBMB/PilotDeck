@@ -1273,9 +1273,21 @@ function injectAgentStatusMessages(
   projectKey?: string,
 ): void {
   const statusMessages: WebMessage[] = [];
+  // Keep one snapshot per worker in history. The initial coordinator marker anchors the panel.
+  const latestWorker = new Map<string, AgentTranscriptEntry>();
+  for (const entry of entries) {
+    if (entry.type === "agent_status_message" && entry.event === "edge_cloud_collaboration") {
+      const task = entry.detail?.task as { id?: string } | undefined;
+      if (task?.id) latestWorker.set(JSON.stringify([entry.turnId, task.id]), entry);
+    }
+  }
   const deliveredRuns = new Set<string>();
   for (const entry of entries) {
     if (entry.type !== "agent_status_message") continue;
+    if (entry.event === "edge_cloud_collaboration") {
+      const task = entry.detail?.task as { id?: string } | undefined;
+      if (task?.id && latestWorker.get(JSON.stringify([entry.turnId, task.id])) !== entry) continue;
+    }
     const cronResult = entry.event === "cron_result";
     if (cronResult && typeof entry.detail?.runId === "string") {
       if (deliveredRuns.has(entry.detail.runId)) continue;

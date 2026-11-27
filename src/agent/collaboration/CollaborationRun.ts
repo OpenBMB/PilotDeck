@@ -1,3 +1,8 @@
+import {
+  includedMaterialReads,
+  taskView,
+  type CollaborationTaskView,
+} from "./presentation.js";
 import { materialBlock, maxImageBytes } from "./material.js";
 import { collaborationTrust, rememberTurn, restartPath } from "./restart.js";
 import { CollaborationJournal, type TaskRecord } from "./journal.js";
@@ -81,6 +86,36 @@ export class CollaborationRun {
     for (const f of this.listeners) f();
     this.listeners.clear();
   };
+  private viewRevision = 0;
+  private withheld = 0;
+  private lastTaskViews = new Map<string, string>();
+  private async publishView(task?: CollaborationTaskView) {
+    if (task) {
+      const snapshot = JSON.stringify(task);
+      if (this.lastTaskViews.get(task.id) === snapshot) return;
+      this.lastTaskViews.set(task.id, snapshot);
+    }
+    const detail = {
+      coordinator: this.local.id,
+      revision: ++this.viewRevision,
+      withheld: this.withheld,
+      ...(task ? { task } : {}),
+    };
+    const event = "edge_cloud_collaboration";
+    await this.input.onAgentStatusMessage?.({
+      event,
+      kind: "status",
+      text: "",
+      detail,
+    });
+    this.queue.enqueue({
+      type: "agent_status",
+      sessionId: this.input.sessionId,
+      turnId: this.input.turnId,
+      event,
+      detail,
+    });
+  }
   private journal: CollaborationJournal;
   private recoveryMarker?: Promise<void>;
   private writes = Promise.resolve();
@@ -150,6 +185,8 @@ export class CollaborationRun {
         attempt: j.attempt ?? 0,
         progress: j.progress,
         question: j.question,
+        cloudContacted: j.cloudContacted,
+        cloudReads: j.cloudReads ? [...j.cloudReads] : undefined,
       },
       turn: this.input.turnId,
       originTurn: j.originTurn ?? this.input.turnId,
@@ -174,6 +211,7 @@ export class CollaborationRun {
       const { checkpoint: _localOnly, ...manifest } = row;
       await putFile(join(j.root, ".."), "task.json", JSON.stringify(manifest));
       await this.journal.store(row);
+      await this.publishView(taskView(row));
       const home = this.settings.restartHome;
       if (
         home &&
@@ -379,7 +417,25 @@ export class CollaborationRun {
           }
           job.approvedRevision = revision;
         }
-        yield* runtime.stream(request, options);
+        let observed = false;
+        for await (const event of runtime.stream(request, options)) {
+          if (!observed && event.type === "message_start") {
+            observed = true;
+            const reads = new Set([
+              ...(job.cloudReads ?? []),
+              ...includedMaterialReads(request.messages, job.approved),
+            ]);
+            if (
+              !job.cloudContacted ||
+              reads.size !== (job.cloudReads?.length ?? 0)
+            ) {
+              job.cloudContacted = true;
+              job.cloudReads = [...reads];
+              await run.save(job);
+            }
+          }
+          yield event;
+        }
       },
     };
   }
@@ -623,6 +679,7 @@ export class CollaborationRun {
           if (before) await putFile(this.project(), p, before);
           else await unlink(await safePath(this.project(), p));
         }
+        await this.save(j);
         throw e;
       }
     };
@@ -787,13 +844,22 @@ export class CollaborationRun {
                 "Grant a new output directory, or declare existing files individually.",
               );
           }
-          if (role === "cloud")
-            await this.approve(
-              prompt,
-              materials,
-              [...outputs, ...dirs],
-              this.input.abortSignal,
-            );
+          if (role === "cloud") {
+            try {
+              await this.approve(
+                prompt,
+                materials,
+                [...outputs, ...dirs],
+                this.input.abortSignal,
+              );
+            } catch (error) {
+              if (error instanceof DisclosureDenied) {
+                this.withheld++;
+                await this.publishView();
+              }
+              throw error;
+            }
+          }
           this.checkCurrent();
           const baseline = new Map<string, string | null>();
           for (const p of outputs) {
@@ -1014,6 +1080,7 @@ export class CollaborationRun {
   }
   async *run(): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
     await this.journal.load();
+    await this.publishView();
     const old = this.journal.unfinished(this.input.turnId);
     const recovery = old.length
       ? "\nPrevious interrupted work: " +

@@ -22,7 +22,7 @@ import {
   isGatewayUnavailableError,
   withPilotDeckGatewayReadRetry,
 } from '../pilotdeck-bridge.js';
-import { createNormalizedMessage } from '../pilotdeck-message.js';
+import { createNormalizedMessage, collaborationMessage } from '../pilotdeck-message.js';
 
 const router = express.Router();
 const REPO_ROOT = process.cwd();
@@ -304,6 +304,8 @@ function mapWebMessageToNormalized(message, sessionId) {
         payload: message.payload,
       });
     case 'status':
+      if (payload.event === 'edge_cloud_collaboration' && payload.detail)
+        return collaborationMessage(base, payload.detail);
       if (payload.event === 'model_images_omitted' && payload.detail?.visible !== false) {
         return createNormalizedMessage({
           ...base,

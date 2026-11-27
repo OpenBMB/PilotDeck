@@ -12,6 +12,8 @@ export type TaskRecord = {
     attempt: number;
     progress?: string;
     question?: string;
+    cloudContacted?: boolean;
+    cloudReads?: string[];
   };
   outputDirectories?: string[];
   requiresCheck?: boolean;
@@ -153,6 +155,8 @@ export class CollaborationJournal {
       attempt: (row.checkpoint?.attempt ?? 0) + 1,
       progress: row.checkpoint?.progress,
       question: row.checkpoint?.question,
+      cloudContacted: row.checkpoint?.cloudContacted,
+      cloudReads: row.checkpoint?.cloudReads,
       outputDirectories: row.outputDirectories,
       depends: [],
       outputs: resume ? row.outputs : [...generated.keys()],

@@ -1,3 +1,4 @@
+import type { CollaborationFrame } from '../../../src/agent/collaboration/presentation';
 /**
  * Session-keyed message store.
  *
@@ -27,6 +28,7 @@ export type MessageKind =
   | 'error'
   | 'complete'
   | 'status'
+  | 'collaboration'
   | 'agent_notice'
   | 'permission_request'
   | 'permission_cancelled'
@@ -50,6 +52,7 @@ export interface CompactProgress {
 }
 
 export interface NormalizedMessage {
+  collaboration?: CollaborationFrame;
   timeline?: TimelinePosition;
   streamBoundary?: { turnId: string; through: number; revision: number };
   streamState?: "open" | "closed";
@@ -1295,6 +1298,7 @@ function preserveUserInputs(message: NormalizedMessage, previous?: NormalizedMes
 }
 
 function getUpsertKey(message: NormalizedMessage): string {
+  if (message.kind === 'collaboration') return `collaboration::${getMessageTurnId(message)}::${message.collaboration?.task?.id ?? 'coordinator'}`;
   if (message.blockId) return `block::${getMessageTurnId(message)}::${message.blockId}`;
   if (isUnconfirmedUserMessage(message) && getMessageTurnId(message)) {
     return `optimistic_user::${getMessageTurnId(message)}`;
@@ -1385,6 +1389,8 @@ export function upsertRealtimeMessages(
       updated.push(message);
     } else {
       const previous = updated[existingIndex];
+      if (message.kind === 'collaboration' && message.collaboration && previous.collaboration &&
+          message.collaboration.revision <= previous.collaboration.revision) continue;
       if (message.kind === 'compact_boundary') {
         // Replayed starts cannot undo a result. Updates keep the insertion
         // position, original timestamp, render identity and history anchors.

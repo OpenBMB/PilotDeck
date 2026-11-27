@@ -1,0 +1,86 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createTestI18n } from '../../../i18n/testInstance';
+import { normalizedToChatMessages } from '../hooks/useChatMessages';
+import { buildRenderableMessageItems, groupProcessIntervals } from '../utils/processGrouping';
+import { upsertRealtimeMessages, type NormalizedMessage } from '../../../stores/useSessionStore';
+import CollaborationCard from './CollaborationCard';
+
+afterEach(cleanup);
+
+it('keeps the latest worker state outside the folded trace and opens the original worker from the card', async () => {
+  const base = {
+    provider: 'pilotdeck',
+    timestamp: '2026-01-01T00:00:00Z',
+    runId: 'auto',
+    sessionId: 's',
+  } as const;
+  const task = {
+    id: 'w',
+    role: 'cloud',
+    model: 'cloud/M',
+    description: 'Prepare a notice',
+    state: 'review',
+    materials: ['brief.txt'],
+    readMaterials: ['brief.txt'],
+    files: ['notice.md'],
+    sent: true,
+    updates: 1,
+    received: 1,
+  } as const;
+  const frame = (revision: number, state: 'review' | 'accepted'): NormalizedMessage => ({
+    ...base,
+    kind: 'collaboration',
+    id: 'frame-' + revision,
+    collaboration: {
+      coordinator: 'local/L',
+      withheld: 0,
+      revision,
+      task: {
+        ...task,
+        materials: [...task.materials],
+        files: [...task.files],
+        readMaterials: [...task.readMaterials],
+        state,
+      },
+    },
+  });
+  const rows: NormalizedMessage[] = [
+    { ...base, id: 'q', kind: 'text', role: 'user', content: 'Task' },
+    frame(2, 'review'),
+    { ...base, id: 'a', kind: 'text', role: 'assistant', content: 'Done' },
+    { ...base, runId: 'manual', id: 'q2', kind: 'text', role: 'user', content: 'Manual model' },
+  ];
+  const view = normalizedToChatMessages(rows).find((m) => m.collaboration)!.collaboration!;
+  const i18n = await createTestI18n();
+  const onOpen = vi.fn();
+  const card = (data: typeof view) => (
+    <I18nextProvider i18n={i18n}>
+      <CollaborationCard view={data} onOpen={onOpen} />
+    </I18nextProvider>
+  );
+  const rendered = render(card(view));
+  expect(screen.getByText('Awaiting review')).toBeTruthy();
+  expect(screen.queryByText('Written to project')).toBeNull();
+  expect(screen.getByText('Staged files')).toBeTruthy();
+  const combined = upsertRealtimeMessages(rows, [frame(3, 'accepted'), frame(2, 'review')]);
+  const messages = normalizedToChatMessages(combined);
+  const items = groupProcessIntervals(messages, buildRenderableMessageItems(messages), false).filter(
+    (i) => i.message.collaboration,
+  );
+  expect(items).toHaveLength(1);
+  expect(items[0].processRun).toBeUndefined();
+  expect(items[0].message.turnId).toBe('auto');
+  rendered.rerender(card(items[0].message.collaboration!));
+  expect(screen.queryByText('Staged files')).toBeNull();
+  expect(screen.getByText('Read')).toBeTruthy();
+  expect(screen.getAllByText('Written to project').length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole('button', { name: 'View execution · Prepare a notice' }));
+  expect(onOpen).toHaveBeenCalledWith('w');
+  const header = within(screen.getByRole('region')).getByRole('button', { expanded: true });
+  fireEvent.click(header);
+  expect(screen.queryByRole('list')).toBeNull();
+});

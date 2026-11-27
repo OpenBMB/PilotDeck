@@ -420,6 +420,7 @@ function convertNormalizedMessages(
   subagentLinks?: Map<string, { subagentId: string; subagentType: string }>,
 ): ChatMessage[] {
   const converted: ChatMessage[] = [];
+  const collaborations = new Map<string, { row: ChatMessage; revisions: Map<string, number> }>();
 
   // First pass: collect tool results as ordered queues per toolId so that
   // cross-turn reuse of the same toolId (call_0, call_1, …) pairs correctly.
@@ -435,6 +436,29 @@ function convertNormalizedMessages(
 
   for (let index = 0; index < messages.length; index += 1) {
     const msg = messages[index];
+    if (msg.kind === 'collaboration') {
+      const turn = msg.turnId || msg.runId;
+      const frame = msg.collaboration;
+      if (!turn || !frame) continue;
+      let group = collaborations.get(turn);
+      if (!group) {
+        const row: ChatMessage = { id: `collaboration:${turn}`, type: 'collaboration', turnId: turn,
+          timestamp: msg.timestamp, collaboration: { coordinator: frame.coordinator, withheld: 0, tasks: [] } };
+        group = { row, revisions: new Map() };
+        collaborations.set(turn, group);
+        converted.push(row);
+      }
+      group.row.collaboration!.withheld = Math.max(group.row.collaboration!.withheld, frame.withheld ?? 0);
+      const task = frame.task;
+      if (task && frame.revision > (group.revisions.get(task.id) ?? -1)) {
+        group.revisions.set(task.id, frame.revision);
+        const tasks = group.row.collaboration!.tasks;
+        const index = tasks.findIndex(existing => existing.id === task.id);
+        if (index < 0) tasks.push(task);
+        else tasks[index] = task;
+      }
+      continue;
+    }
     // tool_use messages depend on toolResultMap + subagentLinks (external state) so skip cache
     if (msg.kind === 'tool_use') {
       if (msg.toolId && !msg.toolResult) {

@@ -700,6 +700,35 @@
     "greetingWithProject": "你想让我们在 {{project}} 中构建什么？",
     "noProject": "今天想做点什么？"
   },
+  "collaboration": {
+    "withheld": "端侧审查拦下了 {{count}} 次云端委派",
+    "title": "端云协同",
+    "coordinator": "端侧主 Agent",
+    "taskCount": "{{count}} 个任务",
+    "materials": "沙盒材料",
+    "published": "写回项目",
+    "staged": "暂存文件",
+    "read": "已读取",
+    "instructionsOnly": "已发送任务说明，未附带文件",
+    "receipts": "补充指令已接收 {{received}} / {{total}}",
+    "open": "查看执行",
+    "openTask": "查看执行 · {{name}}",
+    "more": "另 {{count}} 个",
+    "less": "收起",
+    "state": {
+      "queued": "排队中",
+      "running": "执行中",
+      "needs_material": "等待材料",
+      "blocked": "暂缓上云",
+      "review": "待主 Agent 验收",
+      "publishing": "正在写回",
+      "accepted": "已验收",
+      "written": "已写回",
+      "failed": "执行失败",
+      "stopping": "正在停止",
+      "cancelled": "已取消"
+    }
+  },
   "subagent": {
     "roles": { "local": "端侧执行", "cloud": "云端沙盒" },
     "detailTitle": "子任务详情",

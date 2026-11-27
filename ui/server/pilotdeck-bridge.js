@@ -65,7 +65,7 @@ import {
     createVisibleErrorStatusDetail,
     isVisibleFailureStatusDetail,
 } from '../../src/status/agentStatus.js';
-import { createNormalizedMessage } from './pilotdeck-message.js';
+import { createNormalizedMessage, collaborationMessage } from './pilotdeck-message.js';
 import { readPermissionSettings } from './services/permissionSettings.js';
 import { createGatewayConnectionCache } from './services/gatewayConnectionCache.js';
 import { createRouterDashboard } from './services/routerDashboard.js';
@@ -1180,6 +1180,8 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                 }),
             ];
         case 'agent_status': {
+            if (event.event === 'edge_cloud_collaboration' && event.detail)
+                return [collaborationMessage(base, event.detail)];
             if (event.event === 'cron_input' && typeof event.detail?.message === 'string') {
                 return [createNormalizedMessage({ ...base, id: `cron-input:${event.runId}`, turnId: event.runId, kind: 'text', role: 'user',
                     content: event.detail.message, isFinal: true })];

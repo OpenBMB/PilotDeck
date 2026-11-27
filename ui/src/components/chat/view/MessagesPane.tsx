@@ -31,6 +31,7 @@ import { ConversationTurnNav } from './ConversationTurnNav';
 import { CompactProcessRow, ProcessBlock } from './ProcessBlock';
 import SendingMessages from './SendingMessages';
 import AssistantReplyQuoteAction from './AssistantReplyQuoteAction';
+import CollaborationCard from './CollaborationCard';
 import SubagentDetailModal from './SubagentDetailModal';
 import ChatHistorySearchBar from './ChatHistorySearchBar';
 import { useRegisterChatHistorySearchControls } from './ChatHistorySearchController';
@@ -1013,7 +1014,9 @@ function MessagesPane({
       return true;
     })();
 
-    const renderRow = (rowItem: RenderableMessageItem, inTrace = false) => rowItem.message.isCompactBoundary ? (
+    const renderRow = (rowItem: RenderableMessageItem, inTrace = false) => rowItem.message.collaboration ? (
+      <CollaborationCard view={rowItem.message.collaboration} onOpen={handleOpenSubagentDetail} />
+    ) : rowItem.message.isCompactBoundary ? (
       <CompactProcessRow message={rowItem.message} running={Boolean(item.turnTrace?.isLive)} />
     ) : rowItem.mediaArtifact ? (
       <GeneratedMediaCard message={rowItem.message} running={isAssistantWorking} visible={rowItem.mediaExpanded} />

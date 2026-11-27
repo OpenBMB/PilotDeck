@@ -28,6 +28,13 @@ export function createNormalizedMessage(fields) {
   };
 }
 
+// Use the same identity during streaming, reload and reconnection.
+export function collaborationMessage(base, detail) {
+  const turnId = base.turnId || base.runId;
+  return createNormalizedMessage({ ...base, turnId, kind: 'collaboration',
+    id: `collaboration:${turnId}:${detail.revision}`, collaboration: detail });
+}
+
 export function createOptimisticUserFrames({
   sessionId,
   provider = 'pilotdeck',

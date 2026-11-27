@@ -82,6 +82,8 @@ export type WorkerTask = {
   transientFailures?: number;
   retryPending?: boolean;
   releaseHeld?: boolean;
+  cloudContacted?: boolean;
+  cloudReads?: string[];
   progress?: string;
   question?: string;
   wakeCommand?: () => void;
