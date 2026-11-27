@@ -114,6 +114,11 @@ model:
                   ? "revised"
                   : "done",
               });
+            else if (scenario === "revise-directory" && !has("write-extra"))
+              c = call("write-extra", "write_file", {
+                file_path: "app/notes.txt",
+                content: "extra",
+              });
             else if (
               scenario === "revise-directory" &&
               !has("verify") &&
@@ -148,7 +153,10 @@ model:
                 prompt: "Implement the public score contract",
                 subagent_type: "cloud",
                 materials: ["public.txt"],
-                outputs: scenario === "revise-directory" ? [] : ["answer.txt"],
+                outputs:
+                  scenario === "revise-directory"
+                    ? ["app/main.txt"]
+                    : ["answer.txt"],
                 ...(scenario === "revise-directory"
                   ? {
                       output_directories: ["app/"],
@@ -301,6 +309,11 @@ model:
             ? "revised"
             : "done",
       );
+      if (scenario === "revise-directory")
+        assert.equal(
+          await readFile(join(project, "app/notes.txt"), "utf8"),
+          "extra",
+        );
       if (scenario === "dependency")
         assert.equal(
           await readFile(join(project, "next.txt"), "utf8"),

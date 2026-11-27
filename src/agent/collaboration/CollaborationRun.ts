@@ -637,10 +637,21 @@ export class CollaborationRun {
   }
   private assertAvailableScope(files: string[], dirs: string[]) {
     const scope = [...files, ...dirs];
+    // A required file may live inside this worker's own directory grant.
+    for (const names of [files, dirs]) {
+      if (
+        names.some((p, i) =>
+          names.slice(i + 1).some((q) => scopesOverlap(p, q)),
+        )
+      )
+        throw new Error("Overlapping output names.");
+    }
     if (
-      scope.some((p, i) => scope.slice(i + 1).some((q) => scopesOverlap(p, q)))
+      files.some((p) =>
+        dirs.some((d) => scopesOverlap(p, d) && !p.startsWith(d + "/")),
+      )
     )
-      throw new Error("Overlapping output names.");
+      throw new Error("An output file conflicts with the granted directory.");
     for (const other of this.jobs.values()) {
       if (["accepted", "cancelled", "failed"].includes(other.state)) continue;
       if (
@@ -713,11 +724,7 @@ export class CollaborationRun {
           );
           if (this.jobs.has(job.key))
             throw new Error("Task key is already in use.");
-          const dirs = job.outputDirectories ?? [];
-          this.assertAvailableScope(
-            job.outputs.filter((p) => !dirs.some((d) => p.startsWith(d + "/"))),
-            dirs,
-          );
+          this.assertAvailableScope(job.outputs, job.outputDirectories ?? []);
           this.projectContexts.set(job.id, ctx);
           this.jobs.set(job.key, job);
           await this.changed(job);
@@ -729,7 +736,7 @@ export class CollaborationRun {
     r.register(
       tool(
         "agent",
-        "Dispatch an independent worker. Supply a self-contained reviewed prompt, relative input paths and exact output paths. Workers run asynchronously.",
+        "Dispatch an independent worker. Supply a self-contained reviewed prompt, relative material names and output files or fresh output directories. Workers run asynchronously.",
         {
           key: string,
           description: string,
@@ -788,11 +795,6 @@ export class CollaborationRun {
               this.input.abortSignal,
             );
           this.checkCurrent();
-          if (
-            new Set(outputs.map((p) => p.normalize("NFC").toLowerCase()))
-              .size !== outputs.length
-          )
-            throw new Error("Duplicate output names.");
           const baseline = new Map<string, string | null>();
           for (const p of outputs) {
             const file = await snapshot(this.project(), p);
