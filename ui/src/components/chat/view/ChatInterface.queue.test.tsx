@@ -238,6 +238,49 @@ describe('ChatInterface queue integration', () => {
     expect(screen.getByText('Keep the main queue')).toBeTruthy();
   });
 
+  it('hides a dispatching provisional row after its transcript echo arrives', () => {
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
+      chatMessages: [{
+        type: 'user',
+        runId: 'queued-1',
+        content: 'Review report.pdf',
+        timestamp: new Date().toISOString(),
+      }],
+      visibleMessages: [{
+        type: 'user',
+        runId: 'queued-1',
+        content: 'Review report.pdf',
+        timestamp: new Date().toISOString(),
+      }],
+      isLoading: true,
+    }));
+    queueMocks.useSessionInputQueue.mockReturnValue({
+      queueState: {
+        sessionId: 'web:s_queue',
+        revision: 4,
+        paused: false,
+        items: [{
+          id: 'queued-1',
+          displayText: 'Review report.pdf',
+          createdAt: new Date().toISOString(),
+          status: 'dispatching',
+          attachmentCount: 1,
+        }],
+      },
+      enqueue: vi.fn(), remove: vi.fn(), moveToFront: vi.fn(), steer: vi.fn(), resume: vi.fn(),
+    });
+
+    render(<ChatInterface {...({
+      selectedProject: { name: 'PilotDeck', path: '/workspace/PilotDeck', fullPath: '/workspace/PilotDeck' },
+      selectedSession: { id: 'web:s_queue' },
+      ws: { readyState: WebSocket.OPEN },
+      sendMessage: vi.fn(),
+      processingSessions: new Set(['web:s_queue']),
+    } as any)} />);
+
+    expect(queueMocks.messagesPane.mock.calls.at(-1)?.[0].sendingInputs).toEqual([]);
+  });
+
   it('uses the workspace binding in the welcome greeting', () => {
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
       isLoading: false,
