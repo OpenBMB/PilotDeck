@@ -278,7 +278,7 @@ function ChatInterface({
         message.type === 'user'
         && (message.runId === item.id || message.turnId === item.id)
       )))
-    : [], [inputQueue.queueState, watchedSessionId]);
+    : [], [inputQueue.queueState, watchedSessionId, chatMessages]);
   const sendingInputIds = sendingInputs.map((item) => item.id).join(',');
   useEffect(() => {
     if (sendingInputIds) scheduleScrollToBottom();
