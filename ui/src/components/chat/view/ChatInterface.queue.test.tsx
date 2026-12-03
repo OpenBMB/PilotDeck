@@ -117,7 +117,7 @@ const createChatSessionState = (overrides: Record<string, unknown> = {}) => ({
   visibleMessages: [], loadEarlierMessages: vi.fn(), loadAllMessages: vi.fn(), allMessagesLoaded: true,
   isLoadingAllMessages: false, claudeStatus: null, pilotDeckStatus: null, setClaudeStatus: vi.fn(),
   setPilotDeckStatus: vi.fn(), createDiff: vi.fn(), scrollContainerRef: { current: null },
-  scrollToBottom: vi.fn(), handleScroll: vi.fn(),
+  scrollToBottom: vi.fn(), scheduleScrollToBottom: vi.fn(), handleScroll: vi.fn(),
   ...overrides,
 });
 
@@ -236,6 +236,56 @@ describe('ChatInterface queue integration', () => {
     }));
     expect(screen.getByRole('region', { name: 'Queued messages' })).toBeTruthy();
     expect(screen.getByText('Keep the main queue')).toBeTruthy();
+  });
+
+  it.each(['runId', 'turnId'] as const)('hides a dispatching provisional row after its %s transcript echo arrives', (identityKey) => {
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState());
+    queueMocks.useSessionInputQueue.mockReturnValue({
+      queueState: {
+        sessionId: 'web:s_queue',
+        revision: 4,
+        paused: false,
+        items: [{
+          id: 'queued-1',
+          displayText: 'Review report.pdf',
+          createdAt: new Date().toISOString(),
+          status: 'dispatching',
+          attachmentCount: 1,
+        }],
+      },
+      enqueue: vi.fn(), remove: vi.fn(), moveToFront: vi.fn(), steer: vi.fn(), resume: vi.fn(),
+    });
+
+    const props = {
+      selectedProject: {
+        name: 'PilotDeck',
+        displayName: 'PilotDeck',
+        path: '/workspace/PilotDeck',
+        fullPath: '/workspace/PilotDeck',
+      },
+      selectedSession: { id: 'web:s_queue' },
+      ws: null,
+      sendMessage: vi.fn(() => true),
+      processingSessions: new Set(['web:s_queue']),
+    } as React.ComponentProps<typeof ChatInterface>;
+    const view = render(<ChatInterface {...props} />);
+
+    expect(queueMocks.messagesPane.mock.calls.at(-1)?.[0].sendingInputs).toEqual([
+      expect.objectContaining({ id: 'queued-1' }),
+    ]);
+    const echoedMessages = [{
+      type: 'user',
+      [identityKey]: 'queued-1',
+      content: 'Review report.pdf',
+      timestamp: new Date().toISOString(),
+    }];
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
+      chatMessages: echoedMessages,
+      visibleMessages: echoedMessages,
+    }));
+    // A parent update rerenders the memoized surface; the queue snapshot stays unchanged.
+    view.rerender(<ChatInterface {...props} processingSessions={new Set(['web:s_queue'])} />);
+    expect(queueMocks.messagesPane.mock.calls.at(-1)?.[0].sendingInputs).toEqual([]);
   });
 
   it('uses the workspace binding in the welcome greeting', () => {

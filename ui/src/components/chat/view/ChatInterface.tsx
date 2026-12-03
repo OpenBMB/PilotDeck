@@ -268,8 +268,17 @@ function ChatInterface({
     subscribe: subscribe || contextSubscribe,
   });
   const sendingInputs = React.useMemo(() => inputQueue.queueState.sessionId === watchedSessionId
-    ? inputQueue.queueState.items.filter(isSendingInput)
-    : [], [inputQueue.queueState, watchedSessionId]);
+    ? inputQueue.queueState.items
+      .filter(isSendingInput)
+      // Queue dispatch and the transcript echo arrive as separate frames.
+      // Hide the provisional row as soon as its stable queue/run identity is
+      // visible in the transcript, even if the queue snapshot is one render
+      // behind. Matching by identity preserves legitimate same-text sends.
+      .filter((item) => !chatMessages.some((message) => (
+        message.type === 'user'
+        && (message.runId === item.id || message.turnId === item.id)
+      )))
+    : [], [inputQueue.queueState, watchedSessionId, chatMessages]);
   const sendingInputIds = sendingInputs.map((item) => item.id).join(',');
   useEffect(() => {
     if (sendingInputIds) scheduleScrollToBottom();
