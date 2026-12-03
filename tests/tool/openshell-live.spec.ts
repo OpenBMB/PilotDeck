@@ -166,6 +166,8 @@ telemetry: { enabled: false }
   const handles: SessionExecutionHandle[] = [];
   const requests: CanonicalModelRequest[] = [];
   const gateways: ReturnType<typeof createLocalGateway>[] = [];
+  let childCommand = false;
+  let childLaunch = false;
   let provider: OpenShellSessionExecutionProvider;
   const script = await readFile(new URL("./fixtures/session-protocol-server.cjs", import.meta.url), "utf8");
   const start = () => {
@@ -182,6 +184,15 @@ telemetry: { enabled: false }
       env: { PILOT_HOME: home, PILOTDECK_CONFIG_PATH: join(home, "pilotdeck.yaml") },
       sessionExecution: {
         provider, storageRoot: fixture.executionStorageRoot,
+        subagents: {
+          resolveConfiguration: async () => ({
+            revision: "child-1", isolation: { network: "deny" },
+            filesystem: { readOnly: [scopes.readOnly], readWrite: [] },
+            env: { SESSION_NAME: "isolated-child" },
+            tools: { allow: ["bash"], deny: ["read_file", "mcp__fixture__session"] },
+            permissions: { mode: "bypassPermissions" },
+          }),
+        },
         resolveConfiguration: async ({ sessionKey }) => ({
           revision: "1", isolation: { network: "deny" }, filesystem: { readOnly: [], readWrite: [] },
           env: { SESSION_NAME: sessionKey }, tools: { deny: ["mcp__fixture__blocked"] },
@@ -193,7 +204,18 @@ telemetry: { enabled: false }
             requests.push(request);
             yield { type: "message_start", role: "assistant" };
             const last = request.messages.at(-1);
-            if (last?.role === "user" && JSON.stringify(last.content).includes("change-file")) {
+            const names = request.tools?.map(tool => tool.name) ?? [];
+            if (names.length === 1 && names[0] === "bash" && !childCommand) {
+              childCommand = true;
+              yield { type: "tool_call_end", toolCall: { id: "child-check", name: "bash",
+                input: { command: `node -e ${JSON.stringify(`const fs=require('fs');if(process.env.SESSION_NAME!=='isolated-child')process.exit(11);fs.readdirSync(${JSON.stringify(scopes.readOnly)});let denied=false;try{fs.writeFileSync(${JSON.stringify(scopes.readOnly + "/child-forbidden")},'bad')}catch{denied=true}if(!denied)process.exit(12);fs.writeFileSync('/workspace/child.txt','child-private');console.log('child-isolated-ok')`)}` } } };
+              yield { type: "message_end", finishReason: "tool_call" };
+            } else if (names.includes("agent") && JSON.stringify(last?.content).includes("spawn-child") && !childLaunch) {
+              childLaunch = true;
+              yield { type: "tool_call_end", toolCall: { id: "spawn", name: "agent",
+                input: { description: "Check isolated child", prompt: "Check your independent sandbox" } } };
+              yield { type: "message_end", finishReason: "tool_call" };
+            } else if (last?.role === "user" && JSON.stringify(last.content).includes("change-file")) {
               yield { type: "tool_call_start", id: "write", name: "write_file" };
               yield { type: "tool_call_end", toolCall: { id: "write", name: "write_file",
                 input: { file_path: "source.ts", content: "const changed = 2;" } } };
@@ -221,9 +243,15 @@ telemetry: { enabled: false }
     const catalogs = requests.map(request => request.tools?.map(tool => tool.name) ?? []);
     assert.ok(catalogs.every(names => names.includes("mcp__fixture__session") && names.includes("lsp")
       && !names.includes("mcp__fixture__blocked")), JSON.stringify(catalogs));
+    await submit("spawn-child");
+    assert.ok(childCommand);
+    assert.ok(requests.some(request => JSON.stringify(request.messages).includes("child-isolated-ok")));
+    assert.notEqual(handles[1].sandboxKey, handles[0].sandboxKey);
+    await assert.rejects(handles[0].world.fs.readFile(join(handles[0].hostWorkspaceRoot!, "child.txt")));
     const input = { projectKey: home, sessionKey: "live" };
     const listed = await local.gateway.manageCheckpoints!({ ...input, action: "list" }) as { checkpoints: CheckpointSummary[] };
-    const checkpoint = listed.checkpoints.filter(value => value.phase === "after").at(-1)!;
+    const checkpoint = listed.checkpoints.filter(value => value.phase === "after"
+      && value.changes.some(change => change.path === "source.ts")).at(-1)!;
     assert.ok(checkpoint.changes.some(value => value.path === "source.ts"));
     const plan = await local.gateway.manageCheckpoints!({ ...input, action: "preview", checkpointId: checkpoint.id }) as RestorePlan;
     assert.equal(plan.files.find(value => value.path === "source.ts")?.status, "ready");

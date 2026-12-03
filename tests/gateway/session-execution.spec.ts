@@ -36,16 +36,29 @@ telemetry: { enabled: false }
   const bindings: TrustedSessionBinding[] = [];
   const deleted: string[] = [];
   const requests: CanonicalModelRequest[] = [];
+  let launched = false;
   const local = createLocalGateway({
     pilotHome: home, projectRoot: home, builtinSkillsRoot: join(home, "skills"),
     env: { ...process.env, PILOT_HOME: home, PILOTDECK_CONFIG_PATH: config },
     sessionExecution: {
       storageRoot: join(home, "private"),
+      subagents: {
+        resolveConfiguration: async input => {
+          assert.equal(input.parentSessionKey, "a");
+          assert.equal(input.subagentType, "general-purpose");
+          return {
+            revision: "child-1", isolation: { network: "deny" },
+            filesystem: { readOnly: ["/shared/child"], readWrite: [] },
+            env: { SESSION_NAME: "child" }, tools: { allow: ["write_file"], deny: ["read_file", "bash"] },
+            permissions: { mode: "bypassPermissions" },
+          };
+        },
+      },
       resolveConfiguration: async ({ sessionKey }) => ({
         revision: "1", isolation: { network: "deny" },
         filesystem: { readOnly: [], readWrite: [] },
         env: { SESSION_NAME: sessionKey },
-        tools: sessionKey === "a" ? { allow: ["read_file"], deny: ["bash"] } : { allow: ["bash"] },
+        tools: sessionKey === "a" ? { allow: ["read_file", "agent"], deny: ["bash"] } : { allow: ["bash"] },
       }),
       provider: {
         id: "test", contractVersion: 1,
@@ -77,6 +90,14 @@ telemetry: { enabled: false }
         async *stream(request): AsyncIterable<CanonicalModelEvent> {
           requests.push(request);
           yield { type: "message_start", role: "assistant" };
+          const names = request.tools?.map(tool => tool.name) ?? [];
+          if (names.includes("agent") && !launched) {
+            launched = true;
+            yield { type: "tool_call_end", toolCall: { id: "child", name: "agent",
+              input: { description: "Inspect child scope", prompt: "Inspect your independent scope" } } };
+            yield { type: "message_end", finishReason: "tool_call" };
+            return;
+          }
           yield { type: "text_delta", text: "ok" };
           yield { type: "message_end", finishReason: "stop" };
         },
@@ -92,15 +113,21 @@ telemetry: { enabled: false }
       assert.deepEqual(events.filter(event => event.type === "error"), []);
       assert.ok(events.some(event => event.type === "turn_completed"));
     }
-    assert.equal(bindings.length, 2);
-    assert.notEqual(bindings[0].storage.workspace, bindings[1].storage.workspace);
+    assert.equal(bindings.length, 3);
+    const child = bindings.find(binding => binding.configuration?.revision === "child-1")!;
+    assert.ok(child);
+    assert.notEqual(bindings[0].storage.workspace, child.storage.workspace);
+    assert.deepEqual(child.configuration?.filesystem, { readOnly: ["/shared/child"], readWrite: [] });
+    assert.equal(child.configuration?.env?.SESSION_NAME, "child");
+    assert.ok(deleted.includes(child.sessionKey), "Child sandbox is released before the parent closes");
     assert.equal(bindings[0].configuration?.env?.SESSION_NAME, "a");
     const catalogs = requests.map(request => request.tools?.map(tool => tool.name) ?? []);
     assert.ok(catalogs.some(names => names.includes("read_file") && !names.includes("bash")));
     assert.ok(catalogs.some(names => names.includes("bash") && !names.includes("read_file")));
+    assert.ok(catalogs.some(names => names.includes("write_file") && !names.includes("read_file") && !names.includes("agent")));
     local.dispose();
     await local.disposeExecution();
-    assert.deepEqual(deleted.sort(), ["a", "b"]);
+    assert.deepEqual(deleted.sort(), ["a", "b", child.sessionKey].sort());
   } finally {
     local.dispose();
     await local.disposeExecution();

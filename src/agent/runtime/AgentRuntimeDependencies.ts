@@ -17,6 +17,16 @@ import type { TokenAccountingRuntime } from "../../context/index.js";
 import type { RouterRuntime } from "../../router/index.js";
 import type { AgentEvent, AgentEventEmitter } from "../protocol/events.js";
 import type { ModelProtocol } from "../../model/index.js";
+import type { AgentRuntimeConfig } from "./AgentRuntimeConfig.js";
+
+/** Trusted composition owns the child's tools, execution context and lifetime. */
+export type SubagentExecutionRuntime = {
+  registry: ToolRegistry;
+  config: Pick<AgentRuntimeConfig, "cwd" | "env" | "permissionMode" | "permissionContext">;
+  refreshToolCatalog?: AgentRuntimeDependencies["refreshToolCatalog"];
+  fileHistory?: PilotDeckToolFileHistorySink;
+  dispose(): Promise<void>;
+};
 
 /**
  * Narrow view of the router that the agent loop actually consumes. Tests can
@@ -86,6 +96,13 @@ export type AgentSubagentTranscriptHooks = {
 };
 
 export type AgentRuntimeDependencies = {
+  prepareSubagentExecution?: (input: {
+    parentSessionId: string;
+    subagentSessionId: string;
+    subagentId: string;
+    subagentType: string;
+    abortSignal?: AbortSignal;
+  }) => Promise<SubagentExecutionRuntime>;
   releaseSessionResources?: () => void;
   acquireTurnResources?: () => () => void;
   /** Refresh only the supplied registry at a request boundary; child scopes stay restricted. */

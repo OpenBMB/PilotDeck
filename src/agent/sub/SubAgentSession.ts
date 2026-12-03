@@ -23,7 +23,7 @@ import type {
 } from "../../model/index.js";
 import { messageContent } from "../../model/protocol/clone.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
-import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
+import type { AgentRuntimeDependencies, SubagentExecutionRuntime } from "../runtime/AgentRuntimeDependencies.js";
 import { ToolRegistry } from "../../tool/registry/ToolRegistry.js";
 import type {
   PilotDeckReadFileStateMap,
@@ -114,106 +114,123 @@ export class SubAgentSession {
   constructor(private readonly options: SubAgentSessionOptions) {}
 
   async run(): Promise<SubagentReport> {
+    const execution = await this.options.parentDependencies.prepareSubagentExecution?.({
+      parentSessionId: this.options.parentSessionId,
+      subagentSessionId: this.options.subagentSessionId,
+      subagentId: this.options.subagentId,
+      subagentType: this.options.definition.id,
+      abortSignal: this.options.abortSignal,
+    });
+    try { return await this.runPrepared(execution); }
+    finally { await execution?.dispose(); }
+  }
+
+  private async runPrepared(execution?: SubagentExecutionRuntime): Promise<SubagentReport> {
     const startedAt = Date.now();
 
     const messages = this.buildInitialMessages();
-    const parentArtifacts = await this.options.parentDependencies.prepareSubagentArtifacts?.({
+    const parentArtifacts = !execution ? await this.options.parentDependencies.prepareSubagentArtifacts?.({
       parentSessionId: this.options.parentSessionId,
       subagentSessionId: this.options.subagentSessionId,
       abortSignal: this.options.abortSignal,
-    });
+    }) : undefined;
     if (parentArtifacts?.length) {
       messages[0]!.content.push({ type: "text", text: `Attachments inherited from the parent and available in this session:\n${parentArtifacts.map(artifact => artifact.description).join("\n")}` });
     }
-    const subRegistry = this.buildScopedRegistry();
-    const subDependencies = this.cloneDependencies(subRegistry);
-    const subConfig = this.buildConfig();
+    const subRegistry = this.buildScopedRegistry(execution?.registry);
+    const subDependencies = this.cloneDependencies(subRegistry, execution);
+    const subConfig = this.buildConfig(execution);
 
     const loop = new AgentLoop(subConfig, subDependencies, {
-      readFileState: cloneReadFileState(this.options.parentReadFileState),
-      writeSnapshots: cloneWriteSnapshots(this.options.parentWriteSnapshots),
+      readFileState: execution ? undefined : cloneReadFileState(this.options.parentReadFileState),
+      writeSnapshots: execution ? undefined : cloneWriteSnapshots(this.options.parentWriteSnapshots),
     });
 
     let last: AgentLoopRunResult | undefined;
     const inheritedArtifacts = new Map<string, string>();
     const turnId = `${this.options.subagentId}-t0`;
-    if (this.options.sidechainTranscript) {
-      await this.options.sidechainTranscript.recordAcceptedInput(
-        this.options.subagentSessionId,
-        turnId,
-        messages,
-      );
-    }
-    const generator = loop.run({
-      sessionId: this.options.subagentSessionId,
-      turnId,
-      messages,
-      maxTurns: this.options.maxTurns,
-      abortSignal: this.options.abortSignal,
-    });
-    while (true) {
-      const next = await generator.next();
-      if (next.done) {
-        last = next.value;
-        break;
-      }
-      const event = next.value;
-      if (event.type === "tool_result") {
-        const artifact = await this.options.parentDependencies.inheritSubagentToolResult?.({
-          parentSessionId: this.options.parentSessionId,
-          subagentSessionId: this.options.subagentSessionId,
-          result: event.result,
-        });
-        if (artifact) inheritedArtifacts.set(artifact.key, artifact.description);
-      }
-      this.forwardActivity(event);
-      if (
-        this.options.sidechainTranscript &&
-        (event.type === "assistant_message" || event.type === "tool_results_projected")
-      ) {
-        await this.options.sidechainTranscript.recordDurableMessage(
+    let complete = false;
+    await execution?.fileHistory?.beginTurn?.(this.options.subagentSessionId, turnId, messages, this.options.abortSignal);
+    try {
+      if (this.options.sidechainTranscript) {
+        await this.options.sidechainTranscript.recordAcceptedInput(
           this.options.subagentSessionId,
           turnId,
-          event.type === "assistant_message" ? event.message : event.message,
+          messages,
         );
       }
-    }
-    if (!last) {
-      throw new Error("SubAgentSession: AgentLoop returned no result");
-    }
-    if (last.result.type === "aborted") {
-      throw new Error(
-        `SubAgentSession: subagent turn aborted (${last.result.stopReason})`,
-      );
-    }
-    if (last.result.type === "error") {
-      const details = last.result.errors?.map((error) => error.message).join("; ");
-      throw new Error(
-        `SubAgentSession: subagent turn failed (${last.result.stopReason})${details ? `: ${details}` : ""}`,
-      );
-    }
-    const text = extractFinalAssistantText(last.messages);
-    const parsed = parseSummary(text);
-    return {
-      subagentId: this.options.subagentId,
-      definitionId: this.options.definition.id,
-      markdown: inheritedArtifacts.size
-        ? `${text}\n\nAttachments available in the parent session:\n${[...inheritedArtifacts.values()].join("\n")}`
-        : text,
-      parsed,
-      usage: last.result.usage,
-      turns: last.result.turns,
-      durationMs: Date.now() - startedAt,
-    };
+      const generator = loop.run({
+        sessionId: this.options.subagentSessionId,
+        turnId,
+        messages,
+        maxTurns: this.options.maxTurns,
+        abortSignal: this.options.abortSignal,
+      });
+      while (true) {
+        const next = await generator.next();
+        if (next.done) {
+          last = next.value;
+          break;
+        }
+        const event = next.value;
+        if (event.type === "tool_result") {
+          const artifact = !execution ? await this.options.parentDependencies.inheritSubagentToolResult?.({
+            parentSessionId: this.options.parentSessionId,
+            subagentSessionId: this.options.subagentSessionId,
+            result: event.result,
+          }) : undefined;
+          if (artifact) inheritedArtifacts.set(artifact.key, artifact.description);
+        }
+        this.forwardActivity(event);
+        if (
+          this.options.sidechainTranscript &&
+          (event.type === "assistant_message" || event.type === "tool_results_projected")
+        ) {
+          await this.options.sidechainTranscript.recordDurableMessage(
+            this.options.subagentSessionId,
+            turnId,
+            event.type === "assistant_message" ? event.message : event.message,
+          );
+        }
+      }
+      if (!last) {
+        throw new Error("SubAgentSession: AgentLoop returned no result");
+      }
+      if (last.result.type === "aborted") {
+        throw new Error(
+          `SubAgentSession: subagent turn aborted (${last.result.stopReason})`,
+        );
+      }
+      if (last.result.type === "error") {
+        const details = last.result.errors?.map((error) => error.message).join("; ");
+        throw new Error(
+          `SubAgentSession: subagent turn failed (${last.result.stopReason})${details ? `: ${details}` : ""}`,
+        );
+      }
+      const text = extractFinalAssistantText(last.messages);
+      const parsed = parseSummary(text);
+      complete = true;
+      return {
+        subagentId: this.options.subagentId,
+        definitionId: this.options.definition.id,
+        markdown: inheritedArtifacts.size
+          ? `${text}\n\nAttachments available in the parent session:\n${[...inheritedArtifacts.values()].join("\n")}`
+          : text,
+        parsed,
+        usage: last.result.usage,
+        turns: last.result.turns,
+        durationMs: Date.now() - startedAt,
+      };
+    } finally { await execution?.fileHistory?.finishTurn?.(complete ? "complete" : "incomplete"); }
   }
 
   private buildInitialMessages(): CanonicalMessage[] {
     return buildForkedMessages(this.options.directive);
   }
 
-  private buildScopedRegistry(): ToolRegistry {
+  private buildScopedRegistry(source = this.options.parentDependencies.tools.registry): ToolRegistry {
     const scoped = new ToolRegistry();
-    for (const tool of this.options.parentDependencies.tools.registry.list()) {
+    for (const tool of source.list()) {
       if (!this.includesTool(tool)) continue;
       scoped.register(tool as PilotDeckToolDefinition);
     }
@@ -279,7 +296,8 @@ export class SubAgentSession {
     }
   }
 
-  private cloneDependencies(registry: ToolRegistry): AgentRuntimeDependencies {
+  private cloneDependencies(registry: ToolRegistry, execution?: SubagentExecutionRuntime): AgentRuntimeDependencies {
+    const refresh = execution ? execution.refreshToolCatalog : this.options.parentDependencies.refreshToolCatalog;
     const permissionRuntime = new PermissionRuntime();
     const toolRuntime = new ToolRuntime(
       registry,
@@ -291,8 +309,8 @@ export class SubAgentSession {
     return {
       router: this.options.parentDependencies.router,
       tools: { scheduler, registry },
-      refreshToolCatalog: this.options.parentDependencies.refreshToolCatalog
-        ? (target, signal, include) => this.options.parentDependencies.refreshToolCatalog!(target, signal,
+      refreshToolCatalog: refresh
+        ? (target, signal, include) => refresh(target, signal,
           tool => this.includesTool(tool) && (include?.(tool) ?? true))
         : undefined,
       context: this.options.parentDependencies.context,
@@ -307,13 +325,12 @@ export class SubAgentSession {
       getModelProtocol: this.options.parentDependencies.getModelProtocol,
       getModelSupportsPromptCache: this.options.parentDependencies.getModelSupportsPromptCache,
       subagentTranscript: this.options.parentDependencies.subagentTranscript,
-      // Child tools contribute to the parent's active checkpoint and lease;
-      // only the parent TurnRunner opens and closes that turn boundary.
-      fileHistory: this.options.parentDependencies.fileHistory,
+      // Inherited tools join the parent turn; independent execution owns its journal.
+      fileHistory: execution ? execution.fileHistory : this.options.parentDependencies.fileHistory,
     };
   }
 
-  private buildConfig(): AgentRuntimeConfig {
+  private buildConfig(execution?: SubagentExecutionRuntime): AgentRuntimeConfig {
     const parent = this.options.parentConfig;
     const subagentModel = parent.subagentModel;
     const {
@@ -353,6 +370,7 @@ export class SubAgentSession {
           ask: parent.permissionContext.rules.ask,
         },
       },
+      ...(execution ? { ...execution.config, pythonRuntime: undefined } : {}),
       systemPrompt,
       stopOnStructuredOutput: false,
       metadata: {

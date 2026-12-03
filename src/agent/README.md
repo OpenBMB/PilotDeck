@@ -14,6 +14,8 @@ Tool execution events are drained before results or failures leave the loop. Rej
 
 The optional `refreshToolCatalog` dependency updates the owning registry before request preparation. Subagents pass their own registry and tool allowlist; refresh cannot expand their permission surface or mutate a parent's active tool batch. A failed refresh retains the previous complete contracts, and cancellation prevents model dispatch.
 
+The trusted `prepareSubagentExecution` dependency can supply an independent child registry, permission context, workspace history and disposer. The child owns this lifetime through success, cancellation and failure; without it, tools and history retain parent inheritance. See [session execution](../../docs/architecture/session-openshell.md).
+
 Use structured todo updates for multi-step work and verify outcomes before reporting completion; todo tool ownership stays in the tool module.
 
 Tests: [tests/agent](../../tests/agent). See the [test guide](../../docs/testing.md) for runner selection.

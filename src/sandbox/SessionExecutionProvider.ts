@@ -1,6 +1,7 @@
 import type { ExecutionWorldBundle } from "../tool/execution-world/ExecutionWorldBundle.js";
 import { logCatch } from "../tool/catchLogging.js";
 import type { SandboxedCommand, SandboxPolicy } from "../tool/execution-world/SandboxPort.js";
+import type { PermissionMode, PermissionRuleSet } from "../permission/index.js";
 
 export type SessionIsolationPolicy = {
   network: "deny" | "allow";
@@ -22,6 +23,8 @@ export type SessionExecutionConfiguration = {
   tools?: { allow?: readonly string[]; deny?: readonly string[] };
   /** Explicit guest environment; overrides command environment and provider defaults. */
   env?: Readonly<Record<string, string>>;
+  /** Optional independent permission rules for trusted subagent composition. */
+  permissions?: { mode?: PermissionMode; rules?: Partial<PermissionRuleSet> };
 };
 
 export type SessionExecutionConfigurationResolver = (input: {

@@ -16,6 +16,18 @@ export type SessionExecutionOptions = {
   /** Trusted host tools explicitly allowed to execute outside the guest. */
   hostTools?: readonly string[];
   identityStore?: SessionExecutionIdentityStore;
+  /** Omitted keeps the parent's execution world and permissions. */
+  subagents?: {
+    resolveConfiguration: (input: {
+      projectRoot: string; sessionKey: string; parentSessionKey: string;
+      subagentId: string; subagentType: string;
+    }) => ReturnType<SessionExecutionConfigurationResolver>;
+  };
+};
+
+export type SessionExecutionInput = {
+  projectRoot: string; sessionKey: string;
+  subagent?: { parentSessionKey: string; subagentId: string; subagentType: string };
 };
 
 /** Serializes generations without coupling remote storage to Gateway disk paths. */
@@ -34,7 +46,7 @@ export class SessionExecutionManager {
     finally { await lease?.release(); }
   }
 
-  async acquire(input: { projectRoot: string; sessionKey: string }): Promise<SessionExecutionHandle> {
+  async acquire(input: SessionExecutionInput): Promise<SessionExecutionHandle> {
     await this.closing.get(input.sessionKey);
     if (this.closed) throw new Error("Session execution manager is closed");
     if (this.active.has(input.sessionKey)) throw new Error("Session execution is already leased");
@@ -49,8 +61,10 @@ export class SessionExecutionManager {
     }
   }
 
-  private async create(input: { projectRoot: string; sessionKey: string }): Promise<SessionExecutionHandle> {
-    const configuration = structuredClone(await this.options.resolveConfiguration(input));
+  private async create(input: SessionExecutionInput): Promise<SessionExecutionHandle> {
+    const configuration = structuredClone(await (input.subagent
+      ? this.options.subagents!.resolveConfiguration({ projectRoot: input.projectRoot, sessionKey: input.sessionKey, ...input.subagent })
+      : this.options.resolveConfiguration(input)));
     const lease = await this.options.identityStore?.acquire(input.sessionKey);
     if (lease) this.leases.set(input.sessionKey, lease.release);
     const persisted = await lease?.read();
@@ -81,8 +95,12 @@ export class SessionExecutionManager {
       configuration, policy: resolveSessionIsolationPolicy(this.options.isolationPolicy, configuration),
     });
     this.identities.set(input.sessionKey, identity);
+    this.configurations.set(input.sessionKey, configuration);
     return handle;
   }
+
+  private readonly configurations = new Map<string, Awaited<ReturnType<SessionExecutionConfigurationResolver>>>();
+  configuration(sessionKey: string) { return structuredClone(this.configurations.get(sessionKey)); }
 
   release(sessionKey: string): Promise<void> {
     const pending = this.active.get(sessionKey);
@@ -92,6 +110,7 @@ export class SessionExecutionManager {
       await handle.dispose();
       await this.leases.get(sessionKey)?.();
       this.leases.delete(sessionKey);
+      this.configurations.delete(sessionKey);
     });
     this.closing.set(sessionKey, closing);
     void closing.then(() => {

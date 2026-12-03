@@ -241,6 +241,84 @@ test("subagent catalog refresh uses its child registry and preserves its tool al
   assert.deepEqual(parent.list(), [existing]);
 });
 
+for (const failure of [false, true]) {
+  test(`independent subagent owns context, catalog, history and cleanup (${failure ? "failure" : "success"})`, async () => {
+    const parent = new ToolRegistry();
+    parent.register(createNoopTool("parent_tool", () => true));
+    const childTools = new ToolRegistry();
+    childTools.register(createNoopTool("child_tool", () => true));
+    const events: string[] = [];
+    const permissionContext = createDefaultPermissionContext({
+      cwd: "/child", mode: "default", rules: { deny: [{ source: "policy", behavior: "deny", toolName: "bash" }] },
+    });
+    const router = createRouter();
+    const execute = router.execute;
+    router.execute = async function* (decision, request, context) {
+      assert.deepEqual(request.tools?.map(tool => tool.name), ["child_tool"]);
+      if (failure) throw new Error("synthetic child failure");
+      yield* execute(decision, request, context);
+    };
+    const child = new SubAgentSession({
+      definition: SUBAGENT_DEFINITIONS["general-purpose"], directive: "Inspect independent scope",
+      parentConfig: parentConfig(),
+      parentDependencies: {
+        router, tools: { registry: parent, scheduler: {} as never },
+        async refreshToolCatalog() { assert.fail("Parent catalog used"); },
+        async prepareSubagentArtifacts() { assert.fail("Parent filesystem attachments used"); },
+        fileHistory: { async beginTurn() { assert.fail("Parent history used"); } } as never,
+        async prepareSubagentExecution(input) {
+          assert.equal(input.subagentId, "child");
+          return {
+            registry: childTools, config: { cwd: "/child", env: {}, permissionMode: "default", permissionContext },
+            async refreshToolCatalog(target) { assert.notEqual(target, parent); events.push("refresh"); },
+            fileHistory: {
+              async beginTurn() { events.push("begin"); },
+              async finishTurn(status: "complete" | "incomplete") { events.push(status); },
+            } as never,
+            async dispose() { events.push("dispose"); },
+          };
+        },
+      },
+      parentSessionId: "parent", parentTurnId: "turn", subagentSessionId: "child-session", subagentId: "child",
+    });
+    const buildConfig = (child as unknown as { buildConfig(execution: unknown): AgentRuntimeConfig }).buildConfig.bind(child);
+    const config = buildConfig({ config: { cwd: "/child", env: {}, permissionMode: "default", permissionContext } });
+    assert.equal(config.cwd, "/child");
+    assert.equal(config.permissionContext, permissionContext);
+    assert.equal(config.permissionMode, "default");
+    if (failure) await assert.rejects(child.run(), /synthetic child failure/);
+    else await child.run();
+    assert.equal(events[0], "begin");
+    assert.equal(events.at(-2), failure ? "incomplete" : "complete");
+    assert.equal(events.at(-1), "dispose");
+    assert.deepEqual(parent.list().map(tool => tool.name), ["parent_tool"]);
+  });
+}
+
+test("independent subagent releases execution when its parent cancels", async () => {
+  const controller = new AbortController();
+  let released = false;
+  const registry = new ToolRegistry();
+  const child = new SubAgentSession({
+    definition: SUBAGENT_DEFINITIONS["general-purpose"], directive: "Wait for cancellation",
+    parentConfig: parentConfig(), abortSignal: controller.signal,
+    parentDependencies: {
+      router: createBlockingRouter(() => controller.abort(new Error("parent cancelled"))),
+      tools: { registry, scheduler: {} as never },
+      async prepareSubagentExecution() {
+        return {
+          registry, config: { cwd: "/child", env: {}, permissionMode: "default",
+            permissionContext: createDefaultPermissionContext({ cwd: "/child" }) },
+          async dispose() { released = true; },
+        };
+      },
+    },
+    parentSessionId: "parent", parentTurnId: "turn", subagentSessionId: "child", subagentId: "cancelled-child",
+  });
+  await assert.rejects(child.run(), /aborted/);
+  assert.equal(released, true);
+});
+
 function runtimeContext(config: AgentRuntimeConfig): PilotDeckToolRuntimeContext {
   return {
     sessionId: "child-session",

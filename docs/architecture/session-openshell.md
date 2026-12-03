@@ -49,6 +49,49 @@ including aliases. Allow lists narrow the available project/session tools.
 Configuration, project instruction discovery, hooks, models and transcripts
 remain on the host.
 
+## Independent subagents
+
+Omitting `sessionExecution.subagents` preserves parent execution inheritance.
+Configure its trusted resolver to give each child its own sandbox, private
+workspace/home/tmp, environment and tool policy:
+
+```typescript
+sessionExecution: {
+  provider, storageRoot, resolveConfiguration: resolveParentPolicy,
+  subagents: {
+    async resolveConfiguration({ parentSessionKey, subagentType, sessionKey }) {
+      return {
+        revision: "child-v1",
+        isolation: { network: "deny" },
+        filesystem: { readOnly: ["/shared/source"], readWrite: [] },
+        env: { ROLE: subagentType },
+        tools: { allow: ["read_file", "glob", "grep"] },
+        permissions: {
+          mode: "default",
+          rules: { allow: [], deny: [], ask: [] },
+        },
+      };
+    },
+  },
+}
+```
+
+The resolver also receives `projectRoot` and `subagentId`. It runs once per
+child acquisition; values come from host composition, not the `agent` tool's
+arguments. Main's tool policy must permit `agent` to launch a child. A child's
+tool policy may differ from the parent's, but built-in subagent presets still
+restrict its available tools and read-only behavior. Child permission rules
+default to a fresh noninteractive `default` context; they do not inherit parent
+allow-session grants or bypass mode. Organization isolation ceilings still apply.
+
+Each child starts its own stdio MCP/LSP services and releases them and its sandbox
+on success, cancellation or failure. Checkpoints cover its own workspace and are
+recorded under the child session ID. Parent file caches and filesystem attachments
+are not inherited into this separate workspace. Files are not copied from the
+parent; use explicit shared directory grants when both need the same source.
+Private child storage and identity records follow the same retention policy as
+other sessions.
+
 ## MCP and language servers
 
 Project and plugin stdio MCP servers run separately in each session sandbox.

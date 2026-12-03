@@ -839,6 +839,77 @@ class ProjectRuntimeRegistry {
   private readonly executionHandles = new Map<string, SessionExecutionHandle>();
   disposeExecution(): Promise<void> { return this.sessionExecution?.dispose() ?? Promise.resolve(); }
 
+  private async prepareSubagentExecution(
+    runtime: ProjectRuntime,
+    input: Parameters<NonNullable<AgentRuntimeDependencies["prepareSubagentExecution"]>>[0],
+  ) {
+    input.abortSignal?.throwIfAborted();
+    const sessionKey = input.subagentSessionId;
+    const handle = await this.sessionExecution!.acquire({
+      projectRoot: runtime.projectRoot, sessionKey,
+      subagent: { parentSessionKey: input.parentSessionId, subagentId: input.subagentId, subagentType: input.subagentType },
+    });
+    let mcp: McpRuntime | undefined;
+    let lsp: ReturnType<typeof createSessionLspService> | undefined;
+    let catalog: ReturnType<typeof createMcpToolCatalogRefresher> | undefined;
+    const stop = handle.dispose.bind(handle);
+    handle.dispose = async () => {
+      try { await Promise.allSettled([mcp?.stop(), lsp?.dispose()]); }
+      finally { await stop(); }
+    };
+    try {
+      input.abortSignal?.throwIfAborted();
+      const tools = runtime.tools.clone();
+      const names: string[] = [];
+      const raw = { ...runtime.pluginRuntime.mcpServers(),
+        ...loadMcpServerConfig(runtime.projectRoot, this.options.pilotHome).servers };
+      const specs = parsePluginMcpServers(raw).servers.filter(spec => spec.transport === "stdio")
+        .map(spec => ({ ...spec, cwd: handle.hostWorkspaceRoot, perSession: false }));
+      if (specs.length) {
+        mcp = createSessionMcpRuntime(handle, specs);
+        const statuses = await mcp.start();
+        for (const status of statuses) if (status.status === "error") console.warn(`[pilotdeck] Subagent MCP ${status.serverId}: ${status.error}`);
+        for (const tool of await createMcpToolDefinitionsFromRuntime(mcp)) {
+          if (tools.has(tool.name)) tools.replace(tool); else tools.register(tool);
+          names.push(tool.name);
+        }
+      }
+      const configs = runtime.pluginRuntime.lspServers();
+      if (Object.keys(configs).length) {
+        lsp = createSessionLspService(handle, configs);
+        const tool = createLspTool(lsp);
+        if (tools.has(tool.name)) tools.replace(tool); else tools.register(tool);
+        names.push(tool.name);
+      }
+      input.abortSignal?.throwIfAborted();
+      const registry = createSessionExecutionTools(tools, handle, this.options.sessionExecution?.hostTools, names);
+      catalog = createMcpToolCatalogRefresher(mcp ? [mcp] : [], tool => {
+        const aliases = [tool.name, ...tool.aliases ?? []];
+        return !aliases.some(name => handle.toolPolicy?.deny?.includes(name))
+          && (!handle.toolPolicy?.allow || aliases.some(name => handle.toolPolicy!.allow!.includes(name)));
+      });
+      const permission = this.sessionExecution!.configuration(sessionKey)?.permissions;
+      const cwd = handle.hostWorkspaceRoot!;
+      const fileHistory = new WorkspaceCheckpoints(cwd, this.options.pilotHome,
+        createRemoteCheckpointWorkspace(cwd, async () => handle));
+      return {
+        registry, refreshToolCatalog: catalog.refresh, fileHistory,
+        config: {
+          cwd, env: {}, permissionMode: permission?.mode ?? "default",
+          permissionContext: createDefaultPermissionContext({
+            cwd, mode: permission?.mode ?? "default", rules: permission?.rules,
+            additionalWorkingDirectories: [...handle.additionalWorkingDirectories ?? []],
+          }),
+        },
+        dispose: async () => { catalog?.dispose(); await this.sessionExecution!.release(sessionKey); },
+      };
+    } catch (error) {
+      catalog?.dispose();
+      await this.sessionExecution!.release(sessionKey);
+      throw error;
+    }
+  }
+
   async withCheckpointStore<T>(projectRoot: string, sessionKey: string, task: (store: CheckpointStore) => Promise<T>): Promise<T> {
     if (!this.sessionExecution) return task(await getCheckpointStore(projectRoot, this.options.pilotHome));
     const existing = this.executionHandles.get(sessionKey);
@@ -1552,7 +1623,8 @@ class ProjectRuntimeRegistry {
       }
     }
 
-    if (executionHandle) sessionTools = createSessionExecutionTools(sessionTools, executionHandle, this.options.sessionExecution?.hostTools, remoteToolNames);
+    if (executionHandle) sessionTools = createSessionExecutionTools(sessionTools, executionHandle,
+      [...this.options.sessionExecution?.hostTools ?? [], ...(this.options.sessionExecution?.subagents ? ["agent"] : [])], remoteToolNames);
     const availability = executionHandle ? { registry: sessionTools, unavailable: [] } : await filterAvailableTools(sessionTools, {
       cwd: runtime.projectRoot,
       env: runtime.python.env,
@@ -1620,6 +1692,9 @@ class ProjectRuntimeRegistry {
     const imageStore = new ImageStore(resolve(this.options.pilotHome, "generated-images"));
 
     const baseDependencies: CreateAgentSessionOptions["dependencies"] = {
+      ...(this.options.sessionExecution?.subagents
+        ? { prepareSubagentExecution: (input: Parameters<NonNullable<AgentRuntimeDependencies["prepareSubagentExecution"]>>[0]) =>
+          this.prepareSubagentExecution(runtime, input) } : {}),
       releaseSessionResources,
       refreshToolCatalog: catalog.refresh,
       acquireTurnResources: () => {
