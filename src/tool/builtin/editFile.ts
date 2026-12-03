@@ -1,12 +1,13 @@
+import { createNodeFsPort } from "../execution-world/NodeFsPort.js";
+import type { SubprocessPort } from "../execution-world/SubprocessPort.js";
+import type { FsPort } from "../execution-world/FsPort.js";
 import { withFileMutation } from "./filesystem/coordinateMutation.js";
-import { stat } from "node:fs/promises";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { isNotebookPath } from "./filesystem/fileTypeSafety.js";
-import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
+import { resolveProviderWorkspacePath } from "./filesystem/pathSafety.js";
 import { checkFilesystemWritePermission } from "./filesystem/writePermissions.js";
 import { readTextFile } from "./filesystem/readTextFile.js";
-import { writeTextFile } from "./filesystem/writeTextFile.js";
 import {
   ensureWriteSnapshotFresh,
   invalidateReadFileState,
@@ -23,7 +24,8 @@ export type EditFileInput = {
   replace_all?: boolean;
 };
 
-export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
+export function createEditFileTool(options: { fs?: FsPort; subprocess?: Pick<SubprocessPort, "executeFile">; cwd?: string } = {}): PilotDeckToolDefinition<EditFileInput> {
+  const fs = options.fs ?? createNodeFsPort();
   return {
     name: "edit_file",
     aliases: ["Edit"],
@@ -58,9 +60,9 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
     isConcurrencySafe: () => false,
     isDestructive: () => false,
     checkPermissions: async (input, context) =>
-      checkFilesystemWritePermission("edit_file", input.file_path, context),
+      fs.remote ? { type: "passthrough" } : checkFilesystemWritePermission("edit_file", input.file_path, context),
     validateInput: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.file_path, context, {
+      const resolved = await resolveProviderWorkspacePath(input.file_path, context, fs, {
         forWrite: true,
         allowOutsideWorkspace: true,
       });
@@ -99,7 +101,7 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
 
       let freshness: { exists: boolean };
       try {
-        freshness = await validateWriteSnapshotFresh(context, resolved.absolutePath);
+        freshness = await validateWriteSnapshotFresh(context, resolved.absolutePath, fs);
       } catch (error) {
         const normalized = error instanceof PilotDeckToolRuntimeError ? error.message : String(error);
         if (
@@ -136,7 +138,7 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
         return { ok: true, input };
       }
 
-      const content = await readTextFile(resolved.absolutePath);
+      const content = await readTextFile(resolved.absolutePath, fs);
       if (content.length === 0) {
         return { ok: true, input };
       }
@@ -151,7 +153,7 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
       };
     },
     execute: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.file_path, context, {
+      const resolved = await resolveProviderWorkspacePath(input.file_path, context, fs, {
         forWrite: true,
         allowOutsideWorkspace: context.currentPermissionDecision?.type === "allow",
       });
@@ -160,7 +162,7 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
       }
 
       return withFileMutation(context, resolved.absolutePath, async () => {
-        const freshness = await ensureWriteSnapshotFresh(context, resolved.absolutePath);
+        const freshness = await ensureWriteSnapshotFresh(context, resolved.absolutePath, fs);
         if (context.fileHistory) {
           await context.fileHistory.trackEdit(
             resolved.absolutePath,
@@ -203,9 +205,9 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
             : content.replace(actualOldString, () => normalizedNew);
         }
 
-        const action = await writeTextFile(resolved.absolutePath, nextContent, { allowOverwrite: freshness.exists });
+        const { action } = await fs.writeText(resolved.absolutePath, nextContent, { allowOverwrite: freshness.exists });
         await context.fileHistory?.recordEdit?.(resolved.absolutePath, context.messageId ?? context.turnId, nextContent);
-        const fileStat = await stat(resolved.absolutePath);
+        const fileStat = await fs.stat(resolved.absolutePath);
         invalidateReadFileState(context, resolved.absolutePath);
         await recordWriteSnapshot(context, resolved.absolutePath, nextContent, Math.floor(fileStat.mtimeMs));
 
@@ -222,7 +224,7 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
         const replacements = input.old_string === "" ? 0 : input.replace_all ? occurrences : 1;
         const successText =
           `${action === "created" ? "Created" : "Updated"} ${resolved.relativePath}${replacements > 0 ? ` (${replacements} replacement).` : "."}`;
-        const syntaxDiagnostics = await formatSyntaxDiagnostics(resolved.relativePath, nextContent);
+        const syntaxDiagnostics = await formatSyntaxDiagnostics(resolved.relativePath, nextContent, { subprocess: options.subprocess, cwd: options.cwd });
         return {
           content: [{
             type: "text",

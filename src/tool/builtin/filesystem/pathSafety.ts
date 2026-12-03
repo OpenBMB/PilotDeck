@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import type { PilotDeckToolRuntimeContext } from "../../protocol/types.js";
 import type { PilotDeckToolError } from "../../protocol/errors.js";
 import { toolError } from "../../protocol/errors.js";
+import type { FsPort } from "../../execution-world/FsPort.js";
 
 export type PilotDeckPathSafetyResult =
   | { ok: true; absolutePath: string; relativePath: string; root: string }
@@ -12,6 +13,42 @@ export type PilotDeckPathSafetyResult =
 
 const DEFAULT_WRITE_DENY_DIRECTORIES = new Set([".git", "node_modules", "dist"]);
 const MAX_SYMLINK_HOPS = 40;
+
+/** Remote canonicalization must happen in the execution namespace. */
+export async function resolveProviderWorkspacePath(
+  inputPath: string,
+  context: PilotDeckToolRuntimeContext,
+  fs: FsPort,
+  options?: Parameters<typeof resolvePilotDeckWorkspacePath>[2],
+): Promise<PilotDeckPathSafetyResult> {
+  if (!fs.remote) return resolvePilotDeckWorkspacePath(inputPath, context, options);
+  if (!inputPath || inputPath.includes("\0")) {
+    return { ok: false, error: toolError("invalid_tool_input", "Invalid path") };
+  }
+  const absolutePath = path.resolve(context.cwd, inputPath);
+  const roots = [context.cwd, ...context.permissionContext.additionalWorkingDirectories];
+  const root = roots.find(root => isPathWithinRoot(absolutePath, root));
+  if (!root) return { ok: false, error: toolError("path_not_allowed", "Path is outside session scopes") };
+  const relativePath = path.relative(root, absolutePath) || ".";
+  if (options?.forWrite && isWriteDenied(relativePath)) {
+    return { ok: false, error: toolError("path_not_allowed", "Protected directory") };
+  }
+  if (options?.mustExist) {
+    try {
+      const canonical = await fs.realpath!(absolutePath);
+      const canonicalRoot = await fs.realpath!(root);
+      if (!isPathWithinRoot(canonical, canonicalRoot)) {
+        return { ok: false, error: toolError("path_not_allowed", "Path resolves outside session scopes") };
+      }
+    } catch (error) {
+      return { ok: false, error: toolError(
+        (error as NodeJS.ErrnoException).code === "ENOENT" ? "file_not_found" : "path_not_allowed",
+        String(error),
+      ) };
+    }
+  }
+  return { ok: true, absolutePath, relativePath, root };
+}
 
 export function resolvePilotDeckWorkspacePath(
   inputPath: string,

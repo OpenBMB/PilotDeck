@@ -1,12 +1,16 @@
-import { spawn } from "node:child_process";
+import { logCatch } from "../../catchLogging.js";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { PilotDeckToolRuntimeError } from "../../protocol/errors.js";
+import {
+  createNodeSubprocessPort,
+  type SubprocessPort,
+  type SubprocessResult,
+} from "../../execution-world/SubprocessPort.js";
 
 const require = createRequire(import.meta.url);
 
 const DEFAULT_TIMEOUT_MS = 20_000;
-const DEFAULT_KILL_GRACE_MS = 1_000;
 
 export const IGNORED_DIRECTORIES = new Set([".git", "node_modules", "dist"]);
 
@@ -15,6 +19,7 @@ export type RipgrepRunInput = {
   args: string[];
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  subprocess?: Pick<SubprocessPort, "executeFile">;
   toolName: "glob" | "grep";
 };
 
@@ -22,99 +27,64 @@ let cachedRipgrepPath: string | undefined;
 
 export async function runRipgrep(input: RipgrepRunInput): Promise<string> {
   const env = input.env ?? process.env;
-  const args = [...input.args];
   const ripgrepPath = resolveBundledRipgrepPath(input.toolName);
-
-  return await new Promise<string>((resolve, reject) => {
-    const child = spawn(ripgrepPath, args, {
+  const subprocess = input.subprocess ?? createNodeSubprocessPort();
+  if (!subprocess.executeFile) {
+    throw new PilotDeckToolRuntimeError(
+      "unsupported_tool",
+      `${input.toolName} requires a subprocess provider with direct executable support.`,
+    );
+  }
+  let result: SubprocessResult;
+  try {
+    result = await subprocess.executeFile({
+      executable: ripgrepPath,
+      args: input.args,
       cwd: input.cwd,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+      signal: input.signal,
     });
+  } catch (error) { logCatch("warn", "tool.builtin.filesystem.ripgrep.runRipgrep.catch47", error);
+    if (input.signal?.aborted) {
+      throw new PilotDeckToolRuntimeError("tool_aborted", `${input.toolName} search aborted.`);
+    }
+    if (isEnoent(error)) {
+      throw createBundledRipgrepUnavailableError(input.toolName, error);
+    }
+    throw new PilotDeckToolRuntimeError(
+      "tool_execution_failed",
+      `ripgrep ${input.toolName} search failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
 
-    let stdout = "";
-    let stderr = "";
-    let settled = false;
+  if (input.signal?.aborted) {
+    throw new PilotDeckToolRuntimeError("tool_aborted", `${input.toolName} search aborted.`);
+  }
+  if (result.timedOut) {
+    throw new PilotDeckToolRuntimeError(
+      "tool_timeout",
+      `${input.toolName} search timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
+    );
+  }
+  if (result.exitCode === 0 || result.exitCode === 1) {
+    return result.stdout;
+  }
+  if (result.exitSignal) {
+    throw new PilotDeckToolRuntimeError(
+      "tool_execution_failed",
+      `ripgrep ${input.toolName} search exited via signal ${result.exitSignal}.`,
+    );
+  }
 
-    const cleanupAbort = attachAbortHandler(child, input.signal, () => {
-      if (settled) return;
-      settled = true;
-      reject(new PilotDeckToolRuntimeError("tool_aborted", `${input.toolName} search aborted.`));
-    });
-
-    const timeout = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill("SIGTERM");
-      setTimeout(() => child.kill("SIGKILL"), DEFAULT_KILL_GRACE_MS).unref();
-      reject(
-        new PilotDeckToolRuntimeError(
-          "tool_timeout",
-          `${input.toolName} search timed out after ${DEFAULT_TIMEOUT_MS}ms.`,
-        ),
-      );
-    }, DEFAULT_TIMEOUT_MS);
-
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr?.on("data", (chunk: string) => {
-      stderr += chunk;
-    });
-
-    child.on("error", (error) => {
-      clearTimeout(timeout);
-      cleanupAbort();
-      if (settled) return;
-      settled = true;
-      if (isEnoent(error)) {
-        reject(createBundledRipgrepUnavailableError(input.toolName, error));
-        return;
-      }
-      reject(
-        new PilotDeckToolRuntimeError(
-          "tool_execution_failed",
-          `ripgrep ${input.toolName} search failed: ${error.message}`,
-        ),
-      );
-    });
-
-    child.on("close", (code, signal) => {
-      clearTimeout(timeout);
-      cleanupAbort();
-      if (settled) return;
-      settled = true;
-
-      if (signal) {
-        reject(
-          new PilotDeckToolRuntimeError(
-            "tool_execution_failed",
-            `ripgrep ${input.toolName} search exited via signal ${signal}.`,
-          ),
-        );
-        return;
-      }
-
-      if (code === 0 || code === 1) {
-        resolve(stdout);
-        return;
-      }
-
-      const stderrText = stderr.trim();
-      reject(
-        new PilotDeckToolRuntimeError(
-          "tool_execution_failed",
-          stderrText.length > 0
-            ? `ripgrep ${input.toolName} search failed: ${stderrText}`
-            : `ripgrep ${input.toolName} search failed with exit code ${code}.`,
-          { exitCode: code, stderr: stderrText || undefined },
-        ),
-      );
-    });
-  });
+  const stderrText = result.stderr.trim();
+  throw new PilotDeckToolRuntimeError(
+    "tool_execution_failed",
+    stderrText.length > 0
+      ? `ripgrep ${input.toolName} search failed: ${stderrText}`
+      : `ripgrep ${input.toolName} search failed with exit code ${result.exitCode}.`,
+    { exitCode: result.exitCode, stderr: stderrText || undefined },
+  );
 }
 
 function resolveBundledRipgrepPath(toolName: RipgrepRunInput["toolName"]): string {
@@ -129,7 +99,7 @@ function resolveBundledRipgrepPath(toolName: RipgrepRunInput["toolName"]): strin
     }
     cachedRipgrepPath = resolved.rgPath;
     return cachedRipgrepPath;
-  } catch (error) {
+  } catch (error) { logCatch("warn", "tool.builtin.filesystem.ripgrep.resolveBundledRipgrepPath.catch101", error);
     throw createBundledRipgrepUnavailableError(toolName, error);
   }
 }
@@ -160,23 +130,6 @@ export function normalizeRelativePath(file: string): string {
 
 export function isIgnoredPath(file: string): boolean {
   return file.split("/").some((segment) => IGNORED_DIRECTORIES.has(segment));
-}
-
-function attachAbortHandler(
-  child: ReturnType<typeof spawn>,
-  signal: AbortSignal | undefined,
-  onAbort: () => void,
-): () => void {
-  if (!signal) {
-    return () => {};
-  }
-  const handler = () => {
-    child.kill("SIGTERM");
-    setTimeout(() => child.kill("SIGKILL"), DEFAULT_KILL_GRACE_MS).unref();
-    onAbort();
-  };
-  signal.addEventListener("abort", handler, { once: true });
-  return () => signal.removeEventListener("abort", handler);
 }
 
 function isEnoent(error: unknown): error is NodeJS.ErrnoException {

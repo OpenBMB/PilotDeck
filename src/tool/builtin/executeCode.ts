@@ -1,12 +1,15 @@
+import { createNodeExecutionWorkspacePort } from "../execution-world/NodeExecutionWorkspacePort.js";
+import type { ExecutionWorkspacePort } from "../execution-world/ExecutionWorkspacePort.js";
+import { createNodeCodeRuntimePort } from "../execution-world/NodeCodeRuntimePort.js";
+import type { CodeRuntimePort } from "../execution-world/CodeRuntimePort.js";
+import type { ExecutionTransportPort } from "../execution-world/ExecutionTransportPort.js";
 import { withCommandMutation } from "./filesystem/coordinateMutation.js";
 import { operationContext } from "../../session/checkpoints/WorkspaceCoordinator.js";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import type { Readable } from "node:stream";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../protocol/types.js";
 import { contentToText, type PilotDeckToolResult } from "../protocol/result.js";
 import type { PilotDeckToolValidationIssue } from "../protocol/schema.js";
@@ -40,6 +43,10 @@ export type ExecuteCodeOutput = {
 export type CreateExecuteCodeToolOptions = {
   /** Defaults to true. False removes the web_search Python helper and RPC capability. */
   webSearch?: boolean;
+  allowedTools?: readonly string[];
+  executionWorkspace?: ExecutionWorkspacePort;
+  executionTransport?: ExecutionTransportPort;
+  codeRuntime?: CodeRuntimePort;
 };
 
 type RpcRequest = {
@@ -57,7 +64,7 @@ type RpcResponse = {
 };
 
 type RpcTransport =
-  | { kind: "uds"; socketPath: string }
+  | { kind: "uds"; socketPath: string; guestSocketPath?: string }
   | { kind: "tcp"; host: "127.0.0.1"; port: number; token: string };
 
 export type ExecuteCodeTransportKind = RpcTransport["kind"];
@@ -131,11 +138,10 @@ export function createExecuteCodeTool(
   options: CreateExecuteCodeToolOptions = {},
 ): PilotDeckToolDefinition<ExecuteCodeInput, ExecuteCodeOutput> {
   const webSearchEnabled = options.webSearch !== false;
-  const allowedTools = resolveExecuteCodeAllowedTools(options);
-  const availableHelpers = [
-    ...(webSearchEnabled ? ["web_search"] : []),
-    ...EXECUTE_CODE_BASE_ALLOWED_TOOLS,
-  ];
+  const supportedTools = resolveExecuteCodeAllowedTools(options);
+  const allowedTools = options.allowedTools
+    ? new Set(options.allowedTools.filter(name => supportedTools.has(name))) : supportedTools;
+  const availableHelpers = [...allowedTools];
   return {
     name: "execute_code",
     description:
@@ -188,7 +194,7 @@ export function createExecuteCodeTool(
       const startedAt = Date.now();
       // Python may write directly without calling any write-capable helper.
       const result = await withCommandMutation(context,
-        () => runExecuteCode(input, context, startedAt, { allowedTools, webSearchEnabled }));
+        () => runExecuteCode(input, context, startedAt, { ...options, allowedTools, webSearchEnabled }));
       return {
         content: [{ type: "text", text: formatExecuteCodeResult(result) }],
         data: result,
@@ -354,6 +360,9 @@ async function runExecuteCode(
   options: {
     allowedTools: ReadonlySet<string>;
     webSearchEnabled: boolean;
+    executionWorkspace?: ExecutionWorkspacePort;
+    executionTransport?: ExecutionTransportPort;
+    codeRuntime?: CodeRuntimePort;
   },
 ): Promise<ExecuteCodeOutput> {
   const timeoutSeconds = input.timeout_seconds ?? DEFAULT_TIMEOUT_SECONDS;
@@ -373,34 +382,34 @@ async function runExecuteCode(
     );
   }
 
-  const python = await findPython3(context.env);
+  const runtime = options.codeRuntime ?? createNodeCodeRuntimePort();
+  const python = await runtime.resolveExecutable(["python3", "python"], context.env, context.abortSignal);
   if (!python) {
     return buildOutput("unsupported", "", "execute_code requires python3 on PATH.", startedAt, toolCallsMade, toolCallLog);
   }
 
-  const tempRoot = await mkdtemp(path.join(tmpdir(), "pilotdeck_execute_code_"));
-  let transport = createRpcTransport();
+  const workspace = await (options.executionWorkspace ?? createNodeExecutionWorkspacePort()).create({ signal: context.abortSignal });
+  const tempRoot = workspace.root;
+  let transport = options.executionTransport?.create() ?? createRpcTransport();
   let server: Server | undefined;
-  let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
-  let settled = false;
   let status: ExecuteCodeStatus = "success";
   let statusError: string | undefined;
 
   const cleanup = async () => {
-    await closeServer(server);
-    await rm(tempRoot, { recursive: true, force: true });
-    if (transport.kind === "uds") {
-      await rm(transport.socketPath, { force: true });
+    try { await options.executionTransport?.cleanup(transport); }
+    finally {
+      try { await closeServer(server); }
+      finally {
+        await workspace.cleanup();
+        if (!options.executionTransport && transport.kind === "uds") await rm(transport.socketPath, { force: true });
+        if (!options.codeRuntime) await runtime.dispose?.();
+      }
     }
   };
 
   try {
-    await writeFile(
-      path.join(tempRoot, "pilotdeck_tools.py"),
-      generatePilotDeckToolsModule(transport.kind, options.webSearchEnabled),
-      "utf8",
-    );
-    await writeFile(path.join(tempRoot, "script.py"), input.code, "utf8");
+    await workspace.writeText("pilotdeck_tools.py", generatePilotDeckToolsModule(transport.kind, options.webSearchEnabled));
+    await workspace.writeText("script.py", input.code);
 
     // Socket callbacks do not inherit the script's async context. Bind nested
     // tool dispatch explicitly so it re-enters the script's mutation lease.
@@ -422,45 +431,17 @@ async function runExecuteCode(
     });
     transport = await listen(server, transport);
 
-    child = spawn(python, [path.join(tempRoot, "script.py")], {
-      cwd: context.cwd,
-      env: buildChildEnv(context.env ?? process.env, transport, tempRoot, context.cwd),
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true,
-    });
-
-    const activeChild = child;
-    const stdout = collectHeadTail(activeChild.stdout, MAX_STDOUT_BYTES);
-    const stderr = collectHead(activeChild.stderr, MAX_STDERR_BYTES);
-
-    const timeout = setTimeout(() => {
-      if (!settled) {
-        status = "timeout";
-        statusError = `Script timed out after ${timeoutSeconds}s and was killed.`;
-        killProcess(activeChild, true);
-      }
-    }, timeoutSeconds * 1000);
-
-    const abortHandler = () => {
-      if (!settled) {
-        status = "cancelled";
-        statusError = "Script execution was cancelled.";
-        killProcess(activeChild, true);
-      }
-    };
-    context.abortSignal?.addEventListener("abort", abortHandler, { once: true });
-
-    const exit = await waitForExit(activeChild);
-    settled = true;
-    clearTimeout(timeout);
-    context.abortSignal?.removeEventListener("abort", abortHandler);
-
-    const stdoutText = await stdout;
-    const stderrText = await stderr;
-    if (status === "success" && exit.code !== 0) {
-      status = "error";
-      statusError = stderrText || `Script exited with code ${exit.code ?? "unknown"}.`;
-    }
+    if (options.executionTransport?.connect) transport = await options.executionTransport.connect(transport);
+    const execution = await runtime.run({ executable: python, args: [path.join(tempRoot, "script.py")],
+      cwd: context.cwd, env: buildChildEnv(context.env ?? process.env, transport, tempRoot, context.cwd),
+      timeoutMs: timeoutSeconds * 1000, signal: context.abortSignal,
+      stdoutMaxBytes: MAX_STDOUT_BYTES, stderrMaxBytes: MAX_STDERR_BYTES });
+    status = execution.cancelled ? "cancelled" : execution.timedOut ? "timeout" : execution.exitCode === 0 ? "success" : "error";
+    const stdoutText = execution.stdout;
+    const stderrText = execution.stderr;
+    statusError = status === "error" ? stderrText || `Script exited with code ${execution.exitCode}.`
+      : status === "timeout" ? `Script timed out after ${timeoutSeconds}s and was killed.`
+      : status === "cancelled" ? "Script execution was cancelled." : undefined;
 
     const output = status === "error" && stderrText ? `${stdoutText}\n--- stderr ---\n${stderrText}`.trim() : stdoutText;
     return buildOutput(status, stripAnsi(output), statusError ? stripAnsi(statusError) : undefined, startedAt, toolCallsMade, toolCallLog);
@@ -742,19 +723,6 @@ def _call(tool_name, args):
     return response
 `;
 
-async function findPython3(env: NodeJS.ProcessEnv | undefined): Promise<string | undefined> {
-  const candidates = ["python3", "python"];
-  for (const candidate of candidates) {
-    const result = await new Promise<boolean>((resolve) => {
-      const child = spawn(candidate, ["--version"], { env, stdio: "ignore" });
-      child.on("error", () => resolve(false));
-      child.on("exit", (code) => resolve(code === 0));
-    });
-    if (result) return candidate;
-  }
-  return undefined;
-}
-
 function buildChildEnv(
   source: NodeJS.ProcessEnv,
   transport: RpcTransport,
@@ -766,7 +734,7 @@ function buildChildEnv(
   env.PILOTDECK_WORKSPACE_CWD = workspaceCwd;
   env.PILOTDECK_EXECUTE_CODE_TEMP_ROOT = tempRoot;
   if (transport.kind === "uds") {
-    env.PILOTDECK_RPC_SOCKET = transport.socketPath;
+    env.PILOTDECK_RPC_SOCKET = transport.guestSocketPath ?? transport.socketPath;
   } else {
     env.PILOTDECK_RPC_HOST = transport.host;
     env.PILOTDECK_RPC_PORT = String(transport.port);
@@ -774,95 +742,6 @@ function buildChildEnv(
   }
   env.PYTHONDONTWRITEBYTECODE = "1";
   return env;
-}
-
-function collectHead(stream: NodeJS.ReadableStream, maxBytes: number): Promise<string> {
-  return new Promise((resolve) => {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    stream.on("data", (chunk: Buffer | string) => {
-      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      if (total < maxBytes) {
-        chunks.push(buffer.subarray(0, maxBytes - total));
-      }
-      total += buffer.byteLength;
-    });
-    stream.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    stream.on("error", () => resolve(Buffer.concat(chunks).toString("utf8")));
-  });
-}
-
-function collectHeadTail(stream: NodeJS.ReadableStream, maxBytes: number): Promise<string> {
-  const headBytes = Math.floor(maxBytes * 0.4);
-  const tailBytes = maxBytes - headBytes;
-  return new Promise((resolve) => {
-    const head: Buffer[] = [];
-    const tail: Buffer[] = [];
-    let headCollected = 0;
-    let tailCollected = 0;
-    let total = 0;
-    stream.on("data", (chunk: Buffer | string) => {
-      let buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buffer.byteLength;
-      if (headCollected < headBytes) {
-        const keep = Math.min(buffer.byteLength, headBytes - headCollected);
-        head.push(buffer.subarray(0, keep));
-        headCollected += keep;
-        buffer = buffer.subarray(keep);
-      }
-      if (buffer.byteLength > 0) {
-        tail.push(buffer);
-        tailCollected += buffer.byteLength;
-        while (tailCollected > tailBytes && tail.length > 0) {
-          const first = tail[0]!;
-          const overflow = tailCollected - tailBytes;
-          if (overflow >= first.byteLength) {
-            tail.shift();
-            tailCollected -= first.byteLength;
-          } else {
-            tail[0] = first.subarray(overflow);
-            tailCollected -= overflow;
-          }
-        }
-      }
-    });
-    const finish = () => {
-      const headText = Buffer.concat(head).toString("utf8");
-      const tailText = Buffer.concat(tail).toString("utf8");
-      if (total > maxBytes && tailText) {
-        const omitted = Math.max(0, total - Buffer.byteLength(headText) - Buffer.byteLength(tailText));
-        resolve(`${headText}\n\n... [OUTPUT TRUNCATED - ${omitted.toLocaleString()} bytes omitted out of ${total.toLocaleString()} total] ...\n\n${tailText}`);
-      } else {
-        resolve(headText + tailText);
-      }
-    };
-    stream.on("end", finish);
-    stream.on("error", finish);
-  });
-}
-
-function waitForExit(child: ChildProcessByStdio<null, Readable, Readable>): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  return new Promise((resolve, reject) => {
-    child.on("error", reject);
-    child.on("exit", (code, signal) => resolve({ code, signal }));
-  });
-}
-
-function killProcess(child: ChildProcessByStdio<null, Readable, Readable> | undefined, escalate: boolean): void {
-  if (!child || child.killed) return;
-  try {
-    if (process.platform !== "win32" && child.pid) {
-      process.kill(-child.pid, "SIGTERM");
-      if (escalate) setTimeout(() => {
-        try { process.kill(-child.pid!, "SIGKILL"); } catch { /* noop */ }
-      }, 500).unref();
-    } else {
-      child.kill("SIGTERM");
-      if (escalate) setTimeout(() => child?.kill("SIGKILL"), 500).unref();
-    }
-  } catch {
-    try { child.kill("SIGKILL"); } catch { /* noop */ }
-  }
 }
 
 function listen(server: Server, transport: RpcTransport): Promise<RpcTransport> {

@@ -1,3 +1,11 @@
+import { SessionExecutionManager, type SessionExecutionOptions } from "../sandbox/SessionExecutionManager.js";
+import { FileSessionExecutionIdentityStore } from "../sandbox/SessionExecutionIdentityStore.js";
+import { createSessionMcpRuntime, createSessionLspService } from "../sandbox/SessionExecutionServices.js";
+import { createLspTool } from "../tool/builtin/lsp.js";
+import { createRemoteCheckpointWorkspace } from "../sandbox/openshell/RemoteCheckpointWorkspace.js";
+import type { CheckpointStore } from "../session/checkpoints/WorkspaceCheckpoints.js";
+import { createSessionExecutionTools } from "../sandbox/SessionExecutionTools.js";
+import type { SessionExecutionHandle } from "../sandbox/SessionExecutionProvider.js";
 import { generateCronTaskDetails } from "../cron/runtime/CronTaskDetails.js";
 import type { CreateCronRuntimeOptions } from "../cron/runtime/CronRuntime.js";
 import { VideoStore } from "../tool/builtin/videos/VideoStore.js";
@@ -126,6 +134,8 @@ import type { SessionModelSelection } from "../gateway/protocol/types.js";
 import { listCommands } from "../gateway/dialog/commands.js";
 
 export type CreateLocalGatewayOptions = {
+  /** Trusted host composition, never turn input. */
+  sessionExecution?: SessionExecutionOptions;
   projectRoot?: string;
   pilotHome?: string;
   /** Read-only skills shipped with this PilotDeck build. Auto-discovered when omitted. */
@@ -176,6 +186,7 @@ export type SubsystemUpdate = {
 };
 
 export type CreateLocalGatewayResult = {
+  disposeExecution: () => Promise<void>;
   generateTaskDetails: NonNullable<CreateCronRuntimeOptions["generateTaskDetails"]>;
   gateway: Gateway;
   configStore: PilotConfigStore;
@@ -270,6 +281,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   });
   const fallbackProjectRoot = options.fallbackProjectRoot ?? projectRoot;
   registry = new ProjectRuntimeRegistry({
+    sessionExecution: options.sessionExecution,
     fallbackProjectRoot,
     pilotHome,
     builtinSkillsRoot,
@@ -415,93 +427,97 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     async manageCheckpoints(input) {
       if (!input.sessionKey?.trim() || !["list", "diff", "preview", "restore", "undo", "git", "filesystem"].includes(input.action)) throw new CheckpointError("INVALID_ACTION", "A conversation and valid checkpoint action are required.");
       const projectKey = await dialogProjects.resolveProjectKey(input.projectKey);
-      const store = await getCheckpointStore(projectKey, pilotHome);
-      if (input.action === "filesystem") return runWorkspaceFileOperation(projectKey, pilotHome, input.fileOperation);
-      if (input.action === "list" || input.action === "diff") {
-        if (!store.busy && !router.hasActiveTurn(input.sessionKey)) {
-          const release = await store.acquire();
-          try { await store.recoverInterrupted(input.sessionKey); } finally { release(); }
-        }
-        const storage = createAgentProjectSessionStorage({ projectRoot: projectKey, pilotHome, sessionId: input.sessionKey, now });
-        const { entries } = await readTranscript(storage.transcriptPath);
-        const activeTurns = new Set(activeTranscriptEntries(entries).filter(entry => entry.type === "accepted_input").map(entry => entry.turnId));
-        if (input.action === "diff") return store.diff(input.sessionKey, input.checkpointId ?? "", input.filePath ?? "", input.scope, activeTurns);
-        const checkpoints = await store.list(input.sessionKey);
-        const latest = checkpoints.filter(item => item.phase === "after").at(-1);
-        const sessionChanges = latest ? await store.selectChanges(latest, "session", activeTurns) : [];
-        return {
-          checkpoints: checkpoints.map(checkpoint => ({ ...store.summary(checkpoint), activeBranch: activeTurns.has(checkpoint.turnId) })),
-          sessionChanges: latest ? store.summary({ ...latest, changes: sessionChanges }).changes : [],
-          sessionRevision: createHash("sha256").update(JSON.stringify(sessionChanges)).digest("hex"),
-          operations: (await store.operations(input.sessionKey)).map(({ id, status, applied, skipped, createdAt, mode, checkpointId, undoOf }) => ({ id, status, applied, skipped, createdAt, mode, checkpointId, undoOf })),
-          busy: store.busy, busyReason: store.busyReason,
-        };
+      if (options.sessionExecution && (input.action === "git" || input.action === "filesystem")) {
+        throw new CheckpointError("UNSUPPORTED", "Sandbox repository and filesystem management are unsupported.");
       }
-      const requestedMode = input.mode ?? (input.action === "restore" && input.planId ? (await store.readPlan(input.sessionKey, input.planId)).mode
-        : input.action === "undo" ? (await store.operations(input.sessionKey)).find(item => item.id === input.operationId)?.mode : undefined);
-      const conversationOnly = requestedMode === "conversation";
-      if ((!conversationOnly && store.busy) || (input.action !== "git" && router.hasActiveTurn(input.sessionKey))) throw new CheckpointError("WORKSPACE_BUSY", store.busyReason ?? "The conversation is running. Stop this turn before restoring its history.");
-      if (input.action === "git") {
-        const root = input.repositoryOperation?.operation === "init" ? projectKey : await repositoryRoot(projectKey);
-        const repositoryStore = await getCheckpointStore(root, pilotHome);
-        if (repositoryStore.busy) throw new CheckpointError("WORKSPACE_BUSY", "The repository is being modified. Stop active turns and background tasks before operating Git.");
-        return repositoryStore.withExclusive(async () => {
-          const common = input.repositoryOperation?.operation === "init" ? undefined : await repositoryCommonDirectory(root);
-          const release = common ? await acquireWorkspaceOperation(common, { owner: operationContext.getStore()?.owner }) : () => {};
-          const action = input.repositoryOperation;
-          const invalidates = action?.operation === "checkout" || (action?.operation === "legacy" && ["checkout", "create-branch", "pull", "discard", "delete-untracked"].includes(action.legacyAction ?? ""));
-          try { return await runRepositoryOperation(projectKey, action!); }
-          finally { try { if (invalidates) await repositoryStore.invalidateWorkspace(); } finally { release(); } }
-        });
-      }
-      const runId = `checkpoint:${randomUUID()}`;
-      if (!router.beginTurn(input.sessionKey, runId)) throw new CheckpointError("WORKSPACE_BUSY", "The conversation is busy.");
-      const perform = async () => {
-        await router.close(input.sessionKey);
-        const storage = createAgentProjectSessionStorage({ projectRoot: projectKey, pilotHome, sessionId: input.sessionKey, now });
-        const { entries, diagnostics } = await readTranscript(storage.transcriptPath);
-        if (diagnostics.some(item => item.severity === "error")) throw new CheckpointError("TRANSCRIPT_UNAVAILABLE", "Conversation history cannot be read safely.");
-        const activeEntries = activeTranscriptEntries(entries);
-        const activeTurns = new Set(activeEntries.filter(entry => entry.type === "accepted_input").map(entry => entry.turnId));
-        const messages = replayTranscriptEntries(entries).messages;
-        if (input.action === "preview") {
-          const checkpoint = await store.readCheckpoint(input.checkpointId ?? "", input.sessionKey);
-          if (input.scope === "since" && !activeTurns.has(checkpoint.turnId)) throw new CheckpointError("CONTEXT_UNAVAILABLE", "This turn is on a previous conversation branch. Review and restore this turn individually.");
-          const first = input.scope === "session" ? (await store.list(input.sessionKey)).find(item => item.phase === "before" && activeTurns.has(item.turnId)) : checkpoint;
-          const cutoff = activeEntries.findIndex(entry => entry.type === "accepted_input" && entry.turnId === first?.turnId);
-          if (input.mode !== "files" && input.mode !== undefined && cutoff < 0) throw new CheckpointError("CONTEXT_UNAVAILABLE", "This turn is not on the active conversation branch.");
-          return store.preview(input.sessionKey, checkpoint.id, input.scope, input.mode, {
-            contextBeforeHash: await store.putObject(Buffer.from(JSON.stringify(messages))),
-            visibleBeforeSequences: activeEntries.map(entry => entry.sequence),
-            visibleSequences: (cutoff < 0 ? activeEntries : activeEntries.slice(0, cutoff)).map(entry => entry.sequence),
-          }, activeTurns);
+      return registry.withCheckpointStore(projectKey, input.sessionKey, async store => {
+        if (input.action === "filesystem") return runWorkspaceFileOperation(projectKey, pilotHome, input.fileOperation);
+        if (input.action === "list" || input.action === "diff") {
+          if (!store.busy && !router.hasActiveTurn(input.sessionKey)) {
+            const release = await store.acquire();
+            try { await store.recoverInterrupted(input.sessionKey); } finally { release(); }
+          }
+          const storage = createAgentProjectSessionStorage({ projectRoot: projectKey, pilotHome, sessionId: input.sessionKey, now });
+          const { entries } = await readTranscript(storage.transcriptPath);
+          const activeTurns = new Set(activeTranscriptEntries(entries).filter(entry => entry.type === "accepted_input").map(entry => entry.turnId));
+          if (input.action === "diff") return store.diff(input.sessionKey, input.checkpointId ?? "", input.filePath ?? "", input.scope, activeTurns);
+          const checkpoints = await store.list(input.sessionKey);
+          const latest = checkpoints.filter(item => item.phase === "after").at(-1);
+          const sessionChanges = latest ? await store.selectChanges(latest, "session", activeTurns) : [];
+          return {
+            checkpoints: checkpoints.map(checkpoint => ({ ...store.summary(checkpoint), activeBranch: activeTurns.has(checkpoint.turnId) })),
+            sessionChanges: latest ? store.summary({ ...latest, changes: sessionChanges }).changes : [],
+            sessionRevision: createHash("sha256").update(JSON.stringify(sessionChanges)).digest("hex"),
+            operations: (await store.operations(input.sessionKey)).map(({ id, status, applied, skipped, createdAt, mode, checkpointId, undoOf }) => ({ id, status, applied, skipped, createdAt, mode, checkpointId, undoOf })),
+            busy: store.busy, busyReason: store.busyReason,
+          };
         }
-        if (input.action === "undo") {
-          const boundaryIndex = activeEntries.findIndex(entry => entry.type === "control_boundary" && entry.boundary.kind === "restore" && entry.boundary.operationId === input.operationId);
-          const laterTurn = boundaryIndex < 0 || activeEntries.slice(boundaryIndex + 1).some(entry => entry.type === "accepted_input");
-          return store.undoPreview(input.sessionKey, input.operationId ?? "", {
-            contextBeforeHash: await store.putObject(Buffer.from(JSON.stringify(messages))), visibleBeforeSequences: activeEntries.map(entry => entry.sequence),
-            ...(laterTurn ? { mode: "files" } : {}),
+        const requestedMode = input.mode ?? (input.action === "restore" && input.planId ? (await store.readPlan(input.sessionKey, input.planId)).mode
+          : input.action === "undo" ? (await store.operations(input.sessionKey)).find(item => item.id === input.operationId)?.mode : undefined);
+        const conversationOnly = requestedMode === "conversation";
+        if ((!conversationOnly && store.busy) || (input.action !== "git" && router.hasActiveTurn(input.sessionKey))) throw new CheckpointError("WORKSPACE_BUSY", store.busyReason ?? "The conversation is running. Stop this turn before restoring its history.");
+        if (input.action === "git") {
+          const root = input.repositoryOperation?.operation === "init" ? projectKey : await repositoryRoot(projectKey);
+          const repositoryStore = await getCheckpointStore(root, pilotHome);
+          if (repositoryStore.busy) throw new CheckpointError("WORKSPACE_BUSY", "The repository is being modified. Stop active turns and background tasks before operating Git.");
+          return repositoryStore.withExclusive(async () => {
+            const common = input.repositoryOperation?.operation === "init" ? undefined : await repositoryCommonDirectory(root);
+            const release = common ? await acquireWorkspaceOperation(common, { owner: operationContext.getStore()?.owner }) : () => {};
+            const action = input.repositoryOperation;
+            const invalidates = action?.operation === "checkout" || (action?.operation === "legacy" && ["checkout", "create-branch", "pull", "discard", "delete-untracked"].includes(action.legacyAction ?? ""));
+            try { return await runRepositoryOperation(projectKey, action!); }
+            finally { try { if (invalidates) await repositoryStore.invalidateWorkspace(); } finally { release(); } }
           });
         }
-        const plan = await store.readPlan(input.sessionKey, input.planId ?? "");
-        if (plan.mode !== "files" && plan.contextBeforeHash !== await store.putObject(Buffer.from(JSON.stringify(messages)))) throw new CheckpointError("STALE_PLAN", "The conversation changed after the preview. Review the restore again.");
-        const operation = await store.restore(input.sessionKey, input.planId ?? "", input.paths);
-        if (!entries.some(entry => entry.type === "control_boundary" && entry.boundary.kind === "restore" && entry.boundary.operationId === operation.id)) {
-          const last = entries.at(-1);
-          storage.transcript.restoreState(last?.sequence ?? 0, last?.entryId ?? null);
-          const restored = operation.mode === "files" ? messages : JSON.parse((await store.readObject(operation.contextHash!)).toString("utf8")) as import("../model/index.js").CanonicalMessage[];
-          restored.push({ role: "user", content: [{ type: "text", text: `The user restored local files. Restored paths: ${operation.applied.join(", ") || "none"}. Preserved or conflicting paths: ${operation.skipped.join(", ") || "none"}. Re-read affected files before continuing; the current filesystem is authoritative.` }], metadata: { synthetic: true, purpose: "file-restoration" } });
-          await storage.transcript.recordControlBoundary(input.sessionKey, runId, { kind: "restore", operationId: operation.id, snapshot: { version: 1, messages: restored }, visibleSequences: operation.mode === "files" ? activeEntries.map(entry => entry.sequence) : operation.visibleSequences ?? [] });
-          await storage.transcript.recordAgentStatusMessage(input.sessionKey, runId, { event: "files_restored", kind: "status", text: operation.mode === "conversation" ? "对话已回退，文件保持不变" : `已恢复 ${operation.applied.length} 个文件，保留 ${operation.skipped.length} 个文件`, detail: { operationId: operation.id, files: operation.applied, skipped: operation.skipped } });
-        }
-        return operation;
-      };
-      try {
-        if (!conversationOnly) return await store.withExclusive(perform);
-        const unpin = await store.pin();
-        try { return await perform(); } finally { unpin(); }
-      } finally { router.endTurn(input.sessionKey, runId); }
+        const runId = `checkpoint:${randomUUID()}`;
+        if (!router.beginTurn(input.sessionKey, runId)) throw new CheckpointError("WORKSPACE_BUSY", "The conversation is busy.");
+        const perform = async () => {
+          await router.close(input.sessionKey);
+          const storage = createAgentProjectSessionStorage({ projectRoot: projectKey, pilotHome, sessionId: input.sessionKey, now });
+          const { entries, diagnostics } = await readTranscript(storage.transcriptPath);
+          if (diagnostics.some(item => item.severity === "error")) throw new CheckpointError("TRANSCRIPT_UNAVAILABLE", "Conversation history cannot be read safely.");
+          const activeEntries = activeTranscriptEntries(entries);
+          const activeTurns = new Set(activeEntries.filter(entry => entry.type === "accepted_input").map(entry => entry.turnId));
+          const messages = replayTranscriptEntries(entries).messages;
+          if (input.action === "preview") {
+            const checkpoint = await store.readCheckpoint(input.checkpointId ?? "", input.sessionKey);
+            if (input.scope === "since" && !activeTurns.has(checkpoint.turnId)) throw new CheckpointError("CONTEXT_UNAVAILABLE", "This turn is on a previous conversation branch. Review and restore this turn individually.");
+            const first = input.scope === "session" ? (await store.list(input.sessionKey)).find(item => item.phase === "before" && activeTurns.has(item.turnId)) : checkpoint;
+            const cutoff = activeEntries.findIndex(entry => entry.type === "accepted_input" && entry.turnId === first?.turnId);
+            if (input.mode !== "files" && input.mode !== undefined && cutoff < 0) throw new CheckpointError("CONTEXT_UNAVAILABLE", "This turn is not on the active conversation branch.");
+            return store.preview(input.sessionKey, checkpoint.id, input.scope, input.mode, {
+              contextBeforeHash: await store.putObject(Buffer.from(JSON.stringify(messages))),
+              visibleBeforeSequences: activeEntries.map(entry => entry.sequence),
+              visibleSequences: (cutoff < 0 ? activeEntries : activeEntries.slice(0, cutoff)).map(entry => entry.sequence),
+            }, activeTurns);
+          }
+          if (input.action === "undo") {
+            const boundaryIndex = activeEntries.findIndex(entry => entry.type === "control_boundary" && entry.boundary.kind === "restore" && entry.boundary.operationId === input.operationId);
+            const laterTurn = boundaryIndex < 0 || activeEntries.slice(boundaryIndex + 1).some(entry => entry.type === "accepted_input");
+            return store.undoPreview(input.sessionKey, input.operationId ?? "", {
+              contextBeforeHash: await store.putObject(Buffer.from(JSON.stringify(messages))), visibleBeforeSequences: activeEntries.map(entry => entry.sequence),
+              ...(laterTurn ? { mode: "files" } : {}),
+            });
+          }
+          const plan = await store.readPlan(input.sessionKey, input.planId ?? "");
+          if (plan.mode !== "files" && plan.contextBeforeHash !== await store.putObject(Buffer.from(JSON.stringify(messages)))) throw new CheckpointError("STALE_PLAN", "The conversation changed after the preview. Review the restore again.");
+          const operation = await store.restore(input.sessionKey, input.planId ?? "", input.paths);
+          if (!entries.some(entry => entry.type === "control_boundary" && entry.boundary.kind === "restore" && entry.boundary.operationId === operation.id)) {
+            const last = entries.at(-1);
+            storage.transcript.restoreState(last?.sequence ?? 0, last?.entryId ?? null);
+            const restored = operation.mode === "files" ? messages : JSON.parse((await store.readObject(operation.contextHash!)).toString("utf8")) as import("../model/index.js").CanonicalMessage[];
+            restored.push({ role: "user", content: [{ type: "text", text: `The user restored local files. Restored paths: ${operation.applied.join(", ") || "none"}. Preserved or conflicting paths: ${operation.skipped.join(", ") || "none"}. Re-read affected files before continuing; the current filesystem is authoritative.` }], metadata: { synthetic: true, purpose: "file-restoration" } });
+            await storage.transcript.recordControlBoundary(input.sessionKey, runId, { kind: "restore", operationId: operation.id, snapshot: { version: 1, messages: restored }, visibleSequences: operation.mode === "files" ? activeEntries.map(entry => entry.sequence) : operation.visibleSequences ?? [] });
+            await storage.transcript.recordAgentStatusMessage(input.sessionKey, runId, { event: "files_restored", kind: "status", text: operation.mode === "conversation" ? "对话已回退，文件保持不变" : `已恢复 ${operation.applied.length} 个文件，保留 ${operation.skipped.length} 个文件`, detail: { operationId: operation.id, files: operation.applied, skipped: operation.skipped } });
+          }
+          return operation;
+        };
+        try {
+          if (!conversationOnly) return await store.withExclusive(perform);
+          const unpin = await store.pin();
+          try { return await perform(); } finally { unpin(); }
+        } finally { router.endTurn(input.sessionKey, runId); }
+      });
     },
     async commandsList(input) {
       const projectKey = await dialogProjects.resolveProjectKey(input.projectKey);
@@ -707,6 +723,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   // emit-sink (B1).
   registry.setGateway(gateway);
   return {
+    disposeExecution: () => registry.disposeExecution(),
     gateway,
     configStore,
     registry,
@@ -759,6 +776,7 @@ function resolveBuiltinSkillsRoot(
 }
 
 type ProjectRuntimeRegistryOptions = {
+  sessionExecution?: SessionExecutionOptions;
   fallbackProjectRoot: string;
   pilotHome: string;
   builtinSkillsRoot?: string;
@@ -817,6 +835,25 @@ const DEFAULT_BROWSER_ACTION_TIMEOUT_MS = 30_000;
 const DEFAULT_BROWSER_NAVIGATION_TIMEOUT_MS = 90_000;
 
 class ProjectRuntimeRegistry {
+  private readonly sessionExecution: SessionExecutionManager | undefined;
+  private readonly executionHandles = new Map<string, SessionExecutionHandle>();
+  disposeExecution(): Promise<void> { return this.sessionExecution?.dispose() ?? Promise.resolve(); }
+
+  async withCheckpointStore<T>(projectRoot: string, sessionKey: string, task: (store: CheckpointStore) => Promise<T>): Promise<T> {
+    if (!this.sessionExecution) return task(await getCheckpointStore(projectRoot, this.options.pilotHome));
+    const existing = this.executionHandles.get(sessionKey);
+    let temporary: SessionExecutionHandle | undefined;
+    const acquire = async () => this.executionHandles.get(sessionKey)
+      ?? (temporary ??= await this.sessionExecution!.acquire({ projectRoot, sessionKey }));
+    const identity = existing ? undefined : await this.sessionExecution.readIdentity(sessionKey);
+    if (!existing && !identity) throw new CheckpointError("CHECKPOINT_MISMATCH", "No sandbox identity exists for this session.");
+    if (identity && identity.projectRoot !== projectRoot) throw new CheckpointError("CHECKPOINT_MISMATCH", "Sandbox belongs to another project.");
+    const root = existing?.hostWorkspaceRoot ?? resolve(this.options.sessionExecution!.storageRoot, identity!.sandboxKey, "workspace");
+    const remote = createRemoteCheckpointWorkspace(root!, acquire);
+    try { return await task(await getCheckpointStore(root!, this.options.pilotHome, remote)); }
+    finally { if (temporary) await this.sessionExecution.release(sessionKey); }
+  }
+
   private readonly retired = new Set<ProjectRuntime>();
   private readonly python: PythonRuntimeManager;
   private readonly runtimes = new Map<string, ProjectRuntime>();
@@ -857,6 +894,11 @@ class ProjectRuntimeRegistry {
   });
 
   constructor(private readonly options: ProjectRuntimeRegistryOptions) {
+    this.sessionExecution = options.sessionExecution ? new SessionExecutionManager({
+      ...options.sessionExecution,
+      identityStore: options.sessionExecution.identityStore
+        ?? new FileSessionExecutionIdentityStore(resolve(options.pilotHome, "execution-sessions")),
+    }) : undefined;
     this.python = new PythonRuntimeManager({ pilotHome: options.pilotHome, env: options.env,
       onError: error => console.warn('[pilotdeck] Bundled Python initialization failed:', error instanceof Error ? error.message : String(error)),
     });
@@ -1011,6 +1053,7 @@ class ProjectRuntimeRegistry {
 
   /** Force resource cleanup only when the owning Gateway is shutting down. */
   shutdown(): void {
+    void this.disposeExecution().catch(error => console.warn("[pilotdeck] Execution cleanup failed:", error));
     for (const runtime of this.retired) {
       runtime.mcpRuntime?.stop().catch(() => {});
       runtime.memoryService?.close();
@@ -1292,12 +1335,12 @@ class ProjectRuntimeRegistry {
     try {
       const resumed = await resumeAgentSession({
         sessionId: context.sessionKey,
-        config: this.createAgentConfig(prepared.runtime, context.sessionKey),
+        config: this.createAgentConfig(prepared.runtime, context.sessionKey, prepared.executionHandle),
         dependencies: prepared.baseDependencies,
         projectStorage: prepared.runtime.projectStorage,
         extendDependencies: prepared.extendDependencies,
         sessionTitleGenerator: prepared.sessionTitleGenerator,
-        collectFileArtifacts: this.shouldCollectFileArtifacts(prepared.runtime),
+        collectFileArtifacts: !prepared.executionHandle && this.shouldCollectFileArtifacts(prepared.runtime),
       });
       return resumed.session;
     } catch (error) {
@@ -1324,7 +1367,7 @@ class ProjectRuntimeRegistry {
       const extensionDependencies = prepared.extendDependencies(storage);
       const { session } = createAgentSessionWithStorage({
         sessionId: context.sessionKey,
-        config: this.createAgentConfig(prepared.runtime, context.sessionKey),
+        config: this.createAgentConfig(prepared.runtime, context.sessionKey, prepared.executionHandle),
         dependencies: mergeSessionDependencies(prepared.baseDependencies, extensionDependencies),
         storage,
         transcript: storage.transcript,
@@ -1332,7 +1375,7 @@ class ProjectRuntimeRegistry {
         seedState: previous.fileState,
         initialMetadata: previous.metadata,
         sessionTitleGenerator: prepared.sessionTitleGenerator,
-        collectFileArtifacts: this.shouldCollectFileArtifacts(prepared.runtime),
+        collectFileArtifacts: !prepared.executionHandle && this.shouldCollectFileArtifacts(prepared.runtime),
       });
       return session;
     } catch (error) {
@@ -1367,17 +1410,58 @@ class ProjectRuntimeRegistry {
 
   private async prepareLeasedSessionRuntime(context: GatewaySessionContext, runtime: ProjectRuntime, releaseSessionResources: () => void,
     ownResource: (dispose: () => void) => void) {
+    const executionHandle = await this.sessionExecution?.acquire({ projectRoot: runtime.projectRoot, sessionKey: context.sessionKey });
+    if (executionHandle) {
+      this.executionHandles.set(context.sessionKey, executionHandle);
+      ownResource(() => {
+        if (this.executionHandles.get(context.sessionKey) === executionHandle) this.executionHandles.delete(context.sessionKey);
+        void this.sessionExecution!.release(context.sessionKey).catch(error => console.warn("[pilotdeck] Session execution cleanup failed:", error));
+      });
+    }
     runtime.python ??= await this.python.resolve(runtime.snapshot.config.runtime?.python.enabled ?? true);
     await runtime.pluginRuntime.refresh();
-    await this.ensureMcpReady(runtime);
+    if (!executionHandle) await this.ensureMcpReady(runtime);
     const contributions = runtime.pluginRuntime.snapshotContributions();
 
     // -- per-session MCP runtime (e.g. browser-use) --------------------
     let sessionTools: ToolRegistry = runtime.tools;
     let sessionMcp: McpRuntime | undefined;
+    const remoteToolNames: string[] = [];
+    if (executionHandle) {
+      sessionTools = runtime.tools.clone();
+      // Every sandbox owns all its stdio servers, including project-level servers.
+      const raw = { ...runtime.pluginRuntime.mcpServers(),
+        ...loadMcpServerConfig(runtime.projectRoot, this.options.pilotHome).servers };
+      const parsed = parsePluginMcpServers(raw).servers;
+      const specs = parsed.filter(spec => spec.transport === "stdio").map(spec => spec.transport === "stdio"
+        ? { ...spec, cwd: executionHandle.hostWorkspaceRoot, perSession: false } : spec);
+      if (parsed.some(spec => spec.transport !== "stdio")) console.warn("[pilotdeck] Sandbox HTTP MCP is unsupported");
+      if (specs.length) {
+        sessionMcp = createSessionMcpRuntime(executionHandle, specs);
+        const owned = sessionMcp;
+        const stop = owned.stop.bind(owned);
+        const previousDispose = executionHandle.dispose.bind(executionHandle);
+        executionHandle.dispose = async () => { try { await stop(); } finally { await previousDispose(); } };
+        const statuses = await owned.start();
+        for (const status of statuses) if (status.status === "error") console.warn(`[pilotdeck] Sandbox MCP ${status.serverId}: ${status.error}`);
+        for (const tool of await createMcpToolDefinitionsFromRuntime(owned)) {
+          if (sessionTools.has(tool.name)) sessionTools.replace(tool); else sessionTools.register(tool);
+          remoteToolNames.push(tool.name);
+        }
+      }
+      const lspConfigs = runtime.pluginRuntime.lspServers();
+      if (Object.keys(lspConfigs).length) {
+        const lsp = createSessionLspService(executionHandle, lspConfigs);
+        const previousDispose = executionHandle.dispose.bind(executionHandle);
+        executionHandle.dispose = async () => { try { await lsp.dispose(); } finally { await previousDispose(); } };
+        const tool = createLspTool(lsp);
+        if (sessionTools.has(tool.name)) sessionTools.replace(tool); else sessionTools.register(tool);
+        remoteToolNames.push(tool.name);
+      }
+    }
     const perSpecs = runtime.perSessionServerSpecs;
     const maxInstances = runtime.snapshot.config.gateway?.maxPerSessionMcpInstances ?? 5;
-    if (perSpecs && perSpecs.length > 0 && (this.sessionMcpRuntimes.has(context.sessionKey) || this.sessionMcpRuntimes.size < maxInstances)) {
+    if (!executionHandle && perSpecs && perSpecs.length > 0 && (this.sessionMcpRuntimes.has(context.sessionKey) || this.sessionMcpRuntimes.size < maxInstances)) {
       this.evictSessionMcp(context.sessionKey);
       const patchedPerSpecs = perSpecs.map((spec) => {
         if (spec.transport === "stdio" && spec.id === "browser-use") {
@@ -1431,7 +1515,7 @@ class ProjectRuntimeRegistry {
           (err as Error).message,
         );
       }
-    } else if (perSpecs && perSpecs.length > 0) {
+    } else if (!executionHandle && perSpecs && perSpecs.length > 0) {
       // eslint-disable-next-line no-console
       console.warn(
         `[pilotdeck] Per-session MCP limit reached (${maxInstances}). ` +
@@ -1468,15 +1552,19 @@ class ProjectRuntimeRegistry {
       }
     }
 
-    const availability = await filterAvailableTools(sessionTools, {
+    if (executionHandle) sessionTools = createSessionExecutionTools(sessionTools, executionHandle, this.options.sessionExecution?.hostTools, remoteToolNames);
+    const availability = executionHandle ? { registry: sessionTools, unavailable: [] } : await filterAvailableTools(sessionTools, {
       cwd: runtime.projectRoot,
       env: runtime.python.env,
     });
     sessionTools = availability.registry;
     runtime.unavailableTools = availability.unavailable;
     const excludedTools = new Set(override?.excludeTools ?? []);
-    const catalog = createMcpToolCatalogRefresher([runtime.mcpRuntime, sessionMcp].filter((mcp): mcp is McpRuntime => mcp !== undefined),
-      tool => !excludedTools.has(tool.name) && !(tool.aliases ?? []).some(alias => excludedTools.has(alias))
+    const catalog = createMcpToolCatalogRefresher([executionHandle ? undefined : runtime.mcpRuntime, sessionMcp].filter((mcp): mcp is McpRuntime => mcp !== undefined),
+      tool => (!executionHandle || [tool.name, ...tool.aliases ?? []].some(name =>
+        !executionHandle.toolPolicy?.allow || executionHandle.toolPolicy.allow.includes(name)))
+        && (!executionHandle || ![tool.name, ...tool.aliases ?? []].some(name => executionHandle.toolPolicy?.deny?.includes(name)))
+        && !excludedTools.has(tool.name) && !(tool.aliases ?? []).some(alias => excludedTools.has(alias))
         && !/^mcp__pilotdeck-computer-use__(check_for_update|install_extension|install_ffmpeg|set_config|get_config|replay_trajectory)$/.test(tool.name));
     ownResource(() => catalog.dispose());
 
@@ -1666,7 +1754,10 @@ class ProjectRuntimeRegistry {
         maxContextTokens: runtime.snapshot.config.agent.maxContextTokens ?? caps.maxContextTokens,
         now,
       });
-      const fileHistory = this.shouldCollectFileArtifacts(runtime)
+      const fileHistory = executionHandle
+        ? new WorkspaceCheckpoints(executionHandle.hostWorkspaceRoot!, this.options.pilotHome,
+          createRemoteCheckpointWorkspace(executionHandle.hostWorkspaceRoot!, async () => executionHandle))
+        : this.shouldCollectFileArtifacts(runtime)
         ? new WorkspaceCheckpoints(this.createAgentConfig(runtime, context.sessionKey).cwd, this.options.pilotHome)
         : undefined;
       const gw = this.gateway;
@@ -1743,6 +1834,7 @@ class ProjectRuntimeRegistry {
     };
     return {
       runtime,
+      executionHandle,
       baseDependencies,
       sessionTitleGenerator,
       extendDependencies,
@@ -1771,11 +1863,12 @@ class ProjectRuntimeRegistry {
   private createAgentConfig(
     runtime: ProjectRuntime,
     sessionKey: string,
+    executionHandle = this.executionHandles.get(sessionKey),
   ): CreateAgentSessionOptions["config"] {
     const agent = runtime.snapshot.config.agent;
     const override = this._sessionOverrides?.get(sessionKey);
     const permissionMode = override?.permissionMode ?? this.options.permissionMode;
-    const cwd = override?.cwd ?? runtime.projectRoot;
+    const cwd = executionHandle?.hostWorkspaceRoot ?? override?.cwd ?? runtime.projectRoot;
     // Hand `PermissionContext` the same live rule-set reference the
     // gateway permission hook owns (see `getLiveRuleSet`). With this
     // shared reference, an "allow + remember" decision pushed by the
@@ -1837,7 +1930,7 @@ class ProjectRuntimeRegistry {
     }
     return {
       provider: agent.model.provider,
-      env: runtime.python?.env,
+      env: executionHandle ? {} : runtime.python?.env,
       pythonRuntime: runtime.python?.status,
       model: agent.model.model,
       modelMultimodal,
@@ -1855,7 +1948,7 @@ class ProjectRuntimeRegistry {
         mode: permissionMode,
         canPrompt: override?.canPrompt ?? true,
         bypassAvailable: override?.bypassAvailable ?? true,
-        additionalWorkingDirectories: this.options.additionalWorkingDirectories,
+        additionalWorkingDirectories: executionHandle ? [...executionHandle.additionalWorkingDirectories ?? []] : this.options.additionalWorkingDirectories,
         rules: {
           allow: liveRuleSet.allow,
           deny: liveRuleSet.deny,

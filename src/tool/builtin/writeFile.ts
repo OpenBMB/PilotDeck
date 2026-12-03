@@ -1,10 +1,11 @@
+import { createNodeFsPort } from "../execution-world/NodeFsPort.js";
+import type { SubprocessPort } from "../execution-world/SubprocessPort.js";
+import type { FsPort } from "../execution-world/FsPort.js";
 import { withFileMutation } from "./filesystem/coordinateMutation.js";
-import { stat } from "node:fs/promises";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
-import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
+import { resolveProviderWorkspacePath } from "./filesystem/pathSafety.js";
 import { checkFilesystemWritePermission } from "./filesystem/writePermissions.js";
-import { writeTextFile } from "./filesystem/writeTextFile.js";
 import {
   buildStructuredPatch,
   buildUnifiedDiff,
@@ -35,7 +36,8 @@ export type WriteFileOutput = {
   };
 };
 
-export function createWriteFileTool(): PilotDeckToolDefinition<WriteFileInput, WriteFileOutput> {
+export function createWriteFileTool(options: { fs?: FsPort; subprocess?: Pick<SubprocessPort, "executeFile">; cwd?: string } = {}): PilotDeckToolDefinition<WriteFileInput, WriteFileOutput> {
+  const fs = options.fs ?? createNodeFsPort();
   return {
     name: "write_file",
     aliases: ["Write"],
@@ -108,9 +110,9 @@ export function createWriteFileTool(): PilotDeckToolDefinition<WriteFileInput, W
     isConcurrencySafe: () => false,
     isDestructive: () => true,
     checkPermissions: async (input, context) =>
-      checkFilesystemWritePermission("write_file", input.file_path, context),
+      fs.remote ? { type: "passthrough" } : checkFilesystemWritePermission("write_file", input.file_path, context),
     validateInput: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.file_path, context, {
+      const resolved = await resolveProviderWorkspacePath(input.file_path, context, fs, {
         forWrite: true,
         allowOutsideWorkspace: true,
       });
@@ -126,7 +128,7 @@ export function createWriteFileTool(): PilotDeckToolDefinition<WriteFileInput, W
       }
 
       try {
-        await validateWriteSnapshotFresh(context, resolved.absolutePath);
+        await validateWriteSnapshotFresh(context, resolved.absolutePath, fs);
       } catch (error) {
         const normalized = error instanceof PilotDeckToolRuntimeError ? error.message : String(error);
         if (normalized === "File has not been read yet. Read it first before writing to it."
@@ -146,7 +148,7 @@ export function createWriteFileTool(): PilotDeckToolDefinition<WriteFileInput, W
       return { ok: true, input };
     },
     execute: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.file_path, context, {
+      const resolved = await resolveProviderWorkspacePath(input.file_path, context, fs, {
         forWrite: true,
         allowOutsideWorkspace: context.currentPermissionDecision?.type === "allow",
       });
@@ -155,7 +157,7 @@ export function createWriteFileTool(): PilotDeckToolDefinition<WriteFileInput, W
       }
 
       return withFileMutation(context, resolved.absolutePath, async () => {
-        const freshness = await ensureWriteSnapshotFresh(context, resolved.absolutePath);
+        const freshness = await ensureWriteSnapshotFresh(context, resolved.absolutePath, fs);
         if (context.fileHistory) {
           await context.fileHistory.trackEdit(
             resolved.absolutePath,
@@ -163,9 +165,9 @@ export function createWriteFileTool(): PilotDeckToolDefinition<WriteFileInput, W
           );
         }
 
-        const action = await writeTextFile(resolved.absolutePath, input.content, { allowOverwrite: freshness.exists });
+        const { action } = await fs.writeText(resolved.absolutePath, input.content, { allowOverwrite: freshness.exists });
         await context.fileHistory?.recordEdit?.(resolved.absolutePath, context.messageId ?? context.turnId, input.content);
-        const fileStat = await stat(resolved.absolutePath);
+        const fileStat = await fs.stat(resolved.absolutePath);
         invalidateReadFileState(context, resolved.absolutePath);
         await recordWriteSnapshot(context, resolved.absolutePath, input.content, Math.floor(fileStat.mtimeMs));
 
@@ -192,7 +194,7 @@ export function createWriteFileTool(): PilotDeckToolDefinition<WriteFileInput, W
         await context.fileUpdateNotifier?.didSave?.(update);
 
         const successText = `${type === "create" ? "Created" : "Overwrote"} ${resolved.relativePath}.`;
-        const syntaxDiagnostics = await formatSyntaxDiagnostics(resolved.relativePath, input.content);
+        const syntaxDiagnostics = await formatSyntaxDiagnostics(resolved.relativePath, input.content, { subprocess: options.subprocess, cwd: options.cwd });
 
         return {
           content: [{

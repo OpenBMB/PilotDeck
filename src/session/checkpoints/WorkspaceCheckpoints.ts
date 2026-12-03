@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
 import type { CanonicalMessage } from "../../model/index.js";
+import type { CheckpointWorkspace } from "./CheckpointWorkspace.js";
 import { getPilotProjectChatDir } from "../../pilot/paths.js";
 import { buildStructuredPatch } from "../../tool/builtin/filesystem/structuredPatch.js";
 import { resolveRealWritePath } from "../../tool/builtin/filesystem/pathSafety.js";
@@ -36,7 +37,11 @@ export class CheckpointError extends Error {
   constructor(public readonly code: string, message: string) { super(message); }
 }
 
-export async function getCheckpointStore(workspace: string, pilotHome: string): Promise<CheckpointStore> {
+export async function getCheckpointStore(workspace: string, pilotHome: string, remote?: CheckpointWorkspace): Promise<CheckpointStore> {
+  if (remote) {
+    const root = path.resolve(workspace);
+    return new CheckpointStore(root, path.join(path.resolve(pilotHome), "checkpoints", digest(Buffer.from(root)).slice(0, 24)), remote);
+  }
   const root = canonicalPath(await fs.realpath(workspace));
   const key = `${path.resolve(pilotHome)}\0${root}`;
   let pending = stores.get(key);
@@ -60,7 +65,9 @@ export async function getCheckpointStore(workspace: string, pilotHome: string): 
 
 /** Immutable objects and manifests. Directory leases protect mutations, never agent turns. */
 export class CheckpointStore {
-  constructor(public readonly workspace: string, public readonly directory: string) { this.workspace = canonicalPath(workspace); }
+  constructor(public readonly workspace: string, public readonly directory: string, readonly remote?: CheckpointWorkspace) {
+    this.workspace = remote ? path.resolve(workspace) : canonicalPath(workspace);
+  }
 
   get busy(): boolean { return workspaceOperationState(this.workspace).busy; }
   get busyReason(): string | undefined { return workspaceOperationState(this.workspace).reason; }
@@ -80,7 +87,7 @@ export class CheckpointStore {
     try { return await operationContext.run({ owner }, task); } finally { unpin(); release(); }
   }
   private headPath(relative: string): string {
-    return path.join(path.dirname(this.directory), "file-heads", `${digest(Buffer.from(canonicalPath(path.join(this.workspace, relative))))}.json`);
+    return path.join(path.dirname(this.directory), "file-heads", `${digest(Buffer.from(this.remote ? path.resolve(this.workspace, relative) : canonicalPath(path.join(this.workspace, relative))))}.json`);
   }
   async revision(relative: string): Promise<string> {
     try { return (JSON.parse(await fs.readFile(this.headPath(relative), "utf8")) as { revision: string }).revision; }
@@ -152,6 +159,7 @@ export class CheckpointStore {
   /** Resolve spelling through the filesystem, without following a file symlink. */
   async normalizeFilePath(relative: string): Promise<string> {
     const target = await this.resolveFile(relative);
+    if (this.remote) return path.relative(this.workspace, target).split(path.sep).join("/");
     const info = await fs.lstat(target).catch(error => { if (hasCode(error, "ENOENT")) return undefined; throw error; });
     const actual = info?.isSymbolicLink() ? target : canonicalPath(target);
     const normalized = path.relative(this.workspace, actual).split(path.sep).join("/");
@@ -193,6 +201,7 @@ export class CheckpointStore {
     }
     const target = path.resolve(this.workspace, relative);
     if (!inside(this.workspace, target) || relative.split(/[\\/]/).includes(".git")) throw new CheckpointError("INVALID_PATH", "Path is outside the protected directory.");
+    if (this.remote) return this.remote.resolve(relative);
     let parent = path.dirname(target);
     while (parent !== this.workspace) {
       try {
@@ -206,6 +215,15 @@ export class CheckpointStore {
     return target;
   }
   async captureFile(relative: string, save = true): Promise<FileVersion> {
+    if (this.remote) {
+      const result = await this.remote.capture(relative);
+      if (save && result.version.kind === "file") {
+        if (!result.content) throw new CheckpointError("INVALID_OBJECT", "Remote checkpoint omitted file content");
+        const hash = await this.putObject(Buffer.from(result.content));
+        return { ...result.version, hash };
+      }
+      return result.version;
+    }
     const target = await this.resolveFile(relative);
     for (let attempt = 0; attempt < 3; attempt++) {
       let before;
@@ -242,7 +260,11 @@ export class CheckpointStore {
     const files: Record<string, FileVersion> = {};
     let bytes = 0;
     const walk = async (directory: string): Promise<void> => {
-      const entries = await fs.readdir(directory, { withFileTypes: true });
+      const entries = this.remote
+        ? (await this.remote.entries(path.relative(this.workspace, directory))).map(entry => ({
+          name: entry.name, isDirectory: () => entry.directory,
+        }))
+        : await fs.readdir(directory, { withFileTypes: true });
       for (const entry of entries) {
         const target = path.join(directory, entry.name), relative = path.relative(this.workspace, target).split(path.sep).join("/");
         if (entry.name === ".git") continue; // Worktrees use a .git file instead of a directory.
@@ -255,6 +277,10 @@ export class CheckpointStore {
         }
         if (entry.name.startsWith(".pilotdeck-restore-")) continue;
         if (bytes >= MAX_WORKSPACE_BYTES) {
+          if (this.remote) {
+            files[relative] = { kind: "unprotected", reason: "Workspace exceeds the checkpoint budget." };
+            continue;
+          }
           const info = await fs.lstat(target);
           files[relative] = { kind: "unprotected", reason: "Workspace exceeds the 256 MB checkpoint budget.", fingerprint: digest(Buffer.from(JSON.stringify([info.dev, info.ino, info.mode, info.size, info.mtimeMs, info.ctimeMs]))) }; continue;
         }
@@ -462,6 +488,10 @@ export class CheckpointStore {
   }
   private async applyFile(relative: string, version: FileVersion): Promise<void> {
     if (version.kind === "unprotected") throw new CheckpointError("UNPROTECTED", "Cannot restore an unprotected file.");
+    if (this.remote) {
+      await this.remote.apply(relative, version, version.kind === "file" ? await this.readObject(version.hash) : undefined);
+      return;
+    }
     const target = await this.resolveFile(relative);
     if (version.kind === "absent") { await fs.unlink(target).catch(error => { if (!hasCode(error, "ENOENT")) throw error; }); return; }
     const content = await this.readObject(version.hash);
@@ -618,7 +648,7 @@ type CommandFrame = {
 /** Session-owned journals; only actual mutations acquire filesystem leases. */
 export class WorkspaceCheckpoints {
   private active?: ActiveHistory;
-  constructor(private readonly workspace: string, private readonly pilotHome: string) {}
+  constructor(private readonly workspace: string, private readonly pilotHome: string, private readonly remote?: CheckpointWorkspace) {}
   private frame(): CommandFrame | undefined {
     const frame = operationContext.getStore()?.command as CommandFrame | undefined;
     return frame?.history === this ? frame : undefined;
@@ -630,7 +660,7 @@ export class WorkspaceCheckpoints {
   }
   async beginTurn(sessionId: string, turnId: string, messages: CanonicalMessage[], signal?: AbortSignal): Promise<void> {
     if (signal?.aborted) throw new CheckpointError("ABORTED", "Turn stopped before its checkpoint was captured.");
-    const store = await getCheckpointStore(this.workspace, this.pilotHome);
+    const store = await getCheckpointStore(this.workspace, this.pilotHome, this.remote);
     const releaseTurn = registerWorkspaceTurn(store.workspace, sessionId, turnId);
     const unpin = await store.pin();
     try {
@@ -643,7 +673,7 @@ export class WorkspaceCheckpoints {
   }
   async runEdit<T>(filePath: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     const owner = operationContext.getStore()?.owner ?? {};
-    const release = await acquireWorkspaceOperation(resolveRealWritePath(filePath) ?? filePath, { kind: "file", owner, signal, label: "正在写入项目文件" });
+    const release = await acquireWorkspaceOperation(this.remote ? filePath : resolveRealWritePath(filePath) ?? filePath, { kind: "file", owner, signal, label: "正在写入项目文件" });
     try { return await operationContext.run({ ...operationContext.getStore(), owner }, task); }
     catch (error) {
       // A failed tool may have written bytes before its journal commit failed.
@@ -766,7 +796,7 @@ export class WorkspaceCheckpoints {
   }
   private async relativePath(filePath: string, active = this.current()): Promise<string | undefined> {
     if (!active) return;
-    const target = resolveRealWritePath(filePath) ?? path.resolve(filePath), root = active.store.workspace, alias = path.resolve(this.workspace);
+    const target = this.remote ? path.resolve(filePath) : resolveRealWritePath(filePath) ?? path.resolve(filePath), root = active.store.workspace, alias = path.resolve(this.workspace);
     const base = inside(root, target) ? root : inside(alias, target) ? alias : undefined;
     return base ? active.store.normalizeFilePath(path.relative(base, target).split(path.sep).join("/")) : undefined;
   }

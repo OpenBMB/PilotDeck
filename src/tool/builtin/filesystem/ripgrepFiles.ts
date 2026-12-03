@@ -1,5 +1,8 @@
-import { statSync } from "node:fs";
+import { logCatch } from "../../catchLogging.js";
 import path from "node:path";
+import { createNodeFsPort } from "../../execution-world/NodeFsPort.js";
+import type { FsPort } from "../../execution-world/FsPort.js";
+import type { SubprocessPort } from "../../execution-world/SubprocessPort.js";
 import {
   isIgnoredPath,
   normalizeRelativePath,
@@ -16,6 +19,8 @@ export type RipgrepFilesInput = {
   limit?: number;
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
+  fs?: Pick<FsPort, "stat" | "statMany">;
+  subprocess?: Pick<SubprocessPort, "executeFile" | "supportsFileMtimeSort">;
 };
 
 export type RipgrepFilesResult = {
@@ -24,7 +29,11 @@ export type RipgrepFilesResult = {
   truncated: boolean;
 };
 
-export function normalizeRipgrepGlobPattern(pattern: string, cwd?: string): string {
+export async function normalizeRipgrepGlobPattern(
+  pattern: string,
+  cwd: string | undefined,
+  fs: Pick<FsPort, "stat"> = createNodeFsPort(),
+): Promise<string> {
   let normalized = "";
   for (let index = 0; index < pattern.length; index += 1) {
     const char = pattern[index];
@@ -33,7 +42,7 @@ export function normalizeRipgrepGlobPattern(pattern: string, cwd?: string): stri
       continue;
     }
 
-    normalized += shouldTreatBackslashAsPathSeparator(pattern, index, normalized, cwd)
+    normalized += await shouldTreatBackslashAsPathSeparator(pattern, index, normalized, cwd, fs)
       ? "/"
       : "\\";
   }
@@ -48,18 +57,26 @@ export async function ripgrepFiles(input: RipgrepFilesInput): Promise<RipgrepFil
       "--hidden",
       "--no-ignore",
       "--glob",
-      normalizeRipgrepGlobPattern(input.pattern, input.cwd),
-      "--sort=modified",
+      await normalizeRipgrepGlobPattern(input.pattern, input.cwd, input.fs ?? createNodeFsPort()),
+      ...(input.subprocess?.supportsFileMtimeSort === false ? [] : ["--sort=modified"]),
       ".",
     ],
     env: input.env,
     signal: input.signal,
+    subprocess: input.subprocess,
     toolName: "glob",
   });
   const limit = input.limit ?? DEFAULT_LIMIT;
   const files = splitRipgrepLines(stdout)
     .map(normalizeRelativePath)
     .filter((line) => !isIgnoredPath(line));
+  if (input.subprocess?.supportsFileMtimeSort === false) {
+    const fs = input.fs ?? createNodeFsPort();
+    const paths = files.map((file) => path.resolve(input.cwd, file));
+    const stats = fs.statMany ? await fs.statMany(paths, input.signal) : await Promise.all(paths.map((file) => fs.stat(file, input.signal)));
+    const times = new Map(files.map((file, index) => [file, stats[index]!.mtimeMs]));
+    files.sort((a, b) => times.get(a)! - times.get(b)! || a.localeCompare(b));
+  }
   const selected = files.slice(0, limit);
   return {
     files: selected,
@@ -68,12 +85,13 @@ export async function ripgrepFiles(input: RipgrepFilesInput): Promise<RipgrepFil
   };
 }
 
-function shouldTreatBackslashAsPathSeparator(
+async function shouldTreatBackslashAsPathSeparator(
   pattern: string,
   index: number,
   normalizedPrefix: string,
   cwd: string | undefined,
-): boolean {
+  fs: Pick<FsPort, "stat">,
+): Promise<boolean> {
   const next = pattern[index + 1];
   if (!next) {
     return false;
@@ -91,7 +109,7 @@ function shouldTreatBackslashAsPathSeparator(
     return true;
   }
 
-  return cwd !== undefined && staticPrefixIsDirectory(normalizedPrefix, cwd);
+  return cwd !== undefined && staticPrefixIsDirectory(normalizedPrefix, cwd, fs);
 }
 
 function startsGlobstarPathSegment(pattern: string, index: number): boolean {
@@ -104,17 +122,22 @@ function lastPathSegment(pattern: string): string {
   return lastSeparator === -1 ? pattern : pattern.slice(lastSeparator + 1);
 }
 
-function staticPrefixIsDirectory(prefix: string, cwd: string): boolean {
+async function staticPrefixIsDirectory(
+  prefix: string,
+  cwd: string,
+  fs: Pick<FsPort, "stat">,
+): Promise<boolean> {
   if (prefix.length === 0 || hasUnescapedGlobSpecialChars(prefix)) {
     return false;
   }
 
   try {
-    return statSync(path.resolve(cwd, prefix)).isDirectory();
-  } catch {
+    return (await fs.stat(path.resolve(cwd, prefix))).kind === "directory";
+  } catch (caughtError) { logCatch("warn", "tool.builtin.filesystem.ripgrepFiles.staticPrefixIsDirectory.catch135", caughtError, {}, ["ENOENT", "ENOTDIR"]);
     return false;
   }
 }
+
 
 function hasUnescapedGlobSpecialChars(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {

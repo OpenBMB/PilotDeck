@@ -8,6 +8,10 @@ Tool catalogs refresh after `tools/list_changed`, reconnect or cache expiry. Dis
 
 Per-session transports belong to the session resource lease. Disposal releases the captured instance even when initialization finishes late, without removing a newer same-key instance. Stopping a runtime prevents queued startup and discovery work from opening another connection.
 
+OpenShell sessions own their stdio servers, including project-wide declarations.
+Catalog refresh reapplies session tool restrictions. HTTP MCP is unavailable in
+this adapter; see [session execution](../../docs/architecture/session-openshell.md).
+
 Built-in computer use is controlled in Settings > External integrations > Computer Use. It uses the pinned Driver manifest, the backend host desktop and the current task permissions; do not add a duplicate manual MCP entry.
 
 Enable the component, grant the required operating-system permissions, and recheck its status before a task. The model needs image input support. Multiple tasks share the logged-in desktop, so use one desktop-control task at a time. After a lost connection, observe the current state before repeating an action whose outcome is unknown.

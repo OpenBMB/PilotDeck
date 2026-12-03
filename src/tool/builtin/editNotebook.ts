@@ -1,10 +1,10 @@
+import { createNodeFsPort } from "../execution-world/NodeFsPort.js";
+import type { FsPort } from "../execution-world/FsPort.js";
 import { withFileMutation } from "./filesystem/coordinateMutation.js";
-import { readFile, stat } from "node:fs/promises";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
-import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
+import { resolveProviderWorkspacePath } from "./filesystem/pathSafety.js";
 import { isNotebookPath } from "./filesystem/fileTypeSafety.js";
-import { writeTextFile } from "./filesystem/writeTextFile.js";
 import {
   ensureWriteSnapshotFresh,
   invalidateReadFileState,
@@ -54,7 +54,8 @@ export type EditNotebookOutput = {
   error?: string;
 };
 
-export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookInput, EditNotebookOutput> {
+export function createEditNotebookTool(options: { fs?: FsPort } = {}): PilotDeckToolDefinition<EditNotebookInput, EditNotebookOutput> {
+  const fs = options.fs ?? createNodeFsPort();
   return {
     name: "edit_notebook",
     aliases: ["NotebookEdit"],
@@ -125,7 +126,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
     isConcurrencySafe: () => false,
     isDestructive: () => false,
     validateInput: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.notebook_path, context, { mustExist: true, forWrite: true });
+      const resolved = await resolveProviderWorkspacePath(input.notebook_path, context, fs, { mustExist: true, forWrite: true });
       if (!resolved.ok) {
         return {
           ok: false,
@@ -161,7 +162,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
       }
 
       try {
-        await validateWriteSnapshotFresh(context, resolved.absolutePath);
+        await validateWriteSnapshotFresh(context, resolved.absolutePath, fs);
       } catch (error) {
         const normalized = error instanceof PilotDeckToolRuntimeError ? error.message : String(error);
         if (
@@ -180,7 +181,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
         throw error;
       }
 
-      const raw = await readNotebookJson(resolved.absolutePath);
+      const raw = await readNotebookJson(resolved.absolutePath, fs);
       const notebook = parseNotebook(raw);
       const cells = notebook.cells ?? [];
       if (!input.cell_id) {
@@ -215,7 +216,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
       return { ok: true, input };
     },
     execute: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.notebook_path, context, { mustExist: true, forWrite: true });
+      const resolved = await resolveProviderWorkspacePath(input.notebook_path, context, fs, { mustExist: true, forWrite: true });
       if (!resolved.ok) {
         throw new PilotDeckToolRuntimeError(resolved.error.code, resolved.error.message, resolved.error.details);
       }
@@ -227,7 +228,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
       }
 
       return withFileMutation(context, resolved.absolutePath, async () => {
-        const freshness = await ensureWriteSnapshotFresh(context, resolved.absolutePath);
+        const freshness = await ensureWriteSnapshotFresh(context, resolved.absolutePath, fs);
         if (context.fileHistory) {
           await context.fileHistory.trackEdit(
             resolved.absolutePath,
@@ -235,7 +236,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
           );
         }
 
-        const originalContent = freshness.previousContent ?? await readNotebookJson(resolved.absolutePath);
+        const originalContent = freshness.previousContent ?? await readNotebookJson(resolved.absolutePath, fs);
         const notebook = parseNotebook(originalContent);
         notebook.cells ??= [];
         const cells = notebook.cells;
@@ -288,9 +289,9 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
         }
 
         const updatedContent = `${JSON.stringify(notebook, null, 1)}\n`;
-        await writeTextFile(resolved.absolutePath, updatedContent, { allowOverwrite: freshness.exists });
+        await fs.writeText(resolved.absolutePath, updatedContent, { allowOverwrite: freshness.exists });
         await context.fileHistory?.recordEdit?.(resolved.absolutePath, context.messageId ?? context.turnId, updatedContent);
-        const fileStat = await stat(resolved.absolutePath);
+        const fileStat = await fs.stat(resolved.absolutePath);
         invalidateReadFileState(context, resolved.absolutePath);
         await recordWriteSnapshot(context, resolved.absolutePath, updatedContent, Math.floor(fileStat.mtimeMs));
 
@@ -331,8 +332,8 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
   };
 }
 
-async function readNotebookJson(filePath: string): Promise<string> {
-  return readFile(filePath, "utf8").catch((error: unknown) => {
+async function readNotebookJson(filePath: string, fs: FsPort): Promise<string> {
+  return (fs.readFile(filePath, { encoding: "utf8" }) as Promise<string>).catch((error: unknown) => {
     if (isNodeError(error) && error.code === "ENOENT") {
       throw new PilotDeckToolRuntimeError("file_not_found", `File ${filePath} does not exist.`);
     }

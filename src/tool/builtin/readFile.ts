@@ -1,11 +1,11 @@
-import { readFile, stat } from "node:fs/promises";
+import { createNodeFsPort } from "../execution-world/NodeFsPort.js";
+import type { FsPort } from "../execution-world/FsPort.js";
 import path from "node:path";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import type { PermissionResult, PermissionRule } from "../../permission/index.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { applyResultSizeLimit } from "../protocol/result.js";
-import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
-import { readFileInRange } from "./filesystem/readFileInRange.js";
+import { resolvePilotDeckWorkspacePath, resolveProviderWorkspacePath } from "./filesystem/pathSafety.js";
 import {
   countPdfPages,
   getImageMimeType,
@@ -40,7 +40,8 @@ const PDF_EXTRACT_SIZE_THRESHOLD = 3 * 1024 * 1024;
 const FILE_UNCHANGED_STUB =
   "File unchanged since the last read. Refer to the earlier read_file result instead of re-reading it.";
 
-export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
+export function createReadFileTool(options: { fs?: FsPort } = {}): PilotDeckToolDefinition<ReadFileInput> {
+  const fs = options.fs ?? createNodeFsPort();
   return {
     name: "read_file",
     aliases: ["Read"],
@@ -95,7 +96,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
     isReadOnly: () => true,
     isConcurrencySafe: () => false,
     checkPermissions: async (input, context): Promise<PermissionResult> =>
-      checkReadFilePermission(input.file_path, context),
+      fs.remote ? { type: "passthrough" } : checkReadFilePermission(input.file_path, context),
     validateInput: async (input, context) => {
       if (input.offset !== undefined && input.offset < 1) {
         return {
@@ -155,7 +156,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       return { ok: true, input };
     },
     execute: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.file_path, context, {
+      const resolved = await resolveProviderWorkspacePath(input.file_path, context, fs, {
         mustExist: true,
         allowRegisteredReadFiles: true,
         allowOutsideWorkspace: context.currentPermissionDecision?.type === "allow",
@@ -164,7 +165,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
         throw new PilotDeckToolRuntimeError(resolved.error.code, resolved.error.message, resolved.error.details);
       }
 
-      const fileStat = await stat(resolved.absolutePath);
+      const fileStat = await fs.stat(resolved.absolutePath);
       const kind = classifyReadKind(resolved.absolutePath);
       const readState = context.readFileState ?? (context.readFileState = new Map());
       const dedupKey = buildReadStateKey(resolved.absolutePath, kind, input.offset, input.limit, input.pages);
@@ -187,7 +188,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
         if (!mimeType) {
           throw new PilotDeckToolRuntimeError("invalid_tool_input", `Unsupported image type: ${resolved.relativePath}.`);
         }
-        const imageBuffer = await readFile(resolved.absolutePath, { signal: context.abortSignal });
+        const imageBuffer = Buffer.from(await fs.readFile(resolved.absolutePath, { signal: context.abortSignal }) as Uint8Array);
         const preparedImage = await prepareImageForModel(imageBuffer, mimeType, MAX_IMAGE_BYTES);
         if (!preparedImage.ok) {
           return {
@@ -239,7 +240,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
           throw new PilotDeckToolRuntimeError("invalid_tool_input", `Invalid PDF page range: ${input.pages}.`);
         }
 
-        const pdfBuffer = await readFile(resolved.absolutePath, { signal: context.abortSignal });
+        const pdfBuffer = Buffer.from(await fs.readFile(resolved.absolutePath, { signal: context.abortSignal }) as Uint8Array);
         const pageCount = await countPdfPages(pdfBuffer);
 
         if (
@@ -424,7 +425,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
 
       const offset = input.offset ?? 1;
       if (kind === "notebook") {
-        const notebook = await readNotebook(resolved.absolutePath);
+        const notebook = await readNotebook(resolved.absolutePath, fs);
         const ranged = sliceRenderedText(notebook.text, offset, input.limit);
         const numbered = renderNumberedLines(ranged.lines, ranged.startLine);
         ensureTokenBudget(numbered, resolved.relativePath);
@@ -439,7 +440,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
         await recordWriteSnapshot(
           context,
           resolved.absolutePath,
-          await readFile(resolved.absolutePath, { encoding: "utf8", signal: context.abortSignal }),
+          await fs.readFile(resolved.absolutePath, { encoding: "utf8", signal: context.abortSignal }) as string,
           fileStat.mtimeMs,
           { offset: input.offset, limit: input.limit },
         );
@@ -459,21 +460,21 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       }
 
       const effectiveLimit = input.limit ?? (fileStat.size > LARGE_TEXT_AUTO_PAGE_BYTES ? DEFAULT_LARGE_TEXT_PREVIEW_LINES : undefined);
-      let ranged = await readFileInRange(resolved.absolutePath, offset, effectiveLimit, context.abortSignal);
+      let ranged = await fs.readFileInRange(resolved.absolutePath, offset, effectiveLimit, context.abortSignal);
       let text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
       let autoPaged = input.limit === undefined && effectiveLimit !== undefined;
       let toolResultRefAutoPaged = false;
       if (autoPaged) {
         while (isOverTextBudget(text) && ranged.lineCount > 1) {
           const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
-          ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
+          ranged = await fs.readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
           text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
         }
       }
       if (!autoPaged && isManagedToolResultRefPath(resolved.relativePath)) {
         while (isOverTextBudget(text) && ranged.lineCount > 1) {
           const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
-          ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
+          ranged = await fs.readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
           text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
           toolResultRefAutoPaged = true;
         }
