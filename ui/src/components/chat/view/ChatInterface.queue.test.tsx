@@ -257,10 +257,15 @@ describe('ChatInterface queue integration', () => {
     });
 
     const props = {
-      selectedProject: { name: 'PilotDeck', path: '/workspace/PilotDeck', fullPath: '/workspace/PilotDeck' },
+      selectedProject: {
+        name: 'PilotDeck',
+        displayName: 'PilotDeck',
+        path: '/workspace/PilotDeck',
+        fullPath: '/workspace/PilotDeck',
+      },
       selectedSession: { id: 'web:s_queue' },
-      ws: { readyState: WebSocket.OPEN },
-      sendMessage: vi.fn(),
+      ws: null,
+      sendMessage: vi.fn(() => true),
       processingSessions: new Set(['web:s_queue']),
     } as React.ComponentProps<typeof ChatInterface>;
     const view = render(<ChatInterface {...props} />);
