@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import ChatInterfaceV2 from './ChatInterfaceV2';
 
 const queueMocks = vi.hoisted(() => ({
@@ -87,7 +87,13 @@ vi.mock('../chat/hooks/useChatComposerState', () => ({
   }),
 }));
 
-vi.mock('./MessagesPaneV2', () => ({ default: () => <div data-testid="messages-pane" /> }));
+vi.mock('./MessagesPaneV2', () => ({
+  default: ({ sendingInputs }: { sendingInputs?: Array<{ id: string }> }) => (
+    <div data-testid="messages-pane" data-sending-count={sendingInputs?.length ?? 0}>
+      {sendingInputs?.map((item) => <span key={item.id}>{item.id}</span>)}
+    </div>
+  ),
+}));
 vi.mock('./ComposerV2', () => ({
   default: ({ queueTray }: { queueTray?: React.ReactNode }) => (
     <div data-testid="composer">{queueTray}</div>
@@ -114,6 +120,11 @@ const emptyQueue = () => ({
   enqueue: vi.fn(), remove: vi.fn(), moveToFront: vi.fn(), steer: vi.fn(), resume: vi.fn(),
 });
 
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
 describe('ChatInterfaceV2 queue integration', () => {
   it('connects the selected session queue and mounts the full queue tray', () => {
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState());
@@ -133,10 +144,15 @@ describe('ChatInterfaceV2 queue integration', () => {
     });
 
     render(<ChatInterfaceV2 {...({
-      selectedProject: { name: 'PilotDeck', path: '/workspace/PilotDeck', fullPath: '/workspace/PilotDeck' },
+      selectedProject: {
+        name: 'PilotDeck',
+        displayName: 'PilotDeck',
+        path: '/workspace/PilotDeck',
+        fullPath: '/workspace/PilotDeck',
+      },
       selectedSession: { id: 'web:s_queue' },
-      ws: { readyState: WebSocket.OPEN },
-      sendMessage: vi.fn(),
+      ws: null,
+      sendMessage: vi.fn(() => true),
       processingSessions: new Set(['web:s_queue']),
     } as any)} />);
 
@@ -146,6 +162,55 @@ describe('ChatInterfaceV2 queue integration', () => {
     }));
     expect(screen.getByRole('region', { name: 'Queued messages' })).toBeTruthy();
     expect(screen.getByText('Keep the main queue')).toBeTruthy();
+  });
+
+  it('hides a dispatching provisional row after its transcript echo arrives', () => {
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
+      chatMessages: [{
+        type: 'user',
+        runId: 'queued-1',
+        content: 'Review report.pdf',
+        timestamp: new Date().toISOString(),
+      }],
+      visibleMessages: [{
+        type: 'user',
+        runId: 'queued-1',
+        content: 'Review report.pdf',
+        timestamp: new Date().toISOString(),
+      }],
+      isLoading: true,
+    }));
+    queueMocks.useSessionInputQueue.mockReturnValue({
+      queueState: {
+        sessionId: 'web:s_queue',
+        revision: 4,
+        paused: false,
+        items: [{
+          id: 'queued-1',
+          displayText: 'Review report.pdf',
+          createdAt: new Date().toISOString(),
+          status: 'dispatching',
+          attachmentCount: 1,
+        }],
+      },
+      enqueue: vi.fn(), remove: vi.fn(), moveToFront: vi.fn(), steer: vi.fn(), resume: vi.fn(),
+    });
+
+    render(<ChatInterfaceV2 {...({
+      selectedProject: {
+        name: 'PilotDeck',
+        displayName: 'PilotDeck',
+        path: '/workspace/PilotDeck',
+        fullPath: '/workspace/PilotDeck',
+      },
+      selectedSession: { id: 'web:s_queue' },
+      ws: null,
+      sendMessage: vi.fn(() => true),
+      processingSessions: new Set(['web:s_queue']),
+    } as any)} />);
+
+    expect(screen.getByTestId('messages-pane').getAttribute('data-sending-count')).toBe('0');
+    expect(screen.queryByText('queued-1')).toBeNull();
   });
 
   it('uses the workspace binding in the welcome greeting', () => {
