@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { userDb, appConfigDb } from '../database/db.js';
 import { IS_PLATFORM, DISABLE_LOCAL_AUTH } from '../constants/config.js';
@@ -5,6 +6,13 @@ import { withAuthenticatedRequest } from './requestContext.js';
 
 // Use env var if set, otherwise auto-generate a unique secret per installation
 const JWT_SECRET = process.env.JWT_SECRET || appConfigDb.getOrCreateJwtSecret();
+
+// Compare secrets without leaking a prefix match through timing: hash both to equal length first.
+const safeEqual = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const digest = (value) => crypto.createHash('sha256').update(value).digest();
+  return crypto.timingSafeEqual(digest(a), digest(b));
+};
 
 // Optional API key middleware
 const validateApiKey = (req, res, next) => {
@@ -14,7 +22,7 @@ const validateApiKey = (req, res, next) => {
   }
   
   const apiKey = req.headers['x-api-key'];
-  if (apiKey !== process.env.API_KEY) {
+  if (!safeEqual(apiKey, process.env.API_KEY)) {
     return res.status(401).json({ error: 'Invalid API key' });
   }
   next();
