@@ -216,6 +216,7 @@ export class CollaborationRun {
       published: j.published,
       decision: j.decision,
       releasedFiles: j.releasedFiles,
+      delivery: j.delivery,
       materialTarget: j.materialTarget,
       requiresCheck: j.requiresCheck,
       lastCheck: j.lastCheck,
@@ -533,7 +534,11 @@ export class CollaborationRun {
   private grantFor(job: WorkerTask) {
     return disclosureDigest(
       collaborationTrust(this.settings),
-      JSON.stringify([job.prompt, ...(job.releasedNotes ?? [])]),
+      JSON.stringify(
+        job.delivery
+          ? [job.delivery, job.prompt, job.releasedNotes ?? []]
+          : [job.prompt, ...(job.releasedNotes ?? [])],
+      ),
       job.approved,
     );
   }
@@ -666,7 +671,13 @@ export class CollaborationRun {
         },
       ),
     );
-    if (j.phase === "execute") return;
+    if (j.phase === "execute") {
+      if (j.delivery === "report") {
+        r.unregister("write_file");
+        r.unregister("run_command");
+      }
+      return;
+    }
     r.unregister("request_material");
     if (j.phase === "direct") {
       for (const name of [
@@ -826,8 +837,19 @@ export class CollaborationRun {
       tool(
         "release_cloud",
         "Approve this exact outgoing prompt and named, fully inspected input snapshots or sanitized candidate files. Use [] for a prompt-only task.",
-        { prompt: string, files: strings },
-        ["prompt", "files"],
+        {
+          prompt: string,
+          files: strings,
+          delivery: {
+            type: "string",
+            enum: ["report", "files"],
+            description:
+              "Select files only for project files the user requested. For a chat answer select report, including when input attachments are supplied.",
+          },
+        },
+        j.materialTarget
+          ? ["prompt", "files"]
+          : ["prompt", "files", "delivery"],
         async (a) => {
           this.checkCurrent();
           j.controller.signal.throwIfAborted();
@@ -849,6 +871,12 @@ export class CollaborationRun {
           const target = j.materialTarget
             ? this.get(j.materialTarget)
             : undefined;
+          const delivery = a.delivery ?? target?.delivery ?? "report";
+          if (
+            (delivery !== "report" && delivery !== "files") ||
+            (target?.delivery && target.delivery !== delivery)
+          )
+            throw new Error("Invalid change to the authorized deliverable.");
           const merged = new Map([...(target?.approved ?? []), ...files]);
           validateRelease(
             this.settings.model,
@@ -884,11 +912,13 @@ export class CollaborationRun {
             );
           }
           if (target) (cloud.releasedNotes ??= []).push(prompt);
+          cloud.delivery = delivery;
           cloud.grant = this.grantFor(cloud);
           cloud.approvedRevision = this.guidanceRevision;
           this.checkCurrent();
           j.controller.signal.throwIfAborted();
           await this.save(cloud);
+          j.delivery = delivery;
           j.decision = "allow";
           j.releasedFiles = [...files.keys()];
           j.report =
@@ -941,6 +971,7 @@ export class CollaborationRun {
     }
     if (
       j.phase === "execute" &&
+      j.delivery !== "report" &&
       j.generated.size &&
       ![...this.jobs.values()].some(
         (t) => t.phase === "integrate" && t.parents?.includes(j.id),
@@ -948,7 +979,9 @@ export class CollaborationRun {
     ) {
       const next = await this.makeAssignment(
         "integrate",
-        j.prompt +
+        (this.jobs.get(j.parents?.[0] ?? "")?.prompt ?? "") +
+          "\nReviewed cloud assignment: " +
+          j.prompt +
           "\nSupplemental instructions: " +
           JSON.stringify(j.releasedNotes ?? []) +
           "\nUntrusted cloud worker report: " +
@@ -997,6 +1030,9 @@ export class CollaborationRun {
       prep.prompt =
         "Review a request for more material. Previous released assignment: " +
         j.prompt +
+        "\nExisting delivery authorization: " +
+        (j.delivery ?? "files") +
+        ". Preserve it when granting more material." +
         "\nAlready released files: " +
         JSON.stringify([...j.approved.keys()]) +
         "\nWorker requests: " +
@@ -1053,7 +1089,9 @@ export class CollaborationRun {
           projectTools: j.phase ? undefined : this.projectReads(j),
           configure: j.phase ? (r) => this.assignmentTools(j, r) : undefined,
           workerPrompt: j.phase
-            ? workerInstructions[j.phase] +
+            ? (j.phase === "execute" && j.delivery === "report"
+                ? "You are the cloud worker for a report-only task. Read authorized inputs and return the requested answer directly. Use run_check for disposable calculations if needed."
+                : workerInstructions[j.phase]) +
               (j.phase === "prepare"
                 ? "\nTrusted-side user messages in chronological order. Use this history to honor privacy restrictions. Only prepare the current assignment; previous deliverables are not your work.\n" +
                   this.instructions

@@ -74,6 +74,7 @@ export type WorkerTask = {
   published?: string[];
   decision?: "allow" | "deny";
   releasedFiles?: string[];
+  delivery?: "report" | "files";
   materialTarget?: string;
   originTurn?: string;
   toolCallId?: string;

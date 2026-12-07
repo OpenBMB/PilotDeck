@@ -19,6 +19,7 @@ for (const scenario of [
   "conflict",
   "supplement",
   "redact",
+  "report",
 ] as const) {
   test("edge-cloud worker workflow: " + scenario, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "pilotdeck-flow-"));
@@ -80,6 +81,12 @@ model:
           }
           if (r.model === "cloud") {
             cloud.push(JSON.stringify(r));
+            if (scenario === "report")
+              assert.ok(
+                !r.tools?.some((tool) =>
+                  ["write_file", "run_command"].includes(tool.name),
+                ),
+              );
             if (!has("read"))
               call("read", "read_file", { file_path: "public.txt" });
             else if (scenario === "supplement" && !has("more"))
@@ -137,6 +144,7 @@ model:
               else if (!has("allow"))
                 call("allow", "release_cloud", {
                   prompt: "Build from public contract",
+                  delivery: scenario === "report" ? "report" : "files",
                   files: ["public.txt"],
                 });
             }
@@ -211,6 +219,14 @@ model:
     if (scenario === "redact")
       assert.ok(cloud.join("").includes("sanitized contract"));
     assert.deepEqual(execution.parents, [prep.id]);
+    if (scenario === "report") {
+      assert.equal(execution.state, "accepted");
+      assert.equal(integration, undefined);
+      await assert.rejects(readFile(join(project, "result.txt")), {
+        code: "ENOENT",
+      });
+      return;
+    }
     assert.deepEqual(integration.parents, [execution.id]);
     assert.equal(
       await readFile(join(project, "result.txt"), "utf8"),

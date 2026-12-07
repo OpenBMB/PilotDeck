@@ -11,6 +11,7 @@ export type TaskRecord = {
   published?: string[];
   decision?: WorkerTask["decision"];
   releasedFiles?: string[];
+  delivery?: WorkerTask["delivery"];
   materialTarget?: string;
   checkpoint?: {
     prompt: string;
@@ -170,6 +171,7 @@ export class CollaborationJournal {
       published: published.size ? [...published] : undefined,
       decision: row.decision,
       releasedFiles: row.releasedFiles,
+      delivery: row.delivery,
       materialTarget: row.materialTarget,
       role: row.role,
       description: row.description,
