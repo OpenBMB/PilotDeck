@@ -31,6 +31,8 @@ import { ConversationTurnNav } from './ConversationTurnNav';
 import { CompactProcessRow, ProcessBlock } from './ProcessBlock';
 import SendingMessages from './SendingMessages';
 import AssistantReplyQuoteAction from './AssistantReplyQuoteAction';
+import { WorkerDelegations, WorkflowHeader, WorkflowPanel } from './WorkflowDelegations';
+import WorkerFlow from './WorkerFlow';
 import CollaborationCard from './CollaborationCard';
 import SubagentDetailModal from './SubagentDetailModal';
 import ChatHistorySearchBar from './ChatHistorySearchBar';
@@ -433,12 +435,15 @@ function MessagesPane({
   const [expandedToolSections, setExpandedToolSections] = useState<Map<string, boolean>>(() => new Map());
   const [openSubagentId, setOpenSubagentId] = useState<string | null>(null);
 
+  const [overviewTurn, setOverviewTurn] = useState<string | null>(null);
   const handleOpenSubagentDetail = useCallback((subagentId: string) => {
+    setOverviewTurn(null);
     setOpenSubagentId(subagentId);
   }, []);
 
   const sessionId = selectedSession?.id ?? null;
   const messageWindowScope = `${selectedProject?.fullPath || selectedProject?.name || 'no-project'}:${sessionId ?? 'new-session'}`;
+  useEffect(() => { setOverviewTurn(null); setOpenSubagentId(null); }, [messageWindowScope]);
   const projectPath = selectedProject?.fullPath || selectedProject?.path || undefined;
 
   const getMessageKey = useCallback((message: ChatMessage, index: number) => {
@@ -578,17 +583,17 @@ function MessagesPane({
   );
   const workflowWorkers = useMemo(() => new Map(chatMessages.flatMap(message =>
     message.collaboration?.workflow ? message.collaboration.tasks.map(task => [task.id, task] as const) : [])), [chatMessages]);
+  const overview = overviewTurn ? chatMessages.find(m => m.turnId === overviewTurn && m.collaboration?.workflow)?.collaboration : undefined;
   const renderableMessages = useMemo(
     () => {
       const filtered = visibleMessages.filter((message) =>
         !message.isAgentActivity &&
-        !(message.isSubagentContainer && message.subagentId && workflowWorkers.has(message.subagentId)) &&
         !isSubagentThinkingPlaceholder(message) &&
         !(message.isThinking && !showThinking)
       );
       return filtered;
     },
-    [visibleMessages, showThinking, workflowWorkers],
+    [visibleMessages, showThinking],
   );
   const liveReplyKeys = useLiveReplyKeys(renderableMessages, isAssistantWorking, messageWindowScope);
   const { keys: presentedReplyKeys } = useMemo(() => ({
@@ -1017,7 +1022,11 @@ function MessagesPane({
       return true;
     })();
 
-    const renderRow = (rowItem: RenderableMessageItem, inTrace = false) => rowItem.message.collaboration ? (
+    const renderRow = (rowItem: RenderableMessageItem, inTrace = false) => rowItem.message.delegatedWorkers ? (
+      <WorkerDelegations tasks={rowItem.message.delegatedWorkers} onOpen={handleOpenSubagentDetail} />
+    ) : rowItem.message.collaboration?.workflow ? (
+      <WorkflowHeader view={rowItem.message.collaboration} onOverview={() => { setOpenSubagentId(null); setOverviewTurn(rowItem.message.turnId ?? null); }} />
+    ) : rowItem.message.collaboration ? (
       <CollaborationCard view={rowItem.message.collaboration} onOpen={handleOpenSubagentDetail} />
     ) : rowItem.message.isCompactBoundary ? (
       <CompactProcessRow message={rowItem.message} running={Boolean(item.turnTrace?.isLive)} />
@@ -1403,10 +1412,14 @@ function MessagesPane({
       )}
 
       {allowReply && <AssistantReplyQuoteAction />}
+      {overview && !openSubagentId && <WorkflowPanel title={t('collaboration.overview')} closeLabel={t('collaboration.backChat')} onClose={() => setOverviewTurn(null)}>
+        <div className="min-h-0 overflow-auto"><WorkerFlow tasks={overview.tasks} onOpen={setOpenSubagentId} /></div>
+      </WorkflowPanel>}
       {openSubagentId ? (
         <SubagentDetailModal
           subagentId={openSubagentId}
           worker={workflowWorkers.get(openSubagentId)}
+          closeLabel={overview ? t('collaboration.backOverview') : undefined}
           messages={subagentDetail.messages}
           isLoading={subagentDetail.isLoading}
           error={subagentDetail.error}

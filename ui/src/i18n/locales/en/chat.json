@@ -715,6 +715,16 @@
     "welcomePlaceholder": "Tell PilotDeck what you want to get done…"
   },
   "collaboration": {
+    "overview": "View turn workflow",
+    "backOverview": "Back to workflow",
+    "backChat": "Back to conversation",
+    "workerRecord": "Worker execution",
+    "workerReport": "Report to coordinator",
+    "delegated": "Delegated",
+    "dispatching": "Delegating",
+    "parallel": "Parallel assignments",
+    "executor": {"local": "Local", "cloud": "Cloud"},
+    "step": {"prepare": "Review cloud materials", "integrate": "Verify and merge"},
     "phase": {"direct": "Project worker", "prepare": "Local · release review", "execute": "Cloud · execution", "integrate": "Local · verify and merge"},
     "inProgress": "Workers are handling this turn. Stop to change the request.",
     "stop": "Stop",

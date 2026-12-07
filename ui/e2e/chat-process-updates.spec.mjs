@@ -239,3 +239,58 @@ test('dense file changes fold earlier than short commands', async ({ page }) => 
   expect(dense.firstCalls).toBeLessThan(simple.firstCalls);
   expect(dense.firstCalls).toBeGreaterThan(1);
 });
+
+test('coordinator keeps both dispatches between its replies while worker states update in place', async ({ page }) => {
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0');
+  await page.evaluate(() => {
+    const f = window.streamFixture;
+    const task = (id, description, dispatchCallId) => ({
+      id, description, dispatchCallId, role: 'local', phase: 'direct', state: 'running',
+      model: 'local/test', materials: [], readMaterials: [], files: [], sent: false, updates: 0, received: 0,
+    });
+    const first = task('first-worker', 'Count categories', 'call-a');
+    const other = task('second-worker', 'Check examples', 'call-b');
+    f.beginTurn();
+    f.collaboration(1);
+    f.text('I will request counts and examples.');
+    f.tool('call-a', 'agent', {subagent_type: 'local', prompt: first.description});
+    f.tool('call-b', 'agent', {subagent_type: 'local', prompt: other.description});
+    f.collaboration(2, first);
+    f.collaboration(3, other);
+    f.finishTool('call-a', JSON.stringify({ id: first.id }));
+    f.finishTool('call-b', JSON.stringify({ id: other.id }));
+    f.text('Now I can request a summary.');
+    f.tool('call-c', 'agent', {subagent_type: 'cloud', prompt: 'Summarize counts'});
+    f.collaboration(4, { ...task('third-worker', 'Summarize counts', 'call-c'), phase: 'prepare', parents: ['first-worker'] });
+    f.finishTool('call-c', JSON.stringify({ id:'third-worker' }));
+    f.collaboration(5, {...first, state:'accepted'});
+  });
+  const batches = page.locator('[data-workflow-delegation]');
+  await expect(batches).toHaveCount(2);
+  await expect(batches.first().locator('button')).toHaveCount(2);
+  await expect(batches.first()).toContainText('Completed');
+  await expect(page.getByText('I will request counts and examples.', {exact:true})).toBeVisible();
+  await expect(page.getByText('Now I can request a summary.', {exact:true})).toBeVisible();
+  await page.evaluate(() => {
+    window.streamFixture.text('The weekly summary is ready.');
+    window.streamFixture.complete(1200);
+  });
+  const main = page.locator('[data-chat-scroll-content]').first();
+  await expect(main.getByText('The weekly summary is ready.', {exact:true})).toBeVisible();
+  const text = await main.innerText();
+  const labels = ['I will request counts and examples.', 'Count categories', 'Now I can request a summary.', 'Review cloud materials', 'The weekly summary is ready.'];
+  const offsets = labels.map(label => text.indexOf(label));
+  expect(offsets.every(n => n >= 0)).toBe(true);
+  expect(offsets).toEqual([...offsets].sort((a,b) => a-b));
+  await batches.last().getByRole('button').click();
+  await expect(page.getByRole('dialog')).toContainText('Summarize counts');
+  await expect(page.locator('[data-modal-overlay][role=dialog]')).toBeVisible();
+  await page.getByRole('button',{name:'Back to conversation'}).click();
+  await page.getByRole('button',{name:'View turn workflow'}).click();
+  await page.locator('[data-worker-node="first-worker"]').click();
+  await expect(page.getByRole('dialog')).toContainText('Count categories');
+  await page.getByRole('button',{name:'Back to workflow'}).click();
+  await expect(page.locator('[data-worker-node]')).toHaveCount(3);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});

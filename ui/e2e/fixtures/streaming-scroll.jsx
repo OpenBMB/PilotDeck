@@ -47,6 +47,10 @@ function Fixture() {
     ]).flat());
   }, [store]);
   window.streamFixture = {
+    collaboration(revision, task) {
+      store.appendRealtime(sid, { ...base, kind: 'collaboration', id: 'workflow-' + revision,
+        collaboration: { workflow: true, revision, coordinator: 'local/coordinator', withheld: 0, task } });
+    },
     mediaHistory(count = 100) {
       setOlderMessages(Array.from({ length: count }, (_, index) => {
         const turnId = `media-turn-${index}`;

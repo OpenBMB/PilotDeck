@@ -701,6 +701,16 @@
     "noProject": "今天想做点什么？"
   },
   "collaboration": {
+    "overview": "查看本轮流程",
+    "backOverview": "返回本轮流程",
+    "backChat": "返回主对话",
+    "workerRecord": "Worker 执行记录",
+    "workerReport": "向主 Agent 汇报",
+    "delegated": "委派",
+    "dispatching": "正在委派",
+    "parallel": "并行委派",
+    "executor": {"local": "端侧", "cloud": "云端"},
+    "step": {"prepare": "审核云端材料", "integrate": "验证并写回"},
     "phase": {"direct": "端侧 · 项目执行", "prepare": "端侧 · 材料审核", "execute": "云端 · 沙盒执行", "integrate": "端侧 · 检查与合入"},
     "inProgress": "Worker 正在处理本轮任务。如需调整，可以先停止。",
     "stop": "停止",

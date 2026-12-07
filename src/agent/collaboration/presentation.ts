@@ -4,6 +4,8 @@ import type { TaskRecord } from "./journal.js";
 /** Metadata for the trusted chat UI. Prompts, review reasoning and file contents stay in their dedicated stores. */
 export type CollaborationTaskView = {
   id: string;
+  /** Coordinator tool invocation that owns this worker, including its automatic follow-up phases. */
+  dispatchCallId?: string;
   phase?: TaskRecord["phase"];
   parents?: string[];
   report?: string;

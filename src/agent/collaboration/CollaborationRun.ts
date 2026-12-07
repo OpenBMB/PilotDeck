@@ -257,7 +257,10 @@ export class CollaborationRun {
       const { checkpoint: _localOnly, ...manifest } = row;
       await putFile(join(j.root, ".."), "task.json", JSON.stringify(manifest));
       await this.journal.store(row);
-      await this.publishView(taskView(row));
+      await this.publishView({
+        ...taskView(row),
+        ...(j.phase && j.toolCallId ? { dispatchCallId: j.toolCallId } : {}),
+      });
       const home = this.settings.restartHome;
       if (
         home &&

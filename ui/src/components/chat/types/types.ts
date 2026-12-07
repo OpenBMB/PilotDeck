@@ -1,4 +1,4 @@
-import type { CollaborationView } from '../../../../../src/agent/collaboration/presentation';
+import type { CollaborationTaskView, CollaborationView } from '../../../../../src/agent/collaboration/presentation';
 import type {
   Project,
   ProjectSession,
@@ -89,6 +89,8 @@ export interface SubagentChildTool {
 
 export interface ChatMessage {
   collaboration?: CollaborationView;
+  delegatedWorkers?: CollaborationTaskView[];
+  workflowTurn?: boolean;
   /** Actual generating model stored with this response. */
   model?: string;
   id?: string;

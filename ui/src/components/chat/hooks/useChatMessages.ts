@@ -5,6 +5,7 @@
 
 import { normalizeCompactionMessage, type NormalizedMessage } from '../../../stores/useSessionStore';
 import type { ChatMessage, SubagentChildTool } from '../types/types';
+import { projectWorkflowTimeline } from '../utils/workflowTimeline';
 import { formatUsageLimitText } from '../utils/chatFormatting';
 import { mergeUserAttachments, parseUserAttachmentNote } from '../utils/attachmentNotes';
 
@@ -455,7 +456,13 @@ function convertNormalizedMessages(
         group.revisions.set(task.id, frame.revision);
         const tasks = group.row.collaboration!.tasks;
         const index = tasks.findIndex(existing => existing.id === task.id);
-        if (index < 0) tasks.push(task);
+        if (index < 0) {
+          tasks.push(task);
+          if (group.row.collaboration!.workflow) converted.push({
+            id: 'worker:' + turn + ':' + task.id, type: 'delegation', turnId: turn,
+            timestamp: msg.timestamp, delegatedWorkers: [task],
+          });
+        }
         else tasks[index] = task;
       }
       continue;
@@ -544,7 +551,7 @@ function convertNormalizedMessages(
     ]);
   });
 
-  return converted.flatMap((message, index) => {
+  return projectWorkflowTimeline(converted.flatMap((message, index) => {
     if (anchoredArtifactIndexes.has(index)) return [];
     const attachedArtifacts = artifactsByAnchor.get(index);
     if (!attachedArtifacts) return [message];
@@ -552,7 +559,7 @@ function convertNormalizedMessages(
       ...message,
       artifacts: [...(message.artifacts ?? []), ...attachedArtifacts],
     }];
-  });
+  }));
 }
 
 /**

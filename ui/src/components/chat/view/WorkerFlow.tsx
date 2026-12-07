@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUpRight, Cloud, FileCheck2, Laptop, ShieldCheck } from 'lucide-react';
+import { WorkerStatus } from './WorkflowDelegations';
 import { useTranslation } from 'react-i18next';
 import type { CollaborationTaskView } from '../../../../../src/agent/collaboration/presentation';
 
@@ -89,21 +90,6 @@ export default function WorkerFlow({
             {row.map((task) => {
               const phase = task.phase ?? (task.role === 'cloud' ? 'execute' : 'direct');
               const Icon = icons[phase];
-              const done = task.state === 'accepted';
-              const state =
-                task.decision === 'deny' && phase === 'prepare'
-                  ? 'withheldDecision'
-                  : done && phase === 'prepare'
-                    ? 'released'
-                    : done && phase === 'execute'
-                      ? 'delivered'
-                      : done && task.files.length
-                        ? 'written'
-                        : done
-                          ? 'finished'
-                          : task.state;
-              const information =
-                task.question || (done || task.state === 'failed' ? task.report : task.progress);
               return (
                 <button
                   type="button"
@@ -123,39 +109,7 @@ export default function WorkerFlow({
                   <span className="mt-2 line-clamp-2 break-words text-[13px]" title={task.description}>
                     {task.description}
                   </span>
-                  <span className="mt-1 block truncate text-xs text-neutral-500" title={task.model}>
-                    {task.model}
-                  </span>
-                  <span
-                    className={`mt-2 block text-xs ${done ? 'text-emerald-700 dark:text-emerald-400' : task.state === 'failed' ? 'text-red-600 dark:text-red-400' : 'text-[var(--pd-accent)]'}`}
-                  >
-                    {t('collaboration.state.' + state)}
-                  </span>
-                  {information && (
-                    <span
-                      className="mt-1 line-clamp-2 break-words text-xs text-neutral-500"
-                      title={information}
-                    >
-                      {information}
-                    </span>
-                  )}
-                  {(phase === 'execute' || (phase === 'prepare' && task.decision === 'allow')) && (
-                    <span
-                      className="mt-1 block truncate text-xs text-neutral-500"
-                      title={task.materials.join(' · ')}
-                    >
-                      {task.materials.length
-                        ? t('collaboration.materials') + ' · ' + task.materials.join(' · ')
-                        : task.sent || phase === 'prepare'
-                          ? t('collaboration.instructionsOnly')
-                          : null}
-                    </span>
-                  )}
-                  {task.files.length > 0 && (
-                    <span title={task.files.join('\n')} className="mt-1 block truncate text-xs">
-                      {task.files.join(' · ')}
-                    </span>
-                  )}
+                  <span className="mt-2 block"><WorkerStatus task={task} /></span>
                 </button>
               );
             })}

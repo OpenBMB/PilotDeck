@@ -8,6 +8,7 @@ import { normalizedToChatMessages } from '../hooks/useChatMessages';
 import { buildRenderableMessageItems, groupProcessIntervals } from '../utils/processGrouping';
 import { upsertRealtimeMessages, type NormalizedMessage } from '../../../stores/useSessionStore';
 import CollaborationCard from './CollaborationCard';
+import WorkerFlow from './WorkerFlow';
 
 afterEach(cleanup);
 
@@ -94,7 +95,7 @@ it('shows cloud proposals separately from merged files and opens each worker by 
     { ...common, id: 'cloud', parents: [], phase: 'execute' as const, role: 'cloud' as const, description: 'Create result' },
     { ...common, id: 'merge', parents: ['cloud'], phase: 'integrate' as const, role: 'local' as const, description: 'Verify result' },
   ] };
-  const {container} = render(<I18nextProvider i18n={i18n}><CollaborationCard view={view} onOpen={onOpen} /></I18nextProvider>);
+  const {container} = render(<I18nextProvider i18n={i18n}><WorkerFlow tasks={view.tasks} onOpen={onOpen} /></I18nextProvider>);
   const proposal = screen.getByRole('button',{ name: 'View execution · Cloud · execution · Create result' });
   expect(within(proposal).getByText('Delivered')).toBeTruthy();
   const integration = screen.getByRole('button',{ name: 'View execution · Local · verify and merge · Verify result' });
@@ -103,4 +104,25 @@ it('shows cloud proposals separately from merged files and opens each worker by 
   fireEvent.click(proposal);
   fireEvent.click(integration);
   expect(onOpen.mock.calls).toEqual([['cloud'], ['merge']]);
+});
+
+it('restores the workflow header and legacy delegation at the user and tool seats even if status arrives last', () => {
+  const base = { provider: 'pilotdeck', timestamp: '2026-01-01T00:00:00Z', runId: 'r', sessionId: 's' } as const;
+  const task = { id: 'p', phase: 'prepare' as const, role: 'local' as const, description: 'Review',
+    model: 'test/m', state: 'accepted' as const, materials: [], readMaterials: [], files: [], sent: true, updates: 0, received: 0 };
+  const rows: NormalizedMessage[] = [
+    { ...base, id: 'q', kind: 'text', role: 'user', content: 'Question' },
+    { ...base, id: 'a', kind: 'text', role: 'assistant', content: 'Checking.' },
+    { ...base, id: 'dispatch', kind: 'tool_use', toolId: 'a', toolName: 'agent', toolResult: { content: '{"id":"p"}', isError: false } },
+    { ...base, id: 'b', kind: 'text', role: 'assistant', content: 'Report.' },
+    { ...base, id: 'header', kind: 'collaboration', collaboration: {workflow: true, withheld: 0, coordinator: 'test', revision: 1} },
+    { ...base, id: 'prepare', kind: 'collaboration', collaboration: {workflow: true, withheld: 0, coordinator: 'test', revision: 5, task} },
+    { ...base, id: 'execute', kind: 'collaboration', collaboration: {workflow: true, withheld: 0, coordinator: 'test', revision: 6,
+      task: {...task, id: 'c', role: 'cloud', phase: 'execute', parents: ['p']}} },
+    { ...base, id: 'ordinary', runId: 'manual', kind: 'tool_use', toolName: 'agent', toolId: 'a' },
+  ];
+  const projected = normalizedToChatMessages(rows);
+  expect(projected.map(m => m.id)).toEqual(['q', 'collaboration:r', 'a', 'delegation:r:a', 'b', 'ordinary']);
+  expect(projected[3].delegatedWorkers?.map(w => w.id)).toEqual(['p', 'c']);
+  expect(projected[5].isSubagentContainer).toBe(true);
 });

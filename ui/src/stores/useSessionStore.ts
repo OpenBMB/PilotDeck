@@ -1389,8 +1389,12 @@ export function upsertRealtimeMessages(
       updated.push(message);
     } else {
       const previous = updated[existingIndex];
-      if (message.kind === 'collaboration' && message.collaboration && previous.collaboration &&
-          message.collaboration.revision <= previous.collaboration.revision) continue;
+      if (message.kind === 'collaboration' && message.collaboration && previous.collaboration) {
+        if (message.collaboration.revision > previous.collaboration.revision) {
+          updated[existingIndex] = { ...previous, collaboration: message.collaboration };
+        }
+        continue;
+      }
       if (message.kind === 'compact_boundary') {
         // Replayed starts cannot undo a result. Updates keep the insertion
         // position, original timestamp, render identity and history anchors.

@@ -1273,8 +1273,9 @@ function injectAgentStatusMessages(
   projectKey?: string,
 ): void {
   const statusMessages: WebMessage[] = [];
-  // Keep one snapshot per worker in history. The initial coordinator marker anchors the panel.
-  const latestWorker = new Map<string, AgentTranscriptEntry>();
+  // Replay each worker at its first appearance with the latest state, as in the live store.
+  const latestWorker = new Map<string, Extract<AgentTranscriptEntry, { type: "agent_status_message" }>>();
+  const shownWorkers = new Set<string>();
   for (const entry of entries) {
     if (entry.type === "agent_status_message" && entry.event === "edge_cloud_collaboration") {
       const task = entry.detail?.task as { id?: string } | undefined;
@@ -1284,9 +1285,17 @@ function injectAgentStatusMessages(
   const deliveredRuns = new Set<string>();
   for (const entry of entries) {
     if (entry.type !== "agent_status_message") continue;
+    let detail = entry.detail;
     if (entry.event === "edge_cloud_collaboration") {
       const task = entry.detail?.task as { id?: string } | undefined;
-      if (task?.id && latestWorker.get(JSON.stringify([entry.turnId, task.id])) !== entry) continue;
+      if (task?.id) {
+        const key = JSON.stringify([entry.turnId, task.id]);
+        const latest = latestWorker.get(key);
+        if (!entry.detail?.workflow && latest !== entry) continue;
+        if (shownWorkers.has(key)) continue;
+        shownWorkers.add(key);
+        detail = latest?.detail ?? detail;
+      }
     }
     const cronResult = entry.event === "cron_result";
     if (cronResult && typeof entry.detail?.runId === "string") {
@@ -1309,7 +1318,7 @@ function injectAgentStatusMessages(
       text: entry.text,
       ...(isI18nDescriptor(entry.detail?.messageI18n) ? { contentI18n: entry.detail.messageI18n } : {}),
       ...(isI18nDescriptor(entry.detail?.userHintI18n) ? { userHintI18n: entry.detail.userHintI18n } : {}),
-      payload: { event: entry.event, ...(entry.detail ? { detail: entry.detail } : {}) },
+      payload: { event: entry.event, ...(detail ? { detail } : {}) },
       source: "history",
     });
   }

@@ -1043,8 +1043,9 @@ export function groupProcessIntervals(
     if (!pending.length) return;
     const first = pending[0];
     const id = `process-block-${turnKey}-${String(first.message.renderKey || first.message.compactionId || first.message.toolId || first.message.toolCallId || first.message.id || first.originalIndex)}`;
+    const coordinatorThinking = pending.every(item => item.message.workflowTurn && item.message.isThinking);
     result.push({ ...clean({ id, renderKey: id, type: 'assistant', content: '', timestamp: first.message.timestamp }, first.originalIndex),
-      turnTrace: { id, isLive: live, defaultExpanded: !closed, items: pending } });
+      turnTrace: { id, isLive: live, defaultExpanded: !closed && !coordinatorThinking, items: pending } });
     pending = [];
     pendingToolCalls = 0;
     pendingCost = 0;
@@ -1078,7 +1079,7 @@ export function groupProcessIntervals(
   // Media may have arrived while a group was still accumulating. Preserve chronology.
   const grouped = attachTurnProcessGroups(messages, result.sort((a, b) => a.originalIndex - b.originalIndex), isAssistantWorking);
   for (const item of grouped) {
-    if (item.turnTrace && !item.processRun?.isRunning) item.turnTrace.isLive = false;
+    if (item.turnTrace && !item.processRun?.isRunning && !item.turnTrace.items.some(child => child.message.workflowTurn)) item.turnTrace.isLive = false;
     if (item.turnTrace && item.processRun?.defaultExpanded && item.turnTrace.items.some(child => isPermissionToolError(child.message))) {
       item.turnTrace.defaultExpanded = true;
     }
@@ -1166,7 +1167,9 @@ function attachTurnProcessGroups(messages: ChatMessage[], items: RenderableMessa
       && !item.message.isInteractivePrompt && !item.message.isTaskNotification
       && !item.message.isInterruptedNotice && !item.message.isAgentActivity && !item.message.isAgentActivitySummary;
     const output = cancelled ? undefined : [...turnItems].reverse().find(isReply);
+    const workflow = raw.some(m => m.workflowTurn || m.collaboration?.workflow);
     const seats = turnItems.filter(item => {
+      if (workflow) return false;
       if (item.mediaArtifact || item.message.type === 'error' || item.message.isInterruptedNotice) return false;
       if (item.turnTrace) return true;
       if (isReply(item)) return true;
@@ -1180,7 +1183,7 @@ function attachTurnProcessGroups(messages: ChatMessage[], items: RenderableMessa
     const members = seats.filter(item => item !== output);
     const durationMs = getTurnRunDurationMs(messages, turn);
     const timing = getRecordedTurnTiming(raw);
-    if (!running && !seats.length && durationMs === null) continue;
+    if (!running && !seats.length && durationMs === null && !cancelled) continue;
     const startedAtMs = parseMessageTime(anchor.timestamp);
     const group: TurnProcessGroup = {
       id: `turn-process-${String(anchor.renderKey || anchor.id || anchor.turnId || anchor.runId || turn.start)}`,
@@ -1192,7 +1195,7 @@ function attachTurnProcessGroups(messages: ChatMessage[], items: RenderableMessa
     };
     for (const item of turnItems) { item.beforeRunAttachment = null; item.afterRunAttachment = null; }
     for (const item of seats) { item.processRun = group; item.processOutput = item === output; }
-    if (running || members.length || durationMs !== null) {
+    if (!workflow && (running || members.length || durationMs !== null)) {
       const user = turnItems.find(item => item.message.type === 'user');
       if (user) user.afterTurnProcess = group;
       else turnItems[0].beforeTurnProcess = group;

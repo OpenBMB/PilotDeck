@@ -206,6 +206,17 @@ model:
     assert.equal(cloud.join("").includes(project), false);
     const jobs = [...frames.values()];
     const prep = jobs.find((j) => j.phase === "prepare")!;
+    assert.equal(prep.dispatchCallId, "a");
+    if (scenario === "mixed") {
+      const history = await gateway.gateway.readSessionMessages({ projectKey: project, sessionKey: "web:new-flow" });
+      const prepRows = history.messages.filter(message =>
+        (message.payload as { detail?: { task?: CollaborationTaskView } } | undefined)?.detail?.task?.id === prep.id);
+      assert.equal(prepRows.length, 1);
+      const snapshot = prepRows[0]!;
+      const laterDispatch = history.messages.find(message => message.kind === "tool_use" && message.toolCallId === "b");
+      assert.ok(laterDispatch && snapshot.sequence! < laterDispatch.sequence!);
+      assert.equal((snapshot.payload as {detail: {task: CollaborationTaskView}}).detail.task.state, prep.state);
+    }
     if (scenario === "withhold") {
       assert.equal(prep.decision, "deny");
       assert.equal(cloud.length, 0);
@@ -218,6 +229,7 @@ model:
     assert.deepEqual(prep.files, []);
     if (scenario === "redact")
       assert.ok(cloud.join("").includes("sanitized contract"));
+    assert.equal(execution.dispatchCallId, "a");
     assert.deepEqual(execution.parents, [prep.id]);
     if (scenario === "report") {
       assert.equal(execution.state, "accepted");
@@ -227,6 +239,7 @@ model:
       });
       return;
     }
+    assert.equal(integration.dispatchCallId, "a");
     assert.deepEqual(integration.parents, [execution.id]);
     assert.equal(
       await readFile(join(project, "result.txt"), "utf8"),
