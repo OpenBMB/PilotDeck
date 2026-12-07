@@ -32,16 +32,17 @@ for (const scenario of [
     await writeFile(join(record, ".cwd"), project);
     await writeFile(join(project, "public.txt"), "public contract v1");
     await writeFile(join(project, "local.txt"), "local-only-709");
+    const coordinator = scenario === "mixed" ? "dispatcher" : "local";
     await writeFile(
       join(home, "pilotdeck.yaml"),
       `schemaVersion: 1
-agent: { model: test/local }
+agent: { model: test/ordinary }
 memory: { enabled: false }
 telemetry: { enabled: false }
-router: { enabled: true, mode: edgeCloud, edgeCloud: { local: test/local, cloud: test/cloud } }
+router: { enabled: true, mode: edgeCloud, edgeCloud: { ${scenario === "mixed" ? "coordinator: test/dispatcher, " : ""}local: test/local, cloud: test/cloud } }
 model:
   providers:
-    test: { protocol: openai, url: "https://example.test/v1", apiKey: fixture, models: { local: {}, cloud: {} } }
+    test: { protocol: openai, url: "https://example.test/v1", apiKey: fixture, models: { ordinary: {}, dispatcher: {}, local: {}, cloud: {} } }
 `,
     );
     const cloud: string[] = [],
@@ -64,6 +65,13 @@ model:
           r: CanonicalModelRequest,
         ): AsyncIterable<CanonicalModelEvent> {
           const system = r.systemPrompt ?? "";
+          if (system.includes("trusted dispatcher")) {
+            assert.equal(r.model, coordinator);
+          } else if (system.includes("executing cloud worker") || system.includes("cloud worker for a report-only task")) {
+            assert.equal(r.model, "cloud");
+          } else {
+            assert.equal(r.model, "local");
+          }
           const results = r.messages.flatMap((m) =>
             m.content.filter((b) => b.type === "tool_result"),
           );
@@ -195,6 +203,7 @@ model:
     })) {
       if (e.type === "agent_status" && e.event === "edge_cloud_collaboration") {
         assert.equal(e.detail?.workflow, true);
+        assert.equal(e.detail?.coordinator, "test/" + coordinator);
         const task = e.detail?.task as CollaborationTaskView | undefined;
         if (task) frames.set(task.id, task);
       }
@@ -208,6 +217,14 @@ model:
     const prep = jobs.find((j) => j.phase === "prepare")!;
     assert.equal(prep.dispatchCallId, "a");
     if (scenario === "mixed") {
+      const dialog = { projectKey: project, sessionKey: "web:role-selection" };
+      assert.ok(gateway.gateway.sessionModelGet && gateway.gateway.sessionModelSet);
+      const auto = await gateway.gateway.sessionModelGet(dialog);
+      assert.equal(auto.effective.model, "dispatcher");
+      const manual = await gateway.gateway.sessionModelSet({
+        ...dialog, selection: { mode: "model", provider: "test", model: "ordinary" },
+      });
+      assert.equal(manual.effective.model, "ordinary");
       const history = await gateway.gateway.readSessionMessages({ projectKey: project, sessionKey: "web:new-flow" });
       const prepRows = history.messages.filter(message =>
         (message.payload as { detail?: { task?: CollaborationTaskView } } | undefined)?.detail?.task?.id === prep.id);

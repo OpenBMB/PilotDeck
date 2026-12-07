@@ -122,7 +122,7 @@ export class CollaborationRun {
       this.lastTaskViews.set(task.id, snapshot);
     }
     const detail = {
-      coordinator: this.local.id,
+      coordinator: this.coordinator.id,
       revision: ++this.viewRevision,
       ...(this.workflow ? { workflow: true } : {}),
       withheld: this.withheld,
@@ -146,6 +146,7 @@ export class CollaborationRun {
   private journal: CollaborationJournal;
   private recoveryMarker?: Promise<void>;
   private writes = Promise.resolve();
+  private coordinator: RouterModelRef;
   private local: RouterModelRef;
   private cloud: RouterModelRef;
   constructor(
@@ -168,6 +169,7 @@ export class CollaborationRun {
       throw new Error(
         "Configure both trusted local and cloud models in Router settings.",
       );
+    this.coordinator = settings.models.coordinator ?? local;
     this.local = local;
     this.cloud = cloud;
   }
@@ -1826,7 +1828,7 @@ export class CollaborationRun {
     base.abortSignal?.addEventListener("abort", abort, { once: true });
     const loop = scopedLoop(
       this.settings.model,
-      this.local,
+      this.coordinator,
       this.project(),
       (readOnly
         ? "You are the trusted local agent in read-only mode. Answer the user or develop a plan without making changes."
@@ -1880,7 +1882,7 @@ export class CollaborationRun {
         this.wake();
       },
       maxTurns: base.maxTurns ?? 64,
-      modelOverride: this.local,
+      modelOverride: this.coordinator,
       beforeFinalResponse: async () => {
         const open = [...this.jobs.values()].filter((j) =>
           [

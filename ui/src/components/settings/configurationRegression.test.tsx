@@ -5,6 +5,7 @@ import ToolsSection from './view/agentSearch/components/ToolsSection';
 import McpServersSection from './view/extensions';
 import ServiceSection from './view/advanced/components/ServiceSection';
 import ProviderCard from './view/modelPool/components/ProviderCard';
+import { configToYamlString, safeParseYaml } from './view/modelPool/utils/configYaml';
 import SettingsSidebar from './view/SettingsSidebar';
 import CronSection from './view/agentSchedule/components/CronSection';
 import AlwaysOnSection from './view/agentResident/components/AlwaysOnSection';
@@ -144,7 +145,7 @@ it('allows switching an implicit UTC scheduler to Shanghai', () => {
 
 it('switches collaboration and savings modes while preserving the other policy', async () => {
   const { default: RouterSection } = await import('./view/agentRoute/components/RouterSection');
-  const config = { agent: {model:'p/edge'}, model:{providers:{p:{models:{edge:{},cloud:{}}}}},
+  const config = { agent: {model:'p/ordinary'}, model:{providers:{p:{models:{ordinary:{},coordinator:{},edge:{},cloud:{}}}}},
     router:{enabled:true, mode:'savings', edgeCloud:{local:'p/edge',cloud:'p/cloud'},
       tokenSaver:{enabled:true,judge:'p/edge',tiers:{simple:{model:'p/edge'},complex:{model:'p/cloud'}}}} } as import('./view/modelPool/types').PilotDeckConfig;
   const save = vi.fn();
@@ -155,6 +156,18 @@ it('switches collaboration and savings modes while preserving the other policy',
   expect(edge.router.tokenSaver).toEqual(config.router?.tokenSaver);
   view.rerender(<RouterSection config={edge} onChange={save}/>);
   expect((screen.getByLabelText('pilotDeckConfig.panels.router.ui.localModel') as HTMLSelectElement).value).toEqual('p/edge');
+  const coordinator = screen.getByLabelText('pilotDeckConfig.panels.router.ui.coordinatorModel') as HTMLSelectElement;
+  expect(coordinator.value).toBe('');
+  expect(coordinator.selectedOptions[0].text).toContain('p/edge');
+  fireEvent.change(coordinator, {target:{value:'p/coordinator'}});
+  const pinned = save.mock.lastCall?.[0];
+  expect(pinned.router.edgeCloud).toEqual({...config.router?.edgeCloud, coordinator:'p/coordinator'});
+  expect(pinned.agent).toEqual(config.agent);
+  view.rerender(<RouterSection config={pinned} onChange={save}/>);
+  fireEvent.change(coordinator,{target:{value:''}});
+  const inherited = save.mock.lastCall?.[0];
+  expect(safeParseYaml(configToYamlString(inherited))?.router?.edgeCloud).toEqual(config.router?.edgeCloud);
+  view.rerender(<RouterSection config={inherited} onChange={save}/>);
   fireEvent.change(screen.getByLabelText(modeLabel),{target:{value:'savings'}});
   expect(save.mock.lastCall?.[0].router.edgeCloud).toEqual(config.router?.edgeCloud);
 });

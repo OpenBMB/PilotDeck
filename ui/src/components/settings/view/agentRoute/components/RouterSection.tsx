@@ -269,6 +269,7 @@ export default function RouterSection({
     ariaLabel: string,
     onSelect: (value: string) => void,
     includeInherit = false,
+    emptyOptionLabel?: string,
   ) => (
     <div className="route-select-wrap">
       <select
@@ -285,9 +286,9 @@ export default function RouterSection({
           onSelect(event.target.value);
         }}
       >
-        {!value ? (
+        {!value || emptyOptionLabel ? (
           <option value="">
-            {t("pilotDeckConfig.panels.router.ui.selectModel")}
+            {emptyOptionLabel ?? t("pilotDeckConfig.panels.router.ui.selectModel")}
           </option>
         ) : null}
         {includeInherit ? (
@@ -360,7 +361,7 @@ export default function RouterSection({
               <ChevronDown size={14} aria-hidden="true" />
             </div>
           </div>
-          {r.mode === "edgeCloud" && (["local", "cloud"] as const).map(role => (
+          {r.mode === "edgeCloud" && (["coordinator", "local", "cloud"] as const).map(role => (
             <div className="route-model-row" key={role}>
               <div className="route-model-copy">
                 <div>
@@ -371,7 +372,13 @@ export default function RouterSection({
               {renderModelSelect(
                 r.edgeCloud?.[role] ?? "",
                 t(`pilotDeckConfig.panels.router.ui.${role}Model`),
-                value => updateModel(["router", "edgeCloud", role], value),
+                value => value ? updateModel(["router", "edgeCloud", role], value)
+                  : onChange(patch(config, ["router", "edgeCloud", role], undefined)),
+                false,
+                role === "coordinator" ? [
+                  t("pilotDeckConfig.panels.router.ui.followLocalWorker"),
+                  r.edgeCloud?.local,
+                ].filter(Boolean).join(" · ") : undefined,
               )}
             </div>
           ))}

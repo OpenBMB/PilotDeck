@@ -81,13 +81,14 @@ export function parseRouterConfig(
     if (raw.edgeCloud !== undefined && !isRecord(raw.edgeCloud)) {
       diagnostics.push({ severity: "fatal", code: "ROUTER_EDGE_CLOUD_INVALID", path: "router.edgeCloud", message: "router.edgeCloud must be an object." });
     }
-    const pair = isRecord(raw.edgeCloud) ? raw.edgeCloud : {};
+    const roles = isRecord(raw.edgeCloud) ? raw.edgeCloud : {};
     return {
       config: {
         enabled, mode: raw.mode,
         edgeCloud: {
-          local: optionalRef(pair.local, "router.edgeCloud.local", modelConfig, diagnostics),
-          cloud: optionalRef(pair.cloud, "router.edgeCloud.cloud", modelConfig, diagnostics),
+          coordinator: optionalRef(roles.coordinator, "router.edgeCloud.coordinator", modelConfig, diagnostics),
+          local: optionalRef(roles.local, "router.edgeCloud.local", modelConfig, diagnostics),
+          cloud: optionalRef(roles.cloud, "router.edgeCloud.cloud", modelConfig, diagnostics),
         },
       },
       diagnostics,

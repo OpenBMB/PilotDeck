@@ -388,8 +388,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   const modelResult = async (projectKey: string, sessionKey: string, saved?: SessionModelSelection) => {
     const snapshot = loadPilotConfig({ projectRoot: projectKey, env }).config;
     const explicit = saved?.mode === "model" ? saved : undefined;
-    const autoModel = snapshot.router?.mode === "edgeCloud" && snapshot.router.edgeCloud?.local
-      ? snapshot.router.edgeCloud.local : snapshot.agent.model;
+    const roles = snapshot.router?.enabled && snapshot.router.mode === "edgeCloud" ? snapshot.router.edgeCloud : undefined;
+    const autoModel = roles?.coordinator ?? roles?.local ?? snapshot.agent.model;
     return {
       projectKey,
       sessionKey,

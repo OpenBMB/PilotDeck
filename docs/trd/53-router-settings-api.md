@@ -10,7 +10,8 @@ Routing settings use authenticated GET/PUT `/api/config` and POST `/api/config/v
 | --- | --- |
 | router.enabled | Boolean, default true; false bypasses inactive router subconfiguration validation |
 | router.mode | `savings` (default) or `edgeCloud`, selected on Auto turns |
-| router.edgeCloud.local | Trusted provider/model for full context, coordination, disclosure review and local workers |
+| router.edgeCloud.coordinator | Trusted coordinator for the full conversation and worker dispatch. Defaults to router.edgeCloud.local when omitted |
+| router.edgeCloud.local | Trusted worker for project work, disclosure review and delivery verification |
 | router.edgeCloud.cloud | Provider/model for delegated cloud workers |
 | router.scenarios.default | Configured provider/model reference |
 | router.tokenSaver.judge | Configured judge model |
@@ -34,7 +35,7 @@ The baseline model takes precedence over scenarios.default for unrouted cost com
 
 ## Edge–cloud delegation
 
-Both roles must be selected before an Auto turn can run in this mode. The local role is a trust designation. Choosing a network provider for it sends the complete conversation and locally inspected material to that provider. Manual model selections follow the ordinary single-model path.
+Configure both worker endpoints before running an Auto turn in this mode. The optional coordinator selection applies only to edge–cloud Auto turns and is independent of `agent.model`. Both the coordinator and the local worker are trusted roles. The coordinator receives the conversation and worker reports, and local workers may inspect private project materials. Choose endpoints trusted for those inputs. Manual model selections follow the ordinary single-model path.
 
 The trusted coordinator can inspect project context and dispatches work with `agent({ subagent_type, prompt })`. Workers choose files, perform checks and report results. The parent can wait for workers, issue a follow-up assignment or summarize their reports. The Gateway suspends the wait without further coordinator inference. Up to four workers can run concurrently. Mutating local tools are serialized within the turn.
 

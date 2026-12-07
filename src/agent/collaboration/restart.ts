@@ -20,9 +20,13 @@ import type { CollaborationConfig } from "./CollaborationRun.js";
 import { digest } from "./workspace.js";
 
 export function collaborationTrust(settings: CollaborationConfig) {
+  const { coordinator, local, cloud } = settings.models;
+  // Preserve existing recovery tickets when the coordinator uses the local endpoint.
+  const endpoints = [local, cloud];
+  if (coordinator && coordinator.id !== local?.id) endpoints.push(coordinator);
   return digest(
     JSON.stringify(
-      [settings.models.local, settings.models.cloud].map(
+      endpoints.map(
         (ref) =>
           ref && [
             ref.provider,

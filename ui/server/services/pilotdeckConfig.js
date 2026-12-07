@@ -404,7 +404,7 @@ function validateRouterModelRefs(config, errors) {
   if (router.mode !== undefined && !['savings', 'edgeCloud'].includes(router.mode)) errors.push('Unknown router.mode');
   if (router.mode === 'edgeCloud') {
     if (router.edgeCloud !== undefined && !isRecord(router.edgeCloud)) errors.push('router.edgeCloud must be an object');
-    for (const role of ['local', 'cloud']) {
+    for (const role of ['coordinator', 'local', 'cloud']) {
       const ref = router.edgeCloud?.[role];
       if (ref !== undefined) validateRequiredModelRef(config, ref, 'router.edgeCloud.' + role, errors);
     }
