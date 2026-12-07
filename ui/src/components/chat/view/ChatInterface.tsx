@@ -2,6 +2,7 @@ import ErrorBoundary from '../../main-content/view/ErrorBoundary';
 import { useContext } from 'react';
 import { SessionViewReadyContext } from '../../app-shell/useSessionIndicators';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import PermissionRequestsBanner from './subcomponents/PermissionRequestsBanner';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare } from 'lucide-react';
 import { useTasksSettings } from '../../../contexts/TasksSettingsContext';
@@ -734,6 +735,7 @@ function ChatInterface({
 
   // The composer is identical in welcome / normal mode — just rendered in a
   // different parent container. Pulled out so we don't drift between the two.
+  const collaborationWorking = isLoading && !!activeRunId && chatMessages.some(message => message.turnId === activeRunId && message.collaboration?.workflow);
   const composer = sessionIsReadOnly ? (
     <div className="mx-auto w-full max-w-[860px] px-6 pb-6 pt-3">
       <div className="rounded-xl border border-neutral-200 bg-neutral-50 px-4 py-3 text-[13px] text-neutral-600 dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-400">
@@ -742,6 +744,15 @@ function ChatInterface({
         })}
       </div>
     </div>
+  ) : collaborationWorking ? (
+    <>
+    <PermissionRequestsBanner pendingPermissionRequests={pendingPermissionRequests} handlePermissionDecision={handlePermissionDecision} handleGrantToolPermission={handleGrantToolPermission} onPlanExecutionApproved={handlePlanExecutionApproved} />
+    <div className="mx-auto flex max-w-[860px] items-center justify-between gap-3 px-6 py-4 text-sm text-neutral-500">
+      <span>{t('collaboration.inProgress')}</span>
+      <button type="button" disabled={!canAbortSession || isAbortPending} onClick={handleAbortWithPending}
+        className="rounded-md border border-neutral-300 px-3 py-1.5 text-neutral-700 disabled:opacity-50 dark:border-neutral-700 dark:text-neutral-200">{t('collaboration.stop')}</button>
+    </div>
+    </>
   ) : (
     <Composer
       queueTray={(

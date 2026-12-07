@@ -4,6 +4,10 @@ import type { TaskRecord } from "./journal.js";
 /** Metadata for the trusted chat UI. Prompts, review reasoning and file contents stay in their dedicated stores. */
 export type CollaborationTaskView = {
   id: string;
+  phase?: TaskRecord["phase"];
+  parents?: string[];
+  report?: string;
+  decision?: "allow" | "deny";
   role: "local" | "cloud";
   model: string;
   description: string;
@@ -21,6 +25,7 @@ export type CollaborationTaskView = {
 export type CollaborationFrame = {
   coordinator: string;
   revision: number;
+  workflow?: boolean;
   withheld: number;
   task?: CollaborationTaskView;
 };
@@ -28,6 +33,7 @@ export type CollaborationView = {
   coordinator: string;
   withheld: number;
   tasks: CollaborationTaskView[];
+  workflow?: boolean;
 };
 
 export function taskView(row: TaskRecord): CollaborationTaskView {
@@ -38,8 +44,27 @@ export function taskView(row: TaskRecord): CollaborationTaskView {
     model: row.providerModel,
     description: row.description,
     state: row.state,
-    materials: Object.keys(row.materials),
-    files: Object.keys(row.generated),
+    materials:
+      row.phase === "prepare"
+        ? (row.releasedFiles ?? [])
+        : Object.keys(row.materials),
+    files:
+      row.phase === "direct" || row.phase === "integrate"
+        ? (row.published ?? [])
+        : row.phase === "prepare"
+          ? []
+          : Object.keys(row.generated),
+    ...(row.phase
+      ? {
+          phase: row.phase,
+          parents: row.parents ?? [],
+          report:
+            row.phase === "prepare" && row.decision === "allow"
+              ? undefined
+              : row.report.slice(0, 480),
+          decision: row.decision,
+        }
+      : {}),
     sent: row.checkpoint?.cloudContacted ?? false,
     readMaterials: row.checkpoint?.cloudReads ?? [],
     updates: updates.length,

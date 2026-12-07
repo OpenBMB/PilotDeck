@@ -1,3 +1,4 @@
+import { seedLegacyCollaboration } from "./legacyCollaborationFixture.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -38,6 +39,7 @@ for (const change of [
     await mkdir(record, { recursive: true });
     await mkdir(join(home, "skills"));
     await writeFile(join(record, ".cwd"), project);
+    await seedLegacyCollaboration(record, sessionKey);
     await writeFile(attachment, "new attachment contents");
     await writeFile(
       join(home, "pilotdeck.yaml"),

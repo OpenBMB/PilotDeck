@@ -448,6 +448,7 @@ function convertNormalizedMessages(
         collaborations.set(turn, group);
         converted.push(row);
       }
+      if (frame.workflow) group.row.collaboration!.workflow = true;
       group.row.collaboration!.withheld = Math.max(group.row.collaboration!.withheld, frame.withheld ?? 0);
       const task = frame.task;
       if (task && frame.revision > (group.revisions.get(task.id) ?? -1)) {

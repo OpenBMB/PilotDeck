@@ -84,3 +84,23 @@ it('keeps the latest worker state outside the folded trace and opens the origina
   fireEvent.click(header);
   expect(screen.queryByRole('list')).toBeNull();
 });
+
+it('shows cloud proposals separately from merged files and opens each worker by id', async () => {
+  const i18n = await createTestI18n();
+  const onOpen = vi.fn();
+  const common = { model: 'provider/model', state: 'accepted' as const, sent: false, updates: 0, received: 0,
+    materials: [], readMaterials: [], files: ['result.txt'] };
+  const view = { workflow: true, coordinator: 'local/model', withheld: 0, tasks: [
+    { ...common, id: 'cloud', parents: [], phase: 'execute' as const, role: 'cloud' as const, description: 'Create result' },
+    { ...common, id: 'merge', parents: ['cloud'], phase: 'integrate' as const, role: 'local' as const, description: 'Verify result' },
+  ] };
+  const {container} = render(<I18nextProvider i18n={i18n}><CollaborationCard view={view} onOpen={onOpen} /></I18nextProvider>);
+  const proposal = screen.getByRole('button',{ name: 'View execution · Cloud · execution · Create result' });
+  expect(within(proposal).getByText('Delivered')).toBeTruthy();
+  const integration = screen.getByRole('button',{ name: 'View execution · Local · verify and merge · Verify result' });
+  expect(within(integration).getByText('Written to project')).toBeTruthy();
+  expect(container.querySelectorAll('svg[aria-hidden="true"] > path[fill="none"]')).toHaveLength(2);
+  fireEvent.click(proposal);
+  fireEvent.click(integration);
+  expect(onOpen.mock.calls).toEqual([['cloud'], ['merge']]);
+});

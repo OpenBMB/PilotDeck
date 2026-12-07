@@ -701,6 +701,9 @@
     "noProject": "今天想做点什么？"
   },
   "collaboration": {
+    "phase": {"direct": "端侧 · 项目执行", "prepare": "端侧 · 材料审核", "execute": "云端 · 沙盒执行", "integrate": "端侧 · 检查与合入"},
+    "inProgress": "Worker 正在处理本轮任务。如需调整，可以先停止。",
+    "stop": "停止",
     "withheld": "端侧审查拦下了 {{count}} 次云端委派",
     "title": "端云协同",
     "coordinator": "端侧主 Agent",
@@ -716,6 +719,10 @@
     "more": "另 {{count}} 个",
     "less": "收起",
     "state": {
+      "released": "已放行",
+      "delivered": "已交付",
+      "finished": "已完成",
+      "withheldDecision": "未放行",
       "queued": "排队中",
       "running": "执行中",
       "needs_material": "等待材料",

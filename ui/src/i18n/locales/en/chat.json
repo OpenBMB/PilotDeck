@@ -715,6 +715,9 @@
     "welcomePlaceholder": "Tell PilotDeck what you want to get done…"
   },
   "collaboration": {
+    "phase": {"direct": "Project worker", "prepare": "Local · release review", "execute": "Cloud · execution", "integrate": "Local · verify and merge"},
+    "inProgress": "Workers are handling this turn. Stop to change the request.",
+    "stop": "Stop",
     "withheld_one": "Local review withheld {{count}} cloud assignment",
     "withheld_other": "Local review withheld {{count}} cloud assignments",
     "title": "Edge–cloud collaboration",
@@ -732,6 +735,10 @@
     "more": "+{{count}} more",
     "less": "Show less",
     "state": {
+      "released": "Released",
+      "delivered": "Delivered",
+      "finished": "Completed",
+      "withheldDecision": "Withheld",
       "queued": "Queued",
       "running": "Running",
       "needs_material": "Awaiting materials",

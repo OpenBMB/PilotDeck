@@ -8,7 +8,10 @@ import SubagentDetailMessageFlow from './SubagentDetailMessageFlow';
 
 type DiffLine = { type: string; content: string; lineNum: number };
 
+import type { CollaborationTaskView } from '../../../../../src/agent/collaboration/presentation';
+
 interface SubagentDetailModalProps {
+  worker?: CollaborationTaskView;
   subagentId: string;
   messages: ChatMessage[];
   isLoading: boolean;
@@ -23,7 +26,7 @@ interface SubagentDetailModalProps {
 }
 
 export default function SubagentDetailModal({
-  subagentId,
+  subagentId, worker,
   messages,
   isLoading,
   error,
@@ -88,16 +91,16 @@ export default function SubagentDetailModal({
     <div
       ref={overlayRef}
       data-modal-overlay
-      className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"
+      className={worker ? "pointer-events-none fixed inset-0 z-[10000] flex justify-end" : "fixed inset-0 z-[10000] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm"}
       onClick={handleOverlayClick}
     >
-      <div className="relative flex max-h-[80vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-2xl dark:border-neutral-700 dark:bg-neutral-900">
+      <div role="dialog" aria-label={worker?.description ?? t('subagent.detailTitle')} className={'relative flex w-full flex-col overflow-hidden border border-neutral-200 bg-white shadow-2xl dark:border-neutral-700 dark:bg-neutral-900 ' + (worker ? 'pointer-events-auto h-full sm:max-w-[min(52vw,780px)]' : 'max-h-[80vh] max-w-3xl rounded-xl')}>
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between border-b border-neutral-200 px-6 py-3 dark:border-neutral-700">
           <h2 className="text-sm font-semibold text-neutral-800 dark:text-neutral-100">
-            {t('subagent.detailTitle')}
+            {worker?.phase ? t('collaboration.phase.' + worker.phase) : t('subagent.detailTitle')}
             <span className="ml-2 font-mono text-xs text-neutral-400 dark:text-neutral-500">
-              {subagentId.slice(0, 8)}
+              {worker?.model ?? subagentId.slice(0, 8)}
             </span>
           </h2>
           <button

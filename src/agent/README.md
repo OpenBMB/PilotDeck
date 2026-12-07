@@ -16,7 +16,7 @@ The optional `refreshToolCatalog` dependency updates the owning registry before 
 
 Use structured todo updates for multi-step work and verify outcomes before reporting completion; todo tool ownership stays in the tool module.
 
-In edge–cloud Auto, [CollaborationRun](collaboration/CollaborationRun.ts) runs a read-only planner with delegation and acceptance tools. Worker loops have independent transcripts and bounded tool registries. The [routing contract](../../docs/trd/53-router-settings-api.md#edgecloud-delegation) defines material review, execution isolation and publication.
+In edge–cloud Auto, [CollaborationRun](collaboration/CollaborationRun.ts) runs a trusted dispatcher. It delegates a prompt to a local or cloud worker and collects their reports. A trusted worker prepares and approves cloud inputs, and a trusted integration worker verifies and merges file proposals. The [routing contract](../../docs/trd/53-router-settings-api.md#edgecloud-delegation) describes execution, permissions and recovery.
 
 Tests: [tests/agent](../../tests/agent). See the [test guide](../../docs/testing.md) for runner selection.
 

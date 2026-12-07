@@ -1,6 +1,13 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, realpath, rm } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -22,6 +29,7 @@ export async function runIsolatedCommand(
   signal?: AbortSignal,
   outputPaths: readonly string[] = [],
   outputDirectories: readonly string[] = [],
+  allWorkspaceOutputs = false,
 ): Promise<{ passed: boolean; log: string; outputs: Map<string, Buffer> }> {
   if (!hasIsolatedCommands)
     throw new Error("An isolated command runner is unavailable.");
@@ -32,6 +40,10 @@ export async function runIsolatedCommand(
   try {
     for (const [name, bytes] of files) await putFile(dir, name, bytes);
     await mkdir(join(dir, ".tmp"), { recursive: true });
+    const runtimeBin = mac
+      ? await mkdtemp(join(dir, ".tmp", "runtime-"))
+      : "/run/pilotdeck";
+    if (mac) await symlink(process.execPath, join(runtimeBin, "node"));
     const system = [
       "/bin",
       "/usr/bin",
@@ -75,6 +87,11 @@ export async function runIsolatedCommand(
           ]
             .filter(existsSync)
             .flatMap((p) => ["--ro-bind", p, p]),
+          "--dir",
+          "/run/pilotdeck",
+          "--ro-bind",
+          process.execPath,
+          "/run/pilotdeck/node",
           "--proc",
           "/proc",
           "--dev",
@@ -98,12 +115,12 @@ export async function runIsolatedCommand(
             detached: true,
             stdio: ["ignore", "pipe", "pipe"],
             env: {
-              PATH: "/usr/bin:/bin",
+              PATH: runtimeBin + ":/usr/bin:/bin",
               HOME: mac ? dir : "/workspace",
               WORKSPACE: mac ? dir : "/workspace",
               TMPDIR: mac ? join(dir, ".tmp") : "/tmp",
               LANG: "C",
-              ...(mac ? { NODE: process.execPath } : {}),
+              NODE: join(runtimeBin, "node"),
             },
           },
         );
@@ -179,9 +196,18 @@ export async function runIsolatedCommand(
     if (result.passed) {
       for (const p of new Set([
         ...outputPaths,
-        ...(await collectOutputFiles(dir, outputDirectories)),
+        ...(await collectOutputFiles(
+          dir,
+          allWorkspaceOutputs
+            ? (await readdir(dir)).filter((name) => name !== ".tmp")
+            : outputDirectories,
+        )),
       ])) {
-        const bytes = await snapshot(dir, p);
+        const bytes = await snapshot(
+          dir,
+          p,
+          Math.max(512 * 1024, files.get(p)?.length ?? 0),
+        );
         if (bytes && !files.get(p)?.equals(bytes)) {
           textMaterial(bytes);
           if (

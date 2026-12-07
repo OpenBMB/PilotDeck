@@ -1,3 +1,4 @@
+import WorkerFlow from './WorkerFlow';
 import { useId, useState } from 'react';
 import {
   ArrowUpRight,
@@ -216,7 +217,8 @@ export default function CollaborationCard({
           {t('collaboration.withheld', { count: view.withheld })}
         </p>
       )}
-      {view.tasks.length > 0 && (
+      {view.workflow && expanded && view.tasks.length > 0 && <div id={bodyId}><WorkerFlow tasks={view.tasks} onOpen={onOpen} /></div>}
+      {!view.workflow && view.tasks.length > 0 && (
         <ul id={bodyId} hidden={!expanded} className="m-0 list-none p-0">
           {view.tasks.map((task) => (
             <Task key={task.id} task={task} onOpen={onOpen} />

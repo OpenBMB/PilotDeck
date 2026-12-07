@@ -576,16 +576,19 @@ function MessagesPane({
     openSubagentActivity?.state,
     sessionRequestParams,
   );
+  const workflowWorkers = useMemo(() => new Map(chatMessages.flatMap(message =>
+    message.collaboration?.workflow ? message.collaboration.tasks.map(task => [task.id, task] as const) : [])), [chatMessages]);
   const renderableMessages = useMemo(
     () => {
       const filtered = visibleMessages.filter((message) =>
         !message.isAgentActivity &&
+        !(message.isSubagentContainer && message.subagentId && workflowWorkers.has(message.subagentId)) &&
         !isSubagentThinkingPlaceholder(message) &&
         !(message.isThinking && !showThinking)
       );
       return filtered;
     },
-    [visibleMessages, showThinking],
+    [visibleMessages, showThinking, workflowWorkers],
   );
   const liveReplyKeys = useLiveReplyKeys(renderableMessages, isAssistantWorking, messageWindowScope);
   const { keys: presentedReplyKeys } = useMemo(() => ({
@@ -1403,6 +1406,7 @@ function MessagesPane({
       {openSubagentId ? (
         <SubagentDetailModal
           subagentId={openSubagentId}
+          worker={workflowWorkers.get(openSubagentId)}
           messages={subagentDetail.messages}
           isLoading={subagentDetail.isLoading}
           error={subagentDetail.error}

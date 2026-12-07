@@ -1,3 +1,4 @@
+import { seedLegacyCollaboration } from "./legacyCollaborationFixture.js";
 import assert from "node:assert/strict";
 import {
   mkdtemp,
@@ -56,6 +57,7 @@ for (const scenario of [
     await mkdir(record, { recursive: true });
     await mkdir(join(home, "skills"));
     await writeFile(join(record, ".cwd"), project);
+    await seedLegacyCollaboration(record, "web:collaboration");
     await writeFile(join(project, "public.txt"), contract);
     await writeFile(join(project, "private.txt"), privateMarker);
     await writeFile(
@@ -452,6 +454,7 @@ test("workers awaiting material free their slots and resume under the normal con
   await mkdir(record, { recursive: true });
   await mkdir(join(home, "skills"));
   await writeFile(join(record, ".cwd"), project);
+  await seedLegacyCollaboration(record, "web:slots");
   await writeFile(
     join(home, "pilotdeck.yaml"),
     `schemaVersion: 1
@@ -782,5 +785,23 @@ test(
       "draft/a",
       "draft/sub/b",
     ]);
+  },
+);
+
+test(
+  "an isolated worker can invoke node by name without staging its runtime",
+  { skip: !hasIsolatedCommands },
+  async () => {
+    const result = await runIsolatedCommand(
+      new Map([["sum.cjs", Buffer.from("console.log(40+2)\n")]]),
+      "node sum.cjs > result.txt",
+      undefined,
+      [],
+      [],
+      true,
+    );
+    assert.equal(result.passed, true, result.log);
+    assert.deepEqual([...result.outputs.keys()], ["result.txt"]);
+    assert.equal(result.outputs.get("result.txt")?.toString(), "42\n");
   },
 );

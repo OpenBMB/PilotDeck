@@ -5,6 +5,13 @@ import { digest, relativeName, sandboxRoot, snapshot } from "./workspace.js";
 import type { WorkerTask } from "./worker.js";
 
 export type TaskRecord = {
+  phase?: WorkerTask["phase"];
+  parents?: string[];
+  grant?: string;
+  published?: string[];
+  decision?: WorkerTask["decision"];
+  releasedFiles?: string[];
+  materialTarget?: string;
   checkpoint?: {
     prompt: string;
     notes: string[];
@@ -105,7 +112,8 @@ export class CollaborationJournal {
       throw new Error("The persisted proposal has no successful verification.");
     const root = join(await sandboxRoot(project, row.id), "workspace");
     const generated = new Map<string, Buffer>(),
-      baseline = new Map<string, string | null>();
+      baseline = new Map<string, string | null>(Object.entries(row.baseline));
+    const published = new Set(row.published ?? []);
     for (const p of new Set([...row.outputs, ...Object.keys(row.generated)])) {
       if (resume && !(p in row.generated)) {
         const existing = await snapshot(project, p);
@@ -122,8 +130,15 @@ export class CollaborationJournal {
         );
       const existing = await snapshot(project, p),
         current = existing ? digest(existing) : null;
-      if (row.state === "publishing" && current === row.generated[p]) continue;
-      if (current !== row.baseline[p])
+      if (
+        (row.state === "publishing" ||
+          (row.phase === "integrate" && published.has(p))) &&
+        current === row.generated[p]
+      ) {
+        published.add(p);
+        continue;
+      }
+      if (row.phase !== "prepare" && current !== row.baseline[p])
         throw new Error(
           "Project changed since the proposal. Review and reassign.",
         );
@@ -132,10 +147,14 @@ export class CollaborationJournal {
     }
     const approved = new Map<string, Buffer>();
     for (const [name, hash] of Object.entries(row.materials)) {
-      if (!resume && row.generated[name]) continue;
+      if (!resume && !row.phase && row.generated[name]) continue;
       const bytes =
         (row.checkpoint &&
-          (await snapshot(join(root, "..", "inputs"), name))) ||
+          (await snapshot(
+            join(root, "..", "inputs"),
+            name,
+            8 * 1024 * 1024,
+          ))) ||
         (await snapshot(root, name));
       if (!bytes || digest(bytes) !== hash)
         throw new Error("Reviewed material changed after interruption.");
@@ -145,6 +164,13 @@ export class CollaborationJournal {
       id: row.id,
       originTurn: row.originTurn ?? row.turn,
       key: row.key,
+      phase: row.phase,
+      parents: row.parents,
+      grant: row.grant,
+      published: published.size ? [...published] : undefined,
+      decision: row.decision,
+      releasedFiles: row.releasedFiles,
+      materialTarget: row.materialTarget,
       role: row.role,
       description: row.description,
       state: row.state === "blocked" ? "blocked" : resume ? "queued" : "review",
