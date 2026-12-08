@@ -251,6 +251,9 @@ export class DefaultContextRuntime implements ContextRuntime {
       metadata: { synthetic: true, purpose: "session_artifact_status" } });
     const projectPrompt = this.promptAssembler.prepare({
       cwd: input.cwd,
+      transcriptPath: input.transcriptPath,
+      hasCompactedHistory: boundary?.role === "user"
+        && boundary.content.some((block) => block.type === "text" && block.text.startsWith("<compact-boundary")),
       provider: input.provider,
       model: input.model,
       permissionMode: input.permissionMode,

@@ -58,7 +58,6 @@ export function createAgentSessionWithStorage(options: CreateAgentSessionOptions
     eventEmitter: emitter,
     drainEvents: options.dependencies.drainEvents ?? eventBuf?.drain,
   };
-  const loop = new AgentLoop(options.config, dependencies, options.seedState);
   const storage = options.storage ?? (
     options.projectStorage
       ? createAgentProjectSessionStorage({
@@ -68,6 +67,10 @@ export function createAgentSessionWithStorage(options: CreateAgentSessionOptions
         })
       : undefined
   );
+  const loop = new AgentLoop({
+    ...options.config,
+    ...(storage?.transcriptPath ? { transcriptPath: storage.transcriptPath } : {}),
+  }, dependencies, options.seedState);
   const transcript = options.transcript ?? storage?.transcript ?? new InMemoryTranscriptWriter();
   const metadataStore = new SessionMetadataStore({
     transcript,

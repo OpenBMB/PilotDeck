@@ -12,6 +12,8 @@ import { toolGuidance } from "./toolGuidance.js";
 export type PromptAssemblerInput = {
   pythonRuntime?: PythonRuntimeStatus;
   cwd: string;
+  transcriptPath?: string;
+  hasCompactedHistory?: boolean;
   provider: string;
   model: string;
   permissionMode: string;
@@ -70,6 +72,15 @@ export class PromptAssembler {
       }
     } else {
       parts.push(...sections.defaultSystemPrompt);
+    }
+
+    if (input.transcriptPath && input.hasCompactedHistory) {
+      parts.push(
+        "Original conversation recovery:\n" +
+        `The conversation history was compacted. The complete original chat remains in ${input.transcriptPath}. ` +
+        "Use the `grep` tool on that JSONL file to search original messages and tool results, then use `read_file` for matching lines when needed. " +
+        "Do not assume the compact summary contains every detail.",
+      );
     }
 
     parts.push(...sections.userContext);

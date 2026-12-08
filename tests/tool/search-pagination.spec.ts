@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 
 import { createGlobTool } from "../../src/tool/builtin/glob.js";
 import { createGrepTool } from "../../src/tool/builtin/grep.js";
+import { createReadFileTool } from "../../src/tool/builtin/readFile.js";
 
 function context(cwd: string) {
   return {
@@ -59,5 +60,30 @@ test("grep result text includes next offset when paginated", async () => {
     assert.deepEqual((result.data as any).truncated, true);
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("grep and read_file can recover a registered transcript outside the workspace", async () => {
+  const workspace = await mkdtemp(join(tmpdir(), "pilotdeck-grep-workspace-"));
+  const history = await mkdtemp(join(tmpdir(), "pilotdeck-grep-history-"));
+  const transcriptPath = join(history, "session.jsonl");
+  try {
+    await writeFile(transcriptPath, '{"text":"original conversation needle"}\n');
+    const input = { pattern: "needle", path: transcriptPath, output_mode: "content" as const };
+    const baseContext = context(workspace);
+    const restrictedContext = {
+      ...baseContext,
+      permissionMode: "default" as const,
+      permissionContext: { ...baseContext.permissionContext, mode: "default" as const },
+    };
+    await assert.rejects(() => createGrepTool().execute(input, restrictedContext));
+    const registeredContext = { ...restrictedContext, allowedReadFiles: [transcriptPath] };
+    const found = await createGrepTool().execute(input, registeredContext);
+    assert.match(JSON.stringify(found.content), /original conversation needle/);
+    const read = await createReadFileTool().execute({ file_path: transcriptPath }, registeredContext);
+    assert.match(JSON.stringify(read.content), /original conversation needle/);
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+    await rm(history, { recursive: true, force: true });
   }
 });

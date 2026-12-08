@@ -19,7 +19,7 @@ import type { AgentModelOverride } from "../protocol/input.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 
 export type ModelRequestConfig = Pick<AgentRuntimeConfig,
-  "provider" | "model" | "cwd" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
+  "provider" | "model" | "cwd" | "transcriptPath" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
   "systemPrompt" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
 
 export type ModelRequestPreparationInput = {
@@ -141,6 +141,7 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     sessionId: input.sessionId,
     turnId: input.turnId,
     cwd: config.cwd,
+    transcriptPath: config.transcriptPath,
     provider: requestProvider,
     model: requestModel,
     protocol: dependencies.getModelProtocol?.(requestProvider),

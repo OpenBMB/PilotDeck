@@ -2390,7 +2390,10 @@ export class AgentLoop {
       modelMultimodal: this.config.modelMultimodal,
       maxOutputTokens: this.config.maxOutputTokens,
       readFileState: this.readFileState,
-      allowedReadFiles: [...this.allowedReadFiles],
+      allowedReadFiles: [
+        ...(this.config.transcriptPath ? [this.config.transcriptPath] : []),
+        ...this.allowedReadFiles,
+      ],
       writeSnapshots: this.writeSnapshots,
       fileUpdateNotifier: this.dependencies.fileUpdateNotifier,
       ...(planTodo ? { planTodo } : {}),
