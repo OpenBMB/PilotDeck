@@ -432,7 +432,10 @@ export class CompactionEngine {
     }
     const request: CanonicalModelRequest = prefixRequest ? {
       ...prefixRequest,
-      messages: [...prefixRequest.messages, trailingPrompt],
+      // Keep the routed provider configuration from the prepared request, but
+      // use the bounded/projected summary input rather than re-attaching the
+      // full live conversation.
+      messages: [...messages, trailingPrompt],
       toolChoice: prefixRequest.toolChoice === "required" || typeof prefixRequest.toolChoice === "object"
         ? "auto"
         : prefixRequest.toolChoice,

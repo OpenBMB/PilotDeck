@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { createInterface } from "node:readline";
 import type { CanonicalMessage } from "../../model/index.js";
 import { isRealUserRequestMessage } from "./toolPairIntegrity.js";
 
@@ -21,37 +22,69 @@ export async function findTaskAnchorSources(
     && message.content.every(block => block.type === "text")
     && estimate([message]) > minimumTokens);
   if (!transcriptPath || candidates.length === 0) return [];
-  let lines: string[];
-  try {
-    lines = (await readFile(transcriptPath, "utf8")).split("\n");
-  } catch {
-    return [];
-  }
-  const sources: TaskAnchorSource[] = [];
+  const pending = new Map<string, CanonicalMessage[]>();
   for (const message of candidates) {
-    for (let index = 0; index < lines.length; index++) {
-      let entry;
+    const key = messageFingerprint(message);
+    const same = pending.get(key);
+    if (same) {
+      same.push(message);
+    } else {
+      pending.set(key, [message]);
+    }
+  }
+
+  const stream = createReadStream(transcriptPath, { encoding: "utf8" });
+  const reader = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    const sources: TaskAnchorSource[] = [];
+    let lineNumber = 0;
+    for await (const line of reader) {
+      lineNumber += 1;
+      let entry: {
+        type?: unknown;
+        messages?: unknown;
+        message?: unknown;
+      };
       try {
-        entry = JSON.parse(lines[index]!);
+        entry = JSON.parse(line) as typeof entry;
       } catch {
         continue;
       }
       const recorded: CanonicalMessage[] = entry.type === "accepted_input" && Array.isArray(entry.messages)
-        ? entry.messages : entry.message ? [entry.message] : [];
-      const messageIndex = recorded.findIndex(candidate =>
-        candidate.role === message.role
-        && JSON.stringify(candidate.content) === JSON.stringify(message.content)
-        && JSON.stringify(candidate.metadata) === JSON.stringify(message.metadata));
-      if (messageIndex < 0) continue;
-      sources.push({
-        id: `source-${sources.length + 1}`, message, path: transcriptPath, line: index + 1,
-        ...(entry.type === "accepted_input" ? { messageIndex } : {}),
-      });
-      break;
+        ? entry.messages as CanonicalMessage[]
+        : entry.message ? [entry.message as CanonicalMessage] : [];
+      for (let messageIndex = 0; messageIndex < recorded.length; messageIndex += 1) {
+        const recordedMessage = recorded[messageIndex]!;
+        const matching = pending.get(messageFingerprint(recordedMessage));
+        if (!matching) continue;
+        const message = matching.shift()!;
+        if (matching.length === 0) pending.delete(messageFingerprint(recordedMessage));
+        sources.push({
+          id: `source-${sources.length + 1}`,
+          message,
+          path: transcriptPath,
+          line: lineNumber,
+          ...(entry.type === "accepted_input" ? { messageIndex } : {}),
+        });
+        if (sources.length === 8) break;
+      }
+      if (sources.length === 8) break;
     }
-    if (sources.length === 8) break;
+    return sources;
+  } catch {
+    return [];
+  } finally {
+    reader.close();
+    stream.destroy();
   }
-  return sources;
+}
+
+function messageFingerprint(message: CanonicalMessage): string {
+  return JSON.stringify({
+    role: message.role,
+    content: message.content,
+    metadata: message.metadata,
+  });
 }
 
 export function taskAnchorPrompt(sources: TaskAnchorSource[]): string {

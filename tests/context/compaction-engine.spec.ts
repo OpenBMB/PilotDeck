@@ -69,6 +69,69 @@ test("automatic summary appends control after the unchanged live request prefix"
   assert.deepEqual(prefix, original);
 });
 
+test("summary request uses projected messages instead of the full prepared history", async () => {
+  const messages: CanonicalMessage[] = [
+    {
+      role: "user",
+      content: [{ type: "text", text: "Start the task." }],
+    },
+    {
+      role: "assistant",
+      content: [{
+        type: "tool_call",
+        id: "large-call",
+        name: "read_file",
+        input: { file_path: "large.txt", query: "x".repeat(10_000) },
+      }],
+    },
+    {
+      role: "user",
+      content: [{
+        type: "tool_result",
+        toolCallId: "large-call",
+        content: [{ type: "text", text: "result ".repeat(10_000) }],
+      }],
+    },
+    {
+      role: "user",
+      content: [{ type: "text", text: "Continue." }],
+    },
+  ];
+  const prepared: CanonicalModelRequest = {
+    provider: "test",
+    model: "live-model",
+    messages,
+    systemPrompt: "live prompt",
+    tools: [],
+  };
+  const requests: CanonicalModelRequest[] = [];
+  const engine = new CompactionEngine({
+    provider: "fallback",
+    model_: "fallback-model",
+    model: {
+      async *stream(request) {
+        requests.push(request);
+        yield { type: "text_delta", text: "## Objective\nContinue." };
+      },
+    },
+  });
+
+  await engine.run({
+    trigger: "auto",
+    messages,
+    targetPostTokens: 100,
+    prepareSummaryRequest: async () => prepared,
+  });
+
+  assert.equal(requests.length, 1);
+  const summaryMessages = requests[0]!.messages.slice(0, -1);
+  assert.ok(summaryMessages.length > 0);
+  assert.ok(JSON.stringify(summaryMessages).length < JSON.stringify(prepared.messages).length);
+  assert.equal(requests[0]!.systemPrompt, prepared.systemPrompt);
+  assert.equal(requests[0]!.provider, prepared.provider);
+  assert.equal(requests[0]!.model, prepared.model);
+});
+
 test("full compaction can disable protected turn preservation", async () => {
   const summaryRequests: CanonicalModelRequest[] = [];
   const engine = new CompactionEngine({
