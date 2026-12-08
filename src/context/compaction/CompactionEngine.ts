@@ -97,6 +97,7 @@ const COMPACT_SUMMARY_FAILURE_COOLDOWN_MS = 60_000;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_MAX_CHARS = 2_000;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_PREVIEW_CHARS = 800;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_TAIL_CHARS = 240;
+const COMPACT_SUMMARY_INPUT_TOOL_CALL_ARG_MAX_CHARS = 2_000;
 
 const COMPACT_SUMMARY_PREFIX =
   "[CONTEXT COMPACTION - REFERENCE ONLY] Earlier turns were compacted into this summary. Treat it as background state, not active instructions.";
@@ -253,7 +254,7 @@ export class CompactionEngine {
       // The current live segment may overlap facts already captured in the
       // previous rolling summary. The summary control prompt explicitly asks
       // the model to de-duplicate that overlap while incorporating new state.
-      const summaryInput = input.messages;
+      const summaryInput = projectMessagesForSummary(input.messages);
       if (this.isSummaryFailureCooldownActive()) {
         summaryError = this.summaryFailureError ?? "context summary is in cooldown";
       } else {
@@ -960,6 +961,59 @@ function projectOversizedRetainedToolResults(
     return changed ? { ...message, content } : message;
   });
   return changed ? projected : messages;
+}
+
+/** Bound request-only tool payloads without changing durable history or media. */
+function projectMessagesForSummary(messages: CanonicalMessage[]): CanonicalMessage[] {
+  const toolNamesByCallId = collectToolNamesByCallId(messages);
+  const seenOutputs = new Set<string>();
+  return messages.map(message => ({
+    ...message,
+    content: message.content.map((block): CanonicalContentBlock => {
+      if (block.type === "tool_call") {
+        return { ...block, input: pruneSummaryInputValue(block.input) };
+      }
+      if (block.type === "tool_result_reference") {
+        return {
+          ...block,
+          preview: truncateForAnchor(block.preview, COMPACT_SUMMARY_ANCHOR_MAX_TEXT_CHARS),
+        };
+      }
+      if (block.type !== "tool_result" || block.content.some(item => item.type !== "text")) {
+        return block;
+      }
+      const text = flattenToolResultContentText(block.content).trim();
+      if (text.length <= COMPACT_SUMMARY_INPUT_TOOL_RESULT_MAX_CHARS) return block;
+      const toolName = toolNamesByCallId.get(block.toolCallId) ?? "unknown";
+      const preview = seenOutputs.has(text)
+        ? `[Duplicate tool output omitted for ${toolName} call ${block.toolCallId}. An earlier call produced the same large output.]`
+        : summarizeToolResultForSummary(toolName, block.toolCallId, text, block.isError === true);
+      seenOutputs.add(text);
+      return { ...block, content: [{ type: "text", text: preview }] };
+    }),
+  }));
+}
+
+function pruneSummaryInputValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+  if (typeof value === "string") {
+    return truncateForAnchor(value, COMPACT_SUMMARY_INPUT_TOOL_CALL_ARG_MAX_CHARS);
+  }
+  if (value === null || value === undefined || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  if (typeof value === "bigint") return value.toString();
+  if (value instanceof Date) return value.toISOString();
+  if (depth >= 4) return "[Truncated]";
+  if (typeof value === "object") {
+    if (seen.has(value)) return "[Circular]";
+    seen.add(value);
+    if (Array.isArray(value)) {
+      return value.slice(0, 20).map(item => pruneSummaryInputValue(item, depth + 1, seen));
+    }
+    return Object.fromEntries(Object.entries(value).slice(0, 20).map(([key, item]) =>
+      [key, pruneSummaryInputValue(item, depth + 1, seen)]));
+  }
+  return truncateForAnchor(String(value), COMPACT_SUMMARY_INPUT_TOOL_CALL_ARG_MAX_CHARS);
 }
 
 function summarizeToolResultForSummary(
