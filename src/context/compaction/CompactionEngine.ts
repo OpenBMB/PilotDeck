@@ -7,7 +7,8 @@ import type {
   CanonicalToolResultReferenceBlock,
   CanonicalUsage,
 } from "../../model/index.js";
-import { flattenToolResultContentText } from "../../model/index.js";
+import { flattenToolResultContentText, ModelProviderError } from "../../model/index.js";
+import { stripImagesFromMessages } from "./stripMultimedia.js";
 import { randomUUID } from "node:crypto";
 import { applyTaskAnchors, findTaskAnchorSources, taskAnchorPrompt, type TaskAnchorSource } from "./taskAnchors.js";
 import type { TokenAccountingRuntime } from "../budget/TokenAccountingRuntime.js";
@@ -458,21 +459,43 @@ export class CompactionEngine {
     let text = "";
     let usage: CanonicalUsage | undefined;
     let finishReason: CanonicalFinishReason | undefined;
-    for await (const event of this.options.model.stream(request, signal)) {
-      switch (event.type) {
-        case "text_delta":
-          text += event.text;
-          break;
-        case "usage":
-          usage = event.usage;
-          break;
-        case "message_end":
-          finishReason = event.finishReason;
-          break;
-        case "error":
-          throw new Error(event.error.message);
-        default:
-          break;
+    let attemptRequest = request;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      text = "";
+      usage = undefined;
+      finishReason = undefined;
+      try {
+        for await (const event of this.options.model.stream(attemptRequest, signal)) {
+          switch (event.type) {
+            case "text_delta":
+              text += event.text;
+              break;
+            case "usage":
+              usage = event.usage;
+              break;
+            case "message_end":
+              finishReason = event.finishReason;
+              break;
+            case "error":
+              throw new ModelProviderError(event.error);
+            default:
+              break;
+          }
+        }
+        break;
+      } catch (error) {
+        if (attempt > 0 || signal?.aborted || !(error instanceof ModelProviderError)
+          || (!error.error.recoverableViaImageStrip && error.error.code !== "image_too_large")) {
+          throw error;
+        }
+        const stripped = stripImagesFromMessages(attemptRequest.messages);
+        if (stripped === attemptRequest.messages) throw error;
+        attemptRequest = {
+          ...attemptRequest,
+          messages: stripped,
+          cachePlan: undefined,
+          cacheBreakpoints: [],
+        };
       }
     }
 

@@ -17,6 +17,81 @@ import type {
   CanonicalModelRequest,
 } from "../../src/model/index.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
+import { ModelProviderError } from "../../src/model/protocol/errors.js";
+import { normalizeModelError } from "../../src/model/errors/normalizeModelError.js";
+
+for (const delivery of ["event", "throw"] as const) {
+  test(`summary strips rejected images once after a provider ${delivery}`, async () => {
+    const messages: CanonicalMessage[] = [{
+      role: "user",
+      content: [
+        { type: "image", source: "base64", data: "AA==", mimeType: "image/png" },
+        { type: "tool_result", toolCallId: "read", content: [
+          { type: "image", source: "base64", data: "AA==", mimeType: "image/png" },
+        ] },
+      ],
+    }];
+    const original = structuredClone(messages);
+    const requests: CanonicalModelRequest[] = [];
+    const error = normalizeModelError("test", "openai",
+      new Error("This model does not support image input"), 400);
+    const engine = new CompactionEngine({
+      provider: "test", model_: "test",
+      model: { async *stream(request) {
+        requests.push(request);
+        if (requests.length === 1) {
+          yield { type: "text_delta", text: "Discard this partial summary" };
+          yield { type: "message_end", finishReason: "length" };
+          if (delivery === "throw") throw new ModelProviderError(error);
+          yield { type: "error", error };
+          return;
+        }
+        assert.doesNotMatch(JSON.stringify(request.messages), /"type":"image"/);
+        assert.match(JSON.stringify(request.messages), /Image removed/);
+        assert.equal(request.cachePlan, undefined);
+        assert.deepEqual(request.cacheBreakpoints, []);
+        yield { type: "text_delta", text: "## Objective\nContinue." };
+        yield { type: "message_end", finishReason: "stop" };
+      } },
+    });
+    const result = await engine.run({ trigger: "auto", messages });
+    assert.equal(result.error, undefined);
+    assert.equal(requests.length, 2);
+    assert.doesNotMatch(JSON.stringify(result.summaryMessage), /Discard this partial/);
+    assert.deepEqual(messages, original);
+  });
+}
+
+for (const mode of ["image", "other", "no-images", "aborted"] as const) {
+  test(`summary image fallback remains bounded: ${mode}`, async () => {
+    let calls = 0;
+    const controller = new AbortController();
+    const engine = new CompactionEngine({
+      provider: "test", model_: "test",
+      model: { async *stream() {
+        calls++;
+        if (mode === "aborted") controller.abort();
+        yield {
+          type: "error",
+          error: {
+            provider: "test", protocol: "openai", retryable: false,
+            code: mode === "other" ? "auth_error" : "image_too_large",
+            message: "Rejected",
+          },
+        };
+      } },
+    });
+    const result = await engine.run({
+      trigger: "auto", signal: controller.signal,
+      messages: [{ role: "user", content: mode === "no-images"
+        ? [{ type: "text", text: "Continue." }]
+        : [{ type: "image", source: "base64", data: "AA==", mimeType: "image/png" }] }],
+    });
+    assert.equal(calls, mode === "image" ? 2 : 1);
+    assert.equal(result.summaryMessage, undefined);
+    assert.equal(result.error, "Rejected");
+  });
+}
 
 test("automatic summary appends control after the unchanged live request prefix", async () => {
   const messages = compactFixture();

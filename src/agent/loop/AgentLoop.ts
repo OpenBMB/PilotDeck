@@ -39,6 +39,7 @@ import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependenci
 import type { LifecycleDispatchResult } from "../../lifecycle/index.js";
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
 import type { AgentContextRuntime } from "../../context/ContextRuntime.js";
+import { stripImagesFromMessages } from "../../context/compaction/stripMultimedia.js";
 import type {
   CompactionResult,
   ContextRecoveryDecision,
@@ -2993,32 +2994,6 @@ function stripTrailingErrorPair(messages: CanonicalMessage[]): CanonicalMessage[
     out.pop();
   }
   return out;
-}
-
-/**
- * Strip all image blocks from messages, replacing them with a text placeholder.
- * Used as a recovery strategy when a multimodal processor fails on corrupted images.
- */
-function stripImagesFromMessages(messages: CanonicalMessage[]): CanonicalMessage[] {
-  return messages.map((msg) => {
-    const newContent = msg.content.map((block) => {
-      if (block.type === "image") {
-        return { type: "text" as const, text: "[Image removed: multimodal processor error recovery]" };
-      }
-      if (block.type === "tool_result" && block.content.some((c) => c.type === "image")) {
-        return {
-          ...block,
-          content: block.content.map((c) =>
-            c.type === "image"
-              ? { type: "text" as const, text: "[Image removed: multimodal processor error recovery]" }
-              : c,
-          ),
-        };
-      }
-      return block;
-    });
-    return { ...msg, content: newContent };
-  });
 }
 
 function removeTransientPromptsById(

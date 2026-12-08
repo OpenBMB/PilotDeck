@@ -1,5 +1,30 @@
 import type { CanonicalContentBlock, CanonicalMessage, CanonicalToolResultBlock } from "../../model/index.js";
 
+/** Replace rejected images without changing the original conversation. */
+export function stripImagesFromMessages(messages: CanonicalMessage[]): CanonicalMessage[] {
+  let changed = false;
+  const projected = messages.map(message => ({
+    ...message,
+    content: message.content.map(block => {
+      if (block.type === "image") {
+        changed = true;
+        return { type: "text" as const, text: "[Image removed: multimodal processor error recovery]" };
+      }
+      if (block.type === "tool_result" && block.content.some(item => item.type === "image")) {
+        changed = true;
+        return {
+          ...block,
+          content: block.content.map(item => item.type === "image"
+            ? { type: "text" as const, text: "[Image removed: multimodal processor error recovery]" }
+            : item),
+        };
+      }
+      return block;
+    }),
+  }));
+  return changed ? projected : messages;
+}
+
 /**
  * Strip image and PDF/document blocks from messages before sending to the
  * compaction summarizer. This prevents the compaction API call itself from
