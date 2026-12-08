@@ -18,6 +18,20 @@ Save one shared task/input file and scoring contract before either run. Use fres
 
 Each criterion is PASS only with a matching observation, FAIL only with contradictory evidence, and UNKNOWN when untested or evidence is insufficient. Key dispatch, source code, and an author's success claim alone do not demonstrate runtime behavior. Report PASS/total and UNKNOWN separately; UNKNOWN never earns a pass. Missing required observations prevent complete acceptance. Record contract violations as INVALID rather than treating them as model quality.
 
+For repeated evaluation, run every requested repetition for every arm and case with
+fresh sessions. Pre-register whether a missing, timed-out, invalid, or unscorable
+repetition makes that case mean `UNKNOWN`; do not silently remove it. Preserve a
+per-repetition row with score, criterion statuses, completion reason, selected/read/
+applied trace facts, input/output/cache/total tokens, and cost. Compute means only
+after those rows are frozen, and report baseline and forced-read means side by side.
+Use `ceiling` when baseline already satisfies all required criteria; a treatment tie
+is not an improvement. Natural-selection traces are separate and never substituted
+for forced-read evidence.
+
+Before judging quality, verify the candidate is generic: no case names, source paths,
+line numbers, exact thresholds, rubric language, answer fragments, or topic-triggered
+conclusions. A contract violation is an invalid run, not a quality point.
+
 Write `<work>/<slug>/behavior-eval.md` with:
 
 - case id and candidate version;

@@ -6,7 +6,7 @@
 
 import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const DEFAULT_LIMIT = 20;
@@ -61,6 +61,57 @@ function files(project) {
     }));
 }
 
+function codexRoot() {
+  return resolve(process.env.CODEX_SESSIONS_ROOT || join(homedir(), ".codex", "sessions"));
+}
+
+function walkJsonl(root) {
+  if (!existsSync(root)) return [];
+  const result = [];
+  const visit = (directory) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const file = join(directory, entry.name);
+      if (entry.isDirectory()) visit(file);
+      else if (entry.isFile() && entry.name.endsWith(".jsonl")) result.push(file);
+    }
+  };
+  visit(root);
+  return result;
+}
+
+function codexFile(file) {
+  const entries = readLines(file);
+  const meta = entries.find((entry) => entry.type === "session_meta")?.payload || {};
+  const sessionId = meta.session_id || meta.id || basename(file, ".jsonl");
+  return {
+    id: sessionId,
+    path: file,
+    source: "codex",
+    project: { id: meta.cwd || "", cwd: meta.cwd, chats: dirname(file) },
+    modified: statSync(file).mtimeMs,
+  };
+}
+
+function readLines(file) {
+  return readFileSync(file, "utf8").split(/\r?\n/).filter(Boolean).flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function codexFiles() {
+  return walkJsonl(codexRoot()).map(codexFile);
+}
+
+function sourceFiles(source) {
+  if (source === "pilotdeck") return projects(pilotHome()).flatMap(files).map((file) => ({ ...file, source: "pilotdeck" }));
+  if (source === "codex") return codexFiles();
+  return [...projects(pilotHome()).flatMap(files).map((file) => ({ ...file, source: "pilotdeck" })), ...codexFiles()];
+}
+
 async function entries(path) {
   const result = [];
   const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
@@ -86,6 +137,28 @@ async function entries(path) {
 }
 
 function messages(entry) {
+  if (entry.source === "codex") {
+    const payload = entry.payload || entry;
+    if (entry.type === "response_item") {
+      const item = payload.item || payload;
+      if (item.type === "message") {
+        const content = Array.isArray(item.content)
+          ? item.content.map((part) => part.text || part.output_text || part.input_text || "").join("\n")
+          : item.content || item.text || "";
+        return [{ role: item.role, content: [{ type: "text", text: content }] }];
+      }
+      if (item.type === "function_call") {
+        return [{ role: "assistant", content: [{ type: "tool_call", name: item.name, input: item.arguments || {} }] }];
+      }
+      if (item.type === "function_call_output") {
+        return [{ role: "tool", content: [{ type: "tool_result", text: item.output || "" }] }];
+      }
+    }
+    if (entry.type === "event_msg" && payload.type === "user_message") {
+      return [{ role: "user", content: [{ type: "text", text: payload.message || "" }] }];
+    }
+    return [];
+  }
   if (entry.type === "accepted_input") return entry.messages || [];
   if (["assistant_message", "tool_result_message", "durable_message"].includes(entry.type)) {
     return entry.message ? [entry.message] : [];
@@ -104,6 +177,40 @@ function text(message) {
 function compact(value, limit) {
   const flat = value.replace(/\s+/g, " ").trim();
   return flat.length > limit ? `${flat.slice(0, limit)}…` : flat;
+}
+
+function visiblePilotEntries(history) {
+  let visible = [];
+  for (const entry of history) {
+    const boundary = entry.type === "control_boundary" ? entry.boundary : undefined;
+    if (boundary?.kind === "restore" && Array.isArray(boundary.visibleSequences)) {
+      const allowed = new Set(boundary.visibleSequences);
+      visible = history.filter((candidate) =>
+        candidate.sequence < entry.sequence && allowed.has(candidate.sequence));
+    }
+    visible.push(entry);
+  }
+  return visible;
+}
+
+function sessionEntries(file) {
+  if (file.source === "codex") return readLines(file.path).map((entry) => ({ ...entry, source: "codex" }));
+  return visiblePilotEntriesSync(file.path);
+}
+
+function visiblePilotEntriesSync(file) {
+  const history = readLines(file);
+  let visible = [];
+  for (const entry of history) {
+    const boundary = entry.type === "control_boundary" ? entry.boundary : undefined;
+    if (boundary?.kind === "restore" && Array.isArray(boundary.visibleSequences)) {
+      const allowed = new Set(boundary.visibleSequences);
+      visible = history.filter((candidate) =>
+        candidate.sequence < entry.sequence && allowed.has(candidate.sequence));
+    }
+    visible.push(entry);
+  }
+  return visible;
 }
 
 function renderBlock(block, toolChars) {
@@ -128,14 +235,23 @@ function render(message, toolChars) {
 }
 
 async function listCommand(options) {
-  const all = projects(pilotHome()).flatMap(files);
-  const current = all.filter((file) => options.all || (file.project.cwd && samePath(file.project.cwd, process.cwd())));
-  const selected = [];
+  const all = sourceFiles(options.source);
+  const excluded = new Set(options.excludeSessions || []);
+  const current = all.filter((file) =>
+    !excluded.has(file.id) &&
+    (options.all || (file.source === "codex" ? true : (file.project.cwd && samePath(file.project.cwd, process.cwd())))));
+  const deduped = new Map();
   for (const file of current) {
-    const history = await entries(file.path);
+    const key = `${file.source}:${file.id}`;
+    if (!deduped.has(key) || deduped.get(key).modified < file.modified) deduped.set(key, file);
+  }
+  const selected = [];
+  for (const file of deduped.values()) {
+    const history = sessionEntries(file);
     const visible = history.flatMap(messages).filter((message) => !message.metadata?.synthetic && !message.metadata?.compactReplacement);
     const joined = visible.map(text).filter(Boolean).join("\n");
     if (options.query && !joined.toLowerCase().includes(options.query.toLowerCase())) continue;
+    if (options.project && !(file.project.cwd || "").includes(options.project)) continue;
     const first = visible.find((message) => message.role === "user");
     selected.push({
       file,
@@ -150,20 +266,21 @@ async function listCommand(options) {
     return;
   }
   selected.slice(0, options.limit).forEach((item, index) => {
-    console.log(`${index + 1}. ${item.file.id} | ${item.title} | ${item.file.project.cwd || item.file.project.id} | ${item.firstPrompt}`);
+    console.log(`${index + 1}. ${item.file.source} | ${item.file.id} | ${item.title} | ${item.file.project.cwd || item.file.project.id} | ${item.firstPrompt}`);
   });
 }
 
 async function readCommand(sessionId, options) {
   const wanted = sessionId.replace(/[\\/]/g, "-");
-  const file = projects(pilotHome()).flatMap(files)
-    .find((candidate) => candidate.id === sessionId || candidate.id.endsWith(wanted));
+  const candidates = sourceFiles(options.source).filter((candidate) =>
+    candidate.id === sessionId || candidate.id.endsWith(wanted));
+  const file = candidates.sort((left, right) => right.modified - left.modified)[0];
   if (!file) {
     console.error(`Session "${sessionId}" not found.`);
     process.exitCode = 1;
     return;
   }
-  const history = await entries(file.path);
+  const history = sessionEntries(file);
   const turns = new Map();
   for (const entry of history) {
     const rendered = entry.type === "subagent_completed"
@@ -173,11 +290,12 @@ async function readCommand(sessionId, options) {
         .map((message) => render(message, options.toolChars))
         .filter(Boolean)
         .join("\n");
-    if (!rendered || !entry.turnId) continue;
-    if (!turns.has(entry.turnId)) turns.set(entry.turnId, []);
-    turns.get(entry.turnId).push(rendered);
+    const turnId = entry.turnId || entry.payload?.turn_id || `ordinal-${entry.ordinal ?? turns.size}`;
+    if (!rendered) continue;
+    if (!turns.has(turnId)) turns.set(turnId, []);
+    turns.get(turnId).push(rendered);
   }
-  console.log(`# ${file.id}\nsession: ${file.id}\nproject: ${file.project.cwd || file.project.id}\nturns: ${turns.size}`);
+  console.log(`# ${file.id}\nsource: ${file.source}\nsession: ${file.id}\nproject: ${file.project.cwd || file.project.id}\nturns: ${turns.size}`);
   let index = 1;
   for (const lines of turns.values()) {
     console.log(`\n## Turn ${index++}\n${lines.join("\n")}`);
@@ -185,7 +303,7 @@ async function readCommand(sessionId, options) {
 }
 
 function options(argv) {
-  const result = { all: false, limit: DEFAULT_LIMIT, toolChars: DEFAULT_TOOL_CHARS };
+  const result = { all: false, limit: DEFAULT_LIMIT, toolChars: DEFAULT_TOOL_CHARS, source: "pilotdeck" };
   const positional = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -193,6 +311,9 @@ function options(argv) {
     else if (arg === "--query") result.query = argv[++index];
     else if (arg === "--limit") result.limit = Number(argv[++index]);
     else if (arg === "--tool-chars") result.toolChars = Number(argv[++index]);
+    else if (arg === "--source") result.source = argv[++index];
+    else if (arg === "--project") result.project = argv[++index];
+    else if (arg === "--exclude-session") result.excludeSessions = (argv[++index] || "").split(",").filter(Boolean);
     else positional.push(arg);
   }
   return { result, positional };
@@ -202,7 +323,7 @@ const { result, positional } = options(process.argv.slice(2));
 if (positional[0] === "list") await listCommand(result);
 else if (positional[0] === "read" && positional[1]) await readCommand(positional[1], result);
 else {
-  console.error("Usage: sessions.mjs list [--all] [--query text] [--limit n]");
-  console.error("       sessions.mjs read <sessionId> [--tool-chars n]");
+  console.error("Usage: sessions.mjs list [--all] [--source pilotdeck|codex|auto] [--project substring] [--exclude-session id[,id]] [--query text] [--limit n]");
+  console.error("       sessions.mjs read <sessionId> [--source pilotdeck|codex|auto] [--tool-chars n]");
   process.exitCode = 1;
 }
