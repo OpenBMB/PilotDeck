@@ -211,6 +211,35 @@ test('subagents retain the parent Python execution snapshot with their custom sy
   assert.ok(child.systemPrompt);
 });
 
+test("subagents do not inherit their parent's transcript path", () => {
+  const config = { ...parentConfig(), transcriptPath: "/history/parent.jsonl" };
+  const definition = Object.values(SUBAGENT_DEFINITIONS)[0]!;
+  const child = sessionFor(definition, new ToolRegistry(), config).buildConfig();
+  assert.equal(child.transcriptPath, undefined);
+});
+
+test("subagents use their own durable sidechain transcript path", () => {
+  const child = new SubAgentSession({
+    definition: Object.values(SUBAGENT_DEFINITIONS)[0]!,
+    directive: "Inspect inputs",
+    parentConfig: { ...parentConfig(), transcriptPath: "/history/parent.jsonl" },
+    parentDependencies: {
+      router: createRouter(),
+      tools: { registry: new ToolRegistry(), scheduler: {} as AgentRuntimeDependencies["tools"]["scheduler"] },
+    },
+    parentSessionId: "parent",
+    parentTurnId: "turn",
+    subagentSessionId: "child",
+    subagentId: "child",
+    sidechainTranscript: {
+      transcriptPath: "/history/subagents/child.jsonl",
+      async recordAcceptedInput() {},
+      async recordDurableMessage() {},
+    },
+  }) as unknown as TestableSubAgentSession;
+  assert.equal(child.buildConfig().transcriptPath, "/history/subagents/child.jsonl");
+});
+
 test("subagent catalog refresh uses its child registry and preserves its tool allowlist", async () => {
   const parent = new ToolRegistry();
   const existing = createNoopTool("existing", () => true);

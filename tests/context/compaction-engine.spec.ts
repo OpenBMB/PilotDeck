@@ -18,6 +18,57 @@ import type {
 } from "../../src/model/index.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 
+test("automatic summary appends control after the unchanged live request prefix", async () => {
+  const messages = compactFixture();
+  const prefix: CanonicalModelRequest = {
+    provider: "test",
+    model: "live-model",
+    systemPrompt: "Stable live system prompt",
+    messages,
+    tools: [{ name: "read_file", description: "Read files", inputSchema: { type: "object" } }],
+    cacheBreakpoints: [0],
+    toolChoice: { type: "tool", name: "read_file" },
+  };
+  const original = structuredClone(prefix);
+  const requests: CanonicalModelRequest[] = [];
+  const budget = new TokenBudgetManager();
+  const runtime = new DefaultContextRuntime({
+    tokenBudget: budget,
+    autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget: budget }),
+    microCompaction: new MicroCompactionEngine({ keepLatest: 1 }),
+    compactionEngine: new CompactionEngine({
+      provider: "fallback",
+      model_: "fallback-model",
+      model: {
+        async *stream(request) {
+          requests.push(request);
+          yield { type: "text_delta", text: "## Objective\nContinue the task." };
+        },
+      },
+    }),
+  });
+  const result = await runtime.tryAutoCompact({
+    messages,
+    prepareSummaryRequest: async candidate => {
+      assert.equal(candidate, messages);
+      return prefix;
+    },
+    budgetEvaluator: async candidate => budget.snapshotFromTokens(hasCompactSummary(candidate) ? 40 : 85, 100),
+  });
+  assert.equal(result.type, "compacted");
+  assert.equal(requests.length, 1);
+  const summary = requests[0]!;
+  assert.equal(summary.provider, prefix.provider);
+  assert.equal(summary.model, prefix.model);
+  assert.equal(summary.systemPrompt, prefix.systemPrompt);
+  assert.deepEqual(summary.tools, prefix.tools);
+  assert.equal(summary.toolChoice, "auto");
+  assert.deepEqual(summary.cacheBreakpoints, prefix.cacheBreakpoints);
+  assert.deepEqual(summary.messages.slice(0, -1), original.messages);
+  assert.match(summaryPromptText(summary), /## Objective/);
+  assert.deepEqual(prefix, original);
+});
+
 test("full compaction can disable protected turn preservation", async () => {
   const summaryRequests: CanonicalModelRequest[] = [];
   const engine = new CompactionEngine({
@@ -619,7 +670,7 @@ test("auto full compaction summarizes older tool groups inside one user task", a
   });
 });
 
-test("blocking auto compaction continues to full summary when micro pruning only reaches warning", async () => {
+test("blocking auto compaction summarizes before micro pruning", async () => {
   const summaryRequests: CanonicalModelRequest[] = [];
   const engine = new CompactionEngine({
     model: {
@@ -658,6 +709,7 @@ test("blocking auto compaction continues to full summary when micro pruning only
   assert.equal(result.type, "compacted");
   assert.equal(result.tier, "full");
   assert.equal(summaryRequests.length, 1);
+  assert.equal(hasMicroCompactMarker(summaryRequests[0]!.messages), false);
   assert.match(summaryText(result.result?.summaryMessage), /^\[CONTEXT COMPACTION - REFERENCE ONLY\]/);
 });
 
@@ -736,7 +788,7 @@ test("summary input preserves thinking blocks from the summarized prefix", async
   ));
 });
 
-test("summary input prunes stale tool outputs and oversized tool-call args", async () => {
+test("summary input preserves tool outputs and oversized tool-call args", async () => {
   const summaryRequests: CanonicalModelRequest[] = [];
   const engine = new CompactionEngine({
     model: {
@@ -763,16 +815,16 @@ test("summary input prunes stale tool outputs and oversized tool-call args", asy
 
   const firstCall = findToolCall(summaryRequests[0]!.messages, "read-1");
   assert.ok(firstCall);
-  assert.match(JSON.stringify(firstCall?.input), /\.\.\.\[truncated\]/);
+  assert.deepEqual(firstCall, findToolCall(pruningFixture(), "read-1"));
 
   const firstResult = findToolResult(summaryRequests[0]!.messages, "read-1");
   assert.ok(firstResult);
-  assert.match(toolResultText(firstResult!), /\[read_file\] output for call read-1:/);
-  assert.ok(toolResultText(firstResult!).length < 1_500);
+  assert.deepEqual(firstResult, findToolResult(pruningFixture(), "read-1"));
 
   const duplicateResult = findToolResult(summaryRequests[0]!.messages, "read-2");
   assert.ok(duplicateResult);
-  assert.match(toolResultText(duplicateResult!), /Duplicate tool output omitted/);
+  assert.deepEqual(duplicateResult, findToolResult(pruningFixture(), "read-2"));
+  assert.deepEqual(summaryRequests[0]!.messages.slice(0, -1), pruningFixture());
 });
 
 function rollingWorkMessages(label: string): CanonicalMessage[] {

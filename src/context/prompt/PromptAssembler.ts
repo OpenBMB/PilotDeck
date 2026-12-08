@@ -79,6 +79,7 @@ export class PromptAssembler {
         "Original conversation recovery:\n" +
         `The conversation history was compacted. The complete original chat remains in ${input.transcriptPath}. ` +
         "Use the `grep` tool on that JSONL file to search original messages and tool results, then use `read_file` for matching lines when needed. " +
+        "For oversized JSONL lines, follow the `read_file` char_offset continuation to recover the rest of the same line. " +
         "Do not assume the compact summary contains every detail.",
       );
     }

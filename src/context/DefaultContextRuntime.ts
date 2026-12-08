@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { awaitWithAbort } from "../runtime/abort.js";
-import type { CanonicalMessage } from "../model/index.js";
+import type { CanonicalMessage, CanonicalModelRequest } from "../model/index.js";
 import { ToolResultBudget } from "./budget/ToolResultBudget.js";
 import type { TokenBudgetManager, TokenBudgetSnapshot } from "./budget/TokenBudgetManager.js";
 import type { AutoCompactionPolicy } from "./compaction/AutoCompactionPolicy.js";
@@ -34,6 +34,17 @@ import type {
   ContextToolResultResult,
   ModelContext,
 } from "./protocol/types.js";
+
+function sameCompactionMessage(left: CanonicalMessage, right: CanonicalMessage): boolean {
+  const comparable = (message: CanonicalMessage) => {
+    const { compactReplacement: _replacement, compactSnapshotId: _snapshot, ...metadata } = message.metadata ?? {};
+    return {
+      role: message.role, metadata,
+      content: message.content.map(({ timeline: _timeline, ...block }) => block),
+    };
+  };
+  return stableSerialize(comparable(left)) === stableSerialize(comparable(right));
+}
 
 export type CompactionTier = "micro" | "snip" | "full" | "emergency";
 
@@ -105,6 +116,11 @@ const EMERGENCY_TOOL_RESULT_TOKENS = 256;
 const EMERGENCY_HEAD_KEEP_RATIO = 0.10;
 
 export class DefaultContextRuntime implements ContextRuntime {
+  private readonly ineffectiveCompactions = new Map<string, {
+    messages: CanonicalMessage[];
+    tokens: number;
+    effectiveContextTokens: number;
+  }>();
   private readonly sessionArtifactContext?: DefaultContextRuntimeOptions["sessionArtifactContext"];
   private readonly extension: ExtensionResolver;
   private readonly promptAssembler: PromptAssembler;
@@ -177,7 +193,6 @@ export class DefaultContextRuntime implements ContextRuntime {
 
     const projection = this.messageProjector.project({
       messages: input.messages,
-      maxMessages: input.maxMessages,
     });
 
     for (const warning of projection.warnings) {
@@ -400,6 +415,7 @@ export class DefaultContextRuntime implements ContextRuntime {
   }
 
   async tryAutoCompact(input: {
+    transcriptPath?: string;
     sessionId?: string;
     turnId?: string;
     messages: CanonicalMessage[];
@@ -408,6 +424,9 @@ export class DefaultContextRuntime implements ContextRuntime {
     reservedOutputTokens?: number;
     allowFallbackOnFailure?: boolean;
     budgetEvaluator?: (messages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>;
+    prepareSummaryRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
+    force?: boolean;
+    maxMessages?: number;
   }): Promise<AutoCompactResult> {
     const sessionId = input.sessionId ?? "";
     const turnId = input.turnId ?? "";
@@ -433,7 +452,7 @@ export class DefaultContextRuntime implements ContextRuntime {
         },
       };
     }
-    let messages = input.messages;
+    const messages = input.messages;
     const budgetOptions = { reservedOutputTokens: input.reservedOutputTokens };
     const evaluateBudget = (candidate: CanonicalMessage[]) =>
       input.budgetEvaluator
@@ -442,9 +461,10 @@ export class DefaultContextRuntime implements ContextRuntime {
             ...budgetOptions,
           }));
     const initialSnapshot = await evaluateBudget(messages);
-    let currentSnapshot = initialSnapshot;
+    const currentSnapshot = initialSnapshot;
     const decision = this.autoCompactionPolicy.evaluateSnapshot(initialSnapshot);
-    if (decision.type !== "trigger") {
+    const messageLimitExceeded = input.maxMessages !== undefined && messages.length > input.maxMessages;
+    if (decision.type !== "trigger" && !input.force && !messageLimitExceeded) {
       log("policy_skip", {
         decisionType: decision.type,
         snapshot: describeTokenBudgetSnapshot(decision.snapshot),
@@ -452,47 +472,27 @@ export class DefaultContextRuntime implements ContextRuntime {
       return { type: "skipped", snapshot: decision.snapshot };
     }
     log("policy_trigger", {
-      reason: decision.reason,
+      reason: decision.type === "trigger" ? decision.reason : "history_reduction_requested",
       snapshot: describeTokenBudgetSnapshot(initialSnapshot),
       messages: messages.length,
       reservedOutputTokens: input.reservedOutputTokens,
     });
 
-    // 80% pressure: deterministic, whitelist-only tool-result projection.
-    if (this.microCompaction) {
-      const micro = this.microCompaction.apply({ messages, trimToTokens: 768 });
-      messages = micro.messages;
-      const microSnapshot = await evaluateBudget(messages);
-      currentSnapshot = microSnapshot;
-      log("pre_summary_prune", {
-        rewritten: micro.rewritten,
-        rewrittenBytes: micro.rewrittenBytes,
-        snapshot: describeTokenBudgetSnapshot(microSnapshot),
-      });
-      if (microSnapshot.ratio < 0.90) {
-        if (micro.rewritten === 0) {
-          return { type: "skipped", snapshot: microSnapshot };
-        }
-        this.markCachePlanReset(sessionId);
-        return {
-          type: "compacted",
-          messages: ensureTrailingUserMessage(messages),
-          tier: "micro",
-          snapshot: microSnapshot,
-        };
-      }
-    }
-
-    // A warning-level context is usable after the deterministic phase. This
-    // guard also preserves the 80%-90% no-summary contract when a caller did
-    // not configure a micro-compaction engine.
-    if (currentSnapshot.ratio < 0.90) {
-      return { type: "skipped", snapshot: currentSnapshot };
-    }
-
     if (!this.compactionEngine) {
       log("full_compaction_unavailable", { snapshot: describeTokenBudgetSnapshot(currentSnapshot) });
       return { type: "skipped", snapshot: currentSnapshot };
+    }
+
+    const previous = this.ineffectiveCompactions.get(sessionId);
+    if (!input.force && initialSnapshot.ratio < 0.90 && previous
+      && previous.effectiveContextTokens === (initialSnapshot.effectiveContextTokens ?? initialSnapshot.maxContextTokens)
+      && messages.length >= previous.messages.length
+      && previous.messages.every((message, index) =>
+        sameCompactionMessage(message, messages[index]!))
+      && initialSnapshot.tokens - previous.tokens < Math.max(512, previous.effectiveContextTokens * 0.05)
+      && !messages.slice(previous.messages.length).some(isRealUserRequestMessage)) {
+      log("ineffective_compaction_deferred", { snapshot: describeTokenBudgetSnapshot(initialSnapshot) });
+      return { type: "skipped", snapshot: initialSnapshot };
     }
 
     log("full_compaction_started", {
@@ -509,6 +509,8 @@ export class DefaultContextRuntime implements ContextRuntime {
       messages,
       effectiveContextTokens,
       targetPostTokens,
+      transcriptPath: input.transcriptPath,
+      prepareSummaryRequest: input.prepareSummaryRequest,
       signal: input.abortSignal,
       sessionId,
       turnId,
@@ -518,9 +520,7 @@ export class DefaultContextRuntime implements ContextRuntime {
       log("full_compaction_no_summary", { error: result.error, preTokens: result.preTokens });
     } else if (!result.summaryMessage) {
       // A protected early turn can legitimately leave the normal summary
-      // prefix empty. That is not a successful compaction: keep going through
-      // post-summary snip and the emergency tiers instead of sending the
-      // unchanged oversized transcript to the model.
+      // prefix empty. Only an emergency summary may authorize later pruning.
       log("full_compaction_no_summary", {
         reason: "no_summarizable_live_turns",
         preTokens: result.preTokens,
@@ -534,6 +534,13 @@ export class DefaultContextRuntime implements ContextRuntime {
     // A failed summary leaves the transcript byte-for-byte unchanged. Recount
     // that same request before deciding whether the 90% emergency tier is needed.
     let snapshot = await evaluateBudget(postMessages);
+    if (summarySucceeded && input.maxMessages !== undefined) {
+      postMessages = this.messageProjector.project({
+        messages: postMessages,
+        maxMessages: input.maxMessages,
+      }).messages;
+      snapshot = await evaluateBudget(postMessages);
+    }
     let snipApplied = false;
     if (summarySucceeded && snapshot.ratio > POST_COMPACTION_TARGET_RATIO && this.snipEngine) {
       const messageTokens = this.tokenBudget?.estimateMessagesTokens(postMessages);
@@ -567,6 +574,7 @@ export class DefaultContextRuntime implements ContextRuntime {
         evaluateBudget,
         effectiveContextTokens,
         targetPostTokens,
+        summarySucceeded,
         sessionId,
         turnId,
         log,
@@ -583,6 +591,14 @@ export class DefaultContextRuntime implements ContextRuntime {
     }
 
     const overflowAfterEmergency = snapshot.ratio >= 1;
+    if (snapshot.ratio > POST_COMPACTION_TARGET_RATIO && summarySucceeded) {
+      this.ineffectiveCompactions.set(sessionId, {
+        messages: structuredClone(postMessages), tokens: snapshot.tokens,
+        effectiveContextTokens: snapshot.effectiveContextTokens ?? snapshot.maxContextTokens,
+      });
+    } else {
+      this.ineffectiveCompactions.delete(sessionId);
+    }
     if (!summarySucceeded && !snipApplied && !emergencyApplied && !overflowAfterEmergency) {
       log("full_compaction_skipped", {
         reason: "no_effective_change",
@@ -602,6 +618,7 @@ export class DefaultContextRuntime implements ContextRuntime {
           "Protected checkpoints, tool turns, or the required recent tail may account for the remainder.",
       });
     }
+    if (finalResult) finalResult.postTokens = snapshot.tokens;
 
     log("full_compaction_completed", {
       snapshot: describeTokenBudgetSnapshot(snapshot),
@@ -647,10 +664,15 @@ export class DefaultContextRuntime implements ContextRuntime {
 
   private async runEmergencyCompaction(options: {
     messages: CanonicalMessage[];
-    input: { abortSignal?: AbortSignal };
+    input: {
+      transcriptPath?: string;
+      abortSignal?: AbortSignal;
+      prepareSummaryRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
+    };
     evaluateBudget: (messages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>;
     effectiveContextTokens: number;
     targetPostTokens: number;
+    summarySucceeded: boolean;
     sessionId: string;
     turnId: string;
     log: (stage: string, details?: Record<string, unknown>) => void;
@@ -676,9 +698,11 @@ export class DefaultContextRuntime implements ContextRuntime {
         keepTailRatio: EMERGENCY_KEEP_TAIL_RATIO,
         effectiveContextTokens: options.effectiveContextTokens,
         targetPostTokens: options.targetPostTokens,
+        transcriptPath: options.input.transcriptPath,
         protectedToolNames: null,
         maxOutputTokens: EMERGENCY_SUMMARY_MAX_OUTPUT_TOKENS,
         cacheReset: true,
+        prepareSummaryRequest: options.input.prepareSummaryRequest,
         signal: options.input.abortSignal,
         sessionId: options.sessionId,
         turnId: options.turnId,
@@ -702,6 +726,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     const persistedEmergencyResult = emergencyResult?.summaryMessage && emergencyResult.error === undefined
       ? emergencyResult
       : undefined;
+    if (!options.summarySucceeded && !persistedEmergencyResult) return { messages, snapshot, changed };
     const projected = this.microCompaction?.apply({
       messages,
       trimToTokens: EMERGENCY_TOOL_RESULT_TOKENS,

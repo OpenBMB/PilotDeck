@@ -168,19 +168,35 @@ test("read_file auto-paged large files record a ranged snapshot for follow-up ed
   }
 });
 
-test("read_file returns a head-tail preview for a single oversized line", async () => {
+test("read_file character-pages oversized lines regardless of file extension", async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-read-long-line-"));
   try {
-    await writeFile(join(projectRoot, "one-line.txt"), `prefix-${"x".repeat(250_000)}-suffix`);
-
-    const result = await createReadFileTool().execute({ file_path: "one-line.txt" }, context(projectRoot));
-    const text = textOf(result);
-
-    assert.match(text, /^1\|prefix-/);
-    assert.match(text, /-suffix/);
-    assert.match(text, /head\/tail preview/);
-    assert.match(text, /read_file\({ file_path: "one-line\.txt", offset: 1, limit: 1 }\)/);
-    assert.equal((result.data as { autoPaged?: boolean }).autoPaged, true);
+    const content = `prefix-${"x".repeat(125_000)}-middle-${"y".repeat(125_000)}-suffix`;
+    for (const filePath of ["one-line.txt", "minified.js", "data.json", "session.jsonl", "extensionless"]) {
+      await writeFile(join(projectRoot, filePath), content);
+      const reader = createReadFileTool();
+      const runtimeContext = context(projectRoot);
+      for (const input of [{ file_path: filePath }, { file_path: filePath, offset: 1, limit: 1 }]) {
+        const initial = await reader.execute(input, runtimeContext);
+        assert.match(textOf(initial), /^1\|prefix-/);
+        assert.match(textOf(initial), /char_offset/);
+        assert.equal((initial.data as { autoPaged?: boolean }).autoPaged, true);
+      }
+      let reconstructed = "";
+      let charOffset = 0;
+      while (true) {
+        const page = await reader.execute(
+          { file_path: filePath, offset: 1, char_offset: charOffset },
+          runtimeContext,
+        );
+        reconstructed += textOf(page).split("\n")[0].replace(/^1\|/, "");
+        const next = (page.data as { nextCharOffset?: number }).nextCharOffset;
+        if (next === undefined) break;
+        assert.ok(next > charOffset);
+        charOffset = next;
+      }
+      assert.equal(reconstructed, content, filePath);
+    }
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }

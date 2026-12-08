@@ -5,7 +5,7 @@ import type { PermissionResult, PermissionRule } from "../../permission/index.js
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { applyResultSizeLimit } from "../protocol/result.js";
 import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
-import { readFileInRange } from "./filesystem/readFileInRange.js";
+import { readFileInRange, type ReadFileRangeResult } from "./filesystem/readFileInRange.js";
 import {
   countPdfPages,
   getImageMimeType,
@@ -25,6 +25,7 @@ export type ReadFileInput = {
   file_path: string;
   offset?: number;
   limit?: number;
+  char_offset?: number;
   pages?: string;
 };
 
@@ -34,6 +35,7 @@ const LARGE_TEXT_AUTO_PAGE_BYTES = 200_000;
 const SAFE_TEXT_BUDGET_BYTES = 80_000;
 const OVERSIZED_LINE_PREVIEW_BYTES = 20_000;
 const DEFAULT_LARGE_TEXT_PREVIEW_LINES = 2_000;
+const CHARACTER_PAGE_SIZE = 4_000;
 const MAX_PDF_PAGES_PER_REQUEST = 20;
 const PDF_AT_MENTION_INLINE_THRESHOLD = 10;
 const PDF_EXTRACT_SIZE_THRESHOLD = 3 * 1024 * 1024;
@@ -53,6 +55,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       + "- By default, offset is 1 and the tool reads from the beginning of the file\n"
       + "- You can optionally specify offset and limit (especially handy for long files), but it's recommended to read the whole file by not providing these parameters\n"
       + "- Results are returned using cat -n format, with line numbers starting at 1\n"
+      + "- For oversized text lines (including JSONL), use offset for the line and char_offset for a zero-based UTF-16 character offset within it; each page returns a continuation offset\n"
       + "- For image files, screenshots, extracted video frames, and PDFs, use this tool to inspect the visual/document content directly\n"
       + "- When the current model supports image input, image files are returned as model-visible image content\n"
       + "- When the current model supports PDF input, small PDF files are returned as model-visible PDF content. When specific PDF pages are requested, pages are rendered as model-visible images if the model supports image input\n"
@@ -84,6 +87,11 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
           description:
             "The number of lines to read. Only provide if the file is too large to read at once.",
         },
+        char_offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Zero-based UTF-16 character offset within the single text line selected by offset. Reads at most 4000 characters; ignores limit.",
+        },
         pages: {
           type: "string",
           description:
@@ -97,6 +105,12 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
     checkPermissions: async (input, context): Promise<PermissionResult> =>
       checkReadFilePermission(input.file_path, context),
     validateInput: async (input, context) => {
+      if (input.char_offset !== undefined && (!Number.isInteger(input.char_offset) || input.char_offset < 0)) {
+        return {
+          ok: false,
+          issues: [{ path: "char_offset", code: "invalid_schema", message: "char_offset must be a non-negative integer." }],
+        };
+      }
       if (input.offset !== undefined && input.offset < 1) {
         return {
           ok: false,
@@ -166,6 +180,13 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
 
       const fileStat = await stat(resolved.absolutePath);
       const kind = classifyReadKind(resolved.absolutePath);
+      if (input.char_offset !== undefined) {
+        if (kind !== "text") {
+          throw new PilotDeckToolRuntimeError("invalid_tool_input", "char_offset is only supported for text files.");
+        }
+        const ranged = await readFileInRange(resolved.absolutePath, input.offset ?? 1, 1, context.abortSignal);
+        return renderCharacterPage(ranged, resolved.relativePath, input.char_offset);
+      }
       const readState = context.readFileState ?? (context.readFileState = new Map());
       const dedupKey = buildReadStateKey(resolved.absolutePath, kind, input.offset, input.limit, input.pages);
       const previous = readState.get(dedupKey);
@@ -478,6 +499,15 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
           toolResultRefAutoPaged = true;
         }
       }
+      if (ranged.lineCount === 1 && isOverTextBudget(text)) {
+        return renderCharacterPage(ranged, resolved.relativePath, 0);
+      }
+      if (isOverTextBudget(text) && input.limit === undefined) {
+        const firstLine = await readFileInRange(resolved.absolutePath, offset, 1, context.abortSignal);
+        if (isOverTextBudget(firstLine.content)) {
+          return renderCharacterPage(firstLine, resolved.relativePath, 0);
+        }
+      }
       if (isOverTextBudget(text) && input.limit === undefined) {
         autoPaged = true;
         text = renderOversizedLinePreview(text, resolved.relativePath, ranged.startLine);
@@ -524,6 +554,37 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
     },
   };
 }
+
+function renderCharacterPage(ranged: ReadFileRangeResult, filePath: string, charOffset: number) {
+  const end = Math.min(ranged.content.length, charOffset + CHARACTER_PAGE_SIZE);
+  const nextCharOffset = end < ranged.content.length ? end : undefined;
+  const truncated = ranged.truncated || nextCharOffset !== undefined;
+  let text = renderReadableRange(ranged.content.slice(charOffset, end), ranged.startLine, ranged.totalLines);
+  if (nextCharOffset !== undefined) {
+    text += "\n<system-reminder>Continue this line with read_file("
+      + JSON.stringify({ file_path: filePath, offset: ranged.startLine, char_offset: nextCharOffset })
+      + ").</system-reminder>";
+  } else if (ranged.endLine < ranged.totalLines) {
+    text += renderReadMoreNotice(filePath, ranged.endLine + 1, 1);
+  }
+  return {
+    content: [{ type: "text" as const, text }],
+    data: {
+      filePath,
+      kind: "text" as const,
+      startLine: ranged.startLine,
+      endLine: ranged.endLine,
+      totalLines: ranged.totalLines,
+      charOffset,
+      autoPaged: true,
+      nextCharOffset,
+      nextOffset: nextCharOffset === undefined && ranged.endLine < ranged.totalLines ? ranged.endLine + 1 : undefined,
+      truncated,
+    },
+    metadata: { truncated },
+  };
+}
+
 function classifyReadKind(filePath: string): "text" | "image" | "pdf" | "notebook" {
   if (isImagePath(filePath)) {
     return "image";

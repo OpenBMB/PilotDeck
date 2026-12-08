@@ -2,7 +2,7 @@ import type { CanonicalMessage, CanonicalContentBlock } from "../../model/index.
 
 export type MessageProjectorInput = {
   messages: CanonicalMessage[];
-  /** Maximum number of recent messages to retain (post-boundary slice). */
+  /** Post-summary message limit; never applied before a checkpoint exists. */
   maxMessages?: number;
 };
 
@@ -19,7 +19,7 @@ export type MessageProjectorResult = {
 
 /**
  * Project canonical messages so the output is safe to send to a model:
- *  1. Apply a tool-pair-safe sliding window when `maxMessages` is set.
+ *  1. Apply a tool-pair-safe sliding window after successful summarization.
  *  2. Ensure every assistant `tool_call` has a matching `tool_result`
  *     immediately following — inject placeholder results for any that are
  *     missing so the OpenAI API never rejects the payload.
@@ -32,10 +32,13 @@ export class MessageProjector {
     let projected = input.messages;
     let droppedCount = 0;
 
-    if (input.maxMessages !== undefined && projected.length > input.maxMessages && !hasCompactionCheckpoint(projected)) {
-      const result = toolPairSafeTruncate(projected, input.maxMessages);
+    if (input.maxMessages !== undefined && projected.length > input.maxMessages && hasCompactionCheckpoint(projected)) {
+      const result = toolPairSafeTruncate(projected.slice(2), Math.max(1, input.maxMessages - 2));
       droppedCount = result.droppedCount;
-      projected = result.messages;
+      const anchors = projected.slice(2).filter(message =>
+        message.metadata?.taskAnchorSource && !result.messages.includes(message));
+      droppedCount -= anchors.length;
+      projected = [...projected.slice(0, 2), ...anchors, ...result.messages];
       if (droppedCount > 0) {
         warnings.push({
           code: "context_truncated",

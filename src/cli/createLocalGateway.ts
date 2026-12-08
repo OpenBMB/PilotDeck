@@ -1598,7 +1598,15 @@ class ProjectRuntimeRegistry {
       const compactionEngine = new CompactionEngine({
         model: {
           stream: (request, signal) =>
-            runtime.router.stream(request, {
+            runtime.router.execute({
+              provider: request.provider,
+              model: request.model,
+              scenarioType: "explicit",
+              isSubagent: true,
+              orchestrating: false,
+              resolvedFrom: "explicit",
+              mutations: {},
+            }, request, {
               sessionId: context.sessionKey,
               turnId: "compact",
               projectPath: context.projectKey,
@@ -1718,6 +1726,7 @@ class ProjectRuntimeRegistry {
         subagentTranscriptResolver: (subagentId) => {
           const handle = storage.transcript.forSubagent(subagentId, this.options.now);
           return {
+            transcriptPath: handle.transcriptPath,
             recordAcceptedInput: (sessionId, turnId, messages) =>
               handle.writer.recordAcceptedInput(sessionId, turnId, messages),
             recordDurableMessage: (sessionId, turnId, message) =>

@@ -3,6 +3,7 @@ import test from "node:test";
 import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
 import { DefaultContextRuntime } from "../../../src/context/DefaultContextRuntime.js";
 import { AutoCompactionPolicy } from "../../../src/context/compaction/AutoCompactionPolicy.js";
+import { CompactionEngine } from "../../../src/context/compaction/CompactionEngine.js";
 import { TokenBudgetManager } from "../../../src/context/budget/TokenBudgetManager.js";
 import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 import { createDefaultPermissionContext } from "../../../src/permission/protocol/types.js";
@@ -16,11 +17,15 @@ import { requestFingerprint } from "../../../src/model/streaming/requestFingerpr
 import { prepareModelRequestAttempt } from "../../../src/agent/loop/prepareModelRequest.js";
 import type { EvaluateRequestBudgetOptions } from "../../../src/context/budget/TokenAccountingRuntime.js";
 
-function fixture(options: { route?: string; abort?: AbortController } = {}) {
+function fixture(options: { route?: string; abort?: AbortController; summary?: boolean } = {}) {
   const counts = { memory: 0, instructions: 0, artifacts: 0 };
   const budget = new TokenBudgetManager();
   const context = new DefaultContextRuntime({
     tokenBudget: budget, autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget: budget }),
+    compactionEngine: options.summary ? new CompactionEngine({
+      provider: "synthetic", model_: "model-a",
+      model: { async *stream() { yield { type: "text_delta", text: "## Objective\nContinue the task." }; } },
+    }) : undefined,
     memoryResolver: { async retrieve() { return { systemContext: `release-${++counts.memory}`, diagnostics: [] }; }, async captureTurn() {} },
     instructionDiscovery: { async discover() { counts.instructions++; return []; } } as never,
     sessionArtifactContext: async () => { counts.artifacts++; return undefined; },
@@ -211,6 +216,32 @@ test("compaction candidates are resolved independently and only the chosen candi
   assert.match(JSON.stringify(f.sent[0].messages), /compacted synthetic request/);
 });
 
+test("post-routing summaries preserve the router's system and tool patches", async () => {
+  const f = fixture();
+  let compactCalls = 0;
+  const patchedTools = [{ name: "routed_tool", description: "Routed", inputSchema: { type: "object" } }];
+  f.dependencies.router.decide = async () => ({
+    provider: "synthetic", model: "model-b", scenarioType: "default", isSubagent: false,
+    orchestrating: false, resolvedFrom: "custom", mutations: {},
+    requestPatch: { systemPrompt: "Routed system", tools: patchedTools },
+  });
+  f.dependencies.router.materializeRequest = (decision, request) => ({
+    ...request, ...decision.requestPatch, provider: decision.provider, model: decision.model,
+  });
+  f.context.tryAutoCompact = async input => {
+    compactCalls++;
+    if (compactCalls === 2) {
+      const summary = await input.prepareSummaryRequest!(input.messages);
+      assert.equal(summary.systemPrompt, "Routed system");
+      assert.deepEqual(summary.tools, patchedTools);
+      assert.equal(summary.model, "model-b");
+    }
+    return { type: "skipped", snapshot: new TokenBudgetManager().snapshotFromTokens(100, 100_000) };
+  };
+  await f.run();
+  assert.equal(compactCalls, 2);
+});
+
 test("a custom compactor mutating a candidate in place cannot reuse stale preparation", async () => {
   const f = fixture();
   f.context.tryAutoCompact = async input => {
@@ -305,7 +336,7 @@ test("cancelling pending context work stops awaiting it and prevents later stage
 
 for (const recoveryType of ["adjust_output_and_retry", "compact_and_retry"] as const) {
   test(`real routing retains ${recoveryType} output caps until dispatch completes`, async t => {
-    const f = fixture();
+    const f = fixture({ summary: recoveryType === "compact_and_retry" });
     f.context.recoverFromModelError = async () => recoveryType === "adjust_output_and_retry"
       ? { type: recoveryType, maxOutputTokens: 20, scope: "attempt", reason: "synthetic cap" }
       : { type: recoveryType, maxOutputTokens: 20, reason: "synthetic cap" };
