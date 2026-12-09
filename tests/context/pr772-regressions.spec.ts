@@ -8,6 +8,10 @@ import { TokenBudgetManager } from "../../src/context/budget/TokenBudgetManager.
 import { MessageProjector } from "../../src/context/projection/MessageProjector.js";
 import { findTaskAnchorSources } from "../../src/context/compaction/taskAnchors.js";
 import { writeRecoveryTranscript } from "../../src/session/transcript/RecoveryTranscript.js";
+import { ToolResultBudget } from "../../src/context/budget/ToolResultBudget.js";
+import { NullExtensionResolver } from "../../src/context/extension/ExtensionResolver.js";
+import { PromptAssembler } from "../../src/context/prompt/PromptAssembler.js";
+import { createGrepTool } from "../../src/tool/builtin/grep.js";
 import type { CanonicalMessage } from "../../src/model/index.js";
 
 test("4096-token summaries partition ordinary text without dropping source text", async () => {
@@ -28,7 +32,7 @@ test("4096-token summaries partition ordinary text without dropping source text"
       assert.ok(tokens + request.maxOutputTokens! <= 4096, `${tokens} input tokens`);
       assert.deepEqual(request.tools, []);
       assert.equal(request.toolChoice, "none");
-      source += request.messages.flatMap(message => message.content)
+      source += request.messages.at(-2)!.content
         .filter(block => block.type === "text").map(block => block.text).join("");
       yield { type: "text_delta", text: "## Objective\nContinue.\n## Remaining\nFinish." };
       yield { type: "message_end", finishReason: "stop" };
@@ -36,8 +40,54 @@ test("4096-token summaries partition ordinary text without dropping source text"
   }).run({ trigger: "reactive", messages, effectiveContextTokens: 4096 });
   assert.equal(result.error, undefined);
   assert.ok(calls > 1);
-  for (let index = 0; index < 10; index++) assert.ok(source.includes(`segment-${index}`));
+  for (const message of messages) {
+    const block = message.content[0]!;
+    assert.ok(block.type === "text" && source.includes(block.text));
+  }
   assert.deepEqual(messages, original);
+});
+
+test("recovery follows persisted tool-result paths to evidence absent from JSONL previews", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pr772-tool-recovery-"));
+  try {
+    const marker = "UNIQUE_MIDDLE_BUILD_FAILURE";
+    const budget = new ToolResultBudget({
+      toolResultsDir: join(root, ".pilotdeck", "tool-results", "turn"),
+      maxResultSizeChars: 120, maxResultSizeTokens: 20, previewBytes: 80,
+    });
+    const result = await budget.applyToMessage({
+      role: "user", content: [{
+        type: "tool_result", toolCallId: "build-call",
+        content: [{ type: "text", text: `${"build log\n".repeat(200)}${marker}\n${"build log\n".repeat(200)}` }],
+      }],
+    }, { turnId: "build-turn" });
+    const reference = result.content.find(block => block.type === "tool_result_reference");
+    assert.ok(reference?.readFilePath);
+    const transcriptPath = join(root, "chat.jsonl");
+    await writeFile(transcriptPath, JSON.stringify({ type: "tool_result", messages: [result] }));
+    const context = {
+      sessionId: "recovery", turnId: "search", cwd: root,
+      permissionMode: "bypassPermissions" as const,
+      permissionContext: {
+        mode: "bypassPermissions" as const, cwd: root, additionalWorkingDirectories: [],
+        canPrompt: false, bypassAvailable: true, rules: { allow: [], deny: [], ask: [] },
+      },
+      now: () => new Date(),
+    };
+    const grep = createGrepTool();
+    const search = { pattern: marker, output_mode: "content" as const };
+    const jsonlMatches = await grep.execute({ ...search, path: transcriptPath }, context);
+    assert.doesNotMatch(JSON.stringify(jsonlMatches.content), new RegExp(marker));
+    const bodyMatches = await grep.execute({ ...search, path: reference.readFilePath }, context);
+    assert.match(JSON.stringify(bodyMatches.content), new RegExp(marker));
+    const prompt = new PromptAssembler(new NullExtensionResolver()).assemble({
+      cwd: root, provider: "test", model: "test", permissionMode: "default",
+      additionalWorkingDirectories: [], tools: [], transcriptPath, hasCompactedHistory: true,
+    }).joined;
+    assert.match(prompt, /toolCallId.*tool_result_reference.*readFilePath/s);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("a tool-call transition is never committed as a summary", async () => {

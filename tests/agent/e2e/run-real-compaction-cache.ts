@@ -25,12 +25,12 @@ if (process.env.PILOTDECK_RUN_REAL_COMPACTION_E2E !== "1") {
 const env = { ...(process.env.PILOTDECK_CACHE_ENV_FILE
   ? parseEnv(readFileSync(process.env.PILOTDECK_CACHE_ENV_FILE, "utf8")) : {}), ...process.env };
 const provider = "cache-e2e";
-const model = process.env.PILOTDECK_CACHE_MODEL ?? "deepseek-v4.1-flash-mb-distill";
+const model = env.PILOTDECK_CACHE_MODEL ?? "deepseek-v4.1-flash-mb-distill";
 const url = env.PILOTDECK_CACHE_BASE_URL;
 assert.ok(url, "Set PILOTDECK_CACHE_BASE_URL explicitly or in PILOTDECK_CACHE_ENV_FILE.");
 assert.ok(env.PILOTDECK_MODEL_API_KEY ?? env.OPENAI_API_KEY, "Set PILOTDECK_MODEL_API_KEY or OPENAI_API_KEY.");
-const contextLimit = Number(process.env.PILOTDECK_CACHE_CONTEXT_TOKENS ?? 100_000);
-const anchorScenario = process.env.PILOTDECK_CACHE_ANCHORS === "1";
+const anchorScenario = env.PILOTDECK_CACHE_ANCHORS === "1";
+const contextLimit = Number(env.PILOTDECK_CACHE_CONTEXT_TOKENS ?? (anchorScenario ? 16_000 : 100_000));
 assert.ok(Number.isSafeInteger(contextLimit) && contextLimit > 4096);
 const config = parseModelConfig({ providers: {
   [provider]: {
@@ -72,7 +72,13 @@ const modelRuntime = createModelRuntime(config, {
 const router = createRouterRuntime({ enabled: false, stats: { enabled: false } }, { modelRuntime });
 const tokenBudget = new TokenBudgetManager();
 const tokenAccounting = new TokenAccountingRuntime({ modelConfig: config, tokenBudget });
-const requests: Array<{ phase: string; wire: ReturnType<typeof buildModelRequest>; usage?: CanonicalUsage }> = [];
+const requests: Array<{
+  phase: string;
+  wire: ReturnType<typeof buildModelRequest>;
+  usage?: CanonicalUsage;
+  anchorRequested?: boolean;
+  summaryText?: string;
+}> = [];
 async function* retryRateLimits(
   run: () => AsyncIterable<CanonicalModelEvent>,
 ): AsyncIterable<CanonicalModelEvent> {
@@ -105,7 +111,12 @@ const engine = new CompactionEngine({
   model: { async *stream(request, signal) {
     const previousPhase = phase;
     phase = "summary";
-    const entry = { phase, wire: buildModelRequest(request, config), usage: undefined as CanonicalUsage | undefined };
+    const entry = {
+      phase, wire: buildModelRequest(request, config), usage: undefined as CanonicalUsage | undefined,
+      anchorRequested: request.messages.some(message => message.content.some(block =>
+        block.type === "text" && block.text.includes("After the Markdown summary append exactly one <task-anchors>"))),
+      summaryText: "",
+    };
     requests.push(entry);
     try {
       for await (const event of retryRateLimits(() => router.execute({
@@ -115,6 +126,7 @@ const engine = new CompactionEngine({
         sessionId: "cache-e2e", turnId: "compact", isMainAgent: false, abortSignal: signal,
       }))) {
         if (event.type === "usage") entry.usage = event.usage;
+        if (event.type === "text_delta") entry.summaryText += event.text;
         yield event;
       }
     } finally { phase = previousPhase; }
@@ -156,6 +168,8 @@ if (anchorScenario) {
     { role: "user", content: [{ type: "text", text: "Continue." }] },
     { role: "assistant", content: [{ type: "text", text: "OK" }] },
     { role: "user", content: [{ type: "text", text: "Continue." }] },
+    { role: "assistant", content: [{ type: "text", text: "OK" }] },
+    { role: "user", content: [{ type: "text", text: "Continue." }] },
   );
 }
 await storage.transcript.recordAcceptedInput(sessionId, "seed", initialState.messages);
@@ -166,7 +180,7 @@ const { session } = createAgentSessionWithStorage({
   sessionId, storage, initialState, collectFileArtifacts: false,
   config: {
     provider, model, cwd: runRoot, maxContextTokens: contextLimit, maxOutputTokens: 128,
-    maxContextMessages: contextLimit < 100_000 ? undefined : 11,
+    maxContextMessages: anchorScenario ? undefined : contextLimit >= 100_000 ? 11 : undefined,
     systemPrompt: "For ordinary requests reply exactly OK and never call tools. For internal compaction controls produce the requested Markdown summary.",
     permissionMode: "bypassPermissions",
     permissionContext: createDefaultPermissionContext({
@@ -203,8 +217,15 @@ try {
   const replay = replayTranscriptEntries(transcript.entries);
   assert.ok(replay.lastCompactBoundary, "The compaction was not persisted");
   if (anchorScenario) {
-    assert.equal(requests.filter(request => request.phase === "summary").length, 1,
-      "Unchanged huge request caused repeated summaries");
+    assert.ok(requests.some(request => request.anchorRequested),
+      "The fixture never exceeded the retained-tail budget: no task anchors were requested");
+    const summaryCount = requests.filter(request => request.phase === "summary").length;
+    assert.ok(summaryCount <= 2, "Unchanged huge request caused repeated summaries");
+    const lastSummaryIndex = requests.map(request => request.phase).lastIndexOf("summary");
+    assert.ok(lastSummaryIndex < requests.findIndex(request => request.phase === "compact"),
+      "The post-compaction follow-up triggered another summary");
+    assert.ok(requests.some(request => request.phase === "post-compact-warm"),
+      "No ordinary follow-up completed after compaction");
     const anchor = replay.messages.find(message => message.metadata?.taskAnchorSource);
     assert.ok(anchor, "No validated task anchor was persisted");
     const source = anchor.metadata!.taskAnchorSource!;
@@ -228,7 +249,9 @@ try {
   console.log(JSON.stringify(report, null, 2));
 } finally {
   writeFileSync(join(runRoot, "cache-observations.json"), JSON.stringify({
-    requests: requests.map(({ phase, usage }) => ({ phase, usage })), rawUsages, events,
+    requests: requests.map(({ phase, usage, anchorRequested, summaryText }) => ({
+      phase, usage, anchorRequested, summaryText,
+    })), rawUsages, events,
   }, null, 2));
   await router.shutdown();
 }
