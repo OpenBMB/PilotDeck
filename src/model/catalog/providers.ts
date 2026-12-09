@@ -714,6 +714,26 @@ export const PROVIDER_CATALOG: ProviderCatalog = {
         },
         aliases: ["minimax-m3"],
       },
+      "MiniMax-M4": {
+        displayName: "MiniMax M4",
+        capabilities: {
+          supportsToolUse: true,
+          supportsStreaming: true,
+          supportsParallelToolCalls: true,
+          supportsThinking: true,
+          supportsJsonSchema: false,
+          supportsSystemPrompt: true,
+          supportsPromptCache: true,
+          maxContextTokens: 1000000,
+          maxOutputTokens: 262144,
+        },
+        multimodal: {
+          input: ["text", "image"],
+          maxImagesPerRequest: 200,
+          supportedImageMimeTypes: ["image/jpeg", "image/png", "image/gif", "image/webp"],
+        },
+        aliases: ["minimax-m4"],
+      },
     },
   },
 

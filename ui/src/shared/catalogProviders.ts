@@ -144,6 +144,7 @@ export const CATALOG_PROVIDERS: CatalogProvider[] = [
     models: [
       { id: 'MiniMax-M3.1-Flash', displayName: 'MiniMax M3.1 Flash', supportsImage: true, maxContextTokens: 1000000, maxOutputTokens: 524288 },
       { id: 'MiniMax-M3', displayName: 'MiniMax M3', supportsImage: true, maxContextTokens: 1000000 },
+      { id: 'MiniMax-M4', displayName: 'MiniMax M4', supportsImage: true, maxContextTokens: 1000000, maxOutputTokens: 262144 },
     ],
   },
   {
@@ -197,7 +198,7 @@ export function filterMiniMaxModelChoices<T extends { id: string }>(models: T[],
   const openrouter = providerId === 'openrouter';
   if (!direct && !openrouter) return models;
   const current = direct
-    ? ['MiniMax-M3.1-Flash', 'MiniMax-M3']
+    ? ['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M4']
     : ['minimax/minimax-m3.1-flash:free', 'minimax/minimax-m3'];
   const textModel = direct
     ? /^(minimax-(m\d|text-|vl-|01(?:$|:))|abab)/i

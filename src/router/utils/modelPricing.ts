@@ -50,6 +50,7 @@ const DEFAULT_PRICING: Array<{ pattern: RegExp; input: number; output: number; c
   // MiniMax: M3 fallback is a conservative long-context estimate; exact billing
   // and user-supplied prices take precedence over these static estimates.
   { pattern: /^minimax\/minimax-m3\.1-flash$/i, input: 0.15, output: 0.60, cacheRead: 0.015 },
+  { pattern: /^minimax\/minimax-m4$/i, input: 0.80, output: 3.10, cacheRead: 0.05 },
   { pattern: /^minimax\/minimax-m3$/i, input: 0.60, output: 2.40, cacheRead: 0.12 },
   { pattern: /minimax.*m2\.7/i, input: 0.30, output: 1.20, cacheRead: 0.06 },
   // Doubao / ByteDance

@@ -31,7 +31,7 @@ export function getThinkingModeAvailability(context?: ThinkingModelContext | nul
   const modelId = (context?.modelId ?? '').toLowerCase();
   const fingerprint = `${providerId} ${providerUrl} ${modelId}`;
 
-  if (modelId === 'minimax-m3.1-flash') {
+  if (modelId === 'minimax-m3.1-flash' || modelId === 'minimax-m4') {
     return allowOnly(['low', 'medium', 'high', 'xhigh', 'max'], unsupportedReason);
   }
 
