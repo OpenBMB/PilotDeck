@@ -1301,6 +1301,7 @@ export default function Sidebar({
             !projectsExpanded
               ? { minHeight: 0, flex: '0 0 auto' }
               : conversationsExpanded
+                && otherProjects.length > 0
                 ? {
                   height: `calc(${projectsSplitRatio * 100}% - ${
                     SIDEBAR_SPLITTER_HEIGHT * projectsSplitRatio
@@ -1308,7 +1309,7 @@ export default function Sidebar({
                   minHeight: SIDEBAR_SECTION_MIN_HEIGHT,
                   flex: '0 0 auto',
                 }
-                : { minHeight: 0, flex: '1 1 0%' }
+                : { minHeight: 0, flex: '0 0 auto' }
           }
         >
           <SidebarSectionHeading
@@ -1350,7 +1351,7 @@ export default function Sidebar({
               </div>
             ) : otherProjects.length === 0 ? (
               <div className="px-3 py-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                {t('sidebar:projects.noProjects', { defaultValue: 'No projects found' })}
+                暂无项目
               </div>
             ) : (
               <div className="contents">
@@ -1361,7 +1362,7 @@ export default function Sidebar({
           ) : null}
         </section>
 
-        {projectsExpanded && conversationsExpanded ? (
+        {projectsExpanded && conversationsExpanded && !(otherProjects.length === 0 && !generalProject) ? (
           <div
             role="separator"
             aria-orientation="horizontal"
@@ -1424,9 +1425,7 @@ export default function Sidebar({
                 renderSessionRows(generalProject, { flat: true })
               ) : (
                 <div className="px-3 py-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                  {t('sidebar:general.missing', {
-                    defaultValue: 'No general workspace found',
-                  })}
+                  暂无对话
                 </div>
               )}
             </div>

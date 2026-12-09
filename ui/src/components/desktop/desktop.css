@@ -103,11 +103,20 @@ html[data-desktop-platform="darwin"] .desktop-prototype-shell .setup-sidebar {
   }
 }
 
-/* Reserve the Windows/Linux caption without adding a gutter below it, so the
-   caption row (menu labels and native window buttons) reads as vertically
-   centred in the only visible top strip. */
-html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .app-root {
-  padding-top: var(--desktop-top-inset);
+/* Windows/Linux caption bar is a full-width fixed overlay (preload Chrome,
+   width: 100%, height: --desktop-caption-height). The sidebar stays at y=0
+   with no app-root padding, its brand-row uses padding-top to shift content
+   below the caption's left strip. The .app-main surface to the right must be
+   pushed down by the caption height so its top border and 14px rounded
+   top-left corner aren't hidden under the full-width drag region above it. */
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .sidebar-brand-row {
+  display: flex;
+  align-items: flex-start;
+  padding-top: var(--desktop-caption-height);
+  box-sizing: border-box;
+}
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .app-main {
+  margin-top: var(--desktop-caption-height);
 }
 /* The inset belongs to #root so the first child's top margin cannot collapse
    through it and make the document taller than the window. */

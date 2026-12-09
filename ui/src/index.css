@@ -1016,7 +1016,7 @@
     border: 1px solid transparent;
     border-radius: 8px;
     background: transparent;
-    color: var(--pd-muted, #777b88);
+    color: var(--pd-accent, #4543bc);
     transition: 0.16s ease;
   }
 
@@ -1376,7 +1376,8 @@
   .primary-actions {
     display: grid;
     gap: 3px;
-    padding: 13px 10px 9px;
+    padding: 0 10px 9px;
+    margin-top: -6px;
   }
 
   .primary-action {
@@ -1415,13 +1416,13 @@
     display: grid;
     width: 24px;
     place-items: center;
-    color: #7774a4;
+    color: var(--pd-accent, #4543bc);
   }
 
   .primary-actions .primary-action-icon,
   .settings-actions:not(.compact) .settings-entry .primary-action-icon {
     width: 16px;
-    color: #7963ba;
+    color: var(--pd-accent, #4543bc);
   }
 
   .primary-actions .icon,
@@ -1482,7 +1483,7 @@
   }
 
   .tree-row.project-row {
-    min-height: 32px;
+    min-height: 30px;
     grid-template-columns: 13px 16px 1px minmax(0, 1fr) 24px;
     gap: 7px;
     padding: 0 4px;
@@ -1507,11 +1508,15 @@
   .tree-row.project-row .project-row-chevron {
     width: 13px;
     height: 13px;
-    color: #847d93;
+    color: var(--pd-accent, #4543bc) !important;
   }
 
   .tree-row.project-row .project-row-folder {
-    color: #746985;
+    color: var(--pd-accent, #4543bc) !important;
+  }
+
+  .tree-row.project-row.active .project-row-folder {
+    color: var(--pd-accent-strong, #3f3a91) !important;
   }
 
   .tree-row.project-row.active {
@@ -1526,9 +1531,9 @@
 
   /* Top-level conversation rows mirror the project title rows' metrics. */
   .tree-row.chat-row {
-    min-height: 32px;
+    min-height: 30px;
     grid-template-columns: 16px minmax(0, 1fr) 8px;
-    padding: 0 4px;
+    padding: 0 4px 0 8px;
     border-radius: 6px;
     color: #282433;
     font-family: 'Noto Sans SC', system-ui, -apple-system, sans-serif;
@@ -1547,7 +1552,7 @@
     display: grid;
     width: 24px;
     place-items: center;
-    color: #7774a4;
+    color: var(--pd-accent, #4543bc);
   }
 
   .project-chat-icon button {
@@ -1602,7 +1607,7 @@
     border: 0;
     border-radius: 6px;
     background: transparent;
-    color: inherit;
+    color: var(--pd-accent, #4543bc);
   }
 
   .tree-heading-actions button:hover {
@@ -1619,12 +1624,12 @@
     display: grid;
     width: 100%;
     min-width: 0;
-    min-height: 32px;
+    min-height: 30px;
     grid-template-columns: 12px minmax(0, 1fr);
     align-items: center;
     gap: 5px;
     /* 20px left padding puts the title text at x=67 inside the sidebar. */
-    padding: 6px 7px 6px 20px;
+    padding: 4px 7px 4px 20px;
     border: 1px solid transparent;
     border-radius: 8px;
     background: transparent;
@@ -1656,7 +1661,10 @@
     width: 12px;
     height: 16px;
     flex-shrink: 0;
-    color: #8a84a8;
+    color: var(--pd-accent, #4543bc) !important;
+  }
+  .session-indicator * {
+    color: inherit !important;
   }
   .session-indicator-flat { width: 16px; }
   .session-indicator[data-status="unread"] .conversation-dot {
@@ -1664,7 +1672,7 @@
     height: 6px;
     background: var(--pd-accent, #7060e8);
   }
-  .dark .session-indicator { color: #a1a1aa; }
+  .dark .session-indicator { color: var(--pd-accent-strong, #c4b5fd) !important; }
   .dark .session-indicator[data-status="unread"] .conversation-dot { background: var(--pd-accent, #a78bfa); }
 
   .conversation-dot {
@@ -1743,7 +1751,7 @@
 
   .primary-action.compact .primary-action-icon {
     width: auto;
-    color: #8a8da0;
+    color: var(--pd-accent, #4543bc);
   }
 
   .compact-actions .icon {
@@ -2179,7 +2187,7 @@
   }
 
   .dark .icon-button {
-    color: #a3a3a3;
+    color: var(--pd-accent-strong, #c4b5fd);
   }
 
   .dark .icon-button:hover {
@@ -2245,13 +2253,13 @@
   }
 
   .dark .settings-actions:not(.compact) .settings-entry .primary-action-icon {
-    color: #a3a3a3;
+    color: var(--pd-accent-strong, #c4b5fd);
   }
 
   .dark .primary-action-icon,
   .dark .primary-action.compact .primary-action-icon,
   .dark .project-chat-icon {
-    color: #a3a3a3;
+    color: var(--pd-accent-strong, #c4b5fd);
   }
 
   .dark .tree-heading {
@@ -2268,11 +2276,15 @@
   }
 
   .dark .tree-row.project-row .project-row-chevron {
-    color: #9b94a8;
+    color: var(--pd-accent-strong, #c4b5fd) !important;
   }
 
   .dark .tree-row.project-row .project-row-folder {
-    color: #8e869e;
+    color: var(--pd-accent-strong, #c4b5fd) !important;
+  }
+
+  .dark .tree-row.project-row.active .project-row-folder {
+    color: var(--pd-accent-strong, #e0e7ff) !important;
   }
 
   .dark .tree-row.project-row:hover,

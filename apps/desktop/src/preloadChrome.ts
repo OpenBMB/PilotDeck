@@ -21,19 +21,19 @@ export function installWindowChrome(
     style.textContent = `
       :host { position:fixed; top:0; left:0; height:var(--desktop-caption-height); z-index:10000;
         width:100%; display:block; background:var(--desktop-caption-bg); color:var(--desktop-caption-fg);
-        -webkit-app-region:drag; user-select:none; }
+        -webkit-app-region:drag; user-select:none; border-bottom:1px solid var(--desktop-caption-border); box-sizing:border-box; }
       :host([hidden]) { display:none; }
-      :host([data-platform="win32"]),:host([data-platform="linux"]) { left:env(titlebar-area-x,0px); width:env(titlebar-area-width,calc(100% - 150px)); }
-      :host([data-integrated]) { width:var(--desktop-sidebar-width); box-sizing:border-box; border-right:1px solid var(--desktop-caption-border); }
-      :host([data-platform="darwin"]) { width:100%; background:transparent; border:0; }
+      :host([data-platform="darwin"]) { background:transparent; border:0; }
       :host([data-platform="darwin"][data-toolbar]) { width:max(100px,var(--desktop-sidebar-width,0px)); }
+      :host([data-integrated]) { width:var(--desktop-sidebar-width); border-right:1px solid var(--desktop-caption-border); }
       nav { display:flex; align-items:center; height:100%; padding:0 8px; gap:2px; }
-      button { -webkit-app-region:no-drag; padding:0 12px; height:calc(100% - 8px); max-height:32px;
+      :host([data-platform="win32"]) nav, :host([data-platform="linux"]) nav { width:env(titlebar-area-width,calc(100% - 150px)); }
+      button { -webkit-app-region:no-drag; padding:0 12px; height:24px; box-sizing:border-box;
         display:flex; align-items:center; border:0; border-radius:6px;
-        color:inherit; background:transparent; font:13px system-ui; cursor:default; }
+        color:inherit; background:transparent; font:13px system-ui; cursor:default; line-height:1; }
       button:hover,button[aria-expanded="true"] { background:color-mix(in srgb,currentColor 10%,transparent); }
       button:focus-visible { outline:2px solid #818cf8; outline-offset:-2px; }
-      button.icon { padding:0; width:28px; height:28px; max-height:28px; justify-content:center; }
+      button.icon { padding:0; width:24px; height:24px; justify-content:center; }
       button.icon svg { display:block; }
     `;
     shadow.append(style);
@@ -116,12 +116,11 @@ export function installWindowChrome(
     const sheet = document.createElement('style');
     sheet.textContent = `
       html[data-desktop-platform] { --desktop-caption-height:${platform === 'darwin' ? MAC_CAPTION_HEIGHT : WINDOWS_CAPTION_HEIGHT}px;
-        --desktop-caption-bg:#fbfaff; --desktop-caption-fg:#262626; --desktop-bg:#fff; --desktop-caption-border:#e2dff3;
+        --desktop-caption-bg:#F4F0FE; --desktop-caption-fg:#262626; --desktop-bg:#fff; --desktop-caption-border:#e2dff3;
         --desktop-top-inset:var(--desktop-caption-height); }
-      html[data-desktop-dark] { --desktop-caption-bg:#0a0a0a; --desktop-caption-fg:#e5e5e5; --desktop-bg:#0a0a0a; --desktop-caption-border:#262626; }
-      html[data-desktop-platform="win32"],html[data-desktop-platform="linux"] { --desktop-caption-height:env(titlebar-area-height,${WINDOWS_CAPTION_HEIGHT}px); --desktop-caption-bg:#f4f4f5; }
-      html[data-desktop-platform="win32"] { --desktop-caption-bg:transparent; }
-      html[data-desktop-platform="win32"][data-desktop-dark],html[data-desktop-platform="linux"][data-desktop-dark] { --desktop-caption-bg:#171717; }
+      html[data-desktop-dark] { --desktop-caption-bg:#121113; --desktop-caption-fg:#e5e5e5; --desktop-bg:#0a0a0a; --desktop-caption-border:#262626; }
+      html[data-desktop-platform="win32"],html[data-desktop-platform="linux"] { --desktop-caption-height:env(titlebar-area-height,${WINDOWS_CAPTION_HEIGHT}px); --desktop-caption-bg:#F4F0FE; }
+      html[data-desktop-platform="win32"][data-desktop-dark],html[data-desktop-platform="linux"][data-desktop-dark] { --desktop-caption-bg:#121113; }
       html[data-desktop-fullscreen] { --desktop-caption-height:0px; }
       html[data-desktop-integrated] { --desktop-top-inset:0px; }
       html[data-desktop-platform] body { background:var(--desktop-bg); }

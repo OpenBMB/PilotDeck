@@ -1,7 +1,7 @@
 import { registerWindowsNotifications, TOAST_ACTIVATOR_CLSID } from './windowsNotifications';
 import { installRendererRecovery } from "./rendererRecovery";
 import { commandEnabled, emptyMenuState, normalizeMenuState, type DesktopCommand } from "./desktopCommands";
-import { isRendererEditingShortcut, windowChromeOptions, windowPalette, WINDOWS_CAPTION_HEIGHT } from "./windowChrome";
+import { isRendererEditingShortcut, nativeOverlayColor, windowChromeOptions, windowPalette, WINDOWS_CAPTION_HEIGHT } from "./windowChrome";
 import { desktopAboutInfo, desktopAboutInformation, presentDesktopAbout } from "./desktopAbout";
 import { WindowsCaptionMenu, type CaptionMenuRequest } from "./windowsCaptionMenu";
 import { buildApplicationMenu } from "./applicationMenu";
@@ -1222,7 +1222,7 @@ function publishWindowState(): void {
   mainWindow.setBackgroundColor(palette.background);
   // Updating the native overlay while fullscreen can restore the window frame.
   if ((process.platform === "win32" || process.platform === "linux") && !fullscreen) mainWindow.setTitleBarOverlay({
-    color: palette.caption, symbolColor: palette.symbol, height: WINDOWS_CAPTION_HEIGHT,
+    color: nativeOverlayColor(process.platform), symbolColor: palette.symbol, height: WINDOWS_CAPTION_HEIGHT,
   });
   mainWindow.webContents.send("pilotdeck:window-state", { dark, fullscreen, palette });
 }
