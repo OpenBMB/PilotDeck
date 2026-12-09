@@ -65,7 +65,7 @@ async function indexedRange(
   for (let line = first; line < end; line += 1) {
     const begin = index.starts[line]!;
     const next = index.starts[line + 1] ?? index.buffer.length;
-      selected.push(index.buffer.subarray(begin, next).toString("utf8").replace(/(?:\r\n|\r|\n)$/, ""));
+    selected.push(index.buffer.subarray(begin, next).toString("utf8").replace(/(?:\r\n|\r|\n)$/, ""));
   }
   if (first === 0 && selected.length > 0) selected[0] = stripBom(selected[0]!);
   const content = selected.join("\n");
