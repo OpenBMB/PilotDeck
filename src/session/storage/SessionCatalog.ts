@@ -51,7 +51,8 @@ async function scanSessionFiles(projectsRoot: string, projectId: string): Promis
   if (!canonicalDirectory || !isProjectChatDirectory(canonicalRoot, canonicalDirectory)) return [];
   const entries = await readdir(canonicalDirectory, { withFileTypes: true }).catch(() => []);
   // Ignore subagent subdirectories, empty/unreadable files and symbolic links.
-  const names = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"));
+  const names = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")
+    && !entry.name.endsWith(".active.jsonl"));
   const files: SessionFile[] = [];
   for (let start = 0; start < names.length; start += 16) {
     const batch = await Promise.all(names.slice(start, start + 16).map(async ({ name }) => {

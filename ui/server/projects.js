@@ -568,6 +568,7 @@ async function deleteSession(projectName, sessionId, _options = {}) {
             const snapshot = path.resolve(`${transcript}.context.json`);
             if (!snapshot.startsWith(`${projectsRoot}${path.sep}`)) throw new Error('Invalid context snapshot path.');
             await fs.rm(snapshot, { force: true });
+            await fs.rm(`${transcript}.active.jsonl`, { force: true });
         }
         await fs.rm(path.join(pilotHome, 'projects', projectId, 'pending-inputs', `${safeId}.json`), { force: true });
         deleted = true;

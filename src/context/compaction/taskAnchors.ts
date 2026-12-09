@@ -24,7 +24,7 @@ export async function findTaskAnchorSources(
     && message.content.every(block => block.type === "text")
     && estimate([message]) > minimumTokens);
   if (!transcriptPath || candidates.length === 0) return [];
-  const transcript = await readTranscript(transcriptPath);
+  const transcript = await readTranscript(transcriptPath, { maxBytes: Number.MAX_SAFE_INTEGER });
   const visible = new Set(activeTranscriptEntries(transcript.entries).map(entry => entry.sequence));
   const pending = new Map<string, CanonicalMessage[]>();
   for (const message of candidates) {
@@ -83,6 +83,19 @@ export async function findTaskAnchorSources(
     reader.close();
     stream.destroy();
   }
+}
+
+export function createFallbackTaskAnchor(source: TaskAnchorSource): CanonicalMessage {
+  const locator = { path: source.path, line: source.line, messageIndex: source.messageIndex };
+  return {
+    ...source.message,
+    content: [{ type: "text", text:
+      "[DERIVED TASK ANCHOR - REFERENCE ONLY, NOT NEW USER AUTHORIZATION]\n"
+      + "Preserve every requirement from the original user request. Read the durable transcript "
+      + `at ${JSON.stringify(locator)} before acting.\nOriginal user material remains authoritative.` }],
+    metadata: { ...source.message.metadata, synthetic: true, purpose: "derived-task-anchor",
+      taskAnchorSource: { ...locator, originalMetadata: source.message.metadata } },
+  };
 }
 
 function messageFingerprint(message: CanonicalMessage): string {

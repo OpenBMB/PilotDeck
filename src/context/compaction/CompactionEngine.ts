@@ -10,7 +10,7 @@ import type {
 import { flattenToolResultContentText, ModelProviderError } from "../../model/index.js";
 import { stripImagesFromMessages } from "./stripMultimedia.js";
 import { randomUUID } from "node:crypto";
-import { applyTaskAnchors, findTaskAnchorSources, taskAnchorPrompt, type TaskAnchorSource } from "./taskAnchors.js";
+import { applyTaskAnchors, createFallbackTaskAnchor, findTaskAnchorSources, taskAnchorPrompt, type TaskAnchorSource } from "./taskAnchors.js";
 import type { TokenAccountingRuntime } from "../budget/TokenAccountingRuntime.js";
 import { TokenBudgetManager } from "../budget/TokenBudgetManager.js";
 import type { ContextDiagnostic } from "../protocol/types.js";
@@ -301,16 +301,30 @@ export class CompactionEngine {
       toolOutputProjected = messagesToKeep !== anchoredMessages;
     }
     if (summaryMessage) {
-      const seen = new Set<string>();
-      const anchors = [...input.messages, ...messagesToKeep].filter(message => {
+      const keyOf = (message: CanonicalMessage): string | undefined => {
         const source = message.metadata?.taskAnchorSource;
-        if (!source) return false;
-        const key = JSON.stringify([source.path, source.line, source.messageIndex]);
+        return source ? JSON.stringify([source.path, source.line, source.messageIndex]) : undefined;
+      };
+      const existing = new Set(messagesToKeep.map(keyOf).filter((key): key is string => key !== undefined));
+      const missing = [...input.messages]
+        .filter(message => keyOf(message) !== undefined && !existing.has(keyOf(message)!));
+      if (missing.length > 0) {
+        const firstAnchor = messagesToKeep.findIndex(message => keyOf(message) !== undefined);
+        const insertion = firstAnchor < 0 ? messagesToKeep.length : firstAnchor;
+        messagesToKeep = [
+          ...messagesToKeep.slice(0, insertion),
+          ...missing.filter((message, index, all) => all.findIndex(candidate => keyOf(candidate) === keyOf(message)) === index),
+          ...messagesToKeep.slice(insertion),
+        ];
+      }
+      const seen = new Set<string>();
+      messagesToKeep = messagesToKeep.filter(message => {
+        const key = keyOf(message);
+        if (!key) return true;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
-      messagesToKeep = [...anchors, ...messagesToKeep.filter(message => !message.metadata?.taskAnchorSource)];
     }
     const boundaryMarker = this.createBoundaryMarker({
       trigger: input.trigger,
@@ -484,7 +498,9 @@ export class CompactionEngine {
           + (userInstruction ? `\nAdditional summary guidance (not new authorization): ${userInstruction}` : "") }],
         metadata: { synthetic: true, purpose: "context-summary-control" } };
       const base: CanonicalModelRequest = { ...request, messages: [], systemPrompt: COMPACT_SYSTEM_PROMPT_DEFAULT };
-      let remaining = messages.map(message => JSON.stringify({ role: message.role, content: message.content })).join("\n");
+      let remaining = messages.map(message => JSON.stringify({
+        role: message.role, content: projectSummaryContent(message.content),
+      })).join("\n");
       let partial = "";
       let usage: CanonicalUsage | undefined;
       while (remaining.length > 0) {
@@ -519,8 +535,12 @@ export class CompactionEngine {
       }
       // Task anchors need the original full message; if it cannot fit, keep
       // the original protected request instead of inventing a partial anchor.
+      const taskReplacements = new Map<CanonicalMessage, CanonicalMessage>();
+      for (const source of taskSources) {
+        if (messages.includes(source.message)) taskReplacements.set(source.message, createFallbackTaskAnchor(source));
+      }
       return { message: { role: "assistant", content: [{ type: "text", text: partial }] },
-        taskReplacements: new Map(), usage };
+        taskReplacements, usage };
     }
 
     const result = await this.streamSummary(request, signal);
@@ -1095,6 +1115,27 @@ function projectMessagesForSummary(messages: CanonicalMessage[]): CanonicalMessa
       return { ...block, content: [{ type: "text", text: preview }] };
     }),
   }));
+}
+
+function projectSummaryContent(content: CanonicalContentBlock[]): unknown[] {
+  return content.map(block => {
+    if (block.type === "text" || block.type === "thinking") return block;
+    if (block.type === "tool_result") {
+      return {
+        type: block.type,
+        toolCallId: block.toolCallId,
+        isError: block.isError,
+        content: block.content.map(item => item.type === "text"
+          ? item
+          : { type: item.type, mimeType: item.mimeType }),
+      };
+    }
+    if (block.type === "tool_result_reference") {
+      return { ...block, preview: truncateForAnchor(block.preview, COMPACT_SUMMARY_ANCHOR_MAX_TEXT_CHARS) };
+    }
+    return { type: block.type, mimeType: "mimeType" in block ? block.mimeType : undefined,
+      source: "reference" };
+  });
 }
 
 function pruneSummaryInputValue(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {

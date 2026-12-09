@@ -19,7 +19,6 @@ export type ReadFileRangeResult = {
 };
 
 const UTF8_BOM = "\uFEFF";
-const MAX_INDEX_BYTES = 16 * 1024 * 1024;
 const MAX_INDEX_CACHE_BYTES = 32 * 1024 * 1024;
 type LineIndex = { version: string; buffer: Buffer; starts: number[] };
 const lineIndexes = new Map<string, LineIndex>();
@@ -37,7 +36,12 @@ async function indexedRange(
     }
     const starts = [0];
     for (let byte = 0; byte < buffer.length; byte += 1) {
-      if (buffer[byte] === 10 && byte + 1 < buffer.length) starts.push(byte + 1);
+      if (buffer[byte] === 13) {
+        const next = byte + (buffer[byte + 1] === 10 ? 2 : 1);
+        if (next < buffer.length) starts.push(next);
+      } else if (buffer[byte] === 10 && byte + 1 < buffer.length && (byte === 0 || buffer[byte - 1] !== 13)) {
+        starts.push(byte + 1);
+      }
     }
     if (buffer.length === 0) starts.length = 0;
     index = { version, buffer, starts };
@@ -61,7 +65,7 @@ async function indexedRange(
   for (let line = first; line < end; line += 1) {
     const begin = index.starts[line]!;
     const next = index.starts[line + 1] ?? index.buffer.length;
-    selected.push(index.buffer.subarray(begin, next).toString("utf8").replace(/\r?\n$/, ""));
+      selected.push(index.buffer.subarray(begin, next).toString("utf8").replace(/(?:\r\n|\r|\n)$/, ""));
   }
   if (first === 0 && selected.length > 0) selected[0] = stripBom(selected[0]!);
   const content = selected.join("\n");
@@ -93,10 +97,7 @@ export async function readFileInRange(
   }
 
   if (limit !== undefined) {
-    if (fileStat.size <= MAX_INDEX_BYTES) {
-      return indexedRange(filePath, fileStat, startLine, limit, signal);
-    }
-    return readFileLineRange(filePath, fileStat, startLine, limit, signal);
+    return indexedRange(filePath, fileStat, startLine, limit, signal);
   }
 
   const buffer = await readFile(filePath, { signal }).catch((error: unknown) => {
