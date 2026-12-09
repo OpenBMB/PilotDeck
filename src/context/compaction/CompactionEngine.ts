@@ -317,14 +317,20 @@ export class CompactionEngine {
           ...messagesToKeep.slice(insertion),
         ];
       }
+      const anchors = messagesToKeep
+        .filter(message => keyOf(message) !== undefined)
+        .sort(compareTaskAnchors);
       const seen = new Set<string>();
-      messagesToKeep = messagesToKeep.filter(message => {
-        const key = keyOf(message);
-        if (!key) return true;
+      const uniqueAnchors = anchors.filter(message => {
+        const key = keyOf(message)!;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
       });
+      let anchorIndex = 0;
+      messagesToKeep = messagesToKeep.map(message =>
+        keyOf(message) === undefined ? message : uniqueAnchors[anchorIndex++]!,
+      ).filter(message => message !== undefined);
     }
     const boundaryMarker = this.createBoundaryMarker({
       trigger: input.trigger,
@@ -645,6 +651,14 @@ export class CompactionEngine {
       ],
     };
   }
+}
+
+function compareTaskAnchors(left: CanonicalMessage, right: CanonicalMessage): number {
+  const leftSource = left.metadata!.taskAnchorSource!;
+  const rightSource = right.metadata!.taskAnchorSource!;
+  if (leftSource.path !== rightSource.path) return leftSource.path < rightSource.path ? -1 : 1;
+  if (leftSource.line !== rightSource.line) return leftSource.line - rightSource.line;
+  return (leftSource.messageIndex ?? -1) - (rightSource.messageIndex ?? -1);
 }
 
 function positiveTokenCount(value: number | undefined): number | undefined {

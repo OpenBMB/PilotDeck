@@ -127,7 +127,7 @@ test("repeated compaction keeps cloned anchors unique and in source order", asyn
       yield { type: "message_end", finishReason: "stop" };
     } },
   }).run({ trigger: "auto", targetPostTokens: 100, messages: [
-    a, b,
+    b, a,
     { role: "assistant", content: [{ type: "tool_call", id: "c", name: "read_file", input: {} }] },
     { role: "user", content: [{ type: "tool_result", toolCallId: "c", content: [{ type: "text", text: "output ".repeat(10000) }] }] },
     structuredClone(b),
