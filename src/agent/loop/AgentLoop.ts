@@ -2381,7 +2381,7 @@ export class AgentLoop {
       maxOutputTokens: this.config.maxOutputTokens,
       readFileState: this.readFileState,
       allowedReadFiles: [
-        ...(this.config.transcriptPath ? [this.config.transcriptPath] : []),
+        ...(this.config.transcriptPath ? [this.config.transcriptPath, `${this.config.transcriptPath}.active.jsonl`] : []),
         ...this.allowedReadFiles,
       ],
       writeSnapshots: this.writeSnapshots,

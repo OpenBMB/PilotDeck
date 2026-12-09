@@ -19,6 +19,61 @@ export type ReadFileRangeResult = {
 };
 
 const UTF8_BOM = "\uFEFF";
+const MAX_INDEX_BYTES = 16 * 1024 * 1024;
+const MAX_INDEX_CACHE_BYTES = 32 * 1024 * 1024;
+type LineIndex = { version: string; buffer: Buffer; starts: number[] };
+const lineIndexes = new Map<string, LineIndex>();
+
+async function indexedRange(
+  filePath: string, fileStat: Stats, startLine: number, limit: number, signal?: AbortSignal,
+): Promise<ReadFileRangeResult> {
+  const version = `${fileStat.dev}:${fileStat.ino}:${fileStat.size}:${fileStat.mtimeMs}:${fileStat.ctimeMs}`;
+  let index = lineIndexes.get(filePath);
+  if (index?.version !== version) {
+    lineIndexes.delete(filePath);
+    const buffer = await readFile(filePath, { signal });
+    if (buffer.includes(0)) {
+      throw new PilotDeckToolRuntimeError("invalid_tool_input", `${filePath} appears to be a binary file.`);
+    }
+    const starts = [0];
+    for (let byte = 0; byte < buffer.length; byte += 1) {
+      if (buffer[byte] === 10 && byte + 1 < buffer.length) starts.push(byte + 1);
+    }
+    if (buffer.length === 0) starts.length = 0;
+    index = { version, buffer, starts };
+    const after = await stat(filePath);
+    if (after.mtimeMs !== fileStat.mtimeMs || after.ctimeMs !== fileStat.ctimeMs || after.size !== fileStat.size) {
+      throw new PilotDeckToolRuntimeError("file_conflict", "File changed while reading; read it again.");
+    }
+    lineIndexes.set(filePath, index);
+    let bytes = [...lineIndexes.values()].reduce((sum, value) => sum + value.buffer.length + value.starts.length * 8, 0);
+    while (bytes > MAX_INDEX_CACHE_BYTES && lineIndexes.size > 1) {
+      const oldest = lineIndexes.keys().next().value!;
+      const removed = lineIndexes.get(oldest)!;
+      bytes -= removed.buffer.length + removed.starts.length * 8;
+      lineIndexes.delete(oldest);
+    }
+  }
+  throwIfAborted(signal);
+  const first = Math.max(1, startLine) - 1;
+  const end = Math.min(index.starts.length, first + Math.max(0, limit));
+  const selected: string[] = [];
+  for (let line = first; line < end; line += 1) {
+    const begin = index.starts[line]!;
+    const next = index.starts[line + 1] ?? index.buffer.length;
+    selected.push(index.buffer.subarray(begin, next).toString("utf8").replace(/\r?\n$/, ""));
+  }
+  if (first === 0 && selected.length > 0) selected[0] = stripBom(selected[0]!);
+  const content = selected.join("\n");
+  const actualStart = selected.length ? first + 1 : Math.min(first + 1, index.starts.length + 1);
+  return {
+    content, lineCount: selected.length, totalLines: index.starts.length,
+    totalBytes: fileStat.size, readBytes: Buffer.byteLength(content),
+    mtimeMs: Math.floor(fileStat.mtimeMs), startLine: actualStart,
+    endLine: actualStart + selected.length - 1,
+    truncated: first > 0 || end < index.starts.length,
+  };
+}
 
 export async function readFileInRange(
   filePath: string,
@@ -38,6 +93,9 @@ export async function readFileInRange(
   }
 
   if (limit !== undefined) {
+    if (fileStat.size <= MAX_INDEX_BYTES) {
+      return indexedRange(filePath, fileStat, startLine, limit, signal);
+    }
     return readFileLineRange(filePath, fileStat, startLine, limit, signal);
   }
 

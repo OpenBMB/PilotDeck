@@ -17,6 +17,7 @@ import { ASK_MODE_DESCRIPTION_SUFFIX, isAskModeAllowedTool } from "../../tool/as
 import { buildAskModeAgentToolSchema } from "../../tool/builtin/agent.js";
 import type { AgentModelOverride } from "../protocol/input.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
+import { writeRecoveryTranscript } from "../../session/transcript/RecoveryTranscript.js";
 
 export type ModelRequestConfig = Pick<AgentRuntimeConfig,
   "provider" | "model" | "cwd" | "transcriptPath" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
@@ -56,6 +57,7 @@ export async function prepareModelRequest(
   const todoReminder = dependencies.getTodoReminder?.();
   const contextRuntime = dependencies.context ?? new NullContextRuntime();
   const contextInput = createContextInput(config, dependencies, input);
+  if (config.transcriptPath) contextInput.transcriptPath = await writeRecoveryTranscript(config.transcriptPath);
   const prepared = await contextRuntime.prepareForModel(contextInput);
   return finishRequest(config, dependencies, input, contextInput, prepared, { todoReminder });
 }
@@ -76,6 +78,7 @@ export async function prepareModelRequestAttempt(
   // The staged API defers mutation itself; it projects the eventual committed
   // prompt, including a new compaction date, rather than a legacy preview.
   const contextInput = createContextInput(config, dependencies, { ...input, previewOnly: undefined });
+  if (config.transcriptPath) contextInput.transcriptPath = await writeRecoveryTranscript(config.transcriptPath);
   const begin = dependencies.context?.prepareForModelAttempt;
   if (!begin) throw new Error("The context runtime does not support staged preparation.");
   const preparation = await begin.call(dependencies.context, contextInput);

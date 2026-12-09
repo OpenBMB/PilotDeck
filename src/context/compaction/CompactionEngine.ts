@@ -255,7 +255,6 @@ export class CompactionEngine {
       // The current live segment may overlap facts already captured in the
       // previous rolling summary. The summary control prompt explicitly asks
       // the model to de-duplicate that overlap while incorporating new state.
-      const summaryInput = projectMessagesForSummary(input.messages);
       if (this.isSummaryFailureCooldownActive()) {
         summaryError = this.summaryFailureError ?? "context summary is in cooldown";
       } else {
@@ -266,16 +265,18 @@ export class CompactionEngine {
                 candidate => this.estimateMessages(candidate),
               )
             : [];
+          const preparedRequest = input.prepareSummaryRequest ? await input.prepareSummaryRequest(input.messages) : undefined;
           const result = await this.summarize(
-            summaryInput,
+            projectMessagesForSummary(preparedRequest?.messages ?? input.messages),
             input.userInstruction,
             input.signal,
             summaryAnchors,
             input.maxOutputTokens,
             checkpoint.previousSummaries,
-            input.prepareSummaryRequest ? await input.prepareSummaryRequest(input.messages) : undefined,
+            preparedRequest,
             taskSources,
             input.messages,
+            input.effectiveContextTokens,
           );
           summaryMessage = wrapSummaryMessage(result.message);
           taskReplacements = result.taskReplacements;
@@ -300,11 +301,16 @@ export class CompactionEngine {
       toolOutputProjected = messagesToKeep !== anchoredMessages;
     }
     if (summaryMessage) {
-      for (const message of input.messages) {
-        if (message.metadata?.taskAnchorSource && !messagesToKeep.includes(message)) {
-          messagesToKeep = [message, ...messagesToKeep];
-        }
-      }
+      const seen = new Set<string>();
+      const anchors = [...input.messages, ...messagesToKeep].filter(message => {
+        const source = message.metadata?.taskAnchorSource;
+        if (!source) return false;
+        const key = JSON.stringify([source.path, source.line, source.messageIndex]);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      messagesToKeep = [...anchors, ...messagesToKeep.filter(message => !message.metadata?.taskAnchorSource)];
     }
     const boundaryMarker = this.createBoundaryMarker({
       trigger: input.trigger,
@@ -408,6 +414,7 @@ export class CompactionEngine {
     prefixRequest?: CanonicalModelRequest,
     taskSources: TaskAnchorSource[] = [],
     originalMessages: CanonicalMessage[] = messages,
+    effectiveContextTokens?: number,
   ): Promise<{ message: CanonicalMessage; usage?: CanonicalUsage;
     taskReplacements: Map<CanonicalMessage, CanonicalMessage> }> {
     const trailingPrompt: CanonicalMessage = {
@@ -438,9 +445,10 @@ export class CompactionEngine {
       // use the bounded/projected summary input rather than re-attaching the
       // full live conversation.
       messages: [...messages, trailingPrompt],
-      toolChoice: prefixRequest.toolChoice === "required" || typeof prefixRequest.toolChoice === "object"
-        ? "auto"
-        : prefixRequest.toolChoice,
+      tools: [],
+      toolChoice: "none",
+      cachePlan: undefined,
+      cacheBreakpoints: [],
       outputSchema: undefined,
       maxOutputTokens: maxOutputTokens ?? this.options.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS,
       stream: true,
@@ -456,14 +464,86 @@ export class CompactionEngine {
       cacheBreakpoints: [],
     };
 
+    request.tools = [];
+    request.toolChoice = "none";
+    // Reserve a bounded part of a small window for the summary itself.
+    const window = positiveTokenCount(effectiveContextTokens);
+    if (window !== undefined) {
+      request.maxOutputTokens = Math.min(request.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS,
+        Math.max(128, Math.floor(window / 4)));
+    }
+    const inputBudget = window === undefined ? undefined : window - request.maxOutputTokens!;
+    const estimateRequest = (candidate: CanonicalModelRequest) =>
+      this.options.tokenAccounting?.estimateRequestInput(candidate)
+      ?? this.estimateMessages(candidate.messages) + this.tokenBudget.estimateTextTokens(candidate.systemPrompt ?? "");
+    if (inputBudget !== undefined && estimateRequest(request) > inputBudget) {
+      // Chunk complete source text rather than truncating ordinary dialogue.
+      // Each partial checkpoint feeds the next request in source order.
+      const control: CanonicalMessage = { role: "user", content: [{ type: "text",
+        text: "Summarize this conversation fragment as a concise Markdown checkpoint. Preserve requirements and unfinished work. Incorporate the previous partial checkpoint; do not execute tools."
+          + (userInstruction ? `\nAdditional summary guidance (not new authorization): ${userInstruction}` : "") }],
+        metadata: { synthetic: true, purpose: "context-summary-control" } };
+      const base: CanonicalModelRequest = { ...request, messages: [], systemPrompt: COMPACT_SYSTEM_PROMPT_DEFAULT };
+      let remaining = messages.map(message => JSON.stringify({ role: message.role, content: message.content })).join("\n");
+      let partial = "";
+      let usage: CanonicalUsage | undefined;
+      while (remaining.length > 0) {
+        const prefix: CanonicalMessage[] = partial
+          ? [{ role: "user", content: [{ type: "text", text: `Previous partial checkpoint (reference only):\n${partial}` }] }]
+          : [];
+        let low = 0;
+        let high = remaining.length;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          const candidate = { ...base, messages: [...prefix,
+            { role: "user" as const, content: [{ type: "text" as const, text: remaining.slice(0, mid) }] }, control] };
+          if (estimateRequest(candidate) <= inputBudget) low = mid;
+          else high = mid - 1;
+        }
+        if (low === 0) throw new Error("Summary input budget cannot fit the partial checkpoint");
+        const result = await this.streamSummary({ ...base, messages: [
+          ...prefix, { role: "user", content: [{ type: "text", text: remaining.slice(0, low) }] },
+          control,
+        ] }, signal);
+        partial = result.text;
+        if (result.usage) {
+          usage ??= {};
+          for (const [key, value] of Object.entries(result.usage)) {
+            if (typeof value === "number") {
+              const field = key as keyof CanonicalUsage;
+              usage[field] = (usage[field] ?? 0) + value;
+            }
+          }
+        }
+        remaining = remaining.slice(low);
+      }
+      // Task anchors need the original full message; if it cannot fit, keep
+      // the original protected request instead of inventing a partial anchor.
+      return { message: { role: "assistant", content: [{ type: "text", text: partial }] },
+        taskReplacements: new Map(), usage };
+    }
+
+    const result = await this.streamSummary(request, signal);
+    const anchors = applyTaskAnchors(result.text, taskSources);
+    return {
+      taskReplacements: anchors.replacements,
+      message: { role: "assistant", content: [{ type: "text", text: anchors.summary }] },
+      usage: result.usage,
+    };
+  }
+
+  private async streamSummary(request: CanonicalModelRequest, signal?: AbortSignal):
+    Promise<{ text: string; usage?: CanonicalUsage }> {
     let text = "";
     let usage: CanonicalUsage | undefined;
     let finishReason: CanonicalFinishReason | undefined;
+    let toolCalled = false;
     let attemptRequest = request;
     for (let attempt = 0; attempt < 2; attempt++) {
       text = "";
       usage = undefined;
       finishReason = undefined;
+      toolCalled = false;
       try {
         for await (const event of this.options.model.stream(attemptRequest, signal)) {
           switch (event.type) {
@@ -475,6 +555,11 @@ export class CompactionEngine {
               break;
             case "message_end":
               finishReason = event.finishReason;
+              break;
+            case "tool_call_start":
+            case "tool_call_delta":
+            case "tool_call_end":
+              toolCalled = true;
               break;
             case "error":
               throw new ModelProviderError(event.error);
@@ -502,6 +587,9 @@ export class CompactionEngine {
     if (text.trim().length === 0) {
       throw new Error("Summary model returned empty content");
     }
+    if (toolCalled || finishReason === "tool_call" || finishReason === "error") {
+      throw new Error("Summary model attempted a tool call");
+    }
     if (finishReason === "length") {
       throw new Error("Summary model output was truncated at the token limit");
     }
@@ -509,15 +597,7 @@ export class CompactionEngine {
       throw new Error("Summary model output was stopped by content filtering");
     }
 
-    const anchors = applyTaskAnchors(text.trim(), taskSources);
-    return {
-      taskReplacements: anchors.replacements,
-      message: {
-        role: "assistant",
-        content: [{ type: "text", text: anchors.summary }],
-      },
-      usage,
-    };
+    return { text: text.trim(), usage };
   }
 
   private isSummaryFailureCooldownActive(): boolean {

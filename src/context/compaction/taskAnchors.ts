@@ -2,6 +2,8 @@ import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import type { CanonicalMessage } from "../../model/index.js";
 import { isRealUserRequestMessage } from "./toolPairIntegrity.js";
+import { activeTranscriptEntries } from "../../session/transcript/CompactSnapshot.js";
+import { readTranscript } from "../../session/transcript/TranscriptReader.js";
 
 export type TaskAnchorSource = {
   id: string;
@@ -22,6 +24,8 @@ export async function findTaskAnchorSources(
     && message.content.every(block => block.type === "text")
     && estimate([message]) > minimumTokens);
   if (!transcriptPath || candidates.length === 0) return [];
+  const transcript = await readTranscript(transcriptPath);
+  const visible = new Set(activeTranscriptEntries(transcript.entries).map(entry => entry.sequence));
   const pending = new Map<string, CanonicalMessage[]>();
   for (const message of candidates) {
     const key = messageFingerprint(message);
@@ -44,12 +48,14 @@ export async function findTaskAnchorSources(
         type?: unknown;
         messages?: unknown;
         message?: unknown;
+        sequence?: number;
       };
       try {
         entry = JSON.parse(line) as typeof entry;
       } catch {
         continue;
       }
+      if (entry.sequence !== undefined && !visible.has(entry.sequence)) continue;
       const recorded: CanonicalMessage[] = entry.type === "accepted_input" && Array.isArray(entry.messages)
         ? entry.messages as CanonicalMessage[]
         : entry.message ? [entry.message as CanonicalMessage] : [];
@@ -80,10 +86,11 @@ export async function findTaskAnchorSources(
 }
 
 function messageFingerprint(message: CanonicalMessage): string {
+  const { compactReplacement: _replacement, compactSnapshotId: _snapshot, ...metadata } = message.metadata ?? {};
   return JSON.stringify({
     role: message.role,
     content: message.content,
-    metadata: message.metadata,
+    metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
   });
 }
 

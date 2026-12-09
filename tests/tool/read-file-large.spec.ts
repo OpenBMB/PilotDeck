@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import fsPromises from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 
 import { createEditFileTool } from "../../src/tool/builtin/editFile.js";
 import { createReadFileTool } from "../../src/tool/builtin/readFile.js";
@@ -18,7 +20,7 @@ function context(cwd: string) {
     permissionContext: {
       mode: "bypassPermissions" as const,
       cwd,
-      additionalWorkingDirectories: [],
+      additionalWorkingDirectories: [] as string[],
       canPrompt: true,
       bypassAvailable: true,
       rules: { allow: [], deny: [], ask: [] },
@@ -205,6 +207,62 @@ test("read_file character-pages oversized lines regardless of file extension", a
 test("read_file classifies common Office formats as binary", () => {
   for (const extension of ["xlsx", "xls", "docx", "doc", "pptx", "ppt", "ods", "odt", "odp"]) {
     assert.equal(hasBinaryExtension(`sample.${extension}`), true, `expected .${extension} to be binary`);
+  }
+});
+
+test("character pages retain external continuation paths and editable version snapshots", async () => {
+  const root = await mkdtemp(join(tmpdir(), "read-character-edit-"));
+  try {
+    const external = join(root, "extra");
+    await mkdir(external);
+    const target = join(external, "build.log");
+    await writeFile(target, `visible-field ${"x".repeat(250_000)}`);
+    const ctx = context(root);
+    ctx.permissionContext.additionalWorkingDirectories.push(external);
+    const reader = createReadFileTool();
+    const first = await reader.execute({ file_path: target }, ctx);
+    assert.ok(textOf(first).includes(JSON.stringify(target)));
+    for (let charOffset = 4000; charOffset < 250_014; charOffset += 4000) {
+      await reader.execute({ file_path: target, char_offset: charOffset }, ctx);
+    }
+    await createEditFileTool().execute({
+      file_path: target, old_string: "visible-field", new_string: "edited-field",
+    }, ctx);
+    await reader.execute({ file_path: target, char_offset: 0 }, ctx);
+    await writeFile(target, "changed after reading");
+    await utimes(target, new Date(), new Date(Date.now() + 2000));
+    await assert.rejects(createEditFileTool().execute({
+      file_path: target, old_string: "changed", new_string: "unsafe",
+    }, ctx), /changed since the last read/);
+    const refreshed = await reader.execute({ file_path: target, char_offset: 0 }, ctx);
+    assert.match(textOf(refreshed), /changed after reading/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("63 character pages reuse one file-version index instead of rescanning a 4MB log", async t => {
+  const root = await mkdtemp(join(tmpdir(), "read-index-reuse-"));
+  try {
+    const target = join(root, "build.log");
+    await writeFile(target, "x".repeat(250_000) + "\n" + "log output\n".repeat(400_000));
+    const originalRead = fsPromises.readFile;
+    let reads = 0;
+    const spy = t.mock.method(fsPromises, "readFile", (...args: Parameters<typeof originalRead>) => {
+      if (args[0] === target) reads++;
+      return originalRead(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { spy.mock.restore(); syncBuiltinESMExports(); });
+    for (let page = 0; page < 63; page++) {
+      const range = await readFileInRange(target, 1, 1);
+      assert.equal(range.content.length, 250_000);
+      assert.equal(range.totalLines, 400_001);
+    }
+    assert.equal(reads, 1);
+    spy.mock.restore();
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

@@ -128,7 +128,7 @@ test("automatic summary appends control after the unchanged live request prefix"
       assert.equal(candidate, messages);
       return prefix;
     },
-    budgetEvaluator: async candidate => budget.snapshotFromTokens(hasCompactSummary(candidate) ? 40 : 85, 100),
+    budgetEvaluator: async candidate => budget.snapshotFromTokens(hasCompactSummary(candidate) ? 4000 : 8500, 10000),
   });
   assert.equal(result.type, "compacted");
   assert.equal(requests.length, 1);
@@ -136,9 +136,9 @@ test("automatic summary appends control after the unchanged live request prefix"
   assert.equal(summary.provider, prefix.provider);
   assert.equal(summary.model, prefix.model);
   assert.equal(summary.systemPrompt, prefix.systemPrompt);
-  assert.deepEqual(summary.tools, prefix.tools);
-  assert.equal(summary.toolChoice, "auto");
-  assert.deepEqual(summary.cacheBreakpoints, prefix.cacheBreakpoints);
+  assert.deepEqual(summary.tools, []);
+  assert.equal(summary.toolChoice, "none");
+  assert.deepEqual(summary.cacheBreakpoints, []);
   assert.deepEqual(summary.messages.slice(0, -1), original.messages);
   assert.match(summaryPromptText(summary), /## Objective/);
   assert.deepEqual(prefix, original);
@@ -444,7 +444,7 @@ test("auto full compaction retries without protected turns when protected output
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 10000,
   });
 
   const result = await runtime.tryAutoCompact({
@@ -498,13 +498,13 @@ test("protected turns above the 60% target stay intact without emergency below 9
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 10000,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: compactFixture(),
     budgetEvaluator: (candidate) => Promise.resolve(
-      tokenBudget.snapshotFromTokens(hasCompactSummary(candidate) ? 85 : 95, 100),
+      tokenBudget.snapshotFromTokens(hasCompactSummary(candidate) ? 8500 : 9500, 10000),
     ),
   });
 
@@ -568,13 +568,13 @@ test("auto full compaction keeps the best compacted result even when it still bl
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 10000,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: compactFixture(),
     budgetEvaluator: (candidate) => Promise.resolve(
-      tokenBudget.snapshotFromTokens(hasToolCall(candidate, "Task") ? 130 : 120, 100),
+      tokenBudget.snapshotFromTokens(hasToolCall(candidate, "Task") ? 13000 : 12000, 10000),
     ),
   });
 
@@ -785,13 +785,13 @@ test("auto full compaction summarizes older tool groups inside one user task", a
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 10000,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: singleUserToolChainFixture(),
     budgetEvaluator: (candidate) => Promise.resolve(
-      tokenBudget.snapshotFromTokens(hasCompactSummary(candidate) ? 20 : 500, 100),
+      tokenBudget.snapshotFromTokens(hasCompactSummary(candidate) ? 2000 : 50000, 10000),
     ),
   });
 
@@ -864,19 +864,19 @@ test("blocking auto compaction summarizes before micro pruning", async () => {
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
     microCompaction: new MicroCompactionEngine({ keepLatest: 1 }),
-    maxContextTokens: 100,
+    maxContextTokens: 10000,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: singleUserToolChainFixture(),
     budgetEvaluator: (candidate) => {
       if (hasCompactSummary(candidate)) {
-        return Promise.resolve(tokenBudget.snapshotFromTokens(20, 100));
+        return Promise.resolve(tokenBudget.snapshotFromTokens(2000, 10000));
       }
       if (hasMicroCompactMarker(candidate)) {
-        return Promise.resolve(tokenBudget.snapshotFromTokens(85, 100));
+        return Promise.resolve(tokenBudget.snapshotFromTokens(8500, 10000));
       }
-      return Promise.resolve(tokenBudget.snapshotFromTokens(500, 100));
+      return Promise.resolve(tokenBudget.snapshotFromTokens(50000, 10000));
     },
   });
 
@@ -904,7 +904,7 @@ test("summary failures preserve the original transcript and cool down retries", 
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 10000,
   });
 
   const original = compactFixture();
@@ -913,7 +913,7 @@ test("summary failures preserve the original transcript and cool down retries", 
     messages: original,
     budgetEvaluator: (candidate) => {
       evaluated.push(candidate);
-      return Promise.resolve(tokenBudget.snapshotFromTokens(evaluated.length === 1 ? 95 : 85, 100));
+      return Promise.resolve(tokenBudget.snapshotFromTokens(evaluated.length === 1 ? 9500 : 8500, 10000));
     },
   });
 
@@ -926,7 +926,7 @@ test("summary failures preserve the original transcript and cool down retries", 
     messages: original,
     budgetEvaluator: (candidate) => {
       secondEvaluated.push(candidate);
-      return Promise.resolve(tokenBudget.snapshotFromTokens(secondEvaluated.length === 1 ? 95 : 85, 100));
+      return Promise.resolve(tokenBudget.snapshotFromTokens(secondEvaluated.length === 1 ? 9500 : 8500, 10000));
     },
   });
 
@@ -1404,5 +1404,5 @@ function fakeSnapshot(
   messages: CanonicalMessage[],
   tokenBudget: TokenBudgetManager,
 ): TokenBudgetSnapshot {
-  return tokenBudget.snapshotFromTokens(hasToolCall(messages, "Task") ? 200 : 20, 100);
+  return tokenBudget.snapshotFromTokens(hasToolCall(messages, "Task") ? 20000 : 2000, 10000);
 }

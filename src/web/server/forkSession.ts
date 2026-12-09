@@ -642,6 +642,29 @@ export async function forkWebSession(
     throw new ForkSessionError("fork_image_unavailable", `Could not inherit session attachments: ${error instanceof Error ? error.message : String(error)}`);
   }
 
+  const sourceLines = (await readFile(sourceTranscriptPath, "utf8")).split(/\r?\n/);
+  const targetLines = new Map(preservedSourceEntries.map((entry, index) => [entry.sequence, index + 1]));
+  preserved = preserved.map(entry => mapTranscriptEntryMessages(entry, message => {
+    const source = message.metadata?.taskAnchorSource;
+    if (!source || source.path !== sourceTranscriptPath) return message;
+    const original = JSON.parse(sourceLines[source.line - 1]!) as AgentTranscriptEntry;
+    const line = targetLines.get(original.sequence);
+    if (line === undefined) throw new ForkSessionError("fork_anchor_unavailable", "Task anchor source is not in inherited history.");
+    const locator = { path: newTranscriptPath, line, messageIndex: source.messageIndex };
+    return {
+      ...message,
+      content: message.content.map(block => {
+        if (block.type !== "text") return block;
+        const parts = block.text.split("\n");
+        const data = JSON.parse(parts[1]!) as Record<string, unknown>;
+        data.originalSource = locator;
+        parts[1] = JSON.stringify(data);
+        return { ...block, text: parts.join("\n") };
+      }),
+      metadata: { ...message.metadata, taskAnchorSource: { ...source, ...locator } },
+    };
+  }));
+
   const preservedLines = preserved.map((entry) => `${JSON.stringify(entry)}\n`).join("");
   const lastPreserved = preserved[preserved.length - 1];
   const lastEntryId = lastPreserved?.entryId ?? null;

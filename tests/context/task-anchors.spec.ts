@@ -94,6 +94,7 @@ test("ineffective compaction is deferred for small tool progress, never at emerg
   });
   const evaluate = async () => tokenBudget.snapshotFromTokens(8500, 10000);
   const first = await runtime.tryAutoCompact({ sessionId: "s", messages: history, budgetEvaluator: evaluate });
+  const firstCalls = calls;
   assert.equal(first.type, "compacted");
   if (first.type !== "compacted") return;
   const progress: CanonicalMessage[] = [...first.messages.map(message => ({
@@ -102,12 +103,12 @@ test("ineffective compaction is deferred for small tool progress, never at emerg
     { role: "assistant", content: [{ type: "text", text: "Still processing." }] }];
   const second = await runtime.tryAutoCompact({ sessionId: "s", messages: progress, budgetEvaluator: evaluate });
   assert.equal(second.type, "skipped");
-  assert.equal(calls, 1);
+  assert.equal(calls, firstCalls);
   await runtime.tryAutoCompact({
     sessionId: "s", messages: progress,
     budgetEvaluator: async () => tokenBudget.snapshotFromTokens(9200, 10000),
   });
-  assert.ok(calls > 1);
+  assert.ok(calls > firstCalls);
   const before = calls;
   await runtime.tryAutoCompact({
     sessionId: "s", messages: [...progress, { role: "user", content: [{ type: "text", text: "New requirement." }] }],

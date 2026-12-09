@@ -76,23 +76,14 @@ function toolPairSafeTruncate(
 
   let cutIndex = messages.length - max;
 
-  // Walk forward from the naive cut point to find a safe boundary:
-  // skip past any message that is a tool_result-only user message (these
-  // belong to the assistant tool_calls *before* them).
-  while (cutIndex < messages.length && isToolResultOnly(messages[cutIndex])) {
-    cutIndex++;
-  }
-
-  // Also skip if we'd start on an assistant message with tool_calls
-  // whose results come right after — include the whole tool exchange.
-  // But check: if the message at cutIndex is assistant with tool_calls,
-  // we should include it only if the *following* message has matching results.
-  // Since we want to *drop* earlier messages, move cut forward past the
-  // tool exchange.
-  if (cutIndex < messages.length && messages[cutIndex].role === "assistant" && hasToolCalls(messages[cutIndex])) {
-    // If the previous message (cutIndex-1) is also assistant with tool_calls,
-    // that's the one we'd be orphaning; this is fine — we've already moved
-    // past its results. No action needed here.
+  // Expand backward to keep calls for every retained result, even when the
+  // latest complete exchange exceeds the nominal message limit.
+  for (let index = messages.length - 1; index >= cutIndex; index -= 1) {
+    for (const block of messages[index]!.content) {
+      if (!isDirectToolResultBlock(block) && !isMediaReferenceWithId(block)) continue;
+      const callIndex = messages.findIndex(message => collectToolCallIds(message).includes(block.toolCallId));
+      if (callIndex >= 0) cutIndex = Math.min(cutIndex, callIndex);
+    }
   }
 
   const sliced = messages.slice(cutIndex);
@@ -213,16 +204,6 @@ function collectToolCallIds(message: CanonicalMessage): string[] {
       block.type === "tool_call",
     )
     .map((block) => block.id);
-}
-
-function hasToolCalls(message: CanonicalMessage): boolean {
-  return message.content.some((block) => block.type === "tool_call");
-}
-
-function isToolResultOnly(message: CanonicalMessage): boolean {
-  return message.content.length > 0 && message.content.every(
-    (block) => isDirectToolResultBlock(block) || isMediaReferenceWithId(block),
-  );
 }
 
 function isDirectToolResultBlock(block: CanonicalContentBlock): block is Extract<

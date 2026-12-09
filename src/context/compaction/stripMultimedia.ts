@@ -6,7 +6,7 @@ export function stripImagesFromMessages(messages: CanonicalMessage[]): Canonical
   const projected = messages.map(message => ({
     ...message,
     content: message.content.map(block => {
-      if (block.type === "image") {
+      if (block.type === "image" || (block.type === "media_reference" && block.mediaType === "image")) {
         changed = true;
         return { type: "text" as const, text: "[Image removed: multimodal processor error recovery]" };
       }

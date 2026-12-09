@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
 import { AutoCompactionPolicy } from "../../../src/context/compaction/AutoCompactionPolicy.js";
@@ -19,10 +22,15 @@ import { ToolRegistry } from "../../../src/tool/registry/ToolRegistry.js";
 
 type Scenario = "text-only" | "persistent-rejection" | "first-request-rejection";
 
+for (const persisted of [false, true]) {
 for (const scenario of [
   "text-only", "persistent-rejection", "first-request-rejection",
 ] as const) {
-  test(`real router image summary recovery: ${scenario}`, async t => {
+  test(`real router image summary recovery: ${scenario}, persisted=${persisted}`, async t => {
+    const root = await mkdtemp(join(tmpdir(), "image-recovery-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const mediaPath = join(root, "screenshot.png");
+    await writeFile(mediaPath, Buffer.from("image"));
     const sent: Array<{ summary: boolean; images: number }> = [];
     const modelRuntime: ModelRuntime = {
       async *stream(request): AsyncIterable<CanonicalModelEvent> {
@@ -143,7 +151,10 @@ for (const scenario of [
       role: "user",
       content: [
         { type: "text", text: "Inspect the screenshot" },
-        { type: "image", source: "base64", data: "aW1hZ2U=", mimeType: "image/png", bytes: 5 },
+        persisted
+          ? { type: "media_reference", path: mediaPath, mediaType: "image", mimeType: "image/png",
+            originalBytes: 5, preview: "screenshot", hasMore: false }
+          : { type: "image", source: "base64", data: "aW1hZ2U=", mimeType: "image/png", bytes: 5 },
       ],
     }];
     const events: string[] = [];
@@ -176,6 +187,7 @@ for (const scenario of [
       assert.ok(!events.includes("turn_failed"));
     }
   });
+}
 }
 
 function countImages(messages: CanonicalModelRequest["messages"]): number {
