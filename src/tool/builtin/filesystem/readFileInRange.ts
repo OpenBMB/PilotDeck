@@ -38,8 +38,8 @@ async function indexedRange(
     for (let byte = 0; byte < buffer.length; byte += 1) {
       if (buffer[byte] === 13) {
         const next = byte + (buffer[byte + 1] === 10 ? 2 : 1);
-        if (next < buffer.length) starts.push(next);
-      } else if (buffer[byte] === 10 && byte + 1 < buffer.length && (byte === 0 || buffer[byte - 1] !== 13)) {
+        starts.push(next);
+      } else if (buffer[byte] === 10 && (byte === 0 || buffer[byte - 1] !== 13)) {
         starts.push(byte + 1);
       }
     }

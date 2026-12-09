@@ -11,7 +11,7 @@ import { readTranscript } from "../../src/session/transcript/TranscriptReader.js
 import { replayTranscriptEntries } from "../../src/session/transcript/TranscriptReplay.js";
 import { forkWebSession } from "../../src/web/server/forkSession.js";
 import { DefaultContextRuntime } from "../../src/context/DefaultContextRuntime.js";
-import { applyTaskAnchors } from "../../src/context/compaction/taskAnchors.js";
+import { applyTaskAnchors, createFallbackTaskAnchor } from "../../src/context/compaction/taskAnchors.js";
 
 for (const storage of ["snapshot", "ordinary", "restore"] as const) {
   test(`fork retargets ${storage} references and marks inherited messages as fork carryover`, async (t) => {
@@ -96,3 +96,34 @@ for (const storage of ["snapshot", "ordinary", "restore"] as const) {
     assert.deepEqual(captured, [current]);
   });
 }
+
+test("fork retargets fallback task anchor locators without parsing prose as JSON", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "fork-fallback-anchor-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const chatDir = getPilotProjectChatDir(root, root);
+  const sourceId = "source";
+  const sourcePath = join(chatDir, `${sourceId}.jsonl`);
+  const original: CanonicalMessage = { role: "user", content: [{ type: "text", text: "preserve this request" }] };
+  const writer = new JsonlTranscriptWriter({ path: sourcePath });
+  await writer.recordAcceptedInput(sourceId, "turn", [original]);
+  const source = { id: "source-1", message: original, path: sourcePath, line: 1, messageIndex: 0 };
+  await writer.recordDurableMessage(sourceId, "turn", createFallbackTaskAnchor(source));
+  await writer.recordTurnResult(sourceId, "turn", {
+    type: "success", sessionId: sourceId, turnId: "turn", stopReason: "completed",
+    usage: {}, permissionDenials: [], turns: 1,
+    startedAt: "2026-09-17T00:00:00.000Z", completedAt: "2026-09-17T00:01:00.000Z",
+  });
+  const fromEntryId = (await readTranscript(sourcePath)).entries.at(-1)!.entryId!;
+
+  const fork = await forkWebSession({ sessionKey: sourceId, fromEntryId }, { projectRoot: root, pilotHome: root });
+  const forkPath = `${getPilotProjectChatDir(root, root)}/${sanitizeSessionIdForPath(fork.newSessionKey)}.jsonl`;
+  const replay = replayTranscriptEntries((await readTranscript(forkPath)).entries);
+  const anchor = replay.messages.find(message => message.metadata?.taskAnchorSource);
+  assert.ok(anchor);
+  const body = anchor.content[0];
+  assert.equal(body?.type, "text");
+  if (body?.type === "text") {
+    assert.match(body.text, /Preserve every requirement/);
+    assert.match(body.text, new RegExp(`${sanitizeSessionIdForPath(fork.newSessionKey)}\\.jsonl`));
+  }
+});

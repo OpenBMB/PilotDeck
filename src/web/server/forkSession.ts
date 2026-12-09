@@ -655,11 +655,7 @@ export async function forkWebSession(
       ...message,
       content: message.content.map(block => {
         if (block.type !== "text") return block;
-        const parts = block.text.split("\n");
-        const data = JSON.parse(parts[1]!) as Record<string, unknown>;
-        data.originalSource = locator;
-        parts[1] = JSON.stringify(data);
-        return { ...block, text: parts.join("\n") };
+        return { ...block, text: retargetTaskAnchorText(block.text, locator) };
       }),
       metadata: { ...message.metadata, taskAnchorSource: { ...source, ...locator } },
     };
@@ -715,4 +711,37 @@ export async function forkWebSession(
     ...(forkRunMode ? { runMode: forkRunMode } : {}),
     ...(forkMode ? { mode: forkMode } : {}),
   };
+}
+
+function retargetTaskAnchorText(
+  text: string,
+  locator: { path: string; line: number; messageIndex?: number },
+): string {
+  const parts = text.split("\n");
+  if (parts.length > 1) {
+    try {
+      const data = JSON.parse(parts[1]!) as Record<string, unknown>;
+      if (data && typeof data === "object" && !Array.isArray(data)) {
+        data.originalSource = locator;
+        parts[1] = JSON.stringify(data);
+        return parts.join("\n");
+      }
+    } catch {
+      // Fallback anchors keep the locator in prose instead of JSON-only content.
+    }
+  }
+
+  const marker = " at ";
+  const suffix = " before acting.";
+  const start = text.indexOf(marker);
+  if (start < 0) return text;
+  const valueStart = start + marker.length;
+  const valueEnd = text.indexOf(suffix, valueStart);
+  if (valueEnd < 0) return text;
+  try {
+    JSON.parse(text.slice(valueStart, valueEnd));
+  } catch {
+    return text;
+  }
+  return `${text.slice(0, valueStart)}${JSON.stringify(locator)}${text.slice(valueEnd)}`;
 }

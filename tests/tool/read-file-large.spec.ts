@@ -257,7 +257,7 @@ test("63 character pages reuse one file-version index instead of rescanning a 4M
     for (let page = 0; page < 63; page++) {
       const range = await readFileInRange(target, 1, 1);
       assert.equal(range.content.length, 250_000);
-      assert.equal(range.totalLines, 400_001);
+      assert.equal(range.totalLines, 400_002);
     }
     assert.equal(reads, 1);
     spy.mock.restore();
@@ -297,5 +297,20 @@ test("read_file range honors an aborted signal", async () => {
     );
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
+  }
+});
+
+test("readFileInRange preserves the trailing empty line", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "read-trailing-line-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  for (const [name, content] of [["lf.txt", "one\n"], ["crlf.txt", "one\r\n"]]) {
+    const filePath = join(root, name);
+    await writeFile(filePath, content);
+    const result = await readFileInRange(filePath, 1, 10);
+    assert.equal(result.totalLines, 2);
+    assert.equal(result.lineCount, 2);
+    assert.equal(result.content, "one\n");
+    assert.equal(result.endLine, 2);
+    assert.equal(result.truncated, false);
   }
 });
