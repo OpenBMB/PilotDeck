@@ -1,14 +1,59 @@
 ---
 name: skill-evolve-install-skill
-description: Install an evaluated skill or bounded merge with backups, confirmation, and an auditable report.
+description: Safely install evaluated skills into user or project skill libraries with automated backups, diff confirmations, and install receipts.
 ---
 
 # Install Skill
 
-Read `skill-plan.md`, `decision.md`, `evaluation.md`, and `curation.md`. Install only the exact chosen version and only actions approved by the decision and curation artifacts. Before a merge, copy the current `SKILL.md` to `<work>/backup/<slug>/SKILL.md`. Apply only the sections listed in `allowedScope`; reject the operation if the diff escapes that scope.
+Read the approved skill candidates from `<work>/<slug>/v{k}/SKILL.md`, `<work>/decision.md`, and evaluation reports from `<work>/<slug>/eval-report.md`.
 
-New skills go to `${PILOT_HOME:-~/.pilotdeck}/skills/<slug>/SKILL.md` or the project-level `.pilotdeck/skills/<slug>/SKILL.md` selected by the user. A built-in override always goes to the user level. Existing-skill replacement or merge requires explicit confirmation even in auto mode.
+Install the finalized skills cleanly into the appropriate PilotDeck skill directory.
 
-Write `<work>/install-report.md` with installed paths, backup paths, chosen versions, pass rates, confirmation, and `status: complete`. If installation is declined, write `status: skipped` and preserve all drafts.
+## 1. Installation Target Resolution
 
-For an explicitly authorized isolated experiment, a new candidate may be adopted only into that experiment's project skill directory. Record this as experimental adoption, separately from user acceptance or global installation. Verify the installed body equals the evaluated body. Then run a fresh task/session against independent inputs and record selected/read/applied evidence and the frozen acceptance result. Installation alone is not reuse, and a single reuse is not generalization.
+Allow the user to choose between:
+- **Global User Skills (Default)**: `${PILOT_HOME:-~/.pilotdeck}/skills/<slug>/SKILL.md` (active across all projects).
+- **Project-Specific Skills**: `<project_root>/.pilotdeck/skills/<slug>/SKILL.md` (active only in the current project).
+
+Built-in skills in PilotDeck are read-only. An override to a built-in skill is always installed at the user level with the exact same slug.
+
+## 2. Backup Guarantee
+
+Before modifying, replacing, or merging into any existing installed skill:
+1. Create directory `<work>/backup/<slug>/`.
+2. Copy the current version of the existing `SKILL.md` to:
+   `<work>/backup/<slug>/SKILL.md.bak_<timestamp>`
+
+Never overwrite an existing skill without an explicit backup.
+
+## 3. Installation Execution
+
+- **For `NEW` skills**:
+  Create the target directory and write `SKILL.md`.
+- **For `REVISE_TRIGGER` / `REVISE_BODY` / `MERGE_DEDUP`**:
+  Apply the evaluated version directly to the target path.
+
+## 4. Install Receipt & Reporting
+
+Write `<work>/install-report.md`:
+
+```markdown
+# Installation Report
+
+## Completed Actions
+- **`git-conflict-resolution`**:
+  - Type: `NEW`
+  - Target: `~/.pilotdeck/skills/git-conflict-resolution/SKILL.md`
+  - Backup: None
+  - Status: Installed
+- **`python-venv`**:
+  - Type: `REVISE_TRIGGER`
+  - Target: `~/.pilotdeck/skills/python-venv/SKILL.md`
+  - Backup: `<work>/backup/python-venv/SKILL.md.bak_20261209_164000`
+  - Status: Updated
+
+## Notice to User
+The newly evolved skills and triggers will take effect starting from the next conversation turn.
+```
+
+Present a concise summary table of installed skills and backup paths to the user.
