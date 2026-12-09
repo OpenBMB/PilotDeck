@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import fsPromises from "node:fs/promises";
+import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
 import { createEditFileTool } from "../../src/tool/builtin/editFile.js";
@@ -247,19 +248,26 @@ test("63 character pages reuse one file-version index instead of rescanning a 4M
     const target = join(root, "build.log");
     await writeFile(target, "x".repeat(250_000) + "\n" + "log output\n".repeat(400_000));
     const originalRead = fsPromises.readFile;
+    const originalStream = fs.createReadStream;
     let reads = 0;
+    let scans = 0;
     const spy = t.mock.method(fsPromises, "readFile", (...args: Parameters<typeof originalRead>) => {
       if (args[0] === target) reads++;
       return originalRead(...args);
     });
+    const streamSpy = t.mock.method(fs, "createReadStream", (...args: Parameters<typeof originalStream>) => {
+      if (args[0] === target) scans++;
+      return originalStream(...args);
+    });
     syncBuiltinESMExports();
-    t.after(() => { spy.mock.restore(); syncBuiltinESMExports(); });
+    t.after(() => { spy.mock.restore(); streamSpy.mock.restore(); syncBuiltinESMExports(); });
     for (let page = 0; page < 63; page++) {
       const range = await readFileInRange(target, 1, 1);
       assert.equal(range.content.length, 250_000);
       assert.equal(range.totalLines, 400_001);
     }
-    assert.equal(reads, 1);
+    assert.equal(reads, 0);
+    assert.equal(scans, 1);
     spy.mock.restore();
   } finally {
     await rm(root, { recursive: true, force: true });

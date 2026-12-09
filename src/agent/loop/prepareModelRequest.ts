@@ -57,7 +57,7 @@ export async function prepareModelRequest(
   const todoReminder = dependencies.getTodoReminder?.();
   const contextRuntime = dependencies.context ?? new NullContextRuntime();
   const contextInput = createContextInput(config, dependencies, input);
-  if (config.transcriptPath) contextInput.transcriptPath = await writeRecoveryTranscript(config.transcriptPath);
+  await prepareRecoveryTranscript(contextInput);
   const prepared = await contextRuntime.prepareForModel(contextInput);
   return finishRequest(config, dependencies, input, contextInput, prepared, { todoReminder });
 }
@@ -78,7 +78,7 @@ export async function prepareModelRequestAttempt(
   // The staged API defers mutation itself; it projects the eventual committed
   // prompt, including a new compaction date, rather than a legacy preview.
   const contextInput = createContextInput(config, dependencies, { ...input, previewOnly: undefined });
-  if (config.transcriptPath) contextInput.transcriptPath = await writeRecoveryTranscript(config.transcriptPath);
+  await prepareRecoveryTranscript(contextInput);
   const begin = dependencies.context?.prepareForModelAttempt;
   if (!begin) throw new Error("The context runtime does not support staged preparation.");
   const preparation = await begin.call(dependencies.context, contextInput);
@@ -123,6 +123,13 @@ export async function prepareModelRequestAttempt(
       return projection;
     },
   };
+}
+
+async function prepareRecoveryTranscript(input: ContextPrepareInput): Promise<void> {
+  if (input.transcriptPath && input.messages.some(message => message.role === "user"
+    && message.content.some(block => block.type === "text" && block.text.startsWith("<compact-boundary")))) {
+    input.transcriptPath = await writeRecoveryTranscript(input.transcriptPath);
+  }
 }
 
 function createContextInput(config: ModelRequestConfig, dependencies: ModelRequestPreparationDependencies,

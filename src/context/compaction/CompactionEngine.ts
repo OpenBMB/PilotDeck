@@ -291,6 +291,7 @@ export class CompactionEngine {
       }
     }
 
+    const retainedPositions = messagesToKeep.map(message => input.messages.indexOf(message));
     let toolOutputProjected = false;
     if (summaryMessage && retainedTailExceededBudget) {
       const anchoredMessages = messagesToKeep.map(message => taskReplacements.get(message) ?? message);
@@ -305,18 +306,24 @@ export class CompactionEngine {
         const source = message.metadata?.taskAnchorSource;
         return source ? JSON.stringify([source.path, source.line, source.messageIndex]) : undefined;
       };
-      const existing = new Set(messagesToKeep.map(keyOf).filter((key): key is string => key !== undefined));
-      const missing = [...input.messages]
-        .filter(message => keyOf(message) !== undefined && !existing.has(keyOf(message)!));
-      if (missing.length > 0) {
-        const firstAnchor = messagesToKeep.findIndex(message => keyOf(message) !== undefined);
-        const insertion = firstAnchor < 0 ? messagesToKeep.length : firstAnchor;
-        messagesToKeep = [
-          ...messagesToKeep.slice(0, insertion),
-          ...missing.filter((message, index, all) => all.findIndex(candidate => keyOf(candidate) === keyOf(message)) === index),
-          ...messagesToKeep.slice(insertion),
-        ];
-      }
+      const anchorPositions = new Map<string, number>();
+      input.messages.forEach((message, position) => {
+        const key = keyOf(message);
+        if (key && !anchorPositions.has(key)) anchorPositions.set(key, position);
+      });
+      const existing = new Set(messagesToKeep.map(keyOf));
+      const ordered = messagesToKeep.map((message, index) => ({
+        message, position: anchorPositions.get(keyOf(message) ?? "") ?? retainedPositions[index]!,
+      }));
+      input.messages.forEach((message, position) => {
+        const key = keyOf(message);
+        if (key && !existing.has(key)) {
+          ordered.push({ message, position });
+          existing.add(key);
+        }
+      });
+      messagesToKeep = ordered.sort((left, right) => left.position - right.position)
+        .map(item => item.message);
       const seen = new Set<string>();
       messagesToKeep = messagesToKeep.filter(message => {
         const key = keyOf(message);
@@ -533,11 +540,12 @@ export class CompactionEngine {
         }
         remaining = remaining.slice(low);
       }
-      // Task anchors need the original full message; if it cannot fit, keep
-      // the original protected request instead of inventing a partial anchor.
+      // Every source was verified durable before chunking its full text.
       const taskReplacements = new Map<CanonicalMessage, CanonicalMessage>();
       for (const source of taskSources) {
-        if (messages.includes(source.message)) taskReplacements.set(source.message, createFallbackTaskAnchor(source));
+        if (originalMessages.includes(source.message)) {
+          taskReplacements.set(source.message, createFallbackTaskAnchor(source));
+        }
       }
       return { message: { role: "assistant", content: [{ type: "text", text: partial }] },
         taskReplacements, usage };
@@ -1120,6 +1128,9 @@ function projectMessagesForSummary(messages: CanonicalMessage[]): CanonicalMessa
 function projectSummaryContent(content: CanonicalContentBlock[]): unknown[] {
   return content.map(block => {
     if (block.type === "text" || block.type === "thinking") return block;
+    if (block.type === "tool_call") {
+      return { type: block.type, id: block.id, name: block.name, input: pruneSummaryInputValue(block.input) };
+    }
     if (block.type === "tool_result") {
       return {
         type: block.type,

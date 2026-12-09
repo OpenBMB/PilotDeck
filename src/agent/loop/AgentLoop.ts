@@ -1,4 +1,5 @@
 import { TurnTimeline } from "../stream/TurnTimeline.js";
+import { recoveryTranscriptPath } from "../../session/transcript/RecoveryTranscript.js";
 import { createModelContextSnapshot, type ModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
@@ -2381,7 +2382,7 @@ export class AgentLoop {
       maxOutputTokens: this.config.maxOutputTokens,
       readFileState: this.readFileState,
       allowedReadFiles: [
-        ...(this.config.transcriptPath ? [this.config.transcriptPath, `${this.config.transcriptPath}.active.jsonl`] : []),
+        ...(this.config.transcriptPath ? [this.config.transcriptPath, recoveryTranscriptPath(this.config.transcriptPath)] : []),
         ...this.allowedReadFiles,
       ],
       writeSnapshots: this.writeSnapshots,

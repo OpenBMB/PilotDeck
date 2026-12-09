@@ -13,6 +13,14 @@ import { NullExtensionResolver } from "../../src/context/extension/ExtensionReso
 import { PromptAssembler } from "../../src/context/prompt/PromptAssembler.js";
 import { createGrepTool } from "../../src/tool/builtin/grep.js";
 import type { CanonicalMessage } from "../../src/model/index.js";
+import { isSessionTranscriptFile, listSessionFiles } from "../../src/session/storage/SessionCatalog.js";
+import { mkdir } from "node:fs/promises";
+import { readFileInRange } from "../../src/tool/builtin/filesystem/readFileInRange.js";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { prepareModelRequest } from "../../src/agent/loop/prepareModelRequest.js";
+import { createDefaultPermissionContext } from "../../src/permission/index.js";
+import { buildPostCompactMessages } from "../../src/context/compaction/CompactionEngine.js";
 
 test("4096-token summaries partition ordinary text without dropping source text", async () => {
   const budget = new TokenBudgetManager();
@@ -156,6 +164,141 @@ test("recovery hides revoked records and snapshot fields do not break source mat
     }], path, 1, () => 10);
     assert.equal(sources.length, 1);
     assert.equal(sources[0]!.line, 1);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("chunked summaries replace durable huge requests even after request projection clones them", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pr772-chunk-anchor-"));
+  try {
+    const path = join(root, "chat.jsonl");
+    const message: CanonicalMessage = {
+      role: "user", content: [{ type: "text", text: "Preserve this requirement. ".repeat(1400) }],
+    };
+    await writeFile(path, JSON.stringify({ type: "accepted_input", messages: [message] }));
+    let calls = 0;
+    let fragments = "";
+    const result = await new CompactionEngine({
+      provider: "test", model_: "test",
+      model: { async *stream(request) {
+        calls++;
+        fragments += JSON.stringify(request.messages.at(-2));
+        yield { type: "text_delta", text: "## Objective\nContinue.\n## Remaining\nVerify." };
+        yield { type: "message_end", finishReason: "stop" };
+      } },
+    }).run({
+      trigger: "reactive", messages: [message,
+        { role: "assistant", content: [{ type: "tool_call", id: "write-42", name: "write_file",
+          input: { file_path: "deliverable-42.ts", content: "done" } }] },
+        { role: "user", content: [{ type: "tool_result", toolCallId: "write-42",
+          content: [{ type: "text", text: "Success." }] }] },
+      ], transcriptPath: path, effectiveContextTokens: 4096, targetPostTokens: 1800,
+      prepareSummaryRequest: async messages => ({
+        provider: "test", model: "test", messages: structuredClone(messages),
+      }),
+    });
+    assert.equal(result.error, undefined);
+    assert.ok(calls > 1);
+    assert.ok(result.messagesToKeep.some(item => item.metadata?.taskAnchorSource));
+    assert.ok(result.postTokens! < 1800, `postTokens=${result.postTokens}`);
+    assert.match(fragments, /write_file/);
+    assert.match(fragments, /deliverable-42\.ts/);
+    const request = await prepareModelRequest({
+      provider: "test", model: "test", cwd: root, permissionMode: "default", transcriptPath: path,
+      permissionContext: createDefaultPermissionContext({ cwd: root, canPrompt: false }),
+    }, { toolRegistry: { list: () => [] } }, {
+      sessionId: "s", turnId: "continued", messages: buildPostCompactMessages(result),
+    });
+    const budget = new TokenBudgetManager();
+    assert.ok(budget.estimateMessagesTokens(request.messages) < 4096);
+    assert.ok(request.messages.some(item => item.metadata?.taskAnchorSource));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("an old anchor remains before newer user corrections on the next compaction", async () => {
+  const engine = new CompactionEngine({
+    provider: "test", model_: "test",
+    model: { async *stream() {
+      yield { type: "text_delta", text: "## Objective\nContinue." };
+      yield { type: "message_end", finishReason: "stop" };
+    } },
+  });
+  const old: CanonicalMessage = {
+    role: "user", content: [{ type: "text", text: "Use original label" }],
+    metadata: { synthetic: true, taskAnchorSource: { path: "/chat.jsonl", line: 1 } },
+  };
+  const first = await engine.run({ trigger: "auto", messages: [old] });
+  const correction: CanonicalMessage = { role: "user", content: [{ type: "text", text: "Keep new label" }] };
+  const second = await engine.run({
+    trigger: "auto", targetPostTokens: 100,
+    messages: [...first.messagesToKeep,
+      { role: "assistant", content: [{ type: "text", text: "progress ".repeat(5000) }] }, correction],
+  });
+  assert.ok(second.messagesToKeep.indexOf(old) < second.messagesToKeep.indexOf(correction));
+  assert.equal(second.messagesToKeep.at(-1), correction);
+});
+
+test("recovery files are outside catalogs without hiding legitimate active session names", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pr772-catalog-"));
+  try {
+    const chats = join(root, "projects", "project", "chats");
+    await mkdir(chats, { recursive: true });
+    const path = join(chats, "research.active.jsonl");
+    await writeFile(path, "{}\n");
+    await writeFile(`${path}.active.jsonl`, "{}\n");
+    const recovery = await writeRecoveryTranscript(path);
+    assert.equal(recovery, join(chats, ".recovery", "research.active.jsonl"));
+    assert.deepEqual((await listSessionFiles(root, chats)).map(file => file.sessionId), ["research.active"]);
+    assert.equal(isSessionTranscriptFile("research.active.jsonl"), true);
+    assert.equal(isSessionTranscriptFile("research.jsonl.active.jsonl"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("range indexes handle CRLF across stream chunks and alternating large files", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pr772-ranges-"));
+  try {
+    const a = join(root, "a.log");
+    const b = join(root, "b.log");
+    await writeFile(a, `${"x".repeat(65535)}\r\nsecond\rthird\n`);
+    await writeFile(b, `${"y".repeat(20 * 1024 * 1024)}\nlast\n`);
+    for (let index = 0; index < 3; index++) {
+      const first = await readFileInRange(a, 2, 2);
+      assert.equal(first.content, "second\nthird");
+      assert.equal(first.totalLines, 3);
+      assert.equal((await readFileInRange(b, 2, 1)).content, "last");
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("anchor lookup reuses branch visibility and stops scanning after its first-line candidate", async t => {
+  const root = await mkdtemp(join(tmpdir(), "pr772-anchor-io-"));
+  try {
+    const path = join(root, "chat.jsonl");
+    const message: CanonicalMessage = { role: "user", content: [{ type: "text", text: "target request" }] };
+    await writeFile(path, JSON.stringify({ sequence: 1, type: "accepted_input", messages: [message] })
+      + "\n" + `${JSON.stringify({ type: "padding", text: "x".repeat(4096) })}\n`.repeat(1024));
+    const original = fs.createReadStream;
+    const streams: ReturnType<typeof original>[] = [];
+    const spy = t.mock.method(fs, "createReadStream", (...args: Parameters<typeof original>) => {
+      const stream = original(...args);
+      if (args[0] === path) streams.push(stream);
+      return stream;
+    });
+    syncBuiltinESMExports();
+    t.after(() => { spy.mock.restore(); syncBuiltinESMExports(); });
+    assert.equal((await findTaskAnchorSources([message], path, 1, () => 10)).length, 1);
+    assert.equal(streams.length, 2);
+    assert.ok(streams[1]!.bytesRead < 256 * 1024);
+    assert.equal((await findTaskAnchorSources([message], path, 1, () => 10)).length, 1);
+    assert.equal(streams.length, 3);
+    assert.ok(streams[2]!.bytesRead < 256 * 1024);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,9 +1,48 @@
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { stat } from "node:fs/promises";
 import type { CanonicalMessage } from "../../model/index.js";
 import { isRealUserRequestMessage } from "./toolPairIntegrity.js";
-import { activeTranscriptEntries } from "../../session/transcript/CompactSnapshot.js";
-import { readTranscript } from "../../session/transcript/TranscriptReader.js";
+import { readRestoreSnapshot } from "../../session/transcript/CompactSnapshot.js";
+import type { AgentTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
+
+type BranchIndex = { version: string; visible?: Set<number>; restoreSequence?: number };
+const branchIndexes = new Map<string, BranchIndex>();
+
+async function branchIndex(path: string): Promise<BranchIndex | undefined> {
+  const info = await stat(path).catch(() => undefined);
+  if (!info) return undefined;
+  const version = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  const cached = branchIndexes.get(path);
+  if (cached?.version === version) return cached;
+  const index: BranchIndex = { version };
+  const stream = createReadStream(path, { encoding: "utf8" });
+  const reader = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of reader) {
+      try {
+        const entry = JSON.parse(line) as AgentTranscriptEntry;
+        if (readRestoreSnapshot(entry) !== undefined && entry.type === "control_boundary"
+          && entry.boundary.kind === "restore") {
+          index.visible = new Set(entry.boundary.visibleSequences);
+          index.restoreSequence = entry.sequence;
+        }
+      } catch {
+        // Invalid records are not branch boundaries.
+      }
+    }
+  } finally {
+    reader.close();
+    stream.destroy();
+  }
+  const after = await stat(path).catch(() => undefined);
+  if (!after || `${after.dev}:${after.ino}:${after.size}:${after.mtimeMs}:${after.ctimeMs}` !== version) {
+    return undefined;
+  }
+  if (branchIndexes.size >= 32) branchIndexes.delete(branchIndexes.keys().next().value!);
+  branchIndexes.set(path, index);
+  return index;
+}
 
 export type TaskAnchorSource = {
   id: string;
@@ -24,8 +63,8 @@ export async function findTaskAnchorSources(
     && message.content.every(block => block.type === "text")
     && estimate([message]) > minimumTokens);
   if (!transcriptPath || candidates.length === 0) return [];
-  const transcript = await readTranscript(transcriptPath, { maxBytes: Number.MAX_SAFE_INTEGER });
-  const visible = new Set(activeTranscriptEntries(transcript.entries).map(entry => entry.sequence));
+  const branch = await branchIndex(transcriptPath);
+  if (!branch) return [];
   const pending = new Map<string, CanonicalMessage[]>();
   for (const message of candidates) {
     const key = messageFingerprint(message);
@@ -55,7 +94,8 @@ export async function findTaskAnchorSources(
       } catch {
         continue;
       }
-      if (entry.sequence !== undefined && !visible.has(entry.sequence)) continue;
+      if (entry.sequence !== undefined && branch.restoreSequence !== undefined
+        && entry.sequence < branch.restoreSequence && !branch.visible?.has(entry.sequence)) continue;
       const recorded: CanonicalMessage[] = entry.type === "accepted_input" && Array.isArray(entry.messages)
         ? entry.messages as CanonicalMessage[]
         : entry.message ? [entry.message as CanonicalMessage] : [];
@@ -74,7 +114,7 @@ export async function findTaskAnchorSources(
         });
         if (sources.length === 8) break;
       }
-      if (sources.length === 8) break;
+      if (sources.length === 8 || pending.size === 0) break;
     }
     return sources;
   } catch {

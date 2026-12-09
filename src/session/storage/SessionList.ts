@@ -4,7 +4,7 @@ import { getPilotProjectChatDir } from "../../pilot/index.js";
 import { mergeMetadata } from "../metadata/SessionMetadataStore.js";
 import { readSessionLite, SESSION_LITE_READ_BYTES, type SessionLiteFile } from "./SessionLiteReader.js";
 import type { SessionMetadataValue } from "../transcript/TranscriptEntry.js";
-import { isInternalSession, listSessionFiles, type SessionFile } from "./SessionCatalog.js";
+import { isInternalSession, isSessionTranscriptFile, listSessionFiles, type SessionFile } from "./SessionCatalog.js";
 
 const SESSION_METADATA_SCAN_CHUNK_BYTES = 64 * 1024;
 const MAX_SESSION_METADATA_LINE_BYTES = 128 * 1024;
@@ -446,7 +446,7 @@ export async function listAllSessions(options: ListAllSessionsOptions): Promise<
     }
 
     for (const name of names) {
-      if (!name.endsWith(".jsonl")) continue;
+      if (!isSessionTranscriptFile(name)) continue;
       const sessionId = name.slice(0, -".jsonl".length);
       if (!options.includeInternal && isInternalSession(sessionId)) continue;
       const info = await readSessionInfo(join(chatDir, name), sessionId);
@@ -489,7 +489,7 @@ export async function searchSessionsByTitle(options: SearchSessionsByTitleOption
   const needle = options.query.toLowerCase();
   const results: SessionInfo[] = [];
   for (const name of names) {
-    if (!name.endsWith(".jsonl")) continue;
+    if (!isSessionTranscriptFile(name)) continue;
     const sessionId = name.slice(0, -".jsonl".length);
     if (!options.includeInternal && isInternalSession(sessionId)) continue;
     const info = await readSessionInfo(join(chatDir, name), sessionId, options.projectRoot);

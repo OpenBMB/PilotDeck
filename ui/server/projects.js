@@ -30,6 +30,7 @@ import {
     withPilotDeckGatewayReadRetry,
 } from './pilotdeck-bridge.js';
 import { mapLegacySessionPresentation } from '../../src/web/server/legacySessionPresentation.js';
+import { recoveryTranscriptPath } from '../../src/session/transcript/RecoveryTranscript.js';
 import {
     resolvePilotHome,
     createProjectId,
@@ -569,6 +570,7 @@ async function deleteSession(projectName, sessionId, _options = {}) {
             if (!snapshot.startsWith(`${projectsRoot}${path.sep}`)) throw new Error('Invalid context snapshot path.');
             await fs.rm(snapshot, { force: true });
             await fs.rm(`${transcript}.active.jsonl`, { force: true });
+            await fs.rm(recoveryTranscriptPath(transcript), { force: true });
         }
         await fs.rm(path.join(pilotHome, 'projects', projectId, 'pending-inputs', `${safeId}.json`), { force: true });
         deleted = true;

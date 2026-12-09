@@ -1,7 +1,7 @@
 import { createReadStream } from "node:fs";
 import type { Stats } from "node:fs";
 import { createInterface } from "node:readline";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile, stat } from "node:fs/promises";
 import { PilotDeckToolRuntimeError } from "../../protocol/errors.js";
 
 export type ReadFileRangeResult = {
@@ -20,7 +20,7 @@ export type ReadFileRangeResult = {
 
 const UTF8_BOM = "\uFEFF";
 const MAX_INDEX_CACHE_BYTES = 32 * 1024 * 1024;
-type LineIndex = { version: string; buffer: Buffer; starts: number[] };
+type LineIndex = { version: string; starts: number[] };
 const lineIndexes = new Map<string, LineIndex>();
 
 async function indexedRange(
@@ -30,42 +30,74 @@ async function indexedRange(
   let index = lineIndexes.get(filePath);
   if (index?.version !== version) {
     lineIndexes.delete(filePath);
-    const buffer = await readFile(filePath, { signal });
-    if (buffer.includes(0)) {
-      throw new PilotDeckToolRuntimeError("invalid_tool_input", `${filePath} appears to be a binary file.`);
-    }
     const starts = [0];
-    for (let byte = 0; byte < buffer.length; byte += 1) {
-      if (buffer[byte] === 13) {
-        const next = byte + (buffer[byte + 1] === 10 ? 2 : 1);
-        if (next < buffer.length) starts.push(next);
-      } else if (buffer[byte] === 10 && byte + 1 < buffer.length && (byte === 0 || buffer[byte - 1] !== 13)) {
-        starts.push(byte + 1);
+    const stream = createReadStream(filePath, { signal });
+    let offset = 0;
+    let previousCR = false;
+    for await (const chunk of stream) {
+      const buffer = chunk as Buffer;
+      if (buffer.includes(0)) {
+        stream.destroy();
+        throw new PilotDeckToolRuntimeError("invalid_tool_input", `${filePath} appears to be a binary file.`);
       }
+      for (let byte = 0; byte < buffer.length; byte += 1) {
+        const position = offset + byte;
+        if (previousCR && buffer[byte] === 10) {
+          if (starts.at(-1) === position) starts.pop();
+        }
+        if ((buffer[byte] === 13 || buffer[byte] === 10) && position + 1 < fileStat.size) {
+          starts.push(position + 1);
+        }
+        previousCR = buffer[byte] === 13;
+      }
+      offset += buffer.length;
     }
-    if (buffer.length === 0) starts.length = 0;
-    index = { version, buffer, starts };
+    if (fileStat.size === 0) starts.length = 0;
+    index = { version, starts };
     const after = await stat(filePath);
     if (after.mtimeMs !== fileStat.mtimeMs || after.ctimeMs !== fileStat.ctimeMs || after.size !== fileStat.size) {
       throw new PilotDeckToolRuntimeError("file_conflict", "File changed while reading; read it again.");
     }
-    lineIndexes.set(filePath, index);
-    let bytes = [...lineIndexes.values()].reduce((sum, value) => sum + value.buffer.length + value.starts.length * 8, 0);
-    while (bytes > MAX_INDEX_CACHE_BYTES && lineIndexes.size > 1) {
+    if (starts.length * 8 <= MAX_INDEX_CACHE_BYTES) lineIndexes.set(filePath, index);
+    let bytes = [...lineIndexes.values()].reduce((sum, value) => sum + value.starts.length * 8, 0);
+    while (bytes > MAX_INDEX_CACHE_BYTES) {
       const oldest = lineIndexes.keys().next().value!;
       const removed = lineIndexes.get(oldest)!;
-      bytes -= removed.buffer.length + removed.starts.length * 8;
+      bytes -= removed.starts.length * 8;
       lineIndexes.delete(oldest);
     }
   }
+  lineIndexes.delete(filePath);
+  if (index.starts.length * 8 <= MAX_INDEX_CACHE_BYTES) lineIndexes.set(filePath, index);
   throwIfAborted(signal);
   const first = Math.max(1, startLine) - 1;
   const end = Math.min(index.starts.length, first + Math.max(0, limit));
   const selected: string[] = [];
-  for (let line = first; line < end; line += 1) {
-    const begin = index.starts[line]!;
-    const next = index.starts[line + 1] ?? index.buffer.length;
-    selected.push(index.buffer.subarray(begin, next).toString("utf8").replace(/(?:\r\n|\r|\n)$/, ""));
+  if (first < end) {
+    const begin = index.starts[first]!;
+    const next = index.starts[end] ?? fileStat.size;
+    const handle = await open(filePath, "r");
+    try {
+      const buffer = Buffer.alloc(next - begin);
+      let read = 0;
+      while (read < buffer.length) {
+        throwIfAborted(signal);
+        const result = await handle.read(buffer, read, buffer.length - read, begin + read);
+        if (result.bytesRead === 0) {
+          throw new PilotDeckToolRuntimeError("file_conflict", "File changed while reading; read it again.");
+        }
+        read += result.bytesRead;
+      }
+      for (const line of buffer.toString("utf8").replace(/(?:\r\n|\r|\n)$/, "").split(/\r\n|\r|\n/)) {
+        selected.push(line);
+      }
+      const after = await handle.stat();
+      if (after.size !== fileStat.size || after.mtimeMs !== fileStat.mtimeMs || after.ctimeMs !== fileStat.ctimeMs) {
+        throw new PilotDeckToolRuntimeError("file_conflict", "File changed while reading; read it again.");
+      }
+    } finally {
+      await handle.close();
+    }
   }
   if (first === 0 && selected.length > 0) selected[0] = stripBom(selected[0]!);
   const content = selected.join("\n");
