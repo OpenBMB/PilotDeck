@@ -38,6 +38,8 @@ import type {
   WebReadSessionMessagesResult,
   WebReadSubagentMessagesInput,
   WebReadSubagentMessagesResult,
+  WebReadWorkerFileInput,
+  WebReadWorkerFileResult,
   WebForkSessionInput,
   WebForkSessionResult,
   WebReplaceLastTurnInput,
@@ -215,6 +217,10 @@ export class RemoteGateway implements Gateway {
 
   async readSessionMessages(input: WebReadSessionMessagesInput): Promise<WebReadSessionMessagesResult> {
     return (await this.client.request("read_session_messages", input)) as WebReadSessionMessagesResult;
+  }
+
+  async readWorkerFile(input: WebReadWorkerFileInput): Promise<WebReadWorkerFileResult> {
+    return (await this.client.request("read_worker_file", input)) as WebReadWorkerFileResult;
   }
 
   async readSubagentMessages(input: WebReadSubagentMessagesInput): Promise<WebReadSubagentMessagesResult> {

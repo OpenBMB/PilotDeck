@@ -251,6 +251,10 @@ export class GatewayBrowserClient {
     );
   }
 
+  readWorkerFile(input: import("./protocol.js").WebReadWorkerFileInput) {
+    return this.request<import("./protocol.js").WebReadWorkerFileResult>("read_worker_file", input);
+  }
+
   readSubagentMessages(
     input: import("./protocol.js").WebReadSubagentMessagesInput,
   ) {

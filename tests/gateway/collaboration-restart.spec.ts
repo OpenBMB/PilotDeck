@@ -15,7 +15,13 @@ test("restart resumes an unfinished Web delegation once, respecting queued guida
   const chats = join(home, "chats");
   await mkdir(chats);
   await mkdir(join(home, "pending-inputs"));
-  for (const name of ["pending", "private", "stopped", "continuing"]) {
+  for (const name of [
+    "pending",
+    "private",
+    "stopped",
+    "continuing",
+    "between-handoffs",
+  ]) {
     const session = "web:" + name,
       turn = "first",
       safe = sanitizeSessionIdForPath(session),
@@ -40,7 +46,19 @@ test("restart resumes an unfinished Web delegation once, respecting queued guida
     );
     await writeFile(
       transcript + ".collaboration.json",
-      JSON.stringify([{ turn, state: "running" }]),
+      JSON.stringify(
+        name === "between-handoffs"
+          ? [
+              {
+                turn,
+                id: "prepared",
+                sandboxId: "sandbox",
+                state: "accepted",
+                report: "Safe workspace ready.",
+              },
+            ]
+          : [{ turn, state: "running" }],
+      ),
     );
     if (name === "pending")
       await writeFile(
@@ -55,6 +73,8 @@ test("restart resumes an unfinished Web delegation once, respecting queued guida
       {
         async *submitTurn(input) {
           resumed.push(input.sessionKey);
+          if (input.sessionKey.endsWith("between-handoffs"))
+            assert.match(String(input.message), /Safe workspace ready/);
           assert.equal(input.mode, "default");
           assert.equal(input.syntheticMessages?.[0].text, "current");
         },
@@ -64,5 +84,5 @@ test("restart resumes an unfinished Web delegation once, respecting queued guida
     );
   await Promise.all([run(), run()]);
   await run();
-  assert.deepEqual(resumed, ["web:continuing"]);
+  assert.deepEqual(resumed.sort(), ["web:between-handoffs", "web:continuing"]);
 });

@@ -147,6 +147,7 @@
     },
     "deb": {
       "depends": [
+        "bubblewrap",
         "git",
         "procps",
         "libgtk-3-0",
@@ -193,6 +194,7 @@
         "resources/rpm-posttrans.sh"
       ],
       "depends": [
+        "bubblewrap",
         "git",
         "procps-ng",
         "gtk3",

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(PilotDeckCommandSandbox LANGUAGES CXX)
+add_executable(pilotdeck-command-sandbox windows.cpp)
+target_compile_features(pilotdeck-command-sandbox PRIVATE cxx_std_17)
+target_compile_definitions(pilotdeck-command-sandbox PRIVATE UNICODE _UNICODE)
+set_property(TARGET pilotdeck-command-sandbox PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")

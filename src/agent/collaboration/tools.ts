@@ -6,7 +6,7 @@ import { ToolRegistry } from "../../tool/registry/ToolRegistry.js";
 import { materialBlock, prepareMaterial, maxTextBytes } from "./material.js";
 import { basename, dirname, extname } from "node:path";
 import type { CanonicalMessage } from "../../model/index.js";
-import { listFiles, relativeName, snapshot } from "./workspace.js";
+import { digest, listFiles, relativeName, snapshot } from "./workspace.js";
 
 type Args = Record<string, unknown>;
 export const string = { type: "string" };
@@ -120,7 +120,12 @@ export function readTools(
   root: string,
   inspected?: Map<string, Buffer>,
   attachments = new Map<string, () => Promise<Buffer | undefined>>(),
-  onInspect?: (releaseName: string, source: string, excerpt: string) => void,
+  onInspect?: (
+    releaseName: string,
+    source: string,
+    excerpt: string,
+    originalHash: string,
+  ) => void,
 ): ToolRegistry {
   const registry = new ToolRegistry();
   registry.register(
@@ -174,7 +179,7 @@ export function readTools(
           offset + Math.min(Number(a.limit ?? maxTextBytes), maxTextBytes),
         );
         if (text !== block.text || material.bytes.length > maxTextBytes) {
-          onInspect?.(name, name, text.slice(0, 1200));
+          onInspect?.(name, name, text.slice(0, 1200), digest(raw));
           return {
             content: [
               {
@@ -203,6 +208,7 @@ export function readTools(
         destination,
         name,
         block.type === "text" ? block.text.slice(0, 1200) : "[visual material]",
+        digest(raw),
       );
       return {
         content: [

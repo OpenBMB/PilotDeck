@@ -49,6 +49,7 @@ export type WsGatewayMethod =
   | "grant_session_permission"
   | "read_session_messages"
   | "read_subagent_messages"
+  | "read_worker_file"
   | "fork_session"
   | "manage_checkpoints"
   | "replace_last_turn"

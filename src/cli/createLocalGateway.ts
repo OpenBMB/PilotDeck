@@ -92,7 +92,7 @@ import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ALLOWED_TOOLS, DEFAULT_TRIGGER_TIERS,
 import { createAgentProjectSessionStorage, listProjectSessions, readTranscript, replayTranscriptEntries, resumeAgentSession } from "../session/index.js";
 import { sanitizeSessionIdForPath } from "../session/storage/ProjectSessionStorage.js";
 import { createSessionTitleGenerator } from "../session/title/SessionTitleGenerator.js";
-import { readWebSessionMessages, readSubagentWebMessages } from "../web/server/readSessionMessages.js";
+import { readWebSessionMessages, readSubagentWebMessages, readWorkerFile } from "../web/server/readSessionMessages.js";
 import { forkWebSession } from "../web/server/forkSession.js";
 import {
   finalizeLastWebSessionTurnReplacement,
@@ -595,6 +595,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         maxOutputTokens: defaultRuntime.snapshot.config.agent.maxOutputTokens,
         now,
       }),
+    readWorkerFile: input => readWorkerFile(input, { projectRoot: fallbackProjectRoot, pilotHome }),
     readSubagentMessages: (input) =>
       readSubagentWebMessages(input, {
         projectRoot: input.projectKey ? input.projectKey : fallbackProjectRoot,

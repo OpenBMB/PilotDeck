@@ -4,7 +4,6 @@ import {
   mkdtemp,
   mkdir,
   readFile,
-  readdir,
   rm,
   writeFile,
 } from "node:fs/promises";
@@ -20,19 +19,23 @@ import {
   type CanonicalToolCall,
 } from "../../src/model/index.js";
 import { createProjectId } from "../../src/pilot/index.js";
+import { createAgentProjectSessionStorage } from "../../src/session/index.js";
 import {
   prepareMaterial,
   materialBlock,
 } from "../../src/agent/collaboration/material.js";
 import {
   runIsolatedCommand,
-  hasIsolatedCommands,
+  isolatedCommandsAvailable,
 } from "../../src/agent/collaboration/check.js";
 import { relativeName } from "../../src/agent/collaboration/workspace.js";
 import type { GatewayEvent } from "../../src/gateway/protocol/types.js";
 
+const hasIsolatedCommands = await isolatedCommandsAvailable();
+
 const privateMarker = "private-customer-fixture";
 const contract = "public-score-contract";
+const sessionKey = "web:collaboration";
 const call = (
   id: string,
   name: string,
@@ -57,7 +60,7 @@ for (const scenario of [
     await mkdir(record, { recursive: true });
     await mkdir(join(home, "skills"));
     await writeFile(join(record, ".cwd"), project);
-    await seedLegacyCollaboration(record, "web:collaboration");
+    await seedLegacyCollaboration(record, sessionKey);
     await writeFile(join(project, "public.txt"), contract);
     await writeFile(join(project, "private.txt"), privateMarker);
     await writeFile(
@@ -135,7 +138,7 @@ model:
               )
             )
               c = call("verify", "run_check", {
-                command: "test -s app/main.txt",
+                command: `node -e "require('node:assert/strict').ok(require('node:fs').statSync('app/main.txt').size)"`,
               });
           } else if (r.systemPrompt?.includes("executing worker")) {
             if (!has("write-local"))
@@ -253,12 +256,12 @@ model:
     });
     t.after(async () => {
       gateway.dispose();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 8 });
     });
     const events: GatewayEvent[] = [];
     for await (const event of gateway.gateway.submitTurn({
       projectKey: project,
-      sessionKey: "web:collaboration",
+      sessionKey,
       channelKey: "web",
       mode: "bypassPermissions",
       modelSelection: { mode: "auto" },
@@ -329,11 +332,23 @@ model:
           await readFile(join(project, "next.txt"), "utf8"),
           "second",
         );
-      const [child] = await readdir(
-        join(record, "chats", "web:collaboration", "subagents"),
+      const started = events.find(
+        (e) =>
+          e.type === "agent_status" &&
+          e.event === "subagent_started" &&
+          e.detail?.subagentType === "cloud",
       );
+      assert.ok(
+        started?.type === "agent_status" &&
+          typeof started.detail?.subagentId === "string",
+      );
+      const storage = createAgentProjectSessionStorage({
+        projectRoot: project,
+        pilotHome: home,
+        sessionId: sessionKey,
+      });
       const transcript = await readFile(
-        join(record, "chats", "web:collaboration", "subagents", child!),
+        storage.subagentTranscriptPath(started.detail.subagentId),
         "utf8",
       );
       assert.ok(transcript.includes("write_file"));
@@ -360,7 +375,7 @@ model:
       assert.equal(JSON.stringify(status).includes(privateMarker), false);
       const history = await gateway.gateway.readSessionMessages({
         projectKey: project,
-        sessionKey: "web:collaboration",
+        sessionKey,
       });
       const historyCards = history.messages
         .map(
@@ -402,7 +417,7 @@ model:
         const normalEvents: GatewayEvent[] = [];
         for await (const event of gateway.gateway.submitTurn({
           projectKey: project,
-          sessionKey: "web:collaboration",
+          sessionKey,
           channelKey: "web",
           modelSelection:
             mode === "off"
@@ -430,7 +445,7 @@ model:
       }
       const mixed = await gateway.gateway.readSessionMessages({
         projectKey: project,
-        sessionKey: "web:collaboration",
+        sessionKey,
       });
       const marked = mixed.messages.filter(
         (m) =>
@@ -554,7 +569,7 @@ model:
   });
   t.after(async () => {
     app.dispose();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 8 });
   });
   let finish: string | undefined;
   for await (const event of app.gateway.submitTurn({
@@ -601,12 +616,14 @@ test(
     t.after(() => rm(dir, { recursive: true, force: true }));
     const neighbor = join(dir, "other.txt");
     await writeFile(neighbor, "neighbor");
-    const files = new Map([["seen.txt", Buffer.from("available")]]);
+    const files = new Map([["seen.txt", Buffer.from("available")], ["check.cjs", Buffer.from(
+      `const fs = require("node:fs"); process.stdout.write(fs.readFileSync("seen.txt")); require("node:assert/strict").throws(() => fs.readFileSync(${JSON.stringify(neighbor)}), {code: /^(EACCES|EPERM|ENOENT)$/});`
+    )]]);
     assert.match(
       (
         await runIsolatedCommand(
           files,
-          `cat seen.txt && ! cat "${neighbor}" 2>/dev/null`,
+          "node check.cjs",
         )
       ).log,
       /^Exit 0\navailable/,
@@ -619,14 +636,14 @@ test(
   { skip: !hasIsolatedCommands },
   async () => {
     const check = await runIsolatedCommand(
-      new Map(),
-      "echo staged > module.txt && echo scratch > temp.txt",
+      new Map([["generate.cjs", Buffer.from("const fs=require('fs');fs.writeFileSync('module.txt','staged');fs.writeFileSync('temp.txt','scratch');")]]),
+      "node generate.cjs",
       undefined,
       ["module.txt"],
     );
     assert.ok(check.passed);
     assert.deepEqual([...check.outputs.keys()], ["module.txt"]);
-    assert.equal(check.outputs.get("module.txt")?.toString(), "staged\n");
+    assert.equal(check.outputs.get("module.txt")?.toString(), "staged");
     const failure = await runIsolatedCommand(
       new Map(),
       "echo discard > module.txt && exit 2",
@@ -774,8 +791,8 @@ test(
   { skip: !hasIsolatedCommands },
   async () => {
     const result = await runIsolatedCommand(
-      new Map(),
-      "mkdir -p draft/sub; echo one > draft/a; echo two > draft/sub/b; echo scratch > other",
+      new Map([["build.cjs", Buffer.from("const fs=require('fs');fs.mkdirSync('draft/sub',{recursive:true});for (const p of ['draft/a','draft/sub/b','other']) fs.writeFileSync(p, 'test')")]]),
+      "node build.cjs",
       undefined,
       [],
       ["draft"],

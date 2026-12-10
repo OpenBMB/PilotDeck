@@ -11,12 +11,25 @@ import { PermissionRuntime } from "../../permission/index.js";
 import { createRouterRuntime } from "../../router/index.js";
 import type { RouterModelRef } from "../../router/config/schema.js";
 import type { ModelRuntime, CanonicalMessage } from "../../model/index.js";
-import { runIsolatedCommand, hasIsolatedCommands } from "./check.js";
+import {
+  runIsolatedCommand,
+  commandDialect,
+  unavailableCommandMessage,
+} from "./check.js";
 import { materialBlock } from "./material.js";
 import { definition, field, string, tool } from "./tools.js";
+import { applyCommandChanges, workingFiles } from "./commandChanges.js";
 import { WorkerCommand } from "./commandJob.js";
 import type { AgentSteerMessage } from "../session/SteerMailbox.js";
-import { digest, putFile, relativeName, scopesOverlap } from "./workspace.js";
+import { mkdir, rename, unlink } from "node:fs/promises";
+import { dirname } from "node:path";
+import {
+  digest,
+  putFile,
+  relativeName,
+  safePath,
+  scopesOverlap,
+} from "./workspace.js";
 
 export function scopedLoop(
   model: ModelRuntime,
@@ -68,6 +81,10 @@ export function scopedLoop(
 
 export type WorkerTask = {
   id: string;
+  sandboxId?: string;
+  outgoingPrompt?: string;
+  removed?: string[];
+  writeIntent?: Record<string, { before: string | null; after: string }>;
   phase?: "direct" | "prepare" | "execute" | "integrate";
   parents?: string[];
   grant?: string;
@@ -129,7 +146,7 @@ export function hasCurrentCheck(job: WorkerTask) {
   return (
     job.lastCheck?.passed === true &&
     job.lastCheck.fingerprint ===
-      fingerprint(new Map([...job.approved, ...job.generated]))
+      fingerprint(workingFiles(job))
   );
 }
 
@@ -155,6 +172,7 @@ export async function runWorker(
     onChange: () => void;
     checkpoint: () => Promise<void>;
     projectTools?: ToolRegistry;
+    isolatedCommands: boolean;
     configure?: (registry: ToolRegistry) => void;
     workerPrompt?: string;
   },
@@ -177,7 +195,7 @@ export async function runWorker(
     prompt: job.prompt,
     transcriptRelativePath: side?.transcriptRelativePath ?? "",
   };
-  const available = () => new Map([...job.approved, ...job.generated]);
+  const available = () => workingFiles(job);
   const registry = new ToolRegistry();
   registry.register(
     tool(
@@ -203,7 +221,19 @@ export async function runWorker(
         throw new Error(
           "File is unavailable in this workspace. Call request_material if required.",
         );
-      return { content: [materialBlock(bytes)] };
+      try {
+        return { content: [materialBlock(bytes)] };
+      } catch (error) {
+        if (!job.sandboxId) throw error;
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: `Binary workspace file, ${bytes.length} bytes (sha256 ${digest(bytes)}).`,
+            },
+          ],
+        };
+      }
     },
   });
   if (options.projectTools)
@@ -233,6 +263,7 @@ export async function runWorker(
     job.controller.signal.throwIfAborted();
     await putFile(job.root, name, bytes);
     job.generated.set(name, bytes);
+    if (job.removed) job.removed = job.removed.filter((p) => p !== name);
     if (!job.baseline.has(name)) job.baseline.set(name, null);
     await checkpoint();
   };
@@ -251,14 +282,70 @@ export async function runWorker(
       false,
     ),
   );
+  const removeFile = async (name: string) => {
+    if (!available().has(name)) throw new Error("Unknown sandbox file.");
+    await unlink(await safePath(job.root, name));
+    job.generated.delete(name);
+    if (job.approved.has(name)) (job.removed ??= []).push(name);
+    await checkpoint();
+  };
+  if (job.sandboxId && job.phase === "execute" && job.delivery === "files") {
+    registry.register(
+      tool(
+        "remove_file",
+        "Remove a file from this sandbox.",
+        { file_path: string },
+        ["file_path"],
+        async (a) => {
+          await removeFile(relativeName(field(a, "file_path")));
+          return "Removed.";
+        },
+        false,
+      ),
+    );
+    registry.register(
+      tool(
+        "rename_file",
+        "Rename a file inside the sandbox.",
+        { source: string, target: string },
+        ["source", "target"],
+        async (a) => {
+          const source = relativeName(field(a, "source")),
+            target = relativeName(field(a, "target"));
+          const files = available(),
+            bytes = files.get(source);
+          if (
+            !bytes ||
+            [...files.keys()].some((name) => scopesOverlap(name, target))
+          )
+            throw new Error("Source unavailable or destination exists.");
+          const to = await safePath(job.root, target);
+          await mkdir(dirname(to), { recursive: true, mode: 0o700 });
+          await rename(
+            await safePath(job.root, source),
+            await safePath(job.root, target),
+          );
+          job.generated.delete(source);
+          if (job.approved.has(source)) (job.removed ??= []).push(source);
+          job.generated.set(target, bytes);
+          if (job.removed)
+            job.removed = job.removed.filter((p) => p !== target);
+          await checkpoint();
+          return { file: target };
+        },
+        false,
+      ),
+    );
+  }
   const commandJob = new WorkerCommand(job.controller.signal);
   job.wakeCommand = () => commandJob.wake();
+  const hasIsolatedCommands = options.isolatedCommands && job.phase !== "direct";
   if (hasIsolatedCommands) {
     commandJob.register(registry);
     registry.register(
       tool(
         "run_check",
-        'Run a shell check on a disposable workspace copy. Use system tools; on macOS use "$NODE" to run JavaScript. Edits made by checks are discarded.',
+        "Run a shell check on a disposable workspace copy. Edits made by checks are discarded. " + commandDialect,
         { command: string },
         ["command"],
         async (a) =>
@@ -282,7 +369,9 @@ export async function runWorker(
     registry.register(
       tool(
         "run_command",
-        "Run a build or editing command inside the isolated workspace. On success, changed declared UTF-8 output files are staged. Other writes are discarded. Use run_check for verification.",
+        commandDialect + " " + (job.sandboxId
+          ? "Run a command in the isolated workspace. Created, modified and deleted working files persist, including on nonzero exit. Use run_check for a disposable verification."
+          : "Run a build or editing command inside the isolated workspace. On success, changed declared UTF-8 output files are staged. Other writes are discarded. Use run_check for verification."),
         { command: string },
         ["command"],
         async (a) =>
@@ -295,19 +384,14 @@ export async function runWorker(
               job.outputs,
               job.outputDirectories,
               job.phase === "execute",
+              !!job.sandboxId && job.phase === "execute",
             );
             return async () => {
-              for (const path of result.outputs.keys()) {
-                if (available().get(path) !== original.get(path))
-                  throw new Error(
-                    "A staged output changed while the command ran.",
-                  );
-              }
-              for (const [path, bytes] of result.outputs)
-                await stage(path, bytes);
+              await applyCommandChanges(job, original, result.outputs, result.removed, checkpoint);
               return JSON.stringify({
                 log: result.log,
-                staged: [...result.outputs.keys()],
+                files: [...result.outputs.keys()],
+                removed: result.removed,
               });
             };
           }),
@@ -381,6 +465,9 @@ export async function runWorker(
           type: "text",
           text:
             job.prompt +
+            (hasIsolatedCommands || job.phase === "direct"
+              ? ""
+              : "\n" + unavailableCommandMessage + " Report any checks you cannot run.") +
             (job.phase === "integrate"
               ? "\nProposed files to check and integrate: " +
                 JSON.stringify([...job.generated.keys()])
@@ -390,7 +477,7 @@ export async function runWorker(
                 JSON.stringify(job.published ?? [])
               : "") +
             "\nAvailable files: " +
-            JSON.stringify([...job.approved.keys()]) +
+            JSON.stringify([...available().keys()]) +
             (job.phase
               ? ""
               : "\nAssigned outputs: " +
@@ -416,7 +503,10 @@ export async function runWorker(
   ];
   await transcript?.recordSubagentStarted?.(events);
   emit({ type: "subagent_started", ...base, toolCallId: job.toolCallId });
-  await side?.recordAcceptedInput(sessionId, turnId, messages);
+  await side?.recordAcceptedInput(sessionId, turnId, [{
+    ...messages[0],
+    metadata: { workerAssignmentLength: job.prompt.length },
+  }]);
   let turns = 0,
     retryableProviderFailure = false;
   let verificationReminders = 0;
@@ -456,11 +546,16 @@ export async function runWorker(
         if (
           !remindedDecision &&
           ((job.phase === "prepare" && !job.decision) ||
-            (job.phase === "integrate" && !job.published && !job.decision))
+            (!job.sandboxId &&
+              job.phase === "integrate" &&
+              !job.published &&
+              !job.decision))
         ) {
           remindedDecision = true;
           return job.phase === "prepare"
-            ? "Record your decision with release_cloud or deny_release before reporting."
+            ? job.sandboxId
+              ? "Use finish_preparation or deny_release before reporting."
+              : "Record your decision with release_cloud or deny_release before reporting."
             : "Use apply_delivery if verified or fail_task with your findings.";
         }
         if (commandJob.pending)
@@ -494,7 +589,7 @@ export async function runWorker(
           throw new Error(
             n.value.result.errors?.[0]?.message ?? n.value.result.stopReason,
           );
-        if (!job.decision)
+        if (!job.decision || (job.sandboxId && job.decision === "allow"))
           job.report =
             n.value.result.finalMessage?.content
               .flatMap((b) => (b.type === "text" ? [b.text] : []))

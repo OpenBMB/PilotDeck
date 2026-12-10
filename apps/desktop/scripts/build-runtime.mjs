@@ -265,6 +265,8 @@ function prepareRuntimeTree(installEnv = process.env) {
   copyFiltered(resolve(repoRoot, "ui", "server"), resolve(runtimeRoot, "ui", "server"), skipBuildArtifact);
   if (process.platform === "win32") {
     const require = createRequire(import.meta.url);
+    run(process.execPath, [resolve(repoRoot, "resources/command-sandbox/build.mjs"),
+      resolve(runtimeRoot, "resources/command-sandbox"), currentRuntimeArch], repoRoot);
     const helper = require(resolve(repoRoot, "ui/server/utils/nativeProcessHost.cjs")).nativeProcessHost();
     if (!helper) throw new Error("Windows desktop builds require the native process host compiler.");
     cpSync(helper, resolve(runtimeRoot, "ui/server/utils", helper.split(/[\\/]/).pop()));

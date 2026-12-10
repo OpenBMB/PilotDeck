@@ -1,5 +1,5 @@
 import { listWebProjects, describeWebProject } from '../../../src/web/server/listProjects.js';
-import { readWebSessionMessages, readSubagentWebMessages } from '../../../src/web/server/readSessionMessages.js';
+import { readWebSessionMessages, readSubagentWebMessages, readWorkerFile } from '../../../src/web/server/readSessionMessages.js';
 import { listProjectSessions } from '../../../src/session/index.js';
 
 // The same disk readers used by Gateway, without creating an agent runtime.
@@ -10,6 +10,7 @@ export function createModelFreeHistory({ pilotHome, projectRoot }) {
     listProjects: () => listWebProjects({ pilotHome }),
     describeProject: (input) => describeWebProject(input.projectKey, { pilotHome }),
     readSessionMessages: (input) => readWebSessionMessages(input, options),
+    readWorkerFile: input => readWorkerFile(input, options),
     readSubagentMessages: (input) => readSubagentWebMessages(input, options),
     async listSessions(input) {
       const parsed = input.cursor ? Number.parseInt(input.cursor, 10) : 0;

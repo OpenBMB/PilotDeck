@@ -151,6 +151,7 @@ export type WebGatewayMethod =
   | "grant_session_permission"
   | "read_session_messages"
   | "read_subagent_messages"
+  | "read_worker_file"
   | "fork_session"
   | "replace_last_turn"
   | "finalize_last_turn_replacement"
@@ -375,6 +376,13 @@ export type WebReadSubagentMessagesInput = {
   parentSessionId?: string;
   relativeTranscriptPath?: string;
 };
+
+export type WebReadWorkerFileInput = WebReadSubagentMessagesInput & {
+  source: "material" | "sandbox";
+  path: string;
+};
+
+export type WebReadWorkerFileResult = { base64: string } | null;
 
 export type WebReadSubagentMessagesResult = {
   messages: import("./webMessage.js").WebMessage[];

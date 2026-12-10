@@ -267,6 +267,8 @@ export class GatewayWsConnection {
         return this.options.gateway.grantSessionPermission(frame.params as never);
       case "read_session_messages":
         return this.options.gateway.readSessionMessages(frame.params as never);
+      case "read_worker_file":
+        return this.options.gateway.readWorkerFile(frame.params as never);
       case "read_subagent_messages":
         return this.options.gateway.readSubagentMessages(frame.params as never);
       case "fork_session":

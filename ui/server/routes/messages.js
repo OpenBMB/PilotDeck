@@ -140,6 +140,24 @@ router.post('/:sessionId/fork', async (req, res) => {
   }
 });
 
+router.get('/:sessionId/subagent/:subagentId/file', async (req, res) => {
+  const { path, source, projectPath, sessionKind, relativeTranscriptPath } = req.query;
+  if (typeof path !== 'string' || !['material', 'sandbox'].includes(source)) return res.sendStatus(400);
+  try {
+    const result = await withPilotDeckGatewayReadRetry(gateway => gateway.readWorkerFile({
+      sessionKey: req.params.sessionId, subagentId: req.params.subagentId, path, source,
+      projectKey: typeof projectPath === 'string' ? projectPath : REPO_ROOT,
+      ...(sessionKind === 'background_task' && typeof relativeTranscriptPath === 'string'
+        ? { sessionKind, relativeTranscriptPath } : {}),
+    }));
+    if (!result) return res.sendStatus(404);
+    res.set({ 'Cache-Control': 'no-store', 'Content-Disposition': 'attachment', 'X-Content-Type-Options': 'nosniff' });
+    return res.type('application/octet-stream').send(Buffer.from(result.base64, 'base64'));
+  } catch (error) {
+    return res.sendStatus(isGatewayUnavailableError(error) ? 503 : 404);
+  }
+});
+
 router.get('/:sessionId/subagent/:subagentId/messages', async (req, res) => {
   try {
     const { sessionId, subagentId } = req.params;

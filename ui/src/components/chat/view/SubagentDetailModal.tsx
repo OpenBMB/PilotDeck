@@ -1,11 +1,12 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { X, Loader2 } from 'lucide-react';
+import { Folder, MessageSquare, X, Loader2 } from 'lucide-react';
 import type { ChatMessage } from '../types/types';
-import type { Project, SessionProvider } from '../../../types/app';
+import type { Project, ProjectSession, SessionProvider } from '../../../types/app';
 import { WorkflowPanel, WorkerStatus } from './WorkflowDelegations';
 import SubagentDetailMessageFlow from './SubagentDetailMessageFlow';
+import { WorkerFiles, workerFileGroups } from './WorkerFiles';
 
 type DiffLine = { type: string; content: string; lineNum: number };
 
@@ -20,6 +21,8 @@ interface SubagentDetailModalProps {
   error: string | null;
   provider: SessionProvider;
   selectedProject: Project | null;
+  session?: ProjectSession | null;
+  onProjectFile?: (path: string) => void;
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   showThinking?: boolean;
@@ -33,7 +36,7 @@ export default function SubagentDetailModal({
   isLoading,
   error,
   provider,
-  selectedProject,
+  selectedProject, session, onProjectFile,
   createDiff,
   onFileOpen,
   showThinking = true,
@@ -42,6 +45,24 @@ export default function SubagentDetailModal({
 }: SubagentDetailModalProps) {
   const { t } = useTranslation('chat');
   const overlayRef = useRef<HTMLDivElement>(null);
+  const [filesOpen, setFilesOpen] = useState(false);
+  const groups = useMemo(() => worker ? workerFileGroups(worker) : [], [worker]);
+  const fileCount = new Set(groups.flatMap(group => group.paths)).size;
+  const showFiles = filesOpen && fileCount > 0;
+  const conversation = useMemo(() => {
+    if (!worker) return messages;
+    const rows = [...messages];
+    // A queued worker or an older Gateway may provide only the task snapshot.
+    if (rows[0]?.type !== 'user' && worker.description) {
+      rows.unshift({ id: worker.id + '-assignment', type: 'user', content: worker.description,
+        timestamp: messages[0]?.timestamp ?? '' });
+    }
+    if (!isLoading && !error && worker.report && messages.every(message => message.type === 'user')) {
+      rows.push({ id: worker.id + '-report', type: 'assistant', content: worker.report,
+        timestamp: messages.at(-1)?.timestamp ?? '' });
+    }
+    return rows;
+  }, [worker, messages, isLoading, error]);
 
   useEffect(() => {
     if (worker) return;
@@ -57,7 +78,7 @@ export default function SubagentDetailModal({
   };
 
   let content: ReactNode;
-  if (isLoading && messages.length === 0) {
+  if (isLoading && conversation.length === 0) {
     content = (
       <div className="flex items-center justify-center py-20">
         <Loader2 className="h-6 w-6 animate-spin text-neutral-400" />
@@ -69,7 +90,7 @@ export default function SubagentDetailModal({
         {t('subagent.loadError', { error })}
       </div>
     );
-  } else if (messages.length === 0) {
+  } else if (conversation.length === 0) {
     content = (
       <div className="px-6 py-12 text-center text-sm text-neutral-500 dark:text-neutral-400">
         {t('subagent.noMessages')}
@@ -79,7 +100,7 @@ export default function SubagentDetailModal({
     content = (
       <SubagentDetailMessageFlow
         key={subagentId}
-        messages={messages}
+        messages={conversation}
         provider={provider}
         selectedProject={selectedProject}
         createDiff={createDiff}
@@ -90,17 +111,26 @@ export default function SubagentDetailModal({
     );
   }
 
-  if (worker) return <WorkflowPanel title={t('collaboration.workerRecord')} closeLabel={closeLabel ?? t('collaboration.backChat')} onClose={onClose}>
-    <div className="shrink-0 overflow-y-auto border-b border-neutral-200 px-4 py-3 text-xs dark:border-neutral-700 max-h-[35%]">
-      <div className="flex flex-wrap items-center gap-2"><strong>{t('collaboration.phase.' + (worker.phase ?? 'direct'))}</strong><WorkerStatus task={worker} />
-        <span className="text-neutral-500 dark:text-neutral-400">{worker.model}</span></div>
-      <p className="mt-2 break-words text-sm">{worker.description}</p>
-      {worker.role === 'cloud' && (worker.materials.length || worker.sent) ? <p className="mt-1 break-all">{worker.materials.length
-        ? t('collaboration.materials') + ' · ' + worker.materials.join(' · ') : t('collaboration.instructionsOnly')}</p> : null}
-      {worker.files.length > 0 && <p className="mt-1 break-all">{t(worker.state === 'accepted' && (worker.phase === 'direct' || worker.phase === 'integrate') ? 'collaboration.published' : 'collaboration.staged')} · {worker.files.join(' · ')}</p>}
-      {worker.report && <details className="mt-2"><summary className="cursor-pointer">{t('collaboration.workerReport')}</summary><p className="mt-1 whitespace-pre-wrap break-words">{worker.report}</p></details>}
+  if (worker) return <WorkflowPanel title={t('collaboration.workerRecord')} closeLabel={closeLabel ?? t('collaboration.backChat')} onClose={onClose}
+    action={fileCount > 0 && <button type="button" aria-pressed={showFiles} onClick={() => setFilesOpen(!showFiles)}
+      className="inline-flex items-center gap-1.5 rounded px-2 py-1.5 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800">
+      {showFiles ? <MessageSquare size={14} /> : <Folder size={14} />}
+      {showFiles ? t('collaboration.workerChat') : t('collaboration.filesCount', { count: fileCount })}
+    </button>}>
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-neutral-200 px-4 py-2 text-xs dark:border-neutral-700">
+      <strong>{t('collaboration.phase.' + (worker.phase ?? 'direct'))}</strong>
+      <WorkerStatus task={worker} />
+      <span className="text-neutral-500 dark:text-neutral-400">{worker.model}</span>
     </div>
-    <div className="relative flex min-h-0 flex-1 flex-col">{content}</div>
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div aria-hidden={showFiles || undefined} className={'flex min-h-0 flex-1 flex-col' + (showFiles ? ' invisible' : '')}>{content}</div>
+      {showFiles && <WorkerFiles worker={worker} groups={groups} session={session}
+        projectPath={selectedProject?.fullPath || selectedProject?.path}
+        onProjectFile={onProjectFile && (path => {
+          const cwd = worker.publishedRoot || session?.cwd;
+          onProjectFile(cwd ? cwd.replace(/[\\/]$/, '') + '/' + path : path);
+        })} />}
+    </div>
   </WorkflowPanel>;
 
   const modal = (

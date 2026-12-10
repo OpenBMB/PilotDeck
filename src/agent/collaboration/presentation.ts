@@ -9,6 +9,7 @@ export type CollaborationTaskView = {
   phase?: TaskRecord["phase"];
   parents?: string[];
   report?: string;
+  explicitHandoff?: boolean;
   decision?: "allow" | "deny";
   role: "local" | "cloud";
   model: string;
@@ -17,6 +18,8 @@ export type CollaborationTaskView = {
   materials: string[];
   readMaterials: string[];
   files: string[];
+  removed?: string[];
+  publishedRoot?: string;
   sent: boolean;
   updates: number;
   received: number;
@@ -42,6 +45,7 @@ export function taskView(row: TaskRecord): CollaborationTaskView {
   const updates = row.checkpoint?.updates ?? [];
   return {
     id: row.id,
+    ...(row.sandboxId ? { explicitHandoff: true } : {}),
     role: row.role,
     model: row.providerModel,
     description: row.description,
@@ -61,13 +65,19 @@ export function taskView(row: TaskRecord): CollaborationTaskView {
           phase: row.phase,
           parents: row.parents ?? [],
           report:
-            row.phase === "prepare" && row.decision === "allow"
+            !row.sandboxId &&
+            row.phase === "prepare" &&
+            row.decision === "allow"
               ? undefined
-              : row.report.slice(0, 480),
+              : row.sandboxId
+                ? row.report
+                : row.report.slice(0, 480),
           decision: row.decision,
         }
       : {}),
     sent: row.checkpoint?.cloudContacted ?? false,
+    ...(row.role === "cloud" && row.removed?.length ? { removed: row.removed } : {}),
+    ...(row.published?.length && row.workspaceCwd ? { publishedRoot: row.workspaceCwd } : {}),
     readMaterials: row.checkpoint?.cloudReads ?? [],
     updates: updates.length,
     received: updates.filter((update) => update.read).length,

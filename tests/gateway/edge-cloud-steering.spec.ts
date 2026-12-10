@@ -210,7 +210,7 @@ model:
     });
     t.after(async () => {
       app.dispose();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 8 });
     });
     const events = [];
     for await (const event of app.gateway.submitTurn({

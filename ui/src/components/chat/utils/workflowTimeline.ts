@@ -41,7 +41,7 @@ export function projectWorkflowTimeline(messages: ChatMessage[]): ChatMessage[] 
       // Older sessions do not carry dispatchCallId. Automatic phases belong to
       // their predecessor's assignment. A directly delegated task may also have
       // prerequisite workers, so never inherit its anchor from those parents.
-      if (!call && (task.phase === 'execute' || task.phase === 'integrate' ||
+      if (!call && !task.explicitHandoff && (task.phase === 'execute' || task.phase === 'integrate' ||
         (task.phase === 'prepare' && tasks.some(p => p.phase === 'execute' && task.parents?.includes(p.id))))) {
         call = task.parents?.map(id => byWorker.get(id)).find(Boolean);
       }

@@ -823,6 +823,7 @@ function createFallbackGateway(): Gateway {
     readSessionMessages: async () => {
       throw new Error("read_session_messages is not configured.");
     },
+    readWorkerFile: async () => { throw new Error("read_worker_file is not configured."); },
     readSubagentMessages: async () => {
       throw new Error("read_subagent_messages is not configured.");
     },

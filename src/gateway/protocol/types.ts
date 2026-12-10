@@ -349,6 +349,8 @@ export type GatewaySessionPermissionGrantInput = {
 
 export type WebReadSessionMessagesInput = WebUiReadSessionMessagesInput;
 export type WebReadSessionMessagesResult = WebUiReadSessionMessagesResult;
+export type WebReadWorkerFileInput = import("../../web/client/protocol.js").WebReadWorkerFileInput;
+export type WebReadWorkerFileResult = import("../../web/client/protocol.js").WebReadWorkerFileResult;
 export type WebReadSubagentMessagesInput = WebUiReadSubagentMessagesInput;
 export type WebReadSubagentMessagesResult = WebUiReadSubagentMessagesResult;
 export type WebForkSessionInput = WebUiForkSessionInput;
@@ -650,6 +652,7 @@ export interface Gateway {
   /**
    * Read a subagent's sidechain transcript and return its messages in WebMessage format.
    */
+  readWorkerFile(input: WebReadWorkerFileInput): Promise<WebReadWorkerFileResult>;
   readSubagentMessages(input: WebReadSubagentMessagesInput): Promise<WebReadSubagentMessagesResult>;
   /**
    * Web Phase 3 — enumerate projects from PilotDeck home + an optional

@@ -143,6 +143,7 @@ export async function sandboxRoot(
   project: string,
   id: string,
 ): Promise<string> {
+  if (!/^[0-9a-f-]{36}$/.test(id)) throw new Error("Invalid sandbox id.");
   let dir = await realpath(project);
   for (const name of [".pilotdeck", "sandboxes", id]) {
     dir = join(dir, name);

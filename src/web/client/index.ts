@@ -31,6 +31,8 @@ export {
   type WebReadSessionMessagesResult,
   type WebReadSubagentMessagesInput,
   type WebReadSubagentMessagesResult,
+  type WebReadWorkerFileInput,
+  type WebReadWorkerFileResult,
   type WebRequestFrame,
   type WebResponseFrame,
   type WebSessionInfo,

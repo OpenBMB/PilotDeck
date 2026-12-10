@@ -156,7 +156,8 @@ function Fixture() {
       hasMoreMessages={false} totalMessages={messages.length}
       loadEarlierMessages={() => {}} loadAllMessages={() => {}}
       allMessagesLoaded={false} isLoadingAllMessages={false}
-      provider="pilotdeck" selectedProject={null} selectedSession={null}
+      provider="pilotdeck" selectedProject={null} selectedSession={new URLSearchParams(location.search).has('workerHistory') ? { id: sid } : null}
+      onFileOpen={path => { window.streamFixture.openedFile = path; }}
       createDiff={diff} showThinking inlineThinking={inline} setInput={() => {}}
       pendingPermissionRequests={questions}
       isAssistantWorking={working} sessionRuntimeState={working ? 'running' : 'inactive'}

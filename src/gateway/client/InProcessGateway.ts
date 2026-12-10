@@ -57,6 +57,8 @@ import type {
   WebReadSessionMessagesResult,
   WebReadSubagentMessagesInput,
   WebReadSubagentMessagesResult,
+  WebReadWorkerFileInput,
+  WebReadWorkerFileResult,
   WebForkSessionInput,
   WebForkSessionResult,
   WebReplaceLastTurnInput,
@@ -142,6 +144,7 @@ export type InProcessGatewayOptions = {
    * `read_session_messages` without leaking transcript paths.
    */
   readSessionMessages?: (input: WebReadSessionMessagesInput) => Promise<WebReadSessionMessagesResult>;
+  readWorkerFile?: (input: WebReadWorkerFileInput) => Promise<WebReadWorkerFileResult>;
   readSubagentMessages?: (input: WebReadSubagentMessagesInput) => Promise<WebReadSubagentMessagesResult>;
   forkSession?: (input: WebForkSessionInput) => Promise<WebForkSessionResult>;
   replaceLastTurn?: (input: WebReplaceLastTurnInput) => Promise<WebReplaceLastTurnResult>;
@@ -1152,6 +1155,11 @@ export class InProcessGateway implements Gateway {
       return { ...history, stream };
     }
     throw new Error("Session changed during transcript synchronization; retry the snapshot.");
+  }
+
+  async readWorkerFile(input: WebReadWorkerFileInput): Promise<WebReadWorkerFileResult> {
+    if (!this.options.readWorkerFile) throw new Error("read_worker_file is not configured.");
+    return this.options.readWorkerFile(input);
   }
 
   async readSubagentMessages(input: WebReadSubagentMessagesInput): Promise<WebReadSubagentMessagesResult> {

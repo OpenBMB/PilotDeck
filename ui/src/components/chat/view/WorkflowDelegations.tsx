@@ -13,7 +13,7 @@ export function WorkerStatus({ task }: { task: CollaborationTaskView }) {
   const Icon = failed ? CircleAlert : done ? Check : active ? Loader2 :
     ['blocked','needs_material'].includes(task.state) ? CirclePause : Circle;
   const label = denied ? 'withheldDecision' : done ? (
-    task.phase === 'prepare' ? 'released' : task.phase === 'execute' ? 'delivered' :
+    task.phase === 'prepare' ? 'released' : task.phase === 'execute' ? (task.explicitHandoff && task.files.length ? 'sandboxComplete' : 'delivered') :
     task.files.length ? 'written' : 'finished'
   ) : task.state;
   return <span className={'inline-flex shrink-0 items-center gap-1 text-xs ' + (failed ? 'text-red-600 dark:text-red-400' :
@@ -45,7 +45,7 @@ export function WorkerDelegations({ tasks, onOpen }: { tasks: CollaborationTaskV
     <span className="text-neutral-500 dark:text-neutral-400">{t(!tasks.length ? 'collaboration.dispatching' : parallel ? 'collaboration.parallel' : 'collaboration.delegated')}</span>
     {tasks.map(task => {
       const Role = task.role === 'cloud' ? Cloud : Laptop;
-      const name = task.phase === 'prepare' || task.phase === 'integrate' ? t('collaboration.step.' + task.phase) : task.description;
+      const name = !task.explicitHandoff && (task.phase === 'prepare' || task.phase === 'integrate') ? t('collaboration.step.' + task.phase) : task.description;
       return <button key={task.id} type="button" data-worker-chip={task.id}
         aria-label={t('collaboration.openTask', { name: t('collaboration.executor.' + task.role) + ' · ' + name })}
         title={task.description} onClick={() => onOpen(task.id)}
@@ -59,8 +59,8 @@ export function WorkerDelegations({ tasks, onOpen }: { tasks: CollaborationTaskV
   </div>;
 }
 
-export function WorkflowPanel({ title, closeLabel, onClose, children }: {
-  title: string; closeLabel: string; onClose: () => void; children: ReactNode;
+export function WorkflowPanel({ title, closeLabel, onClose, children, action }: {
+  title: string; closeLabel: string; onClose: () => void; children: ReactNode; action?: ReactNode;
 }) {
   const close = useRef<HTMLButtonElement>(null);
   const ref = useRef(onClose);
@@ -78,7 +78,8 @@ export function WorkflowPanel({ title, closeLabel, onClose, children }: {
   return createPortal(<aside data-modal-overlay role="dialog" aria-label={title}
     className="fixed inset-y-0 right-0 z-[10000] flex w-full flex-col border-l border-neutral-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900 sm:max-w-[min(48vw,720px)]">
     <div className="flex shrink-0 items-center justify-between gap-3 border-b border-neutral-200 px-4 py-2 dark:border-neutral-700">
-      <h2 className="text-sm font-semibold">{title}</h2>
+      <h2 className="mr-auto text-sm font-semibold">{title}</h2>
+      {action}
       <button ref={close} type="button" onClick={onClose} className="inline-flex items-center gap-1 rounded p-1.5 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800">
         {closeLabel}<X size={15} />
       </button>

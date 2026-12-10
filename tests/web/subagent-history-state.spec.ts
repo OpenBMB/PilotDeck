@@ -1,13 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
 import { createAgentProjectSessionStorage } from "../../src/session/storage/ProjectSessionStorage.js";
-import { readWebSessionMessages } from "../../src/web/server/readSessionMessages.js";
+import { readSubagentWebMessages, readWebSessionMessages } from "../../src/web/server/readSessionMessages.js";
 
 const createdAt = "2026-08-10T00:00:00.000Z";
+
+test("worker history opens with the delegated prompt and excludes the runtime appendix", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-worker-history-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { projectRoot: root, pilotHome: join(root, "home") };
+  const sessionKey = "web:parent";
+  const storage = createAgentProjectSessionStorage({ ...options, sessionId: sessionKey });
+  const prompt = "请核对这批记录。\n".repeat(100);
+  for (const id of ["current", "legacy"]) {
+    const side = storage.transcript.forSubagent(id);
+    await storage.transcript.recordSubagentStarted(sessionKey, "turn", {
+      subagentId: id, subagentType: "local", prompt,
+      transcriptRelativePath: storage.transcript.relativeSubagentPath(id),
+    });
+    await side.writer.recordAcceptedInput(id, "child-turn", [{
+      role: "user", content: [{ type: "text", text: prompt + "\nAvailable files: []" }],
+      metadata: id === "current" ? { workerAssignmentLength: prompt.length } : undefined,
+    }]);
+    await side.writer.recordDurableMessage(id, "child-turn", { role: "assistant", content: [{ type: "text", text: "Checked." }] });
+    if (id === "legacy") await writeFile(storage.transcriptPath + ".collaboration.json",
+      JSON.stringify([{ id, checkpoint: { prompt } }]));
+    const result = await readSubagentWebMessages({ sessionKey, subagentId: id }, options);
+    assert.deepEqual(result.messages.map(m => [m.role, m.text]), [["user", prompt], ["assistant", "Checked."]]);
+  }
+});
 
 test("history keeps a completed sibling complete when its parent turn is aborted", async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-subagent-history-project-"));

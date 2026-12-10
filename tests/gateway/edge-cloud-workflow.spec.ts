@@ -11,7 +11,10 @@ import {
   type CanonicalToolCall,
 } from "../../src/model/index.js";
 import type { CollaborationTaskView } from "../../src/agent/collaboration/presentation.js";
+import { isolatedCommandsAvailable } from "../../src/agent/collaboration/check.js";
 import { createProjectId } from "../../src/pilot/index.js";
+
+const hasIsolatedCommands = await isolatedCommandsAvailable();
 
 for (const scenario of [
   "mixed",
@@ -20,6 +23,14 @@ for (const scenario of [
   "supplement",
   "redact",
   "report",
+  "empty-report",
+  "sandbox-only",
+  "question",
+  "commands",
+  "parallel-question",
+  "revision",
+  "alias-update",
+  "alias-conflict",
 ] as const) {
   test("edge-cloud worker workflow: " + scenario, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "pilotdeck-flow-"));
@@ -32,6 +43,19 @@ for (const scenario of [
     await writeFile(join(record, ".cwd"), project);
     await writeFile(join(project, "public.txt"), "public contract v1");
     await writeFile(join(project, "local.txt"), "local-only-709");
+    const aliased =
+      scenario === "alias-update" || scenario === "alias-conflict";
+    const conflicting =
+      scenario === "conflict" || scenario === "alias-conflict";
+    const destination = aliased ? "prototype/original.txt" : "result.txt";
+    if (aliased) {
+      await mkdir(join(project, "prototype"));
+      await writeFile(join(project, destination), "original public text");
+    }
+    let releaseSlow!: () => void;
+    const slowWorker = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
     const coordinator = scenario === "mixed" ? "dispatcher" : "local";
     await writeFile(
       join(home, "pilotdeck.yaml"),
@@ -61,13 +85,24 @@ model:
       },
       __testModelFactory: (snap) => ({
         ...createModelRuntime(snap.config.model),
+        async complete(r) {
+          assert.equal(r.model, "local");
+          return {
+            role: "assistant",
+            content: [{ type: "text", text: '{"allow":true}' }],
+            finishReason: "stop",
+          };
+        },
         async *stream(
           r: CanonicalModelRequest,
         ): AsyncIterable<CanonicalModelEvent> {
           const system = r.systemPrompt ?? "";
           if (system.includes("trusted dispatcher")) {
             assert.equal(r.model, coordinator);
-          } else if (system.includes("executing cloud worker") || system.includes("cloud worker for a report-only task")) {
+          } else if (
+            system.includes("executing cloud worker") ||
+            system.includes("cloud worker for a report-only task")
+          ) {
             assert.equal(r.model, "cloud");
           } else {
             assert.equal(r.model, "local");
@@ -87,6 +122,16 @@ model:
             c = { id, name, input };
             calls.push(name);
           }
+          const result = (id: string) => {
+            const value = results.find((b) => b.toolCallId === id)?.content[0];
+            return value?.type === "text" ? JSON.parse(value.text) : undefined;
+          };
+          const reports = results
+            .filter((b) => b.toolCallId.startsWith("wait"))
+            .flatMap((b) => {
+              const body = b.content[0];
+              return body?.type === "text" ? JSON.parse(body.text) : [];
+            });
           if (r.model === "cloud") {
             cloud.push(JSON.stringify(r));
             if (scenario === "report")
@@ -95,22 +140,52 @@ model:
                   ["write_file", "run_command"].includes(tool.name),
                 ),
               );
-            if (!has("read"))
+            if (scenario === "empty-report") {
+              assert.ok(!r.tools?.some((tool) => tool.name === "write_file"));
+            } else if (!has("read"))
               call("read", "read_file", { file_path: "public.txt" });
-            else if (scenario === "supplement" && !has("more"))
+            else if (
+              ["supplement", "question", "parallel-question"].includes(
+                scenario,
+              ) &&
+              !has("more")
+            )
               call("more", "request_material", {
                 reason: "Please confirm public scale",
               });
-            else if (!has("write"))
+            else if (scenario === "commands" && !has("create-scratch"))
+              call("create-scratch", "write_file", {
+                file_path: "scratch.txt",
+                content: "working",
+              });
+            else if (scenario === "commands" && !has("rename"))
+              hasIsolatedCommands
+                ? call("rename", "run_command", {
+                    command: 'node -e "const f=require(\'fs\');f.renameSync(\'scratch.txt\',\'renamed.txt\');f.unlinkSync(\'public.txt\')"',
+                  })
+                : call("rename", "rename_file", {
+                    source: "scratch.txt",
+                    target: "renamed.txt",
+                  });
+            else if (
+              scenario === "commands" &&
+              !hasIsolatedCommands &&
+              !has("remove-input")
+            )
+              call("remove-input", "remove_file", { file_path: "public.txt" });
+            else if (scenario === "commands" && !has("cleanup"))
+              call("cleanup", "remove_file", { file_path: "renamed.txt" });
+            else if (scenario !== "report" && !has("write"))
               call("write", "write_file", {
-                file_path: "result.txt",
-                content: "verified public result",
+                file_path: "sandbox-output.txt",
+                content: scenario === "revision" && !JSON.stringify(r.messages[0]).includes("Check the result in the same sandbox")
+                  ? "first sandbox version" : "verified public result",
               });
           } else if (system.includes("trusted dispatcher")) {
             const tool = r.tools?.find((schema) => schema.name === "agent");
             assert.deepEqual(
               Object.keys(tool?.inputSchema.properties ?? {}).sort(),
-              ["prompt", "subagent_type"],
+              ["delivery", "prompt", "sandbox", "subagent_type"],
             );
             assert.ok(
               !r.tools?.some((schema) =>
@@ -119,55 +194,162 @@ model:
                 ),
               ),
             );
-            if (!has("a"))
+            const prep = result("a")?.id,
+              cloudId = result("cloud")?.id,
+              extra = result("extra")?.id;
+            const lastCloud = result("revision")?.id ?? cloudId;
+            const completed = (id: string) =>
+              reports.some((v) => v.id === id && v.status === "completed");
+            const question = reports.some(
+              (v) => v.id === cloudId && v.status === "needs_material",
+            );
+            if (scenario === "empty-report") {
+              if (!cloudId)
+                call("cloud", "agent", {
+                  subagent_type: "cloud",
+                  prompt: "Calculate a public total",
+                });
+              else if (!completed(cloudId))
+                call("wait" + results.length, "wait_tasks");
+              else if (!has("copy-empty")) {
+                assert.match(
+                  reports.find((v) => v.id === cloudId).summary,
+                  /no output files/,
+                );
+                call("copy-empty", "agent", {
+                  subagent_type: "local",
+                  sandbox: cloudId,
+                  prompt: "Copy the results",
+                });
+              }
+            } else if (!has("a"))
               call("a", "agent", {
-                subagent_type: "cloud",
-                prompt: "Implement public result",
+                subagent_type: "local",
+                sandbox: "new",
+                prompt: "Prepare a safe workspace",
               });
-            else if (scenario === "mixed" && !has("b"))
+            else if (
+              ["mixed", "parallel-question"].includes(scenario) &&
+              !has("b")
+            )
               call("b", "agent", {
                 subagent_type: "local",
                 prompt: "Write local receipt",
               });
-            else if (!has("wait")) call("wait", "wait_tasks");
+            else if (completed(prep) && !has("cloud"))
+              call("cloud", "agent", { subagent_type: "cloud", sandbox: prep });
+            else if (
+              scenario === "report" &&
+              completed(cloudId) &&
+              !has("copy-inputs")
+            )
+              call("copy-inputs", "agent", {
+                subagent_type: "local",
+                sandbox: cloudId,
+                prompt: "Collect cloud output files",
+              });
+            else if (question && scenario === "supplement" && !has("extra"))
+              call("extra", "agent", {
+                subagent_type: "local",
+                sandbox: cloudId,
+                prompt: "Prepare more material",
+              });
+            else if (extra && completed(extra) && !has("resume"))
+              call("resume", "agent", {
+                subagent_type: "cloud",
+                sandbox: extra,
+              });
+            else if (
+              question &&
+              ["question", "parallel-question"].includes(scenario) &&
+              !has("reply")
+            ) {
+              if (scenario === "parallel-question") {
+                assert.ok(!completed(result("b")?.id));
+                releaseSlow();
+              }
+              call("reply", "answer_worker", {
+                key: cloudId,
+                reply: "Use public scale 3",
+              });
+            } else if (
+              scenario === "revision" &&
+              completed(cloudId) &&
+              !has("revision")
+            )
+              call("revision", "agent", {
+                subagent_type: "cloud",
+                sandbox: cloudId,
+                prompt: "Check the result in the same sandbox",
+              });
+            else if (
+              completed(lastCloud) &&
+              !["report", "sandbox-only"].includes(scenario) &&
+              !has("integrate")
+            )
+              call("integrate", "agent", {
+                subagent_type: "local",
+                sandbox: lastCloud,
+                prompt: "Check and deliver to result.txt",
+              });
+            else if (
+              !reports.some(
+                (v) =>
+                  v.status === "failed" ||
+                  v.id === result("integrate")?.id ||
+                  (v.id === cloudId &&
+                    completed(cloudId) &&
+                    ["report", "sandbox-only"].includes(scenario)),
+              )
+            )
+              call("wait" + results.length, "wait_tasks");
           } else if (system.includes("preparing AND reviewing")) {
+            const extra = JSON.stringify(r.messages[0]).includes(
+              "Prepare more material",
+            );
             if (scenario === "withhold" && !has("deny"))
               call("deny", "deny_release", { reason: "Only private source" });
-            else if (scenario !== "withhold") {
-              if (JSON.stringify(r.messages[0]).includes("more material")) {
-                if (!has("allow"))
-                  call("allow", "release_cloud", {
-                    prompt: "Public scale is 3",
-                    files: [],
-                  });
-              } else if (!has("inspect"))
-                call("inspect", "read_project_file", {
-                  file_path: scenario === "redact" ? "local.txt" : "public.txt",
-                });
-              else if (scenario === "redact" && !has("sanitize"))
-                call("sanitize", "stage_material", {
-                  file_path: "public.txt",
-                  content: "sanitized contract",
-                });
-              else if (!has("allow"))
-                call("allow", "release_cloud", {
-                  prompt: "Build from public contract",
-                  delivery: scenario === "report" ? "report" : "files",
-                  files: ["public.txt"],
-                });
-            }
+            else if (scenario !== "withhold" && !extra && !has("inspect"))
+              call("inspect", "read_project_file", {
+                file_path: aliased
+                  ? destination
+                  : scenario === "redact"
+                    ? "local.txt"
+                    : "public.txt",
+                ...(aliased ? { release_as: "public.txt" } : {}),
+              });
+            else if (scenario !== "withhold" && !has("material"))
+              call(
+                "material",
+                "write_material",
+                extra
+                  ? { file_path: "scale.txt", content: "3" }
+                  : scenario === "redact"
+                    ? { file_path: "public.txt", content: "sanitized contract" }
+                    : { file_path: "public.txt", source: "public.txt" },
+              );
+            else if (scenario !== "withhold" && !has("allow"))
+              call("allow", "finish_preparation", {
+                prompt: extra
+                  ? "Public scale is 3"
+                  : "Build from public contract",
+                delivery: scenario === "report" ? "report" : "files",
+              });
           } else if (system.includes("integration worker")) {
             if (!has("inspect"))
-              call("inspect", "read_file", { file_path: "result.txt" });
+              call("inspect", "read_file", { file_path: "sandbox-output.txt" });
             else if (!has("merge")) {
-              if (scenario === "conflict")
-                await writeFile(join(project, "result.txt"), "user edit");
-              call("merge", "apply_delivery");
-            } else if (scenario === "conflict" && !has("decline"))
+              if (conflicting)
+                await writeFile(join(project, destination), "user edit");
+              call("merge", "copy_to_project", {
+                files: [{ source: "sandbox-output.txt", target: destination }],
+              });
+            } else if (conflicting && !has("decline"))
               call("decline", "fail_task", {
                 reason: "New project file conflicts",
               });
           } else if (system.includes("executing worker in the real project")) {
+            if (scenario === "parallel-question") await slowWorker;
             if (!has("misrouted"))
               call("misrouted", "write_file", {
                 file_path: ".pilotdeck/sandboxes/misrouted.txt",
@@ -190,7 +372,7 @@ model:
     });
     t.after(async () => {
       gateway.dispose();
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 8 });
     });
     let complete = false;
     for await (const e of gateway.gateway.submitTurn({
@@ -214,25 +396,55 @@ model:
     assert.equal(cloud.join("").includes("local-only-709"), false);
     assert.equal(cloud.join("").includes(project), false);
     const jobs = [...frames.values()];
+    if (scenario === "empty-report") {
+      assert.ok(
+        errors.some((message) =>
+          message.includes("no sandbox files to integrate"),
+        ),
+      );
+      assert.deepEqual(
+        jobs.map((job) => [job.phase, job.state]),
+        [["execute", "accepted"]],
+      );
+      return;
+    }
     const prep = jobs.find((j) => j.phase === "prepare")!;
     assert.equal(prep.dispatchCallId, "a");
     if (scenario === "mixed") {
       const dialog = { projectKey: project, sessionKey: "web:role-selection" };
-      assert.ok(gateway.gateway.sessionModelGet && gateway.gateway.sessionModelSet);
+      assert.ok(
+        gateway.gateway.sessionModelGet && gateway.gateway.sessionModelSet,
+      );
       const auto = await gateway.gateway.sessionModelGet(dialog);
       assert.equal(auto.effective.model, "dispatcher");
       const manual = await gateway.gateway.sessionModelSet({
-        ...dialog, selection: { mode: "model", provider: "test", model: "ordinary" },
+        ...dialog,
+        selection: { mode: "model", provider: "test", model: "ordinary" },
       });
       assert.equal(manual.effective.model, "ordinary");
-      const history = await gateway.gateway.readSessionMessages({ projectKey: project, sessionKey: "web:new-flow" });
-      const prepRows = history.messages.filter(message =>
-        (message.payload as { detail?: { task?: CollaborationTaskView } } | undefined)?.detail?.task?.id === prep.id);
+      const history = await gateway.gateway.readSessionMessages({
+        projectKey: project,
+        sessionKey: "web:new-flow",
+      });
+      const prepRows = history.messages.filter(
+        (message) =>
+          (
+            message.payload as
+              | { detail?: { task?: CollaborationTaskView } }
+              | undefined
+          )?.detail?.task?.id === prep.id,
+      );
       assert.equal(prepRows.length, 1);
       const snapshot = prepRows[0]!;
-      const laterDispatch = history.messages.find(message => message.kind === "tool_use" && message.toolCallId === "b");
+      const laterDispatch = history.messages.find(
+        (message) => message.kind === "tool_use" && message.toolCallId === "b",
+      );
       assert.ok(laterDispatch && snapshot.sequence! < laterDispatch.sequence!);
-      assert.equal((snapshot.payload as {detail: {task: CollaborationTaskView}}).detail.task.state, prep.state);
+      assert.equal(
+        (snapshot.payload as { detail: { task: CollaborationTaskView } }).detail
+          .task.state,
+        prep.state,
+      );
     }
     if (scenario === "withhold") {
       assert.equal(prep.decision, "deny");
@@ -246,9 +458,15 @@ model:
     assert.deepEqual(prep.files, []);
     if (scenario === "redact")
       assert.ok(cloud.join("").includes("sanitized contract"));
-    assert.equal(execution.dispatchCallId, "a");
+    assert.equal(execution.dispatchCallId, "cloud");
     assert.deepEqual(execution.parents, [prep.id]);
-    if (scenario === "report") {
+    if (["report", "sandbox-only"].includes(scenario)) {
+      if (scenario === "report")
+        assert.ok(
+          errors.some((message) =>
+            message.includes("no sandbox files to integrate"),
+          ),
+        );
       assert.equal(execution.state, "accepted");
       assert.equal(integration, undefined);
       await assert.rejects(readFile(join(project, "result.txt")), {
@@ -256,19 +474,47 @@ model:
       });
       return;
     }
-    assert.equal(integration.dispatchCallId, "a");
-    assert.deepEqual(integration.parents, [execution.id]);
+    assert.equal(integration.dispatchCallId, "integrate");
+    if (scenario === "revision") {
+      const revision = jobs.find((j) => j.dispatchCallId === "revision")!;
+      assert.deepEqual(revision.parents, [execution.id]);
+      assert.deepEqual(integration.parents, [revision.id]);
+      const preview = (subagentId: string, source: "material" | "sandbox", path: string) =>
+        gateway.gateway.readWorkerFile({ projectKey: project, sessionKey: "web:new-flow", subagentId, source, path });
+      assert.deepEqual(await preview(execution.id, "sandbox", "sandbox-output.txt"), { base64: Buffer.from("first sandbox version").toString("base64") });
+      assert.deepEqual(await preview(revision.id, "sandbox", "sandbox-output.txt"), { base64: Buffer.from("verified public result").toString("base64") });
+      assert.deepEqual(await preview(execution.id, "material", "public.txt"), { base64: Buffer.from("public contract v1").toString("base64") });
+      assert.equal(await preview(execution.id, "material", "local.txt"), null);
+      assert.equal(await preview(integration.id, "sandbox", "sandbox-output.txt"), null);
+    } else assert.deepEqual(integration.parents, [execution.id]);
     assert.equal(
-      await readFile(join(project, "result.txt"), "utf8"),
-      scenario === "conflict" ? "user edit" : "verified public result",
+      await readFile(join(project, destination), "utf8"),
+      conflicting ? "user edit" : "verified public result",
       JSON.stringify(errors),
     );
-    assert.equal(
-      integration.state,
-      scenario === "conflict" ? "failed" : "accepted",
-    );
+    assert.equal(integration.state, conflicting ? "failed" : "accepted");
     if (scenario === "supplement")
       assert.ok(cloud.join("").includes("Public scale is 3"));
+    if (scenario === "commands") {
+      assert.deepEqual(execution.files, ["sandbox-output.txt"]);
+      assert.deepEqual(integration.files, ["result.txt"]);
+      for (const name of [
+        "scratch.txt",
+        "renamed.txt",
+        "public.txt",
+        "task.json",
+        "inputs",
+      ]) {
+        await assert.rejects(
+          readFile(join(project, ".pilotdeck", "sandboxes", prep.id, name)),
+          { code: "ENOENT" },
+        );
+      }
+      assert.equal(
+        await readFile(join(project, "public.txt"), "utf8"),
+        "public contract v1",
+      );
+    }
     if (scenario === "mixed") {
       await assert.rejects(
         readFile(join(project, ".pilotdeck/sandboxes/misrouted.txt")),

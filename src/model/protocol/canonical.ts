@@ -143,6 +143,8 @@ export type CanonicalContentBlock = { timeline?: TimelinePosition } & (
   | CanonicalMediaReferenceBlock);
 
 export type CanonicalMessageMetadata = {
+  /** UTF-16 length of the delegated prompt preceding runtime context in a worker transcript. */
+  workerAssignmentLength?: number;
   /** Local receipt linking reviewed worker guidance to its durable transcript entry. */
   collaborationUpdateId?: string;
   /** Actual model that generated this assistant message. */

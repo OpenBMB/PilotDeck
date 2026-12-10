@@ -28,6 +28,10 @@ import type { AgentTranscriptEntry } from "../../session/transcript/TranscriptEn
 import { activeTranscriptEntries } from "../../session/transcript/CompactSnapshot.js";
 import { readModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import type { TaskRecord } from "../../agent/collaboration/journal.js";
+import { readWorkerSnapshot } from "../../agent/collaboration/filePreview.js";
+import type { WebReadWorkerFileInput, WebReadWorkerFileResult } from "../client/protocol.js";
 import { getPilotProjectChatDir } from "../../pilot/index.js";
 import { sanitizeSessionIdForPath } from "../../session/storage/ProjectSessionStorage.js";
 import type {
@@ -389,20 +393,13 @@ export async function readSubagentWebMessages(
   const parentTranscriptPath = resolveTranscriptPath(input, chatDir);
 
   const { entries: parentEntries } = await readTranscript(parentTranscriptPath);
-  let sidechainRelative: string | undefined;
-  for (const entry of parentEntries) {
-    if (entry.type === "subagent_started" && entry.subagentId === input.subagentId) {
-      sidechainRelative = entry.transcriptRelativePath;
-      break;
-    }
-  }
-
-  if (!sidechainRelative) {
+  const started = parentEntries.find(entry => entry.type === "subagent_started" && entry.subagentId === input.subagentId);
+  if (started?.type !== "subagent_started" || !started.transcriptRelativePath) {
     return { messages: [], total: 0 };
   }
 
   const sidechainPath = resolveRelativeTranscriptPath(
-    sidechainRelative,
+    started.transcriptRelativePath,
     dirname(parentTranscriptPath),
     chatDir,
   );
@@ -433,7 +430,39 @@ export async function readSubagentWebMessages(
     input.projectKey,
   );
 
+  if (started.subagentType === "local" || started.subagentType === "cloud") {
+    // Worker model input also contains runtime context. Show only the delegated instruction.
+    let prompt = started.promptPreview;
+    if (started.promptTruncated) {
+      const first = entries.find(entry => entry.type === "accepted_input")?.messages[0];
+      const length = first?.metadata?.workerAssignmentLength;
+      const block = first?.content[0];
+      if (typeof length === "number" && block?.type === "text" && block.text.startsWith(prompt)
+        && Number.isInteger(length) && length >= prompt.length && length <= block.text.length) {
+        prompt = block.text.slice(0, length);
+      } else {
+        // Older worker transcripts store the exact instruction in the task checkpoint.
+        const records: TaskRecord[] = await readFile(parentTranscriptPath + ".collaboration.json", "utf8")
+          .then(body => JSON.parse(body))
+          .catch(() => []);
+        prompt = (Array.isArray(records) && records.find(row => row?.id === input.subagentId)?.checkpoint?.prompt) || (prompt + "…");
+      }
+    }
+    if (prompt) allMessages.unshift({
+      id: started.entryId + "-assignment", sessionKey: `${input.sessionKey}::sub::${input.subagentId}`,
+      projectKey: input.projectKey, provider: "pilotdeck", kind: "text", role: "user",
+      text: prompt, source: "history", createdAt: started.createdAt,
+      turnId: entries[0]?.turnId, sequence: 0,
+    });
+  }
   return { messages: allMessages, total: allMessages.length };
+}
+
+export async function readWorkerFile(input: WebReadWorkerFileInput, options: ReadWebSessionMessagesOptions): Promise<WebReadWorkerFileResult> {
+  const project = input.projectKey ?? options.projectRoot;
+  const transcript = resolveTranscriptPath(input, getPilotProjectChatDir(project, options.pilotHome));
+  const bytes = await readWorkerSnapshot(transcript + ".collaboration.json", project, input);
+  return bytes ? { base64: bytes.toString("base64") } : null;
 }
 
 function isBackgroundTaskInput(input: {

@@ -294,3 +294,83 @@ test('coordinator keeps both dispatches between its replies while worker states 
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
+
+test('worker conversation shows the full assignment and a single formatted reply', async ({ page }) => {
+  const report = 'The calendar works with the **public data**. It is ready for local review.';
+  const assignment = 'Build the calendar\nUse the supplied holidays.';
+  await page.route('**/subagent/builder/file?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    return route.fulfill({ body: params.get('source') === 'material' ? 'Original calendar' : '<h1>Updated calendar</h1>' });
+  });
+  await page.route('**/api/sessions/scroll-fixture/subagent/builder/messages*', route => route.fulfill({
+    json: { messages: [
+      { id: 'assignment', kind: 'text', role: 'user', content: assignment },
+      { id: 'reply', kind: 'text', role: 'assistant', content: report },
+    ].map(message => ({ ...message, sessionId: 'scroll-fixture::sub::builder', provider: 'pilotdeck', timestamp: '2026-09-05T00:00:00Z' })) },
+  }));
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0&workerHistory');
+  await page.evaluate(report => {
+    const f = window.streamFixture;
+    f.beginTurn();
+    f.collaboration(1);
+    f.tool('build', 'agent', { subagent_type: 'cloud', prompt: 'Build the calendar', delivery: 'files' });
+    f.collaboration(2, { id: 'builder', dispatchCallId: 'build', phase: 'execute', role: 'cloud',
+      explicitHandoff: true, parents: [], model: 'cloud/test', state: 'accepted', description: 'Build the calendar',
+      report,
+      sent: true, materials: ['index.html'], readMaterials: [], files: ['index.html', 'work/check.log'], updates: 0, received: 0 });
+    f.finishTool('build', JSON.stringify({ id: 'builder' }));
+    f.complete(500);
+  }, report);
+  await page.locator('[data-worker-chip="builder"]').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('Completed in sandbox');
+  const bubble = dialog.locator('.pd-user-message-bubble');
+  await expect(bubble).toHaveCount(1);
+  await expect(bubble).toContainText('Use the supplied holidays.');
+  await expect(dialog.locator('strong').filter({ hasText: /^public data$/ })).toBeVisible();
+  await expect(dialog.getByText(/It is ready for local review\./)).toHaveCount(1);
+  await expect(dialog.getByText('Report to coordinator')).toHaveCount(0);
+  await expect(dialog.getByText('work/check.log', { exact: true })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Files (2)' }).click();
+  const sandbox = dialog.getByRole('region', { name: 'Sandbox changes' });
+  await expect(sandbox.getByRole('button', { name: 'check.log' })).toBeHidden();
+  await sandbox.getByText('work/', { exact: true }).click();
+  await expect(sandbox.getByRole('button', { name: 'check.log' })).toBeVisible();
+  await dialog.getByRole('region', { name: 'Received materials' }).getByRole('button', { name: 'index.html' }).click();
+  await expect(dialog.locator('pre')).toHaveText('Original calendar');
+  await dialog.getByRole('button', { name: 'File list' }).click();
+  await sandbox.getByRole('button', { name: 'index.html' }).click();
+  await expect(dialog.locator('pre')).toHaveText('<h1>Updated calendar</h1>');
+  await dialog.getByRole('button', { name: 'Back to worker chat' }).click();
+  await expect(bubble).toBeVisible();
+  await expect(dialog.getByText(/It is ready for local review\./)).toHaveCount(1);
+});
+
+test('local worker file view opens the written destination while a report-only worker has no file button', async ({ page }) => {
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0');
+  await page.evaluate(() => {
+    const f = window.streamFixture;
+    f.beginTurn();
+    f.collaboration(1);
+    for (const [i, id] of ['notes', 'merge'].entries()) {
+      f.tool(id, 'agent', { subagent_type: 'local', prompt: id });
+      f.collaboration(i + 2, { id, description: id, dispatchCallId: id, explicitHandoff: true, role: 'local',
+        phase: i ? 'integrate' : 'direct', state: 'accepted', model: 'local/test', report: 'Ready',
+        materials: [], readMaterials: [], files: i ? ['release/calendar.html'] : [], publishedRoot: '/project',
+        sent: false, updates: 0, received: 0 });
+      f.finishTool(id, JSON.stringify({ id }));
+    }
+    f.complete(500);
+  });
+  await page.locator('[data-worker-chip="notes"]').click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('button', { name: /Files \(/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Back to conversation' }).click();
+  await page.locator('[data-worker-chip="merge"]').click();
+  await dialog.getByRole('button', { name: 'Files (1)' }).click();
+  const published = dialog.getByRole('region', { name: 'Written to project' });
+  await published.getByText('release/').click();
+  await published.getByRole('button', { name: 'calendar.html' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => window.streamFixture.openedFile)).toBe('/project/release/calendar.html');
+});

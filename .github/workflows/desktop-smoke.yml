@@ -81,6 +81,28 @@ jobs:
         run: pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
       - name: Build Gateway and regression tests
         run: pnpm run build
+      - name: Build Windows command sandbox
+        if: runner.os == 'Windows'
+        run: node resources/command-sandbox/build.mjs
+      - name: Prepare Linux command sandbox
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v bwrap; then
+            sudo apt-get update -qq
+            sudo apt-get install -y bubblewrap
+          fi
+          if ! bwrap --unshare-all --ro-bind / / /bin/true; then
+            sudo apt-get install -y apparmor-profiles
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+      - name: Test edge-cloud collaboration and isolated commands
+        env:
+          PILOTDECK_TEST_REQUIRE_COMMAND_SANDBOX: '1'
+        run: >-
+          node --test dist/tests/gateway/isolated-command.spec.js
+          dist/tests/gateway/command-changes.spec.js dist/tests/gateway/command-lifetime.spec.js
+          dist/tests/gateway/edge-cloud-collaboration.spec.js dist/tests/gateway/edge-cloud-workflow.spec.js
+          dist/tests/gateway/edge-cloud-steering.spec.js
       - name: Test MCP transport, observations and managed computer use
         run: pnpm run test:mcp
       - name: Test computer use permission state and platform isolation

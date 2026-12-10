@@ -1,4 +1,5 @@
-import { hasIsolatedCommands, runIsolatedCommand } from "./check.js";
+import { preparationTools, selectedFiles } from "./handoff.js";
+import { commandDialect, isolatedCommandsAvailable, runIsolatedCommand } from "./check.js";
 import {
   coordinatorInstructions,
   disclosureDigest,
@@ -79,7 +80,9 @@ const textOf = (messages: CanonicalMessage[]) =>
 
 export class CollaborationRun {
   private workflow = true;
+  private isolatedCommands = false;
   private joined: string[] = [];
+  private delivered = new Map<string, string>();
   private projectMutation: Promise<void> = Promise.resolve();
   private serializeMutation<T>(
     job: WorkerTask,
@@ -212,7 +215,12 @@ export class CollaborationRun {
   private async save(j: WorkerTask, state: TaskRecord["state"] = j.state) {
     if (this.settings.isHostStopping?.()) return;
     const row: TaskRecord = {
+      workspaceCwd: this.project(),
       phase: j.phase,
+      sandboxId: j.sandboxId,
+      outgoingPrompt: j.outgoingPrompt,
+      removed: j.removed,
+      writeIntent: j.writeIntent,
       parents: j.parents,
       grant: j.grant,
       published: j.published,
@@ -255,9 +263,19 @@ export class CollaborationRun {
         [...j.generated].map(([name, bytes]) => [name, digest(bytes)]),
       ),
     };
+    const snapshots = j.sandboxId ? [...j.approved.values()] : [];
+    if (j.role === "cloud" && ["review", "accepted", "failed", "cancelled"].includes(state)) {
+      snapshots.push(...j.generated.values());
+    }
     const persist = async () => {
-      const { checkpoint: _localOnly, ...manifest } = row;
-      await putFile(join(j.root, ".."), "task.json", JSON.stringify(manifest));
+      await this.journal.rememberSnapshots(snapshots);
+      const { checkpoint: _localOnly, workspaceCwd: _localRoot, ...manifest } = row;
+      if (!j.sandboxId)
+        await putFile(
+          join(j.root, ".."),
+          "task.json",
+          JSON.stringify(manifest),
+        );
       await this.journal.store(row);
       await this.publishView({
         ...taskView(row),
@@ -554,15 +572,23 @@ export class CollaborationRun {
     ctx: PilotDeckToolRuntimeContext,
     parents: string[] = [],
     depends: string[] = [],
+    workspace?: string | true,
   ) {
     this.checkCurrent();
     if (this.jobs.size >= 20) throw new Error("Turn task limit reached.");
     const id = randomUUID();
-    const base = await sandboxRoot(this.project(), id);
-    const root = join(base, "workspace");
-    await mkdir(root, { mode: 0o700 });
-    await mkdir(join(base, "inputs"), { mode: 0o700 });
+    const sandboxId = workspace === true ? id : workspace;
+    const base =
+      sandboxId && phase === "direct"
+        ? this.project()
+        : await sandboxRoot(this.project(), sandboxId ?? id);
+    const root = sandboxId ? base : join(base, "workspace");
+    if (!sandboxId) {
+      await mkdir(root, { mode: 0o700 });
+      await mkdir(join(base, "inputs"), { mode: 0o700 });
+    }
     const job: WorkerTask = {
+      sandboxId,
       id,
       key: id,
       phase,
@@ -585,6 +611,215 @@ export class CollaborationRun {
     this.jobs.set(id, job);
     this.projectContexts.set(id, ctx);
     return job;
+  }
+
+  private async sandboxTask(id: string) {
+    const current = this.jobs.get(id);
+    if (current?.sandboxId) return current;
+    const record = this.journal.completed(id);
+    if (!record || record.trust !== collaborationTrust(this.settings))
+      throw new Error("Unknown sandbox or changed endpoints.");
+    return this.journal.restore(this.project(), id, this.input.turnId, true);
+  }
+
+  private async answerWorker(
+    job: WorkerTask,
+    reply: string,
+    preparation?: WorkerTask,
+  ) {
+    this.checkCurrent();
+    const request = job.request;
+    if (!request || job.state !== "needs_material")
+      throw new Error("No pending worker question.");
+    const extra = preparation?.approved ?? new Map<string, Buffer>();
+    if (
+      [...extra.keys()].some((p) => job.approved.has(p) || job.generated.has(p))
+    )
+      throw new Error("Supplement must use new file names.");
+    validateRelease(
+      this.settings.model,
+      [this.local, this.cloud],
+      new Map([...job.approved, ...extra]),
+    );
+    if (!reply.trim() || reply.length > 32000)
+      throw new Error("Invalid reply.");
+    if (
+      !preparation ||
+      !this.jobs.has(preparation.id) ||
+      preparation.approvedRevision !== this.guidanceRevision
+    )
+      await this.approve(
+        reply,
+        new Map([...job.approved, ...extra]),
+        [],
+        job.controller.signal,
+      );
+    this.checkCurrent();
+    if (job.request !== request || job.state !== "needs_material")
+      throw new Error("Worker question changed.");
+    for (const [name, bytes] of extra) await putFile(job.root, name, bytes);
+    for (const [name, bytes] of extra) job.approved.set(name, bytes);
+    for (const [name, hash] of preparation?.baseline ?? [])
+      job.baseline.set(name, hash);
+    (job.releasedNotes ??= []).push(reply);
+    job.grant = this.grantFor(job);
+    job.approvedRevision = this.guidanceRevision;
+    job.request = undefined;
+    job.question = undefined;
+    this.delivered.delete(job.id);
+    job.state = "queued";
+    job.resumeMaterial = () =>
+      request.answer(
+        reply + "\nNew workspace files: " + JSON.stringify([...extra.keys()]),
+      );
+    await this.save(job);
+    this.launch(job);
+    return { id: job.id, status: job.state };
+  }
+
+  private async dispatch(
+    a: Record<string, unknown>,
+    ctx: PilotDeckToolRuntimeContext,
+  ) {
+    this.checkCurrent();
+    const role = field(a, "subagent_type");
+    const prompt = a.prompt === undefined ? "" : field(a, "prompt").trim();
+    const sandbox = a.sandbox === undefined ? undefined : field(a, "sandbox");
+    const delivery =
+      a.delivery === undefined ? undefined : field(a, "delivery");
+    if (
+      delivery &&
+      (role !== "cloud" || sandbox || !["report", "files"].includes(delivery))
+    )
+      throw new Error(
+        "delivery applies only to a standalone cloud assignment.",
+      );
+    if (!["local", "cloud"].includes(role) || prompt.length > 32000)
+      throw new Error("Invalid assignment.");
+    const source =
+      sandbox && sandbox !== "new"
+        ? await this.sandboxTask(sandbox)
+        : undefined;
+    if (source?.sandboxId && !source.materialTarget) {
+      const latest = this.journal.latestExecution(source.sandboxId);
+      if (latest && latest !== source.id)
+        throw new Error(
+          "Use the latest cloud worker for this workspace: " + latest,
+        );
+    }
+    let job: WorkerTask;
+    if (role === "local") {
+      if (!prompt) throw new Error("Describe the local assignment.");
+      if (
+        source &&
+        (source.phase !== "execute" ||
+          !["accepted", "needs_material"].includes(source.state))
+      )
+        throw new Error(
+          "Use a finished cloud worker for review or a waiting cloud worker for more material.",
+        );
+      if (
+        source?.state === "accepted" &&
+        source.delivery === "report" &&
+        !source.generated.size
+      )
+        throw new Error(
+          "This cloud worker returned text only. It produced no sandbox files to integrate. To save the report, delegate directly to local with its text and the project destination, omitting sandbox.",
+        );
+      const phase = !sandbox
+        ? "direct"
+        : source?.state === "accepted"
+          ? "integrate"
+          : "prepare";
+      job = await this.makeAssignment(
+        phase,
+        prompt,
+        ctx,
+        source ? [source.id] : this.joined,
+        [],
+        phase === "integrate" ? source!.sandboxId : true,
+      );
+      if (phase === "integrate") {
+        job.approved = new Map(source!.approved);
+        job.generated = new Map(source!.generated);
+        job.removed = source!.removed?.slice();
+        job.baseline = new Map(source!.baseline);
+      } else if (source) job.materialTarget = source.id;
+    } else {
+      if (sandbox === "new")
+        throw new Error(
+          "Use local with sandbox=new to prepare materials, or omit sandbox for a public prompt.",
+        );
+      if (
+        source &&
+        (source.state !== "accepted" ||
+          !["prepare", "execute"].includes(source.phase!))
+      )
+        throw new Error(
+          "Wait for an approved preparation or completed cloud worker.",
+        );
+      if (
+        source?.phase === "prepare" &&
+        (!source.outgoingPrompt || source.decision !== "allow")
+      )
+        throw new Error("Workspace has no approved cloud assignment.");
+      if (source?.materialTarget) {
+        if (prompt && prompt !== source.outgoingPrompt)
+          throw new Error(
+            "Omit prompt to send the prepared supplement, or use answer_worker for a different reply.",
+          );
+        return this.answerWorker(
+          this.get(source.materialTarget),
+          source.outgoingPrompt!,
+          source,
+        );
+      }
+      const outgoing = prompt || source?.outgoingPrompt;
+      if (!outgoing) throw new Error("Describe the cloud assignment.");
+      // Only the exact instruction already reviewed this turn can reuse its grant.
+      if (
+        source?.phase !== "prepare" ||
+        source.outgoingPrompt !== outgoing ||
+        !this.jobs.has(source.id) ||
+        source.approvedRevision !== this.guidanceRevision
+      )
+        await this.approve(
+          outgoing,
+          new Map(source?.approved),
+          [],
+          this.input.abortSignal,
+        );
+      this.checkCurrent();
+      if (
+        source &&
+        [...this.jobs.values()].some(
+          (other) =>
+            other.sandboxId === source.sandboxId &&
+            other.id !== source.id &&
+            !["accepted", "cancelled", "failed"].includes(other.state),
+        )
+      )
+        throw new Error("Wait for the active worker using this workspace.");
+      job = await this.makeAssignment(
+        "execute",
+        outgoing,
+        ctx,
+        source ? [source.id] : this.joined,
+        [],
+        source?.sandboxId ?? true,
+      );
+      job.delivery =
+        source?.delivery ?? (delivery === "files" ? "files" : "report");
+      job.approved = new Map(source?.approved);
+      job.generated = new Map(source?.generated);
+      job.removed = source?.removed?.slice();
+      job.baseline = new Map(source?.baseline);
+      job.grant = this.grantFor(job);
+      job.approvedRevision = this.guidanceRevision;
+    }
+    await this.save(job);
+    this.launch(job);
+    return { id: job.id, status: job.state };
   }
 
   private assignmentTools(j: WorkerTask, r: ToolRegistry) {
@@ -666,7 +901,7 @@ export class CollaborationRun {
         { reason: string },
         ["reason"],
         async (a) => {
-          if (j.decision || j.published)
+          if (j.decision || (!j.sandboxId && j.published))
             throw new Error(
               "A decision or delivery has already been recorded.",
             );
@@ -708,11 +943,15 @@ export class CollaborationRun {
     }
     const inspected = new Map<string, Buffer>();
     const origins = new Map<string, string>();
+    const projectHashes = new Map<string, string>();
     const source = readTools(
       this.project(),
       inspected,
       this.attachments,
-      (name, original) => origins.set(name, original),
+      (name, original, _excerpt, hash) => {
+        origins.set(name, original);
+        if (!this.attachments.has(original)) projectHashes.set(original, hash);
+      },
     );
     for (const [name, alias] of [
       ["read_file", "read_project_file"],
@@ -737,15 +976,16 @@ export class CollaborationRun {
         },
       });
       let checkedProject = false;
-      if (hasIsolatedCommands)
+      if (this.isolatedCommands)
         r.register(
           tool(
             "run_project_check",
-            "Verify a disposable local copy of the proposal with previously inspected project files. Project files stay on the trusted side.",
+            "Verify a disposable local copy of the proposal with previously inspected project files. Project files stay on the trusted side. " + commandDialect,
             { command: string, files: strings },
             ["command", "files"],
             async (a) => {
               const files = new Map(j.approved);
+              for (const path of j.removed ?? []) files.delete(path);
               for (const name of names(a, "files")) {
                 const bytes = inspected.get(name);
                 if (!bytes)
@@ -765,6 +1005,65 @@ export class CollaborationRun {
             },
           ),
         );
+      if (j.sandboxId) {
+        r.register(
+          tool(
+            "copy_to_project",
+            "Copy selected sandbox files into explicit project-relative destinations after checking suitability. Existing destinations must match the original or a fully inspected project file.",
+            {
+              files: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: { source: string, target: string },
+                  required: ["source", "target"],
+                  additionalProperties: false,
+                },
+              },
+            },
+            ["files"],
+            async (a) => {
+              const { files, baseline } = selectedFiles(
+                a.files,
+                j,
+                projectHashes,
+              );
+              return this.serializeMutation(j, async () => {
+                j.writeIntent = Object.fromEntries(
+                  [...files].map(([p, b]) => [
+                    p,
+                    { before: baseline.get(p)!, after: digest(b) },
+                  ]),
+                );
+                try {
+                  await this.publishFiles(
+                    j,
+                    {
+                      ...ctx,
+                      elicitation: this.deps.elicitation,
+                      auditRecorder: this.deps.auditRecorder,
+                      abortSignal: j.controller.signal,
+                    },
+                    files,
+                    baseline,
+                  );
+                  j.published = [
+                    ...new Set([...(j.published ?? []), ...files.keys()]),
+                  ];
+                  for (const [p, bytes] of files)
+                    j.baseline.set(p, digest(bytes));
+                } finally {
+                  j.writeIntent = undefined;
+                  await this.save(j);
+                }
+                return { written: [...files.keys()] };
+              });
+            },
+            false,
+          ),
+        );
+        return;
+      }
       r.register(
         tool(
           "apply_delivery",
@@ -838,6 +1137,24 @@ export class CollaborationRun {
         },
       ),
     );
+    if (j.sandboxId) {
+      r.unregister("stage_material");
+      preparationTools(
+        r,
+        j,
+        inspected,
+        origins,
+        projectHashes,
+        (files) =>
+          validateRelease(this.settings.model, [this.local, this.cloud], files),
+        () => {
+          if (j.decision === "allow")
+            j.approvedRevision = this.guidanceRevision;
+          return this.save(j);
+        },
+      );
+      return;
+    }
     r.register(
       tool(
         "release_cloud",
@@ -960,6 +1277,14 @@ export class CollaborationRun {
       if (target?.request) this.stop(target);
     }
     if (j.state !== "review") return;
+    if (j.sandboxId) {
+      j.state =
+        j.decision === "deny" ||
+        (j.phase === "prepare" && j.decision !== "allow")
+          ? "failed"
+          : "accepted";
+      return;
+    }
     if (
       j.decision === "deny" ||
       (j.phase === "prepare" && j.decision !== "allow") ||
@@ -1092,18 +1417,26 @@ export class CollaborationRun {
           emit: (e) => this.queue.enqueue(e),
           checkpoint: () => this.save(j),
           projectTools: j.phase ? undefined : this.projectReads(j),
+          isolatedCommands: this.isolatedCommands,
           configure: j.phase ? (r) => this.assignmentTools(j, r) : undefined,
           workerPrompt: j.phase
             ? (j.phase === "execute" && j.delivery === "report"
                 ? "You are the cloud worker for a report-only task. Read authorized inputs and return the requested answer directly. Use run_check for disposable calculations if needed."
-                : workerInstructions[j.phase]) +
+                : !j.sandboxId && j.phase === "prepare"
+                  ? "Prepare and review the exact safe cloud prompt and materials. Read project files before release, use stage_material for redactions and release_cloud or deny_release."
+                  : !j.sandboxId && j.phase === "integrate"
+                    ? "Inspect the proposed files and project, verify the delivery and call apply_delivery or fail_task."
+                    : workerInstructions[j.phase]) +
               (j.phase === "prepare"
                 ? "\nTrusted-side user messages in chronological order. Use this history to honor privacy restrictions. Only prepare the current assignment; previous deliverables are not your work.\n" +
                   this.instructions
+                : "") +
+              (j.sandboxId
+                ? "\nFinish with one short paragraph for the dispatcher in the user's language: outcome, verification, remaining issue. Omit headings, tables and tool transcripts."
                 : "")
             : undefined,
           onChange: () => {
-            if (j.phase === "execute" && j.request)
+            if (!j.sandboxId && j.phase === "execute" && j.request)
               void this.requestSupplement(j).catch((e) => {
                 j.report = String(e);
                 this.stop(j);
@@ -1155,29 +1488,52 @@ export class CollaborationRun {
   }
   private async wait(keys?: string[]) {
     if (this.workflow) {
-      while (
-        !this.input.hasPendingSteer?.() &&
-        [...this.jobs.values()].some(
+      for (;;) {
+        const jobs = [...this.jobs.values()];
+        const waiting = jobs.filter(
+          (j) => j.state === "needs_material" && j.request,
+        );
+        const finished = jobs.filter(
           (j) =>
-            j.run ||
-            ["queued", "running", "stopping", "needs_material"].includes(
-              j.state,
-            ),
-        )
-      )
+            !j.run &&
+            ["accepted", "failed", "blocked", "cancelled"].includes(j.state),
+        );
+        const ready = [...waiting, ...finished].filter(
+          (j) => this.delivered.get(j.id) !== j.state,
+        );
+        const active = jobs.some(
+          (j) => j.run || ["queued", "running", "stopping"].includes(j.state),
+        );
+        if (
+          ready.length ||
+          !active ||
+          this.input.hasPendingSteer?.() ||
+          (waiting.length &&
+            !jobs.some((j) =>
+              ["running", "queued", "stopping"].includes(j.state),
+            ))
+        ) {
+          const selected = ready.length ? ready : waiting;
+          this.joined = selected.map((j) => j.id);
+          for (const j of selected) this.delivered.set(j.id, j.state);
+          return selected.map((j) => ({
+            id: j.id,
+            status: j.state === "accepted" ? "completed" : j.state,
+            summary:
+              j.state === "needs_material"
+                ? j.question
+                : j.phase === "execute" &&
+                    j.state === "accepted" &&
+                    j.delivery === "report"
+                  ? "Text report (no output files): " + j.report
+                  : j.report,
+            ...(j.published?.length
+              ? { projectFilesWritten: j.published.length }
+              : {}),
+          }));
+        }
         await this.waitForChange(this.input.abortSignal);
-      this.joined = [...this.jobs.values()]
-        .filter(
-          (j) =>
-            !["queued", "running", "needs_material", "stopping"].includes(
-              j.state,
-            ) &&
-            ![...this.jobs.values()].some((child) =>
-              child.parents?.includes(j.id),
-            ),
-        )
-        .map((j) => j.id);
-      return this.status();
+      }
     }
     const jobs = keys?.length
       ? keys.map((k) => this.get(k))
@@ -1257,7 +1613,12 @@ export class CollaborationRun {
     );
     for (const [p, bytes] of files) {
       expectedPath = p;
-      expectedText = textMaterial(bytes);
+      try {
+        expectedText = textMaterial(bytes);
+      } catch (error) {
+        if (!j.sandboxId) throw error;
+        expectedText = `Binary file (${bytes.length} bytes, SHA-256 ${digest(bytes)})`;
+      }
       const permit = await verifier.execute(
         {
           id: randomUUID(),
@@ -1296,7 +1657,7 @@ export class CollaborationRun {
           await this.deps.fileHistory?.recordEdit?.(
             dest,
             ctx.currentToolCallId ?? j.id,
-            textMaterial(bytes),
+            j.sandboxId ? undefined : textMaterial(bytes),
           );
         }
       } catch (e) {
@@ -1407,6 +1768,22 @@ export class CollaborationRun {
           if (this.jobs.has(job.key))
             throw new Error("Task key is already in use.");
           this.assertAvailableScope(job.outputs, job.outputDirectories ?? []);
+          if (
+            job.sandboxId &&
+            job.phase === "execute" &&
+            job.state === "queued"
+          ) {
+            const restart = this.input.messages.some(
+              (m) =>
+                m.metadata?.synthetic &&
+                m.metadata.purpose === "collaboration_restart",
+            );
+            if (!restart || !job.grant || job.grant !== this.grantFor(job))
+              await this.reviewWorker(job, this.input.abortSignal);
+            this.checkCurrent();
+            job.approvedRevision = this.guidanceRevision;
+            job.grant = this.grantFor(job);
+          }
           this.projectContexts.set(job.id, ctx);
           this.jobs.set(job.key, job);
           if (
@@ -1420,7 +1797,7 @@ export class CollaborationRun {
             job.grant === this.grantFor(job)
           ) {
             job.approvedRevision = this.guidanceRevision;
-          } else if (job.phase === "execute") {
+          } else if (!job.sandboxId && job.phase === "execute") {
             // A refreshed trusted-side review must precede sending anything after a restart.
             job.state = "cancelled";
             const prep = await this.makeAssignment("prepare", job.prompt, ctx, [
@@ -1433,6 +1810,7 @@ export class CollaborationRun {
           }
           if (job.phase && job.state === "review") {
             if (
+              !job.sandboxId &&
               job.phase === "integrate" &&
               job.generated.size &&
               ![...job.generated.keys()].every((p) =>
@@ -1766,38 +2144,43 @@ export class CollaborationRun {
       r.register(
         tool(
           "agent",
-          "Delegate work. Specify only the executor and the goal in the user's language. For a cloud task choose cloud immediately. The trusted preparation worker handles source inspection, redaction and release, and a local integration worker handles file checks and merge. Independent assignments can run in parallel.",
+          "Delegate to local or cloud. Omit sandbox for direct work. local + new prepares safe materials; cloud + preparation id uses its reviewed prompt (omit prompt). local + cloud worker id inspects a finished sandbox or prepares a supplement for a waiting worker. cloud + finished cloud id continues that workspace.",
           {
             subagent_type: { type: "string", enum: ["local", "cloud"] },
             prompt: string,
+            sandbox: string,
+            delivery: {
+              type: "string",
+              enum: ["files", "report"],
+              description:
+                "For standalone cloud tasks only. Default report; choose files to build in an empty sandbox.",
+            },
           },
-          ["subagent_type", "prompt"],
-          async (a, ctx) => {
-            const role = field(a, "subagent_type"),
-              prompt = field(a, "prompt").trim();
-            if (
-              !["local", "cloud"].includes(role) ||
-              !prompt ||
-              prompt.length > 32000
-            )
-              throw new Error("Invalid assignment.");
-            const job = await this.makeAssignment(
-              role === "cloud" ? "prepare" : "direct",
-              prompt,
-              ctx,
-              this.joined,
-            );
-            await this.save(job);
-            this.launch(job);
-            return { id: job.id, status: job.state };
-          },
+          ["subagent_type"],
+          (a, ctx) => this.dispatch(a, ctx),
+        ),
+      );
+      r.register(
+        tool(
+          "answer_worker",
+          "Answer a waiting cloud worker with a safe instruction, without adding files.",
+          { key: string, reply: string },
+          ["key", "reply"],
+          (a) =>
+            this.answerWorker(this.get(field(a, "key")), field(a, "reply")),
         ),
       );
     }
     return r;
   }
   async *run(): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
-    await this.journal.load();
+    // Resolve the host capability before dispatch. A pending probe must not
+    // leave a worker marked running while its coordinator is awaiting a report.
+    const [isolatedCommands] = await Promise.all([
+      isolatedCommandsAvailable(),
+      this.journal.load(),
+    ]);
+    this.isolatedCommands = isolatedCommands;
     const old = this.journal.unfinished(this.input.turnId);
     this.workflow = !old.some((j) => !j.phase);
     await this.publishView();
@@ -1894,11 +2277,19 @@ export class CollaborationRun {
           ].includes(j.state),
         );
         if (!open.length) {
+          if (
+            this.workflow &&
+            [...this.jobs.values()].some(
+              (j) => this.delivered.get(j.id) !== j.state,
+            )
+          )
+            return "Worker reports: " + JSON.stringify(await this.wait());
           if (!readOnly && !this.jobs.size && !this.directReply)
             return "Delegate requested work using agent. For a purely conversational reply or clarification call respond_directly.";
           return;
         }
-        await this.wait();
+        const updates = await this.wait();
+        if (this.workflow) return "Worker reports: " + JSON.stringify(updates);
         return (
           "Pending delegated work. Inspect these statuses and handle each outstanding result: " +
           JSON.stringify(this.status())

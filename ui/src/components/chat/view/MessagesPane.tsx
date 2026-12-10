@@ -573,16 +573,17 @@ function MessagesPane({
     () => getSessionRequestParams(selectedSession),
     [selectedSession],
   );
+  const workflowWorkers = useMemo(() => new Map(chatMessages.flatMap(message =>
+    message.collaboration?.workflow ? message.collaboration.tasks.map(task => [task.id, task] as const) : [])), [chatMessages]);
+  const openWorker = openSubagentId ? workflowWorkers.get(openSubagentId) : undefined;
   const subagentDetail = useSubagentMessages(
     openSubagentId ? sessionId : null,
     openSubagentId,
     projectPath,
     sessionStore,
-    openSubagentActivity?.state,
+    openWorker?.state === 'accepted' ? 'completed' : openWorker?.state ?? openSubagentActivity?.state,
     sessionRequestParams,
   );
-  const workflowWorkers = useMemo(() => new Map(chatMessages.flatMap(message =>
-    message.collaboration?.workflow ? message.collaboration.tasks.map(task => [task.id, task] as const) : [])), [chatMessages]);
   const overview = overviewTurn ? chatMessages.find(m => m.turnId === overviewTurn && m.collaboration?.workflow)?.collaboration : undefined;
   const renderableMessages = useMemo(
     () => {
@@ -1417,8 +1418,15 @@ function MessagesPane({
       </WorkflowPanel>}
       {openSubagentId ? (
         <SubagentDetailModal
+          key={openSubagentId}
+          session={selectedSession}
+          onProjectFile={onFileOpen && (path => {
+            setOpenSubagentId(null);
+            setOverviewTurn(null);
+            onFileOpen(path);
+          })}
           subagentId={openSubagentId}
-          worker={workflowWorkers.get(openSubagentId)}
+          worker={openWorker}
           closeLabel={overview ? t('collaboration.backOverview') : undefined}
           messages={subagentDetail.messages}
           isLoading={subagentDetail.isLoading}

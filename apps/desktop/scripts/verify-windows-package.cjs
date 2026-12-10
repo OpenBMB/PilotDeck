@@ -19,7 +19,7 @@ assert.ok(fs.statSync(path.join(resources, 'app.asar')).size > 0);
 const visualElements = fs.readFileSync(path.join(appRoot, 'PilotDeck.VisualElementsManifest.xml'), 'utf8');
 assert.match(visualElements, /BackgroundColor="#0B2353"/);
 assert.ok(fs.statSync(path.join(resources, 'icons/icon.png')).size > 0);
-for (const file of ['PilotDeck.exe', 'resources/node/node.exe', 'resources/git/cmd/git.exe', 'resources/runtime/resources/cua-driver/cua-driver.exe']) {
+for (const file of ['PilotDeck.exe', 'resources/node/node.exe', 'resources/git/cmd/git.exe', 'resources/runtime/resources/cua-driver/cua-driver.exe', 'resources/runtime/resources/command-sandbox/pilotdeck-command-sandbox.exe']) {
   assert.equal(executableArchitecture(path.join(appRoot, file)), expectedArch, file);
 }
 assert.match(execFileSync(path.join(resources, 'git/cmd/git.exe'), ['--version'], { encoding: 'utf8', timeout: 30_000 }), /git version/);
@@ -51,6 +51,11 @@ async function main() {
   assert.equal(String.fromCharCode(fuses[FuseV1Options.EnableNodeOptionsEnvironmentVariable]), '0',
     'Packaged Electron must ignore global NODE_OPTIONS before JavaScript startup');
   const runtime = path.join(resources, 'runtime');
+  const sandboxEntry = pathToFileURL(path.join(runtime, 'dist/src/agent/collaboration/check.js')).href;
+  const sandboxOutput = execFileSync(path.join(resources, 'node/node.exe'), ['--input-type=module', '-e',
+    `const {runIsolatedCommand} = await import(process.argv[1]); const r = await runIsolatedCommand(new Map(), 'node -p "6*7"'); if (!r.passed) throw Error(r.log); console.log(r.log);`, sandboxEntry],
+    {encoding:'utf8', timeout:30000});
+  assert.match(sandboxOutput, /^Exit 0\r?\n42/m, 'packaged Node and Gateway execute in the Windows command sandbox');
   const installer = path.join(runtime, 'scripts/install-asr.mjs');
   assert.ok(fs.statSync(installer).size > 0, 'packaged FunASR installer must be present');
   const asr = await import(pathToFileURL(installer).href);
