@@ -7,9 +7,8 @@
  * - Fallback to English for missing translations
  * - Development mode warnings for missing keys
  *
- * Supported locales: en, zh-CN. Other locales were retired during the
- * V1 cleanup; add new locale bundles in `./locales/<lang>/` and register
- * them in `resources` + `./languages.js` to bring them back.
+ * Supported locales: en, zh-CN. Register new locale bundles from
+ * `./locales/<lang>/` in `resources` and `./languages.js`.
  */
 
 import i18n from 'i18next';
@@ -27,6 +26,7 @@ import enChat from './locales/en/chat.json';
 import enCodeEditor from './locales/en/codeEditor.json';
 import enAlwaysOn from './locales/en/alwaysOn.json';
 import enRouting from './locales/en/routing.json';
+import enOnboarding from './locales/en/onboarding.json';
 // eslint-disable-next-line import-x/order
 import enTasks from './locales/en/tasks.json';
 
@@ -37,6 +37,7 @@ import zhSidebar from './locales/zh-CN/sidebar.json';
 import zhChat from './locales/zh-CN/chat.json';
 import zhAlwaysOn from './locales/zh-CN/alwaysOn.json';
 import zhRouting from './locales/zh-CN/routing.json';
+import zhOnboarding from './locales/zh-CN/onboarding.json';
 // eslint-disable-next-line import-x/order
 import zhCodeEditor from './locales/zh-CN/codeEditor.json';
 
@@ -44,6 +45,8 @@ import { languages } from './languages.js';
 
 const getSavedLanguage = () => {
   try {
+    const desktopLanguage = window.pilotdeckDesktop?.getAppearance?.()?.language;
+    if (desktopLanguage && languages.some(lang => lang.value === desktopLanguage)) return desktopLanguage;
     const saved = localStorage.getItem('userLanguage');
     if (saved && languages.some(lang => lang.value === saved)) {
       return saved;
@@ -69,6 +72,7 @@ i18n
         tasks: enTasks,
         alwaysOn: enAlwaysOn,
         routing: enRouting,
+        onboarding: enOnboarding,
       },
       'zh-CN': {
         common: zhCommon,
@@ -79,6 +83,7 @@ i18n
         codeEditor: zhCodeEditor,
         alwaysOn: zhAlwaysOn,
         routing: zhRouting,
+        onboarding: zhOnboarding,
       },
     },
 
@@ -86,7 +91,7 @@ i18n
     fallbackLng: 'en',
     debug: import.meta.env.DEV,
 
-    ns: ['common', 'settings', 'auth', 'sidebar', 'chat', 'codeEditor', 'tasks', 'alwaysOn', 'routing'],
+    ns: ['common', 'settings', 'auth', 'sidebar', 'chat', 'codeEditor', 'tasks', 'alwaysOn', 'routing', 'onboarding'],
     defaultNS: 'common',
     keySeparator: '.',
     nsSeparator: ':',
@@ -121,8 +126,11 @@ i18n.on('languageChanged', (lng) => {
 function syncAlwaysOnLanguage(lng) {
   const alwaysOnLang = lng === 'zh-CN' ? 'zh-CN' : 'en';
   authenticatedFetch('/api/config')
-    .then((r) => r.json())
+    .then((r) => r.ok ? r.json() : null)
     .then((data) => {
+      // The API also returns default YAML before the first model is saved.
+      // Keep language preferences local until a real config file exists.
+      if (data?.exists !== true) return;
       const raw = typeof data?.raw === 'string' ? data.raw : '';
       if (!raw) return;
       let parsed;

@@ -4,13 +4,14 @@
  * Source of truth: the `projects/` directory under `pilotHome`.
  * Each subdirectory is a project ID; we surface its derived name + the
  * encoded `fullPath` we can recover from the ID. Where possible we also
- * include the session count via `listProjectSessions`.
+ * count stored sessions using file attributes without opening transcripts.
  */
 
 import { readdir, readFile, stat } from "node:fs/promises";
 import { resolve, basename } from "node:path";
-import { listProjectSessions } from "../../session/index.js";
-import { createProjectId } from "../../pilot/index.js";
+import { listSessionFiles, isInternalSession } from "../../session/storage/SessionCatalog.js";
+import { createProjectId, getPilotProjectChatDir } from "../../pilot/index.js";
+import { resolveProjectIdentityPath } from "../../pilot/paths.js";
 import type { WebListProjectsResult, WebProjectSummary } from "../client/protocol.js";
 
 export type ListWebProjectsOptions = {
@@ -51,7 +52,7 @@ export async function listWebProjects(
     if (resolve(fullPath) === resolve(options.pilotHome)) {
       continue;
     }
-    const summary = await summarizeProject(fullPath, options);
+    const summary = await summarizeProject(fullPath, options, dir);
     projects.push(summary);
   }
 
@@ -59,26 +60,137 @@ export async function listWebProjects(
   return { projects };
 }
 
+/** Registration-only lookup: never read chat transcripts to validate a send. */
+export async function listRegisteredWebProjects(
+  options: ListWebProjectsOptions,
+): Promise<Array<{ projectKey: string }>> {
+  const projectsDir = resolve(options.pilotHome, "projects");
+  const entries = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+  const projects: Array<{ projectKey: string }> = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const projectKey = await resolveProjectPathFromId(projectsDir, entry.name);
+    if (projectKey && resolve(projectKey) !== resolve(options.pilotHome)) projects.push({ projectKey });
+  }
+  return projects;
+}
+
+/** Cache exact registration locations and revalidate them on every lookup. */
+export function createRegisteredWebProjectResolver(options: ListWebProjectsOptions) {
+  const projectsDir = resolve(options.pilotHome, "projects");
+  const locations = new Map<string, string>();
+  return async (projectKey: string): Promise<string | undefined> => {
+    const requested = resolve(projectKey);
+    const identity = resolveProjectIdentityPath(requested);
+    const directId = createProjectId(requested);
+    let alias: string | undefined;
+    const findExactMatch = async (id: string): Promise<string | undefined> => {
+      if (!(await stat(resolve(projectsDir, id)).catch(() => undefined))?.isDirectory()) return undefined;
+      const registered = await resolveProjectPathFromId(projectsDir, id);
+      if (!registered) return undefined;
+      const project = resolve(registered);
+      if (project === requested) {
+        if (locations.size >= 256 && !locations.has(requested)) locations.delete(locations.keys().next().value!);
+        locations.set(requested, id);
+        return project;
+      }
+      if (!alias && resolveProjectIdentityPath(project) === identity) alias = project;
+      return undefined;
+    };
+    const cachedId = locations.get(requested);
+    for (const id of new Set([cachedId, directId])) {
+      if (!id) continue;
+      const project = await findExactMatch(id);
+      if (project) return project;
+    }
+    locations.delete(requested);
+    // Exact registrations under legacy or collision-resistant IDs take
+    // precedence even when a direct lookup found an alias.
+    const entries = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name === directId || entry.name === cachedId) continue;
+      const project = await findExactMatch(entry.name);
+      if (project) return project;
+    }
+    return alias;
+  };
+}
+
 export async function describeWebProject(
   projectKey: string,
   options: ListWebProjectsOptions,
 ): Promise<WebProjectSummary> {
-  return summarizeProject(projectKey, options);
+  const projectStorageDir = await resolveProjectStorageDir(projectKey, options);
+  return summarizeProject(projectKey, options, projectStorageDir);
+}
+
+async function resolveProjectStorageDir(
+  projectRoot: string,
+  options: ListWebProjectsOptions,
+): Promise<string | undefined> {
+  const projectsDir = resolve(options.pilotHome, "projects");
+  const candidate = resolve(projectsDir, createProjectId(projectRoot));
+  let legacyCandidate: string | undefined;
+  try {
+    if ((await stat(candidate)).isDirectory()) {
+      try {
+        const marker = (await readFile(resolve(candidate, ".cwd"), "utf8")).trim();
+        if (marker && resolve(marker) === resolve(projectRoot)) {
+          return candidate;
+        }
+        if (!marker) legacyCandidate = candidate;
+      } catch {
+        // Legacy project directories may not have a marker.
+        legacyCandidate = candidate;
+      }
+    }
+  } catch {
+    // Fall through to .cwd marker lookup for collision-resistant IDs.
+  }
+
+  let entries;
+  try {
+    entries = await readdir(projectsDir, { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    try {
+      const marker = (await readFile(resolve(projectsDir, entry.name, ".cwd"), "utf8")).trim();
+      if (marker && resolve(marker) === resolve(projectRoot)) {
+        return resolve(projectsDir, entry.name);
+      }
+    } catch {
+      // Ignore missing or unreadable markers.
+    }
+  }
+  return legacyCandidate;
 }
 
 async function summarizeProject(
   projectRoot: string,
   options: ListWebProjectsOptions,
+  projectStorageDir?: string,
 ): Promise<WebProjectSummary> {
   let sessionCount = 0;
   let lastActivity: number | undefined;
+  let createdAt: number | undefined;
+  if (projectStorageDir) {
+    try {
+      const storageStats = await stat(projectStorageDir);
+      createdAt = storageStats.birthtimeMs || storageStats.ctimeMs;
+    } catch {
+      createdAt = undefined;
+    }
+  }
   try {
-    const sessions = await listProjectSessions({
-      projectRoot,
-      pilotHome: options.pilotHome,
-    });
-    sessionCount = sessions.length;
-    lastActivity = sessions[0]?.lastModified;
+    const chatDir = projectStorageDir
+      ? resolve(projectStorageDir, "chats")
+      : getPilotProjectChatDir(projectRoot, options.pilotHome);
+    const files = (await listSessionFiles(options.pilotHome, chatDir)).filter((file) => !isInternalSession(file.sessionId));
+    sessionCount = files.length;
+    lastActivity = files[0]?.mtime;
   } catch {
     sessionCount = 0;
   }
@@ -88,6 +200,7 @@ async function summarizeProject(
     fullPath: projectRoot,
     sessionCount,
     lastActivity,
+    createdAt,
   };
 }
 

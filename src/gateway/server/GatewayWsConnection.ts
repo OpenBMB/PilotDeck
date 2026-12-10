@@ -1,8 +1,10 @@
 import type { Gateway, GatewayEvent } from "../protocol/types.js";
+import { randomUUID } from "node:crypto";
 import type { WsHelloFrame, WsRequestFrame } from "../protocol/frames.js";
 import { PILOTDECK_GATEWAY_PROTOCOL_VERSION } from "../protocol/version.js";
 import { TextWebSocketConnection } from "./websocket.js";
 import { SkillManagerError, SkillValidationError } from "../../extension/skills/index.js";
+import { DialogGatewayError } from "../dialog/errors.js";
 
 export type GatewayWsConnectionOptions = {
   gateway: Gateway;
@@ -12,7 +14,8 @@ export type GatewayWsConnectionOptions = {
 
 export class GatewayWsConnection {
   private authed = false;
-  private readonly inFlightSessions = new Set<string>();
+  private closed = false;
+  private readonly inFlightRequests = new Map<string, { controller: AbortController; done: Promise<void> }>();
 
   constructor(
     private readonly ws: TextWebSocketConnection,
@@ -23,12 +26,9 @@ export class GatewayWsConnection {
   }
 
   private abortInFlightTurns(): void {
-    for (const sessionKey of this.inFlightSessions) {
-      this.options.gateway
-        .abortTurn({ sessionKey })
-        .catch(() => undefined);
-    }
-    this.inFlightSessions.clear();
+    this.closed = true;
+    for (const turn of this.inFlightRequests.values()) turn.controller.abort("transport_closed");
+    this.inFlightRequests.clear();
   }
 
   sendNotification(name: string, payload?: unknown): void {
@@ -41,6 +41,7 @@ export class GatewayWsConnection {
   }
 
   private async handleMessage(message: string): Promise<void> {
+    if (this.closed) return;
     let frame: unknown;
     try {
       frame = JSON.parse(message);
@@ -88,19 +89,27 @@ export class GatewayWsConnection {
   private async handleRequest(frame: WsRequestFrame): Promise<void> {
     try {
       if (frame.method === "submit_turn") {
-        const sessionKey = (frame.params as { sessionKey?: string } | undefined)?.sessionKey;
-        if (sessionKey) this.inFlightSessions.add(sessionKey);
+        const params = frame.params as Parameters<Gateway["submitTurn"]>[0];
+        const runId = params?.runId ?? randomUUID();
+        // Keep every request's identity: a busy duplicate must not release the
+        // original request, and disconnect must never abort a later run.
+        if (this.inFlightRequests.has(frame.id)) throw new Error("A stream with this request id is already active.");
+        const controller = new AbortController();
+        let resolveDone!: () => void;
+        const done = new Promise<void>(resolve => { resolveDone = resolve; });
+        this.inFlightRequests.set(frame.id, { controller, done });
         let seq = 0;
         let lastCompleted: GatewayEvent | undefined;
         try {
-          for await (const event of this.options.gateway.submitTurn(frame.params as never)) {
+          for await (const event of this.options.gateway.submitTurn({ ...params, runId }, { signal: controller.signal })) {
             if (event.type === "turn_completed") {
               lastCompleted = event;
             }
             this.ws.sendText(JSON.stringify({ type: "event", id: frame.id, seq: seq++, final: false, event }));
           }
         } finally {
-          if (sessionKey) this.inFlightSessions.delete(sessionKey);
+          this.inFlightRequests.delete(frame.id);
+          resolveDone();
         }
         const usage = lastCompleted?.type === "turn_completed" ? lastCompleted.usage : {};
         const finishReason = lastCompleted?.type === "turn_completed" ? lastCompleted.finishReason : "completed";
@@ -110,7 +119,7 @@ export class GatewayWsConnection {
             id: frame.id,
             seq,
             final: true,
-            event: { type: "turn_completed", usage, finishReason },
+            event: lastCompleted ?? { type: "turn_completed", usage, finishReason },
           }),
         );
         return;
@@ -153,6 +162,21 @@ export class GatewayWsConnection {
         );
         return;
       }
+      if (error instanceof DialogGatewayError || hasStructuredErrorCode(error)) {
+        this.ws.sendText(
+          JSON.stringify({
+            type: "response",
+            id: frame.id,
+            ok: false,
+            error: {
+              code: error.code,
+              message: error instanceof Error ? error.message : String(error),
+              ...("details" in error && error.details !== undefined ? { details: error.details } : {}),
+            },
+          }),
+        );
+        return;
+      }
       this.ws.sendText(
         JSON.stringify({
           type: "response",
@@ -169,7 +193,16 @@ export class GatewayWsConnection {
 
   private dispatchRequest(frame: WsRequestFrame): Promise<unknown> {
     switch (frame.method) {
+      case "steer_turn":
+        return this.options.gateway.steerTurn(frame.params as never);
+      case "cancel_steer":
+        return this.options.gateway.cancelSteer(frame.params as never);
       case "abort_turn":
+        if (typeof (frame.params as { requestId?: unknown })?.requestId === "string") {
+          const turn = this.inFlightRequests.get((frame.params as { requestId: string }).requestId);
+          turn?.controller.abort("consumer_closed");
+          return (turn?.done ?? Promise.resolve()).then(() => ({ ok: true }));
+        }
         return this.options.gateway.abortTurn(frame.params as never).then(() => ({ ok: true }));
       case "list_sessions":
         return this.options.gateway.listSessions(frame.params as never);
@@ -177,6 +210,9 @@ export class GatewayWsConnection {
         return this.options.gateway.resumeSession(frame.params as never);
       case "new_session":
         return this.options.gateway.newSession(frame.params as never);
+      case "close_project_sessions":
+        if (!this.options.gateway.closeProjectSessions) throw new Error("Project session closure is unavailable.");
+        return this.options.gateway.closeProjectSessions(frame.params as never);
       case "close_session":
         return this.options.gateway.closeSession(frame.params as never).then(() => ({ ok: true }));
       case "record_agent_status_message":
@@ -186,6 +222,18 @@ export class GatewayWsConnection {
         return Promise.resolve({ recorded: false });
       case "describe_server":
         return this.options.gateway.describeServer();
+      case "project_files_list":
+        return this.requireCapability("project_files_list", "projectFilesList", frame.params);
+      case "commands_list":
+        return this.requireCapability("commands_list", "commandsList", frame.params);
+      case "model_catalog_list":
+        return this.requireCapability("model_catalog_list", "modelCatalogList", frame.params);
+      case "session_model_get":
+        return this.requireCapability("session_model_get", "sessionModelGet", frame.params);
+      case "session_model_set":
+        return this.requireCapability("session_model_set", "sessionModelSet", frame.params);
+      case "session_model_clear":
+        return this.requireCapability("session_model_clear", "sessionModelClear", frame.params);
       case "active_turn_snapshot":
         if (this.options.gateway.getActiveTurnSnapshot) {
           return this.options.gateway.getActiveTurnSnapshot(frame.params as never);
@@ -197,8 +245,14 @@ export class GatewayWsConnection {
         });
       case "cron_create":
         return this.options.gateway.cronCreate(frame.params as never);
+      case "cron_reminder_list":
+        return this.options.gateway.cronReminderList?.(frame.params as never) ?? Promise.reject(new Error("Scheduled reminders are unavailable"));
+      case "cron_reminder_dismiss":
+        return this.options.gateway.cronReminderDismiss?.(frame.params as never) ?? Promise.reject(new Error("Scheduled reminders are unavailable"));
       case "cron_list":
         return this.options.gateway.cronList(frame.params as never);
+      case "cron_update":
+        return this.options.gateway.cronUpdate(frame.params as never);
       case "cron_delete":
         return this.options.gateway.cronDelete(frame.params as never);
       case "cron_stop":
@@ -217,6 +271,13 @@ export class GatewayWsConnection {
         return this.options.gateway.readSubagentMessages(frame.params as never);
       case "fork_session":
         return this.options.gateway.forkSession(frame.params as never);
+      case "manage_checkpoints":
+        if (!this.options.gateway.manageCheckpoints) throw new Error("File checkpoints are unavailable on this Gateway.");
+        return this.options.gateway.manageCheckpoints(frame.params as never);
+      case "replace_last_turn":
+        return this.options.gateway.replaceLastTurn(frame.params as never);
+      case "finalize_last_turn_replacement":
+        return this.options.gateway.finalizeLastTurnReplacement(frame.params as never);
       case "list_projects":
         return this.options.gateway.listProjects();
       case "describe_project":
@@ -226,6 +287,12 @@ export class GatewayWsConnection {
           return this.options.gateway.reloadConfig();
         }
         return Promise.resolve({ reloaded: false, reason: "unsupported" });
+      case 'python_runtime_status':
+        return this.options.gateway.getPythonRuntimeStatus?.((frame.params as { initialize?: unknown })?.initialize === false ? { initialize: false } : undefined)
+          ?? Promise.resolve({ enabled: true, state: 'unavailable', reason: 'not-installed' });
+      case 'git_runtime_status':
+        return this.options.gateway.getGitRuntimeStatus?.()
+          ?? Promise.resolve({ state: 'unavailable', source: 'system' });
       case "prepare_weixin_login":
         if (this.options.gateway.prepareWeixinLogin) {
           return this.options.gateway.prepareWeixinLogin();
@@ -248,6 +315,8 @@ export class GatewayWsConnection {
         return requireSkillMethod(this.options.gateway.skillWrite, this.options.gateway)(frame.params as never);
       case "skill_create":
         return requireSkillMethod(this.options.gateway.skillCreate, this.options.gateway)(frame.params as never);
+      case "skill_set_enabled":
+        return requireSkillMethod(this.options.gateway.skillSetEnabled, this.options.gateway)(frame.params as never);
       case "skill_delete":
         return requireSkillMethod(this.options.gateway.skillDelete, this.options.gateway)(frame.params as never);
       case "skill_import":
@@ -270,6 +339,25 @@ export class GatewayWsConnection {
         throw new Error(`Unknown gateway method ${(frame as { method?: string }).method}.`);
     }
   }
+
+  private requireCapability(
+    capability: string,
+    method: "projectFilesList" | "commandsList" | "modelCatalogList" | "sessionModelGet" | "sessionModelSet" | "sessionModelClear",
+    params: unknown,
+  ): Promise<unknown> {
+    const handler = this.options.gateway[method] as ((input: never) => Promise<unknown>) | undefined;
+    if (!handler) {
+      return Promise.reject(Object.assign(new Error(`Gateway capability ${capability} is unavailable.`), {
+        code: "CAPABILITY_UNAVAILABLE",
+      }));
+    }
+    return handler.call(this.options.gateway, params as never);
+  }
+}
+
+function hasStructuredErrorCode(error: unknown): error is Error & { code: string; details?: unknown } {
+  return error instanceof Error
+    && typeof (error as Error & { code?: unknown }).code === "string";
 }
 
 /**

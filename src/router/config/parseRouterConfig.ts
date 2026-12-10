@@ -8,18 +8,17 @@ import {
   DEFAULT_TIER_RULES,
   DEFAULT_TRIGGER_TIERS,
   DEFAULT_ZERO_USAGE_MAX_ATTEMPTS,
-  LITELLM_ROUTER_MAX_FALLBACKS,
   resolveProviderRef,
+  ROUTER_PRICING_UNITS,
   type RouterAutoOrchestrateConfig,
   type RouterConfig,
   type RouterCustomRouterConfig,
-  type RouterFallbackConfig,
   type RouterModelRef,
   type RouterScenariosConfig,
   type RouterStatsConfig,
   type RouterTokenSaverConfig,
+  type RouterPricingUnit,
 } from "./schema.js";
-import type { RouterScenarioType } from "../protocol/decision.js";
 
 export type RouterConfigDiagnostic = {
   code: string;
@@ -28,12 +27,6 @@ export type RouterConfigDiagnostic = {
   message: string;
   hint?: string;
 };
-
-const SCENARIO_KEYS: RouterScenarioType[] = [
-  "default",
-  "subagent",
-  "explicit",
-];
 
 export type ParseRouterConfigResult = {
   config?: RouterConfig;
@@ -86,12 +79,11 @@ export function parseRouterConfig(
 
   const scenarios = parseScenarios(raw.scenarios, modelConfig, diagnostics);
   // Don't early-return on `scenarios === undefined`: that's the legitimate
-  // "user only filled in tokenSaver / fallback" case. `ensureRouterConfig`
+  // "user only filled in tokenSaver" case. `ensureRouterConfig`
   // in createLocalGateway.ts derives `scenarios.default` from `agent.model`
   // for us. Only the malformed-but-present case (handled inside
   // parseScenarios via a `fatal` diagnostic) actually aborts the load.
 
-  const fallback = parseFallback(raw.fallback, modelConfig, diagnostics);
   const zeroUsageRetry = parseZeroUsageRetry(raw.zeroUsageRetry, diagnostics);
   const tokenSaver = parseTokenSaver(raw.tokenSaver, modelConfig, diagnostics);
   const autoOrchestrate = parseAutoOrchestrate(raw.autoOrchestrate, modelConfig, tokenSaver, diagnostics);
@@ -102,7 +94,6 @@ export function parseRouterConfig(
     config: {
       enabled,
       ...(scenarios ? { scenarios } : {}),
-      fallback,
       zeroUsageRetry,
       tokenSaver,
       autoOrchestrate,
@@ -143,75 +134,6 @@ function parseScenarios(
   return {
     default: defaultRef,
   };
-}
-
-function parseFallback(
-  raw: unknown,
-  modelConfig: ModelConfig,
-  diagnostics: RouterConfigDiagnostic[],
-): RouterFallbackConfig | undefined {
-  if (raw === undefined) {
-    return undefined;
-  }
-  if (!isRecord(raw)) {
-    diagnostics.push({
-      code: "ROUTER_FALLBACK_INVALID",
-      severity: "fatal",
-      path: "router.fallback",
-      message: "router.fallback must be an object keyed by scenario type.",
-    });
-    return undefined;
-  }
-
-  const fallback: RouterFallbackConfig = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (key === "maxFallbacks") {
-      if (typeof value === "number" && Number.isInteger(value) && value >= 0) {
-        fallback.maxFallbacks = value;
-      } else {
-        diagnostics.push({
-          code: "ROUTER_FALLBACK_MAX_FALLBACKS_INVALID",
-          severity: "fatal",
-          path: "router.fallback.maxFallbacks",
-          message: "router.fallback.maxFallbacks must be a non-negative integer.",
-        });
-      }
-      continue;
-    }
-    if (!SCENARIO_KEYS.includes(key as RouterScenarioType)) {
-      diagnostics.push({
-        code: "ROUTER_FALLBACK_UNKNOWN_SCENARIO",
-        severity: "warning",
-        path: `router.fallback.${key}`,
-        message: `Unknown scenario type ${key} in router.fallback.`,
-      });
-      continue;
-    }
-    if (!Array.isArray(value)) {
-      diagnostics.push({
-        code: "ROUTER_FALLBACK_NOT_ARRAY",
-        severity: "fatal",
-        path: `router.fallback.${key}`,
-        message: `router.fallback.${key} must be an array of provider/model strings.`,
-      });
-      continue;
-    }
-    const refs: RouterModelRef[] = [];
-    value.forEach((item: unknown, index: number) => {
-      const path = `router.fallback.${key}[${index}]`;
-      const ref = consumeRef(item, path, modelConfig, diagnostics);
-      if (ref) {
-        refs.push(ref);
-      }
-    });
-    if (refs.length > 0) {
-      fallback[key as RouterScenarioType] = refs;
-    }
-  }
-  if (fallback.maxFallbacks === undefined) {
-    fallback.maxFallbacks = LITELLM_ROUTER_MAX_FALLBACKS;
-  }
-  return Object.keys(fallback).length > 0 ? fallback : undefined;
 }
 
 function parseZeroUsageRetry(
@@ -269,7 +191,24 @@ function parseTokenSaver(
     return undefined;
   }
 
-  const enabled = typeof raw.enabled === "boolean" ? raw.enabled : true;
+  let enabled = true;
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled === "boolean") {
+      enabled = raw.enabled;
+    } else {
+      diagnostics.push({
+        code: "ROUTER_TOKEN_SAVER_ENABLED_INVALID",
+        severity: "fatal",
+        path: "router.tokenSaver.enabled",
+        message: "tokenSaver.enabled must be a boolean.",
+      });
+    }
+  }
+  if (!enabled) {
+    // Disabled Token Saver does not require judge/tier settings. Runtime
+    // paths guard on `enabled` before reading those fields.
+    return { enabled } as RouterTokenSaverConfig;
+  }
   const judgeRef = consumeRef(raw.judge, "router.tokenSaver.judge", modelConfig, diagnostics);
   if (!judgeRef) {
     return undefined;
@@ -285,7 +224,7 @@ function parseTokenSaver(
     });
     return undefined;
   }
-  const tiers: Record<string, { model: RouterModelRef; description?: string }> = {};
+  const tiers: Record<string, { model: RouterModelRef; label?: string; description?: string }> = {};
   for (const [name, body] of Object.entries(tiersRaw)) {
     if (!isRecord(body)) {
       diagnostics.push({
@@ -302,6 +241,7 @@ function parseTokenSaver(
     }
     tiers[name] = {
       model: ref,
+      label: typeof body.label === "string" ? body.label : undefined,
       description: typeof body.description === "string"
         ? body.description
         : DEFAULT_TIER_DESCRIPTIONS[name],
@@ -382,10 +322,7 @@ function parseTokenSaver(
     }
   }
 
-  let cacheAwareSwitching: RouterTokenSaverConfig["cacheAwareSwitching"] = {
-    enabled: true,
-    minSavingsRatio: 0,
-  };
+  let cacheAwareSwitching: RouterTokenSaverConfig["cacheAwareSwitching"] = { minSavingsRatio: 0 };
   if (raw.cacheAwareSwitching !== undefined) {
     if (!isRecord(raw.cacheAwareSwitching)) {
       diagnostics.push({
@@ -395,9 +332,6 @@ function parseTokenSaver(
         message: "cacheAwareSwitching must be an object.",
       });
     } else {
-      const enabled = typeof raw.cacheAwareSwitching.enabled === "boolean"
-        ? raw.cacheAwareSwitching.enabled
-        : true;
       const minSavingsRatioRaw = raw.cacheAwareSwitching.minSavingsRatio;
       let minSavingsRatio = 0;
       if (minSavingsRatioRaw !== undefined) {
@@ -412,7 +346,7 @@ function parseTokenSaver(
           });
         }
       }
-      cacheAwareSwitching = { enabled, minSavingsRatio };
+      cacheAwareSwitching = { minSavingsRatio };
     }
   }
 
@@ -461,7 +395,7 @@ function parseAutoOrchestrate(
   if (raw.triggerTiers !== undefined) {
     if (Array.isArray(raw.triggerTiers) && raw.triggerTiers.every((entry) => typeof entry === "string")) {
       triggerTiers = raw.triggerTiers as string[];
-      if (tokenSaver) {
+      if (tokenSaver?.enabled) {
         for (const tier of triggerTiers) {
           if (!tokenSaver.tiers[tier]) {
             diagnostics.push({
@@ -575,7 +509,19 @@ function parseStats(
     });
     return undefined;
   }
-  const enabled = typeof raw.enabled === "boolean" ? raw.enabled : true;
+  let enabled = true;
+  if (raw.enabled !== undefined) {
+    if (typeof raw.enabled === "boolean") {
+      enabled = raw.enabled;
+    } else {
+      diagnostics.push({
+        code: "ROUTER_STATS_ENABLED_INVALID",
+        severity: "fatal",
+        path: "router.stats.enabled",
+        message: "router.stats.enabled must be a boolean.",
+      });
+    }
+  }
   let modelPricing: RouterStatsConfig["modelPricing"];
   if (raw.modelPricing !== undefined) {
     if (!isRecord(raw.modelPricing)) {
@@ -589,22 +535,42 @@ function parseStats(
       modelPricing = {};
       for (const [key, body] of Object.entries(raw.modelPricing)) {
         if (!isRecord(body)) {
+          diagnostics.push({
+            code: "ROUTER_STATS_PRICING_ENTRY_INVALID",
+            severity: "fatal",
+            path: `router.stats.modelPricing.${key}`,
+            message: "modelPricing entries must be objects.",
+          });
           continue;
         }
+        const ref = consumeRef(key, `router.stats.modelPricing.${key}`, modelConfig, diagnostics);
+        if (!ref) continue;
+        const input = pricingNumber(body.input, `router.stats.modelPricing.${key}.input`, diagnostics);
+        const output = pricingNumber(body.output, `router.stats.modelPricing.${key}.output`, diagnostics);
+        const cacheRead = pricingNumber(body.cacheRead, `router.stats.modelPricing.${key}.cacheRead`, diagnostics);
+        let unit: RouterPricingUnit | undefined;
+        if (body.unit !== undefined) {
+          if (typeof body.unit === "string" && (ROUTER_PRICING_UNITS as readonly string[]).includes(body.unit)) {
+            unit = body.unit as RouterPricingUnit;
+          } else {
+            diagnostics.push({
+              code: "ROUTER_STATS_PRICING_UNIT_INVALID",
+              severity: "fatal",
+              path: `router.stats.modelPricing.${key}.unit`,
+              message: "unit must be one of $/百万 Token or ¥/百万 Token.",
+            });
+          }
+        }
         modelPricing[key] = {
-          input: numberOrUndefined(body.input),
-          output: numberOrUndefined(body.output),
-          cacheRead: numberOrUndefined(body.cacheRead),
+          ...(input === undefined ? {} : { input }),
+          ...(output === undefined ? {} : { output }),
+          ...(cacheRead === undefined ? {} : { cacheRead }),
+          ...(unit === undefined ? {} : { unit }),
         };
       }
     }
   }
-  const baselineModel = optionalRef(
-    raw.baselineModel,
-    "router.stats.baselineModel",
-    modelConfig,
-    diagnostics,
-  );
+  const baselineModel = optionalBaselineModel(raw.baselineModel, modelConfig, diagnostics);
   return { enabled, modelPricing, baselineModel };
 }
 
@@ -657,8 +623,38 @@ function optionalRef(
   return consumeRef(raw, path, modelConfig, diagnostics);
 }
 
-function numberOrUndefined(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+function optionalBaselineModel(
+  raw: unknown,
+  modelConfig: ModelConfig,
+  diagnostics: RouterConfigDiagnostic[],
+): RouterModelRef | undefined {
+  const path = "router.stats.baselineModel";
+  if (raw === undefined) return undefined;
+  if (isRecord(raw) && typeof raw.provider === "string" && typeof raw.model === "string") {
+    const provider = raw.provider.trim();
+    const model = raw.model.trim();
+    if (provider && model) return consumeRef(`${provider}/${model}`, path, modelConfig, diagnostics);
+  }
+  if (typeof raw === "string") return optionalRef(raw, path, modelConfig, diagnostics);
+  diagnostics.push({
+    code: "ROUTER_REF_INVALID",
+    severity: "fatal",
+    path,
+    message: `${path} must be an object with provider and model.`,
+  });
+  return undefined;
+}
+
+function pricingNumber(value: unknown, path: string, diagnostics: RouterConfigDiagnostic[]): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  diagnostics.push({
+    code: "ROUTER_STATS_PRICING_VALUE_INVALID",
+    severity: "fatal",
+    path,
+    message: "pricing values must be finite non-negative numbers.",
+  });
+  return undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

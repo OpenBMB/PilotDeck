@@ -1,42 +1,58 @@
-import { ArrowLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { cn } from "../../../lib/utils.js";
+import BrandWordmark from "../../ui/BrandWordmark";
 import type { SettingsMenuKey } from "../types";
+import {
+  SETTINGS_BACK_ICON,
+  SETTINGS_NAV_ICONS,
+} from "./navIcons";
 
-type SettingsMenuItemI18n = {
+type NavItem = {
   key: SettingsMenuKey;
   labelKey: string;
-  children?: SettingsMenuItemI18n[];
   showDot?: boolean;
 };
 
-const MENU_ITEMS: SettingsMenuItemI18n[] = [
+type NavSection = {
+  id: string;
+  titleKey?: string;
+  nested?: boolean;
+  items: NavItem[];
+};
+
+const PRIMARY_ITEMS: NavItem[] = [
   { key: "general", labelKey: "settingsPage.menu.general" },
+  { key: "appearance", labelKey: "lightAppearance.title" },
   { key: "modelPool", labelKey: "settingsPage.menu.modelPool" },
-  {
-    key: "agent",
-    labelKey: "settingsPage.menu.agent",
-    children: [
-      { key: "agentModel", labelKey: "settingsPage.menu.agentModel" },
-      { key: "agentRoute", labelKey: "settingsPage.menu.agentRoute" },
-      { key: "agentMemory", labelKey: "settingsPage.menu.agentMemory" },
-      { key: "agentResident", labelKey: "settingsPage.menu.agentResident" },
-      { key: "agentSearch", labelKey: "settingsPage.menu.agentSearch" },
-      { key: "agentSchedule", labelKey: "settingsPage.menu.agentSchedule" },
-    ],
-  },
-  { key: "integrations", labelKey: "settingsPage.menu.integrations" },
-  {
-    key: "extensions",
-    labelKey: "settingsPage.menu.extensions",
-    children: [
-      { key: "mcpServers", labelKey: "settingsPage.menu.mcpServers" },
-      { key: "officePreview", labelKey: "settingsPage.menu.officePreview" },
-    ],
-  },
+  { key: "usage", labelKey: "settingsPage.menu.usage" },
+];
+
+const AGENT_ITEMS: NavItem[] = [
+  { key: "agentRoute", labelKey: "settingsPage.menu.agentRoute" },
+  { key: "agentMemory", labelKey: "settingsPage.menu.agentMemory" },
+  { key: "agentResident", labelKey: "settingsPage.menu.agentResident" },
+  { key: "agentSearch", labelKey: "settingsPage.menu.agentSearch" },
+  { key: "multimodalGeneration", labelKey: "settingsPage.menu.multimodalGeneration" },
+  { key: "agentSchedule", labelKey: "settingsPage.menu.agentSchedule" },
+];
+
+const EXTERNAL_ITEMS: NavItem[] = [
+  { key: "integrations", labelKey: "settingsPage.menu.messageChannels" },
+  { key: "mcpServers", labelKey: "settingsPage.menu.mcpServers" },
+  { key: "officePreview", labelKey: "settingsPage.menu.officePreview" },
+  { key: "computerUse", labelKey: "settingsPage.menu.computerUse" },
+];
+
+const FOOTER_ITEMS: NavItem[] = [
   { key: "privacy", labelKey: "settingsPage.menu.privacy" },
-  { key: "advanced", labelKey: "settingsPage.menu.advanced" },
+  { key: "advanced", labelKey: "settingsPage.menu.system" },
   { key: "about", labelKey: "settingsPage.menu.about", showDot: true },
+];
+
+const NAV_SECTIONS: NavSection[] = [
+  { id: "primary", items: PRIMARY_ITEMS },
+  { id: "agent", titleKey: "settingsPage.menu.agent", nested: true, items: AGENT_ITEMS },
+  { id: "external", titleKey: "settingsPage.menu.external", nested: true, items: EXTERNAL_ITEMS },
 ];
 
 type SettingsSidebarProps = {
@@ -47,14 +63,44 @@ type SettingsSidebarProps = {
   mobileVisible?: boolean;
 };
 
-const isItemActive = (
-  item: SettingsMenuItemI18n,
-  selectedKey: SettingsMenuKey,
-): boolean => {
-  if (item.key === selectedKey) return true;
-  if (!item.children || item.children.length === 0) return false;
-  return item.children.some((child) => child.key === selectedKey);
-};
+function SettingsIcon({ svg }: { svg: string }) {
+  return (
+    <span
+      className="nav-icon"
+      aria-hidden="true"
+      dangerouslySetInnerHTML={{ __html: svg }}
+    />
+  );
+}
+
+function NavButton({
+  item,
+  selectedKey,
+  onSelect,
+  showAboutDot,
+}: {
+  item: NavItem;
+  selectedKey: SettingsMenuKey;
+  onSelect: (key: SettingsMenuKey) => void;
+  showAboutDot: boolean;
+}) {
+  const { t } = useTranslation("settings");
+  const active = item.key === selectedKey;
+  const icon = SETTINGS_NAV_ICONS[item.key];
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelect(item.key)}
+      className={cn("nav-item", active && "active")}
+      aria-current={active ? "page" : undefined}
+    >
+      {icon ? <SettingsIcon svg={icon} /> : null}
+      <span>{t(item.labelKey)}</span>
+      {item.showDot && showAboutDot ? <i className="nav-dot" /> : null}
+    </button>
+  );
+}
 
 export default function SettingsSidebar({
   selectedKey,
@@ -66,81 +112,51 @@ export default function SettingsSidebar({
   const { t } = useTranslation("settings");
 
   return (
-    <aside
-      className={cn(
-        "h-full w-full shrink-0 border-r border-border bg-muted/20 md:block md:w-[260px]",
-        mobileVisible ? "block" : "hidden",
-      )}
-    >
-      <div className="flex h-full flex-col">
-        <div className="px-4 pt-4">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-8 items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            {t("settingsPage.backToApp")}
-          </button>
-        </div>
-
-        <nav className="min-h-0 flex-1 overflow-y-auto px-4 pb-6 pt-5">
-          <ul className="space-y-3">
-            {MENU_ITEMS.map((item) => {
-              const active = isItemActive(item, selectedKey);
-              const hasChildren = Boolean(item.children?.length);
-              return (
-                <li key={item.key} className="space-y-1">
-                  <button
-                    type="button"
-                    onClick={hasChildren ? undefined : () => onSelect(item.key)}
-                    disabled={hasChildren}
-                    className={cn(
-                      "flex min-h-8 w-full items-center rounded-md px-3 py-1 text-left text-sm leading-5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                      hasChildren
-                        ? "cursor-default"
-                        : "cursor-pointer transition-colors hover:bg-muted hover:text-foreground",
-                      active
-                        ? hasChildren
-                          ? "font-semibold text-foreground"
-                          : "bg-muted/80 font-medium text-foreground"
-                        : hasChildren
-                          ? "font-semibold text-foreground/90"
-                          : "font-normal text-foreground/80",
-                    )}
-                  >
-                    <span>{t(item.labelKey)}</span>
-                    {item.showDot && showAboutDot ? (
-                      <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-red-500 align-middle" />
-                    ) : null}
-                  </button>
-
-                  {item.children && item.children.length > 0 ? (
-                    <ul className="space-y-1">
-                      {item.children.map((child) => (
-                        <li key={child.key}>
-                          <button
-                            type="button"
-                            onClick={() => onSelect(child.key)}
-                            className={cn(
-                              "flex min-h-8 w-full cursor-pointer items-center rounded-md py-1 pl-9 pr-3 text-left text-sm leading-5 transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                              selectedKey === child.key
-                                ? "bg-muted/80 font-medium text-foreground"
-                                : "font-normal text-muted-foreground",
-                            )}
-                          >
-                            {t(child.labelKey)}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </nav>
+    <aside className={cn("settings-sidebar", !mobileVisible && "mobile-hidden")}>
+      <div className="sidebar-brand">
+        <BrandWordmark />
       </div>
+
+      <button type="button" className="back-to-app" onClick={onClose}>
+        <SettingsIcon svg={SETTINGS_BACK_ICON} />
+        <span>{t("settingsPage.backToProjects")}</span>
+      </button>
+
+      <nav className="settings-nav" aria-label={t("title")}>
+        {NAV_SECTIONS.map((section) => (
+          <section
+            key={section.id}
+            className={cn("nav-section", section.nested && "nav-section-nested")}
+          >
+            {section.titleKey ? <h2>{t(section.titleKey)}</h2> : null}
+            <div className="nav-items">
+              {section.items.map((item) => (
+                <NavButton
+                  key={item.key}
+                  item={item}
+                  selectedKey={selectedKey}
+                  onSelect={onSelect}
+                  showAboutDot={showAboutDot}
+                />
+              ))}
+            </div>
+          </section>
+        ))}
+
+        <section className="nav-section settings-footer-links">
+          <div className="nav-items">
+            {FOOTER_ITEMS.map((item) => (
+              <NavButton
+                key={item.key}
+                item={item}
+                selectedKey={selectedKey}
+                onSelect={onSelect}
+                showAboutDot={showAboutDot}
+              />
+            ))}
+          </div>
+        </section>
+      </nav>
     </aside>
   );
 }

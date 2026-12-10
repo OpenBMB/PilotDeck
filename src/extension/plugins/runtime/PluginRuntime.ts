@@ -1,3 +1,5 @@
+import { dirname, resolve } from "node:path";
+import { isSkillEnabled, readSkillPreferences } from "../../skills/skillPreferences.js";
 import { resolvePluginDirectories } from "../discovery/PluginDirectoryResolver.js";
 import { discoverPluginPaths, discoverSkillPaths } from "../discovery/discoverLocalPlugins.js";
 import { loadPluginFromPath, loadSkillFromPath } from "../loading/PluginLoader.js";
@@ -8,6 +10,9 @@ import { PluginRegistry } from "./PluginRegistry.js";
 import { truncateMcpInstructionString } from "./truncateMcpString.js";
 import type { PilotDeckHooksSettings } from "../../hooks/protocol/settings.js";
 import type { PilotDeckCustomRouter } from "../../../router/customRouter/customRouter.js";
+import { renderSkillContent } from "../../skills/renderSkillContent.js";
+import type { PluginCommandContribution, PluginSkillContribution, PluginMcpInstruction, PluginPromptContributions } from "../protocol/promptContributions.js";
+export type { PluginCommandContribution, PluginSkillContribution, PluginMcpInstruction, PluginPromptContributions } from "../protocol/promptContributions.js";
 
 /**
  * Static MCP server contribution shape callers can rely on. Manifests load
@@ -44,26 +49,6 @@ export type PluginRefreshResult = {
   next: PilotDeckLoadedPlugin[];
   added: PilotDeckLoadedPlugin[];
   removed: PilotDeckLoadedPlugin[];
-};
-
-export type PluginCommandContribution = {
-  name: string;
-  description?: string;
-  argumentHint?: string;
-  namespace?: string;
-};
-
-export type PluginSkillContribution = {
-  name: string;
-  description?: string;
-  /** Absolute path to the resolved SKILL.md. */
-  path: string;
-  namespace?: string;
-};
-
-export type PluginMcpInstruction = {
-  serverName: string;
-  instructions?: string;
 };
 
 export type PluginContributionSnapshot = {
@@ -130,7 +115,7 @@ export class PluginRuntime {
   }
 
   snapshotContributions(): PluginContributionSnapshot {
-    const plugins = this.registry.list();
+    const plugins = this.enabledPlugins();
     return {
       plugins,
       commands: plugins.flatMap((plugin) => (plugin.commands ?? []).map((command) => toCommandContribution(plugin, command))),
@@ -144,11 +129,22 @@ export class PluginRuntime {
   }
 
   getAllCommands(): PluginCommandContribution[] {
-    return this.snapshotContributions().commands;
+    return this.enabledPlugins().flatMap(plugin => (plugin.commands ?? []).map(command => toCommandContribution(plugin, command)));
   }
 
   getAllSkills(): PluginSkillContribution[] {
-    return this.snapshotContributions().skills;
+    return collectSkillContributions(this.enabledPlugins());
+  }
+
+  getPromptContributions(): PluginPromptContributions {
+    // Read preferences once for a consistent request view. Do not cache across
+    // requests: existing sessions must observe skill switches immediately.
+    const plugins = this.enabledPlugins();
+    return {
+      commands: plugins.flatMap(plugin => (plugin.commands ?? []).map(command => toCommandContribution(plugin, command))),
+      skills: collectSkillContributions(plugins),
+      mcpInstructions: this.getAllMcpInstructions(),
+    };
   }
 
   lookupRouter(extensionId: string): PilotDeckCustomRouter | undefined {
@@ -164,7 +160,7 @@ export class PluginRuntime {
   }
 
   async loadSkillPrompt(extensionId: string): Promise<string | undefined> {
-    const plugins = sortByResolutionPriority(this.registry.list());
+    const plugins = sortByResolutionPriority(this.enabledPlugins());
 
     for (const plugin of plugins) {
       const prompt = plugin.promptContributions?.find((contribution) => contribution.name === extensionId);
@@ -176,7 +172,7 @@ export class PluginRuntime {
     for (const plugin of plugins) {
       const skill = plugin.skills?.find((entry) => entry.name === extensionId);
       if (skill) {
-        return skill.content;
+        return renderSkillContent(skill.content, skill.path);
       }
     }
 
@@ -185,7 +181,7 @@ export class PluginRuntime {
     for (const plugin of plugins) {
       const skill = plugin.skills?.find((entry) => entry.name.endsWith(`:${extensionId}`));
       if (skill) {
-        return skill.content;
+        return renderSkillContent(skill.content, skill.path);
       }
     }
 
@@ -198,6 +194,19 @@ export class PluginRuntime {
     return undefined;
   }
 
+  /** Existing sessions honor switches immediately, without waiting for a watcher. */
+  private enabledPlugins(): PilotDeckLoadedPlugin[] {
+    const preferences = readSkillPreferences(this.options.pilotHome);
+    const paths = resolvePluginDirectories(this.options);
+    return this.registry.list().filter(plugin => {
+      const parent = dirname(resolve(plugin.path));
+      const scope = this.options.builtinSkillsRoot && parent === resolve(this.options.builtinSkillsRoot) ? "builtin"
+        : parent === resolve(paths.globalSkillsDir) ? "user"
+          : parent === resolve(paths.projectSkillsDir) ? "project" : null;
+      return !scope || isSkillEnabled(preferences, { scope, slug: plugin.name, projectKey: this.options.projectRoot });
+    });
+  }
+
   async refresh(): Promise<PilotDeckLoadedPlugin[]> {
     return (await this.refreshWithReport()).next;
   }
@@ -208,7 +217,7 @@ export class PluginRuntime {
       projectRoot: this.options.projectRoot,
       pilotHome: this.options.pilotHome,
     });
-    const [discovered, discoveredSkills] = await Promise.all([
+    const [discovered, discoveredSkills, loadedBuiltins] = await Promise.all([
       discoverPluginPaths([
         { path: paths.globalPluginsDir, source: "global" },
         { path: paths.projectPluginsDir, source: "project" },
@@ -220,6 +229,11 @@ export class PluginRuntime {
         { path: paths.globalSkillsDir, source: "global" },
         { path: paths.projectSkillsDir, source: "project" },
       ]),
+      Promise.all(
+        (this.options.builtinPlugins ?? []).map((plugin) =>
+          loadPluginFromPath(plugin.path, "builtin").catch(() => plugin),
+        ),
+      ),
     ]);
     const [loaded, loadedSkills] = await Promise.all([
       Promise.all(
@@ -230,7 +244,7 @@ export class PluginRuntime {
       ),
     ]);
     const plugins = [
-      ...enabledBuiltinPlugins(this.options.builtinPlugins ?? [], this.options.builtinPluginsEnabled ?? {}),
+      ...enabledBuiltinPlugins(loadedBuiltins, this.options.builtinPluginsEnabled ?? {}),
       ...loaded.filter(isLoadedPlugin),
       ...loadedSkills.filter(isLoadedPlugin),
     ];

@@ -12,10 +12,12 @@ import {
   isMaskedSecret,
   secretDisplayValue,
 } from "../utils/secret";
+import { queueSettingsSaveSuccess } from "../SettingsSuccessToast";
 
 type InputSaveMode = "explicit" | "immediate";
 
 const InputSaveModeContext = createContext<InputSaveMode>("explicit");
+const FieldLabelContext = createContext<string | null>(null);
 
 export function FieldSaveModeProvider({
   mode,
@@ -54,7 +56,7 @@ function CommitButtons({
         type="button"
         onClick={onSave}
         disabled={!canSave}
-        className="rounded border border-primary/40 bg-primary/10 px-2 py-1 text-[11px] text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
+        className="rounded border border-primary/40 bg-primary/10 px-2 py-1 text-[11px] text-[var(--pd-accent-strong,#4948cf)] transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
       >
         {t("settingsPage.actions.save")}
       </button>
@@ -80,6 +82,7 @@ function EditableInputShell({
 }) {
   const { t } = useTranslation("settings");
   const mode = useContext(InputSaveModeContext);
+  const fieldLabel = useContext(FieldLabelContext);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
 
@@ -104,6 +107,7 @@ function EditableInputShell({
 
   const save = () => {
     if (!isCommitAllowed) return;
+    if (fieldLabel) queueSettingsSaveSuccess(`${fieldLabel}已保存`);
     onCommit(draft);
     setEditing(false);
   };
@@ -284,6 +288,7 @@ export function TextAreaInput({
 }) {
   const { t } = useTranslation("settings");
   const mode = useContext(InputSaveModeContext);
+  const fieldLabel = useContext(FieldLabelContext);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value ?? "");
   const readonlyValue = value ?? "";
@@ -308,6 +313,7 @@ export function TextAreaInput({
   }
 
   const save = () => {
+    if (fieldLabel) queueSettingsSaveSuccess(`${fieldLabel}已保存`);
     onChange(draft);
     setEditing(false);
   };
@@ -381,42 +387,38 @@ export function Select({
   options: Array<{ value: string; label: string; disabled?: boolean }>;
   disabled?: boolean;
 }) {
+  const fieldLabel = useContext(FieldLabelContext);
   const selectedOption = options.find((opt) => opt.value === value);
   const selectedLabel = selectedOption?.label ?? "";
   return (
-    <div className="relative min-w-0">
-      <div
-        className={cn(
-          "pointer-events-none flex w-full min-w-0 items-center rounded-md border border-border bg-background px-2 py-1.5 pr-8 text-[13px] leading-5",
-          selectedOption?.disabled || disabled
-            ? "bg-muted/40 text-muted-foreground"
-            : "text-foreground",
-        )}
-      >
-        <span className="block min-w-0 truncate" title={selectedLabel}>
-          {selectedLabel}
-        </span>
-      </div>
-      <span className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">
-        ▾
-      </span>
-      <select
-        value={value ?? ""}
-        onChange={(e) => onChange(e.target.value)}
-        disabled={disabled}
-        className={cn(
-          "absolute inset-0 h-full w-full opacity-0",
-          disabled ? "cursor-default" : "cursor-pointer",
-        )}
-        aria-label={selectedLabel}
-      >
-        {options.map((opt) => (
-          <option key={opt.value} value={opt.value} disabled={opt.disabled}>
-            {opt.label}
-          </option>
-        ))}
-      </select>
-    </div>
+    <select
+      value={value ?? ""}
+      onChange={(e) => {
+        const nextValue = e.target.value;
+        const nextLabel =
+          options.find((option) => option.value === nextValue)?.label ??
+          nextValue;
+        if (fieldLabel) {
+          queueSettingsSaveSuccess(
+            `${fieldLabel}已切换为 ${nextLabel}`,
+          );
+        }
+        onChange(nextValue);
+      }}
+      disabled={disabled}
+      className={cn(
+        "w-full min-w-0 rounded-md border border-border bg-background px-2 py-1.5 text-[13px] leading-5",
+        selectedOption?.disabled || disabled ? "bg-muted/40 text-muted-foreground" : "text-foreground",
+      )}
+      title={selectedLabel}
+      aria-label={selectedLabel}
+    >
+      {options.map((opt) => (
+        <option key={opt.value} value={opt.value} disabled={opt.disabled}>
+          {opt.label}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -424,13 +426,22 @@ export function FormRow({
   label,
   description,
   children,
+  announceChanges = true,
+  className,
 }: {
   label: string;
   description?: string;
   children: ReactNode;
+  announceChanges?: boolean;
+  className?: string;
 }) {
   return (
-    <div className="grid grid-cols-1 items-start gap-2 px-4 py-2.5 sm:grid-cols-[180px_1fr] sm:gap-4">
+    <div
+      className={cn(
+        "grid grid-cols-1 items-start gap-2 px-4 py-2.5 sm:grid-cols-[180px_1fr] sm:gap-4",
+        className,
+      )}
+    >
       <div className="min-w-0">
         <div className="text-[13px] font-medium leading-5 text-foreground">
           {label}
@@ -441,7 +452,9 @@ export function FormRow({
           </div>
         )}
       </div>
-      <div className="min-w-0">{children}</div>
+      <FieldLabelContext.Provider value={announceChanges ? label : null}>
+        <div className="min-w-0">{children}</div>
+      </FieldLabelContext.Provider>
     </div>
   );
 }

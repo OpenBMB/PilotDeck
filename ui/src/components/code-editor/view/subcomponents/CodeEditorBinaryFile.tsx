@@ -1,3 +1,4 @@
+import VideoPlayer from '../../../media/VideoPlayer';
 import {
   Suspense,
   lazy,
@@ -5,12 +6,16 @@ import {
   useEffect,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from 'react';
 import type { IWorkbookData } from '@univerjs/core';
 import { useTranslation } from 'react-i18next';
+import { useWebSocket } from '../../../../contexts/WebSocketContext';
 import { api } from '../../../../utils/api';
 import {
+  officePreviewRendererSignature,
+  officePreviewRendererSignatureFromConfig,
   readOfficePreviewStatus,
   type OfficePreviewService,
   type OfficePreviewStatus,
@@ -19,6 +24,7 @@ import type { CodeEditorFile } from '../../types/types';
 import {
   isBuiltinOfficeFile,
   isImageFile,
+  isVideoFile,
   isOfficeFile,
   isPdfFile,
   isSpreadsheetFile,
@@ -31,7 +37,6 @@ import {
   type ReferenceCapabilities,
 } from '../../../../types/contentReference';
 import ContentReferenceMenu from './ContentReferenceMenu';
-import PdfDocumentPreview from './PdfDocumentPreview';
 import RegionSelectionOverlay, { type CapturedRegion } from './RegionSelectionOverlay';
 import SpreadsheetTabs, { type SpreadsheetSheetTab } from './SpreadsheetTabs';
 
@@ -44,6 +49,7 @@ const DocxBuiltinPreview = lazy(
 const PptxBuiltinPreview = lazy(
   () => import('./PptxBuiltinPreview'),
 );
+const LazyPdfDocumentPreview = lazy(() => import('./PdfDocumentPreview'));
 
 type CodeEditorBinaryFileProps = {
   file: CodeEditorFile;
@@ -117,7 +123,7 @@ function getFileTypeBadge(filename: string) {
   if (isImageFile(filename)) {
     return {
       label: 'IMG',
-      className: 'bg-violet-600 text-white text-[7px]',
+      className: 'bg-[var(--pd-accent,#7c3aed)] text-white text-[7px]',
       titleKey: 'fileTypes.image',
     };
   }
@@ -602,20 +608,32 @@ function useOfficeAutoRefresh(
 }
 
 function useOfficePreviewService() {
+  const { subscribe } = useWebSocket();
   const [status, setStatus] = useState<OfficePreviewStatus | null>(null);
   const [loading, setLoading] = useState(true);
+  const rendererSignatureRef = useRef<string | null>(null);
+  const requestGenerationRef = useRef(0);
 
-  const reload = useCallback(() => {
+  const reload = useCallback((options: { refresh?: boolean } = {}) => {
+    const generation = ++requestGenerationRef.current;
     setLoading(true);
-    readOfficePreviewStatus()
+    readOfficePreviewStatus({ refresh: options.refresh })
       .then((nextStatus) => {
+        if (generation !== requestGenerationRef.current) return;
+        rendererSignatureRef.current = officePreviewRendererSignature(
+          nextStatus.service,
+          nextStatus.configuredBinaryPath,
+        );
         setStatus(nextStatus);
       })
       .catch(() => {
+        if (generation !== requestGenerationRef.current) return;
         setStatus(null);
       })
       .finally(() => {
-        setLoading(false);
+        if (generation === requestGenerationRef.current) {
+          setLoading(false);
+        }
       });
   }, []);
 
@@ -623,7 +641,22 @@ function useOfficePreviewService() {
     reload();
   }, [reload]);
 
-  return { status, loading, reload };
+  useEffect(() => subscribe((message: unknown) => {
+    if (!message || typeof message !== 'object') return;
+    const payload = message as { type?: unknown; config?: unknown };
+    if (payload.type !== 'config:reloaded') return;
+
+    const nextSignature = officePreviewRendererSignatureFromConfig(payload.config);
+    if (!nextSignature || nextSignature === rendererSignatureRef.current) return;
+    rendererSignatureRef.current = nextSignature;
+    reload({ refresh: true });
+  }), [reload, subscribe]);
+
+  useEffect(() => () => {
+    requestGenerationRef.current += 1;
+  }, []);
+
+  return { status, loading };
 }
 
 function PreviewSpinner({ label }: { label?: string }) {
@@ -634,6 +667,17 @@ function PreviewSpinner({ label }: { label?: string }) {
         <p className="text-[12px] text-neutral-500 dark:text-neutral-400">{label}</p>
       )}
     </div>
+  );
+}
+
+// Native PDFs and both converted Office paths share this loading boundary.
+// Their request, refresh and selection state stays in the existing parents.
+function PdfDocumentPreview(props: ComponentProps<typeof LazyPdfDocumentPreview>) {
+  const { t } = useTranslation('codeEditor');
+  return (
+    <Suspense fallback={<PreviewSpinner label={t('loading', { fileName: props.fileName })} />}>
+      <LazyPdfDocumentPreview {...props} />
+    </Suspense>
   );
 }
 
@@ -649,6 +693,19 @@ function DownloadButton({ projectName, file }: { projectName?: string; file: Cod
     >
       {t('actions.download')}
     </a>
+  );
+}
+
+function RetryPreviewButton({ onRetry }: { onRetry: () => void }) {
+  const { t } = useTranslation('codeEditor');
+  return (
+    <button
+      type="button"
+      onClick={onRetry}
+      className="rounded-md border border-neutral-200 px-3 py-1.5 text-[13px] text-neutral-700 transition-colors hover:bg-neutral-50 dark:border-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-900"
+    >
+      {t('officePreview.refresh')}
+    </button>
   );
 }
 
@@ -954,7 +1011,6 @@ function SpreadsheetPreview({
   service,
   projectName,
   file,
-  title,
   onClose,
   isFullscreen,
   onToggleFullscreen,
@@ -962,7 +1018,6 @@ function SpreadsheetPreview({
   service: OfficePreviewService;
   projectName?: string;
   file: CodeEditorFile;
-  title: string;
   onClose: () => void;
   isFullscreen: boolean;
   onToggleFullscreen?: (() => void) | null;
@@ -975,6 +1030,7 @@ function SpreadsheetPreview({
   const {
     data: interactiveData,
     errorMessage: interactiveError,
+    errorCode: interactiveErrorCode,
     loading: interactiveLoading,
     reload: reloadInteractive,
   } = useSpreadsheetInteractivePreview(projectName, file.path, interactiveEnabled);
@@ -1031,6 +1087,24 @@ function SpreadsheetPreview({
     enabled: printPreviewEnabled && Boolean(manifest) && selectedSheetIndex !== null,
   });
 
+  const getFailureMessage = (code: string | null) => {
+    switch (code) {
+      case 'SPREADSHEET_PACKAGE_INVALID':
+      case 'SPREADSHEET_WORKBOOK_XML_MISSING':
+        return t('spreadsheetPreview.errors.invalidFile');
+      case 'SPREADSHEET_INTERACTIVE_PARSE_FAILED':
+        return t('spreadsheetPreview.errors.cannotParse');
+      case 'SPREADSHEET_INTERACTIVE_TOO_LARGE':
+        return t('spreadsheetPreview.errors.tooLarge');
+      case 'SPREADSHEET_VISIBLE_SHEET_MISSING':
+        return t('spreadsheetPreview.errors.noVisibleSheets');
+      case 'SPREADSHEET_PREVIEW_SOURCE_NOT_FOUND':
+        return t('spreadsheetPreview.errors.fileMissing');
+      default:
+        return t('spreadsheetPreview.errors.retry');
+    }
+  };
+
   let sheetContent: ReactNode;
   if (!usePrintPreview) {
     if (interactiveLoading && !interactiveData) {
@@ -1038,13 +1112,13 @@ function SpreadsheetPreview({
     } else if (interactiveFailure || !interactiveData || selectedSheetIndex === null) {
       sheetContent = (
         <FallbackContent
-          title={title}
-          message={interactiveFailure || t('spreadsheetPreview.interactiveFailedMessage')}
+          title={t('spreadsheetPreview.cannotPreviewTitle')}
+          message={getFailureMessage(interactiveErrorCode)}
           onClose={onClose}
           actions={(
             <>
+              <RetryPreviewButton onRetry={() => reload({ force: true })} />
               <DownloadButton projectName={projectName} file={file} />
-              <OfficePreviewSettingsButton />
             </>
           )}
         />
@@ -1073,13 +1147,14 @@ function SpreadsheetPreview({
     const needsLibreOffice = manifestErrorCode === 'LIBREOFFICE_NOT_FOUND';
     sheetContent = (
       <FallbackContent
-        title={needsLibreOffice ? t('officePreview.libreOfficeUnavailableTitle') : title}
+        title={needsLibreOffice ? t('officePreview.libreOfficeUnavailableTitle') : t('spreadsheetPreview.cannotPreviewTitle')}
         message={needsLibreOffice
           ? t('officePreview.libreOfficeUnavailableMessage')
-          : manifestError || t('spreadsheetPreview.failedMessage')}
+          : getFailureMessage(manifestErrorCode)}
         onClose={onClose}
         actions={(
           <>
+            <RetryPreviewButton onRetry={() => reloadPrint({ force: true })} />
             <DownloadButton projectName={projectName} file={file} />
             {needsLibreOffice && <OfficePreviewSettingsButton />}
           </>
@@ -1093,13 +1168,14 @@ function SpreadsheetPreview({
     } else if (sheetError || !previewUrl) {
       sheetContent = (
         <FallbackContent
-          title={needsLibreOffice ? t('officePreview.libreOfficeUnavailableTitle') : title}
+          title={needsLibreOffice ? t('officePreview.libreOfficeUnavailableTitle') : t('spreadsheetPreview.cannotPreviewTitle')}
           message={needsLibreOffice
             ? t('officePreview.libreOfficeUnavailableMessage')
-            : sheetError || t('spreadsheetPreview.failedMessage')}
+            : getFailureMessage(sheetErrorCode)}
           onClose={onClose}
           actions={(
             <>
+              <RetryPreviewButton onRetry={() => reloadPrint({ force: true })} />
               <DownloadButton projectName={projectName} file={file} />
               {needsLibreOffice && <OfficePreviewSettingsButton />}
             </>
@@ -1342,7 +1418,6 @@ function OfficeFilePreviewRouter({
           service={service}
           projectName={projectName}
           file={file}
-          title={title}
           onClose={onClose}
           isFullscreen={isFullscreen}
           onToggleFullscreen={onToggleFullscreen}
@@ -1384,7 +1459,6 @@ function OfficeFilePreviewRouter({
         service={service}
         projectName={projectName}
         file={file}
-        title={title}
         onClose={onClose}
         isFullscreen={isFullscreen}
         onToggleFullscreen={onToggleFullscreen}
@@ -1422,15 +1496,18 @@ export default function CodeEditorBinaryFile({
   const iconBtn =
     'flex h-7 w-7 items-center justify-center rounded-md text-neutral-500 transition-colors hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100';
 
+  const isVideo = isVideoFile(file.name);
   const isImage = isImageFile(file.name);
   const isPdf = isPdfFile(file.name);
   const isOffice = isOfficeFile(file.name);
-  const canPreview = isImage || isPdf || isOffice;
+  const canPreview = isVideo || isImage || isPdf || isOffice;
   const hasEmbeddedDocumentToolbar = isPdf || isOffice;
   const documentIsFullscreen = isSidebar ? isExpanded : isFullscreen;
   const onToggleDocumentFullscreen = isSidebar ? onToggleExpand : onToggleFullscreen;
 
-  const previewContent = isImage
+  const previewContent = isVideo && projectName
+    ? <div className="flex h-full items-center justify-center p-4"><VideoPlayer src={api.fileContentUrl(projectName, file.path)} downloadUrl={api.fileDownloadUrl(projectName, file.path)} name={file.name} /></div>
+    : isImage
     ? <ImagePreview projectName={projectName} file={file} title={title} message={message} onClose={onClose} />
     : isPdf
       ? (

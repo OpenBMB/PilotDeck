@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSkillConversation } from '../../../contexts/SkillConversationContext';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { getSubmittedCommand, isModelIndependentCommand } from '../utils/composerCommand';
+import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/uploadedAttachmentPreview';
 import type {
   ChangeEvent,
   ClipboardEvent,
@@ -10,14 +13,16 @@ import type {
   TouchEvent,
 } from 'react';
 import { useDropzone } from 'react-dropzone';
+import { useTranslation } from 'react-i18next';
 import { authenticatedFetch } from '../../../utils/api';
 import { isThinkingModeId, thinkingModeToConfig, type ThinkingModeId } from '../constants/thinkingModes';
-import { getEffectiveThinkingMode, type ThinkingModeAvailability } from '../constants/thinkingModeAvailability';
 import { grantPilotDeckToolPermission } from '../utils/chatPermissions';
-import { getDraftInputStorageKey, safeLocalStorage } from '../utils/chatStorage';
+import { getDraftInputStorageKey, getPilotDeckSettings, safeLocalStorage } from '../utils/chatStorage';
 import {
   createTemporarySessionId,
+  createUserTurnRunId,
   getNotificationSessionSummary,
+  getSelectedProjectPath,
   isTemporarySessionId,
   startSessionCommand,
 } from '../utils/sessionLauncher';
@@ -40,8 +45,16 @@ import type {
   ProjectSession,
 } from '../../../types/app';
 import { isImeEnterEvent } from '../../../utils/ime';
+import type { PreparedQueuedInput } from '../types/queuedInput';
+import {
+  cancelAttachmentUpload,
+  uploadAttachmentBatch,
+  type AttachmentUploadRecord,
+} from '../utils/attachmentUpload';
+import { isGeneralProject } from '../../app-shell/appShellSelection';
 import { useFileMentions } from './useFileMentions';
 import { type SlashCommand, useSlashCommands } from './useSlashCommands';
+import type { ChatModelSelection } from './useChatProviderState';
 
 type PendingViewSession = {
   sessionId: string | null;
@@ -49,19 +62,24 @@ type PendingViewSession = {
 };
 
 interface UseChatComposerStateArgs {
+  active?: boolean;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   currentSessionId: string | null;
   model: string;
+  modelSelection?: ChatModelSelection | null;
+  isModelSelectionReady?: boolean;
+  isPermissionModeReady?: boolean;
   permissionMode: PermissionMode | string;
   basePermissionMode?: PermissionMode | string;
   runMode?: string;
   cycleRunMode: () => void;
   isLoading: boolean;
   canAbortSession: boolean;
+  inputQueuePaused?: boolean;
+  enqueuePreparedInput?: (item: PreparedQueuedInput) => Promise<{ ok: boolean; error?: string }>;
   tokenBudget: Record<string, unknown> | null;
-  thinkingModeAvailability: ThinkingModeAvailability;
-  sendMessage: (message: unknown) => void;
+  sendMessage: (message: unknown) => boolean;
   subscribe?: (handler: (message: any) => void) => () => void;
   sendByCtrlEnter?: boolean;
   onSessionActive?: (sessionId?: string | null) => void;
@@ -70,7 +88,8 @@ interface UseChatComposerStateArgs {
     projectName: string,
     sessionId: string,
     optimisticTitle?: string,
-  ) => void;
+    inputId?: string,
+  ) => void | (() => void);
   onInputFocusChange?: (focused: boolean) => void;
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   onShowSettings?: () => void;
@@ -91,8 +110,19 @@ interface UseChatComposerStateArgs {
 }
 
 interface MentionableFile {
+  id?: string;
   name: string;
   path: string;
+  relativePath?: string;
+  kind?: 'file' | 'directory';
+  size?: number;
+  matches?: Array<{ field: string; start: number; end: number }>;
+}
+
+interface ComposerSelectedSkill {
+  slug: string;
+  name: string;
+  command?: string;
 }
 
 interface CommandExecutionResult {
@@ -117,8 +147,7 @@ const createFakeSubmitEvent = () => {
   return { preventDefault: () => undefined } as unknown as FormEvent<HTMLFormElement>;
 };
 
-const MAX_ATTACHMENT_SIZE_BYTES = 20 * 1024 * 1024;
-const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENTS = 500;
 export const MAX_ATTACHMENTS_ERROR_KEY = '__max_attachments__';
 
 type UploadedAttachmentFile = {
@@ -126,14 +155,41 @@ type UploadedAttachmentFile = {
   path: string;
   size?: number;
   mimeType?: string;
+  previewData?: string;
 };
 
-type QueuedBusySendSnapshot = {
-  input: string;
-  attachedImages: File[];
-  documentReferences: ContentReference[];
-  forceStart?: boolean;
+type UploadedAttachmentRef = {
+  uploadId: string;
+  attachmentIds?: string[];
 };
+
+type AttachmentUploadBatch = {
+  files: File[];
+  controller: AbortController;
+  uploadId?: string;
+  cancelled: boolean;
+  promise: Promise<void>;
+};
+
+type CompletedAttachmentUpload = {
+  uploadId: string;
+  attachmentId: string;
+  name: string;
+  relativePath: string;
+  bytes?: number;
+  mimeType?: string;
+  previewData?: string;
+};
+
+function readAttachmentPreview(file: File): Promise<string | undefined> {
+  if (!file.type.startsWith('image/')) return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : undefined);
+    reader.onerror = reader.onabort = () => resolve(undefined);
+    reader.readAsDataURL(file);
+  });
+}
 
 export function shouldCycleRunModeOnKeyDown(
   event: Pick<KeyboardEvent<HTMLTextAreaElement>, 'key' | 'shiftKey'>,
@@ -148,13 +204,31 @@ export function shouldCycleRunModeOnKeyDown(
   return event.key === 'Tab' && event.shiftKey && !showFileDropdown && !showCommandMenu;
 }
 
-function buildAttachmentPathNote(files: UploadedAttachmentFile[]): string {
-  if (!files.length) {
-    return '';
-  }
+export function shouldRoutePreparedInputThroughQueue(
+  queueTargetSessionId: string | null | undefined,
+): queueTargetSessionId is string {
+  return Boolean(queueTargetSessionId);
+}
 
-  const lines = files.map((file) => `- ${file.name}: ${file.path}`);
-  return `\n\n[Files attached by user and available for reading in the project:]\n${lines.join('\n')}`;
+export function resolvePreparedInputQueueTarget({
+  submitTargetSessionId,
+  currentSessionId,
+  pendingViewSessionId,
+  pendingSessionId,
+  requiresExistingQueueTarget,
+}: {
+  submitTargetSessionId: string | null | undefined;
+  currentSessionId: string | null | undefined;
+  pendingViewSessionId: string | null | undefined;
+  pendingSessionId: string | null | undefined;
+  requiresExistingQueueTarget: boolean;
+}): string | undefined {
+  const candidates = requiresExistingQueueTarget
+    ? [submitTargetSessionId, currentSessionId, pendingViewSessionId, pendingSessionId]
+    : [submitTargetSessionId];
+  return candidates.find(
+    (sessionId): sessionId is string => Boolean(sessionId) && !isTemporarySessionId(sessionId),
+  );
 }
 
 export type AttachmentAddResult = {
@@ -162,12 +236,31 @@ export type AttachmentAddResult = {
   droppedCount: number;
 };
 
+const fileIdentities = new WeakMap<File, string>();
+let nextFileIdentity = 0;
+function fileFingerprint(file: File): string {
+  // Distinct clipboard files may share name, size and lastModified.
+  let identity = fileIdentities.get(file);
+  if (!identity) {
+    identity = String(++nextFileIdentity);
+    fileIdentities.set(file, identity);
+  }
+  return identity;
+}
+
 export function addAttachmentFiles(
   currentFiles: File[],
   incomingFiles: File[],
   maxAttachments = MAX_ATTACHMENTS,
 ): AttachmentAddResult {
-  const mergedFiles = [...currentFiles, ...incomingFiles];
+  const seen = new Set(currentFiles.map(fileFingerprint));
+  const uniqueIncoming = incomingFiles.filter((file) => {
+    const key = fileFingerprint(file);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const mergedFiles = [...currentFiles, ...uniqueIncoming];
 
   return {
     files: mergedFiles.slice(0, maxAttachments),
@@ -176,18 +269,23 @@ export function addAttachmentFiles(
 }
 
 export function useChatComposerState({
+  active = true,
   selectedProject,
   selectedSession,
   currentSessionId,
   model,
+  modelSelection,
+  isModelSelectionReady = true,
+  isPermissionModeReady = true,
   permissionMode,
   basePermissionMode,
   runMode,
   cycleRunMode,
   isLoading,
   canAbortSession,
+  inputQueuePaused = false,
+  enqueuePreparedInput,
   tokenBudget,
-  thinkingModeAvailability,
   sendMessage,
   subscribe,
   sendByCtrlEnter,
@@ -212,9 +310,12 @@ export function useChatComposerState({
   setPendingPermissionRequests,
   referenceOnlyPrompt = 'Please answer based on the document selection I quoted.',
 }: UseChatComposerStateArgs) {
+  const { t } = useTranslation('chat');
   const draftStorageKey = selectedProject
     ? getDraftInputStorageKey(selectedProject.name, selectedSession?.id)
     : null;
+  const activeComposerRef = useRef({ active, draftStorageKey });
+  activeComposerRef.current = { active, draftStorageKey };
   const [input, setInput] = useState(() => {
     if (typeof window !== 'undefined' && draftStorageKey) {
       return safeLocalStorage.getItem(draftStorageKey) || '';
@@ -222,12 +323,17 @@ export function useChatComposerState({
     return '';
   });
   const [attachedImages, setAttachedImages] = useState<File[]>([]);
+  const attachedImagesRef = useRef<File[]>([]);
+  attachedImagesRef.current = attachedImages;
   const [documentReferences, setDocumentReferences] = useState<ContentReference[]>([]);
-  const [uploadingImages, setUploadingImages] = useState<Map<string, number>>(new Map());
-  const [imageErrors, setImageErrors] = useState<Map<string, string>>(new Map());
+  const documentReferencesRef = useRef<ContentReference[]>([]);
+  documentReferencesRef.current = documentReferences;
+  const [selectedSkills, setSelectedSkills] = useState<ComposerSelectedSkill[]>([]);
+  const selectedSkillsRef = useRef<ComposerSelectedSkill[]>([]);
+  selectedSkillsRef.current = selectedSkills;
+  const [uploadingImages, setUploadingImages] = useState<Map<File, number>>(new Map());
+  const [imageErrors, setImageErrors] = useState<Map<File | string, string>>(new Map());
   const [isTextareaExpanded, setIsTextareaExpanded] = useState(false);
-  const [isBusySendQueued, setIsBusySendQueued] = useState(false);
-  const [isBusySendConfirmed, setIsBusySendConfirmed] = useState(false);
   const [thinkingMode, setThinkingModeState] = useState<ThinkingModeId>('default');
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -238,44 +344,242 @@ export function useChatComposerState({
   >(null);
   const inputValueRef = useRef(input);
   const activeDraftStorageKeyRef = useRef(draftStorageKey);
-  const queuedBusySendRef = useRef(false);
-  const queuedBusySendConfirmedRef = useRef(false);
-  const queuedBusySendSnapshotRef = useRef<QueuedBusySendSnapshot | null>(null);
+  const queueAttemptsRef = useRef(new Map<string, { fingerprint: string; id: string }>());
+  const draftSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSessionGrantResolversRef = useRef(new Map<string, (result: PermissionGrantResult) => void>());
+  const activeAttachmentUploadsRef = useRef<AttachmentUploadBatch[]>([]);
+  const completedAttachmentUploadsRef = useRef<Map<File, CompletedAttachmentUpload>>(new Map());
+  const startedUploadKeysRef = useRef(new Set<string>());
+  // A cancelled upload can resolve after the user removes a file. Keep object-
+  // identity tombstones so that late promises can never resurrect it.
+  const removedAttachmentFilesRef = useRef(new WeakSet<File>());
+  const submitPendingRef = useRef(false);
+  const handleImageFilesRef = useRef<(files: File[]) => void>(() => undefined);
+  const lastDropKeyRef = useRef({ key: '', at: 0 });
 
-  const cancelBusySendQueue = useCallback(() => {
-    queuedBusySendRef.current = false;
-    queuedBusySendConfirmedRef.current = false;
-    queuedBusySendSnapshotRef.current = null;
-    setIsBusySendQueued(false);
-    setIsBusySendConfirmed(false);
+  const updateAttachmentUploadProgress = useCallback((
+    files: File[],
+    record: Pick<AttachmentUploadRecord, 'percent' | 'status' | 'errorMessage'>,
+  ) => {
+    if (record.status === 'created') return;
+    if (record.status === 'completed') {
+      setUploadingImages((previous) => {
+        const next = new Map(previous);
+        // Transport completion can precede attachment metadata. Only advertise
+        // readiness after metadata is available; late events cannot undo it.
+        files.forEach((file) => next.set(file, completedAttachmentUploadsRef.current.has(file) ? 100 : 99));
+        return next;
+      });
+      return;
+    }
+    const rawPercent = Number(record.percent);
+    const nextPercent = rawPercent >= 100
+      ? 99
+      : Math.max(0, Math.min(99, Number.isFinite(rawPercent) ? rawPercent : 0));
+    setUploadingImages((previous) => {
+      const next = new Map(previous);
+      files.forEach((file) => {
+        if (completedAttachmentUploadsRef.current.has(file)) {
+          next.set(file, 100);
+          return;
+        }
+        const current = next.get(file);
+        next.set(file, current === undefined ? nextPercent : Math.max(current, nextPercent));
+      });
+      return next;
+    });
+    if (record.status === 'failed' || record.status === 'expired' || record.status === 'cancelled') {
+      setImageErrors((previous) => {
+        const next = new Map(previous);
+        files.forEach((file) => next.set(
+          file,
+          record.errorMessage || `Upload ${record.status}`,
+        ));
+        return next;
+      });
+    }
   }, []);
 
-  const syncQueuedBusySendSnapshot = useCallback((updates: Partial<QueuedBusySendSnapshot> = {}) => {
-    if (!queuedBusySendRef.current) return;
-    const previous = queuedBusySendSnapshotRef.current;
-    queuedBusySendSnapshotRef.current = {
-      input: updates.input ?? previous?.input ?? inputValueRef.current,
-      attachedImages: updates.attachedImages ?? previous?.attachedImages ?? attachedImages,
-      documentReferences: updates.documentReferences ?? previous?.documentReferences ?? documentReferences,
-      ...(previous?.forceStart ? { forceStart: true } : {}),
-      ...(updates.forceStart ? { forceStart: true } : {}),
+  const cancelActiveAttachmentUpload = useCallback(async () => {
+    const batches = activeAttachmentUploadsRef.current.splice(0);
+    if (batches.length === 0) return;
+    await Promise.all(batches.map(async (batch) => {
+      if (batch.cancelled) return;
+      batch.cancelled = true;
+      if (batch.uploadId) {
+        await cancelAttachmentUpload(batch.uploadId).catch((error) => {
+          console.warn('Failed to cancel attachment upload cleanly:', error);
+        });
+      }
+      batch.controller.abort();
+    }));
+    const files = batches.flatMap((batch) => batch.files);
+    files.forEach((file) => startedUploadKeysRef.current.delete(fileFingerprint(file)));
+    setUploadingImages((previous) => {
+      const next = new Map(previous);
+      files.forEach((file) => next.delete(file));
+      return next;
+    });
+    setImageErrors((previous) => {
+      const next = new Map(previous);
+      files.forEach((file) => next.set(file, 'Upload cancelled'));
+      return next;
+    });
+  }, []);
+
+  const startAttachmentUploads = useCallback((files: File[]) => {
+    if (files.length === 0) return;
+
+    const projectKey = selectedProject?.fullPath || selectedProject?.path || '';
+    if (!projectKey) {
+      setImageErrors((previous) => {
+        const next = new Map(previous);
+        files.forEach((file) => next.set(file, 'Select a project before uploading files'));
+        return next;
+      });
+      return;
+    }
+
+    const filesToUpload = files.filter((file) => {
+      if (removedAttachmentFilesRef.current.has(file)) return false;
+      const key = fileFingerprint(file);
+      if (startedUploadKeysRef.current.has(key)) return false;
+      if (completedAttachmentUploadsRef.current.has(file)) return false;
+      return !activeAttachmentUploadsRef.current.some((batch) => (
+        !batch.cancelled && batch.files.includes(file)
+      ));
+    });
+    if (filesToUpload.length === 0) return;
+    filesToUpload.forEach((file) => startedUploadKeysRef.current.add(fileFingerprint(file)));
+
+    const controller = new AbortController();
+    const batch: AttachmentUploadBatch = {
+      files: filesToUpload,
+      controller,
+      cancelled: false,
+      promise: Promise.resolve(),
     };
-  }, [attachedImages, documentReferences]);
+    activeAttachmentUploadsRef.current.push(batch);
+
+    setUploadingImages((previous) => {
+      const next = new Map(previous);
+      filesToUpload.forEach((file) => {
+        if (!next.has(file)) next.set(file, 0);
+      });
+      return next;
+    });
+    setImageErrors((previous) => {
+      const next = new Map(previous);
+      filesToUpload.forEach((file) => next.delete(file));
+      return next;
+    });
+
+    batch.promise = (async () => {
+      try {
+        const result = await uploadAttachmentBatch({
+          projectKey,
+          files: filesToUpload,
+          signal: controller.signal,
+          onCreated: (uploadId) => {
+            batch.uploadId = uploadId;
+            if (batch.cancelled) {
+              void cancelAttachmentUpload(uploadId).catch((error) => {
+                console.warn('Failed to cancel attachment upload cleanly:', error);
+              });
+            }
+          },
+          onStatus: (record) => {
+            if (!batch.cancelled) {
+              updateAttachmentUploadProgress(filesToUpload, record);
+            }
+          },
+        });
+        if (batch.cancelled) return;
+
+        const attachments = Array.isArray(result.attachments) ? result.attachments : [];
+        for (const [index, file] of filesToUpload.entries()) {
+          if (
+            removedAttachmentFilesRef.current.has(file)
+            || !attachedImagesRef.current.includes(file)
+          ) {
+            continue;
+          }
+          // uploadAttachmentBatch returns metadata in manifest order.
+          const attachment = attachments[index];
+          if (!attachment) {
+            setImageErrors((previous) => {
+              const next = new Map(previous);
+              next.set(file, `Upload completed without attachment metadata: ${file.name}`);
+              return next;
+            });
+            continue;
+          }
+          const previewData = await readAttachmentPreview(file);
+          if (batch.cancelled || removedAttachmentFilesRef.current.has(file)
+            || !attachedImagesRef.current.includes(file)) continue;
+          completedAttachmentUploadsRef.current.set(file, {
+            uploadId: result.uploadId,
+            attachmentId: attachment.attachmentId,
+            name: attachment.name || file.name,
+            relativePath: attachment.relativePath || attachment.name || file.name,
+            bytes: attachment.bytes,
+            mimeType: attachment.mimeType,
+            previewData,
+          });
+        }
+      } catch (error) {
+        const wasCancelled = batch.cancelled
+          || controller.signal.aborted
+          || (error instanceof DOMException && error.name === 'AbortError');
+        if (wasCancelled) return;
+        const message = error instanceof Error ? error.message : 'Unknown error';
+        console.error('Attachment upload failed:', error);
+        setImageErrors((previous) => {
+          const next = new Map(previous);
+          filesToUpload.forEach((file) => next.set(file, message));
+          return next;
+        });
+      } finally {
+        activeAttachmentUploadsRef.current = activeAttachmentUploadsRef.current.filter((item) => item !== batch);
+        setUploadingImages((previous) => {
+          const next = new Map(previous);
+          const stillUploading = new Set(
+            activeAttachmentUploadsRef.current.flatMap((item) => item.files),
+          );
+          filesToUpload.forEach((file) => {
+            if (stillUploading.has(file)) return;
+            if (
+              completedAttachmentUploadsRef.current.has(file)
+              && attachedImagesRef.current.includes(file)
+              && !removedAttachmentFilesRef.current.has(file)
+            ) {
+              next.set(file, 100);
+            } else {
+              next.delete(file);
+              startedUploadKeysRef.current.delete(fileFingerprint(file));
+            }
+          });
+          return next;
+        });
+      }
+    })();
+  }, [selectedProject, updateAttachmentUploadProgress]);
 
   useEffect(() => {
     const handleAddDocumentReference = (event: Event) => {
+      const owner = activeComposerRef.current;
+      if (!owner.active || !owner.draftStorageKey) return;
       const detail = (event as CustomEvent).detail;
       const reference = normalizeContentReference(detail);
       if (!reference) return;
       setDocumentReferences((previous) => {
         if (previous.some((item) => item.id === reference.id)) return previous;
-        const next = [...previous, reference];
-        syncQueuedBusySendSnapshot({ documentReferences: next });
-        return next;
+        return [...previous, reference];
       });
       requestAnimationFrame(() => {
-        textareaRef.current?.focus();
+        if (activeComposerRef.current.active && activeComposerRef.current.draftStorageKey === owner.draftStorageKey) {
+          textareaRef.current?.focus();
+        }
       });
     };
 
@@ -283,7 +587,7 @@ export function useChatComposerState({
     return () => {
       window.removeEventListener('pilotdeck:add-chat-reference', handleAddDocumentReference);
     };
-  }, [syncQueuedBusySendSnapshot]);
+  }, []);
 
   useEffect(() => {
     if (!subscribe) {
@@ -504,7 +808,7 @@ export function useChatComposerState({
         case 'switchProject': {
           // The server validates that an arg was supplied; project lookup
           // happens here because the client already holds the projects list.
-          // window.switchProject is registered by AppShellV2 and returns
+          // window.switchProject is registered by AppShell and returns
           // false when no project matches, letting us surface a helpful
           // "not found" message in chat without leaving the page.
           if (data.error) {
@@ -556,7 +860,7 @@ export function useChatComposerState({
           content: 'Command execution cancelled',
           timestamp: Date.now(),
         });
-        return;
+        return false;
       }
     }
 
@@ -578,6 +882,7 @@ export function useChatComposerState({
         handleSubmitRef.current(createFakeSubmitEvent());
       }
     }, 0);
+    return true;
   }, [addMessage]);
 
   const executeCommand = useCallback(
@@ -633,8 +938,10 @@ export function useChatComposerState({
           setInput('');
           inputValueRef.current = '';
         } else if (result.type === 'custom') {
-          await handleCustomCommand(result);
+          const willSubmit = await handleCustomCommand(result);
+          if (!willSubmit) return undefined;
         }
+        return result;
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Unknown error';
         console.error('Error executing command:', error);
@@ -643,6 +950,7 @@ export function useChatComposerState({
           content: `Error executing command: ${message}`,
           timestamp: Date.now(),
         });
+        return undefined;
       }
     },
     [
@@ -663,6 +971,9 @@ export function useChatComposerState({
     filteredCommands,
     frequentCommands,
     commandQuery,
+    selectedCommands,
+    removeSelectedCommand,
+    clearSelectedCommands,
     showCommandMenu,
     selectedCommandIndex,
     resetCommandMenuState,
@@ -678,22 +989,75 @@ export function useChatComposerState({
     textareaRef,
     inputValueRef,
   });
+  const selectedCommandsRef = useRef<SlashCommand[]>([]);
+  selectedCommandsRef.current = selectedCommands;
+
+  useEffect(() => {
+    clearSelectedCommands();
+  }, [clearSelectedCommands, draftStorageKey]);
 
   const {
     showFileDropdown,
+    mentionQuery: fileMentionQuery,
     filteredFiles,
     selectedFileIndex,
+    isLoadingFiles,
+    fileListError,
+    hasMoreFiles,
+    loadMoreFiles,
+    selectedFileMentions,
+    removeFileMention,
+    clearFileMentions,
     renderInputWithMentions,
     selectFile,
     setCursorPosition,
     handleFileMentionsKeyDown,
   } = useFileMentions({
     selectedProject,
+    active,
+    enabled: Boolean(selectedProject && (!isGeneralProject(selectedProject)
+      || (selectedSession?.id.startsWith('cron:') && selectedProject.fileOperationsKey?.startsWith('cron-task:') && selectedProject.workspaceCwd))
+      && selectedProject.capabilities?.projectFileMentions !== false),
     mentionScopeKey: draftStorageKey,
     input,
     setInput,
     textareaRef,
   });
+  const selectedFileMentionsRef = useRef<MentionableFile[]>([]);
+  selectedFileMentionsRef.current = selectedFileMentions;
+
+  const selectSkill = useCallback((skill: ComposerSelectedSkill) => {
+    setSelectedSkills((previous) => (
+      previous.some((item) => item.slug === skill.slug && item.command === skill.command)
+        ? previous
+        : [...previous, skill]
+    ));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
+  const removeSkill = useCallback((slug: string, command?: string) => {
+    setSelectedSkills((previous) => previous.filter(
+      (skill) => skill.slug !== slug || skill.command !== command,
+    ));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, []);
+
+  const clearSelectedSkills = useCallback(() => {
+    setSelectedSkills([]);
+  }, []);
+
+  useEffect(() => {
+    setSelectedSkills([]);
+  }, [draftStorageKey]);
+
+  const skillConversation = useSkillConversation();
+  useEffect(() => {
+    const request = skillConversation.request;
+    const projectPath = selectedProject?.fullPath || selectedProject?.path;
+    if (!request || request.projectPath !== projectPath || selectedSession || currentSessionId) return;
+    selectSkill(request.skill);
+    skillConversation.consume(request.id);
+  }, [skillConversation, selectedProject, selectedSession, currentSessionId, selectSkill, draftStorageKey]);
 
   const syncInputOverlayScroll = useCallback((target: HTMLTextAreaElement) => {
     if (!inputHighlightRef.current || !target) {
@@ -711,13 +1075,7 @@ export function useChatComposerState({
           return false;
         }
 
-        if (typeof file.size !== 'number' || file.size > MAX_ATTACHMENT_SIZE_BYTES) {
-          const fileName = file.name || 'Unknown file';
-          setImageErrors((previous) => {
-            const next = new Map(previous);
-            next.set(fileName, 'File too large (max 20MB)');
-            return next;
-          });
+        if (typeof file.size !== 'number' || file.size < 0) {
           return false;
         }
 
@@ -735,21 +1093,34 @@ export function useChatComposerState({
       return next;
     });
 
-    if (validFiles.length > 0) {
-      setAttachedImages((previous) => {
-        const result = addAttachmentFiles(previous, validFiles);
-        if (result.droppedCount > 0) {
-          setImageErrors((previousErrors) => {
-            const next = new Map(previousErrors);
-            next.set(MAX_ATTACHMENTS_ERROR_KEY, `Only the first ${MAX_ATTACHMENTS} attachments were added; ${result.droppedCount} file${result.droppedCount === 1 ? '' : 's'} skipped.`);
-            return next;
-          });
-        }
-        syncQueuedBusySendSnapshot({ attachedImages: result.files });
-        return result.files;
+    if (validFiles.length === 0) return;
+
+    const dropKey = validFiles.map(fileFingerprint).sort().join('|');
+    const now = Date.now();
+    if (dropKey && dropKey === lastDropKeyRef.current.key && now - lastDropKeyRef.current.at < 2000) {
+      return;
+    }
+    lastDropKeyRef.current = { key: dropKey, at: now };
+
+    const previous = attachedImagesRef.current;
+    const result = addAttachmentFiles(previous, validFiles);
+    const addedFiles = result.files.filter((file) => !previous.includes(file));
+    addedFiles.forEach((file) => removedAttachmentFilesRef.current.delete(file));
+    attachedImagesRef.current = result.files;
+
+    if (result.droppedCount > 0) {
+      setImageErrors((previousErrors) => {
+        const next = new Map(previousErrors);
+        next.set(MAX_ATTACHMENTS_ERROR_KEY, `Only the first ${MAX_ATTACHMENTS} attachments were added; ${result.droppedCount} file${result.droppedCount === 1 ? '' : 's'} skipped.`);
+        return next;
       });
     }
-  }, []);
+    if (addedFiles.length === 0) return;
+
+    setAttachedImages(result.files);
+    startAttachmentUploads(addedFiles);
+  }, [startAttachmentUploads]);
+  handleImageFilesRef.current = handleImageFiles;
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -782,82 +1153,43 @@ export function useChatComposerState({
     [handleImageFiles],
   );
 
+  const onDropFiles = useCallback((files: File[]) => {
+    handleImageFilesRef.current(files);
+  }, []);
+
   const { getRootProps, getInputProps, isDragActive, open } = useDropzone({
-    maxSize: MAX_ATTACHMENT_SIZE_BYTES,
     multiple: true,
-    onDrop: handleImageFiles,
+    onDrop: onDropFiles,
     noClick: true,
     noKeyboard: true,
+    preventDropOnDocument: false,
+    noDragEventsBubbling: true,
   });
 
-  const handleSubmit = useCallback(
+  const performSubmit = useCallback(
     async (
       event: FormEvent<HTMLFormElement> | MouseEvent | TouchEvent | KeyboardEvent<HTMLTextAreaElement>,
     ) => {
       event.preventDefault();
-      const queuedSnapshot = queuedBusySendSnapshotRef.current;
-      const currentInput = queuedSnapshot?.input ?? inputValueRef.current;
-      const submitAttachedImages = queuedSnapshot?.attachedImages ?? attachedImages;
-      const submitDocumentReferences = queuedSnapshot?.documentReferences ?? documentReferences;
+      const submitCommand = getSubmittedCommand(inputValueRef.current, selectedCommands, slashCommands);
+      if (!isPermissionModeReady) return;
+      if (!isModelSelectionReady && (skipSlashDetectionOnceRef.current || !isModelIndependentCommand(submitCommand))) return;
+      const submittedModelSelection = modelSelection ? { ...modelSelection } : undefined;
+      const currentInput = inputValueRef.current;
+      const submitAttachedImages = attachedImages;
+      let submittedAttachmentFiles = submitAttachedImages;
+      const submitDocumentReferences = documentReferences;
+      const submitFileMentions = selectedFileMentions;
+      const submitSkills = selectedSkills;
+      const submitCommands = selectedCommands;
       const hasDocumentReferences = submitDocumentReferences.length > 0;
       const hasAttachments = submitAttachedImages.length > 0 || hasDocumentReferences;
-      if ((!currentInput.trim() && !hasAttachments) || !selectedProject) {
+      const hasProjectMentions = submitFileMentions.length > 0;
+      const hasSelectedSkills = submitSkills.length > 0;
+      const hasSelectedCommands = submitCommands.length > 0;
+      if ((!currentInput.trim() && !hasAttachments && !hasProjectMentions && !hasSelectedSkills && !hasSelectedCommands) || !selectedProject) {
         return;
       }
-
-      if (isLoading && !isBusySendQueued) {
-        queuedBusySendRef.current = true;
-        queuedBusySendConfirmedRef.current = false;
-        queuedBusySendSnapshotRef.current = {
-          input: currentInput,
-          attachedImages: [...attachedImages],
-          documentReferences: [...documentReferences],
-        };
-        setIsBusySendQueued(true);
-        setIsBusySendConfirmed(false);
-        return;
-      }
-
-      if (isLoading && isBusySendQueued) {
-        queuedBusySendSnapshotRef.current = {
-          input: currentInput,
-          attachedImages: submitAttachedImages,
-          documentReferences: submitDocumentReferences,
-        };
-
-        const pendingSessionId = typeof window !== 'undefined' ? sessionStorage.getItem('pendingSessionId') : null;
-        const targetSessionId = [
-          currentSessionId,
-          pendingViewSessionRef.current?.sessionId || null,
-          pendingSessionId,
-          selectedSession?.id || null,
-        ].find((sessionId) => Boolean(sessionId) && !isTemporarySessionId(sessionId));
-
-        if (!canAbortSession || !targetSessionId) {
-          return;
-        }
-
-        queuedBusySendSnapshotRef.current = {
-          ...queuedBusySendSnapshotRef.current,
-          forceStart: true,
-        };
-        queuedBusySendConfirmedRef.current = true;
-        setIsBusySendConfirmed(true);
-        sendMessage({
-          type: 'abort-session',
-          sessionId: targetSessionId,
-          provider: 'pilotdeck',
-        });
-        setCanAbortSession(false);
-        setIsAborting(true);
-        return;
-      }
-
-      queuedBusySendRef.current = false;
-      queuedBusySendConfirmedRef.current = false;
-      queuedBusySendSnapshotRef.current = null;
-      setIsBusySendQueued(false);
-      setIsBusySendConfirmed(false);
 
       // Intercept slash commands: if input starts with /commandName, execute as command with args.
       // Skip when handleCustomCommand just pushed a passthrough back into the
@@ -866,15 +1198,52 @@ export function useChatComposerState({
       const trimmedInput = currentInput.trim();
       if (skipSlashDetectionOnceRef.current) {
         skipSlashDetectionOnceRef.current = false;
+      } else if (submitCommands.length === 1) {
+        const selectedCommand = submitCommands[0];
+        const commandInput = `${selectedCommand.name}${trimmedInput ? ` ${trimmedInput}` : ''}`;
+        const commandResult = await executeCommand(selectedCommand, commandInput);
+        if (!commandResult) return;
+        if (commandResult?.type === 'custom') {
+          clearSelectedCommands();
+          return;
+        }
+        setInput('');
+        inputValueRef.current = '';
+        setAttachedImages([]);
+        setDocumentReferences([]);
+        clearFileMentions();
+        clearSelectedSkills();
+        clearSelectedCommands();
+        completedAttachmentUploadsRef.current.clear();
+    startedUploadKeysRef.current.clear();
+        void cancelActiveAttachmentUpload();
+        setUploadingImages(new Map());
+        setImageErrors(new Map());
+        resetCommandMenuState();
+        setIsTextareaExpanded(false);
+        if (textareaRef.current) {
+          textareaRef.current.style.height = 'auto';
+        }
+        return;
       } else if (trimmedInput.startsWith('/')) {
-        const commandName = trimmedInput.match(/^(\S+)/)?.[1] ?? trimmedInput;
-        const matchedCommand = slashCommands.find((cmd: SlashCommand) => cmd.name === commandName);
+        const matchedCommand = submitCommand;
         if (matchedCommand) {
-          executeCommand(matchedCommand, trimmedInput);
+          const commandResult = await executeCommand(matchedCommand, trimmedInput);
+          if (!commandResult) return;
+          if (commandResult?.type === 'custom') {
+            clearSelectedCommands();
+            return;
+          }
           setInput('');
           inputValueRef.current = '';
           setAttachedImages([]);
           setDocumentReferences([]);
+          clearFileMentions();
+          clearSelectedSkills();
+          clearSelectedCommands();
+          completedAttachmentUploadsRef.current.clear();
+    startedUploadKeysRef.current.clear();
+          void cancelActiveAttachmentUpload();
           setUploadingImages(new Map());
           setImageErrors(new Map());
           resetCommandMenuState();
@@ -886,9 +1255,35 @@ export function useChatComposerState({
         }
       }
 
+      // Custom commands can expand and re-enter this handler. They still need
+      // a usable model before entering the normal/queued submission path.
+      if (!isModelSelectionReady || !isPermissionModeReady) return;
       const userVisibleInput = currentInput.trim()
-        || (hasDocumentReferences ? referenceOnlyPrompt : 'Please review the attached file(s).');
+        || (hasDocumentReferences
+          ? referenceOnlyPrompt
+          : hasProjectMentions
+            ? t('input.projectOnlyPrompt', { defaultValue: 'Please review the selected project content.' })
+              : hasSelectedSkills
+                ? t('input.skillOnlyPrompt', { defaultValue: 'Please use the selected skills to complete the task.' })
+                : t('input.attachmentOnlyPrompt', { defaultValue: 'Please review the attached file(s).' }));
       let messageContent = userVisibleInput;
+      if (hasSelectedSkills) {
+        const skillCommands = submitSkills
+          .map((skill) => {
+            const command = skill.command || skill.slug;
+            return command.startsWith('/') ? command : `/${command}`;
+          })
+          .join('\n');
+        messageContent = `${skillCommands}\n\n${messageContent}`;
+      }
+      if (hasProjectMentions) {
+        const projectContext = submitFileMentions
+          .map((mention) => `- [${mention.kind === 'directory'
+            ? t('input.contextFolder', { defaultValue: 'Folder' })
+            : t('input.contextFile', { defaultValue: 'File' })}] ${mention.path}`)
+          .join('\n');
+        messageContent = `${messageContent}\n\n${t('input.projectContextTitle', { defaultValue: 'Referenced project content:' })}\n${projectContext}`;
+      }
 
       // Pin the target session before any await so attachment upload cannot
       // race with a sidebar session switch and leak the optimistic bubble.
@@ -900,79 +1295,255 @@ export function useChatComposerState({
         selectedSession?.id ||
         (canResumeCurrentSession ? currentSessionId : null);
       const submitSelectedSession = selectedSession;
+      const pendingSessionId = typeof window !== 'undefined' ? sessionStorage.getItem('pendingSessionId') : null;
+      const requiresExistingQueueTarget = isLoading || inputQueuePaused;
+      const queueTargetSessionId = resolvePreparedInputQueueTarget({
+        submitTargetSessionId,
+        currentSessionId,
+        pendingViewSessionId: pendingViewSessionRef.current?.sessionId || null,
+        pendingSessionId,
+        requiresExistingQueueTarget,
+      });
+      if (requiresExistingQueueTarget && !queueTargetSessionId) {
+        addMessage({
+          type: 'error',
+          content: 'Please wait for the current session to finish starting, then queue this message again.',
+          timestamp: new Date(),
+        }, submitTargetSessionId);
+        return;
+      }
       if (!submitTargetSessionId || isTemporarySessionId(submitTargetSessionId)) {
         pendingNewSessionThinkingModeRef.current = thinkingMode;
       }
 
-      // Optimistic sidebar refresh — fire BEFORE the attachment upload so
-      // the sidebar reorders/spawns the row the instant the user clicks
-      // send, not after the network round-trip. We resolve a stable
-      // session id here (real id when resuming; otherwise a temporary
-      // `new-session-*` placeholder that will be replaced by
-      // `preserveLoadedSessions` once the server's `projects_updated`
-      // arrives with the real id).
+      // Resolve the stable id up front, but do not expose the optimistic row
+      // until attachment preparation and the actual dispatch path succeed.
+      // Otherwise a failed upload leaves a permanent `new-session-*` row in
+      // the sidebar because no session lifecycle event exists to remove it.
       const optimisticSessionId =
         submitTargetSessionId || createTemporarySessionId();
-      if (selectedProject?.name) {
-        onSessionActivityBump?.(
+      const bumpSessionActivity = (inputId: string) => {
+        if (!selectedProject?.name) return;
+        return onSessionActivityBump?.(
           selectedProject.name,
           optimisticSessionId,
           userVisibleInput,
+          inputId,
         );
-      }
+      };
 
       let uploadedImages: unknown[] = [];
       let uploadedFiles: UploadedAttachmentFile[] = [];
+      let uploadedAttachmentRefs: UploadedAttachmentRef[] = [];
       if (submitAttachedImages.length > 0) {
-        const formData = new FormData();
-        submitAttachedImages.forEach((file) => {
-          formData.append('attachments', file);
+        submittedAttachmentFiles = submitAttachedImages.filter(file =>
+          attachedImagesRef.current.includes(file) && !removedAttachmentFilesRef.current.has(file));
+        if (submittedAttachmentFiles.some(file => !completedAttachmentUploadsRef.current.has(file))) return;
+        const refsByUploadId = new Map<string, string[]>();
+        uploadedFiles = submittedAttachmentFiles.flatMap((file) => {
+          const completed = completedAttachmentUploadsRef.current.get(file);
+          if (!completed) return [];
+          const attachmentIds = refsByUploadId.get(completed.uploadId) ?? [];
+          attachmentIds.push(completed.attachmentId);
+          refsByUploadId.set(completed.uploadId, attachmentIds);
+          return [{
+            kind: 'file' as const,
+            name: completed.name,
+            path: completed.relativePath,
+            size: completed.bytes,
+            mimeType: completed.mimeType,
+            uploadId: completed.uploadId,
+            attachmentId: completed.attachmentId,
+            previewData: completed.previewData,
+          }];
         });
+        uploadedAttachmentRefs = [...refsByUploadId.entries()].map(([uploadId, attachmentIds]) => ({
+          uploadId,
+          attachmentIds,
+        }));
+        uploadedFiles.forEach(rememberUploadedPreview);
+      }
 
-        try {
-          const response = await authenticatedFetch(`/api/projects/${encodeURIComponent(selectedProject.name)}/upload-attachments`, {
-            method: 'POST',
-            headers: {},
-            body: formData,
-          });
-
-          if (!response.ok) {
-            throw new Error('Failed to upload attachments');
-          }
-
-          const result = await response.json();
-          uploadedImages = Array.isArray(result.images) ? result.images : [];
-          uploadedFiles = Array.isArray(result.files) ? result.files : [];
-        } catch (error) {
-          const message = error instanceof Error ? error.message : 'Unknown error';
-          console.error('Attachment upload failed:', error);
-          addMessage({
-            type: 'error',
-            content: `Failed to upload attachments: ${message}`,
-            timestamp: new Date(),
-          }, submitTargetSessionId);
-          return;
-        }
+      if (
+        !currentInput.trim()
+        && submittedAttachmentFiles.length === 0
+        && !hasDocumentReferences
+        && !hasProjectMentions
+        && !hasSelectedSkills
+        && !hasSelectedCommands
+      ) {
+        return;
       }
 
       const referenceImages = submitDocumentReferences
         .map(contentReferenceImage)
         .filter((image): image is NonNullable<typeof image> => Boolean(image));
       uploadedImages = [...uploadedImages, ...referenceImages];
+      const projectMentionAttachments = submitFileMentions
+        .filter((mention) => mention.kind === 'file')
+        .map((mention) => projectMentionToAttachment(
+          mention,
+          selectedProject.workspaceCwd || selectedProject.fullPath || selectedProject.path || '',
+        ));
       const documentReferenceAttachments = submitDocumentReferences.map(contentReferenceToAttachment);
-      messageContent = `${messageContent}${buildAttachmentPathNote(uploadedFiles)}${formatContentReferencePromptBlock(submitDocumentReferences)}`;
+      const turnAttachments = [...projectMentionAttachments, ...documentReferenceAttachments];
+      messageContent = `${messageContent}${formatContentReferencePromptBlock(submitDocumentReferences)}`;
 
       const effectiveSessionId = submitTargetSessionId;
-      const sessionToActivate = effectiveSessionId || optimisticSessionId;
+      let runId = createUserTurnRunId();
+      const toolsSettings = getPilotDeckSettings();
+      const sessionSummary = getNotificationSessionSummary(submitSelectedSession, userVisibleInput);
+      const resolvedProjectPath = getSelectedProjectPath(selectedProject);
+
+      const clearSubmittedComposerState = () => {
+        if (inputValueRef.current === currentInput) {
+          setInput('');
+          inputValueRef.current = '';
+          resetCommandMenuState();
+          setIsTextareaExpanded(false);
+          if (textareaRef.current) textareaRef.current.style.height = 'auto';
+          if (activeDraftStorageKeyRef.current) {
+            safeLocalStorage.removeItem(activeDraftStorageKeyRef.current);
+          }
+        }
+        setAttachedImages((previous) => previous.filter((file) => !submittedAttachmentFiles.includes(file)));
+        if (documentReferencesRef.current === submitDocumentReferences) setDocumentReferences([]);
+        if (selectedFileMentionsRef.current === submitFileMentions) clearFileMentions();
+        if (selectedSkillsRef.current === submitSkills) clearSelectedSkills();
+        if (selectedCommandsRef.current === submitCommands) clearSelectedCommands();
+        submittedAttachmentFiles.forEach((file) => {
+          completedAttachmentUploadsRef.current.delete(file);
+          startedUploadKeysRef.current.delete(fileFingerprint(file));
+        });
+        setUploadingImages((previous) => {
+          const next = new Map(previous);
+          submittedAttachmentFiles.forEach((file) => next.delete(file));
+          return next;
+        });
+        setImageErrors((previous) => {
+          const next = new Map(previous);
+          submittedAttachmentFiles.forEach((file) => next.delete(file));
+          return next;
+        });
+      };
+
+      // Existing sessions always enter through the server-owned queue. The
+      // server atomically decides whether to dispatch now or retain the item,
+      // avoiding upload/session-busy races while preserving the richer PR payload.
+      if (shouldRoutePreparedInputThroughQueue(queueTargetSessionId)) {
+        // A missing acknowledgment is not a rejection. Retry the same draft
+        // with its original identity, including after a page reload.
+        const attemptKey = `${getDraftInputStorageKey(selectedProject.name, queueTargetSessionId)}:queue-attempt`;
+        const fingerprint = JSON.stringify({
+          command: messageContent, uploadedAttachmentRefs, turnAttachments,
+          modelSelection: submittedModelSelection, model, runMode,
+          permissionMode, basePermissionMode, thinkingMode,
+        });
+        let previousAttempt = queueAttemptsRef.current.get(attemptKey);
+        if (!previousAttempt) {
+          try { previousAttempt = JSON.parse(safeLocalStorage.getItem(attemptKey) || 'null'); }
+          catch { /* A stale/corrupt draft receipt must not prevent sending. */ }
+        }
+        if (previousAttempt?.fingerprint === fingerprint && typeof previousAttempt.id === 'string') {
+          runId = previousAttempt.id;
+        }
+        const attempt = { fingerprint, id: runId };
+        queueAttemptsRef.current.set(attemptKey, attempt);
+        safeLocalStorage.setItem(attemptKey, JSON.stringify(attempt));
+        const rollbackActivity = bumpSessionActivity(runId);
+        let result: { ok: boolean; error?: string };
+        try {
+          result = await enqueuePreparedInput?.({
+            id: runId,
+            runId,
+            command: messageContent,
+            displayText: userVisibleInput,
+            createdAt: new Date().toISOString(),
+            options: {
+              sessionId: queueTargetSessionId,
+              projectPath: resolvedProjectPath,
+              cwd: resolvedProjectPath,
+              ...(selectedProject.workspaceCwd
+                ? { workspaceCwd: selectedProject.workspaceCwd }
+                : {}),
+              runMode,
+              permissionMode,
+              basePermissionMode,
+              model,
+              thinking: thinkingModeToConfig(thinkingMode),
+              sessionSummary,
+              toolsSettings,
+              userVisibleInput,
+              images: uploadedImages,
+              attachments: turnAttachments,
+              displayAttachments: [...uploadedFiles, ...turnAttachments].map(attachmentDisplayMetadata),
+              uploadedAttachments: uploadedAttachmentRefs,
+              modelSelection: submittedModelSelection,
+            },
+          }) ?? { ok: false, error: 'Message queue is unavailable.' };
+        } catch (error) {
+          result = { ok: false, error: error instanceof Error ? error.message : 'Failed to queue this message.' };
+        }
+        if (!result.ok) {
+          if (typeof rollbackActivity === 'function') rollbackActivity();
+          addMessage({
+            type: 'error',
+            content: result.error || 'Failed to queue this message.',
+            timestamp: new Date(),
+          }, queueTargetSessionId);
+          return;
+        }
+        queueAttemptsRef.current.delete(attemptKey);
+        safeLocalStorage.removeItem(attemptKey);
+        clearSubmittedComposerState();
+        return;
+      }
 
       const userMessage: ChatMessage = {
         type: 'user',
         content: userVisibleInput,
         images: uploadedImages as any,
-        attachments: [...uploadedFiles, ...documentReferenceAttachments] as any,
+        attachments: [...uploadedFiles, ...turnAttachments] as any,
+        runId,
         timestamp: new Date(),
       };
 
+      // A new-session command is not safe to replay automatically: without a
+      // server acknowledgement, reconnecting could execute it twice. Dispatch
+      // first and only expose optimistic session state after the WebSocket has
+      // accepted the frame locally.
+      const startedSessionId = startSessionCommand({
+        sendMessage,
+        selectedProject,
+        command: messageContent,
+        runId,
+        userVisibleInput,
+        sessionId: effectiveSessionId,
+        temporarySessionId: optimisticSessionId,
+        runMode,
+        permissionMode,
+        basePermissionMode,
+        model,
+        thinking: thinkingModeToConfig(thinkingMode),
+        sessionSummary,
+        toolsSettings,
+        modelSelection: submittedModelSelection,
+        images: uploadedImages,
+        attachments: turnAttachments,
+        uploadedAttachments: uploadedAttachmentRefs,
+        displayAttachments: [...uploadedFiles, ...turnAttachments].map(attachmentDisplayMetadata),
+      });
+
+      if (!startedSessionId) {
+        addMessage({
+          type: 'error',
+          content: 'Connection lost before the message could be sent. Reconnect and try again.',
+          timestamp: new Date(),
+        }, submitTargetSessionId);
+        return;
+      }
+
+      bumpSessionActivity(runId);
       addMessage(userMessage, submitTargetSessionId);
       setIsLoading(true); // Processing banner starts
       setCanAbortSession(true);
@@ -983,7 +1554,7 @@ export function useChatComposerState({
       });
 
       setIsUserScrolledUp(false);
-      setTimeout(() => scrollToBottom(), 100);
+      scrollToBottom();
 
       if (!effectiveSessionId && !submitSelectedSession?.id) {
         if (typeof window !== 'undefined') {
@@ -992,82 +1563,32 @@ export function useChatComposerState({
         }
         pendingViewSessionRef.current = { sessionId: null, startedAt: Date.now() };
       }
-      onSessionActive?.(sessionToActivate);
+      onSessionActive?.(startedSessionId);
       if (effectiveSessionId && !isTemporarySessionId(effectiveSessionId)) {
         onSessionProcessing?.(effectiveSessionId);
       }
 
-      // PilotDeck-only: a single localStorage entry (`pilotdeck-settings`)
-      // tracks tool consent + skip-permissions for every chat. The legacy
-      // per-provider keys (`cursor-tools-settings`, `codex-settings`,
-      // `gemini-settings`) are no longer read or written.
-      const getToolsSettings = () => {
-        try {
-          const savedSettings = safeLocalStorage.getItem('pilotdeck-settings');
-          if (savedSettings) {
-            return JSON.parse(savedSettings);
-          }
-        } catch (error) {
-          console.error('Error loading tools settings:', error);
-        }
-
-        return {
-          allowedTools: [],
-          disallowedTools: [],
-          skipPermissions: false,
-        };
-      };
-
-      const toolsSettings = getToolsSettings();
-      const sessionSummary = getNotificationSessionSummary(submitSelectedSession, userVisibleInput);
-      const effectiveThinkingMode = getEffectiveThinkingMode(thinkingMode, thinkingModeAvailability);
-
-      startSessionCommand({
-        sendMessage,
-        selectedProject,
-        command: messageContent,
-        userVisibleInput,
-        sessionId: effectiveSessionId,
-        temporarySessionId: sessionToActivate,
-        toolsSettings,
-        runMode,
-        permissionMode,
-        basePermissionMode,
-        model,
-        thinking: thinkingModeToConfig(effectiveThinkingMode),
-        sessionSummary,
-        images: uploadedImages,
-        attachments: [...uploadedFiles, ...documentReferenceAttachments],
-        forceStart: queuedSnapshot?.forceStart === true,
-      });
-
-      setInput('');
-      inputValueRef.current = '';
-      resetCommandMenuState();
-      setAttachedImages([]);
-      setDocumentReferences([]);
-      setUploadingImages(new Map());
-      setImageErrors(new Map());
-      setIsTextareaExpanded(false);
-
-      if (textareaRef.current) {
-        textareaRef.current.style.height = 'auto';
-      }
-
-      if (activeDraftStorageKeyRef.current) {
-        safeLocalStorage.removeItem(activeDraftStorageKeyRef.current);
-      }
+      clearSubmittedComposerState();
     },
     [
       selectedSession,
       attachedImages,
       documentReferences,
+      selectedFileMentions,
+      clearFileMentions,
+      selectedSkills,
+      clearSelectedSkills,
+      selectedCommands,
+      clearSelectedCommands,
       model,
+      modelSelection,
+      isModelSelectionReady,
+      isPermissionModeReady,
       currentSessionId,
       executeCommand,
       isLoading,
-      isBusySendQueued,
-      canAbortSession,
+      inputQueuePaused,
+      enqueuePreparedInput,
       onSessionActive,
       onSessionActivityBump,
       onSessionProcessing,
@@ -1080,18 +1601,31 @@ export function useChatComposerState({
       selectedProject,
       sendMessage,
       setCanAbortSession,
-      setIsAborting,
       addMessage,
       setClaudeStatus,
-      setPilotDeckStatus,
       setIsLoading,
       setIsUserScrolledUp,
       slashCommands,
       thinkingMode,
-      thinkingModeAvailability,
       referenceOnlyPrompt,
+      cancelActiveAttachmentUpload,
+      t,
     ],
   );
+
+  const handleSubmit = useCallback(async (event: Parameters<typeof performSubmit>[0]) => {
+    event.preventDefault();
+    // Both entry points reject unready attachments; completion never sends a
+    // hidden pending draft. Keep the lock through the actual queue dispatch.
+    if (submitPendingRef.current
+      || attachedImagesRef.current.some(file => !completedAttachmentUploadsRef.current.has(file))) return;
+    submitPendingRef.current = true;
+    try {
+      await performSubmit(event);
+    } finally {
+      submitPendingRef.current = false;
+    }
+  }, [performSubmit]);
 
   useEffect(() => {
     handleSubmitRef.current = handleSubmit;
@@ -1101,31 +1635,44 @@ export function useChatComposerState({
     inputValueRef.current = input;
   }, [input]);
 
-  useEffect(() => {
-    if (!isLoading) {
-      if (queuedBusySendRef.current && handleSubmitRef.current) {
-        handleSubmitRef.current(createFakeSubmitEvent());
-      } else {
-        queuedBusySendRef.current = false;
-        queuedBusySendConfirmedRef.current = false;
-        queuedBusySendSnapshotRef.current = null;
-        setIsBusySendQueued(false);
-        setIsBusySendConfirmed(false);
-      }
-    }
-  }, [isLoading]);
-
-  useEffect(() => {
+  const flushDraft = useCallback(() => {
+    if (draftSaveTimerRef.current !== null) clearTimeout(draftSaveTimerRef.current);
+    draftSaveTimerRef.current = null;
     const key = activeDraftStorageKeyRef.current;
     if (!key) return;
-    if (input !== '') {
-      safeLocalStorage.setItem(key, input);
-    } else {
-      safeLocalStorage.removeItem(key);
-    }
-  }, [input]);
+    const value = inputValueRef.current;
+    if (value !== '') safeLocalStorage.setItem(key, value);
+    else safeLocalStorage.removeItem(key);
+  }, []);
 
   useEffect(() => {
+    // Clearing after a send is immediate. Typing coalesces disk writes, while
+    // navigation, reload and backgrounding flush the latest draft below.
+    if (input === '') flushDraft();
+    else draftSaveTimerRef.current = setTimeout(flushDraft, 300);
+    return () => {
+      if (draftSaveTimerRef.current !== null) clearTimeout(draftSaveTimerRef.current);
+    };
+  }, [input, flushDraft]);
+
+  useEffect(() => {
+    const onHidden = () => { if (document.visibilityState === 'hidden') flushDraft(); };
+    window.addEventListener('pagehide', flushDraft);
+    window.addEventListener('beforeunload', flushDraft);
+    window.addEventListener('pilotdeck:flush-drafts', flushDraft);
+    document.addEventListener('visibilitychange', onHidden);
+    return () => {
+      flushDraft();
+      window.removeEventListener('pagehide', flushDraft);
+      window.removeEventListener('beforeunload', flushDraft);
+      window.removeEventListener('pilotdeck:flush-drafts', flushDraft);
+      document.removeEventListener('visibilitychange', onHidden);
+    };
+  }, [flushDraft]);
+
+  useEffect(() => {
+    if (draftSaveTimerRef.current !== null) clearTimeout(draftSaveTimerRef.current);
+    draftSaveTimerRef.current = null;
     const previousKey = activeDraftStorageKeyRef.current;
     const previousInput = inputValueRef.current;
     if (previousKey && previousKey !== draftStorageKey) {
@@ -1134,6 +1681,16 @@ export function useChatComposerState({
     }
 
     activeDraftStorageKeyRef.current = draftStorageKey;
+    const batches = activeAttachmentUploadsRef.current.splice(0);
+    for (const batch of batches) {
+      batch.cancelled = true;
+      if (batch.uploadId) {
+        void cancelAttachmentUpload(batch.uploadId);
+      }
+      batch.controller.abort();
+    }
+    completedAttachmentUploadsRef.current.clear();
+    startedUploadKeysRef.current.clear();
     const savedInput = draftStorageKey
       ? safeLocalStorage.getItem(draftStorageKey) || ''
       : '';
@@ -1148,24 +1705,31 @@ export function useChatComposerState({
     });
   }, [draftStorageKey]);
 
-  useEffect(() => {
-    if (!textareaRef.current) {
-      return;
+  useEffect(() => () => {
+    const batches = activeAttachmentUploadsRef.current.splice(0);
+    for (const batch of batches) {
+      batch.cancelled = true;
+      if (batch.uploadId) {
+        void cancelAttachmentUpload(batch.uploadId);
+      }
+      batch.controller.abort();
     }
-    // Re-run when input changes so restored drafts get the same autosize behavior as typed text.
-    textareaRef.current.style.height = 'auto';
-    textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
-    const lineHeight = parseInt(window.getComputedStyle(textareaRef.current).lineHeight);
-    const expanded = textareaRef.current.scrollHeight > lineHeight * 2;
-    setIsTextareaExpanded(expanded);
-  }, [input]);
+  }, []);
 
-  useEffect(() => {
-    if (!textareaRef.current || input.trim()) {
+  useLayoutEffect(() => {
+    const node = textareaRef.current;
+    if (!node) return;
+    // Measure once after React applies the value, including restored drafts.
+    // onInput must not perform the same write/read cycle a second time.
+    node.style.height = 'auto';
+    if (!input) {
+      setIsTextareaExpanded(false);
       return;
     }
-    textareaRef.current.style.height = 'auto';
-    setIsTextareaExpanded(false);
+    const height = node.scrollHeight;
+    const lineHeight = parseFloat(window.getComputedStyle(node).lineHeight) || 20;
+    node.style.height = `${height}px`;
+    setIsTextareaExpanded(height > lineHeight * 2);
   }, [input]);
 
   const handleInputChange = useCallback(
@@ -1175,19 +1739,16 @@ export function useChatComposerState({
 
       setInput(newValue);
       inputValueRef.current = newValue;
-      syncQueuedBusySendSnapshot({ input: newValue });
       setCursorPosition(cursorPos);
 
       if (!newValue.trim()) {
-        event.target.style.height = 'auto';
-        setIsTextareaExpanded(false);
         resetCommandMenuState();
         return;
       }
 
       handleCommandInputChange(newValue, cursorPos);
     },
-    [handleCommandInputChange, resetCommandMenuState, setCursorPosition, syncQueuedBusySendSnapshot],
+    [handleCommandInputChange, resetCommandMenuState, setCursorPosition],
   );
 
   const insertAtCursor = useCallback(
@@ -1201,7 +1762,6 @@ export function useChatComposerState({
 
       setInput(nextValue);
       inputValueRef.current = nextValue;
-      syncQueuedBusySendSnapshot({ input: nextValue });
       setCursorPosition(nextCursor);
 
       if (char === '/') {
@@ -1221,7 +1781,7 @@ export function useChatComposerState({
         }
       });
     },
-    [handleCommandInputChange, input, setCursorPosition, setInput, syncQueuedBusySendSnapshot, textareaRef],
+    [handleCommandInputChange, input, setCursorPosition, setInput, textareaRef],
   );
 
   const handleKeyDown = useCallback(
@@ -1275,29 +1835,87 @@ export function useChatComposerState({
   const handleTextareaInput = useCallback(
     (event: FormEvent<HTMLTextAreaElement>) => {
       const target = event.currentTarget;
-      target.style.height = 'auto';
-      target.style.height = `${target.scrollHeight}px`;
       setCursorPosition(target.selectionStart);
       syncInputOverlayScroll(target);
-
-      const lineHeight = parseInt(window.getComputedStyle(target).lineHeight);
-      setIsTextareaExpanded(target.scrollHeight > lineHeight * 2);
     },
     [setCursorPosition, syncInputOverlayScroll],
   );
+
+  const removeAttachedImage = useCallback((index: number) => {
+    const file = attachedImages[index];
+    if (!file) return;
+    const next = attachedImages.filter((_, currentIndex) => currentIndex !== index);
+    attachedImagesRef.current = next;
+    removedAttachmentFilesRef.current.add(file);
+    const affectedBatches = activeAttachmentUploadsRef.current.filter((item) => (
+      !item.cancelled && item.files.includes(file)
+    ));
+    const survivors = new Set<File>();
+    for (const batch of affectedBatches) {
+      batch.files.forEach((item) => {
+        if (item !== file && next.includes(item)) survivors.add(item);
+        completedAttachmentUploadsRef.current.delete(item);
+        startedUploadKeysRef.current.delete(fileFingerprint(item));
+      });
+      if (!batch.cancelled) {
+        batch.cancelled = true;
+        if (batch.uploadId) {
+          void cancelAttachmentUpload(batch.uploadId).catch((error) => {
+            console.warn('Failed to cancel attachment upload cleanly:', error);
+          });
+        }
+        batch.controller.abort();
+      }
+    }
+    completedAttachmentUploadsRef.current.delete(file);
+    startedUploadKeysRef.current.delete(fileFingerprint(file));
+    setAttachedImages(next);
+    setUploadingImages((previous) => {
+      const updated = new Map(previous);
+      affectedBatches.forEach((batch) => batch.files.forEach((item) => updated.delete(item)));
+      updated.delete(file);
+      return updated;
+    });
+    setImageErrors((previous) => {
+      const updated = new Map(previous);
+      affectedBatches.forEach((batch) => batch.files.forEach((item) => updated.delete(item)));
+      updated.delete(file);
+      return updated;
+    });
+    if (survivors.size > 0) {
+      startAttachmentUploads([...survivors]);
+    }
+  }, [attachedImages, startAttachmentUploads]);
+
+  const retryAttachmentUpload = useCallback((file: File) => {
+    removedAttachmentFilesRef.current.delete(file);
+    setImageErrors((previous) => {
+      const next = new Map(previous);
+      next.delete(file);
+      return next;
+    });
+    if (attachedImages.includes(file)) {
+      completedAttachmentUploadsRef.current.delete(file);
+      startedUploadKeysRef.current.delete(fileFingerprint(file));
+      startAttachmentUploads([file]);
+    }
+  }, [attachedImages, startAttachmentUploads]);
 
   const handleClearInput = useCallback(() => {
     setInput('');
     inputValueRef.current = '';
     setDocumentReferences([]);
-    cancelBusySendQueue();
+    clearFileMentions();
+    clearSelectedSkills();
+    clearSelectedCommands();
+    void cancelActiveAttachmentUpload();
     resetCommandMenuState();
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
       textareaRef.current.focus();
     }
     setIsTextareaExpanded(false);
-  }, [cancelBusySendQueue, resetCommandMenuState]);
+  }, [cancelActiveAttachmentUpload, clearFileMentions, clearSelectedCommands, clearSelectedSkills, resetCommandMenuState]);
 
   const handleAbortSession = useCallback(() => {
     if (!canAbortSession) {
@@ -1322,8 +1940,6 @@ export function useChatComposerState({
       return;
     }
 
-    cancelBusySendQueue();
-
     sendMessage({
       type: 'abort-session',
       sessionId: targetSessionId,
@@ -1337,7 +1953,7 @@ export function useChatComposerState({
       tokens: 0,
       can_interrupt: false,
     });
-  }, [canAbortSession, cancelBusySendQueue, currentSessionId, pendingViewSessionRef, selectedSession?.id, sendMessage, setCanAbortSession, setClaudeStatus, setIsAborting, setPilotDeckStatus]);
+  }, [canAbortSession, currentSessionId, pendingViewSessionRef, selectedSession?.id, sendMessage, setCanAbortSession, setIsAborting, setPilotDeckStatus]);
 
   const handleGrantToolPermission = useCallback(
     (suggestion: { entry: string; toolName: string }) => {
@@ -1477,6 +2093,7 @@ export function useChatComposerState({
 
   return {
     input,
+    canSubmitWithoutModel: !skipSlashDetectionOnceRef.current && isModelIndependentCommand(getSubmittedCommand(input, selectedCommands, slashCommands)),
     setInput,
     textareaRef,
     inputHighlightRef,
@@ -1494,34 +2111,42 @@ export function useChatComposerState({
     handleCommandSelect,
     handleToggleCommandMenu,
     showFileDropdown,
+    fileMentionQuery,
     filteredFiles: filteredFiles as MentionableFile[],
     selectedFileIndex,
+    isLoadingFiles,
+    fileListError,
+    hasMoreFiles,
+    loadMoreFiles,
+    selectedFileMentions: selectedFileMentions as MentionableFile[],
+    removeFileMention,
+    selectedSkills,
+    selectSkill,
+    removeSkill,
+    selectedCommands,
+    removeSelectedCommand,
     renderInputWithMentions,
     selectFile,
     attachedImages,
     setAttachedImages: (value: SetStateAction<File[]>) => {
-      setAttachedImages((previous) => {
-        const next = typeof value === 'function'
-          ? (value as (previous: File[]) => File[])(previous)
-          : value;
-        syncQueuedBusySendSnapshot({ attachedImages: next });
-        return next;
-      });
+      setAttachedImages(value);
     },
+    removeAttachedImage,
+    retryAttachmentUpload,
     documentReferences,
     removeDocumentReference: (id: string) => {
       setDocumentReferences((previous) => {
-        const next = previous.filter((reference) => reference.id !== id);
-        syncQueuedBusySendSnapshot({ documentReferences: next });
-        return next;
+        return previous.filter((reference) => reference.id !== id);
       });
     },
     uploadingImages,
+    hasPendingAttachments: attachedImages.some(file => !completedAttachmentUploadsRef.current.has(file)),
     imageErrors,
     getRootProps,
     getInputProps,
     isDragActive,
     openImagePicker: open,
+    addAttachmentFiles: handleImageFiles,
     handleSubmit,
     handleInputChange,
     insertAtCursor,
@@ -1537,9 +2162,24 @@ export function useChatComposerState({
     handleGrantSessionToolPermission,
     handleInputFocusChange,
     isInputFocused,
-    isBusySendQueued,
-    isBusySendConfirmed,
-    cancelBusySendQueue,
+  };
+}
+
+function projectMentionToAttachment(
+  mention: MentionableFile,
+  projectPath: string,
+): ChatAttachment {
+  const mentionPath = mention.relativePath || mention.path;
+  const isAbsolute = /^(?:[A-Za-z]:[\\/]|\/)/.test(mentionPath);
+  const separator = projectPath.includes('\\') ? '\\' : '/';
+  const absolutePath = isAbsolute
+    ? mentionPath
+    : `${projectPath.replace(/[\\/]+$/, '')}${separator}${mentionPath.replace(/^[\\/]+/, '')}`;
+  return {
+    kind: 'file',
+    name: mention.name,
+    path: absolutePath,
+    size: mention.size,
   };
 }
 

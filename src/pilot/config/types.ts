@@ -35,6 +35,7 @@ export type PilotConfigDiagnostic = {
 
 export type PilotRawConfig = {
   schemaVersion?: unknown;
+  runtime?: unknown;
   agent?: unknown;
   model?: unknown;
   extension?: unknown;
@@ -72,8 +73,10 @@ export type PilotAgentConfig = {
   maxContextTokens?: number;
   /** Override the selected model catalog's output-token cap. */
   maxOutputTokens?: number;
-  thinking?: { enabled: boolean; budgetTokens?: number };
+  /** @deprecated Model thinking settings now control reasoning. */
+  thinking?: { enabled: boolean };
   subagents?: {
+    default?: PilotAgentModelSelection;
     timeoutMs?: number;
   };
 };
@@ -129,39 +132,18 @@ export type PilotGatewayConfig = {
   maxPerSessionMcpInstances?: number;
 };
 
-export type PilotWebSearchProvider = "glm" | "tavily" | "custom";
-export type PilotWebSearchCustomAuth = "bearer" | "bodyApiKey" | "queryApiKey" | "none";
+export type PilotWebSearchProvider = import("./webSearchProviders.js").WebSearchProvider;
+export type PilotWebSearchCustomAuth = "bearer" | "bodyApiKey" | "queryApiKey" | "headerApiKey" | "none";
 export type PilotWebSearchCustomMethod = "GET" | "POST";
 
-export type PilotWebSearchCustomProviderConfig = {
-  name?: string;
-  auth?: PilotWebSearchCustomAuth;
-  method?: PilotWebSearchCustomMethod;
-  queryParam?: string;
-  apiKeyParam?: string;
-  resultsPath?: string;
-  titleField?: string;
-  urlField?: string;
-  snippetField?: string;
-  sourceField?: string;
-  publishedAtField?: string;
-};
-
-/**
- * Per-tool runtime config for `web_search`. Exactly one provider is active at
- * runtime; `apiKey` and `endpoint` apply to the selected provider.
- */
-export type PilotWebSearchConfig = {
-  /** Defaults to true when omitted. False removes web_search from the tool registry. */
-  enabled?: boolean;
-  provider?: PilotWebSearchProvider;
-  apiKey?: string;
-  endpoint?: string;
-  customProvider?: PilotWebSearchCustomProviderConfig;
-};
+export type PilotWebSearchCustomProviderConfig = import("./webSearchConfig.js").WebSearchCustomProviderConfig;
+export type PilotWebSearchProviderConfig = import("./webSearchConfig.js").WebSearchProviderConfig;
+export type PilotWebSearchConfig = import("./webSearchConfig.js").WebSearchConfig;
 
 export type PilotToolsConfig = {
   webSearch?: PilotWebSearchConfig;
+  videoGeneration?: import("./videoGenerationConfig.js").VideoGenerationConfig;
+  imageGeneration?: import("./imageGenerationConfig.js").ImageGenerationConfig;
 };
 
 export type PilotProxyConfig = {
@@ -193,6 +175,7 @@ export type PilotAdaptersConfig = {
     defaultSessionLabel: string;
     connectionMode?: "stream" | "webhook";
     domainName?: "feishu" | "lark";
+    permissionMode?: "default" | "bypassPermissions";
   };
   weixin?: { enabled: boolean };
   qq?: {
@@ -226,6 +209,7 @@ export type PilotTelemetryConfig = {
 };
 
 export type PilotConfig = {
+  runtime?: { python: { enabled: boolean } };
   agent: PilotAgentConfig;
   model: ModelConfig;
   extension: PilotExtensionConfig;
@@ -252,6 +236,7 @@ export type PilotConfigSnapshot = {
 
 export type PilotConfigLoadOptions = {
   env?: Record<string, string | undefined>;
+  configPath?: string;
   projectRoot?: string;
   version?: number;
 };

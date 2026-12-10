@@ -1,4 +1,6 @@
-import { useCallback, useState, type ErrorInfo, type ReactNode } from 'react';
+import { recordUiDiagnostic, reloadUi } from '../../../lib/uiDiagnostics';
+import { useTranslation } from 'react-i18next';
+import { useCallback, useState, useEffect, type ErrorInfo, type ReactNode } from 'react';
 import {
   ErrorBoundary as ReactErrorBoundary,
   type FallbackProps,
@@ -7,6 +9,7 @@ import {
 type ErrorFallbackProps = FallbackProps & {
   showDetails: boolean;
   componentStack: string | null;
+  diagnosticId: string | null;
 };
 
 type ErrorBoundaryProps = {
@@ -29,10 +32,19 @@ function ErrorFallback({
   resetErrorBoundary,
   showDetails,
   componentStack,
+  diagnosticId,
 }: ErrorFallbackProps) {
+  const { t } = useTranslation('common');
+  const [logPath, setLogPath] = useState('~/.pilotdeck/logs/runtime.log');
+  useEffect(() => {
+    let token: string | null = null;
+    try { token = localStorage.getItem('auth-token'); } catch { /* unavailable */ }
+    void fetch('/api/diagnostics/location', { headers: token ? { Authorization: `Bearer ${token}` } : {} })
+      .then(response => response.ok ? response.json() : null).then(value => { if (value?.logPath) setLogPath(value.logPath); }).catch(() => {});
+  }, []);
   return (
     <div className="flex flex-col items-center justify-center p-8 text-center">
-      <div className="max-w-md rounded-lg border border-red-200 bg-red-50 p-6">
+      <div className="max-w-md rounded-lg border border-red-200 bg-red-50 dark:border-red-900 dark:bg-red-950/40 p-6">
         <div className="mb-4 flex items-center">
           <div className="flex-shrink-0">
             <svg className="h-5 w-5 text-red-400" viewBox="0 0 20 20" fill="currentColor">
@@ -43,26 +55,31 @@ function ErrorFallback({
               />
             </svg>
           </div>
-          <h3 className="ml-3 text-sm font-medium text-red-800">Something went wrong</h3>
+          <h3 className="ml-3 text-sm font-medium text-red-800 dark:text-red-200">{t('common:uiText.errorTitle')}</h3>
         </div>
-        <div className="text-sm text-red-700">
-          <p className="mb-2">An error occurred while loading the chat interface.</p>
+        <div className="text-sm text-red-700 dark:text-red-300">
+          <p className="mb-2">{t('common:uiText.chatError')}</p>
+          <p className="break-all font-mono text-xs">PD_UI_RENDER_FAILED {diagnosticId} · {t('uiText.runtimeLog', { defaultValue: 'Runtime log' })}: {logPath}</p>
           {showDetails && (
             <details className="mt-4">
-              <summary className="cursor-pointer font-mono text-xs">Error Details</summary>
-              <pre className="mt-2 max-h-40 overflow-auto rounded bg-red-100 p-2 text-xs">
+              <summary className="cursor-pointer font-mono text-xs">{t('common:uiText.errorDetails')}</summary>
+              <pre className="mt-2 max-h-40 overflow-auto rounded bg-red-100 dark:bg-red-950 p-2 text-xs">
                 {formatError(error)}
                 {componentStack}
               </pre>
             </details>
           )}
         </div>
-        <div className="mt-4">
+        <div className="mt-4 flex flex-wrap justify-center gap-2">
           <button
             onClick={resetErrorBoundary}
             className="rounded bg-red-600 px-4 py-2 text-sm text-white hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-red-500"
           >
-            Try Again
+            {t('common:uiText.tryAgain')}
+          </button>
+          <button type="button" onClick={reloadUi}
+            className="rounded border border-red-300 px-4 py-2 text-sm text-red-800 hover:bg-red-100 dark:border-red-800 dark:text-red-200 dark:hover:bg-red-950">
+            {t('uiText.reloadInterface')}
           </button>
         </div>
       </div>
@@ -77,9 +94,11 @@ function ErrorBoundary({
   resetKeys = undefined,
 }: ErrorBoundaryProps) {
   const [componentStack, setComponentStack] = useState<string | null>(null);
+  const [diagnosticId, setDiagnosticId] = useState<string | null>(null);
 
   const handleError = useCallback((error: Error, errorInfo: ErrorInfo) => {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
+    setDiagnosticId(recordUiDiagnostic('react-boundary', { errorName: error.name }).diagnosticId);
     // Keep component stack for optional debug rendering in fallback UI.
     setComponentStack(errorInfo?.componentStack ?? null);
   }, []);
@@ -96,9 +115,10 @@ function ErrorBoundary({
         resetErrorBoundary={resetErrorBoundary}
         showDetails={showDetails}
         componentStack={componentStack}
+        diagnosticId={diagnosticId}
       />
     ),
-    [showDetails, componentStack]
+    [showDetails, componentStack, diagnosticId]
   );
 
   return (

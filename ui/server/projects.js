@@ -24,6 +24,10 @@ import os from 'node:os';
 
 import {
     getPilotDeckGateway,
+    beginProjectDeletion,
+    beginSessionDeletion,
+    isGatewayUnavailableError,
+    withPilotDeckGatewayReadRetry,
 } from './pilotdeck-bridge.js';
 import { mapLegacySessionPresentation } from '../../src/web/server/legacySessionPresentation.js';
 import {
@@ -32,9 +36,10 @@ import {
     createCollisionResistantProjectId,
     sanitizeSessionIdForPath,
 } from './utils/pilotPaths.js';
-import { mapCronRunOutcome } from '../../src/cron/protocol/types.js';
+import { cronTaskOverview } from './services/cronOverview.js';
 import sessionManager from './sessionManager.js';
 import { applyCustomSessionNames } from './database/db.js';
+import { ensureGeneralWorkspaceDirectory, generalWorkspaceNotice } from './utils/generalWorkspace.js';
 
 // Optional taskmaster detection. Read once per project; lightweight.
 async function detectTaskMaster(projectPath) {
@@ -58,6 +63,20 @@ async function detectTaskMaster(projectPath) {
 }
 
 const directoryCache = new Map();
+
+// Order snapshots by when their scan starts, not when it finishes. A slow
+// pre-creation scan must never overwrite a successfully registered project.
+let projectListRevision = Date.now();
+function nextProjectListRevision() {
+    projectListRevision = Math.max(Date.now(), projectListRevision + 1);
+    return projectListRevision;
+}
+
+async function getProjectsSnapshot(progressCallback = null) {
+    const revision = nextProjectListRevision();
+    const projects = await getProjects(progressCallback);
+    return { projects, revision };
+}
 
 function rememberProjectDirectory(name, fullPath) {
     if (!name || !fullPath) return;
@@ -135,9 +154,19 @@ async function readMarkedProjectPaths() {
     return result;
 }
 
+async function readProjectCreatedAt(projectId) {
+    try {
+        const stats = await fs.stat(path.join(resolvePilotHome(process.env), 'projects', projectId));
+        return stats.birthtimeMs || stats.ctimeMs;
+    } catch {
+        return undefined;
+    }
+}
+
 async function getProjects(progressCallback = null) {
-    const gateway = await getPilotDeckGateway();
-    const { projects: webProjects } = await gateway.listProjects();
+    const { projects: webProjects } = await withPilotDeckGatewayReadRetry(
+        (gateway) => gateway.listProjects(),
+    );
     const markedProjects = await readMarkedProjectPaths();
     const markedProjectIdsByPath = new Map(
         [...markedProjects.entries()].map(([id, cwd]) => [path.resolve(cwd), id]),
@@ -147,7 +176,7 @@ async function getProjects(progressCallback = null) {
     // The gateway's heuristic decoder for project ids (which collapses
     // `-` back into `/`) may produce a path that differs from the
     // verbatim path stored in `.cwd`, yet both encode to the same id —
-    // and the SidebarV2 keys rows by that id. A raw-path Set would let
+    // and the Sidebar keys rows by that id. A raw-path Set would let
     // both rows through and produce a visible duplicate that share an
     // expand-state.
     //
@@ -183,79 +212,127 @@ async function getProjects(progressCallback = null) {
     const dedupedProjects = [...byId.values()];
     const total = dedupedProjects.length;
 
-    const result = [];
-    for (let index = 0; index < dedupedProjects.length; index += 1) {
-        const project = dedupedProjects[index];
-        const fullPath = project.fullPath || project.projectKey;
-        const name = project.__projectId || createProjectId(fullPath);
-        rememberProjectDirectory(name, fullPath);
+    const result = new Array(total);
+    let nextProject = 0;
+    await Promise.all(Array.from({ length: Math.min(4, total) }, async () => {
+        while (nextProject < total) {
+            const index = nextProject++;
+            const project = dedupedProjects[index];
+            const fullPath = project.fullPath || project.projectKey;
+            const name = project.__projectId || createProjectId(fullPath);
+            rememberProjectDirectory(name, fullPath);
 
-        if (progressCallback) {
-            progressCallback({
-                phase: 'loading',
-                processed: index,
-                total,
-                current: name,
-            });
+            if (progressCallback) {
+                progressCallback({
+                    phase: 'loading',
+                    processed: index,
+                    total,
+                    current: name,
+                });
+            }
+
+            let sessionsResult;
+            let sessionPreviewSucceeded = true;
+            try {
+                sessionsResult = await withPilotDeckGatewayReadRetry(
+                    (gateway) => gateway.listSessions({ projectKey: fullPath, limit: 5 }),
+                );
+            } catch (error) {
+                if (isGatewayUnavailableError(error)) throw error;
+                sessionsResult = { sessions: [] };
+                sessionPreviewSucceeded = false;
+            }
+            const sessions = (sessionsResult.sessions || []).map((session) =>
+                toLegacySession(session, name),
+            );
+            applyCustomSessionNames(sessions, 'claude');
+            const latestSessionActivity = (sessionsResult.sessions || []).reduce(
+                (latest, session) => Math.max(latest, Number(session.lastModified) || 0),
+                0,
+            );
+            const projectCreatedAt = project.createdAt ?? await readProjectCreatedAt(name);
+
+            const taskmaster = await detectTaskMaster(fullPath).catch(() => ({
+                hasTaskmaster: false,
+            }));
+
+            result[index] = {
+                name,
+                displayName: projectDisplayName(fullPath),
+                fullPath,
+                path: fullPath,
+                // A project's activity is the newest interaction in one of its
+                // sessions. For an untouched project, use its registration
+                // directory creation time instead of a mutable summary time.
+                lastActivity: latestSessionActivity > 0
+                    ? latestSessionActivity
+                    : sessionPreviewSucceeded && (project.sessionCount ?? sessions.length) === 0
+                        ? projectCreatedAt
+                        : project.lastActivity,
+                sessions,
+                sessionMeta: {
+                    total: project.sessionCount ?? sessions.length,
+                    hasMore: (project.sessionCount ?? sessions.length) > sessions.length,
+                },
+                taskmaster,
+            };
         }
-
-        const sessionsResult = await gateway
-            .listSessions({ projectKey: fullPath, limit: 5 })
-            .catch(() => ({ sessions: [] }));
-        const sessions = (sessionsResult.sessions || []).map((session) =>
-            toLegacySession(session, name),
-        );
-        applyCustomSessionNames(sessions, 'claude');
-
-        const taskmaster = await detectTaskMaster(fullPath).catch(() => ({
-            hasTaskmaster: false,
-        }));
-
-        result.push({
-            name,
-            displayName: projectDisplayName(fullPath),
-            fullPath,
-            path: fullPath,
-            lastActivity: project.lastActivity,
-            sessions,
-            sessionMeta: {
-                total: project.sessionCount ?? sessions.length,
-                hasMore: (project.sessionCount ?? sessions.length) > sessions.length,
-            },
-            taskmaster,
-        });
-    }
+    }));
 
     if (progressCallback) {
         progressCallback({ phase: 'done', processed: total, total });
     }
 
-    // Virtual "general" workspace — a non-project chat space rooted at
-    // ~/.pilotdeck. SidebarV2 looks for a project whose `name` or
+    // Virtual "general" conversation space. Its session identity remains
+    // rooted at PILOT_HOME for backwards-compatible transcript discovery,
+    // while agent execution uses a separate managed workspace directory.
+    // Sidebar looks for a project whose `name` or
     // `displayName` equals 'general' to populate the dedicated "General"
     // toggle section. PilotDeck's gateway.listProjects() only returns
     // real project directories, so we synthesize one here. New chats
     // started from the General section use this cwd; sessions are
     // sourced from the same backend as any other project.
     const generalHome = resolvePilotHome(process.env);
+    let generalWorkspaceCwd;
+    let generalWorkspaceUnavailable = false;
+    try {
+        generalWorkspaceCwd = await ensureGeneralWorkspaceDirectory(process.env);
+    } catch (error) {
+        // Keep existing conversations visible even when the configured
+        // workspace root is temporarily unavailable. Sending a turn will
+        // retry the same safety check and surface the failure to the user.
+        console.warn('[projects] failed to prepare General workspace:', error?.message || error);
+        generalWorkspaceUnavailable = true;
+    }
     let generalSessions = [];
     let generalTotal = 0;
     let generalLastActivity;
     try {
-        const generalGateway = await getPilotDeckGateway();
         // Pair the first page query with describeProject so the General
         // workspace gets the real session count instead of the page size.
         // Without this, sessionMeta.hasMore was hardcoded `false` and the
         // sidebar would silently truncate to the first 5 sessions even
         // when dozens existed under ~/.pilotdeck/projects/<encoded>/chats/.
-        const [generalSessionsResult, generalSummary] = await Promise.all([
-            generalGateway
-                .listSessions({ projectKey: generalHome, limit: 5 })
-                .catch(() => ({ sessions: [] })),
-            generalGateway
-                .describeProject({ projectKey: generalHome })
-                .catch(() => null),
-        ]);
+        const sessionsPromise = withPilotDeckGatewayReadRetry(
+            (gateway) => gateway.listSessions({ projectKey: generalHome, limit: 5 }),
+        )
+            .then((sessionsResult) => ({ sessionsResult, succeeded: true }))
+            .catch((error) => {
+                if (isGatewayUnavailableError(error)) throw error;
+                return { sessionsResult: { sessions: [] }, succeeded: false };
+            });
+        const summaryPromise = withPilotDeckGatewayReadRetry(
+            (gateway) => gateway.describeProject({ projectKey: generalHome }),
+        )
+            .then((summary) => ({ summary, succeeded: true }))
+            .catch((error) => {
+                if (isGatewayUnavailableError(error)) throw error;
+                return { summary: null, succeeded: false };
+            });
+        const [
+            { sessionsResult: generalSessionsResult, succeeded: generalSessionPreviewSucceeded },
+            { summary: generalSummary, succeeded: generalSummarySucceeded },
+        ] = await Promise.all([sessionsPromise, summaryPromise]);
         generalSessions = (generalSessionsResult.sessions || []).map((session) =>
             toLegacySession(session, 'general'),
         );
@@ -263,8 +340,18 @@ async function getProjects(progressCallback = null) {
         generalTotal = typeof generalSummary?.sessionCount === 'number'
             ? generalSummary.sessionCount
             : generalSessions.length;
-        generalLastActivity = generalSummary?.lastActivity;
-    } catch {
+        const latestGeneralSessionActivity = (generalSessionsResult.sessions || []).reduce(
+            (latest, session) => Math.max(latest, Number(session.lastModified) || 0),
+            0,
+        );
+        generalLastActivity = latestGeneralSessionActivity > 0
+            ? latestGeneralSessionActivity
+            : generalSessionPreviewSucceeded && generalSummarySucceeded
+                && (generalSummary?.sessionCount ?? generalSessions.length) === 0
+                ? generalSummary?.createdAt
+                : generalSummary?.lastActivity;
+    } catch (error) {
+        if (isGatewayUnavailableError(error)) throw error;
         generalSessions = [];
         generalTotal = 0;
         generalLastActivity = undefined;
@@ -273,8 +360,17 @@ async function getProjects(progressCallback = null) {
     result.unshift({
         name: 'general',
         displayName: 'general',
+        kind: 'general',
         fullPath: generalHome,
         path: generalHome,
+        ...(generalWorkspaceCwd ? { workspaceCwd: generalWorkspaceCwd } : {}),
+        ...(generalWorkspaceCwd ? { workspaceNotice: generalWorkspaceNotice(process.env) } : {}),
+        ...(generalWorkspaceUnavailable ? { workspaceUnavailable: true } : {}),
+        capabilities: {
+            files: false,
+            explore: false,
+            projectFileMentions: false,
+        },
         lastActivity: generalLastActivity,
         sessions: generalSessions,
         sessionMeta: {
@@ -284,11 +380,15 @@ async function getProjects(progressCallback = null) {
         taskmaster: { hasTaskmaster: false },
     });
 
+    result.sort((left, right) =>
+        (right.lastActivity ?? Number.NEGATIVE_INFINITY)
+        - (left.lastActivity ?? Number.NEGATIVE_INFINITY),
+    );
+
     return result;
 }
 
 async function getSessions(projectName, limit = 5, offset = 0) {
-    const gateway = await getPilotDeckGateway();
     const projectPath = await extractProjectDirectory(projectName);
     const cursor = offset > 0 ? String(offset) : undefined;
     // Fan-out the page query and the project summary (for the authoritative
@@ -300,12 +400,18 @@ async function getSessions(projectName, limit = 5, offset = 0) {
     // to the user as a button that "doesn't react" once they've already
     // pulled in everything that exists.
     const [listResult, summary] = await Promise.all([
-        gateway
-            .listSessions({ projectKey: projectPath, limit, cursor })
-            .catch(() => ({ sessions: [] })),
-        gateway
-            .describeProject({ projectKey: projectPath })
-            .catch(() => null),
+        withPilotDeckGatewayReadRetry(
+            (gateway) => gateway.listSessions({ projectKey: projectPath, limit, cursor }),
+        ).catch((error) => {
+            if (isGatewayUnavailableError(error)) throw error;
+            return { sessions: [] };
+        }),
+        withPilotDeckGatewayReadRetry(
+            (gateway) => gateway.describeProject({ projectKey: projectPath }),
+        ).catch((error) => {
+            if (isGatewayUnavailableError(error)) throw error;
+            return null;
+        }),
     ]);
     const sessions = (listResult.sessions || []).map((session) =>
         toLegacySession(session, projectName),
@@ -383,6 +489,7 @@ async function addProjectManually(projectPath, _displayName = null) {
             `[projects] failed to materialize PilotDeck project dir for ${name}:`,
             error?.message || error,
         );
+        throw error;
     }
 
     return {
@@ -390,6 +497,8 @@ async function addProjectManually(projectPath, _displayName = null) {
         displayName: projectDisplayName(absolute),
         fullPath: absolute,
         path: absolute,
+        lastActivity: await readProjectCreatedAt(name),
+        projectListRevision: nextProjectListRevision(),
     };
 }
 
@@ -430,29 +539,40 @@ async function deleteSession(projectName, sessionId, _options = {}) {
     const fullPath = await extractProjectDirectory(projectName);
     const pilotHome = resolvePilotHome(process.env);
     const projectId = await resolveProjectIdForPathOrName(projectName, fullPath);
-    // Try the sanitized filename first (current storage layout), then the
-    // raw form (legacy files written before the sanitize fix).
-    const safeId = sanitizeSessionIdForPath(sessionId);
-    const filenames = safeId === sessionId ? [sessionId] : [safeId, sessionId];
-    let removed = false;
-    for (const name of filenames) {
-        const transcript = path.join(
-            pilotHome,
-            'projects',
-            projectId,
-            'chats',
-            `${name}.jsonl`,
-        );
-        try {
-            await fs.unlink(transcript);
-            removed = true;
-        } catch (error) {
-            if (error?.code !== 'ENOENT') {
-                throw error;
+    // The Gateway owns background title requests and the transcript write queue.
+    // Drain/close it before unlinking, so late completions cannot recreate files.
+    const gateway = await getPilotDeckGateway();
+    const finishDeletion = beginSessionDeletion(fullPath, sessionId);
+    let deleted = false;
+    try {
+        await gateway.closeSession({ sessionKey: sessionId, reason: 'session_deleted' });
+        // Try the sanitized filename first (current storage layout), then the
+        // raw form (legacy files written before the sanitize fix).
+        const safeId = sanitizeSessionIdForPath(sessionId);
+        const filenames = safeId === sessionId ? [sessionId] : [safeId, sessionId];
+        const projectsRoot = path.resolve(pilotHome, 'projects');
+        const chatDirectory = path.resolve(projectsRoot, projectId, 'chats');
+        if (!chatDirectory.startsWith(`${projectsRoot}${path.sep}`)) throw new Error('Invalid session storage directory.');
+        let removed = false;
+        for (const name of filenames) {
+            const transcript = path.resolve(chatDirectory, `${name}.jsonl`);
+            if (!transcript.startsWith(`${chatDirectory}${path.sep}`)) continue;
+            try {
+                await fs.unlink(transcript);
+                removed = true;
+            } catch (error) {
+                if (error?.code !== 'ENOENT') {
+                    throw error;
+                }
             }
+            const snapshot = path.resolve(`${transcript}.context.json`);
+            if (!snapshot.startsWith(`${projectsRoot}${path.sep}`)) throw new Error('Invalid context snapshot path.');
+            await fs.rm(snapshot, { force: true });
         }
-    }
-    return removed;
+        await fs.rm(path.join(pilotHome, 'projects', projectId, 'pending-inputs', `${safeId}.json`), { force: true });
+        deleted = true;
+        return removed;
+    } finally { finishDeletion(deleted); }
 }
 
 async function deleteProject(projectName, force = false) {
@@ -460,15 +580,22 @@ async function deleteProject(projectName, force = false) {
     const pilotHome = resolvePilotHome(process.env);
     const projectId = await resolveProjectIdForPathOrName(projectName, fullPath);
     const projectDir = path.join(pilotHome, 'projects', projectId);
+    const gateway = await getPilotDeckGateway();
+    if (!gateway.closeProjectSessions) throw new Error('Gateway does not support project session closure.');
+    const finishDeletion = beginProjectDeletion(fullPath);
+    let deleted = false;
     try {
+        await gateway.closeProjectSessions({ projectKey: fullPath });
         await fs.rm(projectDir, { recursive: true, force });
+        deleted = true;
         directoryCache.delete(projectName);
         return true;
     } catch (error) {
-        if (error?.code === 'ENOENT') {
-            return false;
-        }
+        if (error?.code === 'ENOENT') { deleted = true; return false; }
         throw error;
+    } finally {
+        finishDeletion(deleted);
+        await gateway.closeProjectSessions({ projectKey: fullPath, resume: true });
     }
 }
 
@@ -507,34 +634,11 @@ async function getProjectCronJobsOverview(projectName) {
                 }
             }
         }
-        const jobs = (result.tasks || []).map((task) => {
-            const latestRun = runsByTaskId.get(task.taskId) || null;
-            const isCron = task.schedule?.type === 'cron';
-            return {
-                id: task.taskId,
-                projectKey: task.projectKey || null,
-                cron: isCron ? task.schedule.expression : '',
-                prompt: task.message || '',
-                createdAt: task.createdAt,
-                nextRunAt: task.nextRunAt,
-                recurring: isCron,
-                permanent: isCron,
-                manualOnly: false,
-                status: task.status === 'running' ? 'running' : 'scheduled',
-                lastFiredAt: latestRun?.startedAt ? new Date(latestRun.startedAt).getTime() : undefined,
-                latestRun: latestRun ? {
-                    status: mapCronRunOutcome(latestRun.outcome, latestRun.finishedAt),
-                    runId: latestRun.runId,
-                    startedAt: latestRun.startedAt,
-                    taskId: latestRun.taskId,
-                    sessionId: latestRun.sessionKey,
-                } : null,
-            };
-        });
+        const jobs = (result.tasks || []).map(task => cronTaskOverview(task, task.lastRun || runsByTaskId.get(task.taskId) || null));
         return { jobs };
     } catch (error) {
-        console.warn('[projects] cronList via gateway failed, returning empty:', error?.message);
-        return { jobs: [] };
+        console.warn('[projects] cronList via gateway failed:', error?.message);
+        throw error;
     }
 }
 
@@ -585,6 +689,7 @@ async function searchConversations(query, limit = 50, onProjectResult = null, si
 
 export {
     getProjects,
+    getProjectsSnapshot,
     getProjectCronJobsOverview,
     getSessions,
     renameProject,

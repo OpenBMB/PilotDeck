@@ -1,3 +1,5 @@
+import type { CronReminder, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
+import type { TimelinePosition, StreamBoundary } from "../../model/protocol/timeline.js";
 import type { AgentTurnResult } from "../../agent/index.js";
 import type { AgentStatusMessageInput } from "../../session/transcript/TranscriptWriter.js";
 import type { AgentRunMode } from "../../agent/protocol/input.js";
@@ -12,8 +14,10 @@ import type {
   CronRunNowResult,
   CronStopInput,
   CronStopResult,
+  CronUpdateInput,
+  CronUpdateResult,
 } from "../../cron/protocol/types.js";
-import type { CanonicalUsage } from "../../model/index.js";
+import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
 import type { TelemetryExecutionKind, TelemetryModule } from "../../telemetry/index.js";
 import type { SessionInfo as ProjectSessionInfo } from "../../session/index.js";
 import type {
@@ -29,10 +33,16 @@ import type {
   WebReadSubagentMessagesResult as WebUiReadSubagentMessagesResult,
   WebForkSessionInput as WebUiForkSessionInput,
   WebForkSessionResult as WebUiForkSessionResult,
+  WebReplaceLastTurnInput as WebUiReplaceLastTurnInput,
+  WebReplaceLastTurnResult as WebUiReplaceLastTurnResult,
+  WebFinalizeLastTurnReplacementInput as WebUiFinalizeLastTurnReplacementInput,
+  WebFinalizeLastTurnReplacementResult as WebUiFinalizeLastTurnReplacementResult,
 } from "../../web/client/protocol.js";
 import type {
   SkillCreateInput,
   SkillCreateResult,
+  SkillSetEnabledInput,
+  SkillSetEnabledResult,
   SkillDeleteInput,
   SkillDeleteResult,
   SkillImportInput,
@@ -83,7 +93,13 @@ export type GatewayOutboundAttachment = {
 
 export type TurnUsage = CanonicalUsage;
 
+/** Local execution controls; never serialized into a turn's wire payload. */
+export type GatewayTurnOptions = { signal?: AbortSignal };
+
 export type GatewaySubmitTurnInput = {
+  /** Opaque diagnostics supplied by an authenticated host; never authorization. */
+  requestContext?: Pick<import("../../network/requestContext.js").RequestContext,
+    "userId" | "deviceId" | "clientVersion" | "parentRequestId">;
   sessionKey: string;
   channelKey: GatewayChannelKey;
   message: string;
@@ -91,6 +107,11 @@ export type GatewaySubmitTurnInput = {
   /** Override the agent session's working directory for this session. */
   workspaceCwd?: string;
   attachments?: ChannelAttachment[];
+  uploadedAttachments?: UploadedAttachmentRef[];
+  /** A one-turn model override. Persisted session preferences are managed separately. */
+  modelOverride?: ExplicitModelSelection;
+  /** Submitted choice: used for this turn and recorded with accepted input; never updates the Web global preference. */
+  modelSelection?: SessionModelSelection;
   runMode?: AgentRunMode;
   mode?: GatewayMode;
   /** The user's actual permission preference before plan-mode override. */
@@ -120,6 +141,32 @@ export type GatewaySubmitTurnInput = {
   syntheticMessages?: Array<{ text: string; purpose?: string }>;
 };
 
+export type GatewaySteerTurnInput = {
+  sessionKey: string;
+  runId: string;
+  itemId: string;
+  message: string;
+  projectKey?: string;
+  attachments?: ChannelAttachment[];
+  uploadedAttachments?: UploadedAttachmentRef[];
+};
+
+export type GatewaySteerTurnResult = {
+  accepted: boolean;
+  reason?: "no_active_turn" | "turn_mismatch" | "turn_closing" | "cancelled";
+};
+
+export type GatewayCancelSteerInput = {
+  sessionKey: string;
+  runId: string;
+  itemId: string;
+};
+
+export type GatewayCancelSteerResult = {
+  cancelled: boolean;
+  reason?: "no_active_turn" | "turn_mismatch" | "too_late";
+};
+
 export type GatewayRecordAgentStatusMessageInput = {
   sessionKey: string;
   turnId: string;
@@ -128,6 +175,9 @@ export type GatewayRecordAgentStatusMessageInput = {
 };
 
 type GatewayTurnScopedEventMetadata = {
+  timeline?: TimelinePosition;
+  streamBoundary?: StreamBoundary;
+  streamState?: "open" | "closed";
   /**
    * Stable id of the active turn that produced this event. Turn-scoped events
    * carry it so streaming clients can match deltas with lifecycle boundaries.
@@ -137,11 +187,24 @@ type GatewayTurnScopedEventMetadata = {
 
 export type GatewayEvent = GatewayTurnScopedEventMetadata & (
   | { type: "turn_started"; runId: string }
+  | { type: "input_accepted"; runId: string; modelSelection?: SessionModelSelection }
+  | { type: "steer_applied"; itemId: string; message: CanonicalMessage }
+  | { type: "steer_unapplied"; itemId: string; reason: "turn_ended" }
   | { type: "model_request_started"; model?: string; provider?: string }
-  | { type: "assistant_text_delta"; text: string }
+  | {
+      type: "model_selection_changed";
+      provider: string;
+      model: string;
+      source: "turn" | "session" | "router" | "default";
+      reasoning?: number;
+      speed?: number;
+    }
+  | { type: "assistant_block"; blockId: string; kind: "text" | "thinking"; text: string; model?: string }
+  | { type: "assistant_stream_end" }
+  | { type: "assistant_text_delta"; text: string; model?: string; blockId?: string }
   | { type: "assistant_attachment"; attachment: GatewayOutboundAttachment }
   | { type: "file_artifacts"; artifacts: import("../../session/artifacts/FileArtifact.js").FileArtifact[] }
-  | { type: "assistant_thinking_delta"; text: string }
+  | { type: "assistant_thinking_delta"; text: string; blockId?: string }
   | { type: "tool_call_started"; toolCallId: string; name: string; argsPreview?: string }
   | {
       type: "tool_call_finished";
@@ -216,7 +279,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
       ratio: number;
       state: "ok" | "warning" | "blocking";
     }
-  | { type: "turn_completed"; usage: TurnUsage; finishReason: AgentTurnResult["stopReason"] | string }
+  | { type: "turn_completed"; usage: TurnUsage; finishReason: AgentTurnResult["stopReason"] | string; turns?: number; startedAt?: string; completedAt?: string }
   | { type: "agent_status"; event: string; detail?: Record<string, unknown> }
   | {
       type: "error";
@@ -237,6 +300,8 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
 
 export type GatewayActiveTurnSnapshotInput = {
   sessionKey: string;
+  /** Defaults to true. Set false for status-only polling. */
+  includeEvents?: boolean;
 };
 
 export type GatewayActiveTurnSnapshot = {
@@ -288,6 +353,10 @@ export type WebReadSubagentMessagesInput = WebUiReadSubagentMessagesInput;
 export type WebReadSubagentMessagesResult = WebUiReadSubagentMessagesResult;
 export type WebForkSessionInput = WebUiForkSessionInput;
 export type WebForkSessionResult = WebUiForkSessionResult;
+export type WebReplaceLastTurnInput = WebUiReplaceLastTurnInput;
+export type WebReplaceLastTurnResult = WebUiReplaceLastTurnResult;
+export type WebFinalizeLastTurnReplacementInput = WebUiFinalizeLastTurnReplacementInput;
+export type WebFinalizeLastTurnReplacementResult = WebUiFinalizeLastTurnReplacementResult;
 export type WebProjectSummary = WebUiProjectSummary;
 export type WebListProjectsResult = WebUiListProjectsResult;
 export type WebDescribeProjectInput = { projectKey: string };
@@ -324,11 +393,148 @@ export type GatewayServerInfo = {
   protocolVersion?: string;
   projectKey?: string;
   sessionCount?: number;
+  /** Agent turns across all channels, including cron, until cleanup ends. */
+  activeTurnCount?: number;
+  /** Agent turns plus pending/running background shell and monitor tasks. */
+  activeTaskCount?: number;
+  capabilities?: GatewayCapability[];
+};
+
+export type GatewayCapability =
+  | "project_files_list"
+  | "commands_list"
+  | "model_catalog_list"
+  | "session_model_get"
+  | "session_model_set"
+  | "session_model_clear";
+
+export type MatchRange = {
+  field: string;
+  start: number;
+  end: number;
+};
+
+export type ProjectFileEntry = {
+  id: string;
+  name: string;
+  relativePath: string;
+  kind: "file" | "directory";
+  size: number;
+  mtimeMs: number;
+  matches?: MatchRange[];
+};
+
+export type ProjectFilesListInput = {
+  projectKey: string;
+  query?: string;
+  cursor?: string;
+  limit?: number;
+  includeDirs?: boolean;
+};
+
+export type ProjectFilesListResult = {
+  items: ProjectFileEntry[];
+  nextCursor?: string;
+  projectKey: string;
+};
+
+export type CommandListItem = {
+  name: string;
+  description?: string;
+  namespace: string;
+  type: string;
+  argumentHint?: string;
+  path?: string;
+  relativePath?: string;
+  metadata?: Record<string, unknown>;
+  matches?: MatchRange[];
+};
+
+export type CommandsListInput = {
+  projectKey: string;
+  query?: string;
+  cursor?: string;
+  limit?: number;
+};
+
+export type CommandsListResult = {
+  pinned: CommandListItem[];
+  builtIn: CommandListItem[];
+  custom: CommandListItem[];
+  nextCursor?: string;
+};
+
+export type ModelNumericCapability = {
+  type: "range" | "enum";
+  min?: number;
+  max?: number;
+  step?: number;
+  values?: number[];
+  default?: number;
+};
+
+export type ModelCatalogItem = {
+  id: string;
+  provider: string;
+  model: string;
+  displayName: string;
+  available: boolean;
+  capabilities: {
+    reasoning?: ModelNumericCapability;
+    speed?: ModelNumericCapability;
+  };
+};
+
+export type ModelCatalogListInput = {
+  /** Accepted for compatibility; the model catalog is global. */
+  projectKey?: string;
+  query?: string;
+  provider?: string;
+  includeAuto?: boolean;
+};
+
+export type ModelCatalogListResult = {
+  defaultSelection: ExplicitModelSelection;
+  items: ModelCatalogItem[];
+  router: { enabled: boolean; autoAvailable: boolean };
+};
+
+export type ExplicitModelSelection = {
+  mode: "model";
+  provider: string;
+  model: string;
+  reasoning?: number;
+  speed?: number;
+};
+
+export type SessionModelSelection = { mode: "auto" } | ExplicitModelSelection;
+
+export type SessionModelInput = { sessionKey: string; projectKey: string };
+export type SessionModelSetInput = SessionModelInput & { selection: SessionModelSelection };
+export type SessionModelResult = SessionModelInput & {
+  saved?: SessionModelSelection;
+  effective: {
+    provider: string;
+    model: string;
+    source: "session" | "router" | "default";
+    reasoning?: number;
+    speed?: number;
+  };
+};
+
+export type UploadedAttachmentRef = {
+  uploadId: string;
+  attachmentIds?: string[];
 };
 
 export type GatewayCronController = {
+  /** Resolve task ownership and prepare its trusted execution directory for chat turns. */
+  prepareConversation?(input: { sessionKey: string; projectKey?: string }): Promise<{ task: import('../../cron/protocol/types.js').CronTask; workspaceCwd: string }>;
+  listReminders?(input: CronReminderListInput): Promise<{ reminders: CronReminder[] }>;
+  dismissReminder?(input: CronReminderDismissInput): Promise<{ dismissed: boolean }>;
   createTask(input: CronCreateInput): Promise<CronCreateResult>;
   listTasks(input: CronListInput): Promise<CronListResult>;
+  updateTask(input: CronUpdateInput): Promise<CronUpdateResult>;
   deleteTask(input: CronDeleteInput): Promise<CronDeleteResult>;
   stopTask(input: CronStopInput): Promise<CronStopResult>;
   runTaskNow(input: CronRunNowInput): Promise<CronRunNowResult>;
@@ -380,17 +586,30 @@ export type AlwaysOnRerunPlanResult = {
 };
 
 export interface Gateway {
-  submitTurn(input: GatewaySubmitTurnInput): AsyncIterable<GatewayEvent>;
+  manageCheckpoints?(input: import("../../session/checkpoints/WorkspaceCheckpoints.js").CheckpointRequest): Promise<unknown>;
+  submitTurn(input: GatewaySubmitTurnInput, options?: GatewayTurnOptions): AsyncIterable<GatewayEvent>;
+  steerTurn(input: GatewaySteerTurnInput): Promise<GatewaySteerTurnResult>;
+  cancelSteer(input: GatewayCancelSteerInput): Promise<GatewayCancelSteerResult>;
   abortTurn(input: { sessionKey: string; runId?: string; reason?: string }): Promise<void>;
   listSessions(input: ListSessionsInput): Promise<ListSessionsResult>;
   resumeSession(input: { sessionKey: string }): Promise<{ sessionKey: string }>;
   newSession(input: NewSessionInput): Promise<{ sessionKey: string }>;
   closeSession(input: { sessionKey: string; reason?: string }): Promise<void>;
+  closeProjectSessions?(input: { projectKey: string; resume?: boolean }): Promise<{ sessionKeys: string[] }>;
   recordAgentStatusMessage?(input: GatewayRecordAgentStatusMessageInput): Promise<{ recorded: boolean }>;
   describeServer(): Promise<GatewayServerInfo>;
+  projectFilesList?(input: ProjectFilesListInput): Promise<ProjectFilesListResult>;
+  commandsList?(input: CommandsListInput): Promise<CommandsListResult>;
+  modelCatalogList?(input: ModelCatalogListInput): Promise<ModelCatalogListResult>;
+  sessionModelGet?(input: SessionModelInput): Promise<SessionModelResult>;
+  sessionModelSet?(input: SessionModelSetInput): Promise<SessionModelResult>;
+  sessionModelClear?(input: SessionModelInput): Promise<void>;
   getActiveTurnSnapshot?(input: GatewayActiveTurnSnapshotInput): Promise<GatewayActiveTurnSnapshot>;
+  cronReminderList?(input: CronReminderListInput): Promise<{ reminders: CronReminder[] }>;
+  cronReminderDismiss?(input: CronReminderDismissInput): Promise<{ dismissed: boolean }>;
   cronCreate(input: CronCreateInput): Promise<CronCreateResult>;
   cronList(input: CronListInput): Promise<CronListResult>;
+  cronUpdate(input: CronUpdateInput): Promise<CronUpdateResult>;
   cronDelete(input: CronDeleteInput): Promise<CronDeleteResult>;
   cronStop(input: CronStopInput): Promise<CronStopResult>;
   cronRunNow(input: CronRunNowInput): Promise<CronRunNowResult>;
@@ -422,6 +641,12 @@ export interface Gateway {
    * Fork a session transcript at a prior user turn into a new session file.
    */
   forkSession(input: WebForkSessionInput): Promise<WebForkSessionResult>;
+  /** Abort any active run and atomically remove the latest turn from the transcript. */
+  replaceLastTurn(input: WebReplaceLastTurnInput): Promise<WebReplaceLastTurnResult>;
+  /** Commit a durable replacement input or restore the transcript when submission failed. */
+  finalizeLastTurnReplacement(
+    input: WebFinalizeLastTurnReplacementInput,
+  ): Promise<WebFinalizeLastTurnReplacementResult>;
   /**
    * Read a subagent's sidechain transcript and return its messages in WebMessage format.
    */
@@ -445,6 +670,8 @@ export interface Gateway {
    * capability) may leave it undefined.
    */
   reloadConfig?(): Promise<ReloadConfigResult>;
+  getPythonRuntimeStatus?(input?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatusInput): Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus>;
+  getGitRuntimeStatus?(): Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus>;
 
   /**
    * Ask the gateway host to start or restart the Weixin channel so it can
@@ -487,6 +714,7 @@ export interface Gateway {
   skillRead?(input: SkillAddressInput): Promise<SkillReadResult>;
   skillWrite?(input: SkillWriteInput): Promise<SkillWriteResult>;
   skillCreate?(input: SkillCreateInput): Promise<SkillCreateResult>;
+  skillSetEnabled?(input: SkillSetEnabledInput): Promise<SkillSetEnabledResult>;
   skillDelete?(input: SkillDeleteInput): Promise<SkillDeleteResult>;
   skillImport?(input: SkillImportInput): Promise<SkillImportResult>;
   skillValidate?(input: SkillValidateInput): Promise<SkillValidationResult>;

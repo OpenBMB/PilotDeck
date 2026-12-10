@@ -12,6 +12,7 @@ import { messageContent } from "../../protocol/clone.js";
 import { normalizeOpenAISchema } from "../openai/schema.js";
 import { resolveThinkingPlan, throwIfUnsupportedThinkingPlan } from "../../thinking/registry.js";
 import { formatToolResultReferenceText } from "../toolResultReferenceText.js";
+import { hasSpeedMapping, mapSpeedToOpenAIServiceTier } from "../../request/speedMapping.js";
 
 export type OpenAIResponsesRequestBody = {
   model: string;
@@ -19,7 +20,7 @@ export type OpenAIResponsesRequestBody = {
   instructions?: string;
   max_output_tokens: number;
   stream?: boolean;
-  temperature?: number;
+  service_tier?: "priority";
   metadata?: Record<string, unknown>;
   tools?: OpenAIResponsesTool[];
   tool_choice?: unknown;
@@ -36,8 +37,6 @@ export type OpenAIResponsesRequestBody = {
   reasoning?: {
     effort?: string;
   };
-  enable_thinking?: boolean;
-  thinking_budget?: number;
 };
 
 type OpenAIResponsesInputItem =
@@ -62,7 +61,7 @@ type OpenAIResponsesTool = {
   name: string;
   description?: string;
   parameters: Record<string, unknown>;
-  strict: true;
+  strict: false;
 };
 
 export function buildOpenAIResponsesRequest(
@@ -79,7 +78,10 @@ export function buildOpenAIResponsesRequest(
     max_output_tokens: request.maxOutputTokens ?? model.capabilities.maxOutputTokens,
     tools: request.tools?.map(toResponsesTool),
     tool_choice: toResponsesToolChoice(request.toolChoice),
-    temperature: request.temperature,
+    service_tier: request.speed !== undefined && model.capabilities.supportsSpeed === true
+      && hasSpeedMapping(_provider?.speedMapping, "openai_service_tier")
+      ? mapSpeedToOpenAIServiceTier(request.speed)
+      : undefined,
     stream: request.stream,
     metadata: request.metadata
       ? Object.fromEntries(
@@ -117,7 +119,7 @@ function toResponsesInputItems(message: CanonicalMessage): OpenAIResponsesInputI
 
   const flushContent = () => {
     if (normalContent.length === 0) return;
-    const content = normalContent.flatMap((block) => toResponsesContentPart(block));
+    const content = normalContent.flatMap((block) => toResponsesContentPart(block, message.role));
     if (content.length > 0) {
       items.push({ role: message.role, content });
     }
@@ -173,12 +175,16 @@ function toResponsesInputItems(message: CanonicalMessage): OpenAIResponsesInputI
   return items;
 }
 
-function toResponsesContentPart(block: CanonicalContentBlock): Record<string, unknown>[] {
+function toResponsesContentPart(
+  block: CanonicalContentBlock,
+  role: "user" | "assistant" = "user",
+): Record<string, unknown>[] {
+  const textType = role === "assistant" ? "output_text" : "input_text";
   switch (block.type) {
     case "text":
-      return [{ type: "input_text", text: block.text }];
+      return [{ type: textType, text: block.text }];
     case "thinking":
-      return [{ type: "input_text", text: block.text }];
+      return [{ type: textType, text: block.text }];
     case "image":
       return [{
         type: "input_image",
@@ -193,10 +199,10 @@ function toResponsesContentPart(block: CanonicalContentBlock): Record<string, un
       }];
     case "audio":
       return block.source === "url"
-        ? [{ type: "input_text", text: `[Audio URL: ${block.data}]` }]
-        : [{ type: "input_text", text: "[Audio content omitted]" }];
+        ? [{ type: textType, text: `[Audio URL: ${block.data}]` }]
+        : [{ type: textType, text: "[Audio content omitted]" }];
     case "media_reference":
-      return [{ type: "input_text", text: block.preview }];
+      return [{ type: textType, text: block.preview }];
     case "tool_call":
     case "tool_result":
     case "tool_result_reference":
@@ -210,7 +216,8 @@ function toResponsesTool(tool: CanonicalToolSchema): OpenAIResponsesTool {
     name: tool.name,
     description: tool.description,
     parameters: normalizeOpenAISchema(tool.inputSchema),
-    strict: true,
+    // Tool schemas include optional fields and open objects; preserve their semantics.
+    strict: false,
   };
 }
 

@@ -5,6 +5,8 @@
     "deleteProject": "Delete Project",
     "renameProject": "Rename Project",
     "noProjects": "No projects found",
+    "loadError": "Projects are temporarily unavailable. Your data has not been removed.",
+    "retry": "Retry",
     "loadingProjects": "Loading projects...",
     "searchPlaceholder": "Search projects...",
     "projectNamePlaceholder": "Project name",
@@ -19,18 +21,39 @@
     "tryDifferentSearch": "Try adjusting your search term",
     "runPilotDeckCli": "Run PilotDeck CLI in a project directory to get started",
     "collapseAll": "Collapse all projects",
-    "expandAll": "Expand all projects"
+    "expandAll": "Expand all projects",
+    "collapse": "Collapse projects",
+    "expand": "Expand projects",
+    "recent": "Recently opened"
   },
   "general": {
-    "title": "General",
-    "name": "General",
+    "title": "General conversation",
+    "name": "General conversation",
     "missing": "No general workspace found"
+  },
+  "conversations": {
+    "title": "Conversations",
+    "collapse": "Collapse conversations",
+    "expand": "Expand conversations"
+  },
+  "quickActions": {
+    "label": "Quick actions",
+    "newChat": "New Chat",
+    "newConversation": "New conversation",
+    "newProject": "New Project",
+    "skills": "Skills",
+    "skillsCompact": "Skill Tools",
+    "scheduledTasks": "Scheduled Tasks"
   },
   "sectionToggle": {
     "label": "Sidebar section"
   },
   "renamePlaceholder": "Rename - empty to reset",
   "contextMenu": {
+    "openInFinder": "Open in Finder",
+    "openInFileExplorer": "Open in File Explorer",
+    "openInFileManager": "Open in File Manager",
+    "openDirectoryFailed": "Could not open the working directory. It may have been moved or deleted.",
     "label": "Context menu"
   },
   "app": {
@@ -52,19 +75,25 @@
     "showMore": "Show more sessions",
     "showMoreCount": "Show more ({{count}})",
     "showLess": "Show less",
+    "waitingForAnswer": "Waiting for your answer",
+    "waitingForApproval": "Waiting for approval",
     "processing": "Agent is running",
     "unread": "Unread messages",
-    "idle": "No unread messages"
+    "idle": "No unread messages",
+    "forkedFrom": "Forked from {{parent}}"
   },
   "tooltips": {
     "viewEnvironments": "View Environments",
     "hideSidebar": "Hide sidebar",
+    "expandSidebar": "Expand project sidebar",
     "createProject": "Create new project",
     "refresh": "Refresh projects and sessions (Ctrl+R)",
     "renameProject": "Rename project (F2)",
     "deleteProject": "Delete empty project (Delete)",
     "showSidebar": "Show sidebar",
     "newChat": "New Chat",
+    "newChatForProject": "Start a new conversation in {{project}}",
+    "newGeneralChat": "Start a general conversation",
     "addToFavorites": "Add to favorites",
     "removeFromFavorites": "Remove from favorites",
     "editSessionName": "Manually edit session name",
@@ -72,7 +101,8 @@
     "save": "Save",
     "cancel": "Cancel",
     "clearSearch": "Clear search",
-    "resize": "Resize sidebar"
+    "resize": "Resize sidebar",
+    "resizeProjectsConversations": "Resize projects and conversations"
   },
   "navigation": {
     "chat": "Agent",

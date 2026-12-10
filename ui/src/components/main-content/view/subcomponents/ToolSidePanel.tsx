@@ -14,6 +14,7 @@ type ToolSidePanelProps = {
   onClose: () => void;
   onResizeStart: (event: MouseEvent<HTMLDivElement>) => void;
   onResizeBy: (delta: number) => void;
+  headerContent?: ReactNode;
   children: ReactNode;
 };
 
@@ -29,6 +30,7 @@ export default function ToolSidePanel({
   onClose,
   onResizeStart,
   onResizeBy,
+  headerContent,
   children,
 }: ToolSidePanelProps) {
   const handleResizeKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -50,7 +52,7 @@ export default function ToolSidePanel({
           aria-valuenow={Math.round(width)}
           onMouseDown={onResizeStart}
           onKeyDown={handleResizeKeyDown}
-          className="group relative z-30 w-px shrink-0 cursor-col-resize bg-neutral-200 outline-none transition-colors hover:bg-neutral-400 focus:bg-blue-500 dark:bg-neutral-800 dark:hover:bg-neutral-600 dark:focus:bg-blue-400"
+          className="group relative z-30 w-px shrink-0 cursor-col-resize bg-neutral-200 outline-none transition-colors hover:bg-neutral-400 focus:bg-[var(--pd-focus,#3b82f6)] dark:bg-neutral-800 dark:hover:bg-neutral-600 dark:focus:bg-[var(--pd-focus,#60a5fa)]"
         >
           <div className="absolute inset-y-0 left-1/2 w-3 -translate-x-1/2" />
           <div className="absolute inset-y-0 left-1/2 w-0.5 -translate-x-1/2 bg-neutral-400 opacity-0 transition-opacity group-hover:opacity-100 group-focus:opacity-100 dark:bg-neutral-600" />
@@ -67,14 +69,14 @@ export default function ToolSidePanel({
         style={isMobile ? undefined : { width }}
       >
         <div className="flex h-11 shrink-0 items-center gap-2 border-b border-neutral-200 px-3.5 dark:border-neutral-800">
-          <Icon className="h-4 w-4 shrink-0 text-neutral-500 dark:text-neutral-400" strokeWidth={1.75} />
+          {headerContent ?? <><Icon className="h-4 w-4 shrink-0 text-neutral-500 dark:text-neutral-400" strokeWidth={1.75} />
           <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-neutral-900 dark:text-neutral-100">
             {title}
-          </h2>
+          </h2></>}
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-400 transition-colors hover:bg-neutral-100 hover:text-neutral-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pd-focus,#3b82f6)] dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
             aria-label={closeLabel}
             title={closeLabel}
           >

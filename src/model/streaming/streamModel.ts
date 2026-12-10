@@ -1,3 +1,5 @@
+import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
+import { MODEL_RETRY_DEFAULTS } from "../config/retryDefaults.js";
 import { normalizeModelError } from "../errors/normalizeModelError.js";
 import { createGoogleClient, type GoogleClientFactory } from "../providers/google/client.js";
 import { parseGoogleResponse } from "../providers/google/response.js";
@@ -19,11 +21,15 @@ import { normalizeProviderBaseUrl } from "../normalizeProviderBaseUrl.js";
 import { buildProviderChatEndpointCandidates, isExpectedProviderResponseShape } from "../providerEndpoint.js";
 import { StreamingCheckpointManager } from "./StreamingCheckpoint.js";
 import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
+import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
+import { randomUUID } from "node:crypto";
+import { mergeRequestHeaders, requestContextHeaders, requestHeadersMode, type RequestContext } from "../../network/requestContext.js";
 
 export type ModelTransport = typeof fetch;
 
 export type ModelRuntimeOptions = {
+  requestContext?: RequestContext;
   fetch?: ModelTransport;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
@@ -40,13 +46,13 @@ export type ModelStreamRetryProgress = {
   model: string;
 };
 
-export const LITELLM_DEFAULT_MAX_RETRIES = 2;
+export const LITELLM_DEFAULT_MAX_RETRIES = MODEL_RETRY_DEFAULTS.requestMaxRetries;
 export const LITELLM_DEFAULT_REQUEST_TIMEOUT_MS = 6_000_000;
 export const LITELLM_COMPLETION_HTTP_FALLBACK_MS = 600_000;
 export const LITELLM_REPEATED_STREAMING_CHUNK_LIMIT = 100;
-export const LITELLM_INITIAL_RETRY_DELAY_MS = 500;
-export const LITELLM_MAX_RETRY_DELAY_MS = 8_000;
-export const LITELLM_RETRY_JITTER = 0.75;
+export const LITELLM_INITIAL_RETRY_DELAY_MS = MODEL_RETRY_DEFAULTS.baseDelayMs;
+export const LITELLM_MAX_RETRY_DELAY_MS = MODEL_RETRY_DEFAULTS.maxDelayMs;
+export const LITELLM_RETRY_JITTER = MODEL_RETRY_DEFAULTS.jitter;
 export const LITELLM_HTTP_CONNECTOR_LIMIT = 1000;
 export const LITELLM_HTTP_CONNECTOR_LIMIT_PER_HOST = 500;
 export const LITELLM_HTTP_KEEPALIVE_TIMEOUT_MS = 120_000;
@@ -67,85 +73,59 @@ export async function complete(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ) {
+  options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const nonStreamingRequest = { ...request, stream: false };
   const { provider } = validateModelRequest(nonStreamingRequest, config);
   const maxRetries = provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
-  const retryBaseDelay = provider.retry?.baseDelayMs ?? LITELLM_INITIAL_RETRY_DELAY_MS;
-
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
-    if (provider.protocol === "google") {
-      try {
+    try {
+      if (provider.protocol === "google") {
         const raw = await sendGoogleCompleteRequest(
           provider,
           nonStreamingRequest,
           options,
         );
         return parseGoogleResponse(raw, provider.id);
-      } catch (error) {
-        if (attempt < maxRetries && isRetryableRequestError(error)) {
-          const delayMs = retryBaseDelay * (attempt + 1);
-          console.warn(
-            `[PilotDeck] complete() retry: ${(error as Error).message} ` +
-            `(attempt ${attempt + 1}/${maxRetries}, delay=${delayMs}ms)`,
-          );
-          await delay(delayMs, options.signal);
-          continue;
-        }
-        throw error;
       }
-    }
 
-    const body = buildModelRequest(nonStreamingRequest, config);
-    let response: Response;
-    try {
-      response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal);
+      const body = buildModelRequest(nonStreamingRequest, config);
+      const response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
+      if (!response.ok) {
+        const raw = await safeReadJson(response);
+        const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
+        error.retryAfterMs ??= parseRetryAfterHeader(response.headers.get("retry-after"));
+        throw new ModelProviderError(error);
+      }
+
+      const raw = await response.json();
+      return parseModelResponse(provider.protocol, raw, provider.id);
     } catch (error) {
+      throwIfAborted(options.signal);
       if (attempt < maxRetries && isRetryableRequestError(error)) {
-        const delayMs = retryBaseDelay * (attempt + 1);
-        console.warn(
-          `[PilotDeck] complete() retry: ${(error as Error).message} ` +
-          `(attempt ${attempt + 1}/${maxRetries}, delay=${delayMs}ms)`,
-        );
+        const delayMs = calculateRetryDelay(provider, attempt, retryAfterMsForError(error));
+        emitModelRetryProgress(options, retryReasonForThrownError(error), attempt, maxRetries, delayMs, provider, request.model);
         await delay(delayMs, options.signal);
         continue;
       }
       throw error;
     }
-
-    if (!response.ok) {
-      const raw = await safeReadJson(response);
-      throw new ModelProviderError(
-        normalizeModelError(provider.id, provider.protocol, raw, response.status),
-      );
-    }
-
-    const raw = await response.json();
-    return parseModelResponse(provider.protocol, raw, provider.id);
   }
 
   throw new Error("complete() exhausted all retry attempts without a result.");
 }
 
-const DEFAULT_STREAM_MAX_RETRIES = LITELLM_DEFAULT_MAX_RETRIES;
+const DEFAULT_STREAM_MAX_RETRIES = MODEL_RETRY_DEFAULTS.streamMaxRetries;
 
 export async function* streamModel(
   request: CanonicalModelRequest,
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ): AsyncIterable<CanonicalModelEvent> {
+  options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const streamingRequest = { ...request, stream: true };
   const { provider } = validateModelRequest(streamingRequest, config);
   const maxRetries = provider.retry?.streamMaxRetries ?? DEFAULT_STREAM_MAX_RETRIES;
-  const retryBaseDelay = provider.retry?.baseDelayMs ?? LITELLM_INITIAL_RETRY_DELAY_MS;
-
-  yield {
-    type: "request_started",
-    provider: provider.id,
-    model: streamingRequest.model,
-    providerBaseUrl: normalizeProviderBaseUrl(provider.url),
-    metadata: streamingRequest.metadata,
-  };
 
   let currentRequest = streamingRequest;
   const checkpoint = new StreamingCheckpointManager();
@@ -155,7 +135,6 @@ export async function* streamModel(
       request: currentRequest,
       provider,
       maxRetries,
-      retryBaseDelay,
       checkpoint,
       options,
     });
@@ -164,6 +143,14 @@ export async function* streamModel(
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
+    yield {
+      type: "request_started",
+      provider: provider.id,
+      model: currentRequest.model,
+      providerBaseUrl: normalizeProviderBaseUrl(provider.url),
+      requestFingerprint: requestFingerprint(currentRequest),
+      metadata: { ...currentRequest.metadata, requestOperationId: options.requestContext?.operationId },
+    };
     const body = buildModelRequest(currentRequest, config);
     if (process.env.PILOTDECK_DUMP_REQUEST === "1") {
       const fs = await import("node:fs");
@@ -177,11 +164,19 @@ export async function* streamModel(
     try {
       response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options);
     } catch (error) {
+      throwIfAborted(options.signal);
       if (attempt < maxRetries && isRetryableStreamError(error)) {
         const delayMs = calculateRetryDelay(provider, attempt);
         emitModelRetryProgress(options, "network_error", attempt, maxRetries, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
+      }
+      if (isRetryableStreamError(error) && checkpoint.interruption().phase !== "empty") {
+        yield {
+          type: "error",
+          error: streamInterruptionError(provider, error, checkpoint),
+        };
+        return;
       }
       throw error;
     }
@@ -200,6 +195,13 @@ export async function* streamModel(
         emitModelRetryProgress(options, retryReasonForError(error.code), attempt, maxRetries, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
+      }
+      if (error.retryable && checkpoint.interruption().phase !== "empty") {
+        yield {
+          type: "error",
+          error: streamInterruptionError(provider, new ModelProviderError(error), checkpoint),
+        };
+        return;
       }
       yield { type: "error", error };
       return;
@@ -248,23 +250,33 @@ export async function* streamModel(
       if (
         attempt < maxRetries &&
         isRetryableStreamError(error) &&
-        checkpoint.hasSubstantialContent()
+        checkpoint.canContinueText()
       ) {
         currentRequest = buildLiteLLMContinuationRequest(currentRequest, checkpoint.get().partialText);
-        checkpoint.reset();
         const delayMs = calculateRetryDelay(provider, attempt, retryAfterMsForError(error));
         emitModelRetryProgress(options, "continuation", attempt, maxRetries, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
 
-      if (isRetryableStreamError(error) && attempt < maxRetries) {
+      if (
+        isRetryableStreamError(error) &&
+        attempt < maxRetries &&
+        checkpoint.interruption().phase === "empty"
+      ) {
         const delayMs = calculateRetryDelay(provider, attempt, retryAfterMsForError(error));
         emitModelRetryProgress(options, retryReasonForThrownError(error), attempt, maxRetries, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
 
+      if (isRetryableStreamError(error)) {
+        yield {
+          type: "error",
+          error: streamInterruptionError(provider, error, checkpoint),
+        };
+        return;
+      }
       throw error;
     }
 
@@ -283,7 +295,10 @@ async function sendGoogleCompleteRequest(
     const body = withGoogleAbortSignal(buildModelRequest(request, {
       providers: { [provider.id]: provider },
     }) as Record<string, unknown>, options.signal);
-    const client = (options.googleClientFactory ?? createGoogleClient)(provider);
+    const client = (options.googleClientFactory ?? createGoogleClient)({
+      ...provider,
+      headers: mergeRequestHeaders(requestContextHeaders(options.requestContext, { mode: provider.requestHeadersMode }), provider.headers),
+    });
     return await client.models.generateContent(body as unknown as GoogleRequestBody);
   } catch (error) {
     throwIfGoogleAbort(error, options.signal);
@@ -295,7 +310,6 @@ async function* streamGoogleProviderRequest(params: {
   request: CanonicalModelRequest & { stream: boolean };
   provider: ProviderConfig;
   maxRetries: number;
-  retryBaseDelay: number;
   checkpoint: StreamingCheckpointManager;
   options: ModelRuntimeOptions;
 }): AsyncIterable<CanonicalModelEvent> {
@@ -303,10 +317,20 @@ async function* streamGoogleProviderRequest(params: {
 
   for (let attempt = 0; attempt <= params.maxRetries; attempt++) {
     throwIfAborted(params.options.signal);
+    yield {
+      type: "request_started",
+      provider: params.provider.id,
+      model: currentRequest.model,
+      providerBaseUrl: normalizeProviderBaseUrl(params.provider.url),
+      requestFingerprint: requestFingerprint(currentRequest),
+      metadata: { ...currentRequest.metadata, requestOperationId: params.options.requestContext?.operationId },
+    };
+    const streamAbort = new AbortController();
+    const detachAbort = params.options.signal ? forwardAbort(params.options.signal, streamAbort) : undefined;
     try {
       const body = withGoogleAbortSignal(buildModelRequest(currentRequest, {
         providers: { [params.provider.id]: params.provider },
-      }) as Record<string, unknown>, params.options.signal);
+      }) as Record<string, unknown>, streamAbort.signal);
       if (process.env.PILOTDECK_DUMP_REQUEST === "1") {
         const fs = await import("node:fs");
         const os = await import("node:os");
@@ -316,17 +340,41 @@ async function* streamGoogleProviderRequest(params: {
         console.log(`[model-debug] Request dumped to ${dumpPath} (model=${currentRequest.model})`);
       }
 
-      const client = (params.options.googleClientFactory ?? createGoogleClient)(params.provider);
-      const stream = await client.models.generateContentStream(body as unknown as GoogleRequestBody);
+      // The Google SDK applies HttpOptions.timeout to the entire HTTP request.
+      // Streaming uses a per-read idle watchdog below, so do not give the SDK
+      // either the idle timeout or the provider's request timeout here.
+      const client = (params.options.googleClientFactory ?? createGoogleClient)({
+        ...params.provider,
+        headers: mergeRequestHeaders(requestContextHeaders(params.options.requestContext, { mode: params.provider.requestHeadersMode }), params.provider.headers),
+        timeoutMs: undefined,
+      });
+      const streamIdleTimeoutMs = resolveStreamIdleTimeout(params.provider, params.options);
+      const abortForIdleTimeout = (error: StreamIdleTimeoutError) => streamAbort.abort(error);
+      const stream = await withIdleTimeout(
+        () => client.models.generateContentStream(body as unknown as GoogleRequestBody),
+        streamIdleTimeoutMs,
+        params.options.signal,
+        abortForIdleTimeout,
+      );
       const state = createGoogleStreamState();
       let sawTerminalEvent = false;
       const streamGuard = createStreamGuard(params.provider);
 
-      for await (const chunk of stream) {
+      while (true) {
+        const { value: chunk, done } = await withIdleTimeout(
+          () => stream.next(),
+          streamIdleTimeoutMs,
+          params.options.signal,
+          abortForIdleTimeout,
+        );
+        if (done) {
+          break;
+        }
         throwIfAborted(params.options.signal);
         streamGuard.checkDuration();
         for (const event of normalizeGoogleStreamEvent(chunk, state)) {
-          if (event.type === "message_end" || event.type === "error") {
+          const terminalEvent = event.type === "message_end" || event.type === "error";
+          if (terminalEvent) {
             sawTerminalEvent = true;
           }
           if (event.type === "error") {
@@ -335,39 +383,54 @@ async function* streamGoogleProviderRequest(params: {
           streamGuard.observe(event);
           params.checkpoint.onEvent(event);
           yield event;
+          if (terminalEvent) {
+            void stream.return(undefined).catch(() => undefined);
+            return;
+          }
         }
       }
       streamGuard.checkDuration();
 
       if (!sawTerminalEvent && !state.ended) {
-        yield { type: "message_end", finishReason: "unknown", raw: undefined };
+        throw new IncompleteStreamError();
       }
       return;
     } catch (error) {
       throwIfGoogleAbort(error, params.options.signal);
       const providerError = toProviderError(params.provider, error);
+      const retryable = isRetryableGoogleStreamError(providerError, error);
       if (
         attempt < params.maxRetries &&
-        isRetryableGoogleStreamError(providerError, error) &&
-        params.checkpoint.hasSubstantialContent()
+        retryable &&
+        params.checkpoint.canContinueText()
       ) {
         currentRequest = buildLiteLLMContinuationRequest(currentRequest, params.checkpoint.get().partialText);
-        params.checkpoint.reset();
-        const delayMs = calculateRetryDelay(params.provider, attempt);
+        const delayMs = calculateRetryDelay(params.provider, attempt, providerError.error.retryAfterMs);
         emitModelRetryProgress(params.options, "continuation", attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
         await delay(delayMs, params.options.signal);
         continue;
       }
 
-      if (isRetryableGoogleStreamError(providerError, error) && attempt < params.maxRetries) {
-        const delayMs = calculateRetryDelay(params.provider, attempt);
-        emitModelRetryProgress(params.options, "network_error", attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
+      if (
+        retryable &&
+        attempt < params.maxRetries &&
+        params.checkpoint.interruption().phase === "empty"
+      ) {
+        const delayMs = calculateRetryDelay(params.provider, attempt, providerError.error.retryAfterMs);
+        emitModelRetryProgress(params.options, retryReasonForError(providerError.error.code), attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
         await delay(delayMs, params.options.signal);
         continue;
       }
 
-      yield { type: "error", error: providerError.error };
+      yield {
+        type: "error",
+        error: retryable
+          ? streamInterruptionError(params.provider, providerError, params.checkpoint)
+          : providerError.error,
+      };
       return;
+    } finally {
+      detachAbort?.();
     }
   }
 }
@@ -404,6 +467,18 @@ function toProviderError(provider: ProviderConfig, error: unknown): ModelProvide
   );
 }
 
+function streamInterruptionError(
+  provider: ProviderConfig,
+  error: unknown,
+  checkpoint: StreamingCheckpointManager,
+): import("../protocol/errors.js").CanonicalModelError {
+  const providerError = toProviderError(provider, error).error;
+  return {
+    ...providerError,
+    streamInterruption: checkpoint.interruption(),
+  };
+}
+
 function extractStatus(error: unknown): number | undefined {
   if (!error || typeof error !== "object") {
     return undefined;
@@ -429,6 +504,10 @@ function isRetryableRequestError(error: unknown): boolean {
     return error.error.retryable;
   }
   if (error instanceof Error) {
+    // Stream reads can fail directly with Undici errors, without passing
+    // through networkFetch. Classify their structured cause chain as well.
+    const normalized = normalizeModelError("", "openai", error);
+    if (normalized.code !== "provider_error") return normalized.retryable;
     const msg = error.message.toLowerCase();
     return (
       msg.includes("network") ||
@@ -464,17 +543,7 @@ function isRetryableStreamError(error: unknown): boolean {
     return true;
   }
   if (error instanceof Error) {
-    const msg = error.message.toLowerCase();
-    return (
-      msg.includes("network") ||
-      msg.includes("econnreset") ||
-      msg.includes("socket hang up") ||
-      msg.includes("fetch failed") ||
-      msg.includes("aborted") ||
-      msg.includes("timeout") ||
-      msg.includes("epipe") ||
-      msg.includes("econnrefused")
-    );
+    return isRetryableRequestError(error);
   }
   return false;
 }
@@ -487,9 +556,8 @@ function calculateRetryDelay(provider: ProviderConfig, attempt: number, retryAft
   const baseDelayMs = provider.retry?.baseDelayMs ?? LITELLM_INITIAL_RETRY_DELAY_MS;
   const maxDelayMs = provider.retry?.maxDelayMs ?? LITELLM_MAX_RETRY_DELAY_MS;
   const jitter = provider.retry?.jitter ?? LITELLM_RETRY_JITTER;
-  const deterministicDelay = baseDelayMs * (attempt + 1);
-  const jitterDelay = deterministicDelay * jitter * Math.random();
-  return Math.min(deterministicDelay + jitterDelay, maxDelayMs);
+  const deterministicDelay = Math.min(baseDelayMs * 2 ** attempt, maxDelayMs);
+  return Math.min(deterministicDelay * (1 + jitter * (2 * Math.random() - 1)), maxDelayMs);
 }
 
 function retryAfterMsForError(error: unknown): number | undefined {
@@ -594,23 +662,34 @@ async function sendProviderRequest(
 ): Promise<Response> {
   const controller = new AbortController();
   const detachAbort = signal ? forwardAbort(signal, controller) : undefined;
-  const effectiveTimeoutMs = stream ? resolveStreamIdleTimeout(provider, options) : provider.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const effectiveTimeoutMs = stream
+    ? resolveStreamIdleTimeout(provider, options)
+    : provider.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const timeout = effectiveTimeoutMs
-    ? setTimeout(() => controller.abort(new NetworkFetchError("network_timeout", `Model request timed out after ${effectiveTimeoutMs}ms.`)), effectiveTimeoutMs)
+    ? setTimeout(() => controller.abort(new NetworkFetchError(
+      "network_timeout",
+      stream
+        ? `Stream idle timeout: no data received for ${effectiveTimeoutMs}ms`
+        : `Model request timed out after ${effectiveTimeoutMs}ms.`,
+    )), effectiveTimeoutMs)
     : undefined;
 
-  const finalBody = provider.extraBody
-    ? { ...(body as Record<string, unknown>), ...provider.extraBody }
-    : body;
+  const finalBody = sanitizeProviderBody({ ...(body as Record<string, unknown>), ...provider.extraBody });
 
   try {
     const fetchOptions: RequestInit = {
       method: "POST",
-      headers: buildProviderHeaders(provider),
+      headers: buildProviderHeaders(provider, finalBody, options?.requestContext),
       body: JSON.stringify(finalBody),
       signal: controller.signal,
     };
-    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions);
+    let usageFallbackBody: string | undefined;
+    if (provider.protocol === "openai" && stream && finalBody.stream_options !== undefined
+      && provider.extraBody?.stream_options === undefined) {
+      const { stream_options: _usageOptions, ...fallbackBody } = finalBody;
+      usageFallbackBody = JSON.stringify(fallbackBody);
+    }
+    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody);
   } catch (error) {
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -622,6 +701,14 @@ async function sendProviderRequest(
     }
     detachAbort?.();
   }
+}
+
+async function rejectsStreamUsageOption(response: Response): Promise<boolean> {
+  if (response.status !== 400 && response.status !== 422) return false;
+  const raw = await safeReadJson(response.clone());
+  const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+  return /\b(stream_options|include_usage)\b/i.test(text)
+    && /\b(unknown|unrecognized|unexpected|unsupported)\b|not\s+(supported|allowed|permitted)|extra_forbidden/i.test(text);
 }
 
 function forwardAbort(source: AbortSignal, target: AbortController): () => void {
@@ -640,16 +727,30 @@ async function sendWithEndpointFallback(
   stream: boolean,
   transport: ModelTransport,
   fetchOptions: RequestInit,
+  timeoutMs: number,
+  usageFallbackBody?: string,
 ): Promise<Response> {
   const endpoints = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url });
+  const networkOptions = {
+    signal: fetchOptions.signal instanceof AbortSignal ? fetchOptions.signal : undefined,
+    fetchImpl: transport === fetch ? undefined : transport,
+    timeoutMs,
+    retry: { maxRetries: 0, retryOnPost: true },
+  };
   let lastResponse: Response | undefined;
+  const dispatch = (endpoint: string, body = fetchOptions.body) => {
+    // Endpoint and parameter fallbacks are distinct wire requests in one operation.
+    const headers = mergeRequestHeaders(fetchOptions.headers as Record<string, string>,
+      requestHeadersMode(provider.requestHeadersMode) === "off" ? {} : { "x-pilotdeck-request-id": randomUUID() });
+    return networkFetch(endpoint, { ...fetchOptions, headers, body }, networkOptions);
+  };
   for (const endpoint of endpoints) {
-    const response = await networkFetch(endpoint, fetchOptions, {
-      signal: fetchOptions.signal instanceof AbortSignal ? fetchOptions.signal : undefined,
-      fetchImpl: transport === fetch ? undefined : transport,
-      timeoutMs: provider.timeoutMs,
-      retry: { maxRetries: 0, retryOnPost: true },
-    });
+    let response = await dispatch(endpoint);
+    if (usageFallbackBody !== undefined && await rejectsStreamUsageOption(response)) {
+      // Retry an explicit parameter rejection at this endpoint before trying
+      // another address, which could otherwise hide the rejection with a 404.
+      response = await dispatch(endpoint, usageFallbackBody);
+    }
     if (await shouldUseEndpointResponse(provider, response, stream, endpoints.length)) {
       return response;
     }
@@ -678,11 +779,11 @@ async function shouldUseEndpointResponse(
   }
 }
 
-export function buildProviderHeaders(provider: ProviderConfig): HeadersInit {
-  const headers: Record<string, string> = {
+export function buildProviderHeaders(provider: ProviderConfig, body?: unknown, context?: RequestContext): HeadersInit {
+  const headers: Record<string, string> = mergeRequestHeaders({
     "content-type": "application/json",
-    ...provider.headers,
-  };
+    ...requestContextHeaders(context, { mode: provider.requestHeadersMode }),
+  }, provider.headers);
 
   // Defensive trim: parseModelConfig already strips whitespace from
   // apiKey, but a programmatic caller could hand a ProviderConfig in
@@ -693,11 +794,30 @@ export function buildProviderHeaders(provider: ProviderConfig): HeadersInit {
   if (provider.protocol === "anthropic") {
     headers["x-api-key"] = apiKey;
     headers["anthropic-version"] = headers["anthropic-version"] ?? "2023-06-01";
+    if (provider.speedMapping === "anthropic_speed" && isFastAnthropicRequest(body)) {
+      appendAnthropicBeta(headers, "fast-mode-2026-02-01");
+    }
   } else {
     headers.authorization = headers.authorization ?? `Bearer ${apiKey}`;
   }
 
   return headers;
+}
+
+function isFastAnthropicRequest(body: unknown): boolean {
+  return typeof body === "object" && body !== null
+    && (body as { speed?: unknown }).speed === "fast";
+}
+
+function appendAnthropicBeta(headers: Record<string, string>, beta: string): void {
+  const existingKey = Object.keys(headers).find((key) => key.toLowerCase() === "anthropic-beta");
+  const key = existingKey ?? "anthropic-beta";
+  const values = (headers[key] ?? "")
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  if (!values.includes(beta)) values.push(beta);
+  headers[key] = values.join(", ");
 }
 
 async function safeReadJson(response: Response): Promise<unknown> {
@@ -709,7 +829,7 @@ async function safeReadJson(response: Response): Promise<unknown> {
   }
 }
 
-const DEFAULT_STREAM_IDLE_TIMEOUT_MS = LITELLM_DEFAULT_REQUEST_TIMEOUT_MS;
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = MODEL_RETRY_DEFAULTS.streamIdleTimeoutMs;
 
 class StreamIdleTimeoutError extends Error {
   constructor(idleMs: number) {
@@ -816,12 +936,23 @@ function readWithIdleTimeout(
   idleMs: number,
   signal?: AbortSignal,
 ): Promise<ReadableStreamReadResult<Uint8Array>> {
-  return new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+  return withIdleTimeout(() => reader.read(), idleMs, signal);
+}
+
+function withIdleTimeout<T>(
+  operation: () => Promise<T>,
+  idleMs: number,
+  signal?: AbortSignal,
+  onIdleTimeout?: (error: StreamIdleTimeoutError) => void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        reject(new StreamIdleTimeoutError(idleMs));
+        const error = new StreamIdleTimeoutError(idleMs);
+        onIdleTimeout?.(error);
+        reject(error);
       }
     }, idleMs);
     if (typeof timer === "object" && "unref" in timer) {
@@ -837,7 +968,7 @@ function readWithIdleTimeout(
     if (signal) {
       signal.addEventListener("abort", onAbort, { once: true });
     }
-    reader.read().then(
+    operation().then(
       (result) => {
         if (!settled) {
           settled = true;
@@ -858,16 +989,13 @@ function readWithIdleTimeout(
   });
 }
 
-function resolveStreamIdleTimeout(provider: ProviderConfig, options?: ModelRuntimeOptions): number {
+export function resolveStreamIdleTimeout(provider: ProviderConfig, options?: ModelRuntimeOptions): number {
   if (typeof options?.streamTimeoutMs === "number" && options.streamTimeoutMs > 0) {
     return options.streamTimeoutMs;
   }
   const retry = provider.retry;
   if (retry && typeof retry.streamIdleTimeoutMs === "number" && retry.streamIdleTimeoutMs > 0) {
     return retry.streamIdleTimeoutMs;
-  }
-  if (typeof provider.timeoutMs === "number" && provider.timeoutMs > 0) {
-    return provider.timeoutMs;
   }
   return DEFAULT_STREAM_IDLE_TIMEOUT_MS;
 }
@@ -897,5 +1025,5 @@ function createAbortError(reason?: unknown): Error {
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || error.message.toLowerCase().includes("aborted"));
+  return error instanceof Error && error.name === "AbortError";
 }

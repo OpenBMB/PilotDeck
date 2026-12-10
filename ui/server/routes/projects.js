@@ -16,6 +16,8 @@ import {
   applyWorkCycle,
   archiveWorkCycle,
 } from '../discovery-plans.js';
+import { normalizePathForComparison } from '../utils/pathSafety.js';
+import { isVirtualProjectPath, resolvePilotHome } from '../utils/pilotPaths.js';
 
 const router = express.Router();
 
@@ -56,16 +58,21 @@ export const FORBIDDEN_PATHS = [
 
 function isForbiddenWorkspacePath(inputPath) {
   const normalizedPath = path.normalize(path.resolve(inputPath));
-  if (normalizedPath === '/' || FORBIDDEN_PATHS.includes(normalizedPath)) {
+  const comparablePath = normalizePathForComparison(inputPath);
+  if (normalizedPath === '/') {
     return true;
   }
 
   for (const forbidden of FORBIDDEN_PATHS) {
-    if (normalizedPath === forbidden || normalizedPath.startsWith(forbidden + path.sep)) {
+    const comparableForbidden = normalizePathForComparison(forbidden);
+    if (comparablePath === comparableForbidden || comparablePath.startsWith(comparableForbidden + path.sep)) {
       // Exception: allow user-accessible temporary folders under /var.
       if (
         forbidden === '/var' &&
-        (normalizedPath.startsWith('/var/tmp') || normalizedPath.startsWith('/var/folders'))
+        (
+          comparablePath.startsWith(normalizePathForComparison('/var/tmp')) ||
+          comparablePath.startsWith(normalizePathForComparison('/var/folders'))
+        )
       ) {
         continue;
       }
@@ -196,6 +203,28 @@ function getDiscoveryPlanErrorStatus(error) {
   return 500;
 }
 
+async function requireRealProjectWorkspace(req, res, next) {
+  try {
+    const projectPath = await extractProjectDirectory(req.params?.projectName);
+    if (isVirtualProjectPath(projectPath, resolvePilotHome(process.env), process.env)) {
+      return res.status(403).json({
+        error: {
+          code: 'PROJECT_PATH_FORBIDDEN',
+          message: 'Project exploration is unavailable for General conversations.',
+        },
+      });
+    }
+    return next();
+  } catch (error) {
+    return res.status(404).json({
+      error: {
+        code: 'PROJECT_NOT_FOUND',
+        message: error instanceof Error ? error.message : 'Project not found',
+      },
+    });
+  }
+}
+
 export async function handleGetProjectDiscoveryPlans(req, res) {
   try {
     const projectName = getTrimmedParam(req.params?.projectName);
@@ -244,11 +273,11 @@ export async function handleExecuteProjectDiscoveryPlan(req, res) {
   }
 }
 
-router.get('/:projectName/discovery-context', handleGetProjectDiscoveryContext);
-router.get('/:projectName/discovery-plans', handleGetProjectDiscoveryPlans);
-router.post('/:projectName/discovery-plans/:planId/execute', handleExecuteProjectDiscoveryPlan);
+router.get('/:projectName/discovery-context', requireRealProjectWorkspace, handleGetProjectDiscoveryContext);
+router.get('/:projectName/discovery-plans', requireRealProjectWorkspace, handleGetProjectDiscoveryPlans);
+router.post('/:projectName/discovery-plans/:planId/execute', requireRealProjectWorkspace, handleExecuteProjectDiscoveryPlan);
 
-router.get('/:projectName/discovery-plans/:planId/report', async (req, res) => {
+router.get('/:projectName/discovery-plans/:planId/report', requireRealProjectWorkspace, async (req, res) => {
   try {
     const projectName = getTrimmedParam(req.params?.projectName);
     const planId = getTrimmedParam(req.params?.planId);
@@ -264,7 +293,7 @@ router.get('/:projectName/discovery-plans/:planId/report', async (req, res) => {
   }
 });
 
-router.get('/:projectName/work-cycles', async (req, res) => {
+router.get('/:projectName/work-cycles', requireRealProjectWorkspace, async (req, res) => {
   try {
     const projectName = getTrimmedParam(req.params?.projectName);
     if (!projectName) return res.status(400).json({ error: 'projectName is required' });
@@ -278,7 +307,7 @@ router.get('/:projectName/work-cycles', async (req, res) => {
   }
 });
 
-router.post('/:projectName/work-cycles/:cycleId/apply', async (req, res) => {
+router.post('/:projectName/work-cycles/:cycleId/apply', requireRealProjectWorkspace, async (req, res) => {
   try {
     const projectName = getTrimmedParam(req.params?.projectName);
     const cycleId = getTrimmedParam(req.params?.cycleId);
@@ -294,7 +323,7 @@ router.post('/:projectName/work-cycles/:cycleId/apply', async (req, res) => {
   }
 });
 
-router.post('/:projectName/work-cycles/:cycleId/archive', async (req, res) => {
+router.post('/:projectName/work-cycles/:cycleId/archive', requireRealProjectWorkspace, async (req, res) => {
   try {
     const projectName = getTrimmedParam(req.params?.projectName);
     const cycleId = getTrimmedParam(req.params?.cycleId);
@@ -374,27 +403,27 @@ router.post('/create-workspace', async (req, res) => {
 
     // Handle new workspace creation
     if (workspaceType === 'new') {
-      // Create the directory if it doesn't exist
-      await fs.mkdir(absolutePath, { recursive: true });
-
-      // If GitHub URL is provided, clone the repository
+      // Resolve the GitHub token before touching the filesystem. The workspace
+      // path may be an existing parent directory (e.g. ~/dev) that holds other
+      // projects, so a failed lookup must never lead to cleaning it up.
+      let githubToken = null;
       if (githubUrl) {
-        let githubToken = null;
-
-        // Get GitHub token if needed
         if (githubTokenId) {
-          // Fetch token from database
           const token = await getGithubTokenById(githubTokenId, req.user.id);
           if (!token) {
-            // Clean up created directory
-            await fs.rm(absolutePath, { recursive: true, force: true });
             return res.status(404).json({ error: 'GitHub token not found' });
           }
           githubToken = token.github_token;
         } else if (newGithubToken) {
           githubToken = newGithubToken;
         }
+      }
 
+      // Create the directory if it doesn't exist
+      await fs.mkdir(absolutePath, { recursive: true });
+
+      // If GitHub URL is provided, clone the repository
+      if (githubUrl) {
         // Extract repo name from URL for the clone destination
         const normalizedUrl = githubUrl.replace(/\/+$/, '').replace(/\.git$/, '');
         const repoName = normalizedUrl.split('/').pop() || 'repository';
@@ -509,13 +538,13 @@ router.get('/clone-progress', async (req, res) => {
 
     const absolutePath = validation.resolvedPath;
 
-    await fs.mkdir(absolutePath, { recursive: true });
-
+    // Resolve the GitHub token before touching the filesystem. The workspace
+    // path may be an existing parent directory (e.g. ~/dev) that holds other
+    // projects, so a failed lookup must never lead to cleaning it up.
     let githubToken = null;
     if (githubTokenId) {
       const token = await getGithubTokenById(parseInt(githubTokenId), req.user.id);
       if (!token) {
-        await fs.rm(absolutePath, { recursive: true, force: true });
         sendEvent('error', { message: 'GitHub token not found' });
         res.end();
         return;
@@ -524,6 +553,8 @@ router.get('/clone-progress', async (req, res) => {
     } else if (newGithubToken) {
       githubToken = newGithubToken;
     }
+
+    await fs.mkdir(absolutePath, { recursive: true });
 
     const normalizedUrl = githubUrl.replace(/\/+$/, '').replace(/\.git$/, '');
     const repoName = normalizedUrl.split('/').pop() || 'repository';
@@ -631,7 +662,7 @@ router.get('/clone-progress', async (req, res) => {
 /**
  * Helper function to clone a GitHub repository
  */
-function cloneGitHubRepository(githubUrl, destinationPath, githubToken = null) {
+export function cloneGitHubRepository(githubUrl, destinationPath, githubToken = null, options = {}) {
   return new Promise((resolve, reject) => {
     let cloneUrl = githubUrl;
 
@@ -646,7 +677,17 @@ function cloneGitHubRepository(githubUrl, destinationPath, githubToken = null) {
       }
     }
 
-    const gitProcess = spawn('git', ['clone', '--progress', cloneUrl, destinationPath], {
+    const isScpLikeSsh = /^(?:[\w.-]+@)?[\w.-]+:[^\s]+$/.test(cloneUrl);
+    try {
+      const protocol = new URL(cloneUrl).protocol;
+      if (!['http:', 'https:', 'ssh:'].includes(protocol)) {
+        return reject(new Error('Git URL must use HTTP(S) or SSH'));
+      }
+    } catch {
+      if (!isScpLikeSsh) return reject(new Error('Git URL must use HTTP(S) or SSH'));
+    }
+
+    const gitProcess = spawn('git', ['clone', '--progress', '--', cloneUrl, destinationPath], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
@@ -657,7 +698,41 @@ function cloneGitHubRepository(githubUrl, destinationPath, githubToken = null) {
 
     let stdout = '';
     let stderr = '';
+    let settled = false;
+    let terminationError = null;
+    let forceKillTimer;
+    let timeout;
+    const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 5 * 60 * 1000;
 
+    const cleanup = () => {
+      clearTimeout(timeout);
+      clearTimeout(forceKillTimer);
+      options.signal?.removeEventListener('abort', abortClone);
+    };
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const terminate = (error) => {
+      if (settled || terminationError) return;
+      terminationError = error;
+      gitProcess.kill('SIGTERM');
+      if (settled) return;
+      forceKillTimer = setTimeout(() => {
+        gitProcess.kill('SIGKILL');
+        finish(terminationError);
+      }, 5_000);
+      forceKillTimer.unref?.();
+    };
+    const abortClone = () => {
+      const error = new Error('Git clone aborted.');
+      error.name = 'AbortError';
+      error.code = 'ABORT_ERR';
+      terminate(error);
+    };
     gitProcess.stdout.on('data', (data) => {
       stdout += data.toString();
     });
@@ -667,8 +742,9 @@ function cloneGitHubRepository(githubUrl, destinationPath, githubToken = null) {
     });
 
     gitProcess.on('close', (code) => {
+      if (terminationError) return finish(terminationError);
       if (code === 0) {
-        resolve({ stdout, stderr });
+        finish(null, { stdout, stderr });
       } else {
         let errorMessage = 'Git clone failed';
 
@@ -682,17 +758,27 @@ function cloneGitHubRepository(githubUrl, destinationPath, githubToken = null) {
           errorMessage = stderr;
         }
 
-        reject(new Error(errorMessage));
+        finish(new Error(errorMessage));
       }
     });
 
     gitProcess.on('error', (error) => {
       if (error.code === 'ENOENT') {
-        reject(new Error('Git is not installed or not in PATH'));
+        finish(new Error('Git is not installed or not in PATH'));
       } else {
-        reject(error);
+        finish(error);
       }
     });
+
+    timeout = setTimeout(() => {
+      const error = new Error(`Git clone timed out after ${timeoutMs}ms.`);
+      error.code = 'GIT_CLONE_TIMEOUT';
+      terminate(error);
+    }, timeoutMs);
+    timeout.unref?.();
+
+    if (options.signal?.aborted) abortClone();
+    else options.signal?.addEventListener('abort', abortClone, { once: true });
   });
 }
 

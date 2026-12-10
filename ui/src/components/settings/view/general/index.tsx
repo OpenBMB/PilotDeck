@@ -2,12 +2,14 @@ import { useSettingsController } from "../../shared/hooks/useSettingsController"
 import ChatInputSection from "./ChatInputSection";
 import CodeEditorSection from "./CodeEditorSection";
 import GeneralSettingsSection from "./GeneralSettingsSection";
+import NotificationsSection from './NotificationsSection';
+import GeneralWorkspaceSection from './GeneralWorkspaceSection';
 
 type GeneralSectionsProps = {
   title: string;
 };
 
-export default function GeneralSections({ title }: GeneralSectionsProps) {
+export default function GeneralSections({ title: _title }: GeneralSectionsProps) {
   const {
     projectSortOrder,
     setProjectSortOrder,
@@ -16,13 +18,14 @@ export default function GeneralSections({ title }: GeneralSectionsProps) {
   } = useSettingsController({ isOpen: true, initialTab: "appearance" });
 
   return (
-    <div className="space-y-6">
-      <h2 className="text-2xl font-semibold text-foreground">{title}</h2>
+    <div className="general-page-content">
       <GeneralSettingsSection
         projectSortOrder={projectSortOrder}
         onProjectSortOrderChange={setProjectSortOrder}
       />
       <ChatInputSection />
+      <GeneralWorkspaceSection />
+      <NotificationsSection />
       <CodeEditorSection
         codeEditorSettings={codeEditorSettings}
         onWordWrapChange={(value) => updateCodeEditorSetting("wordWrap", value)}

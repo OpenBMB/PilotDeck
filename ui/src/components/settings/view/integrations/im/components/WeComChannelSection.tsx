@@ -1,20 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { Button } from "../../../../../../shared/view/ui";
 import {
   AlertCircle,
+  Building2,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   KeyRound,
   Loader2,
-  MessageSquare,
   QrCode,
   XCircle,
-} from "lucide-react";
-import { Button } from "../../../../../../shared/view/ui";
+} from "../icons";
 import { authenticatedFetch } from "../../../../../../utils/api";
-import { SettingsCard, SettingsSection } from "../../../../shared/view";
+import { showSettingsSuccess } from "../../../../shared/SettingsSuccessToast";
 import { cn } from "../../../../../../lib/utils";
 import type { GatewayStatus, TestResult, WeComAccessPolicy } from "../types";
+import ChannelSetupChoice from "./ChannelSetupChoice";
 
 type WeComSetupMode = "choose" | "qr" | "manual";
 type WeComQrPhase = "idle" | "connecting" | "scanning" | "success" | "error";
@@ -104,6 +107,7 @@ export default function WeComChannelSection({
           }
           if (pollData.ok) {
             setQrPhase("success");
+            showSettingsSuccess();
             onSaved();
           } else {
             setQrPhase("error");
@@ -148,7 +152,9 @@ export default function WeComChannelSection({
       });
       const data = await res.json();
       if (data.ok) {
-        setSaveResult({ ok: true, message: data.message || t("gateway.wecom.saveSuccess") });
+        const message = data.message || t("gateway.wecom.saveSuccess");
+        setSaveResult({ ok: true, message });
+        showSettingsSuccess(message);
         onSaved();
         setExpanded(false);
         setSetupMode("choose");
@@ -166,7 +172,9 @@ export default function WeComChannelSection({
 
   const handleDisable = async () => {
     try {
-      await authenticatedFetch("/api/gateway/wecom/disable", { method: "POST" });
+      const response = await authenticatedFetch("/api/gateway/wecom/disable", { method: "POST" });
+      if (!response.ok) return;
+      showSettingsSuccess();
       onSaved();
     } catch {
       // ignore
@@ -180,75 +188,46 @@ export default function WeComChannelSection({
   };
 
   return (
-    <SettingsSection title={t("gateway.wecom.title")}>
-      <SettingsCard>
-        <div className="space-y-4 p-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <MessageSquare className="h-4 w-4 text-muted-foreground" />
-              <div>
-                <div className="text-[13px] font-medium text-foreground">
-                  {t("gateway.wecom.label")}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {status.enabled && status.hasSecret
-                    ? `${t("gateway.connected")}${status.botId ? ` · ${status.botId}` : ""}`
-                    : t("gateway.notConfigured")}
-                </div>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              {status.enabled && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-green-500/10 px-2 py-0.5 text-[11px] font-medium text-green-600 dark:text-green-400">
-                  <span className="h-1.5 w-1.5 rounded-full bg-green-500" />
-                  {t("gateway.enabled")}
-                </span>
-              )}
-              {!expanded && (
-                <Button
-                  variant={status.enabled ? "ghost" : "outline"}
-                  size="sm"
-                  onClick={() => setExpanded(true)}
-                >
-                  {status.enabled ? t("gateway.edit") : t("gateway.setup")}
-                </Button>
-              )}
-            </div>
-          </div>
+    <section className={`integration-channel${expanded ? " expanded" : ""}`}>
+      <button
+        className="integration-channel-summary"
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => (expanded ? closeExpanded() : setExpanded(true))}
+      >
+        <span className="integration-platform-icon wecom">
+          <Building2 size={21} />
+        </span>
+        <span className="integration-channel-copy">
+          <strong>{t("gateway.wecom.title")}</strong>
+          <small>
+            {status.enabled && status.hasSecret
+              ? `${t("gateway.connected")}${status.botId ? ` · ${status.botId}` : ""}`
+              : t("gateway.wecom.summary")}
+          </small>
+        </span>
+        <span className={`integration-status${status.enabled ? " enabled" : ""}`}>
+          {status.enabled ? <i /> : null}
+          {status.enabled ? t("gateway.enabled") : t("gateway.notConfigured")}
+        </span>
+        <span className="integration-channel-toggle">
+          {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </span>
+      </button>
 
+      {expanded ? (
+        <div className="integration-channel-detail">
           {expanded && setupMode === "choose" && (
-            <div className="space-y-3 border-t border-border pt-4">
-              <p className="text-xs text-muted-foreground">{t("gateway.wecom.chooseMethod")}</p>
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => setSetupMode("qr")}
-                  className="flex flex-col items-center gap-2 rounded-lg border border-border p-4 text-center transition-colors hover:border-ring hover:bg-accent/30"
-                >
-                  <QrCode className="h-6 w-6 text-muted-foreground" />
-                  <span className="text-[13px] font-medium text-foreground">
-                    {t("gateway.wecom.qrSetup")}
-                  </span>
-                  <span className="text-[11px] leading-4 text-muted-foreground">
-                    {t("gateway.wecom.qrSetupDesc")}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSetupMode("manual")}
-                  className="flex flex-col items-center gap-2 rounded-lg border border-border p-4 text-center transition-colors hover:border-ring hover:bg-accent/30"
-                >
-                  <KeyRound className="h-6 w-6 text-muted-foreground" />
-                  <span className="text-[13px] font-medium text-foreground">
-                    {t("gateway.wecom.manualInput")}
-                  </span>
-                  <span className="text-[11px] leading-4 text-muted-foreground">
-                    {t("gateway.wecom.manualInputDesc")}
-                  </span>
-                </button>
+            <div>
+              <div className="integration-detail-heading"><strong>{t("gateway.wecom.chooseMethod")}</strong></div>
+              <div className="integration-setup-choices">
+                <ChannelSetupChoice icon={<QrCode size={22} />} title={t("gateway.wecom.qrSetup")}
+                  description={t("gateway.wecom.qrSetupDesc")} onClick={() => setSetupMode("qr")} />
+                <ChannelSetupChoice icon={<KeyRound size={22} />} title={t("gateway.wecom.manualInput")}
+                  description={t("gateway.wecom.manualInputDesc")} onClick={() => setSetupMode("manual")} />
               </div>
-              <div className="flex items-center gap-2">
-                {status.enabled && (
+              {status.enabled && (
+                <div className="flex items-center gap-2">
                   <Button
                     variant="ghost"
                     size="sm"
@@ -257,11 +236,8 @@ export default function WeComChannelSection({
                   >
                     {t("gateway.disable")}
                   </Button>
-                )}
-                <Button variant="ghost" size="sm" onClick={closeExpanded}>
-                  {t("gateway.cancel")}
-                </Button>
-              </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -371,7 +347,7 @@ export default function WeComChannelSection({
                   type="password"
                   value={secret}
                   onChange={(e) => setSecret(e.target.value.trim())}
-                  placeholder={status.hasSecret ? "Keep existing secret" : "••••••••"}
+                  placeholder={status.hasSecret ? t('common:uiText.keepSecret') : "••••••••"}
                   className="h-9 w-full rounded-lg border border-border bg-muted px-3 font-mono text-[13px] text-foreground outline-none placeholder:text-muted-foreground/50 focus:border-ring focus:ring-1 focus:ring-ring"
                 />
               </label>
@@ -396,9 +372,9 @@ export default function WeComChannelSection({
                     onChange={(e) => setDmPolicy(e.target.value as WeComAccessPolicy)}
                     className="h-9 w-full rounded-lg border border-border bg-muted px-3 text-[13px] text-foreground outline-none focus:border-ring focus:ring-1 focus:ring-ring"
                   >
-                    <option value="open">open</option>
-                    <option value="allowlist">allowlist</option>
-                    <option value="disabled">disabled</option>
+                    <option value="open">{t('common:uiText.policyOpen')}</option>
+                    <option value="allowlist">{t('common:uiText.policyAllowlist')}</option>
+                    <option value="disabled">{t('common:uiText.policyDisabled')}</option>
                   </select>
                 </label>
                 <label className="space-y-1">
@@ -410,15 +386,15 @@ export default function WeComChannelSection({
                     onChange={(e) => setGroupPolicy(e.target.value as WeComAccessPolicy)}
                     className="h-9 w-full rounded-lg border border-border bg-muted px-3 text-[13px] text-foreground outline-none focus:border-ring focus:ring-1 focus:ring-ring"
                   >
-                    <option value="disabled">disabled</option>
-                    <option value="allowlist">allowlist</option>
-                    <option value="open">open</option>
+                    <option value="disabled">{t('common:uiText.policyDisabled')}</option>
+                    <option value="allowlist">{t('common:uiText.policyAllowlist')}</option>
+                    <option value="open">{t('common:uiText.policyOpen')}</option>
                   </select>
                 </label>
               </div>
               {dmPolicy === "allowlist" && (
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium text-muted-foreground">DM allowlist</span>
+                  <span className="text-xs font-medium text-muted-foreground">{t('common:uiText.dmAllowlist')}</span>
                   <input
                     type="text"
                     value={allowFrom}
@@ -430,7 +406,7 @@ export default function WeComChannelSection({
               )}
               {groupPolicy === "allowlist" && (
                 <label className="block space-y-1">
-                  <span className="text-xs font-medium text-muted-foreground">Group allowlist</span>
+                  <span className="text-xs font-medium text-muted-foreground">{t('common:uiText.groupAllowlist')}</span>
                   <input
                     type="text"
                     value={groupAllowFrom}
@@ -488,7 +464,7 @@ export default function WeComChannelSection({
             </div>
           )}
         </div>
-      </SettingsCard>
-    </SettingsSection>
+      ) : null}
+    </section>
   );
 }

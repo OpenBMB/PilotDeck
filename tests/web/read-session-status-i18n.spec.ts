@@ -7,6 +7,36 @@ import { tmpdir } from "node:os";
 import { createAgentProjectSessionStorage } from "../../src/session/storage/ProjectSessionStorage.js";
 import { readWebSessionMessages } from "../../src/web/server/readSessionMessages.js";
 
+test("scheduled results replay as visible assistant messages with a stable delivery identity", async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-cron-result-project-"));
+  const pilotHome = await mkdtemp(join(tmpdir(), "pilotdeck-cron-result-home-"));
+  try {
+    const sessionKey = "web:cron-source";
+    const storage = createAgentProjectSessionStorage({ projectRoot, pilotHome, sessionId: sessionKey });
+    await storage.transcript.recordAcceptedInput(sessionKey, "source-turn", [{ role: "user", content: [{ type: "text", text: "Schedule a report" }] }]);
+    await storage.transcript.recordDurableMessage(sessionKey, "source-turn", { role: "assistant", content: [{ type: "text", text: "Report scheduled" }] });
+    const deliveryStorage = createAgentProjectSessionStorage({ projectRoot, pilotHome, sessionId: sessionKey });
+    for (const kind of ["status", "status", "error"] as const) {
+      await deliveryStorage.transcript.recordAgentStatusMessage(sessionKey, `cron-result:${kind}`, {
+        event: "cron_result", kind, text: `Scheduled report: ${kind}`, detail: { runId: kind, taskId: "task-1" },
+      });
+    }
+    const replay = await readWebSessionMessages({ sessionKey }, { projectRoot, pilotHome });
+    const results = replay.messages.filter(message => message.id.startsWith("cron-result:"));
+    assert.equal(results.length, 2);
+    assert.deepEqual(replay.messages.filter(message => message.kind === "text").slice(-2).map(message => message.id), ["cron-result:status", "cron-result:error"]);
+    for (const message of results) {
+      assert.equal(message.kind, "text");
+      assert.equal(message.role, "assistant");
+      assert.equal(message.turnId, message.id);
+      assert.match(message.text!, /^Scheduled report:/);
+    }
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+    await rm(pilotHome, { recursive: true, force: true });
+  }
+});
+
 test("history replay preserves agent status i18n metadata and user hint", async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-status-i18n-project-"));
   const pilotHome = await mkdtemp(join(tmpdir(), "pilotdeck-status-i18n-home-"));
@@ -105,6 +135,10 @@ test("history token usage restores latest non-empty turn past latest empty turn 
     assert.equal(replay.tokenUsage?.used, 35);
     assert.equal((replay.tokenUsage?.breakdown as { output?: number } | undefined)?.output, 2);
     assert.equal(replay.tokenUsage?.total, 1000);
+    assert.deepEqual(replay.lastTurnUsage, {
+      turnId: 'turn-2', completedAt: '2026-07-09T00:00:03.000Z', calls: 1,
+      usage: { inputTokens: 25, outputTokens: 2, cacheReadTokens: 10, totalTokens: 37 },
+    });
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
     await rm(pilotHome, { recursive: true, force: true });
@@ -160,6 +194,66 @@ test("history token usage prefers persisted context budget snapshot", async () =
     assert.equal(replay.tokenUsage?.budgetUsed, 90);
     assert.equal(replay.tokenUsage?.total, 500);
     assert.equal(replay.tokenUsage?.effectiveTotal, 450);
+    assert.equal(replay.lastTurnUsage?.usage.cacheReadTokens, undefined, 'Unreported cache usage must not become zero');
+    assert.deepEqual(replay.lastTurnUsage?.usage, { inputTokens: 100, outputTokens: 5, totalTokens: 105 });
+  } finally {
+    await rm(projectRoot, { recursive: true, force: true });
+    await rm(pilotHome, { recursive: true, force: true });
+  }
+});
+
+test("history token usage reflects the latest compact boundary after context budget", async () => {
+  const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-compact-token-budget-project-"));
+  const pilotHome = await mkdtemp(join(tmpdir(), "pilotdeck-compact-token-budget-home-"));
+  try {
+    const sessionKey = "web:s_compact_token_budget";
+    const storage = createAgentProjectSessionStorage({
+      projectRoot,
+      pilotHome,
+      sessionId: sessionKey,
+      now: () => new Date("2026-08-02T00:00:00.000Z"),
+    });
+    await storage.transcript.recordAgentStatusMessage(sessionKey, "turn-1", {
+      event: "context_budget",
+      kind: "status",
+      text: "context_budget",
+      detail: {
+        type: "context_budget",
+        used: 76000,
+        displayUsed: 74000,
+        budgetUsed: 76000,
+        total: 100000,
+        effectiveTotal: 90000,
+        reservedOutputTokens: 10000,
+        ratio: 0.844,
+        state: "warning",
+      },
+    });
+    await storage.transcript.recordControlBoundary?.(sessionKey, "turn-1", {
+      kind: "compact",
+      subtype: "compact_boundary",
+      compactMetadata: {
+        trigger: "auto",
+        preTokens: 76000,
+        postTokens: 12000,
+        messagesSummarized: 8,
+      },
+    });
+
+    const replay = await readWebSessionMessages(
+      { sessionKey },
+      { projectRoot, pilotHome, maxContextTokens: 100000, maxOutputTokens: 10000 },
+    );
+
+    assert.equal(replay.tokenUsage?.used, 12000);
+    assert.equal(replay.tokenUsage?.displayUsed, 12000);
+    assert.equal(replay.tokenUsage?.budgetUsed, 12000);
+    assert.equal(replay.tokenUsage?.total, 100000);
+    assert.equal(replay.tokenUsage?.effectiveTotal, 90000);
+    assert.equal(replay.tokenUsage?.state, "ok");
+    assert.equal(replay.tokenUsage?.source, "compact");
+    assert.equal(replay.tokenUsage?.compacted, true);
+    assert.equal(replay.tokenUsage?.preCompactUsed, 76000);
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
     await rm(pilotHome, { recursive: true, force: true });

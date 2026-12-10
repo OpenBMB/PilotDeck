@@ -1,0 +1,27 @@
+{
+  "version": "0.44.0",
+  "repository": "trycua/cua",
+  "tag": "cua-driver-rs-v0.44.0",
+  "assets": {
+    "darwin": {
+      "name": "cua-driver-rs-0.44.0-darwin-universal-binary.tar.gz",
+      "sha256": "4ad632365a32ce26f2c40bd3bc80ef76ecaf544eaeb0e47c805379a4f33ea7c3"
+    },
+    "linux-x64": {
+      "name": "cua-driver-rs-0.44.0-linux-x86_64-binary.tar.gz",
+      "sha256": "9d87c18e983eca8e2c2448149d943e0e1dd2a6d86bdd108560c5f3bc64e62f29"
+    },
+    "linux-arm64": {
+      "name": "cua-driver-rs-0.44.0-linux-arm64-binary.tar.gz",
+      "sha256": "ff2c83ea6dfff11130bb0928aa06c41c45316f6eb201a414f0595e4d05616ce0"
+    },
+    "win32-x64": {
+      "name": "cua-driver-rs-0.44.0-windows-x86_64-binary.zip",
+      "sha256": "5df5acb74ed09d7cc60de61bca3bc380abd9718494200d5f1b5c5795ed298e9b"
+    },
+    "win32-arm64": {
+      "name": "cua-driver-rs-0.44.0-windows-arm64-binary.zip",
+      "sha256": "b058b2a00d5de81e9e16f3429866221fb32d22e1e4ec35114da4567256e1b02d"
+    }
+  }
+}

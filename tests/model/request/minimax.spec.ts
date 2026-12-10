@@ -12,17 +12,17 @@ const m4 = "MiniMax-M4";
 const models = [flash, "MiniMax-M3", m4];
 const modes = ["low", "medium", "high", "xhigh", "max"] as const;
 
-function setup(model = flash, protocol: ModelProtocol = "openai", url?: string) {
+function setup(model = flash, protocol: ModelProtocol = "openai", url?: string, state: "default" | "enabled" | "disabled" = "default") {
   return parseModelConfig({ providers: { minimax: {
-    protocol, url, apiKey: "offline-test-placeholder", models: { [model]: {} },
+    protocol, url, apiKey: "offline-test-placeholder", models: { [model]: { thinking: { state, efforts: [...modes], format: "provider" } } },
     retry: { requestMaxRetries: 0, streamMaxRetries: 0 },
   } } }, { env: {} });
 }
 
-async function capture(model = flash, protocol: ModelProtocol = "openai", thinking?: CanonicalModelRequest["thinking"], url?: string, stream = false) {
+async function capture(model = flash, protocol: ModelProtocol = "openai", thinking?: CanonicalModelRequest["thinking"], url?: string, stream = false, state: "default" | "enabled" | "disabled" = thinking ? "enabled" : "default") {
   let body: Record<string, any> | undefined;
   let endpoint = "";
-  const runtime = createModelRuntime(setup(model, protocol, url), { fetch: async (input, init) => {
+  const runtime = createModelRuntime(setup(model, protocol, url, state), { fetch: async (input, init) => {
     endpoint = String(input);
     body = JSON.parse(String(init?.body));
     if (stream) return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { "content-type": "text/event-stream" } });
@@ -63,12 +63,11 @@ test("MiniMax catalogs list Flash first and M3 second", () => {
   assert.equal(entry.multimodal.maxImagesPerRequest, 200);
 });
 
-test("MiniMax Flash UI thinking availability", async () => {
-  const { getThinkingModeAvailability } = await import("../../../ui/src/components/chat/constants/thinkingModeAvailability.js");
-  const availability = getThinkingModeAvailability({ modelId: flash, protocol: "anthropic" });
-  assert.ok(availability.off);
-  assert.ok(availability.minimal);
-  for (const mode of ["default", ...modes] as const) assert.equal(availability[mode], null);
+test("disabled and default model settings take precedence over prior turn preferences", async () => {
+  await assert.rejects(capture(m4, "openai", { mode: "high", enabled: true }, undefined, false, "disabled"), /cannot disable/);
+  const { body } = await capture(m4, "openai", { mode: "high", enabled: true }, undefined, false, "default");
+  assert.equal(body.reasoning_effort, undefined);
+  assert.equal(body.thinking, undefined);
 });
 
 for (const url of [undefined, "https://api.minimaxi.com/v1"]) {
@@ -110,17 +109,15 @@ for (const protocol of ["openai", "anthropic", "openai-responses"] as const) {
           assert.deepEqual(body.reasoning, { effort: mode });
         }
       }
-      for (const mode of ["off", "minimal"] as const) {
-        await assert.rejects(capture(model, protocol, { mode, enabled: true }, url), /supports Default, Low/);
-      }
-      const { body: legacyEnabled } = await capture(model, protocol, { enabled: true, budgetTokens: 8192 }, url);
+      await assert.rejects(capture(model, protocol, undefined, url, false, "disabled"), /cannot disable/);
+      const { body: legacyEnabled } = await capture(model, protocol, { enabled: true }, url);
       assert.equal(legacyEnabled.thinking?.budget_tokens, undefined);
     });
   }
 
   test(`MiniMax M3 on/off at ${protocol} HTTP boundary`, async () => {
     for (const mode of ["off", "high"] as const) {
-      const { body } = await capture("MiniMax-M3", protocol, { mode, enabled: true });
+      const { body } = await capture("MiniMax-M3", protocol, { mode, enabled: true }, undefined, false, mode === "off" ? "disabled" : "enabled");
       assert.equal(body.reasoning_effort, undefined);
       assert.equal(body.output_config, undefined);
       if (protocol === "openai") assert.deepEqual(body.thinking, { type: mode === "off" ? "disabled" : "adaptive" });
@@ -161,8 +158,8 @@ test("remote MiniMax suggestions filter legacy text while preserving media and c
   const entries = ["other", m4, "MiniMax-M3", "MiniMax-M2.7", "MiniMax-Text-01", "MiniMax-VL-01", flash, "speech-02-hd"].map((id) => ({ id }));
   assert.deepEqual(filterMiniMaxModelChoices(entries, "minimax").map((model) => model.id), ["other", flash, "MiniMax-M3", m4, "speech-02-hd"]);
   assert.equal(filterMiniMaxModelChoices(entries, "custom"), entries);
-  const gateway = ["unrelated", "minimax/minimax-m3", "minimax/minimax-01", "minimax/minimax-m2.7", "minimax/minimax-m3.1-flash", "minimax/minimax-m3.1-flash:free"].map((id) => ({ id }));
-  assert.deepEqual(filterMiniMaxModelChoices(gateway, "openrouter").map((model) => model.id), ["unrelated", "minimax/minimax-m3.1-flash:free", "minimax/minimax-m3"]);
+  const gateway = ["unrelated", "minimax/minimax-m3", "minimax/minimax-m4", "minimax/minimax-01", "minimax/minimax-m2.7", "minimax/minimax-m3.1-flash", "minimax/minimax-m3.1-flash:free"].map((id) => ({ id }));
+  assert.deepEqual(filterMiniMaxModelChoices(gateway, "openrouter").map((model) => model.id), ["unrelated", "minimax/minimax-m3.1-flash:free", "minimax/minimax-m3", "minimax/minimax-m4"]);
   assert.equal(preserveMiniMaxSelection("MiniMax-M2.7", "minimax"), true);
   assert.equal(preserveMiniMaxSelection("my-saved-model", "minimax"), true);
   assert.equal(preserveMiniMaxSelection("minimax/minimax-m2.7", "openrouter"), true);

@@ -16,6 +16,7 @@ import { cleanSchemaForGoogle, normalizeGoogleToolSchema } from "../google/schem
 import { normalizeOpenAISchema } from "./schema.js";
 import { resolveThinkingPlan, throwIfUnsupportedThinkingPlan } from "../../thinking/registry.js";
 import { formatToolResultReferenceText } from "../toolResultReferenceText.js";
+import { hasSpeedMapping, mapSpeedToOpenAIServiceTier } from "../../request/speedMapping.js";
 
 export type OpenAIRequestBody = {
   model: string;
@@ -23,8 +24,9 @@ export type OpenAIRequestBody = {
   max_tokens: number;
   tools?: OpenAITool[];
   tool_choice?: unknown;
-  temperature?: number;
+  service_tier?: "priority";
   stream?: boolean;
+  stream_options?: { include_usage: boolean };
   metadata?: Record<string, unknown>;
   reasoning?: { effort?: string };
   thinking?: Record<string, unknown>;
@@ -83,8 +85,12 @@ export function buildOpenAIRequest(
     max_tokens: request.maxOutputTokens ?? model.capabilities.maxOutputTokens,
     tools: request.tools?.map((tool) => toOpenAITool(tool, googleOpenAICompatible)),
     tool_choice: toOpenAIToolChoice(request.toolChoice),
-    temperature: thinkingPlan.omitTemperature ? undefined : request.temperature,
+    service_tier: request.speed !== undefined && model.capabilities.supportsSpeed === true
+      && hasSpeedMapping(provider?.speedMapping, "openai_service_tier")
+      ? mapSpeedToOpenAIServiceTier(request.speed)
+      : undefined,
     stream: request.stream,
+    stream_options: request.stream ? { include_usage: true } : undefined,
     metadata: request.metadata
       ? Object.fromEntries(
           Object.entries(request.metadata).map(([k, v]) => [k, String(v)]),
@@ -107,30 +113,9 @@ export function buildOpenAIRequest(
   }
 
   if (thinkingPlan.useOpenAIReasoning && thinkingPlan.effort) {
-    body.reasoning = { effort: thinkingPlan.effort };
+    body.reasoning_effort = thinkingPlan.effort;
   } else if (thinkingPlan.bodyPatch) {
     Object.assign(body, thinkingPlan.bodyPatch);
-  } else if (thinkingPlan.useOpenAICompatibleThinking) {
-    if (thinkingPlan.thinkingType) {
-      body.thinking = { type: thinkingPlan.thinkingType };
-    } else if (thinkingPlan.enabled) {
-      body.thinking = { type: "enabled" };
-    }
-    if (thinkingPlan.effort) {
-      body.reasoning_effort = thinkingPlan.effort;
-    }
-  } else if (thinkingPlan.splitReasoning) {
-    body.reasoning_split = true;
-  } else if (request.thinking?.enabled) {
-    (body as Record<string, unknown>).enable_thinking = true;
-    const budget = request.thinking.budgetTokens;
-    if (googleOpenAICompatible) {
-      if (typeof budget === "number" && Number.isFinite(budget) && budget >= 0) {
-        (body as Record<string, unknown>).thinking_budget = budget;
-      }
-    } else if (budget) {
-      (body as Record<string, unknown>).thinking_budget = budget;
-    }
   }
 
   return body;

@@ -57,25 +57,28 @@ export default function GithubAuthenticationCard({
       )}
 
       {!loadingTokens && tokenLoadError && (
-        <p className="mb-3 text-sm text-destructive">{tokenLoadError}</p>
+        <p className="mb-3 text-sm text-[var(--pd-danger-ink)]">{tokenLoadError}</p>
       )}
 
       {!loadingTokens && availableTokens.length > 0 && (
         <>
           <div className="mb-4 grid grid-cols-3 gap-2">
             <button
+              type="button"
               onClick={() => onTokenModeChange('stored')}
               className={getModeClassName(tokenMode, 'stored')}
             >
               {t('projectWizard.step2.storedToken')}
             </button>
             <button
+              type="button"
               onClick={() => onTokenModeChange('new')}
               className={getModeClassName(tokenMode, 'new')}
             >
               {t('projectWizard.step2.newToken')}
             </button>
             <button
+              type="button"
               onClick={() => {
                 onTokenModeChange('none');
                 onSelectedGithubTokenChange('');

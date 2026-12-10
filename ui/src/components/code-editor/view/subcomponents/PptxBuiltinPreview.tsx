@@ -12,6 +12,7 @@ import {
   type ContentReferenceSelectionMode,
   type ReferenceCapabilities,
 } from '../../../../types/contentReference';
+import { useFileSearchShortcut } from '../../hooks/useFileSearchShortcut';
 import BuiltinOfficeToolbar from './BuiltinOfficeToolbar';
 import RegionSelectionOverlay, { type CapturedRegion } from './RegionSelectionOverlay';
 
@@ -20,6 +21,7 @@ type PptxBuiltinPreviewProps = {
   projectName?: string;
   fileName: string;
   filePath: string;
+  allowReferences?: boolean;
   downloadUrl?: string | null;
   downloadName?: string;
   isFullscreen?: boolean;
@@ -64,7 +66,7 @@ function PptxThumbnail({
       className={[
         'flex w-full items-start gap-2 rounded-md border p-2 text-left transition-colors',
         active
-          ? 'border-blue-500 bg-blue-50 dark:border-blue-400 dark:bg-blue-950/40'
+          ? 'border-[var(--pd-accent-border,#3b82f6)] bg-[var(--pd-accent-soft,#eff6ff)] dark:border-[var(--pd-accent-border,#60a5fa)] dark:bg-[var(--pd-accent-soft,#172554)]'
           : 'border-transparent hover:border-neutral-300 hover:bg-neutral-100 dark:hover:border-neutral-700 dark:hover:bg-neutral-900',
       ].join(' ')}
       onClick={onSelect}
@@ -81,6 +83,7 @@ function PptxThumbnail({
 }
 
 export default function PptxBuiltinPreview({
+  allowReferences = true,
   blob,
   projectName,
   fileName,
@@ -94,6 +97,7 @@ export default function PptxBuiltinPreview({
   onError,
 }: PptxBuiltinPreviewProps) {
   const { t } = useTranslation('codeEditor');
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewerRef = useRef<PptxViewer | null>(null);
   const highlightHandlesRef = useRef<SearchHighlightHandle[]>([]);
@@ -103,10 +107,17 @@ export default function PptxBuiltinPreview({
   const [zoom, setZoom] = useState(1);
   const [currentSlide, setCurrentSlide] = useState(0);
   const [slideCount, setSlideCount] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState<TextSearchResult[]>([]);
   const [searchMatchIndex, setSearchMatchIndex] = useState(0);
   const [referenceMode, setReferenceMode] = useState<ContentReferenceSelectionMode | null>(null);
+  const openSearch = useCallback(() => setSearchOpen(true), []);
+  useFileSearchShortcut({
+    containerRef: surfaceRef,
+    enabled: Boolean(viewer),
+    onOpen: openSearch,
+  });
 
   const clearHighlights = useCallback(() => {
     highlightHandlesRef.current.forEach((handle) => handle.dispose());
@@ -208,17 +219,17 @@ export default function PptxBuiltinPreview({
         viewer.highlightSearchResult(match, match === selected
           ? {
             scrollIntoView: false,
-            borderColor: '#f97316',
-            backgroundColor: 'rgba(249, 115, 22, 0.28)',
-            borderWidth: 3,
-            boxShadow: '0 0 0 2px rgba(255,255,255,0.85)',
+            borderColor: 'var(--file-search-highlight-active-border)',
+            backgroundColor: 'var(--file-search-highlight-active-bg)',
+            borderWidth: 2,
+            boxShadow: '0 0 0 2px var(--file-search-highlight-active-ring)',
             padding: 2,
           }
           : {
             scrollIntoView: false,
-            borderColor: '#eab308',
-            backgroundColor: 'rgba(250, 204, 21, 0.22)',
-            borderWidth: 2,
+            borderColor: 'var(--file-search-highlight-border)',
+            backgroundColor: 'var(--file-search-highlight-bg)',
+            borderWidth: 1,
             padding: 1,
           })
       )));
@@ -285,7 +296,11 @@ export default function PptxBuiltinPreview({
   };
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-col bg-neutral-100 dark:bg-neutral-900">
+    <div
+      ref={surfaceRef}
+      data-file-search-surface
+      className="flex h-full min-h-0 w-full flex-col bg-neutral-100 dark:bg-neutral-900"
+    >
       <BuiltinOfficeToolbar
         navigationAvailable={slideCount > 0}
         navigationVisible={navigationVisible}
@@ -300,6 +315,8 @@ export default function PptxBuiltinPreview({
         onNextItem={() => goToSlide(currentSlide + 1)}
         searchQuery={searchQuery}
         onSearchQueryChange={setSearchQuery}
+        searchOpen={searchOpen}
+        onSearchOpenChange={setSearchOpen}
         searchMatchIndex={searchMatchIndex}
         searchMatchCount={searchMatches.length}
         onPreviousMatch={() => moveSearch(-1)}
@@ -310,7 +327,7 @@ export default function PptxBuiltinPreview({
         onToggleFullscreen={onToggleFullscreen}
         downloadUrl={downloadUrl}
         downloadName={downloadName}
-        referenceCapabilities={capabilities}
+        referenceCapabilities={allowReferences ? capabilities : undefined}
         referenceMode={referenceMode}
         onSelectReferenceMode={(mode) => setReferenceMode(mode === 'region' ? mode : null)}
         onCancelReferenceMode={() => setReferenceMode(null)}

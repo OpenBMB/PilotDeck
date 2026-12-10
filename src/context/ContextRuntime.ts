@@ -1,9 +1,10 @@
-import type { CanonicalMessage, CanonicalUsage } from "../model/index.js";
+import type { CanonicalMessage } from "../model/index.js";
 import type {
   ContextBoundary,
   ContextCaptureTurnInput,
   ContextDiagnostic,
   ContextPrepareInput,
+  ContextPreparation,
   ContextRecoveryDecision,
   ContextRecoveryInput,
   ContextToolResultInput,
@@ -30,6 +31,8 @@ export type AgentContextCaptureTurnInput = ContextCaptureTurnInput;
 
 export type AgentContextRuntime = {
   prepareForModel(input: AgentContextPrepareInput): Promise<AgentPreparedContext>;
+  /** Optional staged preparation; legacy runtimes retain prepareForModel semantics. */
+  prepareForModelAttempt?(input: AgentContextPrepareInput): Promise<ContextPreparation>;
   /**
    * Optional. Real implementations (e.g. `DefaultContextRuntime`) provide
    * this; minimal runtimes (`NullContextRuntime`) leave it undefined and the
@@ -59,11 +62,14 @@ export type AgentContextRuntime = {
    * context window after a routing decision.
    */
   tryAutoCompact?(input: {
+    sessionId?: string;
+    turnId?: string;
     messages: CanonicalMessage[];
     abortSignal?: AbortSignal;
     maxContextTokens?: number;
     reservedOutputTokens?: number;
-    lastUsage?: CanonicalUsage;
-    budgetEvaluator?: (messages: CanonicalMessage[], lastUsage?: CanonicalUsage) => Promise<TokenBudgetSnapshot>;
+    /** Legacy compatibility flag; summary failures never fabricate a checkpoint. */
+    allowFallbackOnFailure?: boolean;
+    budgetEvaluator?: (messages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>;
   }): Promise<AutoCompactResult>;
 };

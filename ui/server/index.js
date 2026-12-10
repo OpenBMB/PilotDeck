@@ -1,12 +1,20 @@
 #!/usr/bin/env node
-// Load environment variables before other imports execute
+import { webRuntimeLogging } from './runtimeBootstrap.js';
+// Configure paths before evaluating services with persistent storage.
 import { assertRequiredPilotDeckEnv } from './load-env.js';
+import { createErrorDiagnostics, handleUnexpectedError } from './middleware/errorDiagnostics.js';
+import { createWorkspaceFileUploadHandler, createWorkspaceUploadCheckHandler } from './services/workspaceFileUpload.js';
+import { createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
+import { createSessionNotificationRegistry } from './session-notifications.js';
+import { notifySessionAttention, notifyTaskReminder } from './services/notification-orchestrator.js';
+import '../../scripts/check-node-runtime.mjs';
 // Install global fetch proxy (PILOTDECK_PROXY / HTTPS_PROXY) before any network calls
 import { installGlobalProxy } from './utils/proxy.js';
 installGlobalProxy();
 
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 
@@ -15,6 +23,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
 const installMode = fs.existsSync(path.join(__dirname, '..', '..', '.git')) ? 'git' : 'npm';
+const serverInstanceId = crypto.randomUUID();
+const serverStartedAt = new Date().toISOString();
+const serverPid = process.pid;
 
 // ANSI color codes for terminal output
 const colors = {
@@ -40,9 +51,12 @@ assertRequiredPilotDeckEnv();
 console.log('SERVER_PORT from runtime config:', process.env.SERVER_PORT);
 
 import express from 'express';
+import { authenticatedRequestContext, createRequestContextMiddleware } from './middleware/requestContext.js';
+import { requestLimiters } from './middleware/rateLimits.js';
+import searchRoutes from './routes/search.js';
+import { rateLimit } from 'express-rate-limit';
 import { WebSocketServer, WebSocket } from 'ws';
 import bcrypt from 'bcrypt';
-import crypto from 'crypto';
 import os from 'os';
 import http from 'http';
 import cors from 'cors';
@@ -53,28 +67,50 @@ import fetch from 'node-fetch';
 import mime from 'mime-types';
 import JSZip from 'jszip';
 import { readPermissionSettings } from './services/permissionSettings.js';
+import { regenerateLastMessageTransaction } from './services/regenerateLastMessage.js';
 import { getDefaultPtyShell } from './utils/defaultShell.js';
+import { pickNativeFolder } from './utils/nativeFolderPicker.js';
+import { browseDirectories } from './utils/browseDirectories.js';
 import { getOpenUrlSpawnCommand } from './utils/processSpawn.js';
+import { createProjectUpdateScheduler } from './projectUpdateScheduler.js';
 
-import { getProjects, getProjectCronJobsOverview, getSessions, renameProject, deleteSession, deleteProject, addProjectManually, extractProjectDirectory, clearProjectDirectoryCache, searchConversations } from './projects.js';
+import { getProjectsSnapshot, getProjectCronJobsOverview, getSessions, renameProject, deleteSession, deleteProject, addProjectManually, extractProjectDirectory, clearProjectDirectoryCache, searchConversations } from './projects.js';
+import { readSessionTokenBudget } from './services/sessionTokenBudget.js';
 import {
     runChatViaGateway,
+    replaceLastTurnViaGateway,
+    finalizeLastTurnReplacementViaGateway,
     abortViaGateway,
     decidePermissionViaGateway,
     grantSessionPermissionViaGateway,
-    isSessionActiveViaGateway,
-    getActiveTurnSnapshotFramesViaGateway,
+    getSessionActivityViaGateway,
     getActiveSessionIdsViaGateway,
     elicitationRespondViaGateway,
     getRouterDashboardData,
     getRouterSessionStats,
     getRouterStatsSummary,
     getPilotDeckGateway,
+    isGatewayUnavailableError,
     registerAlwaysOnNotificationForwarding,
+    registerCronNotificationForwarding,
+    registerCronReminderForwarding,
+    registerSessionInputNotificationForwarding,
     getSessionTokenBudget,
+    getInputQueueStateViaGateway,
+    enqueueInputViaGateway,
+    deleteQueuedInputViaGateway,
+    moveQueuedInputToFrontViaGateway,
+    pauseInputQueueViaGateway,
+    resumeInputQueueViaGateway,
+    steerQueuedInputViaGateway,
 } from './pilotdeck-bridge.js';
 import sessionManager from './sessionManager.js';
+import { createComputerUseService } from './services/computerUse.js';
+import { createComputerUseRouter } from './routes/computer-use.js';
+import { configureTrustedProxy } from './utils/trustedProxy.js';
+import { createCronReminderRoutes } from './routes/cron-reminders.js';
 import gitRoutes from './routes/git.js';
+import checkpointRoutes from './routes/checkpoints.js';
 import authRoutes from './routes/auth.js';
 import mcpRoutes from './routes/mcp.js';
 import taskmasterRoutes from './routes/taskmaster.js';
@@ -82,13 +118,27 @@ import memoryRoutes, { MEMORY_DASHBOARD_DIR } from './routes/memory.js';
 import mcpUtilsRoutes from './routes/mcp-utils.js';
 import commandsRoutes from './routes/commands.js';
 import skillsRoutes from './routes/skills.js';
+import uploadsRoutes from './routes/uploads.js';
+import videoGenerationRoutes from './routes/video-generation.js';
+import imageGenerationRoutes from './routes/image-generation.js';
+import modelsRoutes, { createSessionModelHandlers } from './routes/models.js';
 import settingsRoutes from './routes/settings.js';
+import { createUsageRouter } from './routes/usage.js';
 import configRoutes from './routes/config.js';
 import gatewayRoutes from './routes/gateway.js';
+import { createCronDeleteHandler, createCronUpdateHandler } from './routes/cron-jobs.js';
+import { cronTaskOverview } from './services/cronOverview.js';
+import { createCronWorkspaceResolver } from './services/cronWorkspace.js';
+import { projectFileIndex } from './services/projectFileIndex.js';
+import { ensureGeneralWorkspaceDirectory } from './utils/generalWorkspace.js';
+import { resolvePilotHome } from './utils/pilotPaths.js';
+import { normalizeSchedule } from '../../src/cron/runtime/CronRuntime.js';
+import { previewCronSchedule } from '../../src/cron/runtime/CronSchedule.js';
 import {
     OFFICE_PREVIEW_SERVICE_BUILTIN,
     OFFICE_PREVIEW_SERVICE_LIBREOFFICE,
     convertOfficeDocumentToPdf,
+    getConfiguredOfficePreviewSettings,
     getConfiguredOfficePreviewService,
     getLibreOfficeCandidateStatuses,
     getLibreOfficeStatus,
@@ -104,14 +154,16 @@ import { getAlwaysOnDashboardEvents } from './services/always-on-events.js';
 import agentRoutes from './routes/agent.js';
 import updateRoutes from './routes/update.js';
 import projectsRoutes, { WORKSPACES_ROOT, validateWorkspacePath } from './routes/projects.js';
+import onboardingRoutes from './routes/onboarding.js';
 import userRoutes from './routes/user.js';
 import pluginsRoutes from './routes/plugins.js';
 import messagesRoutes from './routes/messages.js';
 import { closeMemoryServices, startMemoryScheduler, stopMemoryScheduler } from './services/memoryService.js';
-import { createNormalizedMessage } from './pilotdeck-message.js';
+import { createNormalizedMessage, createOptimisticUserFrames } from './pilotdeck-message.js';
 import { startEnabledPluginServers, stopAllPlugins, getPluginPort } from './utils/plugin-process-manager.js';
 import { initializeDatabase, sessionNamesDb, applyCustomSessionNames, userDb } from './database/db.js';
 import { configureWebPush } from './services/vapid-keys.js';
+import { runtimeCoordination } from './services/runtimeCoordination.js';
 
 import { runServerStartupBeforeListen, startServerAfterStartup } from './services/server-startup.js';
 import { validateApiKey, authenticateToken, authenticateWebSocket } from './middleware/auth.js';
@@ -119,10 +171,16 @@ import { DISABLE_LOCAL_AUTH, IS_PLATFORM } from './constants/config.js';
 import { getConnectableHost } from '../shared/networkHosts.js';
 import { contentDispositionAttachment } from './utils/downloadHeaders.js';
 import { createSessionWatchRegistry } from './session-watch-registry.js';
+import { isPathInsideOrEqual } from './utils/pathSafety.js';
+import { createProjectFilesystemMiddleware } from './middleware/projectFilesystem.js';
 
 // PilotDeck-only mode: chat execution always goes through src/gateway via
 // cursor-cli, openai-codex, gemini-cli) has been removed.
 const VALID_PROVIDERS = ['pilotdeck'];
+
+const requireRealProjectFilesystem = createProjectFilesystemMiddleware({
+    resolveTaskWorkspace: createCronWorkspaceResolver({ getGateway: getPilotDeckGateway }),
+});
 
 // File-system watchers for the chat transcript root maintained by
 // PilotDeck. Provider-specific watchers (.pilotdeck) were dropped along with the four provider adapters.
@@ -147,11 +205,58 @@ const WATCHER_IGNORED_PATTERNS = [
 ];
 const WATCHER_DEBOUNCE_MS = 300;
 let projectsWatchers = [];
-let projectsWatcherDebounceTimer = null;
+let projectUpdateScheduler = null;
 const connectedClients = new Set();
+const sessionActivityRegistry = createSessionActivityRegistry();
+const sessionNotificationRegistry = createSessionNotificationRegistry();
+function broadcastSessionActivity(frame, userId) {
+    const notification = sessionNotificationRegistry.receive(userId, frame);
+    const activity = sessionActivityRegistry.receive(userId, notification ? { ...frame, timestamp: notification.createdAt } : frame);
+    if (notification) {
+        try { notification.sessionName = sessionNamesDb.getName(notification.sessionId, 'pilotdeck') || notification.sessionName; }
+        catch { /* A notification lookup must not interrupt the chat stream. */ }
+    }
+    if (!activity && !notification) return;
+    const payload = activity ? JSON.stringify({type: 'session-activity', activity}) : null;
+    const reminder = notification ? JSON.stringify({type: 'session-notification', notification}) : null;
+    for (const client of connectedClients) {
+        if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) {
+            if (payload) client.send(payload);
+            if (reminder) client.send(reminder);
+        }
+    }
+    if (notification) {
+        try { notifySessionAttention(userId, notification); }
+        catch (error) { console.warn('Notification delivery unavailable:', error.message); }
+    }
+}
 const sessionWatchRegistry = createSessionWatchRegistry();
-registerAlwaysOnNotificationForwarding(connectedClients);
-let isGetProjectsRunning = false; // Flag to prevent reentrant calls
+const forwardBackgroundFrame = createBackgroundSessionForwarder({
+    getUserId: () => userDb.getFirstUser()?.id,
+    broadcastActivity: broadcastSessionActivity,
+    forwardToWatchers: broadcastToSessionWatchers,
+});
+registerAlwaysOnNotificationForwarding(connectedClients, (sessionId, frame) => {
+    if (sessionId.startsWith('cron:')) broadcastToSessionWatchers(sessionId, frame, userDb.getFirstUser()?.id);
+    else forwardBackgroundFrame(sessionId, frame);
+});
+registerCronReminderForwarding(change => {
+    for (const client of connectedClients) {
+        const scope = String(client.__pilotdeckUserId ?? 'local');
+        if (client.readyState === WebSocket.OPEN && (!change.dismissedScope || change.dismissedScope === scope)) {
+            client.send(JSON.stringify({ type: 'cron-reminder-changed', ...change, scope }));
+        }
+    }
+    if (change.reminder) notifyTaskReminder(userDb.getFirstUser()?.id, change.reminder);
+});
+registerCronNotificationForwarding(change => {
+    const userId = userDb.getFirstUser()?.id;
+    const frame = JSON.stringify({ type: 'cron-task-changed', taskId: change.taskId, projectKey: change.projectKey,
+        job: change.task ? cronTaskOverview(change.task) : null });
+    for (const client of connectedClients) {
+        if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) client.send(frame);
+    }
+});
 
 function normalizeSessionId(value) {
     if (typeof value !== 'string') return null;
@@ -160,6 +265,7 @@ function normalizeSessionId(value) {
 }
 
 function broadcastChatFrame(frame, originWs, userId) {
+    broadcastSessionActivity(frame, userId);
     const payload = JSON.stringify(frame);
     const delivered = new Set();
     const frameSessionId = normalizeSessionId(frame?.sessionId);
@@ -193,15 +299,23 @@ function broadcastChatFrame(frame, originWs, userId) {
 function broadcastToSessionWatchers(sessionId, frame, userId, excludeWs = null) {
     const normalizedSessionId = normalizeSessionId(sessionId);
     if (!normalizedSessionId) return;
+    // Responses also update sidebar state in windows that are not watching this chat.
+    if (frame.kind === 'permission_cancelled' && userId !== undefined) broadcastSessionActivity(frame, userId);
     const payload = JSON.stringify(frame);
     const watchers = sessionWatchRegistry.getWatchers(normalizedSessionId);
     watchers.forEach((client) => {
         if (client === excludeWs) return;
         if (client.readyState !== WebSocket.OPEN) return;
-        if ((client.__pilotdeckUserId ?? null) !== userId) return;
+        // `undefined` denotes a gateway-originated event with no submitting
+        // user. Its recipient set is already constrained by the session watch.
+        if (userId !== undefined && (client.__pilotdeckUserId ?? null) !== userId) return;
         client.send(payload);
     });
 }
+
+registerSessionInputNotificationForwarding((sessionId, frame) => {
+    broadcastToSessionWatchers(sessionId, frame, undefined);
+});
 
 // Broadcast progress to all connected WebSocket clients
 function broadcastProgress(progress) {
@@ -225,6 +339,7 @@ function broadcastConfigReloaded(payload) {
             client.send(message);
         }
     });
+    runtimeCoordination.publishConfigurationState();
 }
 process.on('pilotdeck:config-broadcast', broadcastConfigReloaded);
 
@@ -232,10 +347,7 @@ process.on('pilotdeck:config-broadcast', broadcastConfigReloaded);
 async function setupProjectsWatcher() {
     const chokidar = (await import('chokidar')).default;
 
-    if (projectsWatcherDebounceTimer) {
-        clearTimeout(projectsWatcherDebounceTimer);
-        projectsWatcherDebounceTimer = null;
-    }
+    projectUpdateScheduler?.dispose();
 
     await Promise.all(
         projectsWatchers.map(async (watcher) => {
@@ -248,48 +360,31 @@ async function setupProjectsWatcher() {
     );
     projectsWatchers = [];
 
+    const scheduler = createProjectUpdateScheduler({
+        debounceMs: WATCHER_DEBOUNCE_MS,
+        scan: () => {
+            clearProjectDirectoryCache();
+            return getProjectsSnapshot(broadcastProgress);
+        },
+        publish: (snapshot, { eventType, filePath, provider, rootPath }) => {
+            const updateMessage = JSON.stringify({
+                type: 'projects_updated',
+                projects: snapshot.projects,
+                projectListRevision: snapshot.revision,
+                timestamp: new Date().toISOString(),
+                changeType: eventType,
+                changedFile: path.relative(rootPath, filePath),
+                watchProvider: provider,
+            });
+            connectedClients.forEach(client => {
+                if (client.readyState === WebSocket.OPEN) client.send(updateMessage);
+            });
+        },
+        onError: (error) => console.error('[ERROR] Error handling project changes:', error),
+    });
+    projectUpdateScheduler = scheduler;
     const debouncedUpdate = (eventType, filePath, provider, rootPath) => {
-        if (projectsWatcherDebounceTimer) {
-            clearTimeout(projectsWatcherDebounceTimer);
-        }
-
-        projectsWatcherDebounceTimer = setTimeout(async () => {
-            // Prevent reentrant calls
-            if (isGetProjectsRunning) {
-                return;
-            }
-
-            try {
-                isGetProjectsRunning = true;
-
-                // Clear project directory cache when files change
-                clearProjectDirectoryCache();
-
-                // Get updated projects list
-                const updatedProjects = await getProjects(broadcastProgress);
-
-                // Notify all connected clients about the project changes
-                const updateMessage = JSON.stringify({
-                    type: 'projects_updated',
-                    projects: updatedProjects,
-                    timestamp: new Date().toISOString(),
-                    changeType: eventType,
-                    changedFile: path.relative(rootPath, filePath),
-                    watchProvider: provider
-                });
-
-                connectedClients.forEach(client => {
-                    if (client.readyState === WebSocket.OPEN) {
-                        client.send(updateMessage);
-                    }
-                });
-
-            } catch (error) {
-                console.error('[ERROR] Error handling project changes:', error);
-            } finally {
-                isGetProjectsRunning = false;
-            }
-        }, WATCHER_DEBOUNCE_MS);
+        scheduler.schedule({ eventType, filePath, provider, rootPath });
     };
 
     for (const { provider, rootPath } of PROVIDER_WATCH_PATHS) {
@@ -337,6 +432,12 @@ async function setupProjectsWatcher() {
 
 
 const app = express();
+configureTrustedProxy(app);
+app.locals.restartInstanceInfo = {
+    instanceId: serverInstanceId,
+    startedAt: serverStartedAt,
+    pid: serverPid
+};
 const server = http.createServer(app);
 
 const ptySessionsMap = new Map();
@@ -409,7 +510,8 @@ function shouldAutoOpenUrlFromOutput(value = '') {
 const wss = new WebSocketServer({
     server,
     verifyClient: (info) => {
-        console.log('WebSocket connection attempt to:', info.req.url);
+        // Log only the path: the query string carries the auth token.
+        console.log('WebSocket connection attempt to:', info.req.url?.split('?')[0]);
 
         // Platform / no-login mode: allow connection without token
         if (IS_PLATFORM || DISABLE_LOCAL_AUTH) {
@@ -446,7 +548,12 @@ const wss = new WebSocketServer({
 // Make WebSocket server available to routes
 app.locals.wss = wss;
 
-app.use(cors({ exposedHeaders: ['X-Refreshed-Token'] }));
+app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'x-pilotdeck-request-id', 'x-pilotdeck-version', 'x-pilotdeck-user-id', 'x-pilotdeck-project-id', 'x-pilotdeck-session-id', 'x-pilotdeck-request-headers-mode', 'Retry-After', 'RateLimit', 'RateLimit-Policy'] }));
+app.use('/api', createErrorDiagnostics(webRuntimeLogging.logPath));
+app.use('/api', requestLimiters.ingress);
+// Keep the dashboard's guard and protected routes in one mounted chain.
+const memoryDashboardRouter = express.Router();
+app.use('/memory-dashboard', requestLimiters.ingress, memoryDashboardRouter);
 app.use(express.json({
     limit: '50mb',
     type: (req) => {
@@ -459,13 +566,18 @@ app.use(express.json({
     }
 }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+app.use('/api', createRequestContextMiddleware(extractProjectDirectory));
 
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
+    const instanceInfo = req.app.locals.restartInstanceInfo || {};
     res.json({
         status: 'ok',
         timestamp: new Date().toISOString(),
-        installMode
+        installMode,
+        instanceId: instanceInfo.instanceId,
+        startedAt: instanceInfo.startedAt,
+        pid: instanceInfo.pid
     });
 });
 
@@ -475,11 +587,58 @@ app.use('/api', validateApiKey);
 // Authentication routes (public)
 app.use('/api/auth', authRoutes);
 
+// Gateway-owned project file discovery. Keep this before the generic project
+// router so `/files` cannot be consumed as a project name.
+app.get('/api/projects/files', authenticateToken, async (req, res) => {
+    try {
+        const gateway = await getPilotDeckGateway();
+        const serverInfo = await gateway.describeServer();
+        if (!serverInfo.capabilities?.includes('project_files_list')) {
+            return res.status(501).json({
+                error: { code: 'CAPABILITY_UNAVAILABLE', message: 'project_files_list is unavailable.' },
+            });
+        }
+        const result = await gateway.projectFilesList({
+            projectKey: typeof req.query.projectKey === 'string' ? req.query.projectKey : '',
+            query: typeof req.query.query === 'string' ? req.query.query : undefined,
+            cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
+            limit: req.query.limit === undefined ? undefined : Number(req.query.limit),
+            includeDirs: req.query.includeDirs === undefined
+                ? undefined
+                : String(req.query.includeDirs) !== 'false',
+        });
+        return res.json(result);
+    } catch (error) {
+        const code = typeof error?.code === 'string' ? error.code : 'gateway_request_failed';
+        const statuses = {
+            PROJECT_NOT_FOUND: 404,
+            PROJECT_PATH_FORBIDDEN: 403,
+            INVALID_CURSOR: 400,
+            INVALID_LIMIT: 400,
+            INVALID_QUERY: 400,
+            FILE_INDEX_LIMIT: 422,
+            CAPABILITY_UNAVAILABLE: 501,
+        };
+        return res.status(statuses[code] || 500).json({
+            error: {
+                code,
+                message: error instanceof Error ? error.message : String(error),
+                ...(error?.details ? { details: error.details } : {}),
+                ...(req.id ? { requestId: req.id } : {}),
+            },
+        });
+    }
+});
+
 // Projects API Routes (protected)
 app.use('/api/projects', authenticateToken, projectsRoutes);
+app.use('/api/search', authenticateToken, searchRoutes);
+// SearchWorkerClient starts on the first search. Warming here scans every
+// workspace and transcript while the initial project list is competing for I/O.
 
 // Git API Routes (protected)
 app.use('/api/git', authenticateToken, gitRoutes);
+app.use('/api/checkpoints', authenticateToken, checkpointRoutes);
 
 // MCP API Routes (protected)
 app.use('/api/mcp', authenticateToken, mcpRoutes);
@@ -491,6 +650,8 @@ app.use('/api/taskmaster', authenticateToken, taskmasterRoutes);
 app.use('/api/memory', authenticateToken, memoryRoutes);
 
 // MCP utilities
+const computerUse = createComputerUseService();
+app.use('/api/computer-use', authenticateToken, createComputerUseRouter({ service: computerUse }));
 app.use('/api/mcp-utils', authenticateToken, mcpUtilsRoutes);
 
 // Commands API Routes (protected)
@@ -500,12 +661,32 @@ app.use('/api/commands', authenticateToken, commandsRoutes);
 // top-right Skills tab. Backed by bundled skills, ~/.pilotdeck/skills/, and
 // project-level .pilotdeck/skills/ via PilotDeck plugin runtime.
 app.use('/api/skills', authenticateToken, skillsRoutes);
+app.use('/api/uploads', authenticateToken, uploadsRoutes);
+app.use('/api/video-generation', authenticateToken, videoGenerationRoutes);
+videoGenerationRoutes.startRecovery();
+app.use('/api/image-generation', authenticateToken, imageGenerationRoutes);
+app.use('/api/models', authenticateToken, modelsRoutes);
 
 // Settings API Routes (protected)
 app.use('/api/settings', authenticateToken, settingsRoutes);
+app.use('/api/usage', authenticateToken, createUsageRouter());
 
 // PilotDeck unified YAML config routes (protected)
 app.use('/api/config', authenticateToken, configRoutes);
+app.get('/api/diagnostics/logs', authenticateToken, (_req, res, next) => {
+  res.download(webRuntimeLogging.logPath, 'PilotDeck-runtime.log', error => { if (error) next(error); });
+});
+app.get('/api/diagnostics/location', authenticateToken, (_req, res) => res.json({ logPath: webRuntimeLogging.logPath }));
+app.post('/api/diagnostics/ui', authenticateToken, (req, res) => {
+    const { diagnosticId, code, event, errorName } = req.body || {};
+    if (!/^[\da-f-]{36}$/i.test(diagnosticId || '') || !/^PD_UI_[A-Z_]+$/.test(code || '')) return res.status(400).json({ error: 'Invalid UI diagnostic' });
+    console.warn(`[${code}] diagnostic=${diagnosticId} event=${String(event || '').replace(/[^\w-]/g, '').slice(0, 80)} errorName=${String(errorName || '').replace(/[^\w-]/g, '').slice(0, 80)}`);
+    res.json({ received: true });
+});
+
+// Versioned onboarding API. It remains behind the global /api API-key gate
+// and the same JWT middleware as the rest of the local UI server.
+app.use('/api/v1', authenticateToken, onboardingRoutes);
 
 // Gateway IM channel setup routes (protected)
 app.use('/api/gateway', authenticateToken, gatewayRoutes);
@@ -517,6 +698,10 @@ app.use('/api/user', authenticateToken, userRoutes);
 app.use('/api/plugins', authenticateToken, pluginsRoutes);
 
 // Unified session messages route (protected) — PilotDeck-only.
+const sessionModelHandlers = createSessionModelHandlers();
+app.get('/api/sessions/model', authenticateToken, sessionModelHandlers.get);
+app.put('/api/sessions/model', authenticateToken, sessionModelHandlers.set);
+app.delete('/api/sessions/model', authenticateToken, sessionModelHandlers.clear);
 app.use('/api/sessions', authenticateToken, messagesRoutes);
 
 // Agent API Routes (uses API key authentication)
@@ -556,9 +741,9 @@ for (const removedPrefix of PROVIDER_REMOVED_PATHS) {
 // frontend back-compat (Dashboard tab + useRouterSettings) but the data
 // now comes from `src/router/stats/TokenStatsCollector` via the
 
-app.get('/api/ccr/dashboard', authenticateToken, (_req, res) => {
+app.get('/api/ccr/dashboard', authenticateToken, async (_req, res) => {
     try {
-        res.json(getRouterDashboardData());
+        res.json(await getRouterDashboardData());
     } catch (error) {
         console.error('[router-dashboard] failed:', error);
         res.status(500).json({ error: error?.message || 'router-dashboard failed' });
@@ -579,6 +764,8 @@ app.get('/api/always-on/events', authenticateToken, async (req, res) => {
         res.status(500).json({ error: error?.message || 'always-on-events failed' });
     }
 });
+
+app.use('/api/always-on/cron-reminders', authenticateToken, createCronReminderRoutes({ getGateway: getPilotDeckGateway }));
 
 app.get('/api/always-on/cron-jobs', authenticateToken, async (_req, res) => {
     try {
@@ -615,24 +802,70 @@ app.post('/api/always-on/cron-jobs', authenticateToken, async (req, res) => {
         const gateway = await getPilotDeckGateway();
         const result = await gateway.cronCreate({
             message,
+            generateInstructions: true,
             projectKey,
             schedule,
             timezone,
             channelKey: 'web',
+            name: req.body?.name,
+            workspaceCwd: projectKey === resolvePilotHome(process.env) ? await ensureGeneralWorkspaceDirectory(process.env) : req.body?.workspaceCwd,
+            sessionKey: req.body?.sessionKey,
+            notificationPolicy: req.body?.notificationPolicy,
+            mode: req.body?.mode,
+            workspaceMode: req.body?.workspaceMode,
+            modelSelection: req.body?.modelSelection,
         });
         res.json(result);
     } catch (error) {
         console.error('[always-on-cron-create] failed:', error);
-        res.status(500).json({ error: error?.message || 'cron create failed' });
+        const projectUnavailable = error?.code === 'cron_project_unavailable';
+        res.status(projectUnavailable || /^(Invalid Cron|Cron |One-time Cron)/i.test(error?.message || '') ? 400 : 500).json({
+            error: error?.message || 'cron create failed',
+            ...(projectUnavailable ? { code: 'cron_project_unavailable' } : {}),
+        });
     }
 });
 
-app.post('/api/always-on/cron-jobs/:taskId/run-now', authenticateToken, async (req, res) => {
+app.get('/api/always-on/cron-options', authenticateToken, async (req, res) => {
+    try {
+        const gateway = await getPilotDeckGateway();
+        const models = await gateway.modelCatalogList?.({ projectKey: req.query.projectKey });
+        res.json({ models: models?.items || [] });
+    } catch (error) { res.status(500).json({ error: error?.message || 'Failed to load task execution options.' }); }
+});
+
+app.post('/api/always-on/cron-preview', authenticateToken, async (req, res) => {
+    try {
+        const now = new Date();
+        const timezone = req.body?.timezone || 'UTC';
+        const schedule = normalizeSchedule(req.body, timezone, now);
+        const nextRuns = previewCronSchedule(schedule, now, timezone);
+        if (!nextRuns.length) return res.status(400).json({ error: 'The schedule has no future occurrence.' });
+        res.json({ schedule, timezone, nextRuns });
+    } catch (error) { res.status(400).json({ error: error?.message || 'Invalid schedule.' }); }
+});
+
+app.get('/api/always-on/cron-jobs/:taskId', authenticateToken, async (req, res) => {
+    try {
+        const gateway = await getPilotDeckGateway();
+        const result = await gateway.cronList({ taskId: req.params.taskId, projectKey: req.query.projectKey || undefined,
+            includeHistory: true, limit: 20, beforeRunId: req.query.beforeRunId || undefined });
+        const task = result.tasks[0];
+        if (!task) return res.status(404).json({ error: 'Scheduled task was not found.' });
+        res.json({ task, runs: result.recentRuns || [], nextBeforeRunId: result.nextBeforeRunId,
+            nextRuns: task.enabled !== false && task.status === 'scheduled' ? previewCronSchedule(task.schedule, new Date(), task.timezone) : [] });
+    } catch (error) { res.status(500).json({ error: error?.message || 'Failed to load scheduled task.' }); }
+});
+
+app.patch('/api/always-on/cron-jobs/:taskId', authenticateToken, createCronUpdateHandler({ getGateway: getPilotDeckGateway }));
+
+app.post('/api/always-on/cron-jobs/:taskId/run-now', authenticateToken, requestLimiters.model, async (req, res) => {
     try {
         const gateway = await getPilotDeckGateway();
         const result = await gateway.cronRunNow({
             taskId: req.params.taskId,
             projectKey: req.body?.projectKey || req.query?.projectKey || undefined,
+            retryDeliveryRunId: req.body?.retryDeliveryRunId,
         });
         res.json(result);
     } catch (error) {
@@ -655,20 +888,7 @@ app.post('/api/always-on/cron-jobs/:taskId/stop', authenticateToken, async (req,
     }
 });
 
-app.delete('/api/always-on/cron-jobs/:taskId', authenticateToken, async (req, res) => {
-    try {
-        const gateway = await getPilotDeckGateway();
-        const result = await gateway.cronDelete({
-            taskId: req.params.taskId,
-            projectKey: req.body?.projectKey || req.query?.projectKey || undefined,
-            stopRunning: true,
-        });
-        res.json(result);
-    } catch (error) {
-        console.error('[always-on-cron-delete] failed:', error);
-        res.status(500).json({ error: error?.message || 'cron delete failed' });
-    }
-});
+app.delete('/api/always-on/cron-jobs/:taskId', authenticateToken, createCronDeleteHandler({ getGateway: getPilotDeckGateway }));
 
 app.get('/api/ccr/health', authenticateToken, (_req, res) => {
     res.json({
@@ -688,17 +908,17 @@ app.get('/api/ccr/config', authenticateToken, (_req, res) => {
     res.json(null);
 });
 
-app.get('/api/ccr/stats/summary', authenticateToken, (_req, res) => {
+app.get('/api/ccr/stats/summary', authenticateToken, async (_req, res) => {
     try {
-        res.json(getRouterStatsSummary());
+        res.json(await getRouterStatsSummary());
     } catch (error) {
         res.status(500).json({ error: error?.message || 'router-stats-summary failed' });
     }
 });
 
-app.get('/api/ccr/stats/sessions/:sessionId', authenticateToken, (req, res) => {
+app.get('/api/ccr/stats/sessions/:sessionId', authenticateToken, async (req, res) => {
     try {
-        const stats = getRouterSessionStats(req.params.sessionId);
+        const stats = await getRouterSessionStats(req.params.sessionId);
         if (!stats) {
             return res.status(404).json({ error: 'session_not_found' });
         }
@@ -725,7 +945,7 @@ app.put('/api/ccr/config', authenticateToken, (_req, res) => {
     });
 });
 
-app.get('/memory-dashboard', authenticateToken, (req, res) => {
+memoryDashboardRouter.get('/', authenticateToken, (req, res) => {
     const indexPath = path.join(MEMORY_DASHBOARD_DIR, 'index.html');
     if (!fs.existsSync(indexPath)) {
         res.status(404).type('text/plain').send('Memory dashboard assets not bundled.');
@@ -734,7 +954,7 @@ app.get('/memory-dashboard', authenticateToken, (req, res) => {
     res.sendFile(indexPath);
 });
 
-app.use('/memory-dashboard', authenticateToken, express.static(MEMORY_DASHBOARD_DIR, {
+memoryDashboardRouter.use(authenticateToken, express.static(MEMORY_DASHBOARD_DIR, {
     setHeaders: (res, filePath) => {
         if (filePath.endsWith('.html')) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -749,7 +969,7 @@ app.use('/memory-dashboard', authenticateToken, express.static(MEMORY_DASHBOARD_
 // through to the SPA wildcard below and return the PilotDeck shell index.html,
 // which the MemoryPanel iframe then renders — recursively nesting the entire
 // app inside itself (see bug: "嵌套显示 + general memory 多次出现").
-app.use('/memory-dashboard', (_req, res) => {
+memoryDashboardRouter.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found in memory-dashboard.');
 });
 
@@ -780,9 +1000,18 @@ app.use(express.static(path.join(__dirname, '../dist'), {
 
 app.get('/api/projects', authenticateToken, async (req, res) => {
     try {
-        const projects = await getProjects(broadcastProgress);
-        res.json(projects);
+        const snapshot = await getProjectsSnapshot(broadcastProgress);
+        res.setHeader('X-Projects-Revision', String(snapshot.revision));
+        res.json(snapshot.projects);
     } catch (error) {
+        if (isGatewayUnavailableError(error)) {
+            return res.status(503).json({
+                error: {
+                    code: 'gateway_unavailable',
+                    message: 'PilotDeck Gateway is restarting. Retry shortly.',
+                },
+            });
+        }
         res.status(500).json({ error: error.message });
     }
 });
@@ -794,6 +1023,14 @@ app.get('/api/projects/:projectName/sessions', authenticateToken, async (req, re
         applyCustomSessionNames(result.sessions, 'pilotdeck');
         res.json(result);
     } catch (error) {
+        if (isGatewayUnavailableError(error)) {
+            return res.status(503).json({
+                error: {
+                    code: 'gateway_unavailable',
+                    message: 'PilotDeck Gateway is restarting. Retry shortly.',
+                },
+            });
+        }
         res.status(500).json({ error: error.message });
     }
 });
@@ -820,6 +1057,13 @@ app.delete('/api/projects/:projectName/sessions/:sessionId', authenticateToken, 
             relativeTranscriptPath: req.query.relativeTranscriptPath || null,
         });
         sessionNamesDb.deleteName(sessionId, 'pilotdeck');
+        const userId = req.user?.id ?? req.user?.userId ?? null;
+        sessionActivityRegistry.remove(userId, sessionId);
+        sessionNotificationRegistry.remove(userId, sessionId);
+        const payload = JSON.stringify({ type: 'session-deleted', projectName, sessionId });
+        connectedClients.forEach((client) => {
+            if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) client.send(payload);
+        });
         console.log(`[API] Session ${sessionId} deleted successfully`);
         res.json({ success: true });
     } catch (error) {
@@ -974,7 +1218,7 @@ const getWindowsDriveSuggestions = async () => {
             return {
                 path: drivePath,
                 name: drivePath,
-                type: 'directory',
+                type: 'drive',
             };
         } catch (error) {
             return null;
@@ -989,9 +1233,7 @@ function resolvePathInProject(projectRoot, targetPath = '') {
     const resolved = path.isAbsolute(targetPath)
         ? path.resolve(targetPath)
         : path.resolve(projectRoot, targetPath);
-    const normalizedRoot = path.resolve(projectRoot);
-
-    if (resolved !== normalizedRoot && !resolved.startsWith(normalizedRoot + path.sep)) {
+    if (!isPathInsideOrEqual(projectRoot, resolved)) {
         return { valid: false, error: 'Path must be under project root' };
     }
 
@@ -1168,6 +1410,17 @@ const officePreviewPdfRateLimiter = createRouteRateLimiter({
     message: 'Too many Office preview conversion requests',
 });
 
+const nativeFolderPickerRateLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        error: 'Too many native folder picker requests',
+        code: 'RATE_LIMITED',
+    },
+});
+
 async function addDirectoryToZip(zip, directoryPath, rootPath) {
     const entries = await fsPromises.readdir(directoryPath, { withFileTypes: true });
 
@@ -1218,6 +1471,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
             return res.json({
                 path: '/',
                 suggestions,
+                rootsPath: '/',
             });
         }
 
@@ -1245,24 +1499,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
             return res.status(404).json({ error: 'Directory not accessible' });
         }
 
-        // Use existing getFileTree function with shallow depth (only direct children)
-        const fileTree = await getFileTree(resolvedPath, 1, 0, false); // maxDepth=1, showHidden=false
-
-        // Filter only directories and format for suggestions
-        const directories = fileTree
-            .filter(item => item.type === 'directory')
-            .map(item => ({
-                path: item.path,
-                name: item.name,
-                type: 'directory'
-            }))
-            .sort((a, b) => {
-                const aHidden = a.name.startsWith('.');
-                const bHidden = b.name.startsWith('.');
-                if (aHidden && !bHidden) return 1;
-                if (!aHidden && bHidden) return -1;
-                return a.name.localeCompare(b.name);
-            });
+        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true');
 
         // Add common directories if browsing home directory
         const suggestions = [];
@@ -1284,12 +1521,31 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
 
         res.json({
             path: resolvedPath,
-            suggestions: suggestions
+            suggestions: suggestions,
+            ...(process.platform === 'win32' ? { rootsPath: '/' } : {}),
         });
 
     } catch (error) {
         console.error('Error browsing filesystem:', error);
         res.status(500).json({ error: 'Failed to browse filesystem' });
+    }
+});
+
+app.post('/api/browse-filesystem/native-folder', nativeFolderPickerRateLimiter, authenticateToken, async (req, res) => {
+    req.setTimeout(0);
+    res.setTimeout(0);
+
+    try {
+        const pickedPath = await pickNativeFolder();
+        if (!pickedPath) {
+            return res.json({ cancelled: true });
+        }
+        return res.json({ path: pickedPath });
+    } catch (error) {
+        console.error('Error opening native folder dialog:', error);
+        res.status(500).json({
+            error: error instanceof Error ? error.message : 'Failed to open native folder dialog',
+        });
     }
 });
 
@@ -1334,7 +1590,7 @@ app.post('/api/create-folder', authenticateToken, async (req, res) => {
 });
 
 // Read file content endpoint
-app.get('/api/projects/:projectName/file', authenticateToken, async (req, res) => {
+app.get('/api/projects/:projectName/file', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { filePath } = req.query;
@@ -1345,7 +1601,7 @@ app.get('/api/projects/:projectName/file', authenticateToken, async (req, res) =
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1354,13 +1610,12 @@ app.get('/api/projects/:projectName/file', authenticateToken, async (req, res) =
         const resolved = path.isAbsolute(filePath)
             ? path.resolve(filePath)
             : path.resolve(projectRoot, filePath);
-        const normalizedRoot = path.resolve(projectRoot) + path.sep;
-        if (!resolved.startsWith(normalizedRoot)) {
+        if (!isPathInsideOrEqual(projectRoot, resolved)) {
             return res.status(403).json({ error: 'Path must be under project root' });
         }
 
         const content = await fsPromises.readFile(resolved, 'utf8');
-        res.json({ content, path: resolved });
+        res.json({ content, path: resolved, hash: crypto.createHash('sha256').update(content).digest('hex') });
     } catch (error) {
         console.error('Error reading file:', error);
         if (error.code === 'ENOENT') {
@@ -1374,7 +1629,7 @@ app.get('/api/projects/:projectName/file', authenticateToken, async (req, res) =
 });
 
 // Serve raw file bytes for previews and downloads.
-app.get('/api/projects/:projectName/files/content', authenticateToken, async (req, res) => {
+app.get('/api/projects/:projectName/files/content', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { path: filePath } = req.query;
@@ -1384,7 +1639,7 @@ app.get('/api/projects/:projectName/files/content', authenticateToken, async (re
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1420,13 +1675,15 @@ app.get('/api/projects/:projectName/files/content', authenticateToken, async (re
 app.get('/api/office-preview/status', authenticateToken, officePreviewStatusRateLimiter, async (req, res) => {
     try {
         const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
-        const [libreOffice, candidates, service] = await Promise.all([
+        const configuredPreview = getConfiguredOfficePreviewSettings();
+        const [libreOffice, candidates] = await Promise.all([
             getLibreOfficeStatus({ forceRefresh }),
             getLibreOfficeCandidateStatuses({ forceRefresh }),
-            Promise.resolve(getConfiguredOfficePreviewService()),
         ]);
         res.json({
-            service,
+            service: configuredPreview.service,
+            platform: process.platform,
+            configuredBinaryPath: configuredPreview.binaryPath,
             libreOffice: {
                 ...libreOffice,
                 candidates,
@@ -1448,7 +1705,7 @@ app.get('/api/office-preview/status', authenticateToken, officePreviewStatusRate
 // Convert Office files to PDF for lightweight read-only preview.
 // This is an optional fallback for legacy Office/PPT formats; it only works
 // when LibreOffice/soffice is available on the host.
-app.get('/api/projects/:projectName/files/preview/pdf', authenticateToken, officePreviewPdfRateLimiter, async (req, res) => {
+app.get('/api/projects/:projectName/files/preview/pdf', authenticateToken, requireRealProjectFilesystem, officePreviewPdfRateLimiter, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { path: filePath } = req.query;
@@ -1458,7 +1715,7 @@ app.get('/api/projects/:projectName/files/preview/pdf', authenticateToken, offic
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1511,7 +1768,7 @@ app.get('/api/projects/:projectName/files/preview/pdf', authenticateToken, offic
 // Preserve workbook semantics for spreadsheet previews. The manifest exposes
 // visible worksheet tabs, while each worksheet is rendered as its own PDF so
 // multi-page sheets remain grouped under one tab in the UI.
-app.get('/api/projects/:projectName/files/preview/spreadsheet/manifest', authenticateToken, officePreviewPdfRateLimiter, async (req, res) => {
+app.get('/api/projects/:projectName/files/preview/spreadsheet/manifest', authenticateToken, requireRealProjectFilesystem, officePreviewPdfRateLimiter, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { path: filePath } = req.query;
@@ -1521,7 +1778,7 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/manifest', authent
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1554,7 +1811,7 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/manifest', authent
     }
 });
 
-app.get('/api/projects/:projectName/files/preview/spreadsheet/data', authenticateToken, officePreviewPdfRateLimiter, async (req, res) => {
+app.get('/api/projects/:projectName/files/preview/spreadsheet/data', authenticateToken, requireRealProjectFilesystem, officePreviewPdfRateLimiter, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { path: filePath } = req.query;
@@ -1564,7 +1821,7 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/data', authenticat
             return res.status(400).json({ error: 'Invalid file path' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1595,13 +1852,15 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/data', authenticat
     } catch (error) {
         console.error('Error generating interactive spreadsheet preview:', error);
         return res.status(error.statusCode || 500).json({
-            error: error.message || 'Failed to generate interactive spreadsheet preview',
+            error: error.statusCode
+                ? error.message
+                : 'Unable to generate spreadsheet preview. Please retry.',
             code: error.code || 'SPREADSHEET_INTERACTIVE_PREVIEW_FAILED',
         });
     }
 });
 
-app.get('/api/projects/:projectName/files/preview/spreadsheet/sheet', authenticateToken, officePreviewPdfRateLimiter, async (req, res) => {
+app.get('/api/projects/:projectName/files/preview/spreadsheet/sheet', authenticateToken, requireRealProjectFilesystem, officePreviewPdfRateLimiter, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { path: filePath, sheet: sheetIndex } = req.query;
@@ -1611,7 +1870,7 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/sheet', authentica
             return res.status(400).json({ error: 'File path and worksheet index are required' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1654,12 +1913,12 @@ app.get('/api/projects/:projectName/files/preview/spreadsheet/sheet', authentica
 
 // Serve project files through a stable project-root URL so generated HTML can
 // load sibling CSS, JS and image assets with normal relative paths.
-app.get('/api/projects/:projectName/preview/*', authenticateToken, async (req, res) => {
+app.get('/api/projects/:projectName/preview/*', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
         const relativeFilePath = req.params[0] || 'index.html';
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1690,10 +1949,10 @@ app.get('/api/projects/:projectName/preview/*', authenticateToken, async (req, r
 });
 
 // Download the complete project as a zip archive.
-app.get('/api/projects/:projectName/download', authenticateToken, async (req, res) => {
+app.get('/api/projects/:projectName/download', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1732,8 +1991,19 @@ app.get('/api/projects/:projectName/download', authenticateToken, async (req, re
     }
 });
 
+async function mutateWorkspaceFile(projectRoot, fileOperation, signal) {
+    const gateway = await getPilotDeckGateway();
+    const requestId = crypto.randomUUID();
+    const input = { projectKey: projectRoot, sessionKey: 'filesystem:user', action: 'filesystem', fileOperation: { ...fileOperation, requestId } };
+    const cancel = () => { void gateway.manageCheckpoints({ ...input, fileOperation: { ...input.fileOperation, cancel: true } }).catch(() => {}); };
+    if (signal?.aborted) throw Object.assign(new Error('Upload cancelled.'), { code: 'UPLOAD_CANCELLED' });
+    signal?.addEventListener('abort', cancel, { once: true });
+    try { return await gateway.manageCheckpoints(input); }
+    finally { signal?.removeEventListener('abort', cancel); }
+}
+
 // Save file content endpoint
-app.put('/api/projects/:projectName/file', authenticateToken, async (req, res) => {
+app.put('/api/projects/:projectName/file', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { filePath, content } = req.body;
@@ -1748,7 +2018,7 @@ app.put('/api/projects/:projectName/file', authenticateToken, async (req, res) =
             return res.status(400).json({ error: 'Content is required' });
         }
 
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1757,21 +2027,21 @@ app.put('/api/projects/:projectName/file', authenticateToken, async (req, res) =
         const resolved = path.isAbsolute(filePath)
             ? path.resolve(filePath)
             : path.resolve(projectRoot, filePath);
-        const normalizedRoot = path.resolve(projectRoot) + path.sep;
-        if (!resolved.startsWith(normalizedRoot)) {
+        if (!isPathInsideOrEqual(projectRoot, resolved)) {
             return res.status(403).json({ error: 'Path must be under project root' });
         }
 
         // Write the new content
-        await fsPromises.writeFile(resolved, content, 'utf8');
+        const result = await mutateWorkspaceFile(projectRoot, { operation: 'save', path: resolved, content, expectedHash: req.body.expectedHash, expectedContent: req.body.expectedContent });
 
         res.json({
             success: true,
             path: resolved,
-            message: 'File saved successfully'
+            message: 'File saved successfully', hash: result.hash
         });
     } catch (error) {
         console.error('Error saving file:', error);
+        if (/FILE_CHANGED|文件已被修改/.test(error.message)) return res.status(409).json({ error: '文件已被修改，请重新读取后再保存。' });
         if (error.code === 'ENOENT') {
             res.status(404).json({ error: 'File or directory not found' });
         } else if (error.code === 'EACCES') {
@@ -1782,20 +2052,14 @@ app.put('/api/projects/:projectName/file', authenticateToken, async (req, res) =
     }
 });
 
-app.get('/api/projects/:projectName/files', authenticateToken, async (req, res) => {
+app.get('/api/projects/:projectName/files/index', authenticateToken, requireRealProjectFilesystem, projectFileIndex);
+
+app.get('/api/projects/:projectName/files', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
 
         // Using fsPromises from import
 
-        // Use extractProjectDirectory to get the actual project path
-        let actualPath;
-        try {
-            actualPath = await extractProjectDirectory(req.params.projectName);
-        } catch (error) {
-            console.error('Error extracting project directory:', error);
-            // Fallback to simple dash replacement
-            actualPath = req.params.projectName.replace(/-/g, '/');
-        }
+        const actualPath = req.projectRoot;
 
         // Check if path exists
         try {
@@ -1826,8 +2090,7 @@ function validatePathInProject(projectRoot, targetPath) {
     const resolved = path.isAbsolute(targetPath)
         ? path.resolve(targetPath)
         : path.resolve(projectRoot, targetPath);
-    const normalizedRoot = path.resolve(projectRoot) + path.sep;
-    if (!resolved.startsWith(normalizedRoot)) {
+    if (!isPathInsideOrEqual(projectRoot, resolved)) {
         return { valid: false, error: 'Path must be under project root' };
     }
     return { valid: true, resolved };
@@ -1860,7 +2123,7 @@ function validateFilename(name) {
 }
 
 // POST /api/projects/:projectName/files/create - Create new file or directory
-app.post('/api/projects/:projectName/files/create', authenticateToken, async (req, res) => {
+app.post('/api/projects/:projectName/files/create', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { path: parentPath, type, name } = req.body;
@@ -1880,7 +2143,7 @@ app.post('/api/projects/:projectName/files/create', authenticateToken, async (re
         }
 
         // Get project root
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1903,19 +2166,7 @@ app.post('/api/projects/:projectName/files/create', authenticateToken, async (re
             // Doesn't exist, which is what we want
         }
 
-        // Create file or directory
-        if (type === 'directory') {
-            await fsPromises.mkdir(resolvedPath, { recursive: false });
-        } else {
-            // Ensure parent directory exists
-            const parentDir = path.dirname(resolvedPath);
-            try {
-                await fsPromises.access(parentDir);
-            } catch {
-                await fsPromises.mkdir(parentDir, { recursive: true });
-            }
-            await fsPromises.writeFile(resolvedPath, '', 'utf8');
-        }
+        await mutateWorkspaceFile(projectRoot, { operation: type === 'directory' ? 'mkdir' : 'create', path: resolvedPath });
 
         res.json({
             success: true,
@@ -1937,7 +2188,7 @@ app.post('/api/projects/:projectName/files/create', authenticateToken, async (re
 });
 
 // PUT /api/projects/:projectName/files/rename - Rename file or directory
-app.put('/api/projects/:projectName/files/rename', authenticateToken, async (req, res) => {
+app.put('/api/projects/:projectName/files/rename', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { oldPath, newName } = req.body;
@@ -1953,7 +2204,7 @@ app.put('/api/projects/:projectName/files/rename', authenticateToken, async (req
         }
 
         // Get project root
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -1990,7 +2241,7 @@ app.put('/api/projects/:projectName/files/rename', authenticateToken, async (req
         }
 
         // Rename
-        await fsPromises.rename(resolvedOldPath, resolvedNewPath);
+        await mutateWorkspaceFile(projectRoot, { operation: 'rename', path: resolvedOldPath, newPath: resolvedNewPath });
 
         res.json({
             success: true,
@@ -2014,7 +2265,7 @@ app.put('/api/projects/:projectName/files/rename', authenticateToken, async (req
 });
 
 // DELETE /api/projects/:projectName/files - Delete file or directory
-app.delete('/api/projects/:projectName/files', authenticateToken, async (req, res) => {
+app.delete('/api/projects/:projectName/files', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
         const { projectName } = req.params;
         const { path: targetPath, type } = req.body;
@@ -2025,7 +2276,7 @@ app.delete('/api/projects/:projectName/files', authenticateToken, async (req, re
         }
 
         // Get project root
-        const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
+        const projectRoot = req.projectRoot;
         if (!projectRoot) {
             return res.status(404).json({ error: 'Project not found' });
         }
@@ -2051,12 +2302,7 @@ app.delete('/api/projects/:projectName/files', authenticateToken, async (req, re
             return res.status(403).json({ error: 'Cannot delete project root directory' });
         }
 
-        // Delete based on type
-        if (stats.isDirectory()) {
-            await fsPromises.rm(resolvedPath, { recursive: true, force: true });
-        } else {
-            await fsPromises.unlink(resolvedPath);
-        }
+        await mutateWorkspaceFile(projectRoot, { operation: 'delete', path: resolvedPath });
 
         res.json({
             success: true,
@@ -2078,169 +2324,12 @@ app.delete('/api/projects/:projectName/files', authenticateToken, async (req, re
     }
 });
 
-// POST /api/projects/:projectName/files/upload - Upload files
-// Dynamic import of multer for file uploads
-const uploadFilesHandler = async (req, res) => {
-    // Dynamic import of multer
-    const multer = (await import('multer')).default;
+const uploadFilesHandler = createWorkspaceFileUploadHandler({ resolveProject: extractProjectDirectory, publish: (root, source, destination, signal) => mutateWorkspaceFile(root, { operation: 'upload', path: destination, stagedPath: source }, signal) });
 
-    const uploadMiddleware = multer({
-        storage: multer.diskStorage({
-            destination: (req, file, cb) => {
-                cb(null, os.tmpdir());
-            },
-            filename: (req, file, cb) => {
-                // Use a unique temp name, but preserve original name in file.originalname
-                // Note: file.originalname may contain path separators for folder uploads
-                const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-                // For temp file, just use a safe unique name without the path
-                cb(null, `upload-${uniqueSuffix}`);
-            }
-        }),
-        limits: {
-            fileSize: 50 * 1024 * 1024, // 50MB limit
-            files: 20 // Max 20 files at once
-        }
-    });
+app.post('/api/projects/:projectName/files/upload/check', authenticateToken, requireRealProjectFilesystem,
+    createWorkspaceUploadCheckHandler({ resolveProject: extractProjectDirectory }));
 
-    // Use multer middleware
-    uploadMiddleware.array('files', 20)(req, res, async (err) => {
-        if (err) {
-            console.error('Multer error:', err);
-            if (err.code === 'LIMIT_FILE_SIZE') {
-                return res.status(400).json({ error: 'File too large. Maximum size is 50MB.' });
-            }
-            if (err.code === 'LIMIT_FILE_COUNT') {
-                return res.status(400).json({ error: 'Too many files. Maximum is 20 files.' });
-            }
-            return res.status(500).json({ error: err.message });
-        }
-
-        try {
-            const { projectName } = req.params;
-            const { targetPath, relativePaths } = req.body;
-
-            // Parse relative paths if provided (for folder uploads)
-            let filePaths = [];
-            if (relativePaths) {
-                try {
-                    filePaths = JSON.parse(relativePaths);
-                } catch (e) {
-                    console.log('[DEBUG] Failed to parse relativePaths:', relativePaths);
-                }
-            }
-
-            console.log('[DEBUG] File upload request:', {
-                projectName,
-                targetPath: JSON.stringify(targetPath),
-                targetPathType: typeof targetPath,
-                filesCount: req.files?.length,
-                relativePaths: filePaths
-            });
-
-            if (!req.files || req.files.length === 0) {
-                return res.status(400).json({ error: 'No files provided' });
-            }
-
-            // Get project root
-            const projectRoot = await extractProjectDirectory(projectName).catch(() => null);
-            if (!projectRoot) {
-                return res.status(404).json({ error: 'Project not found' });
-            }
-
-            console.log('[DEBUG] Project root:', projectRoot);
-
-            // Validate and resolve target path
-            // If targetPath is empty or '.', use project root directly
-            const targetDir = targetPath || '';
-            let resolvedTargetDir;
-
-            console.log('[DEBUG] Target dir:', JSON.stringify(targetDir));
-
-            if (!targetDir || targetDir === '.' || targetDir === './') {
-                // Empty path means upload to project root
-                resolvedTargetDir = path.resolve(projectRoot);
-                console.log('[DEBUG] Using project root as target:', resolvedTargetDir);
-            } else {
-                const validation = validatePathInProject(projectRoot, targetDir);
-                if (!validation.valid) {
-                    console.log('[DEBUG] Path validation failed:', validation.error);
-                    return res.status(403).json({ error: validation.error });
-                }
-                resolvedTargetDir = validation.resolved;
-                console.log('[DEBUG] Resolved target dir:', resolvedTargetDir);
-            }
-
-            // Ensure target directory exists
-            try {
-                await fsPromises.access(resolvedTargetDir);
-            } catch {
-                await fsPromises.mkdir(resolvedTargetDir, { recursive: true });
-            }
-
-            // Move uploaded files from temp to target directory
-            const uploadedFiles = [];
-            console.log('[DEBUG] Processing files:', req.files.map(f => ({ originalname: f.originalname, path: f.path })));
-            for (let i = 0; i < req.files.length; i++) {
-                const file = req.files[i];
-                // Use relative path if provided (for folder uploads), otherwise use originalname
-                const fileName = (filePaths && filePaths[i]) ? filePaths[i] : file.originalname;
-                console.log('[DEBUG] Processing file:', fileName, '(originalname:', file.originalname + ')');
-                const destPath = path.join(resolvedTargetDir, fileName);
-
-                // Validate destination path
-                const destValidation = validatePathInProject(projectRoot, destPath);
-                if (!destValidation.valid) {
-                    console.log('[DEBUG] Destination validation failed for:', destPath);
-                    // Clean up temp file
-                    await fsPromises.unlink(file.path).catch(() => {});
-                    continue;
-                }
-
-                // Ensure parent directory exists (for nested files from folder upload)
-                const parentDir = path.dirname(destPath);
-                try {
-                    await fsPromises.access(parentDir);
-                } catch {
-                    await fsPromises.mkdir(parentDir, { recursive: true });
-                }
-
-                // Move file (copy + unlink to handle cross-device scenarios)
-                await fsPromises.copyFile(file.path, destPath);
-                await fsPromises.unlink(file.path);
-
-                uploadedFiles.push({
-                    name: fileName,
-                    path: destPath,
-                    size: file.size,
-                    mimeType: file.mimetype
-                });
-            }
-
-            res.json({
-                success: true,
-                files: uploadedFiles,
-                targetPath: resolvedTargetDir,
-                message: `Uploaded ${uploadedFiles.length} file(s) successfully`
-            });
-        } catch (error) {
-            console.error('Error uploading files:', error);
-            // Clean up any remaining temp files
-            if (req.files) {
-                for (const file of req.files) {
-                    await fsPromises.unlink(file.path).catch(() => {});
-                }
-            }
-            if (error.code === 'EACCES') {
-                res.status(403).json({ error: 'Permission denied' });
-            } else {
-                res.status(500).json({ error: error.message });
-            }
-        }
-    });
-};
-
-app.post('/api/projects/:projectName/files/upload', authenticateToken, uploadFilesHandler);
+app.post('/api/projects/:projectName/files/upload', authenticateToken, requireRealProjectFilesystem, uploadFilesHandler);
 
 /**
  * Proxy an authenticated client WebSocket to a plugin's internal WS server.
@@ -2289,7 +2378,7 @@ function handlePluginWsProxy(clientWs, pathname) {
 // WebSocket connection handler that routes based on URL path
 wss.on('connection', (ws, request) => {
     const url = request.url;
-    console.log('[INFO] Client connected to:', url);
+    console.log('[INFO] Client connected to:', url?.split('?')[0]);
 
     // Parse URL to get pathname without query parameters
     const urlObj = new URL(url, 'http://localhost');
@@ -2323,6 +2412,7 @@ class WebSocketWriter {
     }
 
     send(data) {
+        broadcastSessionActivity(data, this.userId);
         const message = JSON.stringify(data);
         if (this.ws.readyState === 1) { // WebSocket.OPEN
             this.ws.send(message);
@@ -2374,12 +2464,27 @@ function handleChatConnection(ws, request) {
         try {
             const data = JSON.parse(message);
 
+            // Browser WebSockets cannot set custom HTTP headers. Carry the same
+            // diagnostic context per frame; derive user identity from authenticated ws.
+            const requestContext = authenticatedRequestContext(userId, data.requestContext);
+            if (data.type?.endsWith('-command')) {
+                data.options = { ...data.options, requestContext };
+            } else if (data.type === 'queue-input') {
+                data.item = { ...data.item, options: { ...data.item?.options, requestContext } };
+            }
+
             if (data.type === 'ping') return;
+            if (data.type === 'get-session-activity') {
+                writer.send({type: 'session-activity-snapshot', scope: String(userId ?? 'local'), activities: sessionActivityRegistry.snapshot(userId)});
+                return;
+            }
             const requestSessionId = normalizeSessionId(data.sessionId);
 
             if (data.type === 'watch-session') {
                 if (requestSessionId) {
                     sessionWatchRegistry.watch(requestSessionId, ws);
+                    const queueState = await getInputQueueStateViaGateway(requestSessionId, data.options || {});
+                    if (queueState) writer.send(queueState);
                 }
                 return;
             }
@@ -2411,25 +2516,11 @@ function handleChatConnection(ws, request) {
                     if (userVisibleInput) {
                         const nowIso = new Date().toISOString();
                         const provider = data.options?.providerHint || 'pilotdeck';
-                        const optimisticUserFrame = createNormalizedMessage({
-                            id: `local_ws_user_${crypto.randomUUID()}`,
+                        const [optimisticUserFrame, optimisticStatusFrame] = createOptimisticUserFrames({
                             sessionId: commandSessionId,
                             provider,
-                            kind: 'text',
-                            role: 'user',
-                            content: userVisibleInput,
-                            ...(Array.isArray(data.options?.attachments) && data.options.attachments.length > 0
-                                ? { attachments: data.options.attachments }
-                                : {}),
-                            timestamp: nowIso,
-                        });
-                        const optimisticStatusFrame = createNormalizedMessage({
-                            id: `local_ws_status_${crypto.randomUUID()}`,
-                            sessionId: commandSessionId,
-                            provider,
-                            kind: 'status',
-                            text: 'Processing',
-                            canInterrupt: true,
+                            userVisibleInput,
+                            options: data.options,
                             timestamp: nowIso,
                         });
                         // The submitting tab already rendered its optimistic user row.
@@ -2440,9 +2531,106 @@ function handleChatConnection(ws, request) {
                 }
                 const providerHint = data.options?.providerHint || data.type.replace('-command', '');
                 await runChatViaGateway(data.command, data.options, streamWriter, providerHint);
+            } else if (data.type === 'get-input-queue') {
+                const queueState = await getInputQueueStateViaGateway(requestSessionId, data.options || {});
+                if (queueState) writer.send(queueState);
+            } else if (data.type === 'queue-input') {
+                const result = await enqueueInputViaGateway(
+                    requestSessionId,
+                    data.item,
+                    streamWriter,
+                    data.provider || 'pilotdeck',
+                );
+                writer.send({
+                    type: 'input-queue-operation-result',
+                    operation: 'enqueue',
+                    requestId: data.requestId,
+                    sessionId: requestSessionId,
+                    ...result,
+                });
+            } else if (data.type === 'delete-queued-input') {
+                const result = await deleteQueuedInputViaGateway(requestSessionId, data.itemId, streamWriter);
+                if (result.ok) {
+                    // A submitting tab can retain sidebar activity after navigating
+                    // away (and unwatching). Notify every socket for this user.
+                    const payload = JSON.stringify({
+                        type: 'session-input-removed', sessionId: requestSessionId, itemId: data.itemId,
+                    });
+                    connectedClients.forEach((client) => {
+                        if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) {
+                            client.send(payload);
+                        }
+                    });
+                }
+                writer.send({
+                    type: 'input-queue-operation-result',
+                    operation: 'delete',
+                    requestId: data.requestId,
+                    sessionId: requestSessionId,
+                    ...result,
+                });
+            } else if (data.type === 'move-queued-input') {
+                const result = moveQueuedInputToFrontViaGateway(requestSessionId, data.itemId, streamWriter);
+                writer.send({
+                    type: 'input-queue-operation-result',
+                    operation: 'move',
+                    requestId: data.requestId,
+                    sessionId: requestSessionId,
+                    ...result,
+                });
+            } else if (data.type === 'steer-queued-input') {
+                const result = await steerQueuedInputViaGateway(
+                    requestSessionId,
+                    data.itemId,
+                    streamWriter,
+                    data.provider || 'pilotdeck',
+                );
+                writer.send({
+                    type: 'input-queue-operation-result',
+                    operation: 'steer',
+                    requestId: data.requestId,
+                    sessionId: requestSessionId,
+                    ...result,
+                });
+            } else if (data.type === 'resume-input-queue') {
+                const result = await resumeInputQueueViaGateway(
+                    requestSessionId,
+                    streamWriter,
+                    data.provider || 'pilotdeck',
+                );
+                writer.send({
+                    type: 'input-queue-operation-result',
+                    operation: 'resume',
+                    requestId: data.requestId,
+                    sessionId: requestSessionId,
+                    ...result,
+                });
+            } else if (data.type === 'regenerate-last-message') {
+                const sessionId = normalizeSessionId(data.sessionId || data.options?.sessionId);
+                const requestId = typeof data.requestId === 'string' ? data.requestId : null;
+                const expectedTurnId = typeof data.expectedTurnId === 'string'
+                    ? data.expectedTurnId.trim()
+                    : '';
+                const provider = data.options?.providerHint || 'pilotdeck';
+                if (sessionId) {
+                    sessionWatchRegistry.watch(sessionId, ws);
+                }
+                await regenerateLastMessageTransaction({
+                    data,
+                    sessionId,
+                    requestId,
+                    expectedTurnId,
+                    provider,
+                    writer,
+                    streamWriter,
+                    replaceLastTurn: replaceLastTurnViaGateway,
+                    finalizeLastTurnReplacement: finalizeLastTurnReplacementViaGateway,
+                    runChat: runChatViaGateway,
+                });
             } else if (data.type === 'abort-session') {
                 console.log('[DEBUG] Abort session request:', data.sessionId);
                 const provider = data.provider || 'pilotdeck';
+                pauseInputQueueViaGateway(data.sessionId, streamWriter, 'user_stopped');
                 const success = await abortViaGateway(data.sessionId, provider);
                 writer.send(createNormalizedMessage({ kind: 'complete', exitCode: success ? 0 : 1, aborted: true, success, sessionId: data.sessionId, provider }));
             } else if (data.type === 'permission-response') {
@@ -2501,17 +2689,26 @@ function handleChatConnection(ws, request) {
                 if (normalizeSessionId(sessionId)) {
                     sessionWatchRegistry.watch(sessionId, ws);
                 }
-                const isProcessing = isSessionActiveViaGateway(sessionId);
                 const includeActiveTurnMessages = data.includeActiveTurnMessages !== false;
-                const activeTurnMessages = (isProcessing && includeActiveTurnMessages)
-                    ? await getActiveTurnSnapshotFramesViaGateway(sessionId, data.provider || 'pilotdeck')
-                    : [];
+                const activity = await getSessionActivityViaGateway(
+                    sessionId,
+                    data.provider || 'pilotdeck',
+                    includeActiveTurnMessages,
+                    streamWriter,
+                );
                 writer.send({
                     type: 'session-status',
                     sessionId,
                     provider: data.provider || 'pilotdeck',
-                    isProcessing,
-                    activeTurnMessages,
+                    isProcessing: activity.isProcessing,
+                    activeRunId: activity.activeRunId,
+                    expectedActiveRunId: typeof data.expectedActiveRunId === 'string' && data.expectedActiveRunId.trim()
+                        ? data.expectedActiveRunId.trim()
+                        : null,
+                    statusRequestId: Number.isSafeInteger(data.statusRequestId)
+                        ? data.statusRequestId
+                        : null,
+                    activeTurnMessages: includeActiveTurnMessages ? activity.activeTurnMessages : [],
                     tokenBudget: getSessionTokenBudget(sessionId),
                 });
             } else if (data.type === 'get-pending-permissions') {
@@ -3172,7 +3369,7 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
         // PilotDeck sessions use `web:s_<uuid>` keys; Windows-safe sessions
         // may use `web-s_<uuid>` because ':' is illegal in Windows filenames.
         if (provider === 'pilotdeck' || /^web[:_-]s_/.test(sessionId)) {
-            return res.json(getSessionTokenBudget(sessionId));
+            return res.json(await readSessionTokenBudget(projectName, sessionId));
         }
 
         // Allow only safe characters in sessionId
@@ -3353,6 +3550,18 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
     }
 });
 
+// API requests must never fall through to the SPA shell. Returning index.html
+// with HTTP 200 hides missing/stale backend routes and makes JSON clients show
+// an empty result instead of a useful error.
+app.use('/api', (req, res) => {
+    res.status(404).json({
+        error: {
+            code: 'API_ROUTE_NOT_FOUND',
+            message: `API route not found: ${req.method} ${req.originalUrl}`,
+        },
+    });
+});
+
 // Serve React app for all other routes (excluding static files)
 app.get('*', (req, res) => {
     // Skip requests for actual static asset extensions only
@@ -3518,12 +3727,12 @@ function listenWithPortFallback(srv, preferredPort, host) {
 }
 
 async function ensureLocalUserWhenAuthDisabled() {
-    if (!DISABLE_LOCAL_AUTH || userDb.hasUsers()) {
+    if ((!IS_PLATFORM && !DISABLE_LOCAL_AUTH) || userDb.hasUsers()) {
         return;
     }
     const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
     userDb.createUser('local', passwordHash);
-    console.log(`${c.info('[INFO]')} Web UI login is disabled (default). Using built-in user. Set PILOTDECK_DISABLE_LOCAL_AUTH=0 to require username/password.`);
+    console.log(`${c.info('[INFO]')} Web UI login is disabled. Using built-in user. Set PILOTDECK_DISABLE_LOCAL_AUTH=0 to require username/password.`);
 }
 
 // Initialize database and start server
@@ -3531,6 +3740,7 @@ async function startServer() {
     try {
         await startServerAfterStartup({
             startupFn: async () => {
+                await computerUse.initialize();
                 await runServerStartupBeforeListen({
                     initializeDatabaseFn: initializeDatabase,
                     ensureLocalUserWhenAuthDisabledFn: ensureLocalUserWhenAuthDisabled,
@@ -3560,6 +3770,8 @@ async function startServer() {
                 // that self-reference SERVER_PORT (e.g. routes/taskmaster.js) hit
                 // the right port after a fallback.
                 process.env.SERVER_PORT = String(boundPort);
+                runtimeCoordination.publishServerReady(boundPort);
+                runtimeCoordination.publishConfigurationState();
                 {
                     const appInstallPath = path.join(__dirname, '..');
 
@@ -3621,6 +3833,8 @@ async function startServer() {
 
             shutdownPromise = (async () => {
                 try {
+                    await searchRoutes.close();
+                    await computerUse.stop().catch(error => console.error('[computer-use] Shutdown:', error.message));
                     stopMemoryScheduler();
                     closeMemoryServices();
                     stopPilotDeckConfigWatcher();
@@ -3643,9 +3857,10 @@ async function startServer() {
         process.on('SIGTERM', () => void gracefulShutdown());
         process.on('SIGINT', () => void gracefulShutdown());
     } catch (error) {
-        console.error('[ERROR] Failed to start server:', error);
+        webRuntimeLogging.report(error);
         process.exit(1);
     }
 }
 
+app.use(handleUnexpectedError);
 startServer();

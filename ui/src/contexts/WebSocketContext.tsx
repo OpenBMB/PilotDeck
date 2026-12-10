@@ -1,6 +1,8 @@
+import { globalModelSelectionStore } from '../components/chat/utils/globalModelSelection';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../components/auth/context/AuthContext';
 import { IS_PLATFORM } from '../constants/config';
+import { withClientRequestContext } from '../utils/requestContext';
 
 type WSSubscriber = (msg: any) => void;
 
@@ -12,16 +14,16 @@ export type ReconnectInfo = {
 
 type WebSocketContextType = {
   ws: WebSocket | null;
-  sendMessage: (message: any) => void;
-  latestMessage: any | null;
+  /** Returns true when the frame was sent or safely queued for replay. */
+  sendMessage: (message: any) => boolean;
   isConnected: boolean;
   reconnectInfo: ReconnectInfo;
   /**
    * Subscribe to every incoming WebSocket message synchronously, bypassing
    * React state batching. Returns an unsubscribe function. Use this for
-   * high-frequency event streams (chat stream_delta, etc.) where dropping
-   * intermediate values is not acceptable. For low-frequency one-shot events
-   * the `latestMessage` state is still fine.
+   * all event handling: even infrequent project or configuration updates can
+   * arrive in the same React batch as a stream frame. Message delivery does not
+   * change this context's value; only connection state triggers a render.
    */
   subscribe: (handler: WSSubscriber) => () => void;
 };
@@ -80,7 +82,6 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   const unmountedRef = useRef(false);
   const hasConnectedRef = useRef(false);
   const connectIdRef = useRef(0);
-  const [latestMessage, setLatestMessage] = useState<any>(null);
   const [isConnected, setIsConnected] = useState(false);
   const [reconnectInfo, setReconnectInfo] = useState<ReconnectInfo>({
     attempt: 0,
@@ -119,7 +120,7 @@ const useWebSocketProviderState = (): WebSocketContextType => {
 
           while (queuedMessagesRef.current.length > 0 && websocket.readyState === WebSocket.OPEN) {
             const message = queuedMessagesRef.current.shift();
-            websocket.send(JSON.stringify(message));
+            websocket.send(JSON.stringify(withClientRequestContext(message)));
           }
 
           const pingInterval = setInterval(() => {
@@ -130,14 +131,14 @@ const useWebSocketProviderState = (): WebSocketContextType => {
           websocket.addEventListener('close', () => clearInterval(pingInterval));
 
           if (hasConnectedRef.current) {
+            globalModelSelectionStore.invalidate();
             const reconnectMsg = { type: 'websocket-reconnected', timestamp: Date.now() };
             const subs = subscribersRef.current;
             if (subs.size > 0) {
               subs.forEach((sub) => {
-                try { sub(reconnectMsg); } catch {}
+                try { sub(reconnectMsg); } catch { /* Isolate subscriber failures. */ }
               });
             }
-            setLatestMessage(reconnectMsg);
           }
           hasConnectedRef.current = true;
         };
@@ -146,6 +147,9 @@ const useWebSocketProviderState = (): WebSocketContextType => {
           if (connectIdRef.current !== id) return;
           try {
             const data = JSON.parse(event.data);
+            // Invalidate even while the composer is unmounted (for example in settings).
+            if (data?.type === 'config:reloaded') globalModelSelectionStore.invalidate();
+            globalModelSelectionStore.receiveMessage(data);
             const subs = subscribersRef.current;
             if (subs.size > 0) {
               subs.forEach((sub) => {
@@ -156,7 +160,6 @@ const useWebSocketProviderState = (): WebSocketContextType => {
                 }
               });
             }
-            setLatestMessage(data);
           } catch (error) {
             console.error('Error parsing WebSocket message:', error);
           }
@@ -208,15 +211,24 @@ const useWebSocketProviderState = (): WebSocketContextType => {
     };
   }, [token]);
 
-  const sendMessage = useCallback((message: any) => {
+  const sendMessage = useCallback((message: any): boolean => {
     const socket = wsRef.current;
     if (socket && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(message));
+      try {
+        socket.send(JSON.stringify(withClientRequestContext(message)));
+        globalModelSelectionStore.trackMessage(message);
+        return true;
+      } catch (error) {
+        console.warn('Failed to send WebSocket message', error);
+        return false;
+      }
     } else if (isQueueableDisconnectedMessage(message)) {
       enqueueDisconnectedMessage(queuedMessagesRef.current, message);
       console.warn('WebSocket not connected');
+      return true;
     } else {
       console.warn('WebSocket not connected');
+      return false;
     }
   }, []);
 
@@ -231,11 +243,10 @@ const useWebSocketProviderState = (): WebSocketContextType => {
   ({
     ws: wsRef.current,
     sendMessage,
-    latestMessage,
     isConnected,
     reconnectInfo,
     subscribe,
-  }), [sendMessage, latestMessage, isConnected, reconnectInfo, subscribe]);
+  }), [sendMessage, isConnected, reconnectInfo, subscribe]);
 
   return value;
 };

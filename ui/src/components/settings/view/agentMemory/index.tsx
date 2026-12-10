@@ -1,28 +1,30 @@
+import { isOptionalFeatureEnabled } from "../../../../../../src/pilot/config/optionalFeature.js";
 import { useMemo, useState } from "react";
+import { Brain, Pencil } from "lucide-react";
+import { GeneralSelectControl, GeneralSettingRow, GeneralSettingsIcon } from "../../shared/view/GeneralSettingsPrimitives";
 import { useTranslation } from "react-i18next";
 import { usePilotDeckConfig } from "../../../../hooks/usePilotDeckConfig";
-import {
-  ConfigSaveError,
-  PageSectionHeader,
-  SettingsCard,
-  SettingsRow,
-  SettingsToggle,
-} from "../../shared/view";
-import { FormRow, Select } from "../../shared/components/Inputs";
+import { findCatalogProviderById } from "../../../../shared/catalogProviders";
+import { ConfigSaveError, SettingsToggle } from "../../shared/view";
+import { queueSettingsSaveSuccess } from "../../shared/SettingsSuccessToast";
 import { patch } from "../modelPool/utils/patch";
 import { configToYamlString, safeParseYaml } from "../modelPool/utils/configYaml";
 import type { PilotDeckConfig } from "../modelPool/types";
 import {
   buildModelRefOptions,
   ensureModelRefConfigured,
-} from "../agentModel/utils/modelRefs";
+} from "../modelPool/utils/modelRefs";
 import type { SettingsProject } from "../../shared/types";
 import MemoryDataSection from "./MemoryDataSection";
 import {
   DEFAULT_DREAM_MINUTES,
   DEFAULT_INDEX_MINUTES,
+  DREAM_INTERVAL_UNITS,
+  INDEX_INTERVAL_UNITS,
+  parseIntervalUnit,
   resolveEnabledMemoryIntervals,
   toDisplayUnit,
+  toDisplayValue,
   toMinutes,
   type IntervalUnit,
 } from "./memoryIntervals";
@@ -31,6 +33,21 @@ type AgentMemorySectionsProps = {
   title: string;
   projects: SettingsProject[];
 };
+
+function ChevronIcon() {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width="14"
+      height="14"
+      fill="currentColor"
+      viewBox="0 0 256 256"
+      aria-hidden="true"
+    >
+      <path d="M216.49,104.49l-80,80a12,12,0,0,1-17,0l-80-80a12,12,0,0,1,17-17L128,159l71.51-71.52a12,12,0,0,1,17,17Z" />
+    </svg>
+  );
+}
 
 function MemorySection({
   config,
@@ -41,19 +58,58 @@ function MemorySection({
 }) {
   const { t } = useTranslation("settings");
   const m = config.memory ?? {};
-  const options = [
-    { value: "inherit", label: t("pilotDeckConfig.panels.memory.model.inherit") },
-    ...buildModelRefOptions(config),
-  ];
+  const enabled = isOptionalFeatureEnabled(config.memory);
   const selected = m.model && m.model.trim() ? m.model : "inherit";
+  const modelOptions = buildModelRefOptions(config);
+
+  const groupedModels = useMemo(() => {
+    const groups = new Map<
+      string,
+      { label: string; options: Array<{ value: string; label: string }> }
+    >();
+    for (const option of modelOptions) {
+      const slash = option.value.indexOf("/");
+      const provider = slash > 0 ? option.value.slice(0, slash) : "其他";
+      const catalogProvider = findCatalogProviderById(provider);
+      const providerLabel =
+        catalogProvider?.displayName ??
+        `${provider.charAt(0).toUpperCase()}${provider.slice(1)}`;
+      const separator = option.label.indexOf(": ");
+      const modelLabel =
+        separator >= 0
+          ? option.label.slice(separator + 2)
+          : option.label.startsWith(`${provider}/`)
+            ? option.label.slice(provider.length + 1)
+            : option.label;
+      const group = groups.get(provider) ?? {
+        label: providerLabel,
+        options: [],
+      };
+      group.options.push({
+        ...option,
+        label: `${providerLabel} · ${modelLabel}`,
+      });
+      groups.set(provider, group);
+    }
+    return [...groups.entries()];
+  }, [modelOptions]);
+
+  const selectedModelLabel =
+    selected === "inherit"
+      ? t("pilotDeckConfig.panels.memory.model.inherit")
+      : groupedModels
+          .flatMap(([, group]) => group.options)
+          .find((option) => option.value === selected)?.label ?? selected;
 
   const initialIndex = toDisplayUnit(
     m.autoIndexIntervalMinutes,
     DEFAULT_INDEX_MINUTES,
+    INDEX_INTERVAL_UNITS,
   );
   const initialDream = toDisplayUnit(
     m.autoDreamIntervalMinutes,
     DEFAULT_DREAM_MINUTES,
+    DREAM_INTERVAL_UNITS,
   );
   const [indexUnit, setIndexUnit] = useState<IntervalUnit>(initialIndex.unit);
   const [dreamUnit, setDreamUnit] = useState<IntervalUnit>(initialDream.unit);
@@ -76,9 +132,9 @@ function MemorySection({
     );
   };
 
-  const handleMemoryEnabled = (enabled: boolean) => {
-    let next = patch(config, ["memory", "enabled"], enabled);
-    if (enabled) {
+  const handleMemoryEnabled = (nextEnabled: boolean) => {
+    let next = patch(config, ["memory", "enabled"], nextEnabled);
+    if (nextEnabled) {
       const intervals = resolveEnabledMemoryIntervals(config.memory);
       next = patch(
         next,
@@ -90,19 +146,24 @@ function MemorySection({
         ["memory", "autoDreamIntervalMinutes"],
         intervals.autoDreamIntervalMinutes,
       );
+    } else {
+      setIndexEditing(false);
+      setDreamEditing(false);
     }
     onChange(next);
   };
 
-  const indexValueDisplay =
-    indexUnit === "hours"
-      ? Math.max(0, Math.floor((m.autoIndexIntervalMinutes ?? DEFAULT_INDEX_MINUTES) / 60))
-      : m.autoIndexIntervalMinutes ?? DEFAULT_INDEX_MINUTES;
+  const indexValueDisplay = toDisplayValue(
+    m.autoIndexIntervalMinutes,
+    indexUnit,
+    DEFAULT_INDEX_MINUTES,
+  );
 
-  const dreamValueDisplay =
-    dreamUnit === "hours"
-      ? Math.max(0, Math.floor((m.autoDreamIntervalMinutes ?? DEFAULT_DREAM_MINUTES) / 60))
-      : m.autoDreamIntervalMinutes ?? DEFAULT_DREAM_MINUTES;
+  const dreamValueDisplay = toDisplayValue(
+    m.autoDreamIntervalMinutes,
+    dreamUnit,
+    DEFAULT_DREAM_MINUTES,
+  );
 
   const commitIndex = () => {
     const parsed = Number(indexDraftValue);
@@ -132,31 +193,157 @@ function MemorySection({
     setDreamEditing(false);
   };
 
-  return (
-    <div className="space-y-3 pb-6">
-      <PageSectionHeader description={t("pilotDeckConfig.panels.memory.description")} />
-      <SettingsCard>
-        <SettingsRow
-          label={t("pilotDeckConfig.panels.memory.enabled.label")}
-          description={t("pilotDeckConfig.panels.memory.enabled.description")}
-        >
-          <SettingsToggle
-            checked={Boolean(m.enabled)}
-            ariaLabel={t("pilotDeckConfig.panels.memory.enabled.label")}
-            onChange={handleMemoryEnabled}
+  const startIndexEdit = () => {
+    cancelDream();
+    setIndexDraftValue(String(indexValueDisplay));
+    setIndexDraftUnit(indexUnit);
+    setIndexEditing(true);
+  };
+
+  const startDreamEdit = () => {
+    cancelIndex();
+    setDreamDraftValue(String(dreamValueDisplay));
+    setDreamDraftUnit(dreamUnit);
+    setDreamEditing(true);
+  };
+
+  const renderIntervalRow = ({
+    id,
+    unitId,
+    label,
+    description,
+    editing,
+    draftValue,
+    draftUnit,
+    displayValue,
+    unit,
+    onDraftValue,
+    onDraftUnit,
+    onEdit,
+    onCancel,
+    onCommit,
+    editLocked = false,
+    units,
+  }: {
+    id: string;
+    unitId: string;
+    label: string;
+    description: string;
+    editing: boolean;
+    draftValue: string;
+    draftUnit: IntervalUnit;
+    displayValue: number;
+    unit: IntervalUnit;
+    onDraftValue: (value: string) => void;
+    onDraftUnit: (unit: IntervalUnit) => void;
+    onEdit: () => void;
+    onCancel: () => void;
+    onCommit: () => void;
+    editLocked?: boolean;
+    units: readonly IntervalUnit[];
+  }) => {
+    const controlsDisabled = !enabled || !editing;
+    const canSave = Number.isFinite(Number(draftValue)) && Number(draftValue) >= 0;
+    return (
+      <GeneralSettingRow htmlFor={id} title={label} detail={description}>
+        <div className="memory-interval-control">
+          <input
+            id={id}
+            className="general-input"
+            min={0}
+            type="number"
+            disabled={controlsDisabled}
+            value={editing ? draftValue : String(displayValue)}
+            onChange={(event) => onDraftValue(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                onCancel();
+              }
+              if (
+                event.key === "Enter" &&
+                (event.ctrlKey || event.metaKey) &&
+                !event.shiftKey
+              ) {
+                event.preventDefault();
+                onCommit();
+              }
+            }}
           />
-        </SettingsRow>
-        {m.enabled && (
-          <>
-            <FormRow
-              label={t("pilotDeckConfig.panels.memory.model.label")}
-              description={t("pilotDeckConfig.panels.memory.model.description")}
-            >
-              <Select
+          <GeneralSelectControl
+            compact id={unitId} disabled={controlsDisabled} ariaLabel={label}
+            value={editing ? draftUnit : unit}
+            onChange={value => { if (editing) onDraftUnit(parseIntervalUnit(value, units)); }}
+            options={units.map(value => ({ value, label: t(`pilotDeckConfig.panels.memory.intervalUnits.${value}`) }))}
+          />
+          <div className="memory-interval-actions">
+            {editing ? (
+              <>
+                <button
+                  className="button secondary compact"
+                  type="button"
+                  onClick={onCancel}
+                >
+                  {t("settingsPage.actions.cancel")}
+                </button>
+                <button
+                  className="button primary compact"
+                  type="button"
+                  disabled={!canSave}
+                  onClick={onCommit}
+                >
+                  {t("settingsPage.actions.save")}
+                </button>
+              </>
+            ) : (
+              <button
+                className="button secondary compact"
+                type="button"
+                disabled={!enabled || editLocked}
+                onClick={onEdit}
+              >
+                <GeneralSettingsIcon icon={Pencil} /> {t("settingsPage.actions.edit")}
+              </button>
+            )}
+          </div>
+        </div>
+      </GeneralSettingRow>
+    );
+  };
+
+  return (
+    <>
+      <section className="general-card">
+        <GeneralSettingRow icon={<GeneralSettingsIcon icon={Brain} />}
+          title={t("pilotDeckConfig.panels.memory.enabled.label")}
+          detail={t("pilotDeckConfig.panels.memory.enabled.description")}>
+          <SettingsToggle checked={enabled} ariaLabel={t("pilotDeckConfig.panels.memory.enabled.label")}
+            onChange={handleMemoryEnabled} suppressNextSaveToast />
+        </GeneralSettingRow>
+      </section>
+
+      <section
+        className="general-card memory-config-card"
+        aria-label={t("pilotDeckConfig.panels.memory.title")}
+      >
+        <div className={`memory-config-body${enabled ? "" : " disabled"}`}>
+          <GeneralSettingRow htmlFor="memory-model"
+            title={t("pilotDeckConfig.panels.memory.model.label")}
+            detail={t("pilotDeckConfig.panels.memory.model.description")}>
+            <div className="general-select-wrap">
+              <select
+                id="memory-model"
+                data-model-reference="memory.model"
+                disabled={!enabled}
                 value={selected}
-                options={options}
-                onChange={(v) => {
-                  const nextValue = v === "inherit" ? "" : v;
+                onChange={(event) => {
+                  const nextValue =
+                    event.target.value === "inherit" ? "" : event.target.value;
+                  const nextLabel =
+                    event.target.selectedOptions[0]?.text || event.target.value;
+                  queueSettingsSaveSuccess(
+                    `${t("pilotDeckConfig.panels.memory.model.label")}已切换为 ${nextLabel}`,
+                  );
                   onChange(
                     patch(
                       ensureModelRefConfigured(config, nextValue),
@@ -165,201 +352,88 @@ function MemorySection({
                     ),
                   );
                 }}
-              />
-            </FormRow>
-
-            <div className="grid grid-cols-1 items-start gap-2 px-4 py-2.5 sm:grid-cols-[minmax(360px,1fr)_420px] sm:gap-4">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium leading-5 text-foreground">
-                  {t("pilotDeckConfig.panels.memory.autoIndexInterval.label")}
-                </div>
-                <div className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
-                  {t("pilotDeckConfig.panels.memory.autoIndexInterval.description")}
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2.5">
-                <div className="w-32">
-                  <input
-                    type="number"
-                    min={0}
-                    value={indexEditing ? indexDraftValue : String(indexValueDisplay)}
-                    readOnly={!indexEditing}
-                    onChange={(event) => setIndexDraftValue(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        cancelIndex();
-                      }
-                      if (
-                        event.key === "Enter" &&
-                        (event.ctrlKey || event.metaKey) &&
-                        !event.shiftKey
-                      ) {
-                        event.preventDefault();
-                        commitIndex();
-                      }
-                    }}
-                    className={
-                      indexEditing
-                        ? "w-full rounded-md border border-primary/40 bg-background px-2 py-1.5 text-[13px] leading-5 text-foreground outline-none ring-1 ring-ring/40 focus:ring-1 focus:ring-ring"
-                        : "w-full rounded-md border border-border bg-muted/40 px-2 py-1.5 text-[13px] leading-5 text-muted-foreground outline-none"
-                    }
-                  />
-                </div>
-                <div className="w-28">
-                  <Select
-                    value={indexEditing ? indexDraftUnit : indexUnit}
-                    disabled={!indexEditing}
-                    options={[
-                      { value: "minutes", label: t("pilotDeckConfig.panels.memory.intervalUnits.minutes") },
-                      { value: "hours", label: t("pilotDeckConfig.panels.memory.intervalUnits.hours") },
-                    ]}
-                    onChange={(v) => {
-                      const unit = v === "hours" ? "hours" : "minutes";
-                      if (!indexEditing) return;
-                      setIndexDraftUnit(unit);
-                    }}
-                  />
-                </div>
-                {indexEditing ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={cancelIndex}
-                      className="whitespace-nowrap rounded border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      {t("settingsPage.actions.cancel")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={commitIndex}
-                      disabled={!Number.isFinite(Number(indexDraftValue)) || Number(indexDraftValue) < 0}
-                      className="whitespace-nowrap rounded border border-primary/40 bg-primary/10 px-2 py-1 text-[11px] text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {t("settingsPage.actions.save")}
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIndexDraftValue(String(indexValueDisplay));
-                      setIndexDraftUnit(indexUnit);
-                      setIndexEditing(true);
-                    }}
-                    className="whitespace-nowrap rounded border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    {t("settingsPage.actions.edit")}
-                  </button>
-                )}
-              </div>
+              >
+                <option value="inherit">
+                  {t("pilotDeckConfig.panels.memory.model.inherit")}
+                </option>
+                {selected !== "inherit" &&
+                !groupedModels.some(([, group]) =>
+                  group.options.some((option) => option.value === selected),
+                ) ? (
+                  <option value={selected}>{selectedModelLabel}</option>
+                ) : null}
+                {groupedModels.map(([provider, group]) => (
+                  <optgroup key={provider} label={group.label}>
+                    {group.options.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+              <ChevronIcon />
             </div>
+          </GeneralSettingRow>
 
-            <div className="grid grid-cols-1 items-start gap-2 px-4 py-2.5 sm:grid-cols-[minmax(360px,1fr)_420px] sm:gap-4">
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium leading-5 text-foreground">
-                  {t("pilotDeckConfig.panels.memory.autoDreamInterval.label")}
-                </div>
-                <div className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
-                  {t("pilotDeckConfig.panels.memory.autoDreamInterval.description")}
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2.5">
-                <div className="w-32">
-                  <input
-                    type="number"
-                    min={0}
-                    value={dreamEditing ? dreamDraftValue : String(dreamValueDisplay)}
-                    readOnly={!dreamEditing}
-                    onChange={(event) => setDreamDraftValue(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        event.preventDefault();
-                        cancelDream();
-                      }
-                      if (
-                        event.key === "Enter" &&
-                        (event.ctrlKey || event.metaKey) &&
-                        !event.shiftKey
-                      ) {
-                        event.preventDefault();
-                        commitDream();
-                      }
-                    }}
-                    className={
-                      dreamEditing
-                        ? "w-full rounded-md border border-primary/40 bg-background px-2 py-1.5 text-[13px] leading-5 text-foreground outline-none ring-1 ring-ring/40 focus:ring-1 focus:ring-ring"
-                        : "w-full rounded-md border border-border bg-muted/40 px-2 py-1.5 text-[13px] leading-5 text-muted-foreground outline-none"
-                    }
-                  />
-                </div>
-                <div className="w-28">
-                  <Select
-                    value={dreamEditing ? dreamDraftUnit : dreamUnit}
-                    disabled={!dreamEditing}
-                    options={[
-                      { value: "minutes", label: t("pilotDeckConfig.panels.memory.intervalUnits.minutes") },
-                      { value: "hours", label: t("pilotDeckConfig.panels.memory.intervalUnits.hours") },
-                    ]}
-                    onChange={(v) => {
-                      const unit = v === "hours" ? "hours" : "minutes";
-                      if (!dreamEditing) return;
-                      setDreamDraftUnit(unit);
-                    }}
-                  />
-                </div>
-                {dreamEditing ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={cancelDream}
-                      className="whitespace-nowrap rounded border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                    >
-                      {t("settingsPage.actions.cancel")}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={commitDream}
-                      disabled={!Number.isFinite(Number(dreamDraftValue)) || Number(dreamDraftValue) < 0}
-                      className="whitespace-nowrap rounded border border-primary/40 bg-primary/10 px-2 py-1 text-[11px] text-primary transition-colors hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      {t("settingsPage.actions.save")}
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDreamDraftValue(String(dreamValueDisplay));
-                      setDreamDraftUnit(dreamUnit);
-                      setDreamEditing(true);
-                    }}
-                    className="whitespace-nowrap rounded border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                  >
-                    {t("settingsPage.actions.edit")}
-                  </button>
-                )}
-              </div>
-            </div>
-          </>
-        )}
-      </SettingsCard>
-    </div>
+          {renderIntervalRow({
+            id: "memory-indexing-value",
+            unitId: "memory-indexing-unit",
+            label: t("pilotDeckConfig.panels.memory.autoIndexInterval.label"),
+            description: t(
+              "pilotDeckConfig.panels.memory.autoIndexInterval.description",
+            ),
+            editing: indexEditing,
+            draftValue: indexDraftValue,
+            draftUnit: indexDraftUnit,
+            displayValue: indexValueDisplay,
+            unit: indexUnit,
+            onDraftValue: setIndexDraftValue,
+            onDraftUnit: setIndexDraftUnit,
+            onEdit: startIndexEdit,
+            onCancel: cancelIndex,
+            onCommit: commitIndex,
+            editLocked: dreamEditing,
+            units: INDEX_INTERVAL_UNITS,
+          })}
+
+          {renderIntervalRow({
+            id: "memory-dream-value",
+            unitId: "memory-dream-unit",
+            label: t("pilotDeckConfig.panels.memory.autoDreamInterval.label"),
+            description: t(
+              "pilotDeckConfig.panels.memory.autoDreamInterval.description",
+            ),
+            editing: dreamEditing,
+            draftValue: dreamDraftValue,
+            draftUnit: dreamDraftUnit,
+            displayValue: dreamValueDisplay,
+            unit: dreamUnit,
+            onDraftValue: setDreamDraftValue,
+            onDraftUnit: setDreamDraftUnit,
+            onEdit: startDreamEdit,
+            onCancel: cancelDream,
+            onCommit: commitDream,
+            editLocked: indexEditing,
+            units: DREAM_INTERVAL_UNITS,
+          })}
+        </div>
+      </section>
+    </>
   );
 }
 
 export default function AgentMemorySections({
-  title,
+  title: _title,
   projects,
 }: AgentMemorySectionsProps) {
   const { t } = useTranslation("settings");
-  const { raw, setRaw, save, loading, error } = usePilotDeckConfig();
+  const { raw, commitRaw, loading, error } = usePilotDeckConfig();
   const parsedConfig = useMemo(() => safeParseYaml(raw), [raw]);
 
   const onFormChange = (next: PilotDeckConfig) => {
     try {
-      setRaw(configToYamlString(next));
-      void save();
+      void commitRaw(configToYamlString(next));
     } catch (caught) {
       console.error("Failed to serialise agent memory config patch", caught);
     }
@@ -367,8 +441,7 @@ export default function AgentMemorySections({
 
   if (loading) {
     return (
-      <div className="space-y-6">
-        <h2 className="text-2xl font-semibold text-foreground">{title}</h2>
+      <div className="memory-page-content">
         <div className="py-6 text-xs text-muted-foreground">
           {t("pilotDeckConfig.loading")}
         </div>
@@ -378,9 +451,8 @@ export default function AgentMemorySections({
 
   if (!parsedConfig) {
     return (
-      <div className="space-y-6">
-        <h2 className="text-2xl font-semibold text-foreground">{title}</h2>
-        <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+      <div className="memory-page-content">
+        <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-[var(--pd-danger-ink)]">
           {t("settingsPage.invalidYaml.agentMemory")}
         </div>
       </div>
@@ -388,8 +460,7 @@ export default function AgentMemorySections({
   }
 
   return (
-    <div className="space-y-6">
-      <h2 className="text-2xl font-semibold text-foreground">{title}</h2>
+    <div className="memory-page-content">
       <ConfigSaveError error={error} />
       <MemorySection config={parsedConfig} onChange={onFormChange} />
       <MemoryDataSection projects={projects} />

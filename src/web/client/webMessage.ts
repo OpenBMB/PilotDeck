@@ -1,3 +1,4 @@
+import type { TimelinePosition } from "../../model/protocol/timeline.js";
 /**
  * Web-facing message DTO + reducer.
  *
@@ -68,6 +69,7 @@ const ERROR_AGENT_STATUS_EVENTS = new Set([
 ]);
 
 const STATUS_AGENT_STATUS_EVENTS = new Set([
+  "model_images_omitted",
   "structured_output_completed",
   "turn_aborted",
 ]);
@@ -103,11 +105,25 @@ export type WebMessage = {
   provider: "pilotdeck" | (string & {});
   role: WebMessageRole;
   kind: WebMessageKind;
+  /** Logical agent turn that owns this message. Stable across live/history projections. */
+  turnId?: string;
+  /** Authoritative execution bounds from a persisted turn result. */
+  turnTiming?: { startedAt: string; completedAt: string; finishReason?: string };
+  /** Shared identity of a model output block in live events and history. */
+  blockId?: string;
+  timeline?: TimelinePosition;
+  /** Stable queued-input identity, used to reconcile recovered in-flight guidance. */
+  queueItemId?: string;
+  isSteer?: boolean;
+  /** Transcript ordering sequence for deterministic history reconciliation. */
+  sequence?: number;
   toolCallId?: string;
   toolName?: string;
   requestId?: string;
   ok?: boolean;
   text?: string;
+  /** Actual generating model, without the provider prefix. */
+  model?: string;
   contentI18n?: { key: string; params?: Record<string, unknown> };
   userHintI18n?: { key: string; params?: Record<string, unknown> };
   images?: Array<{
@@ -201,7 +217,7 @@ export function applyWebGatewayEvent(
           ...state,
           messages: state.messages.map((m) =>
             m.id === state.currentAssistantId
-              ? { ...m, text: `${m.text ?? ""}${event.text}` }
+              ? { ...m, text: `${m.text ?? ""}${event.text}`, ...(event.model ? { model: event.model } : {}) }
               : m,
           ),
         };
@@ -216,6 +232,7 @@ export function applyWebGatewayEvent(
         role: "assistant",
         kind: "text",
         text: event.text,
+        ...(event.model ? { model: event.model } : {}),
         source: "live",
       };
       return {
@@ -302,6 +319,8 @@ export function applyWebGatewayEvent(
 
     case "tool_call_finished": {
       const normalizedErrorCode = normalizeToolErrorCode(event.errorCode, event.resultPreview);
+      const presentationData = event.data?.imageGeneration || event.data?.answers
+        ? event.data : undefined;
       const eventImages =
         Array.isArray(event.images) && event.images.length > 0
           ? event.images.map((image) => ({
@@ -321,6 +340,7 @@ export function applyWebGatewayEvent(
                   ok: event.ok,
                   text: limitToolResultPreview(event.resultPreview) ?? m.text,
                   ...(eventImages ? { images: eventImages } : {}),
+                  ...(presentationData ? { payload: presentationData } : {}),
                   ...(normalizedErrorCode && { errorCode: normalizedErrorCode }),
                 }
               : m,
@@ -340,6 +360,7 @@ export function applyWebGatewayEvent(
         ok: event.ok,
         text: limitToolResultPreview(event.resultPreview),
         ...(eventImages ? { images: eventImages } : {}),
+        ...(presentationData ? { payload: presentationData } : {}),
         ...(normalizedErrorCode && { errorCode: normalizedErrorCode }),
         source: "live",
       };
@@ -470,6 +491,7 @@ export function applyWebGatewayEvent(
         kind: "complete",
         usage: event.usage,
         finishReason: event.finishReason,
+        ...(event.startedAt && event.completedAt ? { turnTiming: { startedAt: event.startedAt, completedAt: event.completedAt, finishReason: event.finishReason } } : {}),
         source: "live",
       };
       return {

@@ -6,6 +6,8 @@ import type {
   PilotDeckToolFileHistorySink,
   PilotDeckToolScheduler,
   ToolRegistry,
+  PilotDeckToolResult,
+  PilotDeckToolDefinition,
 } from "../../tool/index.js";
 import type { PlanFileManager } from "../../tool/builtin/planFile.js";
 import type { PlanTodoStateManager } from "./PlanTodoState.js";
@@ -14,6 +16,7 @@ import type { AgentContextRuntime } from "../../context/ContextRuntime.js";
 import type { TokenAccountingRuntime } from "../../context/index.js";
 import type { RouterRuntime } from "../../router/index.js";
 import type { AgentEvent, AgentEventEmitter } from "../protocol/events.js";
+import type { ModelProtocol } from "../../model/index.js";
 
 /**
  * Narrow view of the router that the agent loop actually consumes. Tests can
@@ -83,6 +86,10 @@ export type AgentSubagentTranscriptHooks = {
 };
 
 export type AgentRuntimeDependencies = {
+  releaseSessionResources?: () => void;
+  acquireTurnResources?: () => () => void;
+  /** Refresh only the supplied registry at a request boundary; child scopes stay restricted. */
+  refreshToolCatalog?: (registry: ToolRegistry, signal?: AbortSignal, include?: (tool: PilotDeckToolDefinition) => boolean) => Promise<void>;
   router: AgentRouterRuntime;
   tools: {
     scheduler: PilotDeckToolScheduler;
@@ -103,13 +110,29 @@ export type AgentRuntimeDependencies = {
    * the selected model already receives from the catalog.
    */
   getModelMaxOutputTokens?: (provider: string, model: string) => number | undefined;
-  getModelTokenLimits?: (provider: string, model: string) => { maxContextTokens: number; maxOutputTokens: number } | undefined;
+  getModelTokenLimits?: (provider: string, model: string) => { maxContextTokens: number; maxOutputTokens?: number } | undefined;
+  /** Resolve the actual wire protocol; provider IDs may be compatible gateways. */
+  getModelProtocol?: (provider: string) => ModelProtocol | undefined;
+  /** Resolve prompt-cache support for the concrete provider/model. */
+  getModelSupportsPromptCache?: (provider: string, model: string) => boolean | undefined;
   now?: () => Date;
   uuid?: () => string;
   auditRecorder?: PilotDeckToolAuditRecorder;
   lifecycle?: LifecycleRuntime;
   /** C3 sidechain transcript hooks (optional). */
   subagentTranscript?: AgentSubagentTranscriptHooks;
+  /** Snapshot parent attachments into the child before its first model request. */
+  prepareSubagentArtifacts?: (args: {
+    parentSessionId: string;
+    subagentSessionId: string;
+    abortSignal?: AbortSignal;
+  }) => Promise<{ key: string; description: string }[]>;
+  /** Register child tool artifacts in the trusted parent scope before returning its report. */
+  inheritSubagentToolResult?: (args: {
+    parentSessionId: string;
+    subagentSessionId: string;
+    result: PilotDeckToolResult;
+  }) => Promise<{ key: string; description: string } | undefined>;
   /**
    * Elicitation channel — wired into the per-tool `PilotDeckToolRuntimeContext`
    * so `ask_user_question` (B1) can drive the gateway. When omitted, the
@@ -129,7 +152,7 @@ export type AgentRuntimeDependencies = {
    */
   fileUpdateNotifier?: PilotDeckFileUpdateNotifier;
   /**
-   * Plan file manager — resolves the project-local `.pilotdeck/plans`
+   * Plan file manager — resolves the current writable plan directory
    * directory and reads explicitly submitted plan documents for
    * `enter_plan_mode` / `exit_plan_mode`. Absent in headless / test runtimes.
    */

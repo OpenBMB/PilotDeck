@@ -1816,7 +1816,6 @@ export class LlmMemoryExtractor {
             url = `${selection.baseUrl}/responses`;
             body = {
                 model: selection.model,
-                temperature: 0,
                 input: [
                     { role: "system", content: input.systemPrompt },
                     { role: "user", content: input.userPrompt },
@@ -1831,8 +1830,7 @@ export class LlmMemoryExtractor {
             url = `${selection.baseUrl}/v1/messages`;
             body = {
                 model: selection.model,
-                max_tokens: 65536,
-                temperature: 0,
+                max_tokens: 32768,
                 system: input.systemPrompt,
                 messages: [
                     { role: "user", content: input.userPrompt },
@@ -1849,7 +1847,6 @@ export class LlmMemoryExtractor {
                     { role: "user", parts: [{ text: input.userPrompt }] },
                 ],
                 generationConfig: {
-                    temperature: 0,
                     responseMimeType: "application/json",
                 },
             };
@@ -1860,7 +1857,6 @@ export class LlmMemoryExtractor {
             url = `${selection.baseUrl}/chat/completions`;
             body = {
                 model: selection.model,
-                temperature: 0,
                 stream: false,
                 response_format: { type: "json_object" },
                 messages: [

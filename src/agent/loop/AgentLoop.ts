@@ -1,10 +1,13 @@
+import { TurnTimeline } from "../stream/TurnTimeline.js";
+import { createModelContextSnapshot, type ModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import {
   applyModelEventToAssembler,
   assembleAssistantMessage,
-  cloneMessages,
   createModelMessageAssemblerState,
+  getModelStreamBlockId,
   messageContent,
   type CanonicalToolCall,
   PROMPT_TOO_LONG_ANTHROPIC_PATTERN,
@@ -14,16 +17,9 @@ import {
   type CanonicalModelError,
   ModelProviderError,
   type CanonicalModelRequest,
-  type CanonicalToolSchema,
   type CanonicalUsage,
-  type CanonicalToolCallBlock,
-  materializeMediaReferences,
-  type PartialTextToolCallInfo,
-  getSelfCorrectPrompt,
-  detectFormatByText,
 } from "../../model/index.js";
 import type {
-  PilotDeckToolDefinition,
   PilotDeckReadFileStateMap,
   PilotDeckSubagentForkApi,
   PilotDeckToolErrorResult,
@@ -42,23 +38,29 @@ import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
 import type { LifecycleDispatchResult } from "../../lifecycle/index.js";
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
-import { NullContextRuntime } from "../../context/NullContextRuntime.js";
+import { truncateHeadPreservingCheckpoint } from "../../context/compaction/CompactionEngine.js";
 import type { AgentContextRuntime } from "../../context/ContextRuntime.js";
-import type { ContextRecoveryDecision, ContextSupplementalToolResultMessage, TokenBudgetSnapshot } from "../../context/index.js";
+import type {
+  CompactionResult,
+  ContextRecoveryDecision,
+  ContextSupplementalToolResultMessage,
+  TokenCalibrationBaseline,
+  TokenBudgetSnapshot,
+} from "../../context/index.js";
+import { actualInputTokensFromUsage } from "../../context/index.js";
 import type { PermissionMode, PermissionRule, PermissionRuleSet } from "../../permission/index.js";
+import type { AgentControlBoundaryTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
+import type { AgentSteerMessage } from "../session/SteerMailbox.js";
+import { prepareModelRequest, prepareModelRequestAttempt, type ModelRequestPreparationDependencies } from "./prepareModelRequest.js";
+import type { RouterDecision, RouterTurnRouting } from "../../router/protocol/decision.js";
 import { collectToolCalls } from "./collectToolCalls.js";
 import { createMissingToolResult, ensureToolResultPairing } from "./ensureToolResultPairing.js";
 import { LargeFileRepair, type LargeFileRepairDecision } from "./LargeFileRepair.js";
 import { resolveOutputTokenRetryBump } from "./outputTokenRetry.js";
 import { projectToolResults } from "./projectToolResults.js";
-import { requiresPromptCapability } from "../../tool/userInteractionConstraints.js";
 import type { AgentRunMode } from "../protocol/input.js";
-import {
-  ASK_MODE_DESCRIPTION_SUFFIX,
-  isAskModeAllowedTool,
-} from "../../tool/askModeConstraints.js";
-import { buildAskModeAgentToolSchema } from "../../tool/builtin/agent.js";
-import { repairToolName } from "../../model/streaming/repairToolName.js";
+import { requestFingerprint } from "../../model/streaming/requestFingerprint.js";
+import { awaitWithAbort } from "../../runtime/abort.js";
 import {
   createAgentStatusDetail,
   createVisibleErrorStatusDetail,
@@ -67,7 +69,6 @@ import {
 
 const TOOL_EVENT_PUMP_INTERVAL_MS = 500;
 const SUBAGENT_STATUS_HEARTBEAT_MS = 2_000;
-const DEFAULT_RESERVED_OUTPUT_TOKENS = 4_096;
 const EMPTY_LENGTH_OUTPUT_RETRY_FLOOR = 4_096;
 const CIRCUIT_BREAKER_GRACE_PROMPT = [
   "Your last several tool calls all failed input validation with the same error.",
@@ -76,12 +77,16 @@ const CIRCUIT_BREAKER_GRACE_PROMPT = [
   "(2) explain the situation in text without calling tools,",
   "(3) if you believe the tool should work, try once more with corrected input.",
 ].join(" ");
-const PLAN_MODE_REMINDER_MESSAGE = [
-  "Plan mode is active.",
-  "Read first using read-only tools, then write or refine plan markdown only under `.pilotdeck/plans/`.",
-  "Do not make implementation changes while planning.",
-  "When the plan is ready for user review, call `exit_plan_mode` with the plan file path.",
-].join("\n");
+function logAutoCompactFailure(
+  stage: string,
+  input: { sessionId: string; turnId: string },
+  error: unknown,
+): void {
+  const message = error instanceof Error ? error.message : String(error);
+  console.warn(
+    `[agent:auto-compact] ${stage} failed sessionId=${input.sessionId} turnId=${input.turnId}: ${message}`,
+  );
+}
 
 type ActiveSubagentStatus = {
   subagentId: string;
@@ -113,9 +118,21 @@ export type AgentLoopInput = {
   allowPlanModeTools?: boolean;
   canPrompt?: boolean;
   permissionRules?: Partial<PermissionRuleSet>;
+  modelOverride?: import("../protocol/input.js").AgentModelOverride;
   abortSignal?: AbortSignal;
   onDurableMessage?: (message: CanonicalMessage) => void | Promise<void>;
+  onModelContext?: (snapshot: ModelContextSnapshot) => void | Promise<void>;
   onAgentStatusMessage?: (status: AgentStatusMessage) => void | Promise<void>;
+  onCompactPersisted?: (input: {
+    boundary: AgentControlBoundaryTranscriptEntry["boundary"];
+    messages: CanonicalMessage[];
+  }) => void | Promise<void>;
+  /** Drain user guidance that should join this active turn before the next model request. */
+  drainSteerMessages?: () => AgentSteerMessage[];
+  /** Atomically drain pending guidance or close the inbox before terminal completion. */
+  drainOrCloseSteerMailbox?: () => { messages: AgentSteerMessage[]; closed: boolean };
+  /** Acknowledge guidance only after its canonical user message is durable. */
+  onSteerApplied?: (itemId: string) => void;
 };
 
 export type AgentLoopRunResult = {
@@ -133,6 +150,7 @@ export class AgentLoop {
   private readonly readFileState: PilotDeckReadFileStateMap;
   private readonly writeSnapshots: PilotDeckWriteSnapshotMap;
   private readonly allowedReadFiles: Set<string>;
+  private readonly tokenCalibrationByRoute = new Map<string, TokenCalibrationBaseline>();
   private readonly transientTokenCaps = new Map<string, {
     maxContextTokens?: number;
     requestedMaxOutputTokens?: number;
@@ -159,6 +177,36 @@ export class AgentLoop {
   }
 
   async *run(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+    const timeline = new TurnTimeline(input.turnId);
+    const generator = this.runOrdered({
+      ...input,
+      onCompactPersisted: async (compact) => {
+        if (compact.boundary.kind === "compact" && "compactMetadata" in compact.boundary) {
+          const metadata = compact.boundary.compactMetadata;
+          if (metadata.compactionId) metadata.timeline = timeline.position(`compact:${metadata.compactionId}`);
+        }
+        await input.onCompactPersisted?.(compact);
+      },
+      onDurableMessage: async (message) => {
+        timeline.message(message);
+        await input.onDurableMessage?.(message);
+      },
+    });
+    let completed = false;
+    try {
+      while (true) {
+        const next = await generator.next();
+        if (next.done) { completed = true; return next.value; }
+        yield timeline.event(next.value);
+      }
+    } finally {
+      // Forward consumer cancellation to the underlying agent iterator. Its
+      // return value is intentionally unused when the consumer has stopped.
+      if (!completed) await generator.return(undefined as never);
+    }
+  }
+
+  private async *runOrdered(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
     this.clearTurnScopedTokenCaps();
     this.applyRunModeOverride(input.runMode);
     this.applyPermissionOverrides(input.permissionMode, input.permissionRules, input.basePermissionMode);
@@ -169,10 +217,11 @@ export class AgentLoop {
     let messages = [...input.messages];
     let turnCount = 1;
     let usage: CanonicalUsage = {};
-    let lastModelUsage: CanonicalUsage | undefined;
     let permissionDenials: AgentPermissionDenial[] = [];
     let structuredOutput: unknown;
     let finalMessage: CanonicalMessage | undefined;
+    const turnRouting: RouterTurnRouting = { failedModels: new Set(), failedProviders: new Set() };
+    let reportedOmittedImages = false;
     const toAgentStatusEvent = (status: AgentStatusMessage): AgentEvent => ({
       type: "agent_status",
       sessionId: input.sessionId,
@@ -187,6 +236,24 @@ export class AgentLoop {
     const createAbortStatus = (): AgentStatusMessage | undefined => {
       if (!shouldSurfaceAbortStatus(input.abortSignal?.reason)) return undefined;
       return createTurnAbortedStatus({ reason: stringifyAbortReason(input.abortSignal?.reason) });
+    };
+    const allowedReadFiles = this.allowedReadFiles;
+    const applySteerMessages = async function* (pending: AgentSteerMessage[]): AsyncGenerator<AgentEvent, void, unknown> {
+      for (const steer of pending) {
+        await input.onDurableMessage?.(steer.message);
+        for (const filePath of steer.allowedReadFiles ?? []) {
+          allowedReadFiles.add(filePath);
+        }
+        messages.push(steer.message);
+        input.onSteerApplied?.(steer.itemId);
+        yield {
+          type: "steer_applied",
+          sessionId: input.sessionId,
+          turnId: input.turnId,
+          itemId: steer.itemId,
+          message: steer.message,
+        };
+      }
     };
     const captureTurn = async (errored: boolean): Promise<void> => {
       const hook = this.dependencies.context?.captureTurn;
@@ -234,8 +301,13 @@ export class AgentLoop {
     let consecutiveEmptyCount = 0;
     const MAX_JSON_SELF_CORRECT_RETRIES = 3;
     let jsonSelfCorrectCount = 0;
-    let hasAttemptedToolCallRetry = false;
     let hasAttemptedReasoningContentRetry = false;
+    /** Prevent a provider that keeps rejecting text-only retries from looping forever. */
+    let hasAttemptedImageStrip = false;
+    const MAX_STREAM_INTERRUPTION_RECOVERIES = 2;
+    let streamInterruptionRecoveryCount = 0;
+    const MAX_UNKNOWN_FINISH_RECOVERIES = 2;
+    let unknownFinishRecoveryCount = 0;
     const largeFileRepair = new LargeFileRepair();
 
     /**
@@ -274,6 +346,34 @@ export class AgentLoop {
       cwd: this.config.cwd,
       permissionMode: this.config.permissionMode,
     });
+
+    const contextOverflowAfterEmergency = async (
+      compact: Extract<Awaited<ReturnType<NonNullable<AgentContextRuntime["tryAutoCompact"]>>>, { type: "compacted" }>,
+    ): Promise<{ error: ReturnType<typeof agentError>; result: AgentTurnResult }> => {
+      const error = agentError(
+        "agent_context_recovery_failed",
+        describeContextOverflowAfterEmergency(compact.snapshot),
+        {
+          code: compact.error,
+          snapshot: compact.snapshot,
+          diagnostics: compact.result?.diagnostics,
+        },
+        "The context is still too large after emergency compaction. Start a new session or reduce the request and retry.",
+      );
+      await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
+      const result = this.createTurnResult(input, {
+        type: "error",
+        stopReason: "prompt_too_long",
+        usage,
+        permissionDenials,
+        turns: turnCount,
+        startedAt,
+        finalMessage,
+        structuredOutput,
+        errors: [error],
+      });
+      return { error, result };
+    };
 
     const stickyInfo = this.dependencies.router.invalidateSticky?.(input.sessionId);
     let previousTier: string | undefined = stickyInfo?.previousTier;
@@ -350,40 +450,77 @@ export class AgentLoop {
         return { result, messages };
       }
 
+      const pendingSteers = input.drainSteerMessages?.() ?? [];
+      for await (const event of applySteerMessages(pendingSteers)) {
+        yield event;
+      }
+
+      if (this.dependencies.refreshToolCatalog) {
+        try {
+          await awaitWithAbort(input.abortSignal, () => this.dependencies.refreshToolCatalog!(this.dependencies.tools.registry, input.abortSignal));
+        } catch {
+          if (input.abortSignal?.aborted) continue;
+          // Failed discovery leaves the last complete catalog available.
+          console.warn("[pilotdeck] Tool catalog refresh failed; retaining the previous tool contracts.");
+        }
+      }
+
       let pendingContextBudget: TokenBudgetSnapshot | undefined;
       const ctx = this.dependencies.context;
-      const preRoutingMaxContextTokens = this.currentMaxContextTokens(this.config.provider, this.config.model);
+      const prepareCandidate = this.createCandidatePreparation(input);
+      const preRoutingMaxContextTokens = this.preRoutingMaxContextTokens();
       if (ctx?.tryAutoCompact) {
         try {
           const reservedOutputTokens = this.getReservedOutputTokens();
-          const compact = await ctx.tryAutoCompact({
+          const compact = yield* this.awaitCompactionWithEvents(ctx.tryAutoCompact({
+            sessionId: input.sessionId,
+            turnId: input.turnId,
             messages,
             abortSignal: input.abortSignal,
             reservedOutputTokens,
-            lastUsage: lastModelUsage,
             budgetEvaluator: this.createBudgetEvaluator(input, {
+              prepareRequest: prepareCandidate ? async candidate => (await prepareCandidate(candidate)).request : undefined,
               maxContextTokens: preRoutingMaxContextTokens,
               reservedOutputTokens,
             }),
-          });
+          }));
           if (compact.type === "compacted") {
             messages = compact.messages;
+            this.tokenCalibrationByRoute.clear();
+            await this.persistCompactSnapshot(input, compact);
             yield {
               type: "turn_continued",
               sessionId: input.sessionId,
               turnId: input.turnId,
               reason: "auto_compact",
             };
+            if (compact.error) {
+              const failure = await contextOverflowAfterEmergency(compact);
+              yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
+              yield await emitStatus(createModelRequestFailedStatus({ error: failure.error }));
+              yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: failure.error };
+              await captureTurn(true);
+              yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: failure.result };
+              return { result: failure.result, messages };
+            }
           }
           pendingContextBudget = compact.snapshot;
-        } catch {
+        } catch (error: unknown) {
+          if (input.abortSignal?.aborted) continue;
+          logAutoCompactFailure("pre-routing", input, error);
           // Auto-compaction must never block the model call — proceed with
           // the original messages if evaluation or summarization fails.
         }
         yield* this.drainEventBuffer();
       }
 
-      let request = await this.createModelRequest(messages, input);
+      let request: CanonicalModelRequest;
+      try {
+        request = prepareCandidate ? (await prepareCandidate(messages)).request : await this.createModelRequest(messages, input);
+      } catch (error) {
+        if (input.abortSignal?.aborted) continue;
+        throw error;
+      }
       if (input.abortSignal?.aborted) {
         const result = this.createTurnResult(input, {
           type: "aborted",
@@ -402,66 +539,89 @@ export class AgentLoop {
         yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
         return { result, messages };
       }
-      this.dispatchLifecycle(input, "PreModelRequest", {
-        provider: request.provider,
-        model: request.model,
-      }).catch(() => {});
-      yield {
-        type: "model_request_started",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        model: request.model,
-        provider: request.provider,
-      };
-
       // Split decide + execute so we can insert a post-routing compact pass
       // when the routed model's context window differs from the agent's
       // default model (the window used by the first tryAutoCompact above).
-      const decision = await this.dependencies.router.decide({
-        request,
-        sessionId: input.sessionId,
-        isMainAgent: !this.config.isSubagent,
-        metadata: stickyInfo
-          ? {
-            previousTier,
-            previousProvider: stickyInfo.previousProvider,
-            previousModel: stickyInfo.previousModel,
-          }
-          : previousTier ? { previousTier } : undefined,
-      });
+      let decision: RouterDecision;
+      try {
+        decision = input.modelOverride ? {
+          provider: input.modelOverride.provider,
+          model: input.modelOverride.model,
+          scenarioType: "explicit" as const,
+          isSubagent: Boolean(this.config.isSubagent),
+          orchestrating: false,
+          resolvedFrom: "explicit" as const,
+          mutations: {},
+        } : await awaitWithAbort(input.abortSignal, () => this.dependencies.router.decide({
+          request,
+          sessionId: input.sessionId,
+          abortSignal: input.abortSignal,
+          isMainAgent: !this.config.isSubagent,
+          turnRouting,
+          metadata: stickyInfo
+            ? { previousTier, previousProvider: stickyInfo.previousProvider, previousModel: stickyInfo.previousModel }
+            : previousTier ? { previousTier } : undefined,
+        }));
+        input.abortSignal?.throwIfAborted();
+        if (prepareCandidate) request = (await prepareCandidate(messages, decision)).request;
+      } catch (error) {
+        if (input.abortSignal?.aborted) continue;
+        throw error;
+      }
       const routedLimits = this.getModelTokenLimits(decision.provider, decision.model);
       const routedMaxOutputTokens = routedLimits?.maxOutputTokens;
 
       let emittedContextBudget = false;
       if (ctx?.tryAutoCompact) {
-        const routedMaxCtx = routedLimits?.maxContextTokens ?? this.dependencies.getModelMaxContextTokens?.(decision.provider, decision.model);
+        const routedMaxCtx = this.currentMaxContextTokens(decision.provider, decision.model);
         const currentBudgetMaxCtx = preRoutingMaxContextTokens;
-        if (routedMaxCtx !== undefined && routedMaxCtx !== currentBudgetMaxCtx) {
+        const routeChanged = prepareCandidate && (decision.provider !== (input.modelOverride?.provider ?? this.config.provider)
+          || decision.model !== (input.modelOverride?.model ?? this.config.model) || decision.requestPatch !== undefined);
+        if (routedMaxCtx !== undefined && (routedMaxCtx !== currentBudgetMaxCtx || routeChanged)) {
           try {
             const reservedOutputTokens = this.getReservedOutputTokens(decision.provider, decision.model);
-            const recompact = await ctx.tryAutoCompact({
+            const recompact = yield* this.awaitCompactionWithEvents(ctx.tryAutoCompact({
+              sessionId: input.sessionId,
+              turnId: input.turnId,
               messages,
               abortSignal: input.abortSignal,
               maxContextTokens: routedMaxCtx,
               reservedOutputTokens,
-              lastUsage: lastModelUsage,
               budgetEvaluator: this.createBudgetEvaluator(input, {
+                prepareRequest: prepareCandidate ? async candidate => (await prepareCandidate(candidate, decision)).request : undefined,
                 decision,
                 baseRequest: request,
                 maxContextTokens: routedMaxCtx,
                 reservedOutputTokens,
               }),
-            });
+            }));
             if (recompact.type === "compacted") {
               messages = recompact.messages;
-              request = await this.createModelRequest(messages, input);
+              this.tokenCalibrationByRoute.clear();
+              request = prepareCandidate ? (await prepareCandidate(messages, decision)).request : await this.createModelRequest(messages, input);
               request = this.applyTokenCapsToRequest(request, decision.provider, decision.model);
+              await this.persistCompactSnapshot(input, recompact);
               yield {
                 type: "turn_continued",
                 sessionId: input.sessionId,
                 turnId: input.turnId,
                 reason: "auto_compact",
               };
+              if (recompact.error) {
+                yield {
+                  type: "context_budget",
+                  sessionId: input.sessionId,
+                  turnId: input.turnId,
+                  snapshot: recompact.snapshot,
+                };
+                const failure = await contextOverflowAfterEmergency(recompact);
+                yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
+                yield await emitStatus(createModelRequestFailedStatus({ error: failure.error }));
+                yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: failure.error };
+                await captureTurn(true);
+                yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: failure.result };
+                return { result: failure.result, messages };
+              }
             }
             yield {
               type: "context_budget",
@@ -470,13 +630,15 @@ export class AgentLoop {
               snapshot: recompact.snapshot,
             };
             emittedContextBudget = true;
-          } catch {
+          } catch (error: unknown) {
+            if (input.abortSignal?.aborted) continue;
+            logAutoCompactFailure("post-routing", input, error);
             // Post-routing compaction must never block the model call.
           }
         }
       }
       request = this.applyTokenCapsToRequest(request, decision.provider, decision.model);
-      this.clearAttemptOutputTokenCap(decision.provider, decision.model);
+      if (input.abortSignal?.aborted) continue;
       if (pendingContextBudget && !emittedContextBudget) {
         yield {
           type: "context_budget",
@@ -486,15 +648,83 @@ export class AgentLoop {
         };
       }
 
-      const assembler = createModelMessageAssemblerState();
+      const calibrationRequest = this.dependencies.router.materializeRequest
+        ? this.dependencies.router.materializeRequest(decision, request)
+        : { ...request, provider: decision.provider, model: decision.model };
+      this.dispatchLifecycle(input, "PreModelRequest", { provider: decision.provider, model: decision.model }).catch(() => {});
+      yield { type: "model_request_started", sessionId: input.sessionId, turnId: input.turnId,
+        model: decision.model, provider: decision.provider };
+      const requestInputEstimate = this.dependencies.tokenAccounting?.estimateRequestInput?.(calibrationRequest);
+      if (input.onModelContext && !prepareCandidate) {
+        try {
+          await input.onModelContext(createModelContextSnapshot(calibrationRequest, input.turnId,
+            this.dependencies.tokenAccounting?.estimateRequestBreakdown?.(calibrationRequest)));
+        } catch (error) { console.warn('[pilotdeck] Could not save context inspection snapshot:', error); }
+      }
+      let calibrationRequestFingerprint = requestFingerprint(calibrationRequest);
+      const assembler = createModelMessageAssemblerState(randomUUID());
+      let executedRequest: { provider: string; model: string; fingerprint?: string } | undefined;
+      let contextCommitted = false;
+      const dispatchedTargets = new Map([[this.tokenCapKey(decision.provider, decision.model), decision]]);
+      const commitRequest = prepareCandidate ? async (actual: CanonicalModelRequest) => {
+        // Assigning a cache generation is bookkeeping, not a change to the
+        // tokenized request. Content/media/fallback changes still disqualify it.
+        const matchesCalibration = requestFingerprint({ ...calibrationRequest, cachePlan: actual.cachePlan }) === requestFingerprint(actual);
+        (await prepareCandidate(messages, actual)).commit(actual);
+        if (matchesCalibration) calibrationRequestFingerprint = requestFingerprint(actual);
+        contextCommitted = true;
+        if (input.onModelContext) {
+          try { await input.onModelContext(createModelContextSnapshot(actual, input.turnId,
+            this.dependencies.tokenAccounting?.estimateRequestBreakdown?.(actual))); }
+          catch (error) { console.warn('[pilotdeck] Could not save context inspection snapshot:', error); }
+        }
+      } : undefined;
+      let omittedImages = 0;
       try {
         for await (const event of this.dependencies.router.execute(decision, request, {
           sessionId: input.sessionId,
           turnId: input.turnId,
           projectPath: this.config.cwd,
+          isMainAgent: !this.config.isSubagent,
           abortSignal: input.abortSignal,
+          turnRouting,
+          requestForTarget: prepareCandidate ? async target => {
+            dispatchedTargets.set(this.tokenCapKey(target.provider, target.model), { ...decision, ...target });
+            const prepared = await prepareCandidate(messages, target);
+            return this.applyTokenCapsToRequest(prepared.request, target.provider, target.model);
+          } : undefined,
+          onRequestPrepared: async (actual, omitted = 0) => {
+            omittedImages = omitted;
+            await commitRequest?.(actual);
+          },
         })) {
-          yield { type: "model_event", sessionId: input.sessionId, turnId: input.turnId, event };
+          if (omittedImages > 0 && !reportedOmittedImages) {
+            reportedOmittedImages = true;
+            const text = "Images the selected model could not accept were replaced with text placeholders.";
+            yield await emitStatus({
+              event: "model_images_omitted",
+              kind: "status",
+              text,
+              detail: createAgentTurnStatusDetail({
+                code: "MODEL_IMAGES_OMITTED",
+                message: text,
+                messageI18n: { key: "chat:agentStatus.modelImagesOmitted.message" },
+              }),
+            });
+          }
+          // Custom routers may not implement the optional preparation callback.
+          if (commitRequest && !contextCommitted) await commitRequest(calibrationRequest);
+          if (event.type === "request_started") {
+            executedRequest = {
+              provider: event.provider,
+              model: event.model,
+              fingerprint: event.requestFingerprint,
+            };
+          }
+          const blockId = event.type === 'text_delta' || event.type === 'thinking_delta'
+            ? getModelStreamBlockId(assembler, event.type === 'text_delta' ? 'text' : 'thinking') : undefined;
+          yield { type: "model_event", sessionId: input.sessionId, turnId: input.turnId, event,
+            ...(blockId ? { blockId } : {}) };
           applyModelEventToAssembler(assembler, event);
           if (event.type === "error") {
             break;
@@ -504,13 +734,17 @@ export class AgentLoop {
       } catch (error) {
         if (input.abortSignal?.aborted) {
           const partialAssembled = assembleAssistantMessage(assembler);
-          if (partialAssembled.message.content.length > 0) {
-            finalMessage = partialAssembled.message;
-            messages.push(partialAssembled.message);
+          const safePartialMessage = safeFinalTextMessage(
+            partialAssembled.message,
+            partialAssembled.toolCalls,
+          );
+          if (safePartialMessage) {
+            finalMessage = safePartialMessage;
+            messages.push(safePartialMessage);
             expireConsumedTransientPrompts();
             usage = mergeUsage(usage, partialAssembled.usage);
-            yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: partialAssembled.message };
-            await input.onDurableMessage?.(partialAssembled.message);
+            yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: safePartialMessage };
+            await input.onDurableMessage?.(safePartialMessage);
           }
           const result = this.createTurnResult(input, {
             type: "aborted",
@@ -552,17 +786,25 @@ export class AgentLoop {
         await captureTurn(result.type === "error");
         yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
         return { result, messages };
+      } finally {
+        // Route projection and fallback are part of this dispatch. Consume
+        // one-attempt caps only after all requests in it have been prepared.
+        for (const target of dispatchedTargets.values()) this.clearAttemptOutputTokenCap(target.provider, target.model);
       }
 
       if (input.abortSignal?.aborted) {
         const partialAssembled = assembleAssistantMessage(assembler);
-        if (partialAssembled.message.content.length > 0) {
-          finalMessage = partialAssembled.message;
-          messages.push(partialAssembled.message);
+        const safePartialMessage = safeFinalTextMessage(
+          partialAssembled.message,
+          partialAssembled.toolCalls,
+        );
+        if (safePartialMessage) {
+          finalMessage = safePartialMessage;
+          messages.push(safePartialMessage);
           expireConsumedTransientPrompts();
           usage = mergeUsage(usage, partialAssembled.usage);
-          yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: partialAssembled.message };
-          await input.onDurableMessage?.(partialAssembled.message);
+          yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: safePartialMessage };
+          await input.onDurableMessage?.(safePartialMessage);
         }
         const result = this.createTurnResult(input, {
           type: "aborted",
@@ -584,23 +826,44 @@ export class AgentLoop {
 
       const assembled = assembleAssistantMessage(assembler);
       usage = mergeUsage(usage, assembled.usage);
-      lastModelUsage = assembled.usage;
-      let assistantMessage = assembled.message;
-      let toolCalls = collectToolCalls(assistantMessage);
-      if (assembled.hasTextFallbackToolCalls) {
-        const repaired = this.repairTextExtractedToolNames(assistantMessage, toolCalls);
-        assistantMessage = repaired.message;
-        toolCalls = repaired.toolCalls;
+      // A fallback, media downgrade, or interrupted-stream continuation can
+      // change request contents without changing the route. Calibrate only
+      // against the exact request whose usage the provider reported.
+      if (
+        executedRequest?.provider === calibrationRequest.provider
+        && executedRequest.model === calibrationRequest.model
+        && executedRequest.fingerprint === calibrationRequestFingerprint
+      ) {
+        this.recordTokenCalibration(calibrationRequest, assembled.usage, requestInputEstimate);
       }
+      const assistantMessage = assembled.message;
+      const toolCalls = collectToolCalls(assistantMessage);
       finalMessage = assistantMessage;
       expireConsumedTransientPrompts();
 
-      if (assembled.hasPartialTextToolCall) {
-        if (maxOutputRecoveryCount < MAX_OUTPUT_RECOVERY_LIMIT) {
-          maxOutputRecoveryCount++;
+      const streamInterruption = assembled.error?.streamInterruption;
+      if (streamInterruption) {
+        if (streamInterruptionRecoveryCount < MAX_STREAM_INTERRUPTION_RECOVERIES) {
+          streamInterruptionRecoveryCount++;
+          const hasStructuredToolCall = toolCalls.length > 0 || streamInterruption.phase === "tool_call";
+          if (hasStructuredToolCall) {
+            // Never persist unexecuted structured calls when recovery is cancelled.
+            finalMessage = undefined;
+          }
+          if (streamInterruption.phase === "text" && !hasStructuredToolCall) {
+            const partialTextMessage = withoutThinkingBlocks(assistantMessage);
+            if (textFromMessage(partialTextMessage).trim().length > 0) {
+              finalMessage = partialTextMessage;
+              messages.push(partialTextMessage);
+              yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: partialTextMessage };
+              await input.onDurableMessage?.(partialTextMessage);
+            }
+          }
           pushTransientSyntheticPrompt(
-            buildPartialTextToolCallRecoveryPrompt(assembled.partialTextToolCall),
-            "max_output_recovery",
+            buildStreamInterruptionRecoveryPrompt(
+              hasStructuredToolCall ? { ...streamInterruption, phase: "tool_call" } : streamInterruption,
+            ),
+            "stream_interruption_recovery",
           );
           yield {
             type: "turn_continued",
@@ -611,9 +874,21 @@ export class AgentLoop {
           continue;
         }
 
-        const detail = assembled.partialTextToolCall
-          ? `${assembled.partialTextToolCall.format}/${assembled.partialTextToolCall.reason}`
-          : "unknown partial text tool-call";
+        const error = agentError(
+          "agent_model_error",
+          `Stream interruption recovery exhausted after ${MAX_STREAM_INTERRUPTION_RECOVERIES} attempts (${streamInterruption.phase}).`,
+          assembled.error,
+          "The model stream repeatedly disconnected. Retry the turn or switch providers.",
+        );
+        const exhaustedMessage = safeFinalTextMessage(assistantMessage, toolCalls);
+        finalMessage = exhaustedMessage;
+        if (exhaustedMessage) {
+          messages.push(exhaustedMessage);
+          yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: exhaustedMessage };
+          await input.onDurableMessage?.(exhaustedMessage);
+        }
+        await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
+        yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: error.message };
         const result = this.createTurnResult(input, {
           type: "error",
           stopReason: "model_error",
@@ -623,21 +898,72 @@ export class AgentLoop {
           startedAt,
           finalMessage,
           structuredOutput,
-          errors: [agentError(
-            "agent_model_error",
-            `Partial text tool-call recovery exhausted after ${MAX_OUTPUT_RECOVERY_LIMIT} attempts (${detail}).`,
-          )],
+          errors: [error],
         });
-        yield await emitStatus(createToolCallRecoveryExhaustedStatus({
-          error: result.errors![0]!,
-          attempts: maxOutputRecoveryCount,
-          reason: detail,
-        }));
-        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: result.errors![0]! };
-        await captureTurn(result.type === "error");
+        yield await emitStatus(createModelRequestFailedStatus({ error, modelError: assembled.error }));
+        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error };
+        await captureTurn(true);
         yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
         return { result, messages };
       }
+      streamInterruptionRecoveryCount = 0;
+
+      if (!assembled.error && assembled.hasMessageEnd && assembled.finishReason === "unknown") {
+        if (unknownFinishRecoveryCount < MAX_UNKNOWN_FINISH_RECOVERIES) {
+          unknownFinishRecoveryCount++;
+          const partialTextMessage = withoutThinkingBlocks(assistantMessage);
+          if (toolCalls.length === 0 && textFromMessage(partialTextMessage).trim().length > 0) {
+            finalMessage = partialTextMessage;
+            messages.push(partialTextMessage);
+            yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: partialTextMessage };
+            await input.onDurableMessage?.(partialTextMessage);
+          }
+          pushTransientSyntheticPrompt(
+            buildUnknownFinishRecoveryPrompt(toolCalls),
+            "unknown_finish_recovery",
+          );
+          yield {
+            type: "turn_continued",
+            sessionId: input.sessionId,
+            turnId: input.turnId,
+            reason: "model_error",
+          };
+          continue;
+        }
+
+        const error = agentError(
+          "agent_model_error",
+          `Unknown finish reason recovery exhausted after ${MAX_UNKNOWN_FINISH_RECOVERIES} attempts.`,
+          undefined,
+          "The provider repeatedly ended the stream without a recognized finish reason. Retry the turn or switch providers.",
+        );
+        const exhaustedMessage = safeFinalTextMessage(assistantMessage, toolCalls);
+        finalMessage = exhaustedMessage;
+        if (exhaustedMessage) {
+          messages.push(exhaustedMessage);
+          yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: exhaustedMessage };
+          await input.onDurableMessage?.(exhaustedMessage);
+        }
+        await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
+        yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: error.message };
+        const result = this.createTurnResult(input, {
+          type: "error",
+          stopReason: "model_error",
+          usage,
+          permissionDenials,
+          turns: turnCount,
+          startedAt,
+          finalMessage,
+          structuredOutput,
+          errors: [error],
+        });
+        yield await emitStatus(createModelRequestFailedStatus({ error }));
+        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error };
+        await captureTurn(true);
+        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
+        return { result, messages };
+      }
+      unknownFinishRecoveryCount = 0;
 
       // When jsonrepair silently "fixed" truncated JSON and the response
       // was cut by max_tokens, the tool call arguments are likely incomplete
@@ -668,28 +994,34 @@ export class AgentLoop {
           continue;
         }
 
-        // Phase A: token doubling (if not yet attempted)
-          if (!hasAttemptedOutputRetry) {
+        // Phase A: token doubling (if not yet attempted). Only mark the
+        // single-shot guard as consumed when we actually changed the cap; if
+        // `nextMaxOutputTokens` is undefined (already at model cap, or no
+        // model cap known), Phase A did nothing and Phase B must still be
+        // allowed to run, *and* a future recovery attempt should still be
+        // able to retry Phase A (e.g. transient state where the bump would
+        // succeed later).
+        if (!hasAttemptedOutputRetry) {
+          const nextMaxOutputTokens = resolveOutputTokenRetryBump({
+            currentMaxOutputTokens: this.currentMaxOutputTokens(decision.provider, decision.model),
+            modelMaxOutputTokens: routedMaxOutputTokens,
+          });
+          if (nextMaxOutputTokens !== undefined) {
             hasAttemptedOutputRetry = true;
-            const nextMaxOutputTokens = resolveOutputTokenRetryBump({
-              currentMaxOutputTokens: this.currentMaxOutputTokens(decision.provider, decision.model),
-              modelMaxOutputTokens: routedMaxOutputTokens,
-            });
-            if (nextMaxOutputTokens !== undefined) {
-              const previousOutput = this.currentMaxOutputTokens(decision.provider, decision.model);
-              this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
-              yield {
-                type: "token_cap_adjusted",
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                provider: decision.provider,
-                model: decision.model,
-                cap: "output",
-                previous: previousOutput,
-                next: nextMaxOutputTokens,
-                reason: "max-output-retry-bump",
-              };
-              yield {
+            const previousOutput = this.currentMaxOutputTokens(decision.provider, decision.model);
+            this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
+            yield {
+              type: "token_cap_adjusted",
+              sessionId: input.sessionId,
+              turnId: input.turnId,
+              provider: decision.provider,
+              model: decision.model,
+              cap: "output",
+              previous: previousOutput,
+              next: nextMaxOutputTokens,
+              reason: "max-output-retry-bump",
+            };
+            yield {
               type: "turn_continued",
               sessionId: input.sessionId,
               turnId: input.turnId,
@@ -992,23 +1324,53 @@ export class AgentLoop {
           messages = stripTrailingErrorPair(messages);
           if (ctx?.tryAutoCompact) {
             try {
-              const compact = await ctx.tryAutoCompact({
+              const maxContextTokens = this.currentMaxContextTokens(target.provider, target.model);
+              const reservedOutputTokens = this.getReservedOutputTokens(target.provider, target.model);
+              const recoveryDecision = {
+                ...decision,
+                provider: target.provider,
+                model: target.model,
+              };
+              const compact = yield* this.awaitCompactionWithEvents(ctx.tryAutoCompact({
+                sessionId: input.sessionId,
+                turnId: input.turnId,
                 messages,
                 abortSignal: input.abortSignal,
-                maxContextTokens: this.currentMaxContextTokens(target.provider, target.model),
-                reservedOutputTokens: this.getReservedOutputTokens(target.provider, target.model),
-                lastUsage: lastModelUsage,
-              });
+                maxContextTokens,
+                reservedOutputTokens,
+                budgetEvaluator: this.createBudgetEvaluator(input, {
+                  decision: recoveryDecision,
+                  baseRequest: { ...request, provider: target.provider, model: target.model },
+                  maxContextTokens,
+                  reservedOutputTokens,
+                }),
+                allowFallbackOnFailure: true,
+              }));
               if (compact.type === "compacted") {
                 messages = compact.messages;
+                this.tokenCalibrationByRoute.clear();
+                await this.persistCompactSnapshot(input, compact);
+                if (compact.error) {
+                  const failure = await contextOverflowAfterEmergency(compact);
+                  yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
+                  yield await emitStatus(createModelRequestFailedStatus({ error: failure.error }));
+                  yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: failure.error };
+                  await captureTurn(true);
+                  yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: failure.result };
+                  return { result: failure.result, messages };
+                }
               } else {
                 messages = truncateHeadKeepRatio(messages, 0.5);
+                this.tokenCalibrationByRoute.clear();
               }
-            } catch {
+            } catch (error: unknown) {
+              logAutoCompactFailure("model-error-recovery", input, error);
               messages = truncateHeadKeepRatio(messages, 0.5);
+              this.tokenCalibrationByRoute.clear();
             }
           } else {
             messages = truncateHeadKeepRatio(messages, 0.5);
+            this.tokenCalibrationByRoute.clear();
           }
           hasAttemptedCompact = true;
           yield {
@@ -1026,6 +1388,7 @@ export class AgentLoop {
           // keepRatio so the cap is computed against valid history only.
           messages = stripTrailingErrorPair(messages);
           messages = truncateHeadKeepRatio(messages, reactive.keepRatio);
+          this.tokenCalibrationByRoute.clear();
           hasAttemptedCompact = true;
           yield {
             type: "turn_continued",
@@ -1036,9 +1399,11 @@ export class AgentLoop {
           continue;
         }
 
-        if (reactive && reactive.type === "strip_images_and_retry") {
+        if (reactive && reactive.type === "strip_images_and_retry" && !hasAttemptedImageStrip) {
+          hasAttemptedImageStrip = true;
           messages = stripTrailingErrorPair(messages);
           messages = stripImagesFromMessages(messages);
+          this.tokenCalibrationByRoute.clear();
           yield {
             type: "turn_continued",
             sessionId: input.sessionId,
@@ -1108,9 +1473,7 @@ export class AgentLoop {
           // Phase C: fall through to error surfacing
         }
 
-        // Cross-provider fallback decisions are now owned by RouterRuntime
-        // (see `runFallbackChain` + `zeroUsageRetry`); the loop only
-        // classifies the surfaced error and falls through.
+        // RouterRuntime already handled cross-model failover and retries.
         const classified = classifyModelError(assembled.error);
         await this.dispatchLifecycle(input, "StopFailure", { error: assembled.error });
         yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: typeof assembled.error === "string" ? assembled.error : JSON.stringify(assembled.error) };
@@ -1297,32 +1660,26 @@ export class AgentLoop {
           continue;
         }
 
-        if (!assembled.hasPartialTextToolCall && assembled.hasUnparsedTextToolCall) {
-          if (!hasAttemptedToolCallRetry) {
-            hasAttemptedToolCallRetry = true;
-            pushTransientSyntheticPrompt(
-              getSelfCorrectPrompt(this.config.toolCallFormat ?? assembled.textToolCallFormat, assistantText),
-              "unparsed_tool_call_retry",
-            );
-            yield {
-              type: "turn_continued",
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              reason: "model_error",
-            };
-            continue;
+        // A steer starts another model iteration, so it must obey the same
+        // turn budget as tool-driven continuation. Leave guidance in the
+        // mailbox when the budget is exhausted; TurnRunner will report it as
+        // unapplied and the host can keep it queued for a later turn.
+        const canContinueForSteer = !input.maxTurns || turnCount < input.maxTurns;
+        const terminalSteers = canContinueForSteer
+          ? input.drainOrCloseSteerMailbox?.()
+          : undefined;
+        if (terminalSteers && terminalSteers.messages.length > 0) {
+          for await (const event of applySteerMessages(terminalSteers.messages)) {
+            yield event;
           }
-
+          turnCount += 1;
           yield {
-            type: "warning",
+            type: "turn_continued",
             sessionId: input.sessionId,
             turnId: input.turnId,
-            code: "unparsed_tool_call",
-            message: "Model attempted to call a tool but the output could not be parsed. The response may be incomplete.",
-            metadata: {
-              detectedFormat: assembled.textToolCallFormat ?? detectFormatByText(assistantText)?.id,
-            },
+            reason: "user_steer",
           };
+          continue;
         }
 
         const stopHooks = await this.dispatchLifecycle(input, "Stop", {
@@ -1617,7 +1974,7 @@ export class AgentLoop {
         consecutiveEmptyCount = 0;
         hasAttemptedOutputRetry = false;
         hasAttemptedEmptyRetry = false;
-        hasAttemptedToolCallRetry = false;
+        hasAttemptedImageStrip = false;
       }
 
       if (this.config.stopOnStructuredOutput && structuredOutput !== undefined) {
@@ -1696,82 +2053,50 @@ export class AgentLoop {
   private async createModelRequest(
     messages: CanonicalMessage[],
     input: AgentLoopInput,
-    options: { emitInstructionEvents?: boolean } = {},
+    options: { emitInstructionEvents?: boolean; previewOnly?: boolean } = {},
   ): Promise<CanonicalModelRequest> {
-    const contextRuntime = this.dependencies.context ?? new NullContextRuntime();
-    const planTodo = this.dependencies.planTodoManager?.forSession(input.sessionId);
-    const canPrompt = input.canPrompt ?? this.config.permissionContext.canPrompt;
-    const promptBlockedToolNames = canPrompt
-      ? new Set<string>()
-      : new Set(
-          this.dependencies.tools.registry.list()
-            .filter((tool) => requiresPromptCapability(tool, {}))
-            .map((tool) => tool.name),
-        );
-    let toolDefinitions = this.dependencies.tools.registry.list()
-      .filter((tool) => !promptBlockedToolNames.has(tool.name));
-    if (input.allowPlanModeTools !== true) {
-      toolDefinitions = toolDefinitions.filter(
-        (tool) => tool.name !== "enter_plan_mode" && tool.name !== "exit_plan_mode",
-      );
-    }
-    const requestMessages = normalizeMessagesForModelRequest(messages);
-    let tools = toolDefinitions.map(toolToCanonicalSchema);
-    if (this.config.runMode === "ask") {
-      tools = filterAskModeTools(toolDefinitions);
-    }
-    const prepared = await contextRuntime.prepareForModel({
-      sessionId: input.sessionId,
-      turnId: input.turnId,
-      cwd: this.config.cwd,
-      provider: this.config.provider,
-      model: this.config.model,
-      permissionMode: this.config.permissionMode,
-      runMode: this.config.runMode ?? "agent",
-      additionalWorkingDirectories: this.config.permissionContext.additionalWorkingDirectories,
-      messages: cloneMessages(requestMessages),
-      tools,
-      maxMessages: this.config.maxContextMessages,
-      customSystemPrompt: this.config.systemPrompt,
-      appendSystemPrompt: planTodo?.buildPromptAddendum(),
-      abortSignal: input.abortSignal,
+    return prepareModelRequest(this.config, this.modelRequestDependencies(input, options.emitInstructionEvents), {
+      sessionId: input.sessionId, turnId: input.turnId, messages, canPrompt: input.canPrompt,
+      allowPlanModeTools: input.allowPlanModeTools, modelOverride: input.modelOverride,
+      abortSignal: input.abortSignal, previewOnly: options.previewOnly,
     });
+  }
 
-    if (options.emitInstructionEvents !== false) {
-      this.dispatchLifecycle(input, "InstructionsLoaded", {
-        hasSystemPrompt: !!prepared.systemPrompt,
-      }).catch(() => {});
-      this.dependencies.eventEmitter?.({
-        type: "instructions_loaded",
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        hasSystemPrompt: !!prepared.systemPrompt,
-      });
-    }
+  private createCandidatePreparation(input: AgentLoopInput) {
+    if (!this.dependencies.context?.prepareForModelAttempt) return undefined;
+    const candidates = new Map<string, ReturnType<typeof prepareModelRequestAttempt>>();
+    return async (messages: CanonicalMessage[], target?: { provider: string; model: string }) => {
+      // Default compactors return new arrays; custom implementations may edit
+      // a candidate in place. Hash content instead of trusting array identity.
+      const key = requestFingerprint({ provider: this.config.provider, model: this.config.model, messages });
+      let candidate = candidates.get(key);
+      if (!candidate) {
+        candidate = prepareModelRequestAttempt(this.config, this.modelRequestDependencies(input), {
+          sessionId: input.sessionId, turnId: input.turnId, messages, canPrompt: input.canPrompt,
+          allowPlanModeTools: input.allowPlanModeTools, modelOverride: input.modelOverride,
+          abortSignal: input.abortSignal, previewOnly: true,
+        });
+        candidates.set(key, candidate);
+      }
+      return (await candidate).project(target);
+    };
+  }
 
-    const materialized = await materializeMediaReferences(prepared.messages);
-    for (const diagnostic of materialized.diagnostics) {
-      // eslint-disable-next-line no-console
-      console.warn(
-        `[pilotdeck] ${diagnostic.code}: ${diagnostic.message} (${diagnostic.mediaType}, ${diagnostic.path})`,
-      );
-    }
-
+  private modelRequestDependencies(input: AgentLoopInput, emitInstructionEvents?: boolean): ModelRequestPreparationDependencies {
+    const planTodo = this.dependencies.planTodoManager?.forSession(input.sessionId);
     return {
-      provider: this.config.provider,
-      model: this.config.model,
-      messages: this.config.permissionMode === "plan"
-        ? appendPlanModeReminder(materialized.messages)
-        : materialized.messages,
-      systemPrompt: prepared.systemPrompt ?? this.config.systemPrompt,
-      tools: prepared.tools,
-      toolChoice: this.config.toolChoice,
-      maxOutputTokens: this.config.maxOutputTokens,
-      temperature: this.config.temperature,
-      thinking: this.config.thinking,
-      stream: true,
-      metadata: this.config.metadata,
-      cacheBreakpoints: prepared.cacheBreakpoints,
+      toolRegistry: this.dependencies.tools.registry,
+      context: this.dependencies.context,
+      getModelProtocol: (provider) => this.dependencies.getModelProtocol?.(provider),
+      getModelSupportsPromptCache: (provider, model) => this.dependencies.getModelSupportsPromptCache?.(provider, model),
+      getTodoReminder: () => planTodo?.buildPromptAddendum(),
+      getPlanDirectoryPath: () => this.dependencies.planFileManager?.getPlanDirectoryPath(),
+      onInstructionsLoaded: emitInstructionEvents === false ? undefined : (hasSystemPrompt) => {
+        this.dispatchLifecycle(input, "InstructionsLoaded", { hasSystemPrompt }).catch(() => {});
+        this.dependencies.eventEmitter?.({
+          type: "instructions_loaded", sessionId: input.sessionId, turnId: input.turnId, hasSystemPrompt,
+        });
+      },
     };
   }
 
@@ -1782,52 +2107,71 @@ export class AgentLoop {
       baseRequest?: CanonicalModelRequest;
       maxContextTokens?: number;
       reservedOutputTokens: number;
+      prepareRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
     },
-  ): ((candidateMessages: CanonicalMessage[], lastUsage?: CanonicalUsage) => Promise<TokenBudgetSnapshot>) | undefined {
+  ): ((candidateMessages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>) | undefined {
     const tokenAccounting = this.dependencies.tokenAccounting;
     const maxContextTokens = options.maxContextTokens;
     if (!tokenAccounting || !maxContextTokens) {
       return undefined;
     }
-    return async (candidateMessages, lastUsage) => {
-      let candidateRequest = await this.createModelRequest(candidateMessages, input, {
+    return async (candidateMessages) => {
+      let candidateRequest = options.prepareRequest ? await options.prepareRequest(candidateMessages) : await this.createModelRequest(candidateMessages, input, {
         emitInstructionEvents: false,
+        previewOnly: true,
       });
-      if (options.decision && options.baseRequest && this.dependencies.router.materializeRequest) {
+      if (options.decision && options.baseRequest) {
         const patchedBase = { ...options.baseRequest, messages: candidateRequest.messages };
-        candidateRequest = this.dependencies.router.materializeRequest(options.decision, {
+        const materializedRequest = {
           ...patchedBase,
           systemPrompt: candidateRequest.systemPrompt,
           tools: candidateRequest.tools,
           cacheBreakpoints: candidateRequest.cacheBreakpoints,
-        });
+          cachePlan: candidateRequest.cachePlan,
+        };
+        candidateRequest = this.dependencies.router.materializeRequest
+          ? this.dependencies.router.materializeRequest(options.decision, materializedRequest)
+          : {
+              ...materializedRequest,
+              provider: options.decision.provider,
+              model: options.decision.model,
+            };
       }
       const snapshot = await tokenAccounting.evaluateRequestBudget(candidateRequest, {
         maxContextTokens,
         reservedOutputTokens: options.reservedOutputTokens,
         signal: input.abortSignal,
-        usePadding: true,
+        calibration: this.tokenCalibrationByRoute.get(tokenCalibrationKey(
+          candidateRequest.provider,
+          candidateRequest.model,
+        )),
       });
-      const usageTokens = tokensFromUsage(lastUsage);
-      if (usageTokens === undefined || usageTokens <= snapshot.tokens) {
-        return snapshot;
-      }
-      return tokenAccounting.snapshotFromTokens(usageTokens, maxContextTokens, {
-        reservedOutputTokens: options.reservedOutputTokens,
-        usageTokens,
-        budgetTokens: snapshot.budgetTokens,
-        source: snapshot.source,
-        exact: snapshot.exact,
-        estimatorError: snapshot.estimatorError,
-      });
+      return snapshot;
     };
+  }
+
+  private recordTokenCalibration(
+    request: CanonicalModelRequest,
+    usage: CanonicalUsage | undefined,
+    estimatedInputTokens: number | undefined,
+  ): void {
+    const actualInputTokens = actualInputTokensFromUsage(usage);
+    if (actualInputTokens === undefined || estimatedInputTokens === undefined || estimatedInputTokens <= 0) {
+      return;
+    }
+    this.tokenCalibrationByRoute.set(tokenCalibrationKey(request.provider, request.model), {
+      provider: request.provider,
+      model: request.model,
+      actualInputTokens,
+      estimatedInputTokens,
+    });
   }
 
   private getReservedOutputTokens(provider?: string, model?: string): number {
     if (provider && model) {
-      return this.currentMaxOutputTokens(provider, model) ?? DEFAULT_RESERVED_OUTPUT_TOKENS;
+      return this.currentMaxOutputTokens(provider, model) ?? 0;
     }
-    return this.currentMaxOutputTokens(this.config.provider, this.config.model) ?? DEFAULT_RESERVED_OUTPUT_TOKENS;
+    return this.currentMaxOutputTokens(this.config.provider, this.config.model) ?? 0;
   }
 
   private tokenCapKey(provider: string, model: string): string {
@@ -1845,16 +2189,62 @@ export class AgentLoop {
 
   private currentMaxContextTokens(provider: string, model: string): number {
     const transient = this.transientTokenCaps.get(this.tokenCapKey(provider, model))?.maxContextTokens;
-    return transient ?? this.getModelTokenLimits(provider, model)?.maxContextTokens ?? this.config.maxContextTokens ?? 1_000_000;
+    return transient
+      ?? this.getBaselineSubagentTokenLimits(provider, model)?.maxContextTokens
+      ?? this.currentConfigMaxContextTokens()
+      ?? this.dependencies.getModelMaxContextTokens?.(provider, model)
+      ?? this.getModelTokenLimits(provider, model)?.maxContextTokens
+      ?? 1_000_000;
+  }
+
+  private preRoutingMaxContextTokens(): number {
+    if (this.config.isSubagent && this.config.subagentModel) {
+      return 1_000_000;
+    }
+    return this.currentMaxContextTokens(this.config.provider, this.config.model);
   }
 
   private currentMaxOutputTokens(provider: string, model: string): number | undefined {
     const transient = this.transientTokenCaps.get(this.tokenCapKey(provider, model));
     const modelMaxOutputTokens = this.getModelTokenLimits(provider, model)?.maxOutputTokens;
-    const requested = transient?.attemptMaxOutputTokens ?? transient?.requestedMaxOutputTokens ?? this.config.maxOutputTokens ?? modelMaxOutputTokens;
-    const candidates = [requested, modelMaxOutputTokens, transient?.hardMaxOutputTokens]
+    const requested = transient?.attemptMaxOutputTokens
+      ?? transient?.requestedMaxOutputTokens
+      ?? this.getBaselineSubagentTokenLimits(provider, model)?.maxOutputTokens
+      ?? this.currentConfigMaxOutputTokens();
+    const candidates = [requested, transient?.hardMaxOutputTokens]
       .filter((value): value is number => typeof value === "number" && Number.isFinite(value) && value > 0);
+    if (candidates.length > 0 && typeof modelMaxOutputTokens === "number" && Number.isFinite(modelMaxOutputTokens) && modelMaxOutputTokens > 0) {
+      candidates.push(modelMaxOutputTokens);
+    }
     return candidates.length > 0 ? Math.min(...candidates.map((value) => Math.floor(value))) : undefined;
+  }
+
+  private getBaselineSubagentTokenLimits(provider: string, model: string): { maxContextTokens?: number; maxOutputTokens?: number } | undefined {
+    if (this.config.isSubagent !== true) {
+      return undefined;
+    }
+    const baseline = this.config.subagentModel;
+    if (!baseline || baseline.provider !== provider || baseline.model !== model) {
+      return undefined;
+    }
+    return {
+      maxContextTokens: baseline.maxContextTokens,
+      maxOutputTokens: baseline.maxOutputTokens,
+    };
+  }
+
+  private currentConfigMaxContextTokens(): number | undefined {
+    if (this.config.isSubagent && this.config.subagentModel) {
+      return undefined;
+    }
+    return this.config.maxContextTokens;
+  }
+
+  private currentConfigMaxOutputTokens(): number | undefined {
+    if (this.config.isSubagent && this.config.subagentModel) {
+      return undefined;
+    }
+    return this.config.maxOutputTokens;
   }
 
   private setTransientTokenCap(provider: string, model: string, cap: {
@@ -1891,40 +2281,53 @@ export class AgentLoop {
     }
   }
 
+  private async persistCompactSnapshot(
+    input: AgentLoopInput,
+    compact: Extract<Awaited<ReturnType<NonNullable<AgentContextRuntime["tryAutoCompact"]>>>, { type: "compacted" }>,
+  ): Promise<void> {
+    if (!input.onCompactPersisted || !compact.result) {
+      return;
+    }
+    const boundary: AgentControlBoundaryTranscriptEntry["boundary"] = {
+      kind: "compact",
+      subtype: "compact_boundary",
+      compactMetadata: {
+        compactionId: compact.result.compactionId,
+        trigger: compact.result.trigger,
+        preTokens: compact.result.preTokens,
+        postTokens: compact.snapshot.tokens,
+        messagesSummarized: compact.result.messagesSummarized,
+        ...(compact.result.targetPostTokens !== undefined ? { targetTokens: compact.result.targetPostTokens } : {}),
+        summaryGenerated: compactionSummaryGenerated(compact.result),
+        checkpointMerged: compact.result.checkpointMerged ?? compact.result.cacheReset === true,
+        finalRatio: compact.snapshot.ratio,
+        extra: {
+          tier: compact.tier,
+          summarySucceeded: compactionSummarySucceeded(compact.result),
+          ...(compact.result.cacheReset ? { cacheReset: true } : {}),
+          ...(compact.error
+            ? {
+                finalBudgetTokens: compact.snapshot.maxContextTokens,
+                finalUsedTokens: compact.snapshot.tokens,
+                finalBudgetRatio: compact.snapshot.ratio,
+              }
+            : {}),
+          ...(compact.error ? { error: compact.error } : {}),
+        },
+      },
+    };
+    await Promise.resolve(input.onCompactPersisted({
+      boundary,
+      messages: markCompactReplacementMessages(compact.messages, compact.result.compactionId),
+    })).catch(() => {});
+  }
+
   private applyTokenCapsToRequest(request: CanonicalModelRequest, provider: string, model: string): CanonicalModelRequest {
     return {
       ...request,
       provider,
       model,
       maxOutputTokens: this.currentMaxOutputTokens(provider, model),
-    };
-  }
-
-  private repairTextExtractedToolNames(
-    message: CanonicalMessage,
-    toolCalls: CanonicalToolCall[],
-  ): { message: CanonicalMessage; toolCalls: CanonicalToolCall[] } {
-    if (toolCalls.length === 0) return { message, toolCalls };
-    const validNames = new Set(this.dependencies.tools.registry.list().map((tool) => tool.name));
-    const repairedById = new Map<string, string>();
-    const repairedToolCalls = toolCalls.map((call) => {
-      const repaired = repairToolName(call.name, validNames, this.config.toolAliases);
-      if (!repaired) return call;
-      repairedById.set(call.id, repaired.name);
-      return { ...call, name: repaired.name };
-    });
-    if (repairedById.size === 0) return { message, toolCalls };
-
-    return {
-      message: {
-        ...message,
-        content: message.content.map((block) => {
-          if (block.type !== "tool_call") return block;
-          const repairedName = repairedById.get(block.id);
-          return repairedName ? ({ ...block, name: repairedName } satisfies CanonicalToolCallBlock) : block;
-        }),
-      },
-      toolCalls: repairedToolCalls,
     };
   }
 
@@ -1950,6 +2353,7 @@ export class AgentLoop {
       // a single batch — semantic match to legacy "rewind by messageId".
       messageId: input.turnId,
       cwd: this.config.cwd,
+      projectKey: this.config.projectKey,
       abortSignal: input.abortSignal,
       subagentTimeoutMs: this.config.subagentTimeoutMs,
       toolAliases: this.config.toolAliases,
@@ -2061,6 +2465,10 @@ export class AgentLoop {
           directive,
           parentConfig: {
             ...this.config,
+            permissionContext: {
+              ...this.config.permissionContext,
+              canPrompt: input.canPrompt ?? this.config.permissionContext.canPrompt,
+            },
             subagentDepth: depth + 1,
             isSubagent: true,
           },
@@ -2087,7 +2495,15 @@ export class AgentLoop {
           if (composedAbort.timedOut()) {
             throw new Error(`Subagent timed out after ${timeoutMs}ms.`);
           }
+          if (abortSignal?.aborted) {
+            throw new Error("Subagent aborted before completion.");
+          }
         } catch (err) {
+          const timedOut = composedAbort.timedOut();
+          const aborted = Boolean(abortSignal?.aborted && !timedOut);
+          const failure = timedOut
+            ? new Error(`Subagent timed out after ${timeoutMs}ms.`)
+            : err;
           composedAbort.cleanup();
           errored = true;
           await transcriptHooks?.recordSubagentCompleted?.({
@@ -2095,7 +2511,7 @@ export class AgentLoop {
             turnId: input.turnId,
             subagentId,
             subagentType: def.id,
-            summary: err instanceof Error ? err.message : String(err),
+            summary: failure instanceof Error ? failure.message : String(failure),
             turns: 0,
             durationMs: 0,
             errored: true,
@@ -2112,9 +2528,10 @@ export class AgentLoop {
             subagentId,
             subagentType: def.id,
             success: false,
+            aborted,
             durationMs: 0,
           });
-          throw err;
+          throw failure;
         }
         composedAbort.cleanup();
 
@@ -2186,6 +2603,23 @@ export class AgentLoop {
     };
   }
 
+  /** Keep compaction progress live while its summary model request is pending. */
+  private async *awaitCompactionWithEvents<T>(operation: Promise<T>): AsyncGenerator<AgentEvent, T, unknown> {
+    let settled = false;
+    const completion = operation.then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    ).finally(() => { settled = true; });
+    while (!settled) {
+      yield* this.drainEventBuffer();
+      await Promise.race([completion, sleep(TOOL_EVENT_PUMP_INTERVAL_MS)]);
+    }
+    yield* this.drainEventBuffer();
+    const result = await completion;
+    if (!result.ok) throw result.error;
+    return result.value;
+  }
+
   private *drainEventBuffer(): Generator<AgentEvent> {
     const events = this.dependencies.drainEvents?.() ?? [];
     for (const event of events) {
@@ -2199,16 +2633,13 @@ export class AgentLoop {
     input: AgentLoopInput,
   ): AsyncGenerator<AgentEvent, PilotDeckToolResult[], unknown> {
     const activeSubagents = new Map<string, ActiveSubagentStatus>();
-    let results: PilotDeckToolResult[] | undefined;
-    let error: unknown;
     let settled = false;
 
     const execution = this.dependencies.tools.scheduler.executeAll(toolCalls, context)
-      .then((value) => {
-        results = value;
-      }, (err) => {
-        error = err;
-      })
+      .then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      )
       .finally(() => {
         settled = true;
       });
@@ -2222,8 +2653,9 @@ export class AgentLoop {
     }
 
     yield* this.drainToolEventBufferForSubagentStatus(input, activeSubagents);
-    if (error) throw error;
-    return results ?? [];
+    const result = await execution;
+    if (!result.ok) throw result.error;
+    return result.value;
   }
 
   private *drainToolEventBufferForSubagentStatus(
@@ -2395,28 +2827,6 @@ function mergeUserRules(target: PermissionRule[], userRules: PermissionRule[] | 
   target.splice(0, target.length, ...nonUserRules, ...(userRules ?? []));
 }
 
-function filterAskModeTools(tools: PilotDeckToolDefinition[]): CanonicalToolSchema[] {
-  const agentOverride = buildAskModeAgentToolSchema();
-  return tools
-    .filter(isAskModeAllowedTool)
-    .map((tool) => {
-      if (tool.name === "agent") {
-        return { ...toolToCanonicalSchema(tool), description: agentOverride.description, inputSchema: agentOverride.inputSchema };
-      }
-      const suffix = ASK_MODE_DESCRIPTION_SUFFIX[tool.name];
-      const schema = toolToCanonicalSchema(tool);
-      return suffix ? { ...schema, description: schema.description + suffix } : schema;
-    });
-}
-
-function toolToCanonicalSchema(tool: PilotDeckToolDefinition): CanonicalToolSchema {
-  return {
-    name: tool.name,
-    description: tool.description,
-    inputSchema: tool.inputSchema,
-  };
-}
-
 function findLifecycleBlock(result: LifecycleDispatchResult): { reason: string; stopReason?: string } | undefined {
   return result.effects.find(
     (effect): effect is { type: "block"; reason: string; stopReason?: string } => effect.type === "block",
@@ -2441,6 +2851,56 @@ function textFromMessage(message: CanonicalMessage): string {
     .filter((block) => block.type === "text")
     .map((block) => block.text)
     .join("\n");
+}
+
+function withoutThinkingBlocks(message: CanonicalMessage): CanonicalMessage {
+  return {
+    ...message,
+    content: messageContent(message).filter((block) => block.type !== "thinking"),
+  };
+}
+
+function safeFinalTextMessage(
+  message: CanonicalMessage,
+  toolCalls: CanonicalToolCall[],
+): CanonicalMessage | undefined {
+  if (toolCalls.length > 0) {
+    return undefined;
+  }
+  const textMessage = withoutThinkingBlocks(message);
+  return textFromMessage(textMessage).trim().length > 0 ? textMessage : undefined;
+}
+
+function buildStreamInterruptionRecoveryPrompt(
+  interruption: NonNullable<CanonicalModelError["streamInterruption"]>,
+): string {
+  if (interruption.phase === "tool_call") {
+    const tools = interruption.activeToolCalls?.map((call) => call.name || "unknown").filter(Boolean) ?? [];
+    const toolLabel = tools.length > 0 ? ` (${tools.slice(0, 3).join(", ")})` : "";
+    return [
+      `The previous model stream disconnected while generating a tool call${toolLabel}. No incomplete tool call was executed.`,
+      "Continue the original task from the current workspace state. Inspect relevant files before writing.",
+      "Do not retry the same large atomic write. Create or extend the artifact through small focused write_file or edit_file calls, keeping each tool call well under 8K output tokens.",
+    ].join("\n");
+  }
+  if (interruption.phase === "reasoning") {
+    return "The previous model stream disconnected during reasoning. Continue the original task directly from the current workspace state; do not repeat analysis or recap.";
+  }
+  if (interruption.phase === "text") {
+    return "The previous model stream disconnected mid-response. Continue exactly where the visible response ended; do not repeat prior text or recap.";
+  }
+  return "The previous model stream disconnected before producing a response. Continue the original task directly from the current workspace state.";
+}
+
+function buildUnknownFinishRecoveryPrompt(toolCalls: CanonicalToolCall[]): string {
+  if (toolCalls.length > 0) {
+    return [
+      "The previous response ended without a recognized finish reason after generating tool calls. No tool call was executed.",
+      "Continue the original task from the current workspace state. Inspect relevant files before acting.",
+      "Do not repeat the same large atomic write. Use small focused write_file or edit_file calls.",
+    ].join("\n");
+  }
+  return "The previous response ended without a recognized finish reason. Continue exactly where the visible response ended; do not repeat prior text or recap.";
 }
 
 function isMissingReasoningContentError(error: CanonicalModelError): boolean {
@@ -2472,17 +2932,6 @@ function hasReplayableReasoningContent(message: CanonicalMessage): boolean {
     block.type === "thinking" &&
     ((block.reasoningContent ?? block.text).length > 0 || block.reasoningContent === "")
   );
-}
-
-function appendPlanModeReminder(messages: CanonicalMessage[]): CanonicalMessage[] {
-  return [
-    ...messages,
-    {
-      role: "user",
-      content: [{ type: "text", text: PLAN_MODE_REMINDER_MESSAGE }],
-      metadata: { synthetic: true, purpose: "plan_mode_reminder" },
-    },
-  ];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -2519,25 +2968,9 @@ function subagentIdFromSessionId(sessionId: string): string | undefined {
   return subagentId.length > 0 ? subagentId : undefined;
 }
 
-function buildPartialTextToolCallRecoveryPrompt(
-  partial: PartialTextToolCallInfo | undefined,
-): string {
-  const evidence = partial
-    ? `Detected partial text tool-call syntax (${partial.format}/${partial.reason}). Preview: ${partial.preview}`
-    : "Detected partial text tool-call syntax.";
-  return [
-    "The previous response contained partial tool-call XML/text and could not be safely executed.",
-    evidence,
-    "Resend the complete intended tool call with all required parameters, or continue in visible text if no tool is needed.",
-    "Do not repeat dangling XML/tool-call fragments.",
-  ].join("\n");
-}
-
-/** Keep only the trailing `keepRatio` portion of the message history. */
+/** Keep a bounded tail without dropping the user request that initiated it. */
 function truncateHeadKeepRatio(messages: CanonicalMessage[], keepRatio: number): CanonicalMessage[] {
-  const ratio = Math.max(0.05, Math.min(1, keepRatio));
-  const keep = Math.max(1, Math.floor(messages.length * ratio));
-  return messages.slice(-keep);
+  return truncateHeadPreservingCheckpoint(messages, keepRatio);
 }
 
 function buildInvalidFingerprint(results: PilotDeckToolResult[]): string {
@@ -2613,55 +3046,6 @@ function removeTransientPromptsById(
       transientIds.has(transientId)
     );
   });
-}
-
-function normalizeMessagesForModelRequest(messages: CanonicalMessage[]): CanonicalMessage[] {
-  const out: CanonicalMessage[] = [];
-  for (const rawMessage of messages) {
-    const message: CanonicalMessage = {
-      ...rawMessage,
-      content: messageContent(rawMessage),
-    };
-    const last = out[out.length - 1];
-    if (
-      last?.role === "assistant" &&
-      message.role === "assistant" &&
-      canMergeAssistantMessages(last, message)
-    ) {
-      out[out.length - 1] = {
-        role: "assistant",
-        content: [...messageContent(last), ...messageContent(message)],
-        metadata: mergeMessageMetadata(last.metadata, message.metadata),
-      };
-      continue;
-    }
-    if (message.role === "assistant" && message.content.length === 0) {
-      continue;
-    }
-    out.push(message);
-  }
-  return out;
-}
-
-function canMergeAssistantMessages(first: CanonicalMessage, second: CanonicalMessage): boolean {
-  return !hasToolCallBlock(first) && !hasToolCallBlock(second);
-}
-
-function hasToolCallBlock(message: CanonicalMessage): boolean {
-  return messageContent(message).some((block) => block.type === "tool_call");
-}
-
-function mergeMessageMetadata(
-  first: CanonicalMessage["metadata"],
-  second: CanonicalMessage["metadata"],
-): CanonicalMessage["metadata"] {
-  if (!first && !second) {
-    return undefined;
-  }
-  return {
-    ...(first ?? {}),
-    ...(second ?? {}),
-  };
 }
 
 function detectRepeatedToolFailure(
@@ -2877,8 +3261,12 @@ function createModelRequestFailedStatus(args: {
   modelError?: CanonicalModelError;
 }): AgentStatusMessage {
   const providerMessage = args.error.message || args.modelError?.message || "The model request failed, so this turn has stopped.";
-  const text = formatModelRequestFailureMessage(providerMessage, args.modelError);
-  const action = modelFailureAction(args.modelError);
+  // Context recovery failures have no provider error attached; without this
+  // they would fall through to the generic provider-settings advice (#678).
+  const action = !args.modelError && args.error.code === "agent_context_recovery_failed"
+    ? contextOverflowFailureAction()
+    : modelFailureAction(args.modelError);
+  const text = formatModelRequestFailureMessage(providerMessage, args.modelError, action);
   return {
     event: "model_request_failed",
     kind: "error",
@@ -2906,10 +3294,18 @@ function createModelRequestFailedStatus(args: {
   };
 }
 
-export function formatModelRequestFailureMessage(providerMessage: string, error: CanonicalModelError | undefined): string {
+export function formatModelRequestFailureMessage(
+  providerMessage: string,
+  error: CanonicalModelError | undefined,
+  action: { shortAction: string } = modelFailureAction(error),
+): string {
   const cleanMessage = providerMessage.trim() || "The model request failed.";
-  const action = modelFailureAction(error);
   return `${cleanMessage}\n\n${action.shortAction}`;
+}
+
+function describeContextOverflowAfterEmergency(snapshot: TokenBudgetSnapshot): string {
+  const limit = snapshot.effectiveContextTokens ?? snapshot.maxContextTokens;
+  return `The context is still over the input budget after emergency compaction (tokens=${snapshot.tokens}, limit=${limit}).`;
 }
 
 export function modelFailureAction(error: CanonicalModelError | undefined): {
@@ -2935,6 +3331,10 @@ export function modelFailureAction(error: CanonicalModelError | undefined): {
     return modelFailureActionResult(hint, "settings", "modelNotFound", { provider: error.provider ?? "the provider", model: error.model });
   }
   if (error.code === "timeout") {
+    if (error.settingsFix?.configPath === "model.providers.<id>.retry.streamIdleTimeoutMs") {
+      const hint = `Increase streamIdleTimeoutMs for${providerLabel} in Settings → Advanced, or check local network/proxy and provider status.`;
+      return modelFailureActionResult(hint, "network", "streamIdleTimeout", { provider: error.provider ?? "the provider" });
+    }
     const hint = `Increase timeoutMs for${providerLabel} in Settings → Model Provider → Advanced, or check local network/proxy and provider status.`;
     return modelFailureActionResult(hint, "network", "timeout", { provider: error.provider ?? "the provider" });
   }
@@ -2946,9 +3346,12 @@ export function modelFailureAction(error: CanonicalModelError | undefined): {
     const hint = `Top up billing/quota on the provider API side, or switch to another provider/model in Settings.`;
     return modelFailureActionResult(hint, "provider", "billing");
   }
-  if (error.code === "prompt_too_long" || error.code === "context_overflow") {
-    const hint = "Run /compact, start a new session, remove large attachments, or switch to a larger-context model in Settings.";
-    return modelFailureActionResult(hint, "prompt", "contextOverflow");
+  if (
+    error.code === "prompt_too_long"
+    || error.code === "context_overflow"
+    || error.code === "context_overflow_after_emergency_compaction"
+  ) {
+    return contextOverflowFailureAction();
   }
   if (error.code === "payload_too_large" || error.code === "request_too_large") {
     const hint = "Reduce attachments/context size, run /compact, or start a new session before retrying.";
@@ -2969,6 +3372,11 @@ export function modelFailureAction(error: CanonicalModelError | undefined): {
 
   const hint = `Check Settings → Model Provider for base URL/API key/model and timeoutMs. If settings look correct, check local network/proxy and provider API status/logs.`;
   return modelFailureActionResult(hint, "settings", "settingsDefault");
+}
+
+function contextOverflowFailureAction(): ReturnType<typeof modelFailureActionResult> {
+  const hint = "Run /compact, start a new session, remove large attachments, or switch to a larger-context model in Settings.";
+  return modelFailureActionResult(hint, "prompt", "contextOverflow");
 }
 
 function modelFailureActionResult(
@@ -3290,16 +3698,29 @@ function clampOutputToModelCap(requested: number, modelMaxOutputTokens: number |
   return next;
 }
 
-function tokensFromUsage(usage: CanonicalUsage | undefined): number | undefined {
-  if (!usage) return undefined;
-  const inputTokens = usage.inputTokens;
-  if (typeof inputTokens !== "number" || !Number.isFinite(inputTokens) || inputTokens <= 0) {
-    return undefined;
-  }
-  const outputTokens = typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens) && usage.outputTokens > 0
-    ? usage.outputTokens
-    : 0;
-  return Math.ceil(inputTokens + outputTokens);
+function tokenCalibrationKey(provider: string, model: string): string {
+  return `${provider}\u0000${model}`;
+}
+
+function markCompactReplacementMessages(messages: CanonicalMessage[], compactionId: string): CanonicalMessage[] {
+  return messages.map((message) => ({
+    ...message,
+    metadata: {
+      ...(message.metadata ?? {}),
+      compactReplacement: true,
+      compactSnapshotId: compactionId,
+    },
+  }));
+}
+
+function compactionSummarySucceeded(result: CompactionResult): boolean {
+  return result.error === undefined
+    && result.summaryMessage !== undefined;
+}
+
+function compactionSummaryGenerated(result: CompactionResult): boolean {
+  return result.summaryGenerated
+    ?? result.summaryMessage !== undefined;
 }
 
 function modelErrorTarget(error: CanonicalModelError, fallbackProvider: string, fallbackModel: string): {

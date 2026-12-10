@@ -49,6 +49,8 @@ export function parsePluginMcpServers(
           : undefined,
         env: isStringRecord(v.env) ? expandStringRecord(v.env as Record<string, string>) : undefined,
         cwd: typeof v.cwd === "string" ? expandMcpString(v.cwd) : undefined,
+        callTimeoutMs: positiveFiniteNumber(v.callTimeoutMs),
+        concurrencySafe: typeof v.concurrencySafe === "boolean" ? v.concurrencySafe : undefined,
         perSession: v.perSession === true ? true : undefined,
       });
       continue;
@@ -64,6 +66,8 @@ export function parsePluginMcpServers(
         transport: "streamable_http",
         url: expandMcpString(url),
         headers: isStringRecord(v.headers) ? expandStringRecord(v.headers as Record<string, string>) : undefined,
+        callTimeoutMs: positiveFiniteNumber(v.callTimeoutMs),
+        concurrencySafe: typeof v.concurrencySafe === "boolean" ? v.concurrencySafe : undefined,
       });
       continue;
     }
@@ -78,4 +82,8 @@ function isStringRecord(v: unknown): boolean {
     if (typeof value !== "string") return false;
   }
   return true;
+}
+
+function positiveFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }

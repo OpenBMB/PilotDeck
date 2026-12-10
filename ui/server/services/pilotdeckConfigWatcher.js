@@ -2,21 +2,19 @@ import fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
 import {
-  configToYaml,
   getPilotDeckConfigPath,
-  maskSecrets,
-  rawYamlToMaskedString,
   readPilotDeckConfigFile,
-  validatePilotDeckConfig,
+  serializePilotDeckConfigResponse,
 } from './pilotdeckConfig.js';
 import { reloadPilotDeckConfig } from './pilotdeckConfigReloader.js';
 
 // Watches ~/.pilotdeck/pilotdeck.yaml for external edits (vim, Cursor, other IDEs)
 // and triggers the same reload path the UI uses on save, so *any* edit takes
-// effect live. When the UI itself writes the file it calls
-// suppressNextWatchEvent() first to avoid a redundant second reload.
+// effect live. After the UI atomically commits its own write it calls
+// suppressNextWatchEvent() before fs.watch can dispatch the resulting event,
+// avoiding a redundant second reload without hiding failed/conflicting saves.
 
-let watcher = null;
+let watchers = [];
 let debounceTimer = null;
 let suppressCount = 0;
 let lastSignature = '';
@@ -65,35 +63,18 @@ async function handleChange(configPath) {
   if (record.parseError) {
     onEventHandler?.({
       source: 'watcher',
-      path: record.configPath,
-      raw: record.raw,
-      configDisabled: true,
-      parseError: record.parseError,
-      validation: {
-        valid: false,
-        errors: [`Invalid YAML: ${record.parseError}`],
-        warnings: [],
-      },
-      reload: null,
+      ...serializePilotDeckConfigResponse(record),
       timestamp: new Date().toISOString(),
     });
     return;
   }
 
-  const validation = validatePilotDeckConfig(record.config);
-  // Mirror serializeConfigResponse: emit the masked disk YAML so the
-  // UI's hot-reload sees full router/gateway/adapters/etc. segments
-  // when the file changes from any source (UI save, vim, external tool).
-  const hasDiskYaml = record.rawYaml && typeof record.rawYaml === 'object' && Object.keys(record.rawYaml).length > 0;
-  const maskedRaw = hasDiskYaml ? rawYamlToMaskedString(record.rawYaml) : configToYaml(maskSecrets(record.config));
+  const response = serializePilotDeckConfigResponse(record);
 
-  if (!validation.valid) {
+  if (!response.validation.valid) {
     onEventHandler?.({
       source: 'watcher',
-      path: record.configPath,
-      raw: maskedRaw,
-      validation: { valid: false, errors: validation.errors, warnings: validation.warnings },
-      reload: null,
+      ...response,
       timestamp: new Date().toISOString(),
     });
     return;
@@ -105,10 +86,7 @@ async function handleChange(configPath) {
   } catch (error) {
     onEventHandler?.({
       source: 'watcher',
-      path: record.configPath,
-      raw: maskedRaw,
-      validation: { valid: true, errors: [], warnings: validation.warnings },
-      reload: null,
+      ...response,
       error: error instanceof Error ? error.message : String(error),
       timestamp: new Date().toISOString(),
     });
@@ -117,12 +95,74 @@ async function handleChange(configPath) {
 
   onEventHandler?.({
     source: 'watcher',
-    path: record.configPath,
-    raw: maskedRaw,
-    validation: { valid: true, errors: [], warnings: validation.warnings },
-    reload: reloadResult,
+    ...serializePilotDeckConfigResponse(record, reloadResult),
     timestamp: new Date().toISOString(),
   });
+}
+
+function closeWatchers() {
+  for (const activeWatcher of watchers) {
+    try {
+      activeWatcher.close();
+    } catch {
+      // noop
+    }
+  }
+  watchers = [];
+}
+
+async function resolveWatchedConfigPath(configPath) {
+  try {
+    return await fsPromises.realpath(configPath);
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error;
+    try {
+      const stat = await fsPromises.lstat(configPath);
+      if (stat.isSymbolicLink()) {
+        const target = await fsPromises.readlink(configPath);
+        return path.resolve(path.dirname(configPath), target);
+      }
+    } catch (linkError) {
+      if (linkError?.code !== 'ENOENT') throw linkError;
+    }
+    return path.resolve(configPath);
+  }
+}
+
+async function installWatchers(configPath) {
+  const resolvedPath = await resolveWatchedConfigPath(configPath);
+  const paths = [...new Set([path.resolve(configPath), resolvedPath])];
+  const nextWatchers = [];
+
+  try {
+    for (const watchedPath of paths) {
+      const watchedDir = path.dirname(watchedPath);
+      const watchedBase = path.basename(watchedPath);
+      const activeWatcher = fs.watch(watchedDir, { persistent: false }, (_eventType, filename) => {
+        if (filename && filename !== watchedBase) return;
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          debounceTimer = null;
+          void installWatchers(configPath)
+            .then(() => handleChange(configPath))
+            .catch((error) => {
+              console.warn('[pilotdeck-config-watcher] failed to refresh watcher:', error?.message || error);
+            });
+        }, 250);
+      });
+      activeWatcher.on('error', (error) => {
+        console.warn('[pilotdeck-config-watcher] watch error:', error?.message || error);
+      });
+      nextWatchers.push(activeWatcher);
+    }
+  } catch (error) {
+    for (const activeWatcher of nextWatchers) activeWatcher.close();
+    throw error;
+  }
+
+  closeWatchers();
+  watchers = nextWatchers;
+  console.log(`[pilotdeck-config-watcher] watching ${paths.join(', ')}`);
 }
 
 export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
@@ -131,8 +171,6 @@ export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
 
   const configPath = getPilotDeckConfigPath();
   const configDir = path.dirname(configPath);
-  const configBase = path.basename(configPath);
-
   try {
     await fsPromises.mkdir(configDir, { recursive: true });
   } catch (error) {
@@ -143,32 +181,14 @@ export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
   lastSignature = signatureForFile(configPath);
 
   try {
-    watcher = fs.watch(configDir, { persistent: false }, (eventType, filename) => {
-      if (filename && filename !== configBase) return;
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(() => {
-        debounceTimer = null;
-        void handleChange(configPath);
-      }, 250);
-    });
-    watcher.on('error', (error) => {
-      console.warn('[pilotdeck-config-watcher] watch error:', error?.message || error);
-    });
-    console.log(`[pilotdeck-config-watcher] watching ${configPath}`);
+    await installWatchers(configPath);
   } catch (error) {
     console.warn('[pilotdeck-config-watcher] failed to start:', error?.message || error);
   }
 }
 
 export function stopPilotDeckConfigWatcher() {
-  if (watcher) {
-    try {
-      watcher.close();
-    } catch {
-      // noop
-    }
-    watcher = null;
-  }
+  closeWatchers();
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;

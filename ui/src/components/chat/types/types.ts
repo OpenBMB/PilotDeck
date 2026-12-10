@@ -2,6 +2,7 @@ import type {
   Project,
   ProjectSession,
   SessionProvider,
+  SessionMessagesUpdateTarget,
 } from '../../../types/app';
 import type { ContentReference } from '../../../types/contentReference';
 
@@ -9,6 +10,7 @@ export type Provider = SessionProvider;
 
 export type PermissionMode = 'default' | 'bypassPermissions' | 'plan';
 export type ChatRunMode = 'agent' | 'plan' | 'ask';
+export type SessionRuntimeState = 'synchronizing' | 'running' | 'inactive';
 
 export interface ChatImage {
   data: string;
@@ -34,6 +36,11 @@ export interface ChatAttachment {
   createdAt?: string;
   truncated?: boolean;
   contentReference?: ContentReference;
+  /** Stable identity for a transient browser upload, not a workspace path. */
+  uploadId?: string;
+  attachmentId?: string;
+  /** Display-only preview; uploadedAttachments supplies the model's image. */
+  previewData?: string;
 }
 
 export interface ChatFileArtifact {
@@ -80,7 +87,10 @@ export interface SubagentChildTool {
 }
 
 export interface ChatMessage {
+  /** Actual generating model stored with this response. */
+  model?: string;
   id?: string;
+  renderKey?: string;
   entryId?: string;
   type: string;
   content?: string;
@@ -95,6 +105,7 @@ export interface ChatMessage {
   isToolUse?: boolean;
   toolName?: string;
   toolInput?: unknown;
+  fileInputProgress?: { receivedBytes: number; filePath?: string };
   toolResult?: ToolResult | null;
   toolId?: string;
   toolCallId?: string;
@@ -106,13 +117,20 @@ export interface ChatMessage {
   subagentId?: string;
   isTaskNotification?: boolean;
   isInterruptedNotice?: boolean;
+  isAgentNotice?: boolean;
   isAgentActivity?: boolean;
   isAgentActivitySummary?: boolean;
   isCompactBoundary?: boolean;
   activityId?: string;
   runId?: string;
+  parentRunId?: string;
+  turnId?: string;
+  compactionId?: string;
+  compactState?: 'running' | 'completed' | 'failed' | 'cancelled';
   compactTrigger?: string;
   preTokens?: number;
+  postTokens?: number;
+  messagesSummarized?: number;
   compactLevel?: number;
   compactStage?: string;
   compactStageLabel?: string;
@@ -124,11 +142,20 @@ export interface ChatMessage {
   startedAt?: string;
   endedAt?: string | null;
   durationMs?: number | null;
+  turnTiming?: { startedAt: string; completedAt: string; finishReason?: string };
   toolCallCount?: number;
   toolErrorCount?: number;
   ragSearchCount?: number;
+  webFetchCount?: number;
   editedFileCount?: number;
   exploredFileCount?: number;
+  viewedImageCount?: number;
+  generatedImageCount?: number;
+  editedImageCount?: number;
+  generatedVideoCount?: number;
+  openedPageCount?: number;
+  browserActionCount?: number;
+  loadedSkillCount?: number;
   commandCount?: number;
   subagentCount?: number;
   compactCount?: number;
@@ -145,6 +172,7 @@ export interface ChatMessage {
 }
 
 export interface CompactProgress {
+  compaction_id?: string;
   level: number;
   stage: string;
   label: string;
@@ -179,6 +207,7 @@ export interface PilotDeckWorkStatus {
 
 export interface PilotDeckSettings {
   allowedTools: string[];
+  askTools: string[];
   disallowedTools: string[];
   skipPermissions: boolean;
   projectSortOrder: string;
@@ -231,12 +260,16 @@ export interface Question {
 }
 
 export interface ChatInterfaceProps {
+  /** Retained, hidden conversations must not consume global composer events. */
+  active?: boolean;
+  sessionScope?: 'chat' | 'task';
+  historyRevision?: string;
+  emptyState?: React.ReactNode;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   ws: WebSocket | null;
-  sendMessage: (message: unknown) => void;
+  sendMessage: (message: unknown) => boolean;
   subscribe?: (handler: (message: any) => void) => () => void;
-  latestMessage: any;
   onFileOpen?: (filePath: string, diffInfo?: any) => void;
   onInputFocusChange?: (focused: boolean) => void;
   onSessionActive?: (sessionId?: string | null) => void;
@@ -250,21 +283,22 @@ export interface ChatInterfaceProps {
     projectName: string,
     sessionId: string,
     optimisticTitle?: string,
-  ) => void;
+    inputId?: string,
+  ) => void | (() => void);
   processingSessions?: Set<string>;
   onReplaceTemporarySession?: (sessionId?: string | null) => void;
   onNavigateToSession?: (targetSessionId: string) => void;
   onShowSettings?: () => void;
   autoExpandTools?: boolean;
-  showRawParameters?: boolean;
   showThinking?: boolean;
   inlineThinking?: boolean;
   autoScrollToBottom?: boolean;
   sendByCtrlEnter?: boolean;
   externalMessageUpdate?: number;
+  externalMessageUpdateTarget?: SessionMessagesUpdateTarget | null;
   onTaskClick?: (...args: unknown[]) => void;
   onShowAllTasks?: (() => void) | null;
-  // V2 only: when true, ignore session/messages and render the welcome layout:
+  // When true, ignore session/messages and render the welcome layout:
   // centered headline + big composer in the middle of the pane.
   forceWelcome?: boolean;
   // Fired the moment the user submits their first message from welcome
@@ -273,4 +307,9 @@ export interface ChatInterfaceProps {
   // Files workbench: render a quieter, narrow-panel empty state and keep the
   // composer docked to the bottom instead of using the large welcome hero.
   compact?: boolean;
+  projects?: Project[];
+  onStartNewSession?: (project: Project) => void;
+  onSelectWorkspace?: (project: Project) => void;
+  workspaceBinding?: Project | null;
+  onCreateProject?: () => void;
 }

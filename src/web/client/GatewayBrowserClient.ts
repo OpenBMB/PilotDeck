@@ -9,10 +9,14 @@
 
 import {
   PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB,
+  type WebCancelSteerInput,
+  type WebCancelSteerResult,
   type WebGatewayEvent,
   type WebGatewayFrame,
   type WebGatewayMethod,
   type WebHelloOk,
+  type WebSteerTurnInput,
+  type WebSteerTurnResult,
   type WebSubmitTurnInput,
 } from "./protocol.js";
 
@@ -137,6 +141,14 @@ export class GatewayBrowserClient {
     return this.stream("submit_turn", input);
   }
 
+  steerTurn(input: WebSteerTurnInput): Promise<WebSteerTurnResult> {
+    return this.request<WebSteerTurnResult>("steer_turn", input);
+  }
+
+  cancelSteer(input: WebCancelSteerInput): Promise<WebCancelSteerResult> {
+    return this.request<WebCancelSteerResult>("cancel_steer", input);
+  }
+
   /** Convenience helpers. */
   abortTurn(input: { sessionKey: string; runId?: string; reason?: string }): Promise<{ ok: boolean }> {
     return this.request<{ ok: boolean }>("abort_turn", input);
@@ -172,9 +184,44 @@ export class GatewayBrowserClient {
     );
   }
 
+  projectFilesList(input: import("./protocol.js").WebProjectFilesListInput) {
+    return this.request<import("./protocol.js").WebProjectFilesListResult>("project_files_list", input);
+  }
+
+  commandsList(input: import("./protocol.js").WebCommandsListInput) {
+    return this.request<import("./protocol.js").WebCommandsListResult>("commands_list", input);
+  }
+
+  modelCatalogList(input: import("./protocol.js").WebModelCatalogListInput) {
+    return this.request<import("./protocol.js").WebModelCatalogListResult>("model_catalog_list", input);
+  }
+
+  sessionModelGet(input: import("./protocol.js").WebSessionModelInput) {
+    return this.request<import("./protocol.js").WebSessionModelResult>("session_model_get", input);
+  }
+
+  sessionModelSet(input: import("./protocol.js").WebSessionModelInput & { selection: import("./protocol.js").WebSessionModelSelection }) {
+    return this.request<import("./protocol.js").WebSessionModelResult>("session_model_set", input);
+  }
+
+  sessionModelClear(input: import("./protocol.js").WebSessionModelInput) {
+    return this.request<{ ok: boolean }>("session_model_clear", input);
+  }
+
   getActiveTurnSnapshot(input: import("./protocol.js").WebActiveTurnSnapshotInput) {
     return this.request<import("./protocol.js").WebActiveTurnSnapshot>(
       "active_turn_snapshot",
+      input,
+    );
+  }
+
+  replaceLastTurn(input: import("./protocol.js").WebReplaceLastTurnInput) {
+    return this.request<import("./protocol.js").WebReplaceLastTurnResult>("replace_last_turn", input);
+  }
+
+  finalizeLastTurnReplacement(input: import("./protocol.js").WebFinalizeLastTurnReplacementInput) {
+    return this.request<import("./protocol.js").WebFinalizeLastTurnReplacementResult>(
+      "finalize_last_turn_replacement",
       input,
     );
   }
@@ -226,6 +273,9 @@ export class GatewayBrowserClient {
   }
   cronList(input: unknown) {
     return this.request<unknown>("cron_list", input);
+  }
+  cronUpdate(input: unknown) {
+    return this.request<unknown>("cron_update", input);
   }
   cronDelete(input: unknown) {
     return this.request<unknown>("cron_delete", input);
@@ -313,14 +363,22 @@ export class GatewayBrowserClient {
     }
     if (frame.type === "response") {
       const pending = this.pending.get(frame.id);
-      if (!pending) return;
+      if (!pending) {
+
+        if (!frame.ok) {
+          const stream = this.streams.get(frame.id);
+          if (stream) {
+            this.streams.delete(frame.id);
+            stream.fail(responseError(frame.error));
+          }
+        }
+        return;
+      }
       this.pending.delete(frame.id);
       if (frame.ok) {
         pending.resolve(frame.result);
       } else {
-        pending.reject(
-          Object.assign(new Error(frame.error.message), { code: frame.error.code }),
-        );
+        pending.reject(responseError(frame.error));
       }
       return;
     }
@@ -399,7 +457,10 @@ export async function readLocalGatewayToken(
 
 class AsyncEventQueue<T> implements AsyncIterable<T> {
   private readonly values: T[] = [];
-  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
+  private readonly waiters: Array<{
+    resolve: (result: IteratorResult<T>) => void;
+    reject: (error: Error) => void;
+  }> = [];
   private closed = false;
   private error?: Error;
 
@@ -409,7 +470,7 @@ class AsyncEventQueue<T> implements AsyncIterable<T> {
     }
     const waiter = this.waiters.shift();
     if (waiter) {
-      waiter({ done: false, value });
+      waiter.resolve({ done: false, value });
       return;
     }
     this.values.push(value);
@@ -419,13 +480,20 @@ class AsyncEventQueue<T> implements AsyncIterable<T> {
     if (this.closed) return;
     this.closed = true;
     for (const waiter of this.waiters.splice(0)) {
-      waiter({ done: true, value: undefined });
+      waiter.resolve({ done: true, value: undefined });
     }
   }
 
   fail(error: Error): void {
-    this.error = error;
-    this.close();
+    this.closed = true;
+    const waiters = this.waiters.splice(0);
+    if (waiters.length === 0) {
+      this.error = error;
+      return;
+    }
+    for (const waiter of waiters) {
+      waiter.reject(error);
+    }
   }
 
   [Symbol.asyncIterator](): AsyncIterator<T> {
@@ -447,8 +515,17 @@ class AsyncEventQueue<T> implements AsyncIterable<T> {
     if (this.closed) {
       return Promise.resolve({ done: true, value: undefined as never });
     }
-    return new Promise((resolve) => this.waiters.push(resolve));
+    return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
   }
+}
+
+function responseError(
+  error: { code?: string; message?: string; details?: unknown } | undefined,
+): Error {
+  return Object.assign(new Error(error?.message ?? "Gateway request failed."), {
+    code: error?.code ?? "gateway_request_failed",
+    details: error?.details,
+  });
 }
 
 function waitForOpen(ws: WebSocketLike): Promise<void> {

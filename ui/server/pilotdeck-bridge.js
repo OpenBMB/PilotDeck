@@ -32,10 +32,9 @@
  *     re-shapes gateway events into the legacy NormalizedMessage frames
  *     the React frontend reducer still expects.
  *
- * The pair is started together via `cd ui && npm run dev` (or
- * `npm start`), which uses `concurrently` to launch both. Either order
- * is fine — the bridge retries the WebSocket handshake for
- * `GATEWAY_CONNECT_TIMEOUT_MS` so race conditions resolve themselves.
+ * The runtime supervisor starts the UI server first, then starts the Gateway
+ * after model configuration is ready. The bridge still retries the WebSocket
+ * handshake for `GATEWAY_CONNECT_TIMEOUT_MS` while Gateway is starting.
  */
 
 import { fileURLToPath } from 'node:url';
@@ -43,23 +42,34 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import { randomUUID } from 'node:crypto';
+import { currentRequestContext } from '../../src/network/requestContext.js';
 
 import { installGlobalProxy } from '../../src/cli/proxy.js';
 await installGlobalProxy();
 
-import { resolvePilotHome, createProjectId, sanitizeSessionIdForPath } from './utils/pilotPaths.js';
+import {
+    resolvePilotHome,
+    createProjectId,
+    resolveProjectStorageId,
+    sanitizeSessionIdForPath,
+} from './utils/pilotPaths.js';
 // Read the gateway client straight from TypeScript source via tsx — the UI
 // server is launched with `node --import tsx`, so no prior `npm run build`
 // is required. (A prior tsx 4.x JSDoc dynamic-import parse bug was fixed by
 // rewriting the offending @type annotation below to `ReturnType<typeof
 // createRemoteGateway>`, which is why this import can live on `src/` again.)
 import { createRemoteGateway } from '../../src/gateway/index.js';
+import { getModelConfigurationState } from './services/modelConfigurationState.js';
+import { createModelFreeHistory } from './services/modelFreeHistory.js';
 import {
     createVisibleErrorStatusDetail,
     isVisibleFailureStatusDetail,
 } from '../../src/status/agentStatus.js';
 import { createNormalizedMessage } from './pilotdeck-message.js';
 import { readPermissionSettings } from './services/permissionSettings.js';
+import { createGatewayConnectionCache } from './services/gatewayConnectionCache.js';
+import { createRouterDashboard } from './services/routerDashboard.js';
+import { ensureGeneralWorkspaceDirectory } from './utils/generalWorkspace.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,10 +81,8 @@ const GATEWAY_URL =
 const GATEWAY_TOKEN_PATH =
     process.env.PILOTDECK_GATEWAY_TOKEN_PATH ||
     path.join(GENERAL_HOME, 'server-token');
-// The two processes (gateway + bridge) are typically started in
-// parallel by `concurrently`. We allow up to 30 s for the gateway to
-// come up before failing the first call — covers cold MCP startup on
-// slower machines.
+// Gateway starts only after model configuration is ready. Allow enough time
+// for a cold MCP startup before failing the first call.
 const GATEWAY_CONNECT_TIMEOUT_MS =
     Number.parseInt(process.env.PILOTDECK_BRIDGE_TIMEOUT ?? '', 10) || 60_000;
 const GATEWAY_CONNECT_RETRY_INTERVAL_MS = 500;
@@ -104,6 +112,13 @@ const visibleFailureAgentStatusEvents = new Set([
     'content_filter_stop',
     'unknown_finish_reason',
 ]);
+const nonTerminalParentErrorCodes = new Set([
+    'session_busy',
+]);
+
+function isTerminalParentError(code) {
+    return !nonTerminalParentErrorCodes.has(String(code || ''));
+}
 
 function normalizeToolDisplayName(name) {
     const aliases = {
@@ -178,8 +193,8 @@ const WEB_DEFAULT_PERMISSION_MODE =
 // builds mis-parse such tokens inside JSDoc when running through
 // `node --import tsx`, producing a spurious "Parse error" at EOF during
 // ESM rewriting on fresh installs.
-/** @type {ReturnType<typeof createRemoteGateway> | null} */
-let gatewayPromise = null;
+/** @type {Set<(name: string, payload: unknown) => void>} */
+const gatewayNotificationHandlers = new Set();
 
 async function readGatewayToken() {
     try {
@@ -221,21 +236,28 @@ async function connectWithRetry() {
     );
 }
 
+const gatewayConnections = createGatewayConnectionCache({
+    connect: connectWithRetry,
+    shouldReconnect: () => gatewayNotificationHandlers.size > 0,
+    onConnected(gateway) {
+        for (const handler of gatewayNotificationHandlers) {
+            gateway.onNotification(handler);
+        }
+    },
+    onDisconnected(error) {
+        console.warn(
+            '[pilotdeck-bridge] gateway disconnected; notification forwarding will reconnect:',
+            error?.message || error,
+        );
+    },
+});
+
 function ensureGateway() {
-    if (!gatewayPromise) {
-        gatewayPromise = connectWithRetry().catch((error) => {
-            // Reset so the next caller retries instead of cementing the
-            // failure forever. The deadline inside connectWithRetry()
-            // already bounds individual attempts.
-            gatewayPromise = null;
-            throw error;
-        });
-    }
-    return gatewayPromise;
+    return gatewayConnections.get();
 }
 
-function resetGatewayConnection() {
-    gatewayPromise = null;
+function resetGatewayConnection(expectedGateway) {
+    gatewayConnections.invalidate(expectedGateway);
 }
 
 export function isGatewayUnavailableError(error) {
@@ -252,6 +274,30 @@ export async function getPilotDeckGateway() {
     return ensureGateway();
 }
 
+/**
+ * Retry a read-only Gateway operation once when the shared WebSocket drops.
+ * Mutating operations deliberately do not use this helper: replaying an
+ * uncertain submit/steer/write could duplicate user-visible effects.
+ *
+ * @template T
+ * @param {(gateway: Awaited<ReturnType<typeof createRemoteGateway>>) => Promise<T>} operation
+ * @returns {Promise<T>}
+ */
+export async function withPilotDeckGatewayReadRetry(operation) {
+    if (getModelConfigurationState({ validateGateway: false }).state === 'empty') {
+        return operation(createModelFreeHistory({ pilotHome: resolvePilotHome(process.env), projectRoot: REPO_ROOT }));
+    }
+    let gateway = await ensureGateway();
+    try {
+        return await operation(gateway);
+    } catch (error) {
+        if (!isGatewayUnavailableError(error)) throw error;
+        resetGatewayConnection(gateway);
+        gateway = await ensureGateway();
+        return operation(gateway);
+    }
+}
+
 export function getPilotDeckRepoRoot() {
     return REPO_ROOT;
 }
@@ -263,6 +309,263 @@ export function getPilotDeckRepoRoot() {
  * the transcript and the agent state machine.
  */
 const sessionState = new Map();
+const deletingProjects = new Set();
+const deletingSessions = new Set();
+let sessionInputNotificationSink = null;
+
+export function registerSessionInputNotificationForwarding(forward) {
+    sessionInputNotificationSink = typeof forward === 'function' ? forward : null;
+}
+
+function queueSidecarPath(state) {
+    if (!state?.projectKey || !state?.sessionKey) return null;
+    const projectId = resolveProjectStorageId(state.projectKey, GENERAL_HOME);
+    return path.join(
+        GENERAL_HOME,
+        'projects',
+        projectId,
+        'pending-inputs',
+        `${sanitizeSessionIdForPath(state.sessionKey)}.json`,
+    );
+}
+
+function loadQueueState(state) {
+    if (state.queueLoaded) return;
+    state.queueLoaded = true;
+    const filePath = queueSidecarPath(state);
+    if (!filePath) return;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        state.lastAcceptedModelSelection = parsed.lastAcceptedModelSelection;
+        state.acceptedInputIds = new Set((Array.isArray(parsed.acceptedInputIds) ? parsed.acceptedInputIds : []).filter(id => typeof id === 'string'));
+        if (Array.isArray(parsed.items)) {
+            state.inputQueue = parsed.items
+                .filter((item) => item && typeof item.id === 'string' && typeof item.command === 'string')
+                .map(restoreQueuedInputFromStorage);
+            for (const item of state.inputQueue) state.acceptedInputIds.add(item.id);
+        }
+        if (parsed.version !== 2 && !state.lastAcceptedModelSelection) {
+            const last = [...state.inputQueue].reverse().find(item => item.options?.modelSelection);
+            if (last) captureAcceptedModel(state, last.options.modelSelection, last.id);
+        }
+        if (state.inputQueue.length > 0) {
+            state.queuePaused = true;
+            state.queuePauseReason = 'restart_recovery';
+        }
+        state.queueRevision = Number.isFinite(parsed.revision) ? parsed.revision : state.queueRevision;
+    } catch (error) {
+        if (error?.code !== 'ENOENT') {
+            console.warn('[pilotdeck-bridge] failed to restore queued inputs:', error?.message || error);
+        }
+    }
+}
+
+export function restoreQueuedInputFromStorage(item) {
+    return {
+        ...item,
+        status: item?.status === 'delivery_uncertain' ? 'delivery_uncertain' : 'queued',
+    };
+}
+
+export function serializeQueuedInputForStorage(item) {
+    const options = item?.options && typeof item.options === 'object' ? item.options : {};
+    const images = Array.isArray(options.images)
+        ? options.images.map((image) => {
+            if (!image || typeof image !== 'object') return image;
+            if (typeof image.path !== 'string' || !image.path) return image;
+            const { data: _data, ...metadata } = image;
+            return metadata;
+        })
+        : options.images;
+    const inFlight = item?.status === 'dispatching' || item?.status === 'steering';
+    const alreadyUncertain = item?.status === 'delivery_uncertain';
+    const deliveryKind = item?.status === 'steering' || (alreadyUncertain && item?.deliveryKind === 'steer')
+        ? 'steer'
+        : 'dispatch';
+    const deliveryRunId = item?.status === 'steering'
+        ? item.steerTargetRunId
+        : (alreadyUncertain ? item?.deliveryRunId : (item?.runId || item?.id));
+    const {
+        steerTargetRunId: _steerTargetRunId,
+        deliveryKind: _deliveryKind,
+        deliveryRunId: _deliveryRunId,
+        ...persistedItem
+    } = item || {};
+    return {
+        ...persistedItem,
+        status: inFlight || alreadyUncertain ? 'delivery_uncertain' : 'queued',
+        ...(inFlight || alreadyUncertain ? { deliveryKind, deliveryRunId } : {}),
+        options: {
+            ...options,
+            ...(Array.isArray(images) ? { images } : {}),
+        },
+    };
+}
+
+export function reconcileRecoveredQueueItems(items, evidence = {}) {
+    const activeRunId = typeof evidence.activeRunId === 'string' ? evidence.activeRunId : undefined;
+    const recordedRunIds = new Set(
+        (evidence.messages || [])
+            .filter((message) => message?.role === 'user' || message?.role === 'assistant')
+            .map((message) => message?.turnId)
+            .filter((turnId) => typeof turnId === 'string' && turnId.length > 0),
+    );
+    const acceptedActiveRunIds = new Set(
+        (evidence.activeEvents || [])
+            .filter((event) => event?.type === 'input_accepted')
+            .map((event) => event?.runId)
+            .filter((runId) => typeof runId === 'string' && runId.length > 0),
+    );
+    const recordedQueueItemIds = new Set(
+        (evidence.messages || [])
+            .map((message) => message?.queueItemId || message?.payload?.queueItemId)
+            .filter((itemId) => typeof itemId === 'string' && itemId.length > 0),
+    );
+    const appliedSteerItemIds = new Set(
+        (evidence.activeEvents || [])
+            .filter((event) => event?.type === 'steer_applied')
+            .map((event) => event.itemId)
+            .filter((itemId) => typeof itemId === 'string' && itemId.length > 0),
+    );
+    const unappliedSteerItemIds = new Set(
+        (evidence.activeEvents || [])
+            .filter((event) => event?.type === 'steer_unapplied')
+            .map((event) => event.itemId)
+            .filter((itemId) => typeof itemId === 'string' && itemId.length > 0),
+    );
+
+    return (items || []).flatMap((item) => {
+        if (item?.status !== 'delivery_uncertain') return [item];
+        const deliveryKind = item.deliveryKind === 'steer' ? 'steer' : 'dispatch';
+        const deliveryRunId = typeof item.deliveryRunId === 'string'
+            ? item.deliveryRunId
+            : (item.runId || item.id);
+        const observed = deliveryKind === 'steer'
+            ? recordedQueueItemIds.has(item.id) || appliedSteerItemIds.has(item.id)
+            : recordedRunIds.has(deliveryRunId) || acceptedActiveRunIds.has(deliveryRunId);
+        if (observed) return [];
+        if (deliveryKind === 'steer' && unappliedSteerItemIds.has(item.id)) {
+            const {
+                deliveryKind: _kind,
+                deliveryRunId: _runId,
+                ...queuedItem
+            } = item;
+            return [{ ...queuedItem, status: 'queued' }];
+        }
+
+        // Reserving an active run happens before the gateway finishes input
+        // preflight and transcript acceptance. Likewise, a steer can wait in
+        // the active mailbox before a model boundary. Keep either delivery
+        // uncertain until an explicit event or durable message proves it was
+        // accepted/applied.
+        if (activeRunId === deliveryRunId) return [item];
+        if (evidence.complete !== true) return [item];
+
+        const {
+            deliveryKind: _kind,
+            deliveryRunId: _runId,
+            ...queuedItem
+        } = item;
+        return [{ ...queuedItem, status: 'queued' }];
+    });
+}
+
+export function hydrateQueuedInputOptions(options = {}) {
+    if (!Array.isArray(options.images)) return options;
+    return {
+        ...options,
+        images: options.images.map((image) => {
+            if (!image || typeof image !== 'object' || typeof image.data === 'string') return image;
+            if (typeof image.path !== 'string' || !image.path) return image;
+            try {
+                const mimeType = String(image.mimeType || 'image/png');
+                const data = fs.readFileSync(image.path).toString('base64');
+                return { ...image, data: `data:${mimeType};base64,${data}` };
+            } catch (error) {
+                console.warn('[pilotdeck-bridge] failed to restore queued image:', image.path, error?.message || error);
+                return image;
+            }
+        }),
+    };
+}
+
+function persistQueueState(state, strict = false) {
+    if (state.deleted || state.deleting) return;
+    const filePath = queueSidecarPath(state);
+    if (!filePath) return;
+    let tempPath;
+    try {
+        if (state.inputQueue.length === 0 && !state.lastAcceptedModelSelection && !state.acceptedInputIds?.size) {
+            fs.rmSync(filePath, { force: true });
+            return;
+        }
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        tempPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+        fs.writeFileSync(tempPath, JSON.stringify({
+            version: 2,
+            lastAcceptedModelSelection: state.lastAcceptedModelSelection,
+            acceptedInputIds: [...(state.acceptedInputIds || [])],
+            revision: state.queueRevision,
+            paused: state.queuePaused,
+            pauseReason: state.queuePauseReason,
+            items: state.inputQueue.map(serializeQueuedInputForStorage),
+        }, null, 2), { mode: 0o600 });
+        fs.renameSync(tempPath, filePath);
+        tempPath = undefined;
+    } catch (error) {
+        console.warn('[pilotdeck-bridge] failed to persist queued inputs:', error?.message || error);
+        if (strict) throw error;
+    } finally {
+        if (tempPath) { try { fs.rmSync(tempPath, {force: true}); } catch { /* Preserve the write error. */ } }
+    }
+}
+
+function publicQueueItem(item) {
+    const uploadedAttachmentCount = Array.isArray(item.options?.uploadedAttachments)
+        ? item.options.uploadedAttachments.reduce((count, upload) => (
+            count + (Array.isArray(upload?.attachmentIds) ? upload.attachmentIds.length : 0)
+        ), 0)
+        : 0;
+    return {
+        id: item.id,
+        displayText: item.displayText,
+        createdAt: item.createdAt,
+        status: item.status,
+        attachmentCount: [
+            ...(Array.isArray(item.options?.images) ? item.options.images : []),
+            ...(Array.isArray(item.options?.attachments) ? item.options.attachments : []),
+        ].length + uploadedAttachmentCount,
+    };
+}
+
+function inputQueueSnapshot(state) {
+    return {
+        type: 'input-queue-state',
+        sessionId: state.sessionKey,
+        revision: state.queueRevision,
+        paused: state.queuePaused && state.inputQueue.length > 0,
+        ...(state.queuePauseReason ? { pauseReason: state.queuePauseReason } : {}),
+        ...(state.active && state.runId ? { activeRunId: state.runId } : {}),
+        items: state.inputQueue.map(publicQueueItem),
+    };
+}
+
+function emitInputQueueState(state, writer) {
+    const snapshot = inputQueueSnapshot(state);
+    if (writer?.send) writer.send(snapshot);
+    else sessionInputNotificationSink?.(state.sessionKey, snapshot);
+    return snapshot;
+}
+
+function mutateInputQueue(state, writer, strict = false) {
+    state.queueRevision += 1;
+    if (state.inputQueue.length === 0) {
+        state.queuePaused = false;
+        state.queuePauseReason = undefined;
+    }
+    persistQueueState(state, strict);
+    return emitInputQueueState(state, writer);
+}
 
 function isPilotDeckSessionKey(value) {
     if (typeof value !== 'string' || !value.trim()) return false;
@@ -282,7 +585,53 @@ function newSessionKey() {
     return `web${sep}s_${randomUUID()}`;
 }
 
+export function beginProjectDeletion(projectKey) { return beginDeletion(projectKey); }
+export function beginSessionDeletion(projectKey, sessionKey) { return beginDeletion(projectKey, sessionKey); }
+
+function beginDeletion(projectKey, sessionKey) {
+    const key = path.resolve(projectKey);
+    const scope = sessionKey ? JSON.stringify([key, sessionKey]) : key;
+    const blocked = sessionKey ? deletingSessions : deletingProjects;
+    if (deletingProjects.has(key) || blocked.has(scope)) throw new Error('Deletion is already in progress.');
+    blocked.add(scope);
+    const states = [...sessionState.values()].filter(state => path.resolve(state.projectKey || GENERAL_HOME) === key && (!sessionKey || state.sessionKey === sessionKey));
+    for (const state of states) state.deleting = true;
+    return (deleted) => {
+        for (const state of states) {
+            state.deleting = false;
+            if (deleted) {
+                state.deleted = true;
+                state.inputQueue = [];
+                sessionState.delete(state.sessionKey);
+            }
+        }
+        blocked.delete(scope);
+    };
+}
+
+/** The queue sidecar also retains the last accepted send after the queue drains. */
+export function getAcceptedModelSelection(projectKey, sessionKey) {
+    const state = ensureSessionState(sessionKey, projectKey, 'web');
+    return state.lastAcceptedModelSelection?.selection ?? null;
+}
+
+function captureAcceptedModel(state, selection, requestId) {
+    if (!selection || !['auto', 'model'].includes(selection.mode)) return;
+    state.lastAcceptedModelSelection = {selection: {...selection}, requestId, acceptedAt: new Date().toISOString()};
+}
+
+export function recordAcceptedModelSelection(projectKey, sessionKey, selection, requestId) {
+    const state = ensureSessionState(sessionKey, projectKey, 'web');
+    const previous = state.lastAcceptedModelSelection;
+    if (selection === null) state.lastAcceptedModelSelection = undefined;
+    else captureAcceptedModel(state, selection, requestId);
+    try { persistQueueState(state, true); }
+    catch (error) { state.lastAcceptedModelSelection = previous; throw error; }
+}
+
 function ensureSessionState(sessionKey, projectKey, channelKey) {
+    const resolvedProject = path.resolve(projectKey || GENERAL_HOME);
+    if (deletingProjects.has(resolvedProject) || deletingSessions.has(JSON.stringify([resolvedProject, sessionKey]))) throw new Error('Project or session is being deleted.');
     let state = sessionState.get(sessionKey);
     if (!state) {
         state = {
@@ -293,19 +642,112 @@ function ensureSessionState(sessionKey, projectKey, channelKey) {
             active: false,
             tokenBudget: null,
             hasVisibleFailureStatus: false,
+            inputQueue: [],
+            acceptedInputIds: new Set(),
+            queuePaused: false,
+            queuePauseReason: undefined,
+            queueRevision: 0,
+            queueLoaded: false,
+            queueDispatching: false,
+            queueDispatchCheckPromise: null,
+            activityRevision: 0,
+            activitySnapshotSequence: 0,
+            pendingGatewayRunId: undefined,
         };
         sessionState.set(sessionKey, state);
     } else {
-        state.projectKey = projectKey;
+        if (projectKey && state.projectKey !== projectKey && state.inputQueue.length === 0) {
+            state.queueLoaded = false;
+            state.acceptedInputIds = new Set();
+            state.lastAcceptedModelSelection = undefined;
+            state.projectKey = projectKey;
+        }
         state.channelKey = channelKey;
     }
+    loadQueueState(state);
     return state;
 }
 
 function clearActiveRunIfCurrent(state, runId) {
     if (!state || state.runId !== runId) return;
-    state.active = false;
-    state.runId = undefined;
+    setLocalActiveRun(state, undefined);
+}
+
+export function setLocalActiveRun(state, activeRunId) {
+    if (!state) return false;
+    const normalizedRunId = typeof activeRunId === 'string' && activeRunId
+        ? activeRunId
+        : undefined;
+    const nextActive = Boolean(normalizedRunId);
+    const activeChanged = state.active !== nextActive || state.runId !== normalizedRunId;
+    const pendingChanged = !nextActive && Boolean(state.pendingGatewayRunId);
+    if (!activeChanged && !pendingChanged) return false;
+    state.active = nextActive;
+    state.runId = normalizedRunId;
+    if (pendingChanged) state.pendingGatewayRunId = undefined;
+    state.activityRevision = (Number.isSafeInteger(state.activityRevision) ? state.activityRevision : 0) + 1;
+    return activeChanged;
+}
+
+function setPendingGatewayRun(state, runId) {
+    if (!state) return false;
+    const normalizedRunId = typeof runId === 'string' && runId ? runId : undefined;
+    if (state.pendingGatewayRunId === normalizedRunId) return false;
+    state.pendingGatewayRunId = normalizedRunId;
+    state.activityRevision = (Number.isSafeInteger(state.activityRevision) ? state.activityRevision : 0) + 1;
+    return true;
+}
+
+export function beginActivitySnapshotRead(state) {
+    const sequence = (Number.isSafeInteger(state?.activitySnapshotSequence)
+        ? state.activitySnapshotSequence
+        : 0) + 1;
+    state.activitySnapshotSequence = sequence;
+    return {
+        sequence,
+        activityRevision: Number.isSafeInteger(state.activityRevision) ? state.activityRevision : 0,
+    };
+}
+
+export function syncLocalActiveRunFromSnapshot(state, snapshot, guard, { emit = true } = {}) {
+    if (!state || !snapshot || typeof snapshot.active !== 'boolean') {
+        return { applied: false, changed: false, reason: 'invalid_snapshot' };
+    }
+    if (guard) {
+        if (state.activitySnapshotSequence !== guard.sequence) {
+            return { applied: false, changed: false, reason: 'stale_request' };
+        }
+        const currentRevision = Number.isSafeInteger(state.activityRevision) ? state.activityRevision : 0;
+        if (currentRevision !== guard.activityRevision) {
+            return { applied: false, changed: false, reason: 'local_state_changed' };
+        }
+    }
+    if (
+        state.pendingGatewayRunId
+        && (!snapshot.active || snapshot.runId !== state.pendingGatewayRunId)
+    ) {
+        return { applied: false, changed: false, reason: 'pending_local_run' };
+    }
+    if (state.pendingGatewayRunId && snapshot.runId === state.pendingGatewayRunId) {
+        setPendingGatewayRun(state, undefined);
+    }
+    const activeRunId = snapshot.active && typeof snapshot.runId === 'string'
+        ? snapshot.runId
+        : undefined;
+    const changed = setLocalActiveRun(state, activeRunId);
+    if (changed && emit) emitInputQueueState(state);
+    return { applied: true, changed };
+}
+
+function isActivitySnapshotGuardCurrent(state, snapshot, guard) {
+    if (!state || !snapshot || !guard) return false;
+    const currentRevision = Number.isSafeInteger(state.activityRevision) ? state.activityRevision : 0;
+    if (
+        state.activitySnapshotSequence !== guard.sequence
+        || currentRevision !== guard.activityRevision
+    ) return false;
+    return !state.pendingGatewayRunId
+        || (snapshot.active && snapshot.runId === state.pendingGatewayRunId);
 }
 
 export function getSessionTokenBudget(sessionKey) {
@@ -314,6 +756,46 @@ export function getSessionTokenBudget(sessionKey) {
         used: 0,
         total: 0,
         unknown: true,
+    };
+}
+
+function finitePositiveNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function contextBudgetState(ratio) {
+    if (!Number.isFinite(ratio)) return 'unknown';
+    if (ratio >= 0.95) return 'blocking';
+    if (ratio >= 0.8) return 'warning';
+    return 'ok';
+}
+
+function tokenBudgetFromCompact(previousBudget, detail) {
+    const postTokens = finitePositiveNumber(detail?.postTokens);
+    if (!postTokens) return null;
+    const used = Math.ceil(postTokens);
+    const total = finitePositiveNumber(previousBudget?.total) ?? finitePositiveNumber(detail?.total);
+    const effectiveTotal = finitePositiveNumber(previousBudget?.effectiveTotal)
+        ?? finitePositiveNumber(detail?.effectiveTotal)
+        ?? total;
+    if (!total || !effectiveTotal) return null;
+    const reservedOutputTokens = finitePositiveNumber(previousBudget?.reservedOutputTokens)
+        ?? finitePositiveNumber(detail?.reservedOutputTokens)
+        ?? 0;
+    const ratio = used / effectiveTotal;
+    return {
+        used,
+        displayUsed: used,
+        budgetUsed: used,
+        total,
+        effectiveTotal,
+        reservedOutputTokens,
+        ratio,
+        state: contextBudgetState(ratio),
+        source: 'compact',
+        compacted: true,
+        ...(finitePositiveNumber(detail?.preTokens) ? { preCompactUsed: finitePositiveNumber(detail.preTokens) } : {}),
+        ...(finitePositiveNumber(detail?.messagesSummarized) ? { messagesSummarized: finitePositiveNumber(detail.messagesSummarized) } : {}),
     };
 }
 
@@ -361,7 +843,7 @@ function uiImagesToAttachments(images) {
     return out.length > 0 ? out : undefined;
 }
 
-function uiFilesToAttachments(files) {
+export function uiFilesToAttachments(files) {
     if (!Array.isArray(files) || files.length === 0) return undefined;
     const out = [];
     for (const file of files) {
@@ -375,6 +857,7 @@ function uiFilesToAttachments(files) {
             path: filePath,
             mimeType: typeof file.mimeType === 'string' ? file.mimeType : undefined,
             ...(typeof file.size === 'number' ? { bytes: file.size } : {}),
+            metadata: { channelKey: 'web' },
         });
     }
     return out.length > 0 ? out : undefined;
@@ -383,7 +866,7 @@ function uiFilesToAttachments(files) {
 function normalizePermissionMode(value) {
     if (value === undefined || value === null || value === '') return undefined;
     if (value === 'default' || value === 'plan' || value === 'bypassPermissions') return value;
-    return 'default';
+    return undefined;
 }
 
 function normalizeRunMode(value) {
@@ -392,15 +875,12 @@ function normalizeRunMode(value) {
     return 'agent';
 }
 
-function resolvePermissionMode(options) {
+export function resolvePermissionMode(options, readPersisted = readPermissionSettings) {
     const explicit = normalizePermissionMode(options?.permissionMode || options?.mode);
-    // A literal "default" from the chat composer is the implicit
-    // no-special-mode position of the per-turn picker, not a real
-    // per-turn override. Let the user-level skipPermissions toggle
-    // win over it. Genuine non-default picks (plan / bypassPermissions)
-    // still take precedence — they're a deliberate per-turn decision.
-    if (explicit && explicit !== 'default') return explicit;
-    const persisted = readPermissionSettings();
+    // The composer sends a snapshot of the global preference (or a plan
+    // override). Later preference changes must not alter an already submitted turn.
+    if (explicit) return explicit;
+    const persisted = readPersisted();
     if (persisted.skipPermissions === true) {
         return 'bypassPermissions';
     }
@@ -416,8 +896,37 @@ function resolvePermissionMode(options) {
  * @returns {object[]} NormalizedMessage frames.
  */
 export function gatewayEventToFrames(event, sessionId, provider) {
-    const base = { sessionId, provider, ...(event.runId ? { runId: event.runId } : {}) };
+    const base = { sessionId, provider, ...(event.runId ? { runId: event.runId } : {}), ...(event.timeline ? { timeline: event.timeline, streamState: event.streamState } : {}), ...(event.streamBoundary ? { streamBoundary: event.streamBoundary } : {}) };
     switch (event.type) {
+        case 'input_accepted':
+            return event.modelSelection ? [{ type: 'model-selection-saved', ...base, selection: { ...event.modelSelection } }] : [];
+        case 'steer_unapplied':
+            return [];
+        case 'steer_applied': {
+            const text = typeof event.displayText === 'string'
+                ? event.displayText
+                : (event.message?.content || [])
+                    .filter((block) => block?.type === 'text')
+                    .map((block) => block.text)
+                    .join('\n')
+                    .trim();
+            return [
+                createNormalizedMessage({
+                    ...base,
+                    kind: 'text',
+                    role: 'user',
+                    content: text,
+                    queueItemId: event.itemId,
+                    isSteer: true,
+                    ...(Array.isArray(event.images) ? {
+                        images: event.images
+                            .map((image) => typeof image === 'string' ? image : image?.data)
+                            .filter((image) => typeof image === 'string' && image.length > 0),
+                    } : {}),
+                    ...(Array.isArray(event.attachments) ? { attachments: event.attachments } : {}),
+                }),
+            ];
+        }
         case 'turn_started':
             return [
                 createNormalizedMessage({
@@ -426,6 +935,15 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     text: 'started',
                 }),
             ];
+        case 'model_selection_changed':
+            return [{
+                type: 'model-selection-changed',
+                sessionId: base.sessionId,
+                runId: event.runId,
+                modelProvider: event.provider,
+                model: event.model,
+                source: event.source,
+            }];
         case 'model_request_started':
             return [
                 createNormalizedMessage({
@@ -436,12 +954,21 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     provider: event.provider,
                 }),
             ];
+        case 'assistant_stream_end':
+            return [createNormalizedMessage({ ...base, kind: 'stream_end' })];
+        case 'assistant_block':
+            return [createNormalizedMessage({ ...base, kind: event.kind === 'text' ? 'text' : 'thinking',
+                role: 'assistant', blockId: event.blockId, content: event.text, isFinal: true,
+                ...(event.model ? { model: event.model } : {}),
+            })];
         case 'assistant_text_delta':
             return [
                 createNormalizedMessage({
                     ...base,
                     kind: 'stream_delta',
                     content: event.text,
+                    ...(event.blockId ? { blockId: event.blockId } : {}),
+                    ...(event.model ? { model: event.model } : {}),
                 }),
             ];
         case 'assistant_thinking_delta':
@@ -450,6 +977,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     ...base,
                     kind: 'thinking',
                     content: event.text,
+                    ...(event.blockId ? { blockId: event.blockId } : {}),
                 }),
             ];
         case 'file_artifacts':
@@ -511,12 +1039,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                               planSummary: event.data.planSummary,
                           }
                         : {}),
-                    ...(event.toolName === 'ask_user_question' && event.data
-                        ? { toolUseResult: event.data }
-                        : {}),
-                    ...(isSearchToolName(event.toolName) && event.data
-                        ? { toolUseResult: event.data }
-                        : {}),
+                    ...toolPresentationFields(event.toolName, event.data),
                 }),
             ];
         }
@@ -618,10 +1141,12 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                 createNormalizedMessage({
                     ...base,
                     kind: 'complete',
+                    ...(event.startedAt && event.completedAt ? { turnTiming: { startedAt: event.startedAt, completedAt: event.completedAt, finishReason: event.finishReason } } : {}),
                     exitCode: 0,
                     success: true,
                     finishReason: event.finishReason,
                     usage: event.usage,
+                    turns: event.turns,
                 }),
             ];
         case 'context_budget':
@@ -647,6 +1172,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                 createNormalizedMessage({
                     ...base,
                     kind: 'error',
+                    terminal: isTerminalParentError(event.code),
                     content: event.message,
                     code: event.code,
                     recoverable: event.recoverable,
@@ -654,12 +1180,40 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                 }),
             ];
         case 'agent_status': {
+            if (event.event === 'cron_input' && typeof event.detail?.message === 'string') {
+                return [createNormalizedMessage({ ...base, id: `cron-input:${event.runId}`, turnId: event.runId, kind: 'text', role: 'user',
+                    content: event.detail.message, isFinal: true })];
+            }
+            if (event.event === 'cron_result' && typeof event.detail?.message === 'string' && typeof event.detail?.runId === 'string') {
+                const resultId = `cron-result:${event.detail.runId}`;
+                return [createNormalizedMessage({ ...base, id: resultId, turnId: resultId, runId: resultId,
+                    kind: 'text', role: 'assistant', content: event.detail.message, isFinal: true })];
+            }
+            if (event.event === 'file_input_progress') {
+                const detail = event.detail || {};
+                return [createNormalizedMessage({ ...base, kind: 'agent_activity',
+                    id: detail.activityId, activityId: detail.activityId, phase: 'file_input', state: detail.state,
+                    toolId: detail.toolCallId, toolName: detail.toolName,
+                    fileInputProgress: { receivedBytes: detail.receivedBytes, filePath: detail.filePath },
+                    ...(detail.subagentId ? { subagentId: detail.subagentId, isSubagentDetail: true } : {}),
+                })];
+            }
             const subagentFrames = createSubagentStatusFrames(event, base);
             if (subagentFrames && subagentFrames.length > 0) return subagentFrames;
 
             const detail = event.detail || {};
+            if (event.event === 'model_images_omitted' && detail.visible !== false) {
+                return [createNormalizedMessage({
+                    ...base,
+                    ...(event.runId ? { id: `model-images-omitted:${event.runId}` } : {}),
+                    kind: 'agent_notice',
+                    content: detail.message,
+                    contentI18n: detail.messageI18n,
+                })];
+            }
             if (event.event === 'compact_started') {
                 const compactProgress = {
+                    compaction_id: detail.compactionId,
                     level: detail.level || 1,
                     stage: detail.stage || 'compacting',
                     label: detail.label || detail.stage || 'Compacting',
@@ -679,16 +1233,27 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                 ];
             }
             if (event.event === 'compact_completed') {
+                const compactionId = typeof detail.compactionId === 'string' && detail.compactionId.trim()
+                    ? detail.compactionId.trim()
+                    : null;
+                const compactBoundaryId = compactionId
+                    ? `compact_boundary:${sessionId}:${event.runId || 'unknown-run'}:${compactionId}`
+                    : undefined;
                 return [
                     createNormalizedMessage({
                         ...base,
+                        ...(compactBoundaryId ? { id: compactBoundaryId } : {}),
                         kind: 'compact_boundary',
+                        compactionId: compactionId || undefined,
                         trigger: detail.trigger || 'auto',
                         preTokens: detail.preTokens,
+                        postTokens: detail.postTokens,
+                        messagesSummarized: detail.messagesSummarized,
                         compactLevel: detail.level,
                         compactStage: detail.stage,
                         compactStageLabel: detail.stageLabel || detail.stage,
                         compactMetadata: detail,
+                        ...(detail.tokenBudget ? { tokenBudget: detail.tokenBudget } : {}),
                     }),
                 ];
             }
@@ -721,6 +1286,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     createNormalizedMessage({
                         ...base,
                         kind: 'error',
+                        terminal: isTerminalParentError(event.event),
                         content: detail.message || 'The model returned empty content repeatedly, so this turn has stopped. Try again later or increase max output tokens.',
                         contentI18n: detail.messageI18n,
                         code: event.event,
@@ -735,6 +1301,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     createNormalizedMessage({
                         ...base,
                         kind: 'error',
+                        terminal: isTerminalParentError(event.event),
                         content: detail.message || 'Reached the maximum number of turns, so this turn has stopped. Increase maxTurns or split the task into smaller steps and try again.',
                         contentI18n: detail.messageI18n,
                         code: event.event,
@@ -749,6 +1316,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     createNormalizedMessage({
                         ...base,
                         kind: 'error',
+                        terminal: isTerminalParentError(event.event),
                         content: detail.message || 'Agent execution stopped before producing a complete response. Please retry or adjust the task.',
                         contentI18n: detail.messageI18n,
                         code: event.event,
@@ -808,7 +1376,7 @@ function createSubagentStatusFrames(event, base) {
     const durationMs = Number.isFinite(reportedDurationMs) && reportedDurationMs >= 0
         ? reportedDurationMs
         : Math.max(0, nowMs - startedAtMs);
-    const isDone = status === 'completed' || status === 'failed';
+    const isDone = status === 'completed' || status === 'failed' || status === 'cancelled';
     const title = formatSubagentActivityTitle(subagentType, status);
     const activityDetail = formatSubagentActivityDetail(event.event, detail, status);
     const activity = createNormalizedMessage({
@@ -816,6 +1384,7 @@ function createSubagentStatusFrames(event, base) {
         id: `subagent_activity_${sanitizeMessageId(base.sessionId)}_${sanitizeMessageId(subagentId)}`,
         kind: 'agent_activity',
         activityId: `subagent:${subagentId}`,
+        parentRunId: base.runId,
         runId: `subagent:${subagentId}`,
         phase: 'subagent',
         state: status,
@@ -865,6 +1434,12 @@ function createSubagentStatusFrames(event, base) {
     return frames;
 }
 
+function toolPresentationFields(toolName, data) {
+    return data && (isSearchToolName(toolName) || ['ask_user_question', 'AskUserQuestion', 'generate_image', 'edit_image', 'save_generated_image', 'generate_video', 'save_generated_video'].includes(toolName))
+        ? { toolUseResult: data }
+        : {};
+}
+
 function createSubagentDetailFrames(event, base, detail) {
     const subagentId = String(detail.subagentId || '');
     if (!subagentId) return null;
@@ -874,9 +1449,23 @@ function createSubagentDetailFrames(event, base, detail) {
         sessionId: base.sessionId,
         subagentId,
         isSubagentDetail: true,
+        ...(detail.blockId ? { blockId: detail.blockId } : {}),
     };
 
     switch (event?.event) {
+        case 'subagent_compact_started':
+        case 'subagent_compact_completed':
+            return [createNormalizedMessage({ ...detailBase, kind: 'compact_boundary',
+                compactionId: detail.compactionId,
+                compactState: event.event === 'subagent_compact_started' ? 'running' : detail.status === 'failed' ? 'failed' : 'completed',
+                trigger: detail.trigger, preTokens: detail.preTokens, postTokens: detail.postTokens,
+                messagesSummarized: detail.messagesSummarized,
+            })];
+        case 'subagent_stream_end':
+            return [createNormalizedMessage({ ...detailBase, kind: 'stream_end' })];
+        case 'subagent_assistant_block':
+            return [createNormalizedMessage({ ...detailBase, kind: detail.kind, content: detail.text,
+                role: 'assistant', isFinal: true, streamState: 'closed' })];
         case 'subagent_text_delta':
             return [createNormalizedMessage({
                 ...detailBase,
@@ -912,12 +1501,13 @@ function createSubagentDetailFrames(event, base, detail) {
                 content: detail.content || detail.preview || '',
                 isError: detail.ok === false,
                 ...(detail.errorCode ? { errorCode: detail.errorCode } : {}),
+                ...toolPresentationFields(detail.toolName, detail.data),
             })];
         }
         case 'subagent_model_error':
             return [createNormalizedMessage({
                 ...detailBase,
-                id: `subagent_detail_error_${sanitizeMessageId(detailSessionId)}_${Date.now()}`,
+                id: `subagent_detail_error_${sanitizeMessageId(detailSessionId)}_${detail.errorId || randomUUID()}`,
                 kind: 'error',
                 content: detail.message || detail.error || 'Subagent model error',
             })];
@@ -931,6 +1521,9 @@ function formatSubagentActivityDetail(eventName, detail, status) {
     const rawStatus = String(detail?.status || '');
     if (status === 'failed') {
         return '执行失败';
+    }
+    if (status === 'cancelled') {
+        return '已停止';
     }
     if (status === 'completed') {
         return '已完成';
@@ -954,11 +1547,15 @@ function formatSubagentActivityTitle(subagentType, status) {
     if (status === 'failed') {
         return `Subagent ${subagentType} failed`;
     }
+    if (status === 'cancelled') {
+        return `Subagent ${subagentType} stopped`;
+    }
     return `Subagent ${subagentType} running`;
 }
 
 function normalizeSubagentStatus(eventName, detail) {
     if (eventName === 'subagent_completed') {
+        if (detail.aborted === true) return 'cancelled';
         return detail.success === false ? 'failed' : 'completed';
     }
     return 'running';
@@ -992,8 +1589,8 @@ function createBridgeFailureStatusEvent({ event, message, userHint, scope = 'tur
     };
 }
 
-function sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider) {
-    for (const frame of gatewayEventToFrames(statusEvent, sessionKey, provider)) {
+function sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider, runId) {
+    for (const frame of gatewayEventToFrames({ ...statusEvent, runId }, sessionKey, provider)) {
         writer.send(frame);
     }
 }
@@ -1021,14 +1618,26 @@ function sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider) {
  * @param {object} options Legacy options blob from the WS frame.
  * @param {{send: (msg: object) => void}} writer Existing writer.
  * @param {string} provider Provider hint (kept for legacy frame branding).
+ * @param {{onInputAccepted?: (input: {sessionKey: string, runId: string}) => void | Promise<void>, fromQueue?: boolean, getGateway?: () => Promise<object>}} hooks
  */
 export async function runChatViaGateway(
     command,
     options = {},
     writer,
     provider = 'pilotdeck',
+    hooks = {},
 ) {
+    // HTTP handlers carry authenticated attribution in ALS; queued WebSocket
+    // messages carry their own snapshot. Never mix a queued sender with the
+    // request that happened to trigger dispatch, and only serialize wire fields.
+    const sourceContext = options.requestContext ?? currentRequestContext();
+    const requestContext = Object.fromEntries(
+        ['userId', 'deviceId', 'clientVersion', 'parentRequestId']
+            .filter(key => sourceContext[key] !== undefined)
+            .map(key => [key, sourceContext[key]]),
+    );
     const projectKey = options.projectPath || options.cwd || GENERAL_HOME;
+    const isGeneralConversation = path.resolve(projectKey) === path.resolve(GENERAL_HOME);
     const channelKey = 'web';
 
     const incoming = options.sessionId || options.sessionKey;
@@ -1037,7 +1646,7 @@ export async function runChatViaGateway(
 
     const state = ensureSessionState(sessionKey, projectKey, channelKey);
     const staleRunId = state.active ? state.runId : undefined;
-
+    const runId = resolveTurnRunId(options?.runId);
 
     if (isNewSession) {
         writer.send(
@@ -1047,14 +1656,17 @@ export async function runChatViaGateway(
                 kind: 'session_created',
                 newSessionId: sessionKey,
                 sessionKey,
+                projectKey,
+                runId,
             }),
         );
     }
 
-    const runId = randomUUID();
-    state.runId = runId;
-    state.active = true;
-    state.hasVisibleFailureStatus = false;
+    if (!staleRunId) {
+        setLocalActiveRun(state, runId);
+        setPendingGatewayRun(state, runId);
+        state.hasVisibleFailureStatus = false;
+    }
 
     const attachments = [
         ...(uiImagesToAttachments(options?.images) || []),
@@ -1066,39 +1678,35 @@ export async function runChatViaGateway(
     console.log(`[pilotdeck-bridge] submitTurn runMode=${runMode} mode=${resolvedMode} (options.permissionMode=${options?.permissionMode}, options.mode=${options?.mode})`);
 
     let gw = null;
+    let inputAccepted = false;
+    let sawTurnCompleted = false;
+    let sawGatewayError = false;
+    let turnFinishReason = null;
     try {
-        gw = await ensureGateway();
+        gw = await (hooks.getGateway ? hooks.getGateway() : ensureGateway());
+        if (state.deleted || state.deleting) throw new Error('Project is being deleted.');
 
         if (staleRunId) {
-            const abortReason = options?.forceStart === true
-                ? 'user:force_start_next_turn'
-                : 'system:stale_turn';
-            const abortAction = options?.forceStart === true ? 'force-start aborting' : 'aborting stale';
-            console.log(
-                `[pilotdeck-bridge] ${abortAction} turn ${staleRunId} for ${sessionKey} before submit`,
-            );
-            try {
-                await gw.abortTurn({ sessionKey, runId: staleRunId, reason: abortReason });
-            } catch (err) {
-                if (options?.forceStart === true) {
-                    const message = 'Could not stop the current turn before sending the queued message. Please wait for the current turn to finish or try stopping it again.';
-                    console.warn('[pilotdeck-bridge] force-start abort failed:', err?.message || err);
-                    writer.send(
-                        createNormalizedMessage({
-                            provider,
-                            sessionId: sessionKey,
-                            kind: 'error',
-                            code: 'force_start_abort_failed',
-                            content: message,
-                            userHint: message,
-                        }),
-                    );
-                    clearActiveRunIfCurrent(state, staleRunId);
-                    return;
-                }
-                console.warn('[pilotdeck-bridge] stale abort failed (continuing):', err?.message || err);
-            }
+            const message = 'This session already has an active turn. Queue the message or stop the current response first.';
+            writer.send(createNormalizedMessage({
+                provider,
+                sessionId: sessionKey,
+                kind: 'error',
+                code: 'session_busy',
+                terminal: false,
+                content: message,
+                userHint: message,
+            }));
+            return { sessionKey, runId, inputAccepted, sawTurnCompleted, sawGatewayError: true };
         }
+
+        // Resolve preflight resources after announcing the session and inside
+        // the terminal-error boundary, so a workspace failure cannot leave a
+        // new conversation permanently waiting for input acceptance.
+        // General always executes in its managed workspace, ignoring browser cwd.
+        const workspaceCwd = isGeneralConversation
+            ? await ensureGeneralWorkspaceDirectory(process.env)
+            : options.workspaceCwd;
 
         const stream = gw.submitTurn({
             sessionKey,
@@ -1108,15 +1716,34 @@ export async function runChatViaGateway(
             runMode,
             mode: resolvedMode,
             runId,
-            ...(options?.thinking ? { thinking: options.thinking } : {}),
+            ...(Array.isArray(options?.uploadedAttachments) ? { uploadedAttachments: options.uploadedAttachments } : {}),
+            ...(Object.keys(requestContext).length > 0 ? { requestContext } : {}),
+            ...(options?.modelOverride ? { modelOverride: options.modelOverride } : {}),
+            ...(options?.modelSelection ? { modelSelection: options.modelSelection } : {}),
             ...(basePermissionMode ? { basePermissionMode } : {}),
             ...(attachments.length > 0 ? { attachments } : {}),
-            ...(options.workspaceCwd ? { workspaceCwd: options.workspaceCwd } : {}),
+            ...(workspaceCwd ? { workspaceCwd } : {}),
+            ...(Array.isArray(options?.syntheticMessages) ? { syntheticMessages: options.syntheticMessages } : {}),
         });
 
-        let sawTurnCompleted = false;
-        let sawGatewayError = false;
         for await (const event of stream) {
+            if (event && event.type === 'input_accepted') {
+                inputAccepted = true;
+                writer.send({ type: 'session-input-accepted', sessionId: sessionKey, runId });
+                // Queue acceptance already recorded this choice; execution must
+                // never replace a newer accepted message's model preference.
+                if (!hooks.fromQueue && options.modelSelection && !state.deleted && !state.deleting) {
+                    recordAcceptedModelSelection(projectKey, sessionKey, options.modelSelection, runId);
+                }
+                if (state.pendingGatewayRunId === runId) {
+                    setPendingGatewayRun(state, undefined);
+                }
+                try {
+                    await hooks.onInputAccepted?.({ sessionKey, runId });
+                } catch (error) {
+                    console.error('[pilotdeck-bridge] input accepted callback failed:', error);
+                }
+            }
             if (isVisibleFailureAgentStatus(event)) {
                 state.hasVisibleFailureStatus = true;
             }
@@ -1150,23 +1777,46 @@ export async function runChatViaGateway(
                     state: event.state,
                 };
             }
+            const compactTokenBudget = event && event.type === 'agent_status' && event.event === 'compact_completed'
+                ? tokenBudgetFromCompact(state.tokenBudget, event.detail)
+                : null;
+            let eventForFrames = compactTokenBudget
+                ? {
+                    ...event,
+                    detail: {
+                        ...(event.detail || {}),
+                        tokenBudget: compactTokenBudget,
+                    },
+                }
+                : event;
+            if (event?.type === 'steer_applied') eventForFrames = consumeQueuedSteer(state, eventForFrames);
+            if (event?.type === 'steer_unapplied') {
+                resetSteeringItemForRun(state, event.itemId, runId, writer);
+            }
+            if (compactTokenBudget) {
+                state.tokenBudget = compactTokenBudget;
+            }
             // Clear active flag as soon as we see turn_completed so that
             // a subsequent submitTurn from the user (who already sees the
             // input box) does NOT trigger the stale-abort path while we
             // wait for the async generator to fully close.
             if (event && event.type === 'turn_completed') {
                 sawTurnCompleted = true;
+                turnFinishReason = event.finishReason || null;
                 clearActiveRunIfCurrent(state, runId);
             }
-            const suppressDuplicateError = event?.type === 'error' && state.hasVisibleFailureStatus;
+            const suppressDuplicateError = eventForFrames?.type === 'error' && state.hasVisibleFailureStatus;
             if (!suppressDuplicateError) {
-                for (const frame of gatewayEventToFrames(event, sessionKey, provider)) {
+                for (const frame of gatewayEventToFrames(eventForFrames, sessionKey, provider)) {
                     writer.send(frame);
                 }
             }
         }
 
-        if (!sawTurnCompleted && !sawGatewayError) {
+        if (!sawTurnCompleted && sawGatewayError) {
+            turnFinishReason = 'gateway_error';
+        } else if (!sawTurnCompleted) {
+            turnFinishReason = 'gateway_stream_ended';
             const message = 'Gateway stream ended before turn_completed; no final assistant response was received.';
             const userHint = 'The model stream ended before PilotDeck received a final turn result. Please retry this message; if it repeats, check the gateway/model provider logs.';
             const statusEvent = createBridgeFailureStatusEvent({
@@ -1184,13 +1834,14 @@ export async function runChatViaGateway(
                 detail: statusEvent.detail,
             });
             state.hasVisibleFailureStatus = true;
-            sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider);
+            sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider, runId);
         }
     } catch (error) {
+        turnFinishReason = 'gateway_bridge_error';
         const rawMessage = error instanceof Error ? error.message : String(error);
         const gatewayUnavailable = !gw || isGatewayUnavailableError(error);
-        if (gatewayUnavailable) {
-            resetGatewayConnection();
+        if (gatewayUnavailable && gw) {
+            resetGatewayConnection(gw);
         }
         const message = gatewayUnavailable ? 'PilotDeck gateway is unavailable.' : rawMessage;
         const statusEvent = gatewayUnavailable
@@ -1224,10 +1875,502 @@ export async function runChatViaGateway(
             });
         }
         state.hasVisibleFailureStatus = true;
-        sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider);
+        sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider, runId);
     } finally {
+        if (state.pendingGatewayRunId === runId) {
+            setPendingGatewayRun(state, undefined);
+        }
         clearActiveRunIfCurrent(state, runId);
     }
+    let releasedSteeringItem = false;
+    for (const item of state.inputQueue) {
+        if (
+            item.status === 'steering'
+            && (!item.steerTargetRunId || item.steerTargetRunId === runId)
+        ) {
+            item.status = 'queued';
+            delete item.steerTargetRunId;
+            releasedSteeringItem = true;
+        }
+    }
+    if (releasedSteeringItem) mutateInputQueue(state, writer);
+    if (state.inputQueue.length > 0) {
+        const disposition = queuedInputDispositionAfterTurn(turnFinishReason, state.queuePaused);
+        if (disposition === 'dispatch') {
+            await dispatchNextQueuedInput(state, writer, provider);
+        } else if (disposition === 'pause') {
+            state.queuePaused = true;
+            state.queuePauseReason = turnFinishReason.startsWith('aborted')
+                ? 'user_stopped'
+                : 'previous_turn_failed';
+            mutateInputQueue(state, writer);
+        }
+    }
+    return { sessionKey, runId, inputAccepted, sawTurnCompleted, sawGatewayError };
+}
+
+export function queuedInputDispositionAfterTurn(finishReason, queuePaused) {
+    if (finishReason === 'completed') return queuePaused ? 'keep' : 'dispatch';
+    if (finishReason) return 'pause';
+    return 'keep';
+}
+
+export function queuedUserFrame(item, sessionKey, runId, provider) {
+    return createNormalizedMessage({
+        provider,
+        sessionId: sessionKey,
+        runId,
+        kind: 'text',
+        role: 'user',
+        content: item.displayText,
+        queueItemId: item.id,
+        images: (item.options?.images || []).map((image) => image?.data).filter(Boolean),
+        attachments: item.options?.displayAttachments ?? item.options?.attachments ?? [],
+    });
+}
+
+function consumeQueuedSteer(state, event, writer) {
+    const queuedItem = state.inputQueue.find(item => item.id === event.itemId);
+    if (!queuedItem) return event;
+    const options = hydrateQueuedInputOptions(queuedItem.options);
+    state.inputQueue = state.inputQueue.filter(item => item.id !== event.itemId);
+    mutateInputQueue(state, writer);
+    return { ...event, displayText: queuedItem.displayText, images: options.images,
+        attachments: options.displayAttachments ?? options.attachments };
+}
+
+async function dispatchNextQueuedInput(state, writer, provider = 'pilotdeck') {
+    if (state.deleted || state.deleting || state.active || state.queuePaused || state.queueDispatching) return false;
+    const item = state.inputQueue[0];
+    if (!item) return false;
+    if (item.status === 'delivery_uncertain') {
+        state.queuePaused = true;
+        state.queuePauseReason = 'restart_recovery';
+        mutateInputQueue(state, writer);
+        return false;
+    }
+    state.queueDispatching = true;
+    item.status = 'dispatching';
+    mutateInputQueue(state, writer);
+    const runId = resolveTurnRunId(item.runId || item.id);
+    const hydratedItem = { ...item, options: hydrateQueuedInputOptions(item.options) };
+    let accepted = false;
+    try {
+        const result = await runChatViaGateway(
+            hydratedItem.command,
+            {
+                ...(hydratedItem.options || {}),
+                sessionId: state.sessionKey,
+                sessionKey: state.sessionKey,
+                runId,
+            },
+            writer,
+            provider,
+            {
+                fromQueue: true,
+                onInputAccepted: async () => {
+                    accepted = true;
+                    state.inputQueue = state.inputQueue.filter((entry) => entry.id !== item.id);
+                    mutateInputQueue(state, writer);
+                    writer.send(queuedUserFrame(hydratedItem, state.sessionKey, runId, provider));
+                },
+            },
+        );
+        if (!accepted && !result?.inputAccepted) {
+            const current = state.inputQueue.find((entry) => entry.id === item.id);
+            if (current) current.status = 'failed';
+            state.queuePaused = true;
+            state.queuePauseReason = 'previous_turn_failed';
+            mutateInputQueue(state, writer);
+        }
+        return accepted || result?.inputAccepted === true;
+    } finally {
+        state.queueDispatching = false;
+        if (!state.active && !state.queuePaused && state.inputQueue.length > 0) {
+            void dispatchNextQueuedInput(state, writer, provider);
+        }
+    }
+}
+
+async function reconcileRecoveredQueueStateViaGateway(state, gateway, activeSnapshot, snapshotGuard) {
+    if (!state?.inputQueue.some((item) => item.status === 'delivery_uncertain')) {
+        return inputQueueSnapshot(state);
+    }
+    if (state.queueRecoveryPromise) return state.queueRecoveryPromise;
+
+    const pending = (async () => {
+        let messages = [];
+        let historyComplete = false;
+        try {
+            try {
+                const history = await gateway.readSessionMessages({
+                    sessionKey: state.sessionKey,
+                    projectKey: state.projectKey,
+                });
+                messages = Array.isArray(history?.messages) ? history.messages : [];
+                historyComplete = history?.nextCursor === undefined || history?.nextCursor === null;
+            } catch (error) {
+                console.warn('[pilotdeck-bridge] failed to read history while reconciling queued inputs:', error?.message || error);
+            }
+
+            const previousItems = state.inputQueue;
+            const snapshotIsCurrent = isActivitySnapshotGuardCurrent(state, activeSnapshot, snapshotGuard);
+            const nextItems = reconcileRecoveredQueueItems(previousItems, {
+                activeRunId: activeSnapshot?.active ? activeSnapshot.runId : undefined,
+                activeEvents: Array.isArray(activeSnapshot?.events) ? activeSnapshot.events : [],
+                messages,
+                // Positive evidence from an old snapshot is still safe, but
+                // absence is only conclusive while that snapshot remains the
+                // newest view of an otherwise unchanged local run.
+                complete: historyComplete && snapshotIsCurrent,
+            });
+            const itemsChanged = nextItems.length !== previousItems.length
+                || nextItems.some((item, index) => (
+                    item !== previousItems[index]
+                    || item.status !== previousItems[index]?.status
+                ));
+            state.inputQueue = nextItems;
+            if (itemsChanged) return mutateInputQueue(state);
+        } catch (error) {
+            console.warn('[pilotdeck-bridge] failed to reconcile recovered queued inputs:', error?.message || error);
+        }
+        return inputQueueSnapshot(state);
+    })().finally(() => {
+        if (state.queueRecoveryPromise === pending) state.queueRecoveryPromise = null;
+    });
+    state.queueRecoveryPromise = pending;
+    return pending;
+}
+
+export async function getInputQueueStateViaGateway(sessionId, options = {}) {
+    if (!isPilotDeckSessionKey(sessionId)) return null;
+    const existing = sessionState.get(sessionId);
+    const state = ensureSessionState(
+        sessionId,
+        resolveInputQueueProjectKey(existing, options),
+        'web',
+    );
+    if (state.inputQueue.some((item) => item.status === 'delivery_uncertain')) {
+        try {
+            const gw = await ensureGateway();
+            const snapshotGuard = beginActivitySnapshotRead(state);
+            const activeSnapshot = await gw.getActiveTurnSnapshot({
+                sessionKey: state.sessionKey,
+                includeEvents: true,
+            });
+            await reconcileRecoveredQueueStateViaGateway(state, gw, activeSnapshot, snapshotGuard);
+            syncLocalActiveRunFromSnapshot(state, activeSnapshot, snapshotGuard);
+        } catch (error) {
+            console.warn('[pilotdeck-bridge] failed to reconcile recovered queued inputs:', error?.message || error);
+        }
+    }
+    return inputQueueSnapshot(state);
+}
+
+export function resolveInputQueueProjectKey(existing, options = {}, fallback = GENERAL_HOME) {
+    return options.projectPath || options.cwd || existing?.projectKey || fallback;
+}
+
+export function scheduleQueuedDispatchAfterActivityCheck(
+    state,
+    writer,
+    provider,
+    {
+        getGateway = ensureGateway,
+        dispatch = dispatchNextQueuedInput,
+    } = {},
+) {
+    if (!state || state.queueDispatchCheckPromise) return;
+
+    let retryAfterNewerSnapshot = false;
+    const pending = (async () => {
+        try {
+            const gw = await getGateway();
+            const snapshotGuard = beginActivitySnapshotRead(state);
+            const activeSnapshot = await gw.getActiveTurnSnapshot({
+                sessionKey: state.sessionKey,
+                includeEvents: false,
+            });
+            const syncResult = syncLocalActiveRunFromSnapshot(state, activeSnapshot, snapshotGuard);
+            retryAfterNewerSnapshot = !syncResult.applied && syncResult.reason === 'stale_request';
+            if (retryAfterNewerSnapshot) return;
+            // A fresh connection may discover a turn owned by another client.
+            // Only then is the provisional send actually waiting in a queue.
+            if (state.active) {
+                let changed = false;
+                for (const item of state.inputQueue || []) {
+                    if (item.status === 'submitting') {
+                        item.status = 'queued';
+                        changed = true;
+                    }
+                }
+                if (changed) mutateInputQueue(state, writer);
+            }
+        } catch (error) {
+            console.warn('[pilotdeck-bridge] failed to verify activity before queued dispatch:', error?.message || error);
+        }
+
+        // If the snapshot was rejected because a local run started or ended,
+        // the local state is newer and authoritative for this decision.
+        if (!state.active && !state.queuePaused) {
+            void dispatch(state, writer, provider);
+        }
+    })().finally(() => {
+        if (state.queueDispatchCheckPromise === pending) {
+            state.queueDispatchCheckPromise = null;
+        }
+        if (retryAfterNewerSnapshot && !state.active && !state.queuePaused) {
+            scheduleQueuedDispatchAfterActivityCheck(state, writer, provider, { getGateway, dispatch });
+        }
+    });
+    state.queueDispatchCheckPromise = pending;
+}
+
+export async function enqueueInputViaGateway(sessionId, item, writer, provider = 'pilotdeck') {
+    if (!isPilotDeckSessionKey(sessionId)) {
+        return { ok: false, error: 'A concrete PilotDeck session is required.' };
+    }
+    const state = ensureSessionState(
+        sessionId,
+        item?.options?.projectPath || item?.options?.cwd || GENERAL_HOME,
+        'web',
+    );
+    if (!item || typeof item.id !== 'string' || typeof item.command !== 'string') {
+        return { ok: false, error: 'Invalid queued input.' };
+    }
+    if (state.acceptedInputIds.has(item.id) || state.inputQueue.some((entry) => entry.id === item.id)) {
+        return { ok: true, state: inputQueueSnapshot(state) };
+    }
+    if (state.inputQueue.length >= 20) {
+        return { ok: false, error: 'The message queue is full.' };
+    }
+    const submitting = !state.active && !state.queuePaused && !state.queueDispatching && state.inputQueue.length === 0;
+    const previousSelection = state.lastAcceptedModelSelection;
+    const previousRevision = state.queueRevision;
+    state.acceptedInputIds.add(item.id);
+    state.inputQueue.push({
+        id: item.id,
+        runId: item.runId,
+        command: item.command,
+        displayText: String(item.displayText || item.command).trim(),
+        createdAt: item.createdAt || new Date().toISOString(),
+        options: item.options || {},
+        status: submitting ? 'submitting' : 'queued',
+    });
+    captureAcceptedModel(state, item.options?.modelSelection, item.id);
+    state.queueRevision += 1;
+    try { persistQueueState(state, true); }
+    catch (error) {
+        state.acceptedInputIds.delete(item.id);
+        state.inputQueue = state.inputQueue.filter(entry => entry.id !== item.id);
+        state.lastAcceptedModelSelection = previousSelection;
+        state.queueRevision = previousRevision;
+        return {ok: false, error: error?.message || 'Failed to persist queued input.'};
+    }
+    emitInputQueueState(state, writer);
+    if (item.options?.modelSelection) writer?.send?.({
+        type: 'model-selection-saved', sessionId, runId: item.runId || item.id,
+        selection: item.options.modelSelection,
+    });
+    if (!state.active && !state.queuePaused) {
+        // Acknowledge persistence immediately. Gateway startup/snapshot reads
+        // can exceed the UI operation timeout, so verification and dispatch
+        // must continue in the background after the enqueue result is sent.
+        scheduleQueuedDispatchAfterActivityCheck(state, writer, provider);
+    }
+    return { ok: true, state: inputQueueSnapshot(state) };
+}
+
+export async function deleteQueuedInputViaGateway(sessionId, itemId, writer) {
+    const state = sessionState.get(sessionId);
+    if (!state) return { ok: false, error: 'Session queue was not found.' };
+    const item = state.inputQueue.find((entry) => entry.id === itemId);
+    if (!item) return { ok: false, error: 'Queued message was not found.' };
+    if (item.status === 'dispatching') {
+        return { ok: false, error: 'This message is already being sent.' };
+    }
+
+    if (item.status === 'steering') {
+        const targetRunId = item.steerTargetRunId || state.runId;
+        if (!targetRunId) {
+            state.inputQueue = state.inputQueue.filter((entry) => entry.id !== itemId);
+            return { ok: true, state: mutateInputQueue(state, writer) };
+        }
+        try {
+            const gw = await ensureGateway();
+            const currentBeforeCancel = state.inputQueue.find((entry) => entry.id === itemId);
+            if (!currentBeforeCancel) return { ok: true, state: inputQueueSnapshot(state) };
+            if (
+                currentBeforeCancel.status !== 'steering'
+                || currentBeforeCancel.steerTargetRunId !== targetRunId
+            ) {
+                if (currentBeforeCancel.status === 'dispatching') {
+                    return { ok: false, error: 'This message is already being sent.' };
+                }
+                state.inputQueue = state.inputQueue.filter((entry) => entry.id !== itemId);
+                return { ok: true, state: mutateInputQueue(state, writer) };
+            }
+            const result = await gw.cancelSteer({
+                sessionKey: state.sessionKey,
+                runId: targetRunId,
+                itemId,
+            });
+            const currentAfterCancel = state.inputQueue.find((entry) => entry.id === itemId);
+            if (!currentAfterCancel) return { ok: true, state: inputQueueSnapshot(state) };
+            if (currentAfterCancel.status === 'dispatching') {
+                return { ok: false, error: 'This message is already being sent.' };
+            }
+            if (
+                currentAfterCancel.status === 'steering'
+                && currentAfterCancel.steerTargetRunId !== targetRunId
+            ) {
+                return { ok: false, error: 'This message is now guiding a newer active turn.' };
+            }
+            if (!result?.cancelled && result?.reason === 'too_late') {
+                return {
+                    ok: false,
+                    error: 'This guidance has already been added to the model context and can no longer be retracted.',
+                    state: inputQueueSnapshot(state),
+                };
+            }
+        } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
+    }
+
+    state.inputQueue = state.inputQueue.filter((entry) => entry.id !== itemId);
+    return { ok: true, state: mutateInputQueue(state, writer) };
+}
+
+export function moveQueuedInputToFrontViaGateway(sessionId, itemId, writer) {
+    const state = sessionState.get(sessionId);
+    if (!state) return { ok: false, error: 'Session queue was not found.' };
+    const index = state.inputQueue.findIndex((item) => item.id === itemId && item.status !== 'dispatching');
+    if (index < 0) return { ok: false, error: 'Queued message was not found.' };
+    const [item] = state.inputQueue.splice(index, 1);
+    state.inputQueue.unshift(item);
+    return { ok: true, state: mutateInputQueue(state, writer) };
+}
+
+export function pauseInputQueueViaGateway(sessionId, writer, reason = 'user_stopped') {
+    const state = sessionState.get(sessionId);
+    if (!state || state.inputQueue.length === 0) return null;
+    state.queuePaused = true;
+    state.queuePauseReason = reason;
+    for (const item of state.inputQueue) {
+        if (item.status === 'submitting') item.status = 'queued';
+    }
+    return mutateInputQueue(state, writer);
+}
+
+export async function resumeInputQueueViaGateway(sessionId, writer, provider = 'pilotdeck') {
+    const state = sessionState.get(sessionId);
+    if (!state) return { ok: false, error: 'Session queue was not found.' };
+    return resumeInputQueueState(state, writer, provider);
+}
+
+export function resumeInputQueueState(
+    state,
+    writer,
+    provider = 'pilotdeck',
+    { scheduleDispatch = scheduleQueuedDispatchAfterActivityCheck } = {},
+) {
+    for (const item of state.inputQueue) {
+        if (item.status !== 'delivery_uncertain') continue;
+        item.status = 'queued';
+        delete item.deliveryKind;
+        delete item.deliveryRunId;
+    }
+    state.queuePaused = false;
+    state.queuePauseReason = undefined;
+    const snapshot = mutateInputQueue(state, writer);
+    if (!state.active) {
+        // The bridge may have restarted while the gateway still owns an
+        // active turn. Resume must verify the authoritative activity state
+        // before dispatching just like a newly enqueued message does.
+        scheduleDispatch(state, writer, provider);
+    }
+    return { ok: true, state: snapshot };
+}
+
+export function getQueuedInputSteerError(state, item) {
+    if (state?.queuePaused) return 'The queue is paused; resume it before adjusting direction.';
+    if (item?.status === 'queued') return null;
+    if (item?.status === 'dispatching') return 'This message is already being sent.';
+    if (item?.status === 'steering') return 'This message is already being added to the active turn.';
+    if (item?.status === 'delivery_uncertain') return 'This message has an uncertain delivery state after restart.';
+    return 'This message is no longer waiting in the queue.';
+}
+
+export async function steerQueuedInputViaGateway(sessionId, itemId, writer, provider = 'pilotdeck') {
+    const state = sessionState.get(sessionId);
+    const item = state?.inputQueue.find((entry) => entry.id === itemId);
+    if (!state || !item) return { ok: false, error: 'Queued message was not found.' };
+    const stateError = getQueuedInputSteerError(state, item);
+    if (stateError) return { ok: false, error: stateError, state: inputQueueSnapshot(state) };
+    if (!state.active || !state.runId) {
+        return { ok: false, error: 'The active turn has already ended; the message remains queued.' };
+    }
+    const targetRunId = state.runId;
+    item.status = 'steering';
+    item.steerTargetRunId = targetRunId;
+    mutateInputQueue(state, writer);
+    try {
+        const gw = await ensureGateway();
+        const currentBeforeSteer = state.inputQueue.find((entry) => entry.id === itemId);
+        if (
+            !currentBeforeSteer
+            || currentBeforeSteer.status !== 'steering'
+            || currentBeforeSteer.steerTargetRunId !== targetRunId
+        ) {
+            return { ok: true, state: inputQueueSnapshot(state) };
+        }
+        const hydratedOptions = hydrateQueuedInputOptions(item.options);
+        const attachments = [
+            ...(uiImagesToAttachments(hydratedOptions.images) || []),
+            ...(uiFilesToAttachments(hydratedOptions.attachments) || []),
+        ];
+        const result = await gw.steerTurn({
+            sessionKey: state.sessionKey,
+            runId: targetRunId,
+            itemId: item.id,
+            message: item.command,
+            projectKey: state.projectKey,
+            ...(attachments.length > 0 ? { attachments } : {}),
+            ...(Array.isArray(hydratedOptions.uploadedAttachments)
+                ? { uploadedAttachments: hydratedOptions.uploadedAttachments }
+                : {}),
+        });
+        if (!result?.accepted) {
+            if (result?.reason === 'cancelled') {
+                return { ok: true, state: inputQueueSnapshot(state) };
+            }
+            resetSteeringItemForRun(state, itemId, targetRunId, writer);
+            return { ok: false, error: 'The active turn ended before this message could be added.' };
+        }
+        return { ok: true, state: inputQueueSnapshot(state) };
+    } catch (error) {
+        resetSteeringItemForRun(state, itemId, targetRunId, writer);
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+}
+
+export function resetSteeringItemForRun(state, itemId, targetRunId, writer) {
+    const current = state?.inputQueue.find((entry) => entry.id === itemId);
+    if (
+        !current
+        || current.status !== 'steering'
+        || current.steerTargetRunId !== targetRunId
+    ) return false;
+    current.status = 'queued';
+    delete current.steerTargetRunId;
+    mutateInputQueue(state, writer);
+    return true;
+}
+
+export function resolveTurnRunId(value) {
+    const requestedRunId = typeof value === 'string' ? value.trim() : '';
+    return requestedRunId || randomUUID();
 }
 
 async function recordGatewayStatusMessage(gateway, { sessionKey, turnId, projectKey, event, text, detail }) {
@@ -1258,14 +2401,65 @@ export async function abortViaGateway(sessionId, _provider = 'pilotdeck') {
         const runId = state?.runId;
         await gw.abortTurn({ sessionKey, runId });
         if (state && (!runId || state.runId === runId)) {
-            state.active = false;
-            state.runId = undefined;
+            setLocalActiveRun(state, undefined);
         }
         return true;
     } catch (error) {
         console.warn('[pilotdeck-bridge] abortTurn failed:', error);
         return false;
     }
+}
+
+/**
+ * Stop the active run (if any), remove the latest transcript turn, and evict
+ * the cached gateway session. The caller can then submit the edited prompt to
+ * the same session key without racing the old transcript writer.
+ */
+export async function replaceLastTurnViaGateway(sessionId, expectedTurnId, options = {}) {
+    const gw = await ensureGateway();
+    const sessionKey = isPilotDeckSessionKey(sessionId) ? sessionId : null;
+    if (!sessionKey) throw new Error('A normal PilotDeck session is required to edit a message.');
+
+    const projectKey = options.projectPath || options.cwd || GENERAL_HOME;
+    const result = await gw.replaceLastTurn({
+        sessionKey,
+        projectKey,
+        expectedTurnId,
+        replacementTurnId: options.runId,
+    });
+    const state = sessionState.get(sessionKey);
+    if (state) {
+        setLocalActiveRun(state, undefined);
+        state.hasVisibleFailureStatus = false;
+    }
+    return result;
+}
+
+export async function finalizeLastTurnReplacementViaGateway(
+    sessionId,
+    transactionId,
+    action,
+    options = {},
+) {
+    const gw = await ensureGateway();
+    const sessionKey = isPilotDeckSessionKey(sessionId) ? sessionId : null;
+    if (!sessionKey) throw new Error('A normal PilotDeck session is required to finalize a message edit.');
+
+    const projectKey = options.projectPath || options.cwd || GENERAL_HOME;
+    const result = await gw.finalizeLastTurnReplacement({
+        sessionKey,
+        projectKey,
+        transactionId,
+        action,
+    });
+    if (action === 'rollback') {
+        const state = sessionState.get(sessionKey);
+        if (state) {
+            setLocalActiveRun(state, undefined);
+            state.hasVisibleFailureStatus = false;
+        }
+    }
+    return result;
 }
 
 export async function decidePermissionViaGateway(requestId, decision, options = {}) {
@@ -1290,19 +2484,18 @@ export async function decidePermissionViaGateway(requestId, decision, options = 
 }
 
 export async function grantSessionPermissionViaGateway(sessionId, entry) {
-    const gw = await ensureGateway();
     if (!isPilotDeckSessionKey(sessionId) || typeof entry !== 'string' || !entry.trim()) {
-        return false;
+        return { granted: false };
     }
     try {
-        const result = await gw.grantSessionPermission({
+        const gw = await ensureGateway();
+        return await gw.grantSessionPermission({
             sessionKey: sessionId,
             entry,
         });
-        return Boolean(result?.granted);
     } catch (error) {
         console.warn('[pilotdeck-bridge] grantSessionPermission failed:', error);
-        return false;
+        return { granted: false };
     }
 }
 
@@ -1311,13 +2504,88 @@ export function isSessionActiveViaGateway(sessionId) {
     return Boolean(sessionState.get(sessionId)?.active);
 }
 
-export async function getActiveTurnSnapshotFramesViaGateway(sessionId, provider = 'pilotdeck') {
-    if (!isPilotDeckSessionKey(sessionId)) return [];
-    const gw = await ensureGateway();
-    if (typeof gw.getActiveTurnSnapshot !== 'function') return [];
-    const snapshot = await gw.getActiveTurnSnapshot({ sessionKey: sessionId });
-    if (!snapshot?.active || !Array.isArray(snapshot.events)) return [];
-    return snapshot.events.flatMap((event) => gatewayEventToFrames(event, sessionId, provider) || []);
+export function getFallbackSessionActivity(localState) {
+    return {
+        isProcessing: null,
+        activeRunId: localState?.active === true && typeof localState?.runId === 'string'
+            ? localState.runId
+            : null,
+        activeTurnMessages: [],
+    };
+}
+
+export async function getSessionActivityViaGateway(
+    sessionId,
+    provider = 'pilotdeck',
+    includeActiveTurnMessages = true,
+    writer,
+) {
+    if (!isPilotDeckSessionKey(sessionId)) {
+        return { isProcessing: false, activeRunId: null, activeTurnMessages: [] };
+    }
+
+    const localState = sessionState.get(sessionId);
+    let gw = null;
+    try {
+        gw = await ensureGateway();
+        if (typeof gw.getActiveTurnSnapshot !== 'function') {
+            return getFallbackSessionActivity(localState);
+        }
+        const snapshotGuard = localState ? beginActivitySnapshotRead(localState) : undefined;
+        const snapshot = await gw.getActiveTurnSnapshot({ sessionKey: sessionId, includeEvents: includeActiveTurnMessages });
+        if (!snapshot || typeof snapshot.active !== 'boolean') {
+            return getFallbackSessionActivity(localState);
+        }
+        if (localState?.inputQueue.some((item) => item.status === 'delivery_uncertain')) {
+            await reconcileRecoveredQueueStateViaGateway(localState, gw, snapshot, snapshotGuard);
+        }
+        const syncResult = localState
+            ? syncLocalActiveRunFromSnapshot(localState, snapshot, snapshotGuard)
+            : { applied: true, changed: false };
+        if (!syncResult.applied) {
+            if (syncResult.reason === 'local_state_changed' && localState) {
+                return {
+                    isProcessing: localState.active === true,
+                    activeRunId: localState.active === true && typeof localState.runId === 'string'
+                        ? localState.runId
+                        : null,
+                    activeTurnMessages: [],
+                };
+            }
+            return getFallbackSessionActivity(localState);
+        }
+        if (
+            localState
+            && !localState.active
+            && !localState.queuePaused
+            && localState.inputQueue.length > 0
+            && writer?.send
+        ) {
+            void dispatchNextQueuedInput(localState, writer, provider);
+            if (localState.active && localState.runId) {
+                return {
+                    isProcessing: true,
+                    activeRunId: localState.runId,
+                    activeTurnMessages: [],
+                };
+            }
+        }
+        return {
+            isProcessing: snapshot.active,
+            activeRunId: snapshot.active && typeof snapshot.runId === 'string'
+                ? snapshot.runId
+                : null,
+            activeTurnMessages: includeActiveTurnMessages && snapshot.active && Array.isArray(snapshot.events)
+                ? snapshot.events.flatMap((event) => gatewayEventToFrames(event, sessionId, provider) || [])
+                : [],
+        };
+    } catch (error) {
+        console.warn('[pilotdeck-bridge] failed to read active turn snapshot:', error?.message || error);
+        if (gw && isGatewayUnavailableError(error)) {
+            resetGatewayConnection(gw);
+        }
+        return getFallbackSessionActivity(localState);
+    }
 }
 
 export function getActiveSessionIdsViaGateway() {
@@ -1326,919 +2594,143 @@ export function getActiveSessionIdsViaGateway() {
         .map((state) => state.sessionKey);
 }
 
-/**
- * Read persisted router stats from `~/.pilotdeck/router/stats.json`.
- * Falls back to the legacy `~/.pilotdeck/router-stats.json` path.
- *
- * Both the gateway server and this bridge run in different processes;
- * we no longer have an in-memory accessor (`getLocalGatewayRouterStats`
- * was tied to the bridge owning the gateway). The gateway server's
- * `TokenStatsCollector` periodically flushes to disk — this function
- * is the bridge's read-only window into that file.
- *
- * @returns {Map<string, {aggregate: object, records: object[]}>}
- */
-/**
- * Build a sessionId->projectPath lookup from the filesystem.
- * Scans project chat directories under ~/.pilotdeck/projects/ and maps
- * each session filename back to the actual project path (resolved via
- * the .cwd marker or well-known directory names).
- *
- * @returns {{ sessionIndex: Map<string,string>, dirToPath: Map<string,string> }}
- */
-function _buildSessionProjectIndex() {
-    const sessionIndex = new Map();
-    const dirToPath = new Map();
-    try {
-        const projectsDir = path.join(GENERAL_HOME, 'projects');
-        const dirs = fs.readdirSync(projectsDir, { withFileTypes: true });
-        for (const d of dirs) {
-            if (!d.isDirectory()) continue;
-            // Resolve actual project path from .cwd marker (handles lossy encoding)
-            const cwdFile = path.join(projectsDir, d.name, '.cwd');
-            try {
-                const realPath = fs.readFileSync(cwdFile, 'utf-8').trim();
-                if (realPath) dirToPath.set(d.name, realPath);
-            } catch { /* no .cwd — will use fallback below */ }
+export const { getRouterDashboardData, getRouterSessionStats, getRouterStatsSummary } =
+    createRouterDashboard({ pilotHome: GENERAL_HOME, repoRoot: REPO_ROOT });
 
-            const chatsDir = path.join(projectsDir, d.name, 'chats');
-            let files;
-            try { files = fs.readdirSync(chatsDir); } catch { continue; }
-            for (const f of files) {
-                if (!f.endsWith('.jsonl')) continue;
-                const sessionId = f.slice(0, -6);
-                sessionIndex.set(sessionId, d.name);
-            }
-        }
-    } catch { /* projects dir may not exist yet */ }
-    return { sessionIndex, dirToPath };
+export function isTerminalAlwaysOnTurnEvent(event) {
+    return event?.type === 'turn_completed'
+        || (event?.type === 'error' && isTerminalParentError(event.code));
 }
 
-function loadPersistedStatsFromDisk() {
-    const result = new Map();
-    try {
-        // Prefer new JSONL format, fall back to legacy JSON.
-        const jsonlPath = path.join(GENERAL_HOME, 'router', 'stats.jsonl');
-        const jsonPath = path.join(GENERAL_HOME, 'router', 'stats.json');
-        const legacyPath = path.join(GENERAL_HOME, 'router-stats.json');
+/**
+ * Creates the notification callback used by the UI server for Always-On
+ * runs. Kept separate so terminal notification handling can be tested
+ * without opening a Gateway socket.
+ *
+ * @param {(sessionId: string, frame: object) => void} forwardFrame
+ */
+export function createAlwaysOnTurnEventForwarder(forwardFrame) {
+    const knownSessions = new Set();
 
-        let records;
-        if (fs.existsSync(jsonlPath)) {
-            records = _loadRecordsFromJsonl(jsonlPath);
-        } else {
-            records = _loadRecordsFromJson(jsonPath, legacyPath);
-        }
-        if (!records || records.length === 0) return result;
+    return (name, payload) => {
+        if (name !== 'always-on:turn-event') return;
+        const { sessionKey, channelKey } = payload ?? {};
+        let event = payload?.event;
+        if (!sessionKey || !event) return;
 
-        // Build a filesystem-based sessionId→projectDirName index for
-        // backward compatibility (records written before projectPath existed).
-        const { sessionIndex: fsIndex, dirToPath } = _buildSessionProjectIndex();
-        const generalProjectDirName = createProjectId(GENERAL_HOME);
-
-        const resolveProjectPath = (dirName) => {
-            if (dirName === generalProjectDirName) return GENERAL_HOME;
-            const fromCwd = dirToPath.get(dirName);
-            if (fromCwd) return fromCwd;
-            const repoProjectDirName = createProjectId(REPO_ROOT);
-            if (dirName === repoProjectDirName) return REPO_ROOT;
-            return GENERAL_HOME;
-        };
-
-        const byProject = new Map();
-
-        for (const rec of records) {
-            let projectKey = rec.projectPath;
-            if (!projectKey) {
-                const sessionId = rec.sessionId;
-                if (sessionId) {
-                    const safeId = sanitizeSessionIdForPath(sessionId);
-                    const dirName = fsIndex.get(safeId) || fsIndex.get(sessionId);
-                    if (dirName) {
-                        projectKey = resolveProjectPath(dirName);
+        const provider = 'pilotdeck';
+        const aoState = ensureSessionState(sessionKey, event.detail?.projectKey || '', channelKey || 'web');
+        const writer = { send: frame => forwardFrame(sessionKey, frame) };
+        if (sessionKey.startsWith('cron:')) {
+            if (event.type === 'agent_status' && event.event === 'cron_settled') {
+                if (aoState.active && aoState.runId !== event.runId) return;
+                clearActiveRunIfCurrent(aoState, event.runId);
+                for (const item of aoState.inputQueue) {
+                    if (item.status === 'steering' && item.steerTargetRunId === event.runId) {
+                        item.status = 'queued'; delete item.steerTargetRunId;
                     }
                 }
+                const disposition = queuedInputDispositionAfterTurn(event.detail?.finishReason, aoState.queuePaused);
+                if (disposition === 'pause' && aoState.inputQueue.length) {
+                    aoState.queuePaused = true; aoState.queuePauseReason = 'previous_turn_failed';
+                }
+                mutateInputQueue(aoState, writer);
+                if (disposition === 'dispatch') scheduleQueuedDispatchAfterActivityCheck(aoState, writer, provider);
+                return;
             }
-            if (!projectKey) projectKey = GENERAL_HOME;
-
-            if (!byProject.has(projectKey)) {
-                byProject.set(projectKey, []);
+            if (event.type === 'input_accepted' || event.type === 'agent_status' && event.event === 'cron_input') {
+                setLocalActiveRun(aoState, event.runId);
             }
-            byProject.get(projectKey).push(rec);
+            if (event.type === 'steer_applied') {
+                event = consumeQueuedSteer(aoState, event, writer);
+            }
+            if (event.type === 'steer_unapplied') resetSteeringItemForRun(aoState, event.itemId, event.runId, writer);
         }
 
-        for (const [projectKey, projRecords] of byProject.entries()) {
-            projRecords.sort((a, b) => (a.startedAt || '').localeCompare(b.startedAt || ''));
-            result.set(projectKey, {
-                aggregate: {},
-                records: projRecords.slice(-1000),
+        if (!knownSessions.has(sessionKey)) {
+            knownSessions.add(sessionKey);
+            const createdFrame = createNormalizedMessage({
+                provider,
+                sessionId: sessionKey,
+                kind: 'session_created',
+                newSessionId: sessionKey,
+                sessionKey,
+                channelKey,
             });
-        }
-    } catch (err) {
-        if (err?.code !== 'ENOENT') {
-            console.warn('[router-dashboard] failed to load router stats:', err?.message || err);
-        }
-    }
-    return result;
-}
-
-function _loadRecordsFromJsonl(filePath) {
-    const raw = fs.readFileSync(filePath, 'utf-8');
-    const records = [];
-    for (const line of raw.split('\n')) {
-        if (!line) continue;
-        try {
-            const rec = JSON.parse(line);
-            if (rec?.sessionId && rec?.startedAt) records.push(rec);
-        } catch { /* skip malformed */ }
-    }
-    return records;
-}
-
-function _loadRecordsFromJson(jsonPath, legacyPath) {
-    const statsPath = fs.existsSync(jsonPath) ? jsonPath : legacyPath;
-    const raw = fs.readFileSync(statsPath, 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (!parsed?.sessions || typeof parsed.sessions !== 'object') return [];
-    const records = [];
-    for (const sess of Object.values(parsed.sessions)) {
-        if (!sess || !Array.isArray(sess.requestLog)) continue;
-        for (const rec of sess.requestLog) {
-            if (rec?.sessionId && rec?.startedAt) records.push(rec);
-        }
-    }
-    return records;
-}
-
-/**
- * Read the first user prompt from a session transcript file to use as
- * a human-readable title. Cached for the lifetime of the process.
- */
-const _sessionTitleCache = new Map();
-const DOCUMENT_SELECTION_PROMPT_MARKER = '[Document selections quoted by user:]';
-
-function _stripDocumentSelectionPromptBlock(text) {
-    if (typeof text !== 'string') return '';
-    const markerIndex = text.indexOf(DOCUMENT_SELECTION_PROMPT_MARKER);
-    return markerIndex >= 0 ? text.slice(0, markerIndex).trimEnd() : text;
-}
-
-function _formatPromptTitle(text) {
-    const trimmed = _stripDocumentSelectionPromptBlock(text).trim();
-    if (!trimmed) return null;
-    return trimmed.length > 80 ? trimmed.slice(0, 77) + '…' : trimmed;
-}
-
-function lookupSessionTitle(sessionId, projectKey) {
-    if (_sessionTitleCache.has(sessionId)) return _sessionTitleCache.get(sessionId);
-    const title = _readFirstPrompt(sessionId, projectKey);
-    _sessionTitleCache.set(sessionId, title);
-    return title;
-}
-
-function _readFirstPrompt(sessionId, projectKey) {
-    const pilotHome = GENERAL_HOME;
-    // Sessions are stored on disk under a sanitized filename (raw sessionId
-    // may contain /, :, = which would split into nested dirs). We try
-    // both the sanitized and raw form so this also resolves any legacy files
-    // that pre-date the sanitize fix.
-    const safeId = sanitizeSessionIdForPath(sessionId);
-    const fileVariants = safeId === sessionId ? [sessionId] : [safeId, sessionId];
-    const candidates = [];
-    if (projectKey) {
-        for (const id of fileVariants) {
-            candidates.push(path.join(pilotHome, 'projects', createProjectId(projectKey), 'chats', `${id}.jsonl`));
-        }
-    }
-    // Also check the general workspace (sessions may live there)
-    for (const id of fileVariants) {
-        const generalChatPath = path.join(pilotHome, 'projects', createProjectId(pilotHome), 'chats', `${id}.jsonl`);
-        if (!candidates.includes(generalChatPath)) candidates.push(generalChatPath);
-    }
-    try {
-        const projectsDir = path.join(pilotHome, 'projects');
-        const dirs = fs.readdirSync(projectsDir, { withFileTypes: true });
-        for (const d of dirs) {
-            if (!d.isDirectory()) continue;
-            for (const id of fileVariants) {
-                const p = path.join(projectsDir, d.name, 'chats', `${id}.jsonl`);
-                if (!candidates.includes(p)) candidates.push(p);
-            }
-        }
-    } catch { /* ignore */ }
-
-    for (const filePath of candidates) {
-        try {
-            const fd = fs.openSync(filePath, 'r');
-            try {
-                const buf = Buffer.alloc(16384);
-                const bytesRead = fs.readSync(fd, buf, 0, 16384, 0);
-                const head = buf.toString('utf-8', 0, bytesRead);
-                const firstLine = head.split('\n').find(l => l.includes('"type":"accepted_input"'));
-                if (firstLine) {
-                    const parsed = JSON.parse(firstLine);
-                    const text = parsed.messages
-                        ?.flatMap(m => m.content ?? [])
-                        .find(b => b.type === 'text')?.text;
-                    if (text?.trim()) {
-                        const title = _formatPromptTitle(text);
-                        if (title) return title;
-                    }
-                }
-            } finally {
-                fs.closeSync(fd);
-            }
-        } catch { /* file not found or parse error — try next */ }
-    }
-    return null;
-}
-
-/**
- * Extract all user queries from a session's transcript JSONL file.
- * Returns up to `limit` trimmed strings (truncated at 120 chars).
- * Cache is invalidated when the transcript file changes (mtime check).
- */
-const _userQueriesCache = new Map();
-
-function extractUserQueries(sessionId, projectKey, limit = 20) {
-    const cacheKey = `${sessionId}::${projectKey || ''}`;
-    const cached = _userQueriesCache.get(cacheKey);
-    if (cached) {
-        const currentMtime = _getTranscriptMtime(sessionId, projectKey);
-        if (currentMtime && currentMtime === cached.mtime) return cached.queries;
-    }
-
-    const queries = _readUserQueriesFromTranscript(sessionId, projectKey, limit);
-    const mtime = _getTranscriptMtime(sessionId, projectKey);
-    _userQueriesCache.set(cacheKey, { queries, mtime });
-    return queries;
-}
-
-function _getTranscriptMtime(sessionId, projectKey) {
-    const pilotHome = GENERAL_HOME;
-    const safeId = sanitizeSessionIdForPath(sessionId);
-    const fileVariants = safeId === sessionId ? [sessionId] : [safeId, sessionId];
-    const candidates = [];
-    if (projectKey) {
-        for (const id of fileVariants) {
-            candidates.push(path.join(pilotHome, 'projects', createProjectId(projectKey), 'chats', `${id}.jsonl`));
-        }
-    }
-    try {
-        const projectsDir = path.join(pilotHome, 'projects');
-        const dirs = fs.readdirSync(projectsDir, { withFileTypes: true });
-        for (const d of dirs) {
-            if (!d.isDirectory()) continue;
-            for (const id of fileVariants) {
-                const p = path.join(projectsDir, d.name, 'chats', `${id}.jsonl`);
-                if (!candidates.includes(p)) candidates.push(p);
-            }
-        }
-    } catch { /* ignore */ }
-    for (const filePath of candidates) {
-        try {
-            return fs.statSync(filePath).mtimeMs;
-        } catch { /* next */ }
-    }
-    return null;
-}
-
-function _readUserQueriesFromTranscript(sessionId, projectKey, limit) {
-    const pilotHome = GENERAL_HOME;
-    const safeId = sanitizeSessionIdForPath(sessionId);
-    const fileVariants = safeId === sessionId ? [sessionId] : [safeId, sessionId];
-    const candidates = [];
-    if (projectKey) {
-        for (const id of fileVariants) {
-            candidates.push(path.join(pilotHome, 'projects', createProjectId(projectKey), 'chats', `${id}.jsonl`));
-        }
-    }
-    for (const id of fileVariants) {
-        const generalChatPath = path.join(pilotHome, 'projects', createProjectId(pilotHome), 'chats', `${id}.jsonl`);
-        if (!candidates.includes(generalChatPath)) candidates.push(generalChatPath);
-    }
-    try {
-        const projectsDir = path.join(pilotHome, 'projects');
-        const dirs = fs.readdirSync(projectsDir, { withFileTypes: true });
-        for (const d of dirs) {
-            if (!d.isDirectory()) continue;
-            for (const id of fileVariants) {
-                const p = path.join(projectsDir, d.name, 'chats', `${id}.jsonl`);
-                if (!candidates.includes(p)) candidates.push(p);
-            }
-        }
-    } catch { /* ignore */ }
-
-    for (const filePath of candidates) {
-        try {
-            const raw = fs.readFileSync(filePath, 'utf-8');
-            const queries = [];
-            for (const line of raw.split('\n')) {
-                if (!line.trim()) continue;
-                try {
-                    const entry = JSON.parse(line);
-                    if (entry.type !== 'accepted_input') continue;
-                    const text = entry.messages
-                        ?.flatMap(m => m.content ?? [])
-                        .find(b => b.type === 'text')?.text;
-                    if (!text?.trim()) continue;
-                    const trimmed = text.trim();
-                    if (trimmed.length < 2) continue;
-                    queries.push(trimmed.length > 120 ? trimmed.slice(0, 117) + '…' : trimmed);
-                    if (queries.length >= limit) break;
-                } catch { /* skip malformed lines */ }
-            }
-            if (queries.length > 0) return queries;
-        } catch { /* file not found — try next */ }
-    }
-    return [];
-}
-
-/**
- * Extract per-turn structure from a session transcript.
- * Returns an array of turn objects:
- *   { tools: string[][], modelCalls: number }
- *
- * - tools: one entry per assistant_message that has tool_call blocks
- *   e.g. [["glob"], ["read_file", "read_file"], ["edit_file"]]
- * - modelCalls: total assistant_messages in the turn (including the
- *   final text-only response)
- *
- * Continuation #N shows the tools from model call #N-1 that triggered it.
- */
-const _toolSequenceCache = new Map();
-
-function _extractToolSequence(sessionId, projectKey) {
-    const cacheKey = `${sessionId}::${projectKey || ''}::tools`;
-    const cached = _toolSequenceCache.get(cacheKey);
-    if (cached) {
-        const currentMtime = _getTranscriptMtime(sessionId, projectKey);
-        if (currentMtime && currentMtime === cached.mtime) return cached.result;
-    }
-
-    const result = _readToolSequenceFromTranscript(sessionId, projectKey);
-    const mtime = _getTranscriptMtime(sessionId, projectKey);
-    _toolSequenceCache.set(cacheKey, { result, mtime });
-    return result;
-}
-
-function _readToolSequenceFromTranscript(sessionId, projectKey) {
-    const pilotHome = GENERAL_HOME;
-    const safeId = sanitizeSessionIdForPath(sessionId);
-    const fileVariants = safeId === sessionId ? [sessionId] : [safeId, sessionId];
-    const candidates = [];
-    if (projectKey) {
-        for (const id of fileVariants) {
-            candidates.push(path.join(pilotHome, 'projects', createProjectId(projectKey), 'chats', `${id}.jsonl`));
-        }
-    }
-    for (const id of fileVariants) {
-        const generalChatPath = path.join(pilotHome, 'projects', createProjectId(pilotHome), 'chats', `${id}.jsonl`);
-        if (!candidates.includes(generalChatPath)) candidates.push(generalChatPath);
-    }
-    try {
-        const projectsDir = path.join(pilotHome, 'projects');
-        const dirs = fs.readdirSync(projectsDir, { withFileTypes: true });
-        for (const d of dirs) {
-            if (!d.isDirectory()) continue;
-            for (const id of fileVariants) {
-                const p = path.join(projectsDir, d.name, 'chats', `${id}.jsonl`);
-                if (!candidates.includes(p)) candidates.push(p);
-            }
-        }
-    } catch { /* ignore */ }
-
-    for (const filePath of candidates) {
-        try {
-            const raw = fs.readFileSync(filePath, 'utf-8');
-            const turns = [];
-            let currentTurn = null;
-
-            for (const line of raw.split('\n')) {
-                if (!line.trim()) continue;
-                try {
-                    const entry = JSON.parse(line);
-                    if (entry.type === 'accepted_input') {
-                        currentTurn = { tools: [], modelCalls: 0 };
-                        turns.push(currentTurn);
-                    } else if (entry.type === 'assistant_message' && currentTurn) {
-                        currentTurn.modelCalls++;
-                        const content = entry.message?.content ?? [];
-                        const toolNames = content
-                            .filter(b => b.type === 'tool_call' || b.type === 'tool_use')
-                            .map(b => b.name)
-                            .filter(Boolean);
-                        if (toolNames.length > 0) {
-                            currentTurn.tools.push(toolNames);
-                        }
-                    }
-                } catch { /* skip */ }
-            }
-            if (turns.length > 0) return turns;
-        } catch { /* file not found */ }
-    }
-    return [];
-}
-
-/**
- * Assign user queries and tool names to requestLog entries.
- *
- * Primary method: group by `turnId` from router stats (each user turn
- * shares one turnId; all continuations within that turn have the same
- * turnId). The first request per turnId gets the user query; subsequent
- * requests become tool continuations with tool names from the transcript.
- *
- * Fallback: when turnId is absent (older stats without the field), uses
- * transcript model-call counts to partition entries.
- */
-/**
- * Extract subagent prompts from a session transcript.
- * Returns a Map<turnId, promptPreview[]> for assigning prompts to subagent entries.
- */
-const _subagentPromptCache = new Map();
-
-function _extractSubagentPrompts(sessionId, projectKey) {
-    const cacheKey = `${sessionId}::${projectKey || ''}::subprompts`;
-    const cached = _subagentPromptCache.get(cacheKey);
-    if (cached) {
-        const currentMtime = _getTranscriptMtime(sessionId, projectKey);
-        if (currentMtime && currentMtime === cached.mtime) return cached.result;
-    }
-    const result = _readSubagentPromptsFromTranscript(sessionId, projectKey);
-    const mtime = _getTranscriptMtime(sessionId, projectKey);
-    _subagentPromptCache.set(cacheKey, { result, mtime });
-    return result;
-}
-
-function _readSubagentPromptsFromTranscript(sessionId, projectKey) {
-    const pilotHome = GENERAL_HOME;
-    const safeId = sanitizeSessionIdForPath(sessionId);
-    const fileVariants = safeId === sessionId ? [sessionId] : [safeId, sessionId];
-    const candidates = [];
-    if (projectKey) {
-        for (const id of fileVariants) {
-            candidates.push(path.join(pilotHome, 'projects', createProjectId(projectKey), 'chats', `${id}.jsonl`));
-        }
-    }
-    for (const id of fileVariants) {
-        const generalChatPath = path.join(pilotHome, 'projects', createProjectId(pilotHome), 'chats', `${id}.jsonl`);
-        if (!candidates.includes(generalChatPath)) candidates.push(generalChatPath);
-    }
-    try {
-        const projectsDir = path.join(pilotHome, 'projects');
-        const dirs = fs.readdirSync(projectsDir, { withFileTypes: true });
-        for (const d of dirs) {
-            if (!d.isDirectory()) continue;
-            for (const id of fileVariants) {
-                const p = path.join(projectsDir, d.name, 'chats', `${id}.jsonl`);
-                if (!candidates.includes(p)) candidates.push(p);
-            }
-        }
-    } catch { /* ignore */ }
-
-    const promptsByTurn = new Map();
-    for (const filePath of candidates) {
-        try {
-            const raw = fs.readFileSync(filePath, 'utf-8');
-            for (const line of raw.split('\n')) {
-                if (!line.trim()) continue;
-                try {
-                    const entry = JSON.parse(line);
-                    if (entry.type === 'subagent_started' && entry.turnId && entry.promptPreview) {
-                        const list = promptsByTurn.get(entry.turnId) || [];
-                        const preview = entry.promptPreview.length > 80
-                            ? entry.promptPreview.slice(0, 80) + '…'
-                            : entry.promptPreview;
-                        list.push(preview);
-                        promptsByTurn.set(entry.turnId, list);
-                    }
-                } catch { /* skip */ }
-            }
-            if (promptsByTurn.size > 0) return promptsByTurn;
-        } catch { /* file not found */ }
-    }
-    return promptsByTurn;
-}
-
-function _assignQueriesToRequestLog(sessionEntry) {
-    const log = sessionEntry.routing?.requestLog;
-    const queries = sessionEntry.userQueries;
-    if (!log || log.length === 0 || !queries || queries.length === 0) return;
-
-    const turnStructure = _extractToolSequence(sessionEntry.sessionId, sessionEntry._projectKey);
-    const subagentPrompts = _extractSubagentPrompts(sessionEntry.sessionId, sessionEntry._projectKey);
-    const hasTurnIds = log.some(e => e.turnId);
-
-    if (hasTurnIds) {
-        _assignByTurnId(log, queries, turnStructure, subagentPrompts);
-    } else {
-        const mainEntries = log.filter(e => e.role === 'main');
-        if (mainEntries.length === 0) return;
-        _assignByModelCallCount(mainEntries, queries, turnStructure);
-    }
-}
-
-function _assignByTurnId(allEntries, queries, turnStructure, subagentPrompts) {
-    let turnIndex = 0;
-    let currentTurnId = null;
-
-    for (let i = 0; i < allEntries.length; i++) {
-        const entry = allEntries[i];
-        if (entry.turnId !== currentTurnId) {
-            currentTurnId = entry.turnId;
-            if (entry.role === 'main') {
-                entry.query = queries[Math.min(turnIndex, queries.length - 1)];
-            }
-            turnIndex++;
-        } else {
-            if (entry.role === 'main') {
-                entry._savedTier = entry.tier;
-                entry.role = 'sub';
-                delete entry.tier;
-            }
-        }
-    }
-
-    const turnIds = [...new Set(allEntries.map(e => e.turnId).filter(Boolean))];
-    for (let tIdx = 0; tIdx < turnIds.length; tIdx++) {
-        const turnId = turnIds[tIdx];
-        const turnEntries = allEntries.filter(e => e.turnId === turnId);
-        const turnTools = turnStructure[tIdx]?.tools || [];
-        const prompts = subagentPrompts?.get(turnId);
-        let toolIdx = 0;
-        let promptIdx = 0;
-
-        for (let j = 1; j < turnEntries.length; j++) {
-            const entry = turnEntries[j];
-            if (entry.query === 'sub-agent') {
-                if (prompts && promptIdx < prompts.length) {
-                    entry.query = prompts[promptIdx];
-                    entry.isSubagentDispatch = true;
-                    if (entry._savedTier) { entry.tier = entry._savedTier; }
-                    delete entry._savedTier;
-                    promptIdx++;
-                }
-            } else if (!entry.query) {
-                if (toolIdx < turnTools.length) {
-                    const names = turnTools[toolIdx];
-                    const isAgentCall = names.some(n => n === 'agent' || n === 'sessions_spawn' || n === 'dispatch_agent');
-                    if (isAgentCall && prompts && promptIdx < prompts.length) {
-                        entry.query = prompts[promptIdx];
-                        entry.isSubagentDispatch = true;
-                        if (entry._savedTier) { entry.tier = entry._savedTier; }
-                        delete entry._savedTier;
-                        promptIdx++;
-                    } else {
-                        entry.query = '→ ' + [...new Set(names)].join(', ');
-                    }
-                }
-                toolIdx++;
-            }
-            delete entry._savedTier;
-        }
-    }
-}
-
-function _assignByModelCallCount(mainEntries, queries, turnStructure) {
-    let turnIndex = 0;
-    let posInTurn = 0;
-
-    for (let i = 0; i < mainEntries.length; i++) {
-        const turnInfo = turnStructure[turnIndex];
-        const turnModelCalls = turnInfo ? turnInfo.modelCalls : 0;
-
-        if (posInTurn === 0) {
-            mainEntries[i].query = queries[Math.min(turnIndex, queries.length - 1)];
-            posInTurn++;
-        } else {
-            mainEntries[i].role = 'sub';
-            delete mainEntries[i].tier;
-            const continuationIdx = posInTurn - 1;
-            const turnTools = turnInfo?.tools;
-            if (turnTools && continuationIdx < turnTools.length) {
-                const names = turnTools[continuationIdx];
-                mainEntries[i].query = '→ ' + [...new Set(names)].join(', ');
-            }
-            posInTurn++;
+            forwardFrame(sessionKey, createdFrame);
         }
 
-        if (turnModelCalls > 0 && posInTurn >= turnModelCalls) {
-            turnIndex++;
-            posInTurn = 0;
-        }
-    }
-}
-
-/**
- * Build a `DashboardData` payload from persisted router stats. Shape
- * mirrors what `ui/src/hooks/useRoutingDashboard.ts` expects so the V2
- * Dashboard tab renders without changing any frontend code.
- */
-export function getRouterDashboardData() {
-    const statsByProject = loadPersistedStatsFromDisk();
-
-    const projects = [];
-    const overall = makeBucket();
-    const overallByTier = {};
-    const overallByRole = {};
-    let overallSessionCount = 0;
-
-    for (const [projectKey, snapshot] of statsByProject.entries()) {
-        const records = Array.isArray(snapshot.records) ? snapshot.records : [];
-        const sessionMap = new Map();
-        for (const record of records) {
-            if (record.sessionId && record.sessionId.includes('::sub::')) continue;
-            let sessionEntry = sessionMap.get(record.sessionId);
-            if (!sessionEntry) {
-                sessionEntry = {
-                    sessionId: record.sessionId,
-                    _projectKey: projectKey,
-                    title: lookupSessionTitle(record.sessionId, projectKey) || record.sessionId,
-                    provider: record.provider || 'pilotdeck',
-                    lastActivity: record.endedAt,
-                    userQueries: extractUserQueries(record.sessionId, projectKey),
-                    routing: {
-                        total: makeBucket(),
-                        byTier: {},
-                        byScenario: {},
-                        byRole: {},
-                        byModel: {},
-                        requestLog: [],
-                        firstSeenAt: Date.parse(record.startedAt) || 0,
-                        lastActiveAt: Date.parse(record.endedAt) || 0,
-                    },
-                };
-                sessionMap.set(record.sessionId, sessionEntry);
-            }
-            const logRole = record.role === 'subagent' ? 'sub' : 'main';
-            sessionEntry.routing.requestLog.push({
-                ts: Date.parse(record.startedAt) || 0,
-                turnId: record.turnId || undefined,
-                role: logRole,
-                tier: record.tier || record.scenarioType || undefined,
-                model: `${record.provider || 'unknown'}/${record.model || 'unknown'}`,
-                ...(record.role === 'subagent' ? { query: 'sub-agent' } : {}),
-                tokens: (record.usage?.totalTokens ?? (record.usage?.inputTokens || 0) + (record.usage?.outputTokens || 0)),
-                cost: record.cost?.total || 0,
-                baselineCost: record.baselineCost ?? (record.cost?.total || 0),
-                savedCost: (record.baselineCost ?? (record.cost?.total || 0)) - (record.cost?.total || 0),
-            });
-            mergeRecordIntoSession(sessionEntry.routing, record);
-            const ended = Date.parse(record.endedAt) || 0;
-            if (ended > (sessionEntry.routing.lastActiveAt || 0)) {
-                sessionEntry.routing.lastActiveAt = ended;
-                sessionEntry.lastActivity = record.endedAt;
-            }
-        }
-
-        for (const sessionEntry of sessionMap.values()) {
-            _assignQueriesToRequestLog(sessionEntry);
-            delete sessionEntry._projectKey;
-        }
-
-        const sessions = [...sessionMap.values()];
-        const aggregated = {
-            total: makeBucket(),
-            byTier: {},
-            byRole: {},
-            sessionCount: sessions.length,
-            routedSessionCount: sessions.length,
-        };
-        for (const session of sessions) {
-            addBuckets(aggregated.total, session.routing.total);
-            for (const [tier, bucket] of Object.entries(session.routing.byTier)) {
-                aggregated.byTier[tier] = aggregated.byTier[tier] || makeBucket();
-                addBuckets(aggregated.byTier[tier], bucket);
-            }
-            for (const [role, bucket] of Object.entries(session.routing.byRole)) {
-                aggregated.byRole[role] = aggregated.byRole[role] || makeBucket();
-                addBuckets(aggregated.byRole[role], bucket);
-            }
-        }
-
-        addBuckets(overall, aggregated.total);
-        for (const [tier, bucket] of Object.entries(aggregated.byTier)) {
-            overallByTier[tier] = overallByTier[tier] || makeBucket();
-            addBuckets(overallByTier[tier], bucket);
-        }
-        for (const [role, bucket] of Object.entries(aggregated.byRole)) {
-            overallByRole[role] = overallByRole[role] || makeBucket();
-            addBuckets(overallByRole[role], bucket);
-        }
-        overallSessionCount += sessions.length;
-
-        projects.push({
-            name: deriveProjectName(projectKey),
-            displayName: deriveProjectDisplayName(projectKey),
-            fullPath: projectKey,
-            sessions,
-            aggregated,
-        });
-    }
-
-    return {
-        projects,
-        overall: {
-            total: overall,
-            byTier: overallByTier,
-            byRole: overallByRole,
-            projectCount: projects.length,
-            sessionCount: overallSessionCount,
-        },
-        unmatchedSessions: [],
-    };
-}
-
-function makeBucket() {
-    return {
-        inputTokens: 0,
-        outputTokens: 0,
-        cacheReadTokens: 0,
-        totalTokens: 0,
-        requestCount: 0,
-        estimatedCost: 0,
-        baselineCost: 0,
-        savedCost: 0,
-    };
-}
-
-function addBuckets(target, source) {
-    target.inputTokens += source.inputTokens || 0;
-    target.outputTokens += source.outputTokens || 0;
-    target.cacheReadTokens += source.cacheReadTokens || 0;
-    target.totalTokens += source.totalTokens || 0;
-    target.requestCount += source.requestCount || 0;
-    target.estimatedCost += source.estimatedCost || 0;
-    if (typeof target.baselineCost !== 'number') target.baselineCost = 0;
-    if (typeof target.savedCost !== 'number') target.savedCost = 0;
-    target.baselineCost += source.baselineCost || 0;
-    target.savedCost += source.savedCost || 0;
-}
-
-function mergeRecordIntoSession(routing, record) {
-    const usage = record.usage || {};
-    const cost = record.cost || {};
-    const actualCost = cost.total || 0;
-    const baseline = record.baselineCost ?? actualCost;
-    const bucket = {
-        inputTokens: usage.inputTokens || 0,
-        outputTokens: usage.outputTokens || 0,
-        cacheReadTokens: usage.cacheReadTokens || 0,
-        totalTokens:
-            usage.totalTokens ??
-            (usage.inputTokens || 0) + (usage.outputTokens || 0),
-        requestCount: 1,
-        estimatedCost: actualCost,
-        baselineCost: baseline,
-        savedCost: baseline - actualCost,
-    };
-    addBuckets(routing.total, bucket);
-
-    const tierKey = record.tier || record.scenarioType || 'default';
-    routing.byTier[tierKey] = routing.byTier[tierKey] || makeBucket();
-    addBuckets(routing.byTier[tierKey], bucket);
-
-    const scenarioKey = record.scenarioType || 'default';
-    routing.byScenario[scenarioKey] = routing.byScenario[scenarioKey] || makeBucket();
-    addBuckets(routing.byScenario[scenarioKey], bucket);
-
-    const roleKey = record.resolvedFrom === 'subagent' ? 'sub' : 'main';
-    routing.byRole[roleKey] = routing.byRole[roleKey] || makeBucket();
-    addBuckets(routing.byRole[roleKey], bucket);
-
-    const modelKey = `${record.provider || 'unknown'}/${record.model || 'unknown'}`;
-    routing.byModel[modelKey] = routing.byModel[modelKey] || makeBucket();
-    addBuckets(routing.byModel[modelKey], bucket);
-}
-
-function isGeneralProject(projectKey) {
-    return path.resolve(projectKey) === path.resolve(GENERAL_HOME);
-}
-
-function deriveProjectName(projectKey) {
-    if (isGeneralProject(projectKey)) return 'general';
-    return projectKey
-        .replace(/^\/+/, '')
-        .replace(/[^A-Za-z0-9._-]+/g, '-');
-}
-
-function deriveProjectDisplayName(projectKey) {
-    if (isGeneralProject(projectKey)) return 'general';
-    const parts = projectKey.split('/').filter(Boolean);
-    return parts.length > 0 ? parts[parts.length - 1] : projectKey;
-}
-
-/**
- * Per-session stats payload for `/api/ccr/stats/sessions/:id`. Returns
- * `null` when no router activity has been observed for the session yet.
- */
-export function getRouterSessionStats(sessionId) {
-    const dashboard = getRouterDashboardData();
-    for (const project of dashboard.projects) {
-        const session = project.sessions.find((s) => s.sessionId === sessionId);
-        if (session) {
-            return {
-                sessionId,
-                projectName: project.name,
-                routing: session.routing,
+        if (event.type === 'context_budget') {
+            const aoState = ensureSessionState(sessionKey, '', channelKey || 'web');
+            aoState.tokenBudget = {
+                used: event.used,
+                displayUsed: event.displayUsed,
+                budgetUsed: event.budgetUsed,
+                total: event.total,
+                effectiveTotal: event.effectiveTotal,
+                reservedOutputTokens: event.reservedOutputTokens,
+                ratio: event.ratio,
+                state: event.state,
             };
         }
-    }
-    return null;
-}
-
-/**
- * Lifetime aggregate suitable for `/api/ccr/stats/summary`.
- */
-export function getRouterStatsSummary() {
-    const data = getRouterDashboardData();
-    const byScenario = {};
-    const byProvider = {};
-    const byTier = data.overall.byTier;
-    for (const project of data.projects) {
-        for (const session of project.sessions) {
-            for (const [scenario, bucket] of Object.entries(session.routing.byScenario)) {
-                byScenario[scenario] = byScenario[scenario] || makeBucket();
-                addBuckets(byScenario[scenario], bucket);
+        const compactTokenBudget = event.type === 'agent_status' && event.event === 'compact_completed'
+            ? tokenBudgetFromCompact(aoState.tokenBudget, event.detail)
+            : null;
+        const eventForFrames = compactTokenBudget
+            ? {
+                ...event,
+                detail: {
+                    ...(event.detail || {}),
+                    tokenBudget: compactTokenBudget,
+                },
             }
-            for (const [model, bucket] of Object.entries(session.routing.byModel)) {
-                const provider = model.includes('/') ? model.split('/', 1)[0] : model;
-                byProvider[provider] = byProvider[provider] || makeBucket();
-                addBuckets(byProvider[provider], bucket);
-            }
+            : event;
+        if (compactTokenBudget) {
+            aoState.tokenBudget = compactTokenBudget;
         }
-    }
-    return {
-        lifetime: {
-            total: data.overall.total,
-            byScenario,
-            byProvider,
-            byTier,
-        },
-        lastUpdatedAt: new Date().toISOString(),
+        for (const frame of gatewayEventToFrames(eventForFrames, sessionKey, provider)) {
+            forwardFrame(sessionKey, frame);
+        }
+
+        if (isTerminalAlwaysOnTurnEvent(event)) {
+            knownSessions.delete(sessionKey);
+        }
     };
 }
 
 /**
- * Register a notification handler that forwards Always-On turn events
- * to all connected browser WebSocket clients as NormalizedMessage frames.
+ * Register a notification handler that forwards Always-On turn events as
+ * NormalizedMessage frames. The UI server can provide a session-scoped
+ * delivery callback so an event is sent only to tabs watching that session.
  *
  * Called once from `index.js` after the WebSocket server is ready, passing
  * the shared `connectedClients` set.
  *
  * @param {Set<import('ws').WebSocket>} clients
+ * @param {(sessionId: string, frame: object) => void} [forwardToSessionWatchers]
  */
-export function registerAlwaysOnNotificationForwarding(clients) {
-    const knownSessions = new Set();
+export function registerAlwaysOnNotificationForwarding(clients, forwardToSessionWatchers) {
+    const forwardFrame = (sessionId, frame) => {
+        if (typeof forwardToSessionWatchers === 'function') {
+            forwardToSessionWatchers(sessionId, frame);
+            return;
+        }
 
-    ensureGateway().then((gw) => {
-        gw.onNotification((name, payload) => {
-            if (name !== 'always-on:turn-event') return;
-            const { sessionKey, channelKey, event } = payload ?? {};
-            if (!sessionKey || !event) return;
+        // Compatibility fallback for embedders that have not supplied a
+        // watcher registry yet. The main UI server always uses the scoped path.
+        const msg = JSON.stringify(frame);
+        for (const client of clients) {
+            if (client.readyState === 1) client.send(msg);
+        }
+    };
+    const onNotification = createAlwaysOnTurnEventForwarder(forwardFrame);
+    gatewayNotificationHandlers.add(onNotification);
 
-            const provider = 'pilotdeck';
-
-            if (!knownSessions.has(sessionKey)) {
-                knownSessions.add(sessionKey);
-                const createdFrame = createNormalizedMessage({
-                    provider,
-                    sessionId: sessionKey,
-                    kind: 'session_created',
-                    newSessionId: sessionKey,
-                    sessionKey,
-                    channelKey,
-                });
-                const createdMsg = JSON.stringify(createdFrame);
-                for (const client of clients) {
-                    if (client.readyState === 1) client.send(createdMsg);
-                }
-            }
-
-            if (event.type === 'context_budget') {
-                const aoState = ensureSessionState(sessionKey, '', channelKey || 'web');
-                aoState.tokenBudget = {
-                    used: event.used,
-                    displayUsed: event.displayUsed,
-                    budgetUsed: event.budgetUsed,
-                    total: event.total,
-                    effectiveTotal: event.effectiveTotal,
-                    reservedOutputTokens: event.reservedOutputTokens,
-                    ratio: event.ratio,
-                    state: event.state,
-                };
-            }
-            for (const frame of gatewayEventToFrames(event, sessionKey, provider)) {
-                const msg = JSON.stringify(frame);
-                for (const client of clients) {
-                    if (client.readyState === 1) client.send(msg);
-                }
-            }
-
-            if (event.type === 'turn_completed') {
-                knownSessions.delete(sessionKey);
-            }
-        });
-    }).catch((err) => {
+    const gateway = gatewayConnections.current();
+    if (gateway) {
+        gateway.onNotification(onNotification);
+    }
+    ensureGateway().catch((err) => {
         console.warn('[pilotdeck-bridge] failed to register always-on notification forwarding:', err?.message || err);
     });
 }
@@ -2258,4 +2750,21 @@ export async function elicitationRespondViaGateway(requestId, answer) {
         }
     }
     return false;
+}
+
+/** Task lifecycle changes use the existing Gateway connection and browser socket. */
+export function registerCronNotificationForwarding(onChange) {
+    const handler = (name, payload) => { if (name === 'cron:task-changed') onChange(payload); };
+    gatewayNotificationHandlers.add(handler);
+    const gateway = gatewayConnections.current();
+    if (gateway) gateway.onNotification(handler);
+    ensureGateway().catch(error => console.warn('[cron] notification connection unavailable:', error.message));
+}
+
+export function registerCronReminderForwarding(onChange) {
+    const handler = (name, payload) => { if (name === 'cron:reminder-changed') onChange(payload); };
+    gatewayNotificationHandlers.add(handler);
+    const gateway = gatewayConnections.current();
+    if (gateway) gateway.onNotification(handler);
+    ensureGateway().catch(error => console.warn('[cron] reminder connection unavailable:', error.message));
 }

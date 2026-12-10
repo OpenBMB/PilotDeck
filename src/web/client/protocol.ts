@@ -1,3 +1,4 @@
+import type { GatewayActiveTurnSnapshot } from "../../gateway/protocol/types.js";
 /**
  * Browser-friendly mirror of `src/gateway/protocol/types.ts` and
  * `src/gateway/protocol/frames.ts`.
@@ -9,7 +10,7 @@
  * `tests/web-ui-client/protocol-sync.test.ts`.
  */
 
-export const PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB = "1.0";
+export const PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB = "1.1";
 
 export type WebGatewayMode =
   | "default"
@@ -46,7 +47,11 @@ type WebGatewayEventMetadata = {
 
 export type WebGatewayEvent = WebGatewayEventMetadata & (
   | { type: "turn_started"; runId: string }
-  | { type: "assistant_text_delta"; text: string }
+  | { type: "input_accepted"; runId: string }
+  | { type: "steer_applied"; itemId: string; message: import("../../model/index.js").CanonicalMessage }
+  | { type: "steer_unapplied"; itemId: string; reason: "turn_ended" }
+  | { type: "model_selection_changed"; provider: string; model: string; source: "turn" | "session" | "router" | "default"; reasoning?: number; speed?: number }
+  | { type: "assistant_text_delta"; text: string; model?: string }
   | { type: "assistant_thinking_delta"; text: string }
   | { type: "file_artifacts"; artifacts: import("../../session/artifacts/FileArtifact.js").FileArtifact[] }
   | {
@@ -60,6 +65,7 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
       toolCallId: string;
       ok: boolean;
       resultPreview?: string;
+      data?: Record<string, unknown>;
       /** Mirrors `GatewayEvent.tool_call_finished.errorCode`. */
       errorCode?: string;
       /**
@@ -99,7 +105,7 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
   | { type: "worktree_created"; runId: string; cwd: string }
   | { type: "worktree_removed"; cwd: string }
   | { type: "agent_status"; event: string; detail?: Record<string, unknown> }
-  | { type: "turn_completed"; usage: Record<string, number>; finishReason: string }
+  | { type: "turn_completed"; usage: Record<string, number>; finishReason: string; turns?: number; startedAt?: string; completedAt?: string }
   | {
       type: "error";
       message: string;
@@ -119,15 +125,24 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
 
 export type WebGatewayMethod =
   | "submit_turn"
+  | "steer_turn"
+  | "cancel_steer"
   | "abort_turn"
   | "list_sessions"
   | "resume_session"
   | "new_session"
   | "close_session"
   | "describe_server"
+  | "project_files_list"
+  | "commands_list"
+  | "model_catalog_list"
+  | "session_model_get"
+  | "session_model_set"
+  | "session_model_clear"
   | "active_turn_snapshot"
   | "cron_create"
   | "cron_list"
+  | "cron_update"
   | "cron_delete"
   | "cron_stop"
   | "cron_run_now"
@@ -137,15 +152,19 @@ export type WebGatewayMethod =
   | "read_session_messages"
   | "read_subagent_messages"
   | "fork_session"
+  | "replace_last_turn"
+  | "finalize_last_turn_replacement"
   | "rename_session"
   | "delete_session"
   | "list_projects"
   | "describe_project"
   | "reload_config"
+  | "python_runtime_status"
   | "skill_list"
   | "skill_read"
   | "skill_write"
   | "skill_create"
+  | "skill_set_enabled"
   | "skill_delete"
   | "skill_import"
   | "skill_validate"
@@ -158,6 +177,9 @@ export type WebSubmitTurnInput = {
   channelKey: WebGatewayChannelKey;
   message: string;
   projectKey?: string;
+  uploadedAttachments?: Array<{ uploadId: string; attachmentIds?: string[] }>;
+  modelOverride?: WebExplicitModelSelection;
+  modelSelection?: { mode: "auto" } | WebExplicitModelSelection;
   attachments?: WebChannelAttachment[];
   runMode?: WebAgentRunMode;
   mode?: WebGatewayMode;
@@ -166,7 +188,54 @@ export type WebSubmitTurnInput = {
   allowPlanModeTools?: boolean;
   canPrompt?: boolean;
   runId?: string;
+  syntheticMessages?: Array<{ text: string; purpose?: string }>;
 };
+
+export type WebSteerTurnInput = {
+  sessionKey: string;
+  runId: string;
+  itemId: string;
+  message: string;
+  projectKey?: string;
+  attachments?: WebChannelAttachment[];
+  uploadedAttachments?: Array<{ uploadId: string; attachmentIds?: string[] }>;
+};
+
+export type WebSteerTurnResult = {
+  accepted: boolean;
+  reason?: "no_active_turn" | "turn_mismatch" | "turn_closing" | "cancelled";
+};
+
+export type WebCancelSteerInput = {
+  sessionKey: string;
+  runId: string;
+  itemId: string;
+};
+
+export type WebCancelSteerResult = {
+  cancelled: boolean;
+  reason?: "no_active_turn" | "turn_mismatch" | "too_late";
+};
+
+export type WebMatchRange = { field: string; start: number; end: number };
+export type WebProjectFilesListInput = { projectKey: string; query?: string; cursor?: string; limit?: number; includeDirs?: boolean };
+export type WebProjectFilesListResult = {
+  projectKey: string;
+  items: Array<{ id: string; name: string; relativePath: string; kind: "file" | "directory"; size: number; mtimeMs: number; matches?: WebMatchRange[] }>;
+  nextCursor?: string;
+};
+export type WebCommandsListInput = { projectKey: string; query?: string; cursor?: string; limit?: number };
+export type WebCommandsListResult = { pinned: unknown[]; builtIn: unknown[]; custom: unknown[]; nextCursor?: string };
+export type WebExplicitModelSelection = { mode: "model"; provider: string; model: string; reasoning?: number; speed?: number };
+export type WebSessionModelSelection = { mode: "auto" } | WebExplicitModelSelection;
+export type WebModelCatalogListInput = { projectKey?: string; query?: string; provider?: string; includeAuto?: boolean };
+export type WebModelCatalogListResult = {
+  defaultSelection: WebExplicitModelSelection;
+  items: unknown[];
+  router: { enabled: boolean; autoAvailable: boolean };
+};
+export type WebSessionModelInput = { projectKey: string; sessionKey: string };
+export type WebSessionModelResult = WebSessionModelInput & { saved?: WebSessionModelSelection; effective: { provider: string; model: string; source: "session" | "router" | "default"; reasoning?: number; speed?: number } };
 
 export type WebChannelAttachment = {
   type: "file" | "image" | "text" | "unknown";
@@ -216,6 +285,7 @@ export type WebHelloOk = {
     protocolVersion?: string;
     projectKey?: string;
     sessionCount?: number;
+    capabilities?: Array<"project_files_list" | "commands_list" | "model_catalog_list" | "session_model_get" | "session_model_set" | "session_model_clear">;
   };
 };
 
@@ -232,7 +302,7 @@ export type WebResponseFrame =
       type: "response";
       id: string;
       ok: false;
-      error: { code: string; message: string };
+      error: { code: string; message: string; details?: unknown };
     };
 
 export type WebEventFrame = {
@@ -261,21 +331,39 @@ export type WebSessionPermissionGrant = {
 };
 
 export type WebReadSessionMessagesInput = {
+  includeModelContext?: boolean;
   sessionKey: string;
   projectKey?: string;
   sessionKind?: "background_task";
   parentSessionId?: string;
   relativeTranscriptPath?: string;
+  /** Soft message budget for backward pages, extended to the oldest included user turn. */
   limit?: number;
+  /** Forward: numeric offset. Backward: before:<messageId>, omitted for the newest page. */
   cursor?: string;
+  /** On a backward tail refresh, include this previously loaded message and everything newer. */
+  includeFromId?: string;
   direction?: "forward" | "backward";
 };
 
 export type WebReadSessionMessagesResult = {
+  /** A backward anchor disappeared after history replacement; this is a fresh tail. */
+  historyReset?: boolean;
+  modelContext?: import('../../session/context/ModelContextSnapshot.js').ModelContextSnapshot | null;
+  /** History plus an absolute active-turn baseline captured after the disk read. */
+  stream?: GatewayActiveTurnSnapshot;
   messages: import("./webMessage.js").WebMessage[];
   nextCursor?: string;
   total?: number;
   tokenUsage?: Record<string, unknown>;
+  /** Provider-reported usage of the latest completed turn with non-empty usage. */
+  lastTurnUsage?: {
+    turnId: string;
+    completedAt: string;
+    /** Recorded model-loop iterations, excluding transport retries. */
+    calls?: number;
+    usage: import('../../model/index.js').CanonicalUsage;
+  };
   session: WebSessionInfo;
 };
 
@@ -308,8 +396,40 @@ export type WebForkSessionResult = {
   mode?: WebGatewayMode;
 };
 
+export type WebReplaceLastTurnInput = {
+  sessionKey: string;
+  projectKey?: string;
+  /** Guards against replacing a turn that is no longer the transcript tail. */
+  expectedTurnId: string;
+  /** The new turn that is allowed to consume this replacement transaction. */
+  replacementTurnId: string;
+};
+
+export type WebReplaceLastTurnResult = {
+  sessionKey: string;
+  replacedTurnId: string;
+  removedEntryCount: number;
+  /** Opaque token used to commit or roll back the transcript rewrite. */
+  transactionId: string;
+};
+
+export type WebFinalizeLastTurnReplacementInput = {
+  sessionKey: string;
+  projectKey?: string;
+  transactionId: string;
+  action: "commit" | "rollback";
+};
+
+export type WebFinalizeLastTurnReplacementResult = {
+  sessionKey: string;
+  transactionId: string;
+  action: "commit" | "rollback";
+};
+
 export type WebActiveTurnSnapshotInput = {
   sessionKey: string;
+  /** Defaults to true. Set false for status-only polling. */
+  includeEvents?: boolean;
 };
 
 export type WebActiveTurnSnapshot = {
@@ -324,8 +444,10 @@ export type WebProjectSummary = {
   projectKey: string;
   name: string;
   fullPath: string;
+  /** Nonempty primary transcript files; malformed summaries are skipped lazily. */
   sessionCount: number;
   lastActivity?: number;
+  createdAt?: number;
 };
 
 export type WebListProjectsResult = {

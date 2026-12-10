@@ -117,6 +117,14 @@ export class SubAgentSession {
     const startedAt = Date.now();
 
     const messages = this.buildInitialMessages();
+    const parentArtifacts = await this.options.parentDependencies.prepareSubagentArtifacts?.({
+      parentSessionId: this.options.parentSessionId,
+      subagentSessionId: this.options.subagentSessionId,
+      abortSignal: this.options.abortSignal,
+    });
+    if (parentArtifacts?.length) {
+      messages[0]!.content.push({ type: "text", text: `Attachments inherited from the parent and available in this session:\n${parentArtifacts.map(artifact => artifact.description).join("\n")}` });
+    }
     const subRegistry = this.buildScopedRegistry();
     const subDependencies = this.cloneDependencies(subRegistry);
     const subConfig = this.buildConfig();
@@ -127,6 +135,7 @@ export class SubAgentSession {
     });
 
     let last: AgentLoopRunResult | undefined;
+    const inheritedArtifacts = new Map<string, string>();
     const turnId = `${this.options.subagentId}-t0`;
     if (this.options.sidechainTranscript) {
       await this.options.sidechainTranscript.recordAcceptedInput(
@@ -149,6 +158,14 @@ export class SubAgentSession {
         break;
       }
       const event = next.value;
+      if (event.type === "tool_result") {
+        const artifact = await this.options.parentDependencies.inheritSubagentToolResult?.({
+          parentSessionId: this.options.parentSessionId,
+          subagentSessionId: this.options.subagentSessionId,
+          result: event.result,
+        });
+        if (artifact) inheritedArtifacts.set(artifact.key, artifact.description);
+      }
       this.forwardActivity(event);
       if (
         this.options.sidechainTranscript &&
@@ -164,6 +181,11 @@ export class SubAgentSession {
     if (!last) {
       throw new Error("SubAgentSession: AgentLoop returned no result");
     }
+    if (last.result.type === "aborted") {
+      throw new Error(
+        `SubAgentSession: subagent turn aborted (${last.result.stopReason})`,
+      );
+    }
     if (last.result.type === "error") {
       const details = last.result.errors?.map((error) => error.message).join("; ");
       throw new Error(
@@ -175,7 +197,9 @@ export class SubAgentSession {
     return {
       subagentId: this.options.subagentId,
       definitionId: this.options.definition.id,
-      markdown: text,
+      markdown: inheritedArtifacts.size
+        ? `${text}\n\nAttachments available in the parent session:\n${[...inheritedArtifacts.values()].join("\n")}`
+        : text,
       parsed,
       usage: last.result.usage,
       turns: last.result.turns,
@@ -189,27 +213,18 @@ export class SubAgentSession {
 
   private buildScopedRegistry(): ToolRegistry {
     const scoped = new ToolRegistry();
-    const allowedSet = new Set(this.options.definition.allowedTools);
-    const wildcard = allowedSet.has("*");
     for (const tool of this.options.parentDependencies.tools.registry.list()) {
-      if (!wildcard && !allowedSet.has(tool.name)) {
-        continue;
-      }
-      if (tool.name === "enter_plan_mode" || tool.name === "exit_plan_mode") {
-        continue; // Subagents must not participate in the plan-mode workflow.
-      }
-      if (tool.name === "agent") {
-        continue; // Subagents must never nest-fork.
-      }
-      if (tool.name.startsWith("always_on_")) {
-        continue; // Always-On tools require a RunContext unavailable in subagents.
-      }
-      if (tool.name === "ask_user_question") {
-        continue; // Subagents have no elicitation channel.
-      }
+      if (!this.includesTool(tool)) continue;
       scoped.register(tool as PilotDeckToolDefinition);
     }
     return scoped;
+  }
+
+  private includesTool(tool: PilotDeckToolDefinition): boolean {
+    const allowed = this.options.definition.allowedTools;
+    return (allowed.includes("*") || allowed.includes(tool.name))
+      && !["enter_plan_mode", "exit_plan_mode", "agent", "ask_user_question"].includes(tool.name)
+      && !tool.name.startsWith("always_on_");
   }
 
   private forwardActivity(event: AgentEvent): void {
@@ -226,6 +241,9 @@ export class SubAgentSession {
         type: "subagent_model_event",
         ...base,
         event: event.event,
+        timeline: event.timeline,
+        blockId: event.blockId,
+        streamBoundary: event.streamBoundary,
       });
       return;
     }
@@ -237,11 +255,26 @@ export class SubAgentSession {
       });
       return;
     }
+    if (event.type === "compact_started" || event.type === "compact_completed") {
+      emit({ type: "agent_status", ...base, event: `subagent_${event.type}`, timeline: event.timeline,
+        detail: { ...event, subagentId: base.subagentId } });
+      return;
+    }
+    if (event.type === "assistant_message") {
+      for (const block of event.message.content) {
+        if ((block.type === "text" || block.type === "thinking") && block.timeline) emit({
+          type: "agent_status", ...base, event: "subagent_assistant_block", timeline: block.timeline,
+          detail: { subagentId: base.subagentId, kind: block.type, text: block.text, blockId: block.blockId },
+        });
+      }
+      return;
+    }
     if (event.type === "tool_result") {
       emit({
         type: "subagent_tool_result",
         ...base,
         result: event.result,
+        timeline: event.timeline,
       });
     }
   }
@@ -258,6 +291,10 @@ export class SubAgentSession {
     return {
       router: this.options.parentDependencies.router,
       tools: { scheduler, registry },
+      refreshToolCatalog: this.options.parentDependencies.refreshToolCatalog
+        ? (target, signal, include) => this.options.parentDependencies.refreshToolCatalog!(target, signal,
+          tool => this.includesTool(tool) && (include?.(tool) ?? true))
+        : undefined,
       context: this.options.parentDependencies.context,
       now: this.options.parentDependencies.now,
       uuid: this.options.parentDependencies.uuid,
@@ -267,12 +304,23 @@ export class SubAgentSession {
       getModelMaxContextTokens: this.options.parentDependencies.getModelMaxContextTokens,
       getModelMaxOutputTokens: this.options.parentDependencies.getModelMaxOutputTokens,
       getModelTokenLimits: this.options.parentDependencies.getModelTokenLimits,
+      getModelProtocol: this.options.parentDependencies.getModelProtocol,
+      getModelSupportsPromptCache: this.options.parentDependencies.getModelSupportsPromptCache,
       subagentTranscript: this.options.parentDependencies.subagentTranscript,
+      // Child tools contribute to the parent's active checkpoint and lease;
+      // only the parent TurnRunner opens and closes that turn boundary.
+      fileHistory: this.options.parentDependencies.fileHistory,
     };
   }
 
   private buildConfig(): AgentRuntimeConfig {
     const parent = this.options.parentConfig;
+    const subagentModel = parent.subagentModel;
+    const {
+      maxContextTokens: _parentMaxContextTokens,
+      maxOutputTokens: _parentMaxOutputTokens,
+      ...parentWithoutTokenCaps
+    } = parent;
     const subagentSystem = buildSubagentSystemPrompt(this.options.definition);
     const filteredParentSystem = applySystemPromptFilters(
       parent.systemPrompt ?? "",
@@ -282,11 +330,21 @@ export class SubAgentSession {
       ? `${subagentSystem}\n\n${filteredParentSystem}`
       : subagentSystem;
     return {
-      ...parent,
+      ...(subagentModel ? parentWithoutTokenCaps : parent),
+      ...(subagentModel
+        ? {
+            provider: subagentModel.provider,
+            model: subagentModel.model,
+            ...(subagentModel.modelMultimodal
+              ? { modelMultimodal: subagentModel.modelMultimodal }
+              : {}),
+          }
+        : {}),
       // Ask mode performs read-only checks against each tool call's real
       // input. Do not probe dynamic isReadOnly implementations with a dummy
       // object while constructing the registry.
       runMode: this.isReadOnlySession() ? "ask" : parent.runMode,
+      isSubagent: true,
       permissionContext: {
         ...parent.permissionContext,
         rules: {

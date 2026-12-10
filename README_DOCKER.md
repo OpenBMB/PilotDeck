@@ -9,6 +9,8 @@ PilotDeck runs as two cooperating Node.js processes in the container:
 
 The Docker Compose setup persists the full `PILOT_HOME` directory, including generated config, auth DB, permissions, sessions/projects, memory, skills/plugins, and router stats.
 
+Login is required by default for REST and WebSocket access, including the `/shell` terminal. On first launch, create the owner account over a trusted connection before exposing the service. Do not set `PILOTDECK_DISABLE_LOCAL_AUTH=1/true` or `VITE_IS_PLATFORM=true` on publicly accessible deployments: these options bypass local authentication. Existing deployments with an automatically created `local` user must set a known password for that user (or back up the auth database and set up the account again) before upgrading to avoid being locked out.
+
 ## Quick Start with Docker Compose
 
 ### Prerequisites
@@ -167,7 +169,7 @@ docker run -d --name pilotdeck \
 | `PILOT_HOME` | PilotDeck state directory inside the container | `/root/.pilotdeck` |
 | `PILOTDECK_MODEL` | Main model identifier, formatted as `provider/model` | `openrouter/deepseek/deepseek-v4-flash` |
 | `PILOTDECK_LIGHT_MODEL` | Lightweight routing/judge model identifier | `openrouter/qwen/qwen3-8b` |
-| `PILOTDECK_API_KEY` | API key for the main model provider | `PLACEHOLDER_RUN_ONBOARDING_TO_REPLACE` |
+| `PILOTDECK_API_KEY` | API key for the main model provider; when omitted, configure it in onboarding | — |
 | `PILOTDECK_API_URL` | Base URL for the main model provider API | `https://openrouter.ai/api/v1` |
 | `PILOTDECK_LIGHT_API_KEY` | API key for a different light-model provider | Falls back to `PILOTDECK_API_KEY` |
 | `PILOTDECK_LIGHT_API_URL` | Base URL for a different light-model provider | Falls back to `PILOTDECK_API_URL` |
@@ -181,7 +183,7 @@ docker run -d --name pilotdeck \
 Browser (localhost:3001) ──► UI Server (port 3001) ──► Gateway (port 18789)
 ```
 
-Both processes are managed by `concurrently` inside the Docker container.
+The runtime supervisor starts the UI Server first and starts the Gateway only after model configuration is ready.
 
 ## Development
 

@@ -2,6 +2,8 @@ import type {
   CanonicalMessage,
   CanonicalModelError,
   CanonicalToolSchema,
+  CachePlan,
+  ModelProtocol,
 } from "../../model/index.js";
 
 /** Diagnostic produced by context runtime; non-fatal except for `severity:"fatal"`. */
@@ -34,11 +36,16 @@ export type ModelContext = {
   diagnostics: ContextDiagnostic[];
   boundaries: ContextBoundary[];
   metadata?: Record<string, unknown>;
-  /** A4: message indices for `cache_control` breakpoints (Anthropic only). */
+  /** Anthropic recent-message indices, including an anchor before request-only tails. */
   cacheBreakpoints?: number[];
+  /** Internal provider-boundary cache plan; never persisted to transcript. */
+  cachePlan?: CachePlan;
 };
 
 export type ContextPrepareInput = {
+  pythonRuntime?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatus;
+  /** Budget-only assembly; do not commit prompt time or cache state. */
+  previewOnly?: boolean;
   sessionId: string;
   turnId: string;
   cwd: string;
@@ -46,6 +53,10 @@ export type ContextPrepareInput = {
   /** Provider/model identifier. */
   provider: string;
   model: string;
+  /** Resolved wire protocol for this provider (cache policy must use this). */
+  protocol?: ModelProtocol;
+  /** Whether this concrete model explicitly supports prompt caching. */
+  supportsPromptCache?: boolean;
   /** Permission mode label for prompt assembly. */
   permissionMode: string;
   /** Run mode label for prompt assembly. */
@@ -60,6 +71,15 @@ export type ContextPrepareInput = {
   appendSystemPrompt?: string;
   /** Maximum messages retained when no compact boundary is in play. */
   maxMessages?: number;
+};
+
+export type ContextModelTarget = Pick<ContextPrepareInput, "provider" | "model" | "protocol" | "supportsPromptCache">;
+
+/** Resolved inputs for one history candidate; projecting a route never repeats I/O. */
+export type ContextPreparation = {
+  project(target: ContextModelTarget): ModelContext;
+  /** Commit a dispatched projection once, using its final provider-bound cache plan. */
+  commit(context: ModelContext): void;
 };
 
 export type ContextToolResultInput = {
@@ -122,6 +142,7 @@ export type ContextCaptureTurnInput = {
  */
 export interface ContextRuntime {
   prepareForModel(input: ContextPrepareInput): Promise<ModelContext>;
+  prepareForModelAttempt?(input: ContextPrepareInput): Promise<ContextPreparation>;
   applyToolResults(input: ContextToolResultInput): Promise<ContextToolResultResult>;
   recoverFromModelError(input: ContextRecoveryInput): Promise<ContextRecoveryDecision>;
   /**

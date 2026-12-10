@@ -5,20 +5,21 @@ import { configToYamlString, safeParseYaml } from "../modelPool/utils/configYaml
 import type { PilotDeckConfig } from "../modelPool/types";
 import { ConfigSaveError } from "../../shared/view";
 import RouterSection from "./components/RouterSection";
+import ModelReferenceDetail from '../../shared/view/ModelReferenceDetail';
 
 type AgentRouteSectionsProps = {
   title: string;
+  reference?: string | null;
 };
 
-export default function AgentRouteSections({ title }: AgentRouteSectionsProps) {
+export default function AgentRouteSections({ title: _title, reference }: AgentRouteSectionsProps) {
   const { t } = useTranslation("settings");
-  const { raw, setRaw, save, loading, error } = usePilotDeckConfig();
+  const { raw, commitRaw, loading, error } = usePilotDeckConfig();
   const parsedConfig = useMemo(() => safeParseYaml(raw), [raw]);
 
-  const onFormChange = (next: PilotDeckConfig) => {
+  const onFormChange = async (next: PilotDeckConfig) => {
     try {
-      setRaw(configToYamlString(next));
-      void save();
+      await commitRaw(configToYamlString(next));
     } catch (caught) {
       console.error("Failed to serialise agent route config patch", caught);
     }
@@ -26,8 +27,7 @@ export default function AgentRouteSections({ title }: AgentRouteSectionsProps) {
 
   if (loading) {
     return (
-      <div className="space-y-6">
-        <h2 className="text-2xl font-semibold text-foreground">{title}</h2>
+      <div className="route-page-content">
         <div className="py-6 text-xs text-muted-foreground">
           {t("pilotDeckConfig.loading")}
         </div>
@@ -37,9 +37,8 @@ export default function AgentRouteSections({ title }: AgentRouteSectionsProps) {
 
   if (!parsedConfig) {
     return (
-      <div className="space-y-6">
-        <h2 className="text-2xl font-semibold text-foreground">{title}</h2>
-        <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive">
+      <div className="route-page-content">
+        <div className="rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-[var(--pd-danger-ink)]">
           {t("settingsPage.invalidYaml.agentRoute")}
         </div>
       </div>
@@ -47,10 +46,13 @@ export default function AgentRouteSections({ title }: AgentRouteSectionsProps) {
   }
 
   return (
-    <div className="space-y-6">
-      <h2 className="text-2xl font-semibold text-foreground">{title}</h2>
+    <>
       <ConfigSaveError error={error} />
+      <ModelReferenceDetail config={parsedConfig} reference={reference} onChange={async next => {
+        const result = await commitRaw(configToYamlString(next));
+        if (!result.ok) throw new Error(result.error);
+      }} />
       <RouterSection config={parsedConfig} onChange={onFormChange} />
-    </div>
+    </>
   );
 }

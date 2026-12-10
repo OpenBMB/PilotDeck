@@ -3,7 +3,8 @@
  *
  * GET /api/sessions/:sessionId/messages?projectName=&projectPath=&limit=&offset=
  *
- * Reads transcripts through the gateway's `readSessionMessages` RPC.
+ * Reads transcripts through Gateway, or its shared disk readers when the
+ * model pool is intentionally empty and Gateway is stopped.
  * Previously this route imported `readWebSessionMessages` directly from
  * `dist/src/web/server/` — that coupled `ui/server/` to compiled
  * artifacts and meant `src/` edits were silently invisible until a
@@ -15,7 +16,12 @@
  */
 
 import express from 'express';
-import { getPilotDeckGateway } from '../pilotdeck-bridge.js';
+import {
+  getPilotDeckGateway,
+  gatewayEventToFrames,
+  isGatewayUnavailableError,
+  withPilotDeckGatewayReadRetry,
+} from '../pilotdeck-bridge.js';
 import { createNormalizedMessage } from '../pilotdeck-message.js';
 
 const router = express.Router();
@@ -35,13 +41,18 @@ router.get('/:sessionId/messages', async (req, res) => {
       ? parseInt(limitParam, 10)
       : null;
     const offset = parseInt(req.query.offset || '0', 10);
+    const includeModelContext = req.query.includeModelContext === 'true' || req.query.includeModelContext === 'summary';
 
-    const gateway = await getPilotDeckGateway();
-    const result = await gateway.readSessionMessages({
+    const result = await withPilotDeckGatewayReadRetry((gateway) => gateway.readSessionMessages({
       sessionKey: sessionId,
       projectKey: projectPath,
+      ...(includeModelContext ? { includeModelContext: true } : {}),
       limit: limit ?? undefined,
-      cursor: offset > 0 ? String(offset) : undefined,
+      ...(req.query.direction === 'backward' ? {
+        direction: 'backward',
+        cursor: typeof req.query.cursor === 'string' ? req.query.cursor : undefined,
+        includeFromId: typeof req.query.includeFromId === 'string' ? req.query.includeFromId : undefined,
+      } : { cursor: offset > 0 ? String(offset) : undefined }),
       ...(typeof req.query.sessionKind === 'string' && req.query.sessionKind
         ? { sessionKind: req.query.sessionKind }
         : {}),
@@ -51,7 +62,7 @@ router.get('/:sessionId/messages', async (req, res) => {
       ...(typeof req.query.relativeTranscriptPath === 'string' && req.query.relativeTranscriptPath
         ? { relativeTranscriptPath: req.query.relativeTranscriptPath }
         : {}),
-    });
+    }));
 
     const messages = result.messages.map((message) => mapWebMessageToNormalized(message, sessionId));
     const totalKnown = typeof result.total === 'number' ? result.total : messages.length + offset;
@@ -59,15 +70,36 @@ router.get('/:sessionId/messages', async (req, res) => {
 
     return res.json({
       messages,
+      ...(req.query.includeModelContext === 'true' ? { modelContext: result.modelContext ?? null } : {}),
+      ...(req.query.includeModelContext === 'summary' ? {
+        contextBreakdown: result.modelContext?.breakdown ?? null,
+        lastTurnUsage: result.lastTurnUsage ?? null,
+      } : {}),
+      ...(result.stream ? { stream: { active: result.stream.active, runId: result.stream.runId,
+        messages: result.stream.events.flatMap(event => gatewayEventToFrames(event, sessionId, 'pilotdeck')),
+      } } : {}),
       total: totalKnown,
       hasMore,
+      ...(result.historyReset ? { historyReset: true } : {}),
+      ...(typeof result.nextCursor === 'string' ? { nextCursor: result.nextCursor } : {}),
       offset,
       limit,
       ...(result.tokenUsage ? { tokenUsage: result.tokenUsage } : {}),
     });
   } catch (error) {
     console.error('[messages] read_session_messages failed:', error);
-    return res.json({ messages: [], total: 0, hasMore: false, offset: 0, limit: null });
+    if (isGatewayUnavailableError(error)) {
+      return res.status(503).json({
+        error: {
+          code: 'gateway_unavailable',
+          message: 'PilotDeck Gateway is restarting. Retry shortly.',
+        },
+      });
+    }
+    return res.status(500).json({ error: {
+      code: 'session_messages_read_failed',
+      message: 'Unable to read conversation messages. Please retry.',
+    } });
   }
 });
 
@@ -113,8 +145,7 @@ router.get('/:sessionId/subagent/:subagentId/messages', async (req, res) => {
     const { sessionId, subagentId } = req.params;
     const projectPath = String(req.query.projectPath || req.query.projectName || REPO_ROOT);
 
-    const gateway = await getPilotDeckGateway();
-    const result = await gateway.readSubagentMessages({
+    const result = await withPilotDeckGatewayReadRetry((gateway) => gateway.readSubagentMessages({
       sessionKey: sessionId,
       subagentId,
       projectKey: projectPath,
@@ -127,7 +158,7 @@ router.get('/:sessionId/subagent/:subagentId/messages', async (req, res) => {
       ...(typeof req.query.relativeTranscriptPath === 'string' && req.query.relativeTranscriptPath
         ? { relativeTranscriptPath: req.query.relativeTranscriptPath }
         : {}),
-    });
+    }));
 
     const messages = result.messages.map((message) =>
       mapWebMessageToNormalized(message, `${sessionId}::sub::${subagentId}`)
@@ -140,28 +171,49 @@ router.get('/:sessionId/subagent/:subagentId/messages', async (req, res) => {
     });
   } catch (error) {
     console.error('[messages] read_subagent_messages failed:', error);
+    if (isGatewayUnavailableError(error)) {
+      return res.status(503).json({
+        error: {
+          code: 'gateway_unavailable',
+          message: 'PilotDeck Gateway is restarting. Retry shortly.',
+        },
+      });
+    }
     return res.json({ messages: [], total: 0, hasMore: false });
   }
 });
 
 function mapWebMessageToNormalized(message, sessionId) {
+  const payload = message.payload && typeof message.payload === 'object'
+    ? message.payload
+    : {};
+  const turnId = typeof message.turnId === 'string' && message.turnId
+    ? message.turnId
+    : typeof payload.turnId === 'string' && payload.turnId
+      ? payload.turnId
+      : undefined;
   const base = {
     id: message.id,
+    ...(message.blockId ? { blockId: message.blockId } : {}),
+    ...(message.turnTiming ? { turnTiming: message.turnTiming } : {}),
+    ...(message.timeline ? { timeline: message.timeline, isFinal: true } : {}),
+    ...(message.queueItemId ? { queueItemId: message.queueItemId } : {}),
+    ...(message.isSteer ? { isSteer: true } : {}),
     sessionId,
     timestamp: message.createdAt,
     provider: message.provider || 'pilotdeck',
     ...(message.entryId ? { entryId: message.entryId } : {}),
+    ...(turnId ? { turnId, runId: turnId } : {}),
+    ...(Number.isFinite(message.sequence) ? { sequence: message.sequence } : {}),
   };
   switch (message.kind) {
     case 'text': {
-      const payload = message.payload && typeof message.payload === 'object'
-        ? message.payload
-        : {};
       return createNormalizedMessage({
         ...base,
         kind: 'text',
         role: message.role === 'user' ? 'user' : 'assistant',
         content: message.text || '',
+        ...(message.role === 'assistant' && typeof message.model === 'string' ? { model: message.model } : {}),
         ...(Array.isArray(message.images) && message.images.length > 0
           ? { images: message.images.map((image) => image?.data).filter(Boolean) }
           : {}),
@@ -199,7 +251,7 @@ function mapWebMessageToNormalized(message, sessionId) {
       const planPayload = message.payload && typeof message.payload === 'object'
           ? message.payload
           : {};
-      const searchPayload = isSearchToolName(message.toolName) && message.payload && typeof message.payload === 'object'
+      const toolPayload = (isSearchToolName(message.toolName) || ['ask_user_question', 'AskUserQuestion', 'generate_image', 'edit_image', 'save_generated_image', 'generate_video', 'save_generated_video'].includes(message.toolName)) && message.payload && typeof message.payload === 'object'
           ? message.payload
           : null;
       return createNormalizedMessage({
@@ -225,7 +277,7 @@ function mapWebMessageToNormalized(message, sessionId) {
             planTitle: planPayload.planTitle,
             planSummary: planPayload.planSummary,
         } : {}),
-        ...(searchPayload ? { toolUseResult: searchPayload } : {}),
+        ...(toolPayload ? { toolUseResult: toolPayload } : {}),
       });
     }
     case 'permission_request':
@@ -251,6 +303,15 @@ function mapWebMessageToNormalized(message, sessionId) {
         payload: message.payload,
       });
     case 'status':
+      if (payload.event === 'model_images_omitted' && payload.detail?.visible !== false) {
+        return createNormalizedMessage({
+          ...base,
+          id: turnId ? `model-images-omitted:${turnId}` : base.id,
+          kind: 'agent_notice',
+          content: message.text || '',
+          contentI18n: message.contentI18n,
+        });
+      }
       return createNormalizedMessage({
         ...base,
         kind: 'status',
@@ -276,8 +337,11 @@ function mapWebMessageToNormalized(message, sessionId) {
       return createNormalizedMessage({
         ...base,
         kind: 'compact_boundary',
+        compactionId: payload.compactionId,
         trigger: payload.trigger || 'auto',
         preTokens: payload.preTokens,
+        postTokens: payload.postTokens,
+        messagesSummarized: payload.messagesSummarized,
         compactLevel: payload.level,
         compactStage: payload.stage,
         compactStageLabel: payload.stageLabel || payload.stage,

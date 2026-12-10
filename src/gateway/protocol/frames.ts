@@ -19,16 +19,28 @@ export type WsHelloOk = {
 
 export type WsGatewayMethod =
   | "submit_turn"
+  | "steer_turn"
+  | "cancel_steer"
   | "abort_turn"
   | "list_sessions"
   | "resume_session"
   | "new_session"
   | "close_session"
+  | "close_project_sessions"
   | "record_agent_status_message"
   | "describe_server"
+  | "project_files_list"
+  | "commands_list"
+  | "model_catalog_list"
+  | "session_model_get"
+  | "session_model_set"
+  | "session_model_clear"
   | "active_turn_snapshot"
   | "cron_create"
+  | "cron_reminder_list"
+  | "cron_reminder_dismiss"
   | "cron_list"
+  | "cron_update"
   | "cron_delete"
   | "cron_stop"
   | "cron_run_now"
@@ -38,15 +50,21 @@ export type WsGatewayMethod =
   | "read_session_messages"
   | "read_subagent_messages"
   | "fork_session"
+  | "manage_checkpoints"
+  | "replace_last_turn"
+  | "finalize_last_turn_replacement"
   | "list_projects"
   | "describe_project"
   | "reload_config"
+  | "python_runtime_status"
+  | "git_runtime_status"
   | "prepare_weixin_login"
   | "reload_extensions"
   | "skill_list"
   | "skill_read"
   | "skill_write"
   | "skill_create"
+  | "skill_set_enabled"
   | "skill_delete"
   | "skill_import"
   | "skill_validate"
@@ -72,7 +90,7 @@ export type WsResponseFrame =
       type: "response";
       id: string;
       ok: false;
-      error: { code: string; message: string };
+      error: { code: string; message: string; validation?: unknown; details?: unknown };
     };
 
 export type WsEventFrame = {

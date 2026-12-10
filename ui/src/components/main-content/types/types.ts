@@ -1,4 +1,6 @@
-import type { AlwaysOnSubTab, AppTab, Project, ProjectSession } from '../../../types/app';
+import type { AlwaysOnSubTab, AppTab, Project, ProjectSession, SessionMessagesUpdateTarget } from '../../../types/app';
+import type { WorkspaceUploadController } from '../../file-tree/hooks/useWorkspaceUpload';
+import type { ReviewOpenRequest } from '../../chat-review/ChatReviewContext';
 
 export type SessionLifecycleHandler = (sessionId?: string | null) => void;
 
@@ -36,16 +38,17 @@ export type PrdFile = {
 };
 
 export type MainContentProps = {
+  workspaceUpload: WorkspaceUploadController;
   projects: Project[];
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   activeTab: AppTab;
+  reviewOpenRequest?: ReviewOpenRequest;
   setActiveTab: (tab: AppTab) => void;
   alwaysOnSubTab?: AlwaysOnSubTab;
   onAlwaysOnSubTabChange?: (tab: AlwaysOnSubTab) => void;
   ws: WebSocket | null;
   sendMessage: (message: unknown) => void;
-  latestMessage: unknown;
   isMobile: boolean;
   onMenuClick: () => void;
   isLoading: boolean;
@@ -59,12 +62,17 @@ export type MainContentProps = {
     projectName: string,
     sessionId: string,
     optimisticTitle?: string,
-  ) => void;
+    inputId?: string,
+  ) => void | (() => void);
   processingSessions: Set<string>;
+  waitingSessions?: Map<string, 'question' | 'approval'>;
   unreadSessionIds: Set<string>;
   onReplaceTemporarySession: SessionLifecycleHandler;
   onNavigateToSession: (targetSessionId: string) => void;
   onStartNewSession: (project: Project, options?: SessionNavigationOptions) => void;
+  onCreateProject?: () => void;
+  onSelectWorkspace?: (project: Project) => void;
+  workspaceBinding?: Project | null;
   // Used by session lists to jump to the Agent tab and select
   // (project, sessionId). Optional because legacy MainContent
   // consumers don't need it.
@@ -77,6 +85,7 @@ export type MainContentProps = {
   onShowSettings: () => void;
   onSelectProjectByName?: (projectName: string) => void;
   externalMessageUpdate: number;
+  externalMessageUpdateTarget?: SessionMessagesUpdateTarget | null;
   /** When the URL uses /session/<file> by mistake, open the file in the editor. */
   misroutedFileFromUrl?: string | null;
   onMisroutedFileUrlHandled?: () => void;
@@ -86,11 +95,6 @@ export type MainContentStateViewProps = {
   mode: 'loading' | 'empty';
   isMobile: boolean;
   onMenuClick: () => void;
-};
-
-export type MobileMenuButtonProps = {
-  onMenuClick: () => void;
-  compact?: boolean;
 };
 
 export type TaskMasterPanelProps = {

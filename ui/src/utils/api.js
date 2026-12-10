@@ -1,4 +1,16 @@
+import { postFormDataWithProgress } from './uploadFormData';
 import { IS_PLATFORM } from "../constants/config";
+import { clientRequestHeaders, rememberRequestUser, requestAuthToken } from './requestContext';
+
+const firstPartyFetch = (url, options = {}) => {
+  const dispatchedToken = requestAuthToken();
+  const headers = new Headers(clientRequestHeaders(url, options.body));
+  new Headers(options.headers).forEach((value, name) => headers.set(name, value));
+  return fetch(url, { ...options, headers: Object.fromEntries(headers) }).then(response => {
+    rememberRequestUser(url, response, options.body, dispatchedToken);
+    return response;
+  });
+};
 
 const normalizePathForUrl = (value) => String(value || '').replace(/\\/g, '/');
 
@@ -24,7 +36,7 @@ const encodePathSegments = (relativePath) =>
     .map((segment) => encodeURIComponent(segment))
     .join('/');
 
-const appendAuthToken = (url) => {
+export const appendAuthToken = (url) => {
   const token = localStorage.getItem('auth-token');
   if (!token) return url;
   const separator = url.includes('?') ? '&' : '?';
@@ -50,15 +62,14 @@ export const authenticatedFetch = (url, options = {}) => {
     defaultHeaders['Authorization'] = `Bearer ${token}`;
   }
 
-  return fetch(url, {
+  const mergedHeaders = new Headers(defaultHeaders);
+  new Headers(fetchOptions.headers).forEach((value, name) => mergedHeaders.set(name, value));
+  return firstPartyFetch(url, {
     ...fetchOptions,
-    headers: {
-      ...defaultHeaders,
-      ...fetchOptions.headers,
-    },
+    headers: mergedHeaders,
   }).then((response) => {
     const refreshedToken = response.headers.get('X-Refreshed-Token');
-    if (refreshedToken) {
+    if (refreshedToken && token === requestAuthToken()) {
       localStorage.setItem('auth-token', refreshedToken);
     }
     if (!suppressServerErrorToast && response.status >= 500) {
@@ -156,13 +167,13 @@ function defaultWebHttpUserHint(status) {
 export const api = {
   // Auth endpoints (no token required)
   auth: {
-    status: () => fetch('/api/auth/status'),
-    login: (username, password) => fetch('/api/auth/login', {
+    status: () => firstPartyFetch('/api/auth/status'),
+    login: (username, password) => firstPartyFetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     }),
-    register: (username, password) => fetch('/api/auth/register', {
+    register: (username, password) => firstPartyFetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
@@ -173,22 +184,35 @@ export const api = {
 
   // Protected endpoints
   // config endpoint removed - no longer needed (frontend uses window.location)
-  projects: () => authenticatedFetch('/api/projects'),
+  projects: (options = {}) => authenticatedFetch('/api/projects', options),
   alwaysOnDashboardEvents: (limit = 200, since) =>
     authenticatedFetch(`/api/always-on/events?limit=${encodeURIComponent(limit)}${since ? `&since=${encodeURIComponent(since)}` : ''}`),
-  allCronJobs: () =>
-    authenticatedFetch('/api/always-on/cron-jobs'),
+  allCronJobs: (options = {}) =>
+    authenticatedFetch('/api/always-on/cron-jobs', options),
   cronCreate: (payload) =>
     authenticatedFetch('/api/always-on/cron-jobs', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  cronRunNow: (taskId) =>
-    authenticatedFetch(`/api/always-on/cron-jobs/${encodeURIComponent(taskId)}/run-now`, { method: 'POST' }),
+  cronUpdate: (taskId, payload) =>
+    authenticatedFetch(`/api/always-on/cron-jobs/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  cronPreview: (payload, options = {}) => authenticatedFetch('/api/always-on/cron-preview', {
+    method: 'POST', body: JSON.stringify(payload), ...options,
+  }),
+  cronOptions: (projectKey) => authenticatedFetch(`/api/always-on/cron-options?${new URLSearchParams({ projectKey })}`),
+  cronDetail: (taskId, projectKey, beforeRunId) => authenticatedFetch(`/api/always-on/cron-jobs/${encodeURIComponent(taskId)}?${new URLSearchParams({ ...(projectKey ? { projectKey } : {}), ...(beforeRunId ? { beforeRunId } : {}) })}`),
+  cronRunNow: (taskId, payload) =>
+    authenticatedFetch(`/api/always-on/cron-jobs/${encodeURIComponent(taskId)}/run-now`, { method: 'POST', ...(payload ? { body: JSON.stringify(payload) } : {}) }),
   cronStop: (taskId) =>
     authenticatedFetch(`/api/always-on/cron-jobs/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
-  cronDelete: (taskId) =>
-    authenticatedFetch(`/api/always-on/cron-jobs/${encodeURIComponent(taskId)}`, { method: 'DELETE' }),
+  cronDelete: (taskId, projectKey) =>
+    authenticatedFetch(`/api/always-on/cron-jobs/${encodeURIComponent(taskId)}`, {
+      method: 'DELETE',
+      ...(projectKey ? { body: JSON.stringify({ projectKey }) } : {}),
+    }),
   projectDiscoveryContext: (projectName) =>
     authenticatedFetch(`/api/projects/${encodeURIComponent(projectName)}/discovery-context`),
   projectDiscoveryPlans: (projectName) =>
@@ -260,6 +284,9 @@ export const api = {
     if (token) params.set('token', token);
     return `/api/search/conversations?${params.toString()}`;
   },
+  globalSearch: (body, { signal } = {}) => authenticatedFetch('/api/search/global', {
+    method: 'POST', body: JSON.stringify(body), signal,
+  }),
   createProject: (path) =>
     authenticatedFetch('/api/projects/create', {
       method: 'POST',
@@ -271,7 +298,7 @@ export const api = {
       body: JSON.stringify(workspaceData),
     }),
   readFile: (projectName, filePath) =>
-    authenticatedFetch(`/api/projects/${projectName}/file?filePath=${encodeURIComponent(filePath)}`),
+    authenticatedFetch(`/api/projects/${encodeURIComponent(projectName)}/file?filePath=${encodeURIComponent(filePath)}`),
   fileContentUrl: (projectName, filePath, options = {}) => {
     const params = new URLSearchParams({ path: filePath });
     if (options.download) params.set('download', '1');
@@ -281,7 +308,9 @@ export const api = {
     return appendAuthToken(`/api/projects/${encodeURIComponent(projectName)}/files/content?${params.toString()}`);
   },
   readFileBlob: (projectName, filePath) =>
-    authenticatedFetch(api.fileContentUrl(projectName, filePath)),
+    authenticatedFetch(api.fileContentUrl(projectName, filePath), { suppressServerErrorToast: true }),
+  fileMetadata: (projectName, filePath, { signal } = {}) =>
+    authenticatedFetch(api.fileContentUrl(projectName, filePath), { method: 'HEAD', cache: 'no-store', signal, suppressServerErrorToast: true }),
   fileContentSha256: (projectName, filePath) => {
     const params = new URLSearchParams({ path: filePath, sha256: '1' });
     return authenticatedFetch(
@@ -305,6 +334,7 @@ export const api = {
       cacheKey: options.force ? Date.now() : options.cacheKey,
     }), {
       cache: 'no-store',
+      suppressServerErrorToast: true,
     });
   },
   preflightOfficePdfPreview: (projectName, filePath, options = {}) =>
@@ -317,6 +347,7 @@ export const api = {
         Range: 'bytes=0-0',
       },
       signal: options.signal,
+      suppressServerErrorToast: true,
     }),
   spreadsheetPreviewManifest: (projectName, filePath, options = {}) => {
     const params = new URLSearchParams({ path: filePath });
@@ -326,7 +357,7 @@ export const api = {
     }
     return authenticatedFetch(
       `/api/projects/${encodeURIComponent(projectName)}/files/preview/spreadsheet/manifest?${params.toString()}`,
-      { cache: 'no-store', signal: options.signal },
+      { cache: 'no-store', signal: options.signal, suppressServerErrorToast: true },
     );
   },
   spreadsheetInteractivePreview: (projectName, filePath, options = {}) => {
@@ -337,7 +368,7 @@ export const api = {
     }
     return authenticatedFetch(
       `/api/projects/${encodeURIComponent(projectName)}/files/preview/spreadsheet/data?${params.toString()}`,
-      { cache: 'no-store', signal: options.signal },
+      { cache: 'no-store', signal: options.signal, suppressServerErrorToast: true },
     );
   },
   spreadsheetSheetPreviewUrl: (projectName, filePath, sheetIndex, options = {}) => {
@@ -363,6 +394,7 @@ export const api = {
         Range: 'bytes=0-0',
       },
       signal: options.signal,
+      suppressServerErrorToast: true,
     }),
   officePreviewStatus: (options = {}) => {
     const params = new URLSearchParams();
@@ -372,10 +404,10 @@ export const api = {
   },
   pilotDeckConfig: () =>
     authenticatedFetch('/api/config'),
-  saveFile: (projectName, filePath, content) =>
-    authenticatedFetch(`/api/projects/${projectName}/file`, {
+  saveFile: (projectName, filePath, content, expectedHash, expectedContent) =>
+    authenticatedFetch(`/api/projects/${encodeURIComponent(projectName)}/file`, {
       method: 'PUT',
-      body: JSON.stringify({ filePath, content }),
+      body: JSON.stringify({ filePath, content, expectedHash, expectedContent }),
     }),
   getFiles: (projectName, options = {}) =>
     authenticatedFetch(`/api/projects/${projectName}/files`, options),
@@ -399,12 +431,18 @@ export const api = {
       body: JSON.stringify({ path, type }),
     }),
 
-  uploadFiles: (projectName, formData) =>
-    authenticatedFetch(`/api/projects/${projectName}/files/upload`, {
-      method: 'POST',
-      body: formData,
-      headers: {},
+  uploadLimits: (signal) => authenticatedFetch('/api/uploads/limits', { signal }),
+
+  checkWorkspaceUpload: (projectName, manifest, signal) =>
+    authenticatedFetch(`/api/projects/${encodeURIComponent(projectName)}/files/upload/check`, {
+      method: 'POST', body: JSON.stringify(manifest), signal,
     }),
+
+  uploadFiles: (projectName, formData, options) => postFormDataWithProgress({
+    ...options,
+    url: `/api/projects/${encodeURIComponent(projectName)}/files/upload`,
+    formData,
+  }),
 
   projectPreviewUrl: (projectName, filePath, projectRoot) => {
     const relativePath = getProjectRelativePath(filePath, projectRoot);
@@ -484,6 +522,10 @@ export const api = {
         body: JSON.stringify({ gitName, gitEmail }),
       }),
     onboardingStatus: () => authenticatedFetch('/api/user/onboarding-status'),
+    runtimeStatus: () => authenticatedFetch('/api/user/runtime-status'),
+    retryGateway: () => authenticatedFetch('/api/user/runtime/gateway/retry', {
+      method: 'POST',
+    }),
     completeOnboarding: () =>
       authenticatedFetch('/api/user/complete-onboarding', {
         method: 'POST',

@@ -4,9 +4,9 @@
  * LocalShellTask behaviour (T1-T11).
  *
  * Process model:
- *   - `start(spec)` spawns a *detached* child via `spawn(command, { shell:
- *     true, detached: true })` and immediately calls `child.unref()` so the
- *     PilotDeck process can exit without waiting for the child. (T11)
+ *   - `start(spec)` uses the shared command-shell resolver. POSIX children
+ *     are detached for process-group cleanup; Windows children stay attached
+ *     and hidden so GUI builds do not flash console windows.
  *   - stdout / stderr are piped into a `TaskOutputStore` (1 MB ring buffer
  *     + optional disk spill). The runtime never blocks on the stream — the
  *     child runs free until either it exits or `stop` is called.
@@ -16,14 +16,14 @@
  *     hooks the cron-PR coordination notes call for (priority window
  *     200-299, see §6.5.5 step 7 of the deferred-feature guide).
  *
- * Platform support: macOS, Linux, and Windows. On Windows, `child.kill()`
- * maps SIGTERM/SIGKILL to TerminateProcess; `detached` creates a new
- * console group rather than a Unix process group.
+ * Platform support: macOS, Linux, and Windows. Windows process trees are
+ * stopped with `taskkill /T /F` so shell descendants are not orphaned.
  */
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { TaskOutputStore } from "../storage/TaskOutputStore.js";
+import { resolveDefaultCommandShell } from "../../runtime/commandShell.js";
 import type {
   PilotDeckBackgroundBashTask,
   PilotDeckBackgroundTaskStatus,
@@ -67,6 +67,8 @@ export type StartTaskSpec = {
   sessionId?: string;
   agentId?: string;
   kind?: PilotDeckBackgroundTaskKind;
+  /** Finish bookkeeping before waits or completion notifications resolve. */
+  onSettled?: () => Promise<void>;
 };
 
 export type StopTaskOptions = {
@@ -183,7 +185,12 @@ export class BackgroundTaskRuntime {
    * and `completed` / `failed` / `cancelled` later via the `exit` listener.
    */
   async start(spec: StartTaskSpec): Promise<PilotDeckBackgroundBashTask> {
-    if (this.entries.size >= this.options.maxTasks) {
+    // Retain finished tasks for history/output without consuming concurrency slots.
+    let activeTasks = 0;
+    for (const { task } of this.entries.values()) {
+      if (task.status === "pending" || task.status === "running") activeTasks++;
+    }
+    if (activeTasks >= this.options.maxTasks) {
       throw new Error(
         `BackgroundTaskRuntime: max tasks (${this.options.maxTasks}) exceeded.`,
       );
@@ -213,19 +220,34 @@ export class BackgroundTaskRuntime {
       diskSpillDir: this.options.diskSpillDir,
     });
 
-    let resolveDone!: () => void;
-    const done = new Promise<void>((resolve) => {
+    let resolveDone!: () => void, rejectDone!: (error: unknown) => void;
+    const done = new Promise<void>((resolve, reject) => {
       resolveDone = resolve;
+      rejectDone = reject;
     });
+    // Preserve errors for waiters even when a detached task is never waited on.
+    void done.catch(() => {});
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true;
+      void (async () => {
+        await spec.onSettled?.();
+        task.completionStatusSentInAttachment = true;
+        this.notifyCompletion(task, output);
+      })().then(resolveDone, rejectDone);
+    };
 
     let child: ChildProcess;
     try {
-      child = this.options.spawn(spec.command, {
+      const shell = resolveDefaultCommandShell({ env: spec.env });
+      child = this.options.spawn(shell.shell, shell.args(spec.command), {
         cwd: spec.cwd,
         env: spec.env,
-        shell: true,
         stdio: ["ignore", "pipe", "pipe"],
-        detached: true,
+        detached: process.platform !== "win32",
+        windowsHide: process.platform === "win32",
+        windowsVerbatimArguments: shell.windowsVerbatimArguments,
       });
       child.unref();
     } catch (err) {
@@ -235,9 +257,9 @@ export class BackgroundTaskRuntime {
       const message = err instanceof Error ? err.message : String(err);
       output.append(Buffer.from(`spawn error: ${message}\n`));
       task.outputBytes = output.totalBytes();
-      this.entries.set(taskId, { task, output, done: Promise.resolve() });
-      this.notifyCompletion(task, output);
-      resolveDone();
+      this.entries.set(taskId, { task, output, done });
+      settle();
+      await done;
       return task;
     }
 
@@ -255,8 +277,14 @@ export class BackgroundTaskRuntime {
     child.on("error", (err: Error) => {
       output.append(Buffer.from(`error: ${err.message}\n`));
       task.outputBytes = output.totalBytes();
+      if (!child.pid && !settled) {
+        task.status = "failed";
+        task.endedAt = this.options.now();
+        settle();
+      }
     });
     child.on("exit", (code, signal) => {
+      if (settled) return;
       task.endedAt = this.options.now();
       task.exitCode = code ?? null;
       task.outputBytes = output.totalBytes();
@@ -267,9 +295,7 @@ export class BackgroundTaskRuntime {
       } else {
         task.status = "failed";
       }
-      task.completionStatusSentInAttachment = true;
-      this.notifyCompletion(task, output);
-      resolveDone();
+      settle();
     });
 
     this.entries.set(taskId, { task, child, output, done });
@@ -284,13 +310,23 @@ export class BackgroundTaskRuntime {
     const entry = this.entries.get(taskId);
     if (!entry) throw new Error(`Unknown taskId: ${taskId}`);
     const { task, child, done } = entry;
-    if (task.status !== "running") return;
+    if (task.status !== "running") { await done; return; }
     if (!child) return;
     task.interrupted = true;
+    if (process.platform === "win32") {
+      await killWindowsProcessTree(child);
+      await waitForDoneOrTimeout(done, options.graceMs ?? DEFAULT_GRACE_MS);
+      return;
+    }
     try {
-      child.kill("SIGTERM");
+      if (child.pid) process.kill(-child.pid, "SIGTERM");
+      else child.kill("SIGTERM");
     } catch {
-      // child already exited
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // child already exited
+      }
     }
     const graceMs = options.graceMs ?? DEFAULT_GRACE_MS;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -299,9 +335,14 @@ export class BackgroundTaskRuntime {
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           try {
-            child.kill("SIGKILL");
+            if (child.pid) process.kill(-child.pid, "SIGKILL");
+            else child.kill("SIGKILL");
           } catch {
-            // already exited between the timer firing and kill()
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // already exited between the timer firing and kill()
+            }
           }
           resolve();
         }, graceMs);
@@ -361,4 +402,46 @@ export class BackgroundTaskRuntime {
       // Completion notifications are best-effort and must never break task cleanup.
     }
   }
+}
+
+async function waitForDoneOrTimeout(done: Promise<void>, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    done,
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, timeoutMs);
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+}
+
+function killWindowsProcessTree(child: ChildProcess): Promise<void> {
+  if (!child.pid) {
+    child.kill("SIGTERM");
+    return Promise.resolve();
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      const killer = spawn("taskkill", ["/pid", String(child.pid), "/t", "/f"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+      killer.once("exit", finish);
+      killer.once("error", () => {
+        try { child.kill("SIGTERM"); } catch { /* best effort */ }
+        finish();
+      });
+      killer.unref();
+    } catch {
+      try { child.kill("SIGTERM"); } catch { /* best effort */ }
+      finish();
+    }
+  });
 }

@@ -9,25 +9,30 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy package manifests first for layer caching.
-# ui/ is a npm workspace — root pnpm install handles both.
+# Include the shared diagnostics workspace before resolving workspace links.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.json ./
+COPY packages/config/ packages/config/
 # NOTE: edgeclaw-memory-core is consumed via a local `file:` dependency.
 # Copy the full directory before install so pnpm snapshots complete sources/types.
 COPY src/context/memory/edgeclaw-memory-core/ src/context/memory/edgeclaw-memory-core/
 COPY ui/package.json ui/
 COPY ui/scripts/ ui/scripts/
 
-# Single pnpm install resolves root + workspace (ui) + file dep (edgeclaw-memory-core).
+# Install only the Web/Gateway workspaces. Shared appearance sources do not
+# require the Electron workspace or desktop dependencies in this image.
 # Pin pnpm so CI builds do not pick up stricter build-script policy changes
 # before the lockfile/workspace config is updated.
 RUN npm install -g pnpm@10.32.1 \
     && pnpm --version \
-    && HUSKY=0 pnpm install --frozen-lockfile
+    && HUSKY=0 pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
 
 # Copy all source files
 COPY src/ src/
 COPY scripts/ scripts/
 COPY ui/ ui/
+COPY apps/desktop/src/lightAppearance.ts apps/desktop/src/appearancePalette.ts apps/desktop/src/themeScales.ts \
+    apps/desktop/src/interfacePreferences.ts apps/desktop/src/appearance.ts \
+    apps/desktop/src/startupPresentation.ts apps/desktop/src/startupStyle.ts apps/desktop/src/
 COPY skills/ skills/
 
 # Build edgeclaw-memory-core (src/ → lib/)
@@ -45,19 +50,22 @@ FROM node:22-bookworm-slim
 
 WORKDIR /app
 
-# Runtime system dependencies + tsx/concurrently for process management
+# Runtime system dependencies + tsx for the UI server
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ripgrep git curl procps \
+    ripgrep git curl procps libx11-6 libxi6 libxtst6 libxext6 libwayland-client0 libxkbcommon0 libatspi2.0-0 \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install -g tsx concurrently
+    && npm install -g tsx
 
 # Copy built application from builder
 COPY --from=builder /build/package.json /build/pnpm-lock.yaml ./
 COPY --from=builder /build/tsconfig.json ./
 COPY --from=builder /build/node_modules/ node_modules/
+# pnpm's workspace links still point here in the runtime image.
+COPY --from=builder /build/packages/config/ packages/config/
 COPY --from=builder /build/dist/ dist/
 COPY --from=builder /build/src/ src/
 COPY --from=builder /build/scripts/ scripts/
+COPY --from=builder /build/resources/cua-driver/ resources/cua-driver/
 COPY --from=builder /build/skills/ skills/
 COPY --from=builder /build/ui/package.json ui/package.json
 COPY --from=builder /build/ui/node_modules/ ui/node_modules/

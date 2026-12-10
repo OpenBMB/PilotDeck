@@ -1,6 +1,7 @@
+import { createPortal } from "react-dom";
+import { useFloatingPanel } from "../../../ui/useFloatingPanel";
 import {
   Check,
-  ChevronDown,
   Loader2,
   MessageSquare,
   MessageSquarePlus,
@@ -22,6 +23,7 @@ type ConversationSwitcherProps = {
   project: Project;
   selectedSession: ProjectSession | null;
   processingSessions: Set<string>;
+  waitingSessions?: Map<string, 'question' | 'approval'>;
   unreadSessionIds: Set<string>;
   onSelectSession: (session: ProjectSession) => void;
   onNewSession: () => void;
@@ -61,6 +63,7 @@ export default function ConversationSwitcher({
   project,
   selectedSession,
   processingSessions,
+  waitingSessions,
   unreadSessionIds,
   onSelectSession,
   onNewSession,
@@ -69,7 +72,6 @@ export default function ConversationSwitcher({
   useCustomNamesVersion();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const sessionButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -96,24 +98,12 @@ export default function ConversationSwitcher({
     }
   }, []);
 
+  const menu = useFloatingPanel(open, triggerRef, close, { width: 320, maxHeight: 480, side: 'below' });
   useEffect(() => {
-    if (!open) return undefined;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) close();
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      close(true);
-    };
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    requestAnimationFrame(() => searchRef.current?.focus());
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [close, open]);
+    if (!open) return;
+    const frame = requestAnimationFrame(() => searchRef.current?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, [open]);
 
   const focusSession = useCallback((index: number) => {
     if (filteredSessions.length === 0) return;
@@ -156,7 +146,13 @@ export default function ConversationSwitcher({
     : t('filesWorkbench.conversations.newConversation');
 
   return (
-    <div ref={rootRef} className="relative flex min-w-0 flex-1 items-center gap-1">
+    <div className="conversation-title-wrap">
+      <span className="header-icon">
+        <svg aria-hidden="true" className="icon" fill="none" height="17" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="17">
+          <path d="M16 10a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 14.286V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z" />
+          <path d="M20 9a2 2 0 0 1 2 2v10.286a.71.71 0 0 1-1.212.502l-2.202-2.202A2 2 0 0 0 17.172 19H10a2 2 0 0 1-2-2v-1" />
+        </svg>
+      </span>
       <button
         ref={triggerRef}
         type="button"
@@ -172,24 +168,12 @@ export default function ConversationSwitcher({
             setOpen(true);
           }
         }}
-        className="group flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-left transition hover:bg-neutral-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 dark:hover:bg-neutral-800 dark:focus-visible:ring-neutral-700"
+        className="conversation-switch"
       >
-        <MessageSquare className="h-4 w-4 shrink-0 text-neutral-500 dark:text-neutral-400" strokeWidth={1.8} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12px] font-medium leading-4 text-neutral-700 dark:text-neutral-300">
-              {t('filesWorkbench.assistant')}
-            </span>
-            <span className="block truncate text-[10px] leading-3 text-neutral-400 dark:text-neutral-500">
-              {currentTitle}
-            </span>
-          </span>
-        <ChevronDown
-          className={cn(
-            'h-3.5 w-3.5 shrink-0 text-neutral-400 transition-transform group-hover:text-neutral-600 dark:text-neutral-500 dark:group-hover:text-neutral-300',
-            open && 'rotate-180',
-          )}
-          strokeWidth={1.8}
-        />
+        <b>{currentTitle}</b>
+        <svg aria-hidden="true" className={cn('icon', open && 'rotate-180')} fill="none" height="15" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="15">
+          <path d="m6 9 6 6 6-6" />
+        </svg>
       </button>
 
       <button
@@ -198,19 +182,26 @@ export default function ConversationSwitcher({
           close();
           onNewSession();
         }}
-        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-neutral-400 transition hover:bg-neutral-100 hover:text-neutral-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-neutral-300 dark:hover:bg-neutral-800 dark:hover:text-neutral-200 dark:focus-visible:ring-neutral-700"
+        className="icon-button tooltip tooltip-bottom"
+        data-tooltip={t('filesWorkbench.conversations.newConversation')}
         title={t('filesWorkbench.conversations.newConversation')}
         aria-label={t('filesWorkbench.conversations.newConversation')}
       >
-        <MessageSquarePlus className="h-4 w-4" strokeWidth={1.8} />
+        <svg aria-hidden="true" className="icon" fill="none" height="18" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="18">
+          <path d="M5 12h14" />
+          <path d="M12 5v14" />
+        </svg>
       </button>
 
-      {open ? (
+      {open ? createPortal(
         <div
+          ref={menu.panelRef}
+          style={menu.style}
           role="dialog"
+          data-dialog-surface
           aria-label={t('filesWorkbench.conversations.switchConversation')}
           data-testid="files-conversation-switcher-popover"
-          className="absolute left-0 top-[calc(100%+0.4rem)] z-[70] flex max-h-[min(30rem,calc(100vh-7rem))] w-[calc(100%+2.25rem)] flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900"
+          className="flex flex-col overflow-hidden rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-neutral-900"
         >
           <div className="border-b border-neutral-100 p-2 dark:border-neutral-800">
             <div className="relative">
@@ -244,6 +235,7 @@ export default function ConversationSwitcher({
             </div>
             {filteredSessions.length > 0 ? filteredSessions.map((session, index) => {
               const isSelected = selectedSession?.id === session.id;
+              const waitingFor = waitingSessions?.get(session.id);
               const isProcessing = processingSessions.has(session.id) || session.id.startsWith('new-session-');
               const isUnread = unreadSessionIds.has(session.id);
               const title = sessionDisplayTitle(session);
@@ -272,7 +264,9 @@ export default function ConversationSwitcher({
                   )}
                 >
                   <span className="flex h-5 w-5 shrink-0 items-center justify-center">
-                    {isProcessing ? (
+                    {waitingFor ? (
+                      <span role="status" className="text-amber-500" aria-label={t(waitingFor === 'question' ? 'chat:working.waitingForAnswer' : 'chat:working.waitingForApproval')}>!</span>
+                    ) : isProcessing ? (
                       <Loader2
                         className="h-3.5 w-3.5 animate-spin text-neutral-500 dark:text-neutral-400"
                         strokeWidth={1.8}
@@ -281,7 +275,7 @@ export default function ConversationSwitcher({
                     ) : isUnread ? (
                       <span
                         role="status"
-                        className="h-2 w-2 rounded-full bg-blue-500"
+                        className="h-2 w-2 rounded-full bg-[var(--pd-accent,#3b82f6)]"
                         aria-label={t('filesWorkbench.conversations.unread')}
                       />
                     ) : (
@@ -317,7 +311,7 @@ export default function ConversationSwitcher({
               {t('filesWorkbench.conversations.recentOnly')}
             </div>
           ) : null}
-        </div>
+        </div>, document.body
       ) : null}
     </div>
   );

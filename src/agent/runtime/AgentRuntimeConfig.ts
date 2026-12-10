@@ -8,15 +8,13 @@ export type AgentRuntimeConfig = {
   /** Multimodal constraints of the selected model (absent = text-only). */
   modelMultimodal?: MultimodalConstraints;
   cwd: string;
+  projectKey?: string;
   systemPrompt?: string;
   maxOutputTokens?: number;
-  temperature?: number;
   thinking?: CanonicalThinkingConfig;
   toolChoice?: CanonicalToolChoice;
   /** Optional model/provider-specific aliases for emitted tool names. */
   toolAliases?: Record<string, string>;
-  /** Optional text tool-call format hint for self-correction prompts. */
-  toolCallFormat?: string;
   maxContextMessages?: number;
   stopOnStructuredOutput?: boolean;
   runMode?: AgentRunMode;
@@ -27,6 +25,7 @@ export type AgentRuntimeConfig = {
   permissionModeBeforePlan?: PermissionMode;
   permissionContext: PermissionContext;
   env?: NodeJS.ProcessEnv;
+  pythonRuntime?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatus;
   maxResultBytes?: number;
   metadata?: Record<string, unknown>;
   /** Marks the agent as a subagent. RouterRuntime uses this for sticky/scenario decisions. */
@@ -42,6 +41,14 @@ export type AgentRuntimeConfig = {
    * but no nested forks). Increase only when intentional.
    */
   maxSubagentDepth?: number;
+  /** Optional default model/caps for forked subagents. Omitted means inherit this agent's model. */
+  subagentModel?: {
+    provider: string;
+    model: string;
+    modelMultimodal?: MultimodalConstraints;
+    maxContextTokens?: number;
+    maxOutputTokens?: number;
+  };
   /** Optional timeout budget for forked subagents spawned by the `agent` tool. */
   subagentTimeoutMs?: number;
   /** Enable automatic JSON self-correction retry on invalid_tool_arguments. Default false. */

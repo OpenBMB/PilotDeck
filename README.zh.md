@@ -17,6 +17,8 @@
   &nbsp;
   <a href="#-联系我们"><img src="https://img.shields.io/badge/飞书-交流群-00D6B9?style=for-the-badge&logo=bytedance&logoColor=white" alt="飞书群"/></a>
   &nbsp;
+  <a href="https://openbmb.cn/docs/"><img src="https://img.shields.io/badge/MiniCPM%20%E7%9F%A5%E8%AF%86%E5%BA%93-00D6B9?style=for-the-badge&logo=bytedance&logoColor=white" alt="MiniCPM 知识库"/></a>
+  &nbsp;
   <a href="#-联系我们"><img src="https://img.shields.io/badge/微信-交流群-07C160?style=for-the-badge&logo=wechat&logoColor=white" alt="微信群"/></a>
   <br/>
 </p>
@@ -31,6 +33,7 @@
 
 **更新日志** 🔥
 
+- **[2026.10.15]** PilotDeck 2.0 正式发布！支持一键安装与可视化配置，长任务稳定续跑，2000 条交互消息不是问题！新增优质 Word / Excel / PPT 办公 Skills，一键交付办公成果！欢迎访问官网 [pilotdeck.openbmb.cn](https://pilotdeck.openbmb.cn)，体验与共建。
 - **[2026.05.28]** PilotDeck 正式开源！欢迎访问官网 [pilotdeck.openbmb.cn](https://pilotdeck.openbmb.cn)，期待社区的贡献、反馈与 Star 支持。
 
 ---
@@ -102,6 +105,28 @@ PilotDeck 正是围绕这些问题做的增量探索。它以 WorkSpace 为基�
 </td>
 </tr>
 </table>
+
+### 🧪 测试结果
+
+我们在 **Workbuddy Bench** 上对比了 PilotDeck、Claude Code 与 WorkBuddy，覆盖办公、网页、代码、安全四个赛道的 **260 项真实任务**，各框架使用相同底座模型与任务集。每题独立运行三次，统一使用 **gpt-5.6-sol** 评审。评测详情见[公众号文章](https://mp.weixin.qq.com/s/PUnFVC_3YeqELJTnS2mhzg)。
+
+分数越高越好，**粗体**表示同一底座模型下各列最优得分；平均分为四个赛道得分的均值。
+
+#### DeepSeek-V4.1-Flash
+
+| 方法 | 办公 | 网页 | 代码 | 安全 | 平均分 |
+|:---|---:|---:|---:|---:|---:|
+| WorkBuddy | 57.30 | 61.67 | 82.45 | 56.80 | 64.56 |
+| Claude Code | **74.60** | **70.29** | 83.17 | 65.38 | 73.36 |
+| PilotDeck | 74.18 | 66.95 | **85.20** | **68.30** | **73.66** |
+
+#### GLM-5.3
+
+| 方法 | 办公 | 网页 | 代码 | 安全 | 平均分 |
+|:---|---:|---:|---:|---:|---:|
+| WorkBuddy | 72.32 | 60.52 | 72.69 | 54.30 | 64.96 |
+| Claude Code | **81.81** | 63.76 | 73.76 | **69.88** | **72.30** |
+| PilotDeck | 76.47 | **68.33** | **74.83** | 66.31 | 71.49 |
 
 ### 📊 核心能力实测数据
 
@@ -391,22 +416,16 @@ cd PilotDeck
 
 node --version          # 必须为 v22.13.0 或更新版本，且低于 v23
 corepack enable         # 启用 package.json 中固定的 pnpm 版本
-corepack pnpm install --frozen-lockfile
+corepack pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
 ```
 
-PilotDeck 使用仓库提交的 `pnpm-lock.yaml` 保证源码安装可复现。请优先使用上面的 `corepack pnpm ...`，不要改用 `npm install`；在 macOS 上，这也能减少原生依赖不必要地回退到源码编译的概率。
+PilotDeck 使用仓库提交的 `pnpm-lock.yaml` 保证源码安装可复现。上述过滤参数会避免 Web 部署安装 Electron 打包依赖。请优先使用上面的 `corepack pnpm ...`，不要改用 `npm install`；在 macOS 上，这也能减少原生依赖不必要地回退到源码编译的概率。
 
 **2. 配置模型 Provider**
-PilotDeck 依赖 `~/.pilotdeck/pilotdeck.yaml` 进行配置。您可以手动创建、运行启动脚本自动生成，**或者在启动 Web UI 后直接在设置界面中进行可视化配置**。
+PilotDeck 依赖 `~/.pilotdeck/pilotdeck.yaml` 进行配置。您可以手动创建，**或者启动 Web UI 后直接在 onboarding 中进行可视化配置**。
 支持 OpenAI、Anthropic、原生 Google Gemini、DeepSeek、Qwen、Kimi、MiniMax 等多种协议。
 
-如果本机还没有配置文件，生产模式启动前请先准备 Web UI 的首次 onboarding 流程：
-
-```bash
-node scripts/bootstrap-pilotdeck-config.mjs
-```
-
-该命令会初始化 `~/.pilotdeck/pilotdeck.yaml`，让 Gateway 可以启动并进入首次 onboarding。随后打开 Web UI，在 onboarding/设置面板中完成 Provider 和 API Key 配置。
+如果配置文件不存在，PilotDeck 会先启动 Web UI 而不启动 Gateway，并直接进入 onboarding。保存有效的 Provider、API Key 和模型后，PilotDeck 会写入配置并自动启动 Gateway。
 
 ```yaml
 schemaVersion: 1

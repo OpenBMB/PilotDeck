@@ -1,4 +1,6 @@
 import type { CanonicalContentBlock, CanonicalMessage } from "../../model/index.js";
+import { COMPACTION_CONTINUATION_TEXT } from "../../model/protocol/userRequest.js";
+export { isRealUserRequestMessage } from "../../model/protocol/userRequest.js";
 
 /**
  * Shared tool_call / tool_result pair integrity helpers.
@@ -86,9 +88,6 @@ function isMediaReferenceWithId(
   return block.type === "media_reference" && typeof block.toolCallId === "string" && block.toolCallId.length > 0;
 }
 
-const CONTINUATION_TEXT =
-  "[system: the conversation above has been compacted. please continue with the current task.]";
-
 /**
  * If the last message is role=assistant, append a sentinel user message so
  * providers that reject assistant-message prefill (e.g. Amazon Bedrock) do
@@ -102,6 +101,6 @@ export function ensureTrailingUserMessage(
   if (last.role !== "assistant") return messages;
   return [
     ...messages,
-    { role: "user", content: [{ type: "text", text: CONTINUATION_TEXT }] },
+    { role: "user", content: [{ type: "text", text: COMPACTION_CONTINUATION_TEXT }] },
   ];
 }

@@ -73,7 +73,7 @@ export class SessionMetadataStore {
     await this.options.transcript.recordSessionMetadata(
       this.options.sessionId,
       turnId,
-      { ...snapshot, updatedAt: this.now().toISOString() },
+      { ...snapshot, isSnapshot: true, updatedAt: this.now().toISOString() },
     );
   }
 
@@ -87,6 +87,7 @@ export class SessionMetadataStore {
 }
 
 export function mergeMetadata(first: SessionMetadataValue, second: SessionMetadataValue): SessionMetadataValue {
+  if (second.isSnapshot) return { ...second };
   return {
     ...first,
     ...second,

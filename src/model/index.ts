@@ -45,18 +45,10 @@ export {
   type StreamNormalizerState,
 } from "./streaming/normalizeStreamEvent.js";
 export {
-  extractTextToolCalls,
-  detectFormatByText,
-  getSelfCorrectPrompt,
-  hasTextToolCallSyntax,
-  type PartialTextToolCallFormat,
-  type PartialTextToolCallInfo,
-  type TextToolCallParseResult,
-} from "./streaming/parseTextToolCalls.js";
-export {
   applyModelEventToAssembler,
   assembleAssistantMessage,
   createModelMessageAssemblerState,
+  getModelStreamBlockId,
   type AssembledAssistantMessage,
   type ModelMessageAssemblerState,
 } from "./streaming/assembleModelMessage.js";
@@ -88,11 +80,13 @@ export type {
   CanonicalToolResult,
   CanonicalToolSchema,
   CanonicalUsage,
+  CachePlan,
   ModelConfig,
   ModelDefinition,
   ModelProtocol,
   ProviderConfig,
   ProviderRetryConfig,
+  SpeedMapping,
 } from "./protocol/canonical.js";
 export {
   flattenToolResultBlockText,
@@ -100,6 +94,7 @@ export {
   toolResultContentBlockToText,
 } from "./protocol/toolResultContent.js";
 export { cloneContentBlock, cloneMessage, cloneMessages, messageContent } from "./protocol/clone.js";
+export { isRealUserRequestMessage } from "./protocol/userRequest.js";
 export {
   ANTHROPIC_STRUCTURED_OUTPUT_TOOL_NAME,
   buildAnthropicRequest,

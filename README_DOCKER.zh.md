@@ -9,6 +9,8 @@ Docker Compose 会持久化完整的 `PILOT_HOME` 目录，包括自动生成的
 
 English version: [README_DOCKER.md](./README_DOCKER.md)
 
+默认启用登录认证，REST 和 WebSocket（包括 `/shell` 终端）均需要有效登录凭证。首次启动请通过受信任的连接创建管理员账号，再开放访问。不要在可被他人访问的部署中设置 `PILOTDECK_DISABLE_LOCAL_AUTH=1/true` 或 `VITE_IS_PLATFORM=true`，这些选项会跳过本地认证。升级前已自动创建 `local` 用户的部署需先为该用户配置已知密码（或备份认证数据库后重新设置账号），否则无法登录。
+
 ## Docker Compose 快速开始
 
 ### 前置条件
@@ -167,7 +169,7 @@ docker run -d --name pilotdeck \
 | `PILOT_HOME` | 容器内 PilotDeck 状态目录 | `/root/.pilotdeck` |
 | `PILOTDECK_MODEL` | 主模型标识，格式为 `provider/model` | `openrouter/deepseek/deepseek-v4-flash` |
 | `PILOTDECK_LIGHT_MODEL` | 路由/判别用轻量模型标识 | `openrouter/qwen/qwen3-8b` |
-| `PILOTDECK_API_KEY` | 主模型 Provider API Key | `PLACEHOLDER_RUN_ONBOARDING_TO_REPLACE` |
+| `PILOTDECK_API_KEY` | 主模型 Provider API Key；未提供时在 onboarding 中配置 | — |
 | `PILOTDECK_API_URL` | 主模型 Provider API Base URL | `https://openrouter.ai/api/v1` |
 | `PILOTDECK_LIGHT_API_KEY` | 轻量模型使用不同 Provider 时的 API Key | 回退到 `PILOTDECK_API_KEY` |
 | `PILOTDECK_LIGHT_API_URL` | 轻量模型使用不同 Provider 时的 API Base URL | 回退到 `PILOTDECK_API_URL` |
@@ -181,7 +183,7 @@ docker run -d --name pilotdeck \
 Browser (localhost:3001) ──► UI Server (port 3001) ──► Gateway (port 18789)
 ```
 
-两个进程由容器内的 entrypoint 管理。
+运行时 supervisor 会先启动 UI Server，仅在模型配置就绪后启动 Gateway。
 
 ## 开发模式
 

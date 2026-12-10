@@ -1,4 +1,91 @@
 {
+  "turnNavigation": {
+    "label": "Conversation navigation",
+    "jump": "Jump to turn {{number}}",
+    "turn": "Turn {{number}}",
+    "loadEarlier": "Load earlier conversation turns"
+  },
+  "context": {
+    "tokenUnit": "tokens",
+    "title": "Context budget",
+    "used": "Used",
+    "systemPrompt": "System instructions",
+    "tools": "Tool descriptions",
+    "messages": "Conversation",
+    "estimates": "Estimated token breakdown",
+    "cacheTitle": "Previous turn cache hits",
+    "cacheBadge": "Hit",
+    "cacheCalls": "Model calls",
+    "cacheCallsValue": "{{count}}",
+    "cacheHit": "Cache hit",
+    "cacheMiss": "No cache hits",
+    "cacheUnreported": "API did not report cache usage",
+    "cacheEmpty": "No completed requests yet",
+    "cacheCounts": "{{read}} / {{input}}"
+  },
+  "conversationError": {
+    "label": "Request failed",
+    "details": "Error details",
+    "authDetails": "The provider's raw authentication response is not displayed in this conversation. Check your API key and access permissions.",
+    "generic": { "title": "This request could not be completed", "hint": "Try again or choose another model in this conversation. Expand the details if the problem continues." },
+    "auth": { "title": "The model service could not authenticate this request", "hint": "Check this provider's API key and access permissions in the model pool." },
+    "billing": { "title": "The model service has insufficient credit or quota", "hint": "Check your provider account's credit and quota, or choose another model in this conversation." },
+    "rateLimit": { "title": "The model service is limiting requests", "hint": "Try again later, reduce concurrent requests, or choose another model in this conversation." },
+    "context": { "title": "This conversation exceeds the model's context capacity", "hint": "Send /compact, start a new conversation, or choose a model with a larger context. Configure each model's context limit in the model pool." },
+    "payload": { "title": "This request is too large", "hint": "Use fewer attachments or shorter content, or compact the conversation before trying again." },
+    "filtered": { "title": "The model service could not process this content", "hint": "Adjust your request and try again. Check the provider's content policy if the problem continues." },
+    "model": { "title": "The selected model is unavailable", "hint": "Choose another model in this conversation, or check its name and access permissions in the model pool." },
+    "timeout": { "title": "The model took too long to respond", "hint": "Check your connection and try again. For repeated timeouts, adjust the model's timeout settings or choose another model." },
+    "network": { "title": "The connection to the model service was interrupted", "hint": "Check your network, proxy, and provider URL before sending the request again." },
+    "server": { "title": "The model service is temporarily unavailable", "hint": "Try again later or choose another model in this conversation." }
+  },
+  "imageGeneration": {
+  "drawing": "Drawing…",
+  "loading": "Loading image…",
+  "complete": "Image generated",
+  "failed": "Drawing failed",
+  "loadFailed": "Image could not be loaded. Reopen this chat.",
+  "interrupted": "Drawing stopped",
+  "enlarge": "Enlarge image",
+  "image": "Generated image",
+  "download": "Download original",
+  "saved": "Saved to {{path}}"
+},
+  "attachmentPreview": {
+    "imageNote": "Static preview. Download the original for full resolution and animation.",
+    "sheetTruncated": "Spreadsheet preview shows up to 200 rows and 50 columns per sheet. Download for the complete workbook.",
+    "tooLarge": "Document preview supports files up to 20 MB. Download to open this file.",
+    "title": "Attachment preview",
+    "open": "Preview {{name}}",
+    "close": "Close preview",
+    "download": "Download file",
+    "previous": "Previous attachment",
+    "next": "Next attachment",
+    "scrollPrevious": "Scroll attachments left",
+    "scrollNext": "Scroll attachments right",
+    "count_one": "{{count}} attachment",
+    "count_other": "{{count}} attachments",
+    "unsupported": "Preview is not available for this file. Download it to open in another app.",
+    "failed": "This file could not be previewed. You can still download it.",
+    "truncated": "Showing the first 256 KB. Download to read the complete file.",
+    "loading": "Loading preview…"
+  },
+  "copyBlock": {
+    "plainText": "Plain text",
+    "wrap": "Wrap code",
+    "code": "Copy code",
+    "table": "Copy table",
+    "tableMarkdown": "Copy table as Markdown",
+    "copied": "Copied",
+    "failed": "Copy failed. Try again."
+  },
+  "mermaid": {
+    "showDiagram": "Show diagram",
+    "showSource": "Show source",
+    "loading": "Rendering diagram…",
+    "preview": "Mermaid diagram",
+    "failed": "Unable to render this diagram. The source is shown below."
+  },
   "codeBlock": {
     "copy": "Copy",
     "copied": "Copied",
@@ -8,12 +95,44 @@
     "emptyTitle": "Ask PilotDeck about this project",
     "emptyDescription": "Reference a workspace file with @ when you want it included."
   },
+  "inputQueue": {
+    "sending": "Sending",
+    "label": "Queued messages",
+    "resume": "Continue",
+    "pausedAfterStop": "You stopped the current response, so the queue is paused",
+    "pausedAfterFailure": "The previous response failed, so the queue is paused",
+    "pausedAfterRestart": "Queued messages were restored and are paused",
+    "pausedAfterUncertainDelivery": "A message may already have been sent before restart. Retry only if needed",
+    "retryUncertain": "Retry",
+    "deliveryUncertain": "Delivery status uncertain",
+    "attachmentOnly": "Attachment message",
+    "steer": "Adjust direction",
+    "steerHint": "Add this message at the next safe boundary of the current response",
+    "delete": "Delete queued message",
+    "more": "More queue actions",
+    "moveToFront": "Move to front",
+    "resumeFailed": "Failed to resume the queue.",
+    "steerFailed": "The message remains queued.",
+    "deleteFailed": "Failed to delete the queued message.",
+    "moveFailed": "Failed to reorder the queue."
+  },
   "copyMessage": {
     "copy": "Copy message",
     "copied": "Message copied",
     "selectFormat": "Select copy format",
     "copyAsMarkdown": "Copy as markdown",
-    "copyAsText": "Copy as text"
+    "copyAsText": "Copy as text",
+    "markdownShort": "MD",
+    "textShort": "TXT"
+  },
+  "edit": {
+    "message": "Edit message",
+    "cancel": "Cancel",
+    "send": "Send",
+    "failed": "Could not edit this message.",
+    "cancelled": "Message edit was cancelled.",
+    "missingTarget": "The last message can no longer be edited.",
+    "timeout": "Editing timed out. Please try again."
   },
   "messageTypes": {
     "user": "U",
@@ -39,12 +158,13 @@
     "openSettings": "Open Settings"
   },
   "interrupted": {
-    "label": "Interrupted by user"
+    "label": "The user stopped the conversation"
   },
   "compact": {
     "label": "Context compacted",
     "level": "Level {{level}}",
     "tokens": "{{tokens}} tokens before compact",
+    "tokensAfter": "{{before}} → {{after}} tokens",
     "stages": {
       "context_collapse": "Context collapse",
       "session_memory": "Session memory compaction",
@@ -56,18 +176,39 @@
   "working": {
     "default": "Working",
     "processing": "Processing",
-    "thinking": "thinking",
+    "thinking": "Thinking...",
+    "waitingForModel": "Waiting for model response...",
     "callingModel": "Calling model...",
     "executingTool": "Running tool...",
     "generating": "Generating response",
     "compacting": "Compacting context...",
+    "compactFailed": "Context compaction failed",
+    "compactCancelled": "Context compaction stopped",
     "compactingLevel": "Triggering level {{level}} compaction: {{label}}",
+    "waitingForAnswer": "Waiting for your answer",
+    "waitingForApproval": "Waiting for approval",
     "waitingForPermission": "Waiting for permission",
     "retrying": "Reconnecting {{attempt}}/{{max}}{{delay}}",
+    "retryDelay": " ({{seconds}}s)",
+    "retryReasons": {
+      "network_error": "Network interrupted",
+      "server_error": "Provider temporarily unavailable",
+      "continuation": "Continuing interrupted response",
+      "rate_limit": "Rate limited",
+      "overloaded": "Provider overloaded",
+      "zero_usage": "Empty response"
+    },
     "waitingForSubagent": "Waiting for subagent",
     "waitingForWebFetch": "Fetching web content..."
   },
   "process": {
+    "group": { "details": "Work details", "running": "Working" },
+    "duration": {
+      "day": "{{count}}d",
+      "hour": "{{count}}h",
+      "minute": "{{count}}m",
+      "second": "{{count}}s"
+    },
     "summary": {
       "processed": "Processed {{duration}}",
       "completed": "Process completed",
@@ -82,6 +223,20 @@
       "errors": "{{count}} errors"
     },
     "live": {
+      "viewedImages_one": "Viewed {{count}} image",
+      "viewedImages_other": "Viewed {{count}} images",
+      "generatedImages_one": "Generated {{count}} image",
+      "generatedImages_other": "Generated {{count}} images",
+      "editedImages_one": "Edited {{count}} image",
+      "editedImages_other": "Edited {{count}} images",
+      "generatedVideos_one": "Generated {{count}} video",
+      "generatedVideos_other": "Generated {{count}} videos",
+      "openedPages_one": "Opened {{count}} page",
+      "openedPages_other": "Opened {{count}} pages",
+      "browserActions_one": "Performed {{count}} browser action",
+      "browserActions_other": "Performed {{count}} browser actions",
+      "loadedSkills_one": "Loaded {{count}} skill",
+      "loadedSkills_other": "Loaded {{count}} skills",
       "editedFiles": "Edited {{count}} files",
       "editedFiles_one": "Edited {{count}} file",
       "editedFiles_other": "Edited {{count}} files",
@@ -91,6 +246,9 @@
       "searches": "Searched {{count}} times",
       "searches_one": "Searched {{count}} time",
       "searches_other": "Searched {{count}} times",
+      "webFetches": "Fetched {{count}} pages",
+      "webFetches_one": "Fetched {{count}} page",
+      "webFetches_other": "Fetched {{count}} pages",
       "commands": "Ran {{count}} commands",
       "commands_one": "Ran {{count}} command",
       "commands_other": "Ran {{count}} commands",
@@ -154,10 +312,25 @@
     "selectedOption": "✓ PilotDeck selected option {{number}}",
     "instructionDetail": "In the CLI, you would select this option interactively using arrow keys or by typing the number."
   },
+  "filePreparation": {
+    "write": "Generating file content",
+    "edit": "Preparing file changes",
+    "received": "{{kilobytes}} KB received"
+  },
+  "imagePreview": {
+    "label": "Preview image",
+    "named": "Preview {{name}}",
+    "uploaded": "Uploaded image",
+    "toolResult": "Tool result image"
+  },
   "thinking": {
     "title": "Thinking...",
     "completed": "Thought process",
-    "emoji": "💭 Thinking..."
+    "finished": "Finished thinking",
+    "runningDuration": "Thinking for {{count}}s",
+    "completedDuration": "Thought for {{count}}s",
+    "emoji": "💭 Thinking...",
+    "liveContentLabel": "Live thinking content"
   },
   "json": {
     "response": "JSON Response"
@@ -241,10 +414,46 @@
     "placeholder": "Type / for commands, @ for files, or ask {{provider}} anything...",
     "placeholderDefault": "Type your message...",
     "disabled": "Input disabled",
+    "uploading": "Uploading…",
+    "uploadComplete": "Upload complete",
+    "retryUpload": "Retry",
+    "cancelUpload": "Cancel upload {{file}}",
+    "removeAttachment": "Remove attachment {{file}}",
+    "attachmentOnlyPrompt": "Please review the attached file(s).",
+    "projectOnlyPrompt": "Please review the selected project content.",
+    "skillOnlyPrompt": "Please use the selected skills to complete the task.",
+    "contextFolder": "Folder",
+    "contextFile": "File",
+    "projectContextTitle": "Referenced project content:",
     "attachFiles": "Attach files",
     "attachImages": "Attach images",
     "mentionFile": "Mention a file",
     "slashCommand": "Run a slash command",
+    "projectFiles": "Reference project content",
+    "projectFilesCount_one": "{{count}} item",
+    "projectFilesCount_other": "{{count}} items",
+    "projectFilesAriaLabel": "Project content available to reference",
+    "projectFilesLoading": "Loading project files…",
+    "projectFilesEmpty": "No matching project content",
+    "projectFilesLoadingMore": "Load more…",
+    "projectPathMissing": "The current project path is unavailable.",
+    "projectFilesNonJson": "The project files service returned an invalid response ({{contentType}}). Restart the backend service.",
+    "projectFilesLoadFailedStatus": "Failed to load project files ({{status}}).",
+    "projectFilesLoadFailed": "Failed to load project files.",
+    "selectedFilesAndSkills": "Selected files, skills, and commands",
+    "removeSelectedFile": "Remove {{name}}",
+    "removeSelectedSkill": "Remove {{name}}",
+    "removeSelectedCommand": "Remove {{name}}",
+    "removeSelectedRunMode": "Remove {{name}}",
+    "remove": "Remove",
+    "addContext": "Add files or skills",
+    "files": "Files",
+    "filesAndFoldersDescription": "Add local content as task context",
+    "folders": "Folders",
+    "foldersDescription": "Keep folder structure and upload all content",
+    "skills": "Skills",
+    "noSkills": "No skills available",
+    "searchSkills": "Search skills",
     "send": "Send",
     "stop": "Stop",
     "hintText": {
@@ -255,14 +464,18 @@
     "showAllCommands": "Show all commands",
     "clearInput": "Clear input",
     "scrollToBottom": "Scroll to bottom",
-    "contextStatus": "{{percent}}% used. {{used}} tokens used out of {{total}}. Auto compact runs near the limit.",
+    "contextStatusTitle": "Context window",
+    "contextStatus": "{{percentLabel}} used. {{used}} tokens used out of {{total}}. Auto compact runs near the limit.",
+    "contextStatusBlocking": "{{percentLabel}} used. {{used}} tokens used out of {{total}}. Auto compact ran, but the context is still at the protection threshold.",
     "contextStatusUnknown": "Context usage unknown. It will appear after the next model response.",
     "permissions": {
       "default": "Default Permissions",
       "defaultDescription": "Ask before risky operations",
       "bypassPermissions": "Full Access",
       "bypassPermissionsDescription": "Skip confirmations and allow full access",
-      "change": "Select permission mode"
+      "change": "Select permission mode",
+      "saveFailed": "Unable to load or save permissions. Please retry before sending.",
+      "retry": "Retry"
     },
     "runModes": {
       "agent": "Agent",
@@ -272,13 +485,59 @@
       "agentDescription": "Directly process and execute the task",
       "planDescription": "Generate a plan first, then execute after confirmation",
       "askDescription": "Only answers questions without modifying files"
-    }
+    },
+    "models": {
+      "select": "Select model",
+      "auto": "Auto",
+      "change": "Select model",
+      "search": "Search models",
+      "empty": "No matching models",
+      "advanced": "Advanced settings",
+      "reasoning": "Reasoning",
+      "speed": "Speed",
+      "reasoningLevels": {
+        "off": "Off",
+        "light": "Light",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Xhigh",
+        "max": "Max",
+        "default": "Default"
+      },
+      "reasoningMenuLevels": {
+        "default": "Default",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Xhigh",
+        "max": "Max"
+      },
+      "speedLevels": {
+        "standard": "Standard",
+        "fast": "Fast"
+      },
+      "backToModels": "Back to models"
+    },
+    "sending": "Sending...",
+    "queueSend": "Queue message",
+    "stopping": "Stopping..."
   },
   "documentReferences": {
     "defaultPrompt": "Please answer based on the document selection I quoted.",
     "pages": "p. {{pages}}",
     "pageUnknown": "page unknown",
-    "remove": "Remove reference"
+    "remove": "Remove reference",
+    "open": "Open {{name}}"
+  },
+  "replyQuotes": {
+    "addToChat": "Add to PilotDeck chat",
+    "chip": "{{count}} quotes",
+    "chip_one": "{{count}} quote",
+    "chip_other": "{{count}} quotes",
+    "remove": "Remove this quote",
+    "removeAll": "Remove all quotes",
+    "panelLabel": "Quoted assistant replies"
   },
   "commandMenu": {
     "empty": "No commands available",
@@ -289,7 +548,10 @@
       "project": "Project",
       "user": "User",
       "other": "Other"
-    }
+    },
+    "title": "Commands",
+    "search": "Search",
+    "ariaLabel": "Available commands"
   },
   "thinkingMode": {
     "selector": {
@@ -346,6 +608,7 @@
     }
   },
   "session": {
+    "conversation": "Conversation",
     "loadFailedTitle": "Could not load this conversation",
     "retryLoad": "Retry",
     "continue": {
@@ -357,6 +620,7 @@
       "sessionMessages": "Loading session messages..."
     },
     "messages": {
+      "loadFailed": "Unable to load earlier messages.",
       "showingOf": "Showing {{shown}} of {{total}} messages",
       "scrollToLoad": "Scroll up to load more",
       "showingLast": "Showing last {{visibleCount}} of {{total}}",
@@ -365,7 +629,11 @@
       "loadingAll": "Loading all messages...",
       "allLoaded": "All messages loaded",
       "perfWarning": "All messages loaded — scrolling may be slower. Click \"Scroll to bottom\" to restore performance."
-    }
+    },
+    "scroll": {
+      "returnToLatest": "Back to latest"
+    },
+    "readonlyTranscript": "This transcript is read-only."
   },
   "loading": "Loading...",
   "emptyChat": {
@@ -379,7 +647,9 @@
       "plan": "Plan a refactor for this project",
       "summary": "Summarize recent changes",
       "review": "Review the most recent file I touched"
-    }
+    },
+    "readonlyTranscriptTitle": "No displayable messages in this read-only transcript",
+    "readonlyTranscriptDescription": "This read-only transcript only contains records the chat view cannot display."
   },
   "shell": {
     "selectProject": {
@@ -454,10 +724,14 @@
       "completed": "Completed",
       "stopped": "Stopped",
       "thinking": "Thinking",
-      "executingTool": "Executing {{toolName}}"
+      "executingTool": "Executing {{toolName}}",
+      "connecting": "Connecting…"
     }
   },
   "agentStatus": {
+    "modelImagesOmitted": {
+      "message": "Images the selected model could not accept were replaced with text placeholders."
+    },
     "modelRequestFailed": {
       "message": "{{providerMessage}}\n\nSee the suggested action below.",
       "actions": {
@@ -465,6 +739,7 @@
         "auth": "Update the API key or access permissions for {{provider}} in Settings → Model Provider, or run pilotdeck setup.",
         "modelNotFound": "Choose a valid model for {{provider}} in Settings → Model Provider, or add it under model.providers.<id>.models in pilotdeck.yaml.",
         "timeout": "Increase timeoutMs for {{provider}} in Settings → Model Provider → Advanced, or check local network/proxy and provider status.",
+        "streamIdleTimeout": "Increase streamIdleTimeoutMs for {{provider}} in Settings → Model Provider → Advanced, or check local network/proxy and provider status.",
         "rateLimit": "Wait for the provider rate limit to reset, reduce concurrency, or switch to another provider/model in Settings.",
         "billing": "Top up billing/quota on the provider API side, or switch to another provider/model in Settings.",
         "contextOverflow": "Run /compact, start a new session, remove large attachments, or switch to a larger-context model in Settings.",
@@ -505,5 +780,130 @@
       "message": "{{message}}",
       "hint": "Retry with a shorter prompt, ask the agent to split large tool inputs into smaller steps, or switch to a model with stronger tool-calling support in Settings → Model Provider."
     }
+  },
+  "workspacePicker": {
+    "select": "Select workspace",
+    "search": "Search projects",
+    "newProject": "New project",
+    "generalConversation": "General conversation",
+    "empty": "No matching projects",
+    "selectRequired": "Select a workspace to send"
+  },
+  "welcome": {
+    "greetingWithProject": "What do you want us to build in {{project}}?",
+    "noProject": "What's on the plan today?"
+  },
+  "fork": {
+    "missingTarget": "Cannot fork this message.",
+    "ready": "Fork created — edit the prompt and send when ready.",
+    "failed": "Fork failed.",
+    "emptyTitle": "New branch ready",
+    "emptyDescription": "This branch starts from the beginning of the original conversation. The forked prompt is waiting in the composer — edit it and send to continue here.",
+    "banner": "Forked from {{parent}}",
+    "unsupportedAttachments": "Forking messages with attachments or media is not supported yet",
+    "fromHere": "Fork from here · carries {{count}} messages"
+  },
+  "common": {
+    "remove": "Remove"
+  },
+  "fileArtifacts": {
+    "updatedSinceMessage": "This file has changed since this message. Open the current version?",
+    "browseTitle": "Browse",
+    "browse": "Browse {{name}}",
+    "download": "Download / save a copy",
+    "downloadName": "Download {{name}}",
+    "reference": "Reference in chat",
+    "referenceName": "Reference {{name}} in chat",
+    "incomplete": "Task incomplete",
+    "generated": "Generated this turn",
+    "updated": "Updated this turn",
+    "collapse": "Collapse",
+    "showAll": "View all {{count}} files"
+  },
+  "toolDisplay": {
+    "copyCommand": "Copy command",
+    "previewLines": "Showing {{count}} of {{total}} lines",
+    "moreLines": "Show more lines",
+    "largeChangePreview": "Large change: showing a content preview. Full file content is available to copy.",
+    "longLinePreview": "Long lines are shortened in this preview. Copy to get the full content.",
+    "tool": "Tool",
+    "duration": "{{seconds}}s",
+    "collapse": "Limit height",
+    "full": "Expand fully",
+    "copy": "Copy",
+    "details": "Tool details",
+    "output": "Output",
+    "success": "Success",
+    "failed": "Failed",
+    "fetchFailed": "Fetch failed",
+    "exitCode": "Exit {{code}}",
+    "executing": "Running…",
+    "actionRequired": "Action required",
+    "noResult": "No result recorded",
+    "noOutput": "No output",
+    "fileContent": "File content",
+    "changes": "Changes",
+    "noChanges": "No changes",
+    "running": {
+      "viewImage": "Viewing",
+      "generateImage": "Generating image",
+      "editImage": "Editing image",
+      "generateVideo": "Generating video",
+      "browse": "Opening page",
+      "interact": "Interacting with browser",
+      "command": "Running",
+      "write": "Writing",
+      "edit": "Editing",
+      "read": "Reading",
+      "search": "Searching",
+      "tool": "Using",
+      "fetch": "Fetching",
+      "skill": "Reading skill"
+    },
+    "pending": {
+      "viewImage": "View image",
+      "generateImage": "Generate image",
+      "editImage": "Edit image",
+      "generateVideo": "Generate video",
+      "browse": "Open page",
+      "interact": "Browser action",
+      "command": "Command",
+      "write": "Write",
+      "edit": "Edit",
+      "read": "Read",
+      "search": "Search",
+      "tool": "Tool",
+      "fetch": "Fetch",
+      "skill": "Read skill"
+    },
+    "done": {
+      "viewImage": "Viewed",
+      "generateImage": "Generated image",
+      "editImage": "Edited image",
+      "generateVideo": "Generated video",
+      "browse": "Opened page",
+      "interact": "Interacted with browser",
+      "command": "Ran",
+      "write": "Wrote",
+      "edit": "Edited",
+      "read": "Read",
+      "search": "Searched",
+      "tool": "Used",
+      "fetch": "Fetched",
+      "skill": "Read skill"
+    }
+  },
+  "videoGeneration": {
+    "generating": "Generating video…",
+    "interrupted": "Video generation interrupted",
+    "download": "Download video",
+    "playbackUnavailable": "This browser cannot play the video. Download it to open with a local player.",
+    "reconnecting": "Connection interrupted. Reconnecting…",
+    "downloading": "Video ready. Downloading…",
+    "paused": "Fetching paused. The submitted task is saved.",
+    "configuration": "Check the video service settings to continue fetching.",
+    "resume": "Continue fetching",
+    "retryUnavailable": "Cannot connect yet. Please try again.",
+    "exportUnavailable": "Video recovered. Project export was not completed; save this video again."
   }
 }

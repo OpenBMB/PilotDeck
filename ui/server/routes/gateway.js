@@ -1,17 +1,19 @@
 import express from 'express';
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { dirname, join } from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { homedir } from 'os';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { suppressNextWatchEvent } from '../services/pilotdeckConfigWatcher.js';
 import { reloadPilotDeckConfig } from '../services/pilotdeckConfigReloader.js';
-import { readPilotDeckConfigFile } from '../services/pilotdeckConfig.js';
+import {
+  readPilotDeckConfigFile,
+  serializePilotDeckConfigResponse,
+  updatePilotDeckConfig,
+} from '../services/pilotdeckConfig.js';
 import { getPilotDeckGateway } from '../pilotdeck-bridge.js';
 
 const router = express.Router();
 
 const PILOT_HOME = process.env.PILOT_HOME || join(homedir(), '.pilotdeck');
-const PILOTDECK_YAML = process.env.PILOTDECK_CONFIG_PATH || join(PILOT_HOME, 'pilotdeck.yaml');
 const WEIXIN_CREDS = join(PILOT_HOME, 'weixin-credentials.json');
 const CHANNEL_RUNTIME_STATUS = join(PILOT_HOME, 'channels', 'runtime-status.json');
 
@@ -33,18 +35,19 @@ const FEISHU_OPEN_URLS = {
 };
 const REGISTRATION_PATH = '/oauth/v1/app/registration';
 
+function configWriteErrorBody(error) {
+  return {
+    ok: false,
+    error: error?.message || 'Failed to update config',
+    ...(error?.code ? { code: error.code } : {}),
+  };
+}
+
 async function notifyGatewayReload() {
   try {
     const gw = await getPilotDeckGateway();
     if (gw?.reloadConfig) await gw.reloadConfig();
   } catch { /* gateway unreachable */ }
-}
-
-function loadYaml() {
-  try {
-    if (!existsSync(PILOTDECK_YAML)) return {};
-    return parseYaml(readFileSync(PILOTDECK_YAML, 'utf-8')) ?? {};
-  } catch { return {}; }
 }
 
 function loadChannelRuntimeStatus() {
@@ -65,12 +68,6 @@ function loadWeixinCredentials() {
   } catch {
     return null;
   }
-}
-
-function saveYaml(config) {
-  mkdirSync(dirname(PILOTDECK_YAML), { recursive: true });
-  suppressNextWatchEvent();
-  writeFileSync(PILOTDECK_YAML, stringifyYaml(config, { lineWidth: 0 }), 'utf-8');
 }
 
 function maskValue(value) {
@@ -112,11 +109,24 @@ function writeWeComConfig(config, input) {
   return config;
 }
 
-async function persistConfigAndReload(config) {
-  saveYaml(config);
-  const record = readPilotDeckConfigFile();
-  await reloadPilotDeckConfig(record.config);
+async function mutateConfigAndReload(adapterId, mutate) {
+  const saved = await updatePilotDeckConfig(mutate, {
+    paths: [['adapters', adapterId]],
+    onWriteCommitted: suppressNextWatchEvent,
+  });
+  if (!saved.changed) return false;
+
+  const reloadResult = await reloadPilotDeckConfig(saved.config);
   void notifyGatewayReload();
+
+  const freshRecord = readPilotDeckConfigFile();
+  const response = serializePilotDeckConfigResponse(freshRecord, reloadResult);
+  process.emit('pilotdeck:config-broadcast', {
+    source: 'gateway-save',
+    ...response,
+    timestamp: new Date().toISOString(),
+  });
+  return true;
 }
 
 async function fetchJson(url) {
@@ -136,7 +146,7 @@ async function fetchJson(url) {
 
 router.get('/status', (_req, res) => {
   try {
-    const config = loadYaml();
+    const config = readPilotDeckConfigFile().config;
     const feishu = config.adapters?.feishu ?? {};
     const wecom = config.adapters?.wecom ?? {};
     const wecomExtra = wecom.extra ?? {};
@@ -145,6 +155,8 @@ router.get('/status', (_req, res) => {
     const weixinRuntime = runtimeStatus.weixin ?? null;
 
     const weixinCredentials = loadWeixinCredentials();
+    const slack = config.adapters?.slack ?? {};
+    const telegram = config.adapters?.telegram ?? {};
 
     res.json({
       feishu: {
@@ -169,6 +181,19 @@ router.get('/status', (_req, res) => {
         groupPolicy: wecomExtra.group_policy || wecomExtra.groupPolicy || 'disabled',
         allowFrom: normalizeList(wecomExtra.allow_from ?? wecomExtra.allowFrom),
         groupAllowFrom: normalizeList(wecomExtra.group_allow_from ?? wecomExtra.groupAllowFrom),
+      },
+      slack: {
+        enabled: slack.enabled === true,
+        hasBotToken: !!slack.token,
+        hasAppToken: !!slack.extra?.appToken,
+        botTokenHint: slack.token ? maskValue(slack.token) : '',
+        runtime: runtimeStatus.slack ?? null,
+      },
+      telegram: {
+        enabled: telegram.enabled === true,
+        hasToken: !!telegram.token,
+        tokenHint: telegram.token ? maskValue(telegram.token) : '',
+        runtime: runtimeStatus.telegram ?? null,
       },
     });
   } catch (error) {
@@ -298,29 +323,24 @@ router.get('/feishu/qr-poll', async (req, res) => {
 
     // Success — got credentials
     if (pollRes.client_id && pollRes.client_secret) {
-      req.app.locals._feishuQr = null;
-
       const appId = pollRes.client_id;
       const appSecret = pollRes.client_secret;
       const domain = state.domain;
 
       // Auto-save to config
-      const config = loadYaml();
-      if (!config.adapters) config.adapters = {};
-      const previous = config.adapters.feishu ?? {};
-      config.adapters.feishu = {
-        ...previous,
-        enabled: true,
-        appId,
-        appSecret,
-        connectionMode: previous.connectionMode || 'stream',
-        domainName: domain,
-      };
-      saveYaml(config);
-
-      const record = readPilotDeckConfigFile();
-      await reloadPilotDeckConfig(record.config);
-      void notifyGatewayReload();
+      await mutateConfigAndReload('feishu', (config) => {
+        if (!config.adapters) config.adapters = {};
+        const previous = config.adapters.feishu ?? {};
+        config.adapters.feishu = {
+          ...previous,
+          enabled: true,
+          appId,
+          appSecret,
+          connectionMode: previous.connectionMode || 'stream',
+          domainName: domain,
+        };
+      });
+      req.app.locals._feishuQr = null;
 
       return res.json({
         ok: true,
@@ -340,6 +360,12 @@ router.get('/feishu/qr-poll', async (req, res) => {
     // Still pending
     res.json({ pending: true });
   } catch (err) {
+    if (err?.code === 'CONFIG_BUSY') {
+      return res.json({ pending: true, retryable: true, code: err.code });
+    }
+    if (err?.code === 'INVALID_CONFIG_YAML' || err?.code === 'CONFIG_CONFLICT') {
+      return res.status(err.statusCode || 409).json(configWriteErrorBody(err));
+    }
     res.json({ pending: true });
   }
 });
@@ -356,44 +382,36 @@ router.post('/feishu/save', async (req, res) => {
   }
 
   try {
-    const config = loadYaml();
-    if (!config.adapters) config.adapters = {};
-    const previous = config.adapters.feishu ?? {};
-    config.adapters.feishu = {
-      ...previous,
-      enabled: true,
-      appId,
-      appSecret,
-      connectionMode: connectionMode || previous.connectionMode || 'stream',
-      domainName: domainName || previous.domainName || 'feishu',
-    };
-    saveYaml(config);
-
-    const record = readPilotDeckConfigFile();
-    await reloadPilotDeckConfig(record.config);
-    void notifyGatewayReload();
+    await mutateConfigAndReload('feishu', (config) => {
+      if (!config.adapters) config.adapters = {};
+      const previous = config.adapters.feishu ?? {};
+      config.adapters.feishu = {
+        ...previous,
+        enabled: true,
+        appId,
+        appSecret,
+        connectionMode: connectionMode || previous.connectionMode || 'stream',
+        domainName: domainName || previous.domainName || 'feishu',
+      };
+    });
 
     res.json({ ok: true, message: '飞书配置已保存，重启后生效' });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
 
 router.post('/feishu/disable', async (_req, res) => {
   try {
-    const config = loadYaml();
-    if (config.adapters?.feishu) {
-      config.adapters.feishu.enabled = false;
-    }
-    saveYaml(config);
-
-    const record = readPilotDeckConfigFile();
-    await reloadPilotDeckConfig(record.config);
-    void notifyGatewayReload();
+    await mutateConfigAndReload('feishu', (config) => {
+      if (config.adapters?.feishu) {
+        config.adapters.feishu.enabled = false;
+      }
+    });
 
     res.json({ ok: true });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
 
@@ -402,15 +420,13 @@ router.post('/feishu/disable', async (_req, res) => {
 router.post('/weixin/qr-begin', async (_req, res) => {
   const requestedAt = new Date().toISOString();
   try {
-    const config = loadYaml();
-    if (!config.adapters) config.adapters = {};
-    const previous = config.adapters.weixin ?? {};
-    if (previous.enabled !== true) {
+    await mutateConfigAndReload('weixin', (config) => {
+      if (!config.adapters) config.adapters = {};
+      const previous = config.adapters.weixin ?? {};
+      if (previous.enabled === true) return false;
       config.adapters.weixin = { ...previous, enabled: true };
-      saveYaml(config);
-      const record = readPilotDeckConfigFile();
-      await reloadPilotDeckConfig(record.config);
-    }
+      return true;
+    });
 
     const gw = await getPilotDeckGateway();
     if (!gw?.prepareWeixinLogin) {
@@ -432,7 +448,10 @@ router.post('/weixin/qr-begin', async (_req, res) => {
 
     res.json({ ok: true, requestedAt: result.requestedAt || requestedAt });
   } catch (error) {
-    res.json({ ok: false, requestedAt, error: error.message || '请求微信后台通道准备二维码失败' });
+    res.status(error.statusCode || 200).json({
+      ...configWriteErrorBody(error),
+      requestedAt,
+    });
   }
 });
 
@@ -473,19 +492,15 @@ router.get('/weixin/qr-poll', (_req, res) => {
 
 router.post('/weixin/disable', async (_req, res) => {
   try {
-    const config = loadYaml();
-    if (config.adapters?.weixin) {
-      config.adapters.weixin.enabled = false;
-    }
-    saveYaml(config);
-
-    const record = readPilotDeckConfigFile();
-    await reloadPilotDeckConfig(record.config);
-    void notifyGatewayReload();
+    await mutateConfigAndReload('weixin', (config) => {
+      if (config.adapters?.weixin) {
+        config.adapters.weixin.enabled = false;
+      }
+    });
 
     res.json({ ok: true });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
 
@@ -545,18 +560,25 @@ router.get('/wecom/qr-poll', async (req, res) => {
       return res.json({ ok: false, error: 'WeCom QR scan did not return complete bot credentials' });
     }
 
-    req.app.locals._wecomQr = null;
-    const config = writeWeComConfig(loadYaml(), {
-      botId,
-      secret,
-      websocketUrl: WECOM_DEFAULT_WS_URL,
-      dmPolicy: 'open',
-      groupPolicy: 'disabled',
+    await mutateConfigAndReload('wecom', (config) => {
+      writeWeComConfig(config, {
+        botId,
+        secret,
+        websocketUrl: WECOM_DEFAULT_WS_URL,
+        dmPolicy: 'open',
+        groupPolicy: 'disabled',
+      });
     });
-    await persistConfigAndReload(config);
+    req.app.locals._wecomQr = null;
 
     res.json({ ok: true, botId: maskValue(botId) });
-  } catch {
+  } catch (error) {
+    if (error?.code === 'CONFIG_BUSY') {
+      return res.json({ pending: true, retryable: true, code: error.code });
+    }
+    if (error?.code === 'INVALID_CONFIG_YAML' || error?.code === 'CONFIG_CONFLICT') {
+      return res.status(error.statusCode || 409).json(configWriteErrorBody(error));
+    }
     res.json({ pending: true });
   }
 });
@@ -576,44 +598,177 @@ router.post('/wecom/save', async (req, res) => {
     allowFrom,
     groupAllowFrom,
   } = req.body || {};
-  const existing = loadYaml();
-  const existingWeCom = existing.adapters?.wecom ?? {};
-  const existingExtra = existingWeCom.extra ?? {};
   const normalizedBotId = String(botId || '').trim();
   const normalizedSecret = String(secret || '').trim();
-  const resolvedBotId = normalizedBotId || String(existingWeCom.token || '').trim();
-  const resolvedSecret = normalizedSecret || String(existingExtra.secret || '').trim();
-  if (!resolvedBotId || !resolvedSecret) {
-    return res.status(400).json({ ok: false, error: 'botId and secret are required' });
-  }
 
   try {
-    const config = writeWeComConfig(existing, {
-      botId: resolvedBotId,
-      secret: resolvedSecret,
-      websocketUrl: String(websocketUrl || '').trim() || WECOM_DEFAULT_WS_URL,
-      dmPolicy,
-      groupPolicy,
-      allowFrom,
-      groupAllowFrom,
+    await mutateConfigAndReload('wecom', (config) => {
+      const existingWeCom = config.adapters?.wecom ?? {};
+      const existingExtra = existingWeCom.extra ?? {};
+      const resolvedBotId = normalizedBotId || String(existingWeCom.token || '').trim();
+      const resolvedSecret = normalizedSecret || String(existingExtra.secret || '').trim();
+      if (!resolvedBotId || !resolvedSecret) {
+        const error = new Error('botId and secret are required');
+        error.statusCode = 400;
+        throw error;
+      }
+      writeWeComConfig(config, {
+        botId: resolvedBotId,
+        secret: resolvedSecret,
+        websocketUrl: String(websocketUrl || '').trim() || WECOM_DEFAULT_WS_URL,
+        dmPolicy,
+        groupPolicy,
+        allowFrom,
+        groupAllowFrom,
+      });
     });
-    await persistConfigAndReload(config);
     res.json({ ok: true, message: 'WeCom config saved' });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
 
 router.post('/wecom/disable', async (_req, res) => {
   try {
-    const config = loadYaml();
-    if (config.adapters?.wecom) {
-      config.adapters.wecom.enabled = false;
-    }
-    await persistConfigAndReload(config);
+    await mutateConfigAndReload('wecom', (config) => {
+      if (config.adapters?.wecom) {
+        config.adapters.wecom.enabled = false;
+      }
+    });
     res.json({ ok: true });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
+  }
+});
+
+// ─── Slack / Telegram (token based) ──────────────────────────────────────────────────
+
+const SLACK_API_BASE = (process.env.SLACK_API_BASE_URL || 'https://slack.com/api').replace(/\/+$/, '');
+const TELEGRAM_API_BASE = (process.env.TELEGRAM_API_BASE_URL || 'https://api.telegram.org').replace(/\/+$/, '');
+
+async function callSlack(method, token) {
+  const resp = await fetch(`${SLACK_API_BASE}/${method}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
+    body: '{}',
+    signal: AbortSignal.timeout(10_000),
+  });
+  const json = await resp.json().catch(() => ({}));
+  if (json.ok !== true) throw new Error(`${method}: ${json.error || `HTTP ${resp.status}`}`);
+  return json;
+}
+
+async function verifySlackTokens(botToken, appToken) {
+  if (!botToken.startsWith('xoxb-')) throw new Error('Bot token should start with xoxb-');
+  if (!appToken.startsWith('xapp-')) throw new Error('App-level token should start with xapp-');
+  const auth = await callSlack('auth.test', botToken);
+  // Confirms the app token works and Socket Mode is enabled for the app.
+  await callSlack('apps.connections.open', appToken);
+  return `@${auth.user || auth.user_id} · ${auth.team || 'Slack'}`;
+}
+
+async function verifyTelegramToken(token) {
+  const resp = await fetch(`${TELEGRAM_API_BASE}/bot${token}/getMe`, { signal: AbortSignal.timeout(10_000) });
+  const json = await resp.json().catch(() => ({}));
+  if (json.ok !== true) throw new Error(json.description || `HTTP ${resp.status}`);
+  return `@${json.result?.username || json.result?.id}`;
+}
+
+function verificationErrorBody(err) {
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return { ok: false, error: 'Connection timed out (10s)' };
+  return { ok: false, error: err?.message || 'Verification failed' };
+}
+
+function resolveSlackTokens(config, body) {
+  const previous = config.adapters?.slack ?? {};
+  return {
+    botToken: String(body.botToken || '').trim() || String(previous.token || '').trim(),
+    appToken: String(body.appToken || '').trim() || String(previous.extra?.appToken || '').trim(),
+  };
+}
+
+router.post('/slack/test', async (req, res) => {
+  const { botToken, appToken } = resolveSlackTokens(readPilotDeckConfigFile().config, req.body || {});
+  if (!botToken || !appToken) {
+    return res.status(400).json({ ok: false, error: 'botToken and appToken are required' });
+  }
+  try {
+    res.json({ ok: true, message: await verifySlackTokens(botToken, appToken) });
+  } catch (err) {
+    res.json(verificationErrorBody(err));
+  }
+});
+
+router.post('/slack/save', async (req, res) => {
+  try {
+    const { botToken, appToken } = resolveSlackTokens(readPilotDeckConfigFile().config, req.body || {});
+    if (!botToken || !appToken) {
+      return res.status(400).json({ ok: false, error: 'botToken and appToken are required' });
+    }
+    await mutateConfigAndReload('slack', (config) => {
+      if (!config.adapters) config.adapters = {};
+      const previous = config.adapters.slack ?? {};
+      config.adapters.slack = {
+        ...previous,
+        enabled: true,
+        token: botToken,
+        extra: { ...(previous.extra ?? {}), appToken },
+      };
+    });
+    res.json({ ok: true, message: 'Slack config saved' });
+  } catch (error) {
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
+  }
+});
+
+router.post('/slack/disable', async (_req, res) => {
+  try {
+    await mutateConfigAndReload('slack', (config) => {
+      if (config.adapters?.slack) config.adapters.slack.enabled = false;
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
+  }
+});
+
+function resolveTelegramToken(config, body) {
+  return String(body.token || '').trim() || String(config.adapters?.telegram?.token || '').trim();
+}
+
+router.post('/telegram/test', async (req, res) => {
+  const token = resolveTelegramToken(readPilotDeckConfigFile().config, req.body || {});
+  if (!token) return res.status(400).json({ ok: false, error: 'token is required' });
+  try {
+    res.json({ ok: true, message: await verifyTelegramToken(token) });
+  } catch (err) {
+    res.json(verificationErrorBody(err));
+  }
+});
+
+router.post('/telegram/save', async (req, res) => {
+  try {
+    const token = resolveTelegramToken(readPilotDeckConfigFile().config, req.body || {});
+    if (!token) return res.status(400).json({ ok: false, error: 'token is required' });
+    await mutateConfigAndReload('telegram', (config) => {
+      if (!config.adapters) config.adapters = {};
+      const previous = config.adapters.telegram ?? {};
+      config.adapters.telegram = { ...previous, enabled: true, token };
+    });
+    res.json({ ok: true, message: 'Telegram config saved' });
+  } catch (error) {
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
+  }
+});
+
+router.post('/telegram/disable', async (_req, res) => {
+  try {
+    await mutateConfigAndReload('telegram', (config) => {
+      if (config.adapters?.telegram) config.adapters.telegram.enabled = false;
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(error.statusCode || 500).json(configWriteErrorBody(error));
   }
 });
 

@@ -1,3 +1,4 @@
+import type { TimelinePosition } from "../../model/protocol/timeline.js";
 import type { CanonicalMessage } from "../../model/index.js";
 import type { AgentTurnResult } from "../../agent/protocol/result.js";
 import type { FileArtifact } from "../artifacts/FileArtifact.js";
@@ -55,11 +56,22 @@ export type AgentFileArtifactsTranscriptEntry = AgentTranscriptEntryBase & {
 };
 
 export type CompactBoundaryMetadata = {
+  timeline?: TimelinePosition;
+  /** Stable identity shared by live and persisted representations. */
+  compactionId?: string;
   trigger: "manual" | "auto" | "reactive";
   preTokens: number;
   postTokens?: number;
   /** Number of messages summarized into the boundary's summary section. */
   messagesSummarized?: number;
+  /** Desired post-compaction prompt size. */
+  targetTokens?: number;
+  /** Whether this compaction emitted a summary message. */
+  summaryGenerated?: boolean;
+  /** Whether prior checkpoint summaries were consolidated. */
+  checkpointMerged?: boolean;
+  /** Final prompt usage divided by the effective input budget. */
+  finalRatio?: number;
   /** Logical parent uuid before compact (for resume relink). */
   logicalParentUuid?: string;
   /** Optional verbatim segment that was preserved across the boundary. */
@@ -89,11 +101,19 @@ export type AgentControlBoundaryTranscriptEntry = AgentTranscriptEntryBase & {
         kind: "compact";
         subtype: "compact_boundary";
         compactMetadata: CompactBoundaryMetadata;
+        /** Complete replacement context committed in the same JSONL record. */
+        snapshot?: { version: 1; messages: CanonicalMessage[] };
       }
     | {
         kind: "compact";
         subtype: "microcompact_boundary";
         microCompactMetadata: MicroCompactBoundaryMetadata;
+      }
+    | {
+        kind: "restore";
+        operationId: string;
+        snapshot: { version: 1; messages: CanonicalMessage[] };
+        visibleSequences: number[];
       }
     | {
         kind: "resume" | "manual";
@@ -102,6 +122,8 @@ export type AgentControlBoundaryTranscriptEntry = AgentTranscriptEntryBase & {
 };
 
 export type SessionMetadataValue = {
+  /** Marks a metadata entry written by `reappendTail()` as a full snapshot. */
+  isSnapshot?: true;
   title?: string;
   aiTitle?: string;
   tag?: string;
@@ -109,6 +131,11 @@ export type SessionMetadataValue = {
   lastPrompt?: string;
   gitBranch?: string;
   mode?: "normal" | "coordinator";
+  /** Persisted dialog model preference. Null is an explicit clear tombstone. */
+  modelSelection?:
+    | { mode: "auto" }
+    | { mode: "model"; provider: string; model: string; reasoning?: number; speed?: number }
+    | null;
   linkedPullRequest?: {
     number: number;
     url: string;

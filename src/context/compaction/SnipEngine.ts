@@ -1,13 +1,17 @@
 import type { CanonicalMessage } from "../../model/index.js";
+import { TokenBudgetManager } from "../budget/TokenBudgetManager.js";
 import {
   collectToolCallIds,
   collectToolResultIds,
   ensureTrailingUserMessage,
+  isRealUserRequestMessage,
   stripUnpairedToolCalls,
   stripUnpairedToolResults,
 } from "./toolPairIntegrity.js";
 import {
+  collectToolNamesByCallId,
   collectProtectedTurnIndexes,
+  isProtectedContextMessage,
   protectedToolNameSet,
 } from "./protectedContext.js";
 
@@ -20,6 +24,10 @@ export type SnipEngineOptions = {
   enabled?: boolean;
   /** Tool names whose turns should be preserved verbatim. */
   protectedToolNames?: Iterable<string>;
+  /** Optional token target for the retained live tail. */
+  targetTokens?: number;
+  /** Optional token target for the complete prompt, including checkpoints. */
+  targetTotalTokens?: number;
 };
 
 export type SnipResult = {
@@ -85,6 +93,7 @@ export class SnipEngine {
   private readonly keepTailTurns: number;
   private readonly enabled: boolean;
   private readonly protectedToolNames: ReadonlySet<string>;
+  private readonly tokenBudget = new TokenBudgetManager();
 
   constructor(options: SnipEngineOptions = {}) {
     this.keepHeadTurns = Math.max(0, options.keepHeadTurns ?? 2);
@@ -93,25 +102,55 @@ export class SnipEngine {
     this.protectedToolNames = protectedToolNameSet(options.protectedToolNames);
   }
 
-  snip(messages: CanonicalMessage[]): SnipResult {
+  snip(messages: CanonicalMessage[], options: Pick<SnipEngineOptions, "targetTokens" | "targetTotalTokens"> = {}): SnipResult {
     if (!this.enabled) {
       return { messages, applied: false, turnsSnipped: 0, danglingToolCallIds: [] };
     }
-    const turns = splitIntoTurns(messages);
-    if (turns.length <= this.keepHeadTurns + this.keepTailTurns) {
+    const prefixCount = checkpointPrefixMessageCount(messages);
+    const stablePrefix = messages.slice(0, prefixCount);
+    const stablePrefixTokens = this.tokenBudget.estimateMessagesTokens(stablePrefix);
+    const targetTokens = options.targetTotalTokens !== undefined
+      ? Math.max(1, Math.floor(options.targetTotalTokens) - stablePrefixTokens)
+      : options.targetTokens;
+    const constrained = targetTokens !== undefined;
+    const liveMessages = messages.slice(prefixCount);
+    const turns = constrained ? splitIntoToolCycles(liveMessages) : splitIntoTurns(liveMessages);
+    if (!constrained && turns.length <= this.keepHeadTurns + this.keepTailTurns) {
       return { messages, applied: false, turnsSnipped: 0, danglingToolCallIds: [] };
     }
 
     const keepIndexes = new Set<number>();
-    for (let index = 0; index < Math.min(this.keepHeadTurns, turns.length); index += 1) {
-      keepIndexes.add(index);
+    if (targetTokens === undefined) {
+      for (let index = 0; index < Math.min(this.keepHeadTurns, turns.length); index += 1) {
+        keepIndexes.add(index);
+      }
     }
-    for (let index = Math.max(this.keepHeadTurns, turns.length - this.keepTailTurns); index < turns.length; index += 1) {
+    let accumulatedTailTokens = 0;
+    let tailStartIndex = turns.length;
+    const tailFloor = Math.min(constrained ? 1 : this.keepTailTurns, turns.length);
+    for (let index = turns.length - 1; index >= 0; index -= 1) {
+      const tokens = this.tokenBudget.estimateMessagesTokens(turns[index]!);
+      const mustKeep = turns.length - index <= tailFloor;
+      if (!mustKeep && targetTokens !== undefined
+        && accumulatedTailTokens + tokens > Math.max(1, targetTokens)) {
+        break;
+      }
       keepIndexes.add(index);
+      tailStartIndex = index;
+      accumulatedTailTokens += tokens;
     }
-    for (const index of collectProtectedTurnIndexes(messages, {
-      protectedToolNames: this.protectedToolNames,
-    })) {
+    const requestAnchorIndex = findLatestUserRequestGroupIndex(turns, tailStartIndex);
+    if (requestAnchorIndex !== undefined) {
+      keepIndexes.add(requestAnchorIndex);
+    }
+    // Protected indexes are relative to the live turn list. Checkpoint
+    // messages are intentionally excluded from `turns`, so calculating these
+    // indexes against the full input would shift every protected turn after
+    // the checkpoint and could preserve the wrong middle turn.
+    const protectedIndexes = constrained
+      ? collectProtectedCycleIndexes(turns, liveMessages, this.protectedToolNames)
+      : collectProtectedTurnIndexes(liveMessages, { protectedToolNames: this.protectedToolNames });
+    for (const index of protectedIndexes) {
       keepIndexes.add(index);
     }
     if (keepIndexes.size >= turns.length) {
@@ -119,7 +158,10 @@ export class SnipEngine {
     }
 
     const turnsSnipped = turns.length - keepIndexes.size;
-    const projected = stitchKeptTurnsWithBoundaries(turns, keepIndexes, this.keepHeadTurns, this.keepTailTurns);
+    const projected = [
+      ...stablePrefix,
+      ...stitchKeptTurnsWithBoundaries(turns, keepIndexes, this.keepHeadTurns, this.keepTailTurns),
+    ];
 
     // S4: tool pair integrity.
     const toolResultIds = collectToolResultIds(projected);
@@ -137,6 +179,26 @@ export class SnipEngine {
       danglingToolCallIds: dangling,
     };
   }
+}
+
+function checkpointPrefixMessageCount(messages: CanonicalMessage[]): number {
+  let index = 0;
+  while (index + 1 < messages.length
+    && isCompactBoundary(messages[index]!)
+    && isSummaryMessage(messages[index + 1]!)) {
+    index += 2;
+  }
+  return index;
+}
+
+function isCompactBoundary(message: CanonicalMessage): boolean {
+  return message.role === "user"
+    && message.content.some((block) => block.type === "text" && block.text.startsWith("<compact-boundary"));
+}
+
+function isSummaryMessage(message: CanonicalMessage): boolean {
+  return message.role === "assistant"
+    && message.content.some((block) => block.type === "text" && block.text.startsWith("[CONTEXT COMPACTION - REFERENCE ONLY]"));
 }
 
 /**
@@ -169,6 +231,61 @@ function splitIntoTurns(messages: CanonicalMessage[]): CanonicalMessage[][] {
   }
   if (current.length > 0) turns.push(current);
   return turns;
+}
+
+function splitIntoToolCycles(messages: CanonicalMessage[]): CanonicalMessage[][] {
+  const groups: CanonicalMessage[][] = [];
+  let current: CanonicalMessage[] = [];
+  const flush = () => {
+    if (current.length === 0) return;
+    groups.push(current);
+    current = [];
+  };
+
+  for (const message of messages) {
+    if ((message.role === "user" && !isToolResultOnly(message)) || message.role === "assistant") {
+      flush();
+    }
+    current.push(message);
+  }
+  flush();
+  return groups;
+}
+
+function collectProtectedCycleIndexes(
+  groups: CanonicalMessage[][],
+  messages: CanonicalMessage[],
+  protectedToolNames: ReadonlySet<string>,
+): Set<number> {
+  const toolNamesByCallId = collectToolNamesByCallId(messages);
+  const protectedIndexes = new Set<number>();
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index]!;
+    if (!group.some((message) => isProtectedContextMessage(message, {
+      protectedToolNames,
+      toolNamesByCallId,
+    }))) {
+      continue;
+    }
+    protectedIndexes.add(index);
+    const requestAnchorIndex = findLatestUserRequestGroupIndex(groups, index);
+    if (requestAnchorIndex !== undefined) {
+      protectedIndexes.add(requestAnchorIndex);
+    }
+  }
+  return protectedIndexes;
+}
+
+function findLatestUserRequestGroupIndex(
+  groups: CanonicalMessage[][],
+  atOrBefore: number,
+): number | undefined {
+  for (let index = Math.min(atOrBefore, groups.length - 1); index >= 0; index -= 1) {
+    if (groups[index]!.some(isRealUserRequestMessage)) {
+      return index;
+    }
+  }
+  return undefined;
 }
 
 function stitchKeptTurnsWithBoundaries(

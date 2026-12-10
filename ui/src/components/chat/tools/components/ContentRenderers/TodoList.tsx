@@ -1,6 +1,6 @@
+import { useTranslation } from 'react-i18next';
 import { memo, useMemo } from 'react';
 import { CheckCircle2, Circle, Clock, type LucideIcon } from 'lucide-react';
-import { Badge } from '../../../../../shared/view/ui';
 
 type TodoStatus = 'completed' | 'in_progress' | 'pending';
 
@@ -20,7 +20,6 @@ type NormalizedTodoItem = {
 type StatusConfig = {
   icon: LucideIcon;
   iconClassName: string;
-  badgeClassName: string;
   textClassName: string;
 };
 
@@ -28,24 +27,18 @@ type StatusConfig = {
 const STATUS_CONFIG: Record<TodoStatus, StatusConfig> = {
   completed: {
     icon: CheckCircle2,
-    iconClassName: 'w-3.5 h-3.5 text-green-500 dark:text-green-400',
-    badgeClassName:
-      'bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-200 border-green-200 dark:border-green-800',
-    textClassName: 'line-through text-gray-500 dark:text-gray-400',
+    iconClassName: 'h-3.5 w-3.5 text-muted-foreground',
+    textClassName: 'line-through text-muted-foreground',
   },
   in_progress: {
     icon: Clock,
-    iconClassName: 'w-3.5 h-3.5 text-blue-500 dark:text-blue-400',
-    badgeClassName:
-      'bg-blue-100 dark:bg-blue-900/30 text-blue-800 dark:text-blue-200 border-blue-200 dark:border-blue-800',
-    textClassName: 'text-gray-900 dark:text-gray-100',
+    iconClassName: 'h-3.5 w-3.5 text-[var(--brand-strong)]',
+    textClassName: 'text-foreground',
   },
   pending: {
     icon: Circle,
-    iconClassName: 'w-3.5 h-3.5 text-gray-400 dark:text-gray-500',
-    badgeClassName:
-      'bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700',
-    textClassName: 'text-gray-900 dark:text-gray-100',
+    iconClassName: 'h-3.5 w-3.5 text-muted-foreground',
+    textClassName: 'text-foreground',
   },
 };
 
@@ -59,27 +52,23 @@ const normalizeStatus = (status: string): TodoStatus => {
 
 const TodoRow = memo(
   ({ todo }: { todo: NormalizedTodoItem }) => {
+    const { t } = useTranslation('common');
     const statusConfig = STATUS_CONFIG[todo.status];
     const StatusIcon = statusConfig.icon;
 
     return (
-      <div className="flex items-start gap-2 rounded border border-gray-200 bg-white p-2 transition-colors dark:border-gray-700 dark:bg-gray-800">
+      <div className="flex min-w-0 items-start gap-2 border-b border-border/50 px-3 py-1.5 last:border-b-0">
         <div className="mt-0.5 flex-shrink-0">
           <StatusIcon className={statusConfig.iconClassName} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="mb-0.5 flex items-start justify-between gap-2">
-            <p className={`text-xs font-medium ${statusConfig.textClassName}`}>
+          <div className="flex items-start justify-between gap-3">
+            <p className={`min-w-0 break-words text-[13px] leading-5 ${statusConfig.textClassName}`}>
               {todo.content}
             </p>
-            <div className="flex flex-shrink-0 gap-1">
-              <Badge
-                variant="outline"
-                className={`px-1.5 py-px text-[10px] ${statusConfig.badgeClassName}`}
-              >
-                {todo.status.replace('_', ' ')}
-              </Badge>
-            </div>
+            <span className="shrink-0 text-[12px] leading-5 text-muted-foreground">
+                {t(`uiText.taskStatus.${todo.status}`)}
+            </span>
           </div>
         </div>
       </div>
@@ -95,6 +84,7 @@ const TodoList = memo(
     todos: TodoItem[];
     isResult?: boolean;
   }) => {
+    const { t } = useTranslation('common');
     // Memoize normalization to avoid recomputing list metadata on every render.
     const normalizedTodos = useMemo<NormalizedTodoItem[]>(
       () =>
@@ -111,11 +101,10 @@ const TodoList = memo(
     }
 
     return (
-      <div className="space-y-1.5">
+      <div className="min-w-0 overflow-hidden rounded-xl border border-border/70 bg-card">
         {isResult && (
           <div className="mb-1.5 text-xs font-medium text-gray-600 dark:text-gray-400">
-            Todo List ({normalizedTodos.length}{' '}
-            {normalizedTodos.length === 1 ? 'item' : 'items'})
+            {t('uiText.todoCount', { count: normalizedTodos.length })}
           </div>
         )}
         {normalizedTodos.map((todo, index) => (

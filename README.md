@@ -17,6 +17,8 @@
   &nbsp;
   <a href="#-community"><img src="https://img.shields.io/badge/Feishu-Community-00D6B9?style=for-the-badge&logo=bytedance&logoColor=white" alt="Feishu"/></a>
   &nbsp;
+  <a href="https://openbmb.cn/docs/"><img src="https://img.shields.io/badge/MiniCPM%20Wiki-00D6B9?style=for-the-badge&logo=bytedance&logoColor=white" alt="MiniCPM Wiki"/></a>
+  &nbsp;
   <a href="#-community"><img src="https://img.shields.io/badge/WeChat-Community-07C160?style=for-the-badge&logo=wechat&logoColor=white" alt="WeChat"/></a>
   <br/>
 </p>
@@ -31,6 +33,7 @@
 
 **News** 🔥
 
+- **[2026.10.15]** PilotDeck 2.0 is here! Get started with one-click installation and visual configuration, and keep long-running tasks on track, even across 2,000 interaction messages! New high-quality Word / Excel / PPT Skills deliver office-ready results with a single click. Visit [pilotdeck.openbmb.cn](https://pilotdeck.openbmb.cn) to try it out and contribute.
 - **[2026.05.28]** PilotDeck is now open source! Visit our official website at [pilotdeck.openbmb.cn](https://pilotdeck.openbmb.cn). We welcome contributions, feedback, and stars from the community.
 
 ---
@@ -102,6 +105,28 @@ PilotDeck breaks the "you ask, it answers" loop: after you sign off, the agent k
 </td>
 </tr>
 </table>
+
+### 🧪 Benchmark Results
+
+On **Workbuddy Bench**, we compared PilotDeck, Claude Code, and WorkBuddy on **260 real-world tasks** across office, web, code, and security, using the same base model and task set. Each task was run independently three times, with **gpt-5.6-sol** as the shared judge.
+
+Higher scores are better. **Bold** marks the best score in each column for the same base model; Avg. is the mean of the four categories.
+
+#### DeepSeek-V4.1-Flash
+
+| Method | Office | Web | Code | Security | Avg. |
+|:---|---:|---:|---:|---:|---:|
+| WorkBuddy | 57.30 | 61.67 | 82.45 | 56.80 | 64.56 |
+| Claude Code | **74.60** | **70.29** | 83.17 | 65.38 | 73.36 |
+| PilotDeck | 74.18 | 66.95 | **85.20** | **68.30** | **73.66** |
+
+#### GLM-5.3
+
+| Method | Office | Web | Code | Security | Avg. |
+|:---|---:|---:|---:|---:|---:|
+| WorkBuddy | 72.32 | 60.52 | 72.69 | 54.30 | 64.96 |
+| Claude Code | **81.81** | 63.76 | 73.76 | **69.88** | **72.30** |
+| PilotDeck | 76.47 | **68.33** | **74.83** | 66.31 | 71.49 |
 
 ### 📊 Real-world Numbers
 
@@ -391,23 +416,17 @@ cd PilotDeck
 
 node --version          # must be v22.13.0 or newer, and below v23
 corepack enable         # enables the pinned pnpm version from package.json
-corepack pnpm install --frozen-lockfile
+corepack pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
 ```
 
-PilotDeck uses the committed `pnpm-lock.yaml` for reproducible source installs. Prefer the `corepack pnpm ...` command above instead of `npm install`; on macOS, this also avoids unnecessary native rebuild fallbacks when matching prebuilt packages are available.
+PilotDeck uses the committed `pnpm-lock.yaml` for reproducible source installs. The filters keep Electron packaging dependencies out of Web-only installs. Prefer the `corepack pnpm ...` command above instead of `npm install`; on macOS, this also avoids unnecessary native rebuild fallbacks when matching prebuilt packages are available.
 
 **2. Configure a model provider**
 
-PilotDeck reads `~/.pilotdeck/pilotdeck.yaml`. You can create it manually, let the bootstrap script generate one, **or just open the Web UI and configure providers visually in the settings panel.**
+PilotDeck reads `~/.pilotdeck/pilotdeck.yaml`. You can create it manually, **or just open the Web UI and configure providers visually in onboarding.**
 Supported protocols include OpenAI, Anthropic, native Google Gemini, DeepSeek, Qwen, Kimi, MiniMax and other OpenAI-compatible endpoints.
 
-If you do not already have a config file, prepare the Web UI onboarding flow before starting in production mode:
-
-```bash
-node scripts/bootstrap-pilotdeck-config.mjs
-```
-
-This initializes `~/.pilotdeck/pilotdeck.yaml` for first-run onboarding so the Gateway can boot. Then open the Web UI and finish provider/API key setup in the onboarding/settings panel.
+If the config file is missing, PilotDeck starts the Web UI without the Gateway and opens onboarding. Saving a valid provider, API key, and model writes the config and starts the Gateway automatically.
 
 ```yaml
 schemaVersion: 1

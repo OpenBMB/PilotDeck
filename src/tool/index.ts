@@ -53,7 +53,11 @@ export type {
   PilotDeckWriteSnapshotEntry,
   PilotDeckWriteSnapshotMap,
 } from "./protocol/types.js";
-export { ToolRegistry } from "./registry/ToolRegistry.js";
+export {
+  ToolRegistry,
+  type ToolUnavailableDiagnostic,
+  type ToolUnavailableDiagnosticEntry,
+} from "./registry/ToolRegistry.js";
 export { createBuiltinRegistry, type CreateBuiltinRegistryOptions } from "./registry/createBuiltinRegistry.js";
 export {
   filterAvailableTools,
@@ -61,6 +65,7 @@ export {
   type PilotDeckUnavailableToolDiagnostic,
 } from "./registry/filterAvailableTools.js";
 export { ConcurrentToolScheduler } from "./scheduler/ConcurrentToolScheduler.js";
+export type { ConcurrentToolSchedulerOptions } from "./scheduler/ConcurrentToolScheduler.js";
 export { SequentialToolScheduler } from "./scheduler/SequentialToolScheduler.js";
 export type { PilotDeckToolScheduler } from "./scheduler/ToolScheduler.js";
 export {

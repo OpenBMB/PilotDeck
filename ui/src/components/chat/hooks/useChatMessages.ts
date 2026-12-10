@@ -3,16 +3,16 @@
  * Converts NormalizedMessage[] from the session store into ChatMessage[] for the UI.
  */
 
-import type { NormalizedMessage } from '../../../stores/useSessionStore';
+import { normalizeCompactionMessage, type NormalizedMessage } from '../../../stores/useSessionStore';
 import type { ChatMessage, SubagentChildTool } from '../types/types';
-import { decodeHtmlEntities, unescapeWithMathProtection, formatUsageLimitText } from '../utils/chatFormatting';
-import { parseUserAttachmentNote } from '../utils/attachmentNotes';
+import { formatUsageLimitText } from '../utils/chatFormatting';
+import { mergeUserAttachments, parseUserAttachmentNote } from '../utils/attachmentNotes';
 
 // Per-message conversion cache keyed by NormalizedMessage reference.
 // When patchMergedStreamingMessage creates a new object for the streaming
 // message, only THAT entry misses — all other messages hit the cache,
 // preventing expensive re-creation of ChatMessage objects that would bust
-// memo(MessageRowV2) for every message in the session.
+// memo(MessageRow) for every message in the session.
 const msgConversionCache = new WeakMap<NormalizedMessage, ChatMessage | null>();
 
 type ConvertSingleMessageOptions = {
@@ -20,9 +20,8 @@ type ConvertSingleMessageOptions = {
 };
 
 function normalizeAssistantText(content: string): string {
-  let text = decodeHtmlEntities(content);
-  text = unescapeWithMathProtection(text);
-  return formatUsageLimitText(text);
+  // The transport has already decoded JSON. Preserve Markdown/code verbatim.
+  return formatUsageLimitText(content);
 }
 
 function isEmptyAssistantTextMessage(msg: NormalizedMessage): boolean {
@@ -79,6 +78,12 @@ function convertSingleMessage(
   subagentLinks?: Map<string, { subagentId: string; subagentType: string }>,
   options: ConvertSingleMessageOptions = {},
 ): ChatMessage | null {
+  const turnIdentity = {
+    ...(msg.turnTiming ? { turnTiming: msg.turnTiming } : {}),
+    ...(msg.renderKey ? { renderKey: msg.renderKey } : {}),
+    ...(msg.runId ? { runId: msg.runId } : {}),
+    ...(msg.turnId || msg.runId ? { turnId: msg.turnId || msg.runId } : {}),
+  };
   switch (msg.kind) {
     case 'text': {
       const parsedUserContent = msg.role === 'user'
@@ -88,10 +93,10 @@ function convertSingleMessage(
       const storedAttachments = Array.isArray(msg.attachments)
         ? msg.attachments.filter((attachment) => attachment && typeof attachment.name === 'string')
         : undefined;
-      const userAttachments = [
-        ...(storedAttachments || []),
-        ...parsedUserContent.attachments,
-      ];
+      const userAttachments = mergeUserAttachments(
+        storedAttachments || [],
+        parsedUserContent.attachments,
+      );
 
       if (msg.role === 'user') {
         const userImages = Array.isArray(msg.images)
@@ -104,8 +109,9 @@ function convertSingleMessage(
           id: msg.id,
           entryId: msg.entryId,
           type: 'user',
-          content: unescapeWithMathProtection(decodeHtmlEntities(content)),
+          content,
           timestamp: msg.timestamp,
+          ...turnIdentity,
           ...(msg.forkUnsupportedContent ? {
             forkUnsupportedContent: true,
             forkUnsupportedReason: msg.forkUnsupportedReason,
@@ -120,8 +126,10 @@ function convertSingleMessage(
           id: msg.id,
           entryId: msg.entryId,
           type: 'assistant',
+          ...(msg.model ? { model: msg.model } : {}),
           content: text,
           timestamp: msg.timestamp,
+          ...turnIdentity,
         };
       }
     }
@@ -132,9 +140,11 @@ function convertSingleMessage(
           id: msg.id,
           entryId: msg.entryId,
           type: 'assistant',
+          ...(msg.model ? { model: msg.model } : {}),
           content: '',
           artifacts: msg.artifacts,
           timestamp: msg.timestamp,
+          ...turnIdentity,
         };
       }
       return null;
@@ -170,7 +180,7 @@ function convertSingleMessage(
         ? {
             content: typeof tr.content === 'string' ? tr.content : JSON.stringify(tr.content),
             isError: Boolean(tr.isError),
-            toolUseResult: (tr as any).toolUseResult,
+            toolUseResult: tr.toolUseResult,
             errorCode: (tr as any).errorCode,
             resultPath: (tr as any).resultPath,
             ...(toolResultImages && toolResultImages.length > 0 ? { images: toolResultImages } : {}),
@@ -185,15 +195,18 @@ function convertSingleMessage(
       const subagentLink = isSubagentContainer && msg.toolId
         ? subagentLinks?.get(msg.toolId)
         : undefined;
-      const msgSubagentId = (msg as Record<string, unknown>).subagentId as string | undefined;
+      const msgSubagentId = msg.subagentId;
 
       return {
         id: msg.id,
         type: 'assistant',
         content: '',
         timestamp: msg.timestamp,
+        ...turnIdentity,
         isToolUse: true,
         toolName: msg.toolName,
+        sessionId: msg.sessionId,
+
         toolInput: typeof msg.toolInput === 'string' ? msg.toolInput : JSON.stringify(msg.toolInput ?? '', null, 2),
         toolId: msg.toolId,
         toolResult,
@@ -210,18 +223,27 @@ function convertSingleMessage(
       };
     }
 
-    case 'thinking':
-      if (msg.content?.trim()) {
+    case 'thinking': {
+      const thinkingContent = msg.content?.trim()
+        ? msg.content
+        : msg.reasoningContent || '';
+      const isStreaming = msg.timeline ? msg.streamState === 'open' : msg.id.startsWith('__streaming_thinking_') || msg.id.startsWith('__subagent_thinking_');
+      if (thinkingContent.trim()) {
         return {
           id: msg.id,
           type: 'assistant',
-          content: unescapeWithMathProtection(msg.content),
+          ...(msg.model ? { model: msg.model } : {}),
+          content: thinkingContent,
           timestamp: msg.timestamp,
+          ...turnIdentity,
           isThinking: true,
-          isStreaming: msg.id.startsWith('__streaming_thinking_'),
+          isStreaming,
+          startedAt: msg.timeline?.startedAt ?? msg.startedAt ?? (isStreaming ? msg.timestamp : undefined),
+          durationMs: msg.timeline?.durationMs ?? msg.durationMs,
         };
       }
       return null;
+    }
 
     case 'error':
       return {
@@ -259,6 +281,7 @@ function convertSingleMessage(
     case 'interrupted':
       return {
         id: msg.id,
+        ...turnIdentity,
         type: 'system',
         content: msg.content || '[Request interrupted by user]',
         timestamp: msg.timestamp,
@@ -271,9 +294,15 @@ function convertSingleMessage(
         type: 'system',
         content: 'Context compacted',
         timestamp: msg.timestamp,
+        ...turnIdentity,
         isCompactBoundary: true,
+        compactionId: msg.compactionId,
+        compactState: normalizeCompactionMessage(msg).compactState,
+        renderKey: msg.compactionId ? `compact:${msg.sessionId}:${msg.turnId || msg.runId}:${msg.compactionId}` : msg.renderKey,
         compactTrigger: msg.trigger,
         preTokens: msg.preTokens,
+        postTokens: msg.postTokens,
+        messagesSummarized: msg.messagesSummarized,
         compactLevel: msg.compactLevel,
         compactStage: msg.compactStage,
         compactStageLabel: msg.compactStageLabel,
@@ -287,7 +316,10 @@ function convertSingleMessage(
         timestamp: msg.timestamp,
         isAgentActivity: true,
         runId: msg.runId,
+        parentRunId: msg.parentRunId,
         activityId: msg.activityId,
+        subagentId: msg.subagentId,
+        fileInputProgress: msg.fileInputProgress,
         phase: msg.phase,
         state: msg.state,
         title: msg.title,
@@ -315,6 +347,7 @@ function convertSingleMessage(
         toolCallCount: msg.toolCallCount,
         toolErrorCount: msg.toolErrorCount,
         ragSearchCount: msg.ragSearchCount,
+        webFetchCount: msg.webFetchCount,
         editedFileCount: msg.editedFileCount,
         exploredFileCount: msg.exploredFileCount,
         commandCount: msg.commandCount,
@@ -330,16 +363,47 @@ function convertSingleMessage(
         return {
           id: msg.id,
           type: 'assistant',
+          ...(msg.model ? { model: msg.model } : {}),
           content: msg.content,
           timestamp: msg.timestamp,
-          isStreaming: true,
+          ...turnIdentity,
+          isStreaming: msg.timeline ? msg.streamState === 'open' : true,
         };
       }
       return null;
 
-    case 'stream_end':
-    case 'complete':
+    case 'agent_notice':
+      return {
+        id: msg.id,
+        ...turnIdentity,
+        type: 'system',
+        content: msg.content,
+        contentI18n: msg.contentI18n,
+        timestamp: msg.timestamp,
+        isAgentNotice: true,
+      };
+
     case 'status':
+    case 'complete': {
+      const timing = msg.turnTiming;
+      // History may stamp execution bounds on an otherwise invisible status
+      // before the accepted user input. Retain those bounds as a turn summary.
+      if (msg.kind === 'status' && !timing) return null;
+      const reason = String(msg.finishReason || timing?.finishReason || 'completed');
+      const interrupted = reason.startsWith('aborted') ? {
+        id: msg.id, ...turnIdentity, type: 'system' as const, content: '', timestamp: msg.timestamp, isInterruptedNotice: true,
+      } : null;
+      // A user stop is meaningful even when the run ended before timing was
+      // recorded. Do not discard it with non-renderable completion frames.
+      if (!timing) return interrupted;
+      const durationMs = Date.parse(timing.completedAt) - Date.parse(timing.startedAt);
+      if (!Number.isFinite(durationMs) || durationMs < 0) return interrupted;
+      const { turnTiming: _timing, ...summaryIdentity } = turnIdentity;
+      return { id: msg.id, ...summaryIdentity, type: 'system', content: '', timestamp: timing.completedAt,
+        isAgentActivitySummary: true, startedAt: timing.startedAt, endedAt: timing.completedAt, durationMs,
+        state: reason === 'completed' ? 'completed' : reason.startsWith('aborted') ? 'cancelled' : 'failed' };
+    }
+    case 'stream_end':
     case 'permission_request':
     case 'permission_cancelled':
     case 'session_created':
@@ -401,45 +465,69 @@ function convertNormalizedMessages(
     if (result) converted.push(result);
   }
 
-  const grouped: ChatMessage[] = [];
-  for (const message of converted) {
-    if (!Array.isArray(message.artifacts) || message.artifacts.length === 0) {
-      grouped.push(message);
-      continue;
-    }
+  const isArtifactAnchor = (message: ChatMessage) => (
+    message.type === 'assistant'
+    && !message.isToolUse
+    && !message.isThinking
+    && !message.isAgentActivity
+    && !message.isAgentActivitySummary
+    && !message.isSubagentContainer
+    && !message.isTaskNotification
+    && typeof message.content === 'string'
+    && message.content.trim().length > 0
+  );
+  const turnKey = (message: ChatMessage) => message.turnId || message.runId || null;
 
-    let anchorIndex = -1;
-    for (let index = grouped.length - 1; index >= 0; index -= 1) {
-      const candidate = grouped[index];
-      if (candidate.type === 'user') break;
-      if (
-        candidate.type === 'assistant'
-        && !candidate.isToolUse
-        && !candidate.isThinking
-        && !candidate.isAgentActivity
-        && !candidate.isAgentActivitySummary
-        && !candidate.isSubagentContainer
-        && !candidate.isTaskNotification
-        && typeof candidate.content === 'string'
-        && candidate.content.trim().length > 0
-      ) {
-        anchorIndex = index;
-        break;
+  // Resolve artifact ownership in two passes. Realtime delivery can put the
+  // artifact frame before the final prose frame, while history puts it after;
+  // anchoring by adjacency therefore produces different UIs until refresh.
+  // The last assistant prose in the same turn is the deterministic turn footer.
+  const finalAssistantByTurn = new Map<string, number>();
+  converted.forEach((message, index) => {
+    const key = turnKey(message);
+    if (key && isArtifactAnchor(message)) {
+      finalAssistantByTurn.set(key, index);
+    }
+  });
+
+  const artifactsByAnchor = new Map<number, NonNullable<ChatMessage['artifacts']>>();
+  const anchoredArtifactIndexes = new Set<number>();
+  converted.forEach((message, messageIndex) => {
+    if (!Array.isArray(message.artifacts) || message.artifacts.length === 0) return;
+
+    const key = turnKey(message);
+    let anchorIndex = key ? (finalAssistantByTurn.get(key) ?? -1) : -1;
+
+    // Legacy transcripts may not have turn identity. Keep the old nearest-
+    // preceding behavior as a compatibility fallback, bounded by the user turn.
+    if (anchorIndex < 0 && !key) {
+      for (let index = messageIndex - 1; index >= 0; index -= 1) {
+        const candidate = converted[index];
+        if (candidate.type === 'user') break;
+        if (isArtifactAnchor(candidate)) {
+          anchorIndex = index;
+          break;
+        }
       }
     }
 
-    if (anchorIndex === -1) {
-      grouped.push(message);
-      continue;
-    }
-    const anchor = grouped[anchorIndex];
-    grouped[anchorIndex] = {
-      ...anchor,
-      artifacts: [...(anchor.artifacts ?? []), ...message.artifacts],
-    };
-  }
+    if (anchorIndex < 0 || anchorIndex === messageIndex) return;
+    anchoredArtifactIndexes.add(messageIndex);
+    artifactsByAnchor.set(anchorIndex, [
+      ...(artifactsByAnchor.get(anchorIndex) ?? []),
+      ...message.artifacts,
+    ]);
+  });
 
-  return grouped;
+  return converted.flatMap((message, index) => {
+    if (anchoredArtifactIndexes.has(index)) return [];
+    const attachedArtifacts = artifactsByAnchor.get(index);
+    if (!attachedArtifacts) return [message];
+    return [{
+      ...message,
+      artifacts: [...(message.artifacts ?? []), ...attachedArtifacts],
+    }];
+  });
 }
 
 /**

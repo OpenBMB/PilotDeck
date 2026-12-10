@@ -1,22 +1,35 @@
 import { EditorView } from '@codemirror/view';
 import { unifiedMergeView } from '@codemirror/merge';
-import type { Extension } from '@codemirror/state';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { EditorSelection, type Extension } from '@codemirror/state';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../../utils/api';
 import { useCodeEditorDocument } from '../hooks/useCodeEditorDocument';
 import { useCodeEditorSettings } from '../hooks/useCodeEditorSettings';
+import { useDomFileSearch } from '../hooks/useDomFileSearch';
+import { useFileSearchShortcut } from '../hooks/useFileSearchShortcut';
+import { useGlobalSearch } from '../../global-search/GlobalSearchContext';
 import { useEditorKeyboardShortcuts } from '../hooks/useEditorKeyboardShortcuts';
 import type { CodeEditorFile } from '../types/types';
 import { createMinimapExtension, createScrollToFirstChunkExtension, getLanguageExtensions } from '../utils/editorExtensions';
 import { getEditorStyles } from '../utils/editorStyles';
 import { createEditorToolbarPanelExtension } from '../utils/editorToolbarPanel';
+import { findTextSearchMatches } from '../utils/fileSearch';
+import { setFileSearchHighlights } from '../utils/searchHighlights';
 import CodeEditorBinaryFile from './subcomponents/CodeEditorBinaryFile';
 import CodeEditorFooter from './subcomponents/CodeEditorFooter';
 import CodeEditorHeader from './subcomponents/CodeEditorHeader';
 import CodeEditorLoadError from './subcomponents/CodeEditorLoadError';
 import CodeEditorLoadingState from './subcomponents/CodeEditorLoadingState';
 import CodeEditorSurface from './subcomponents/CodeEditorSurface';
+import FloatingFileSearchControls from './subcomponents/FloatingFileSearchControls';
 
 type CodeEditorProps = {
   file: CodeEditorFile;
@@ -54,10 +67,21 @@ export default function CodeEditor({
   onDirtyChange,
 }: CodeEditorProps) {
   const { t } = useTranslation('codeEditor');
+  const globalSearch = useGlobalSearch();
+  const globalSearchTarget = globalSearch?.target;
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showDiff, setShowDiff] = useState(Boolean(file.diffInfo));
   const [markdownPreview, setMarkdownPreview] = useState(false);
   const [htmlPreview, setHtmlPreview] = useState(false);
+  const [editorView, setEditorView] = useState<EditorView | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQueryState] = useState('');
+  const [searchMatchIndex, setSearchMatchIndex] = useState(0);
+  const [searchNavigation, setSearchNavigation] = useState<{ query: string; index: number } | null>(null);
+  const appliedSearchNavigation = useRef<typeof searchNavigation>(null);
+  const consumedGlobalRequest = useRef<string | null>(null);
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const markdownPreviewRootRef = useRef<HTMLDivElement | null>(null);
 
   const {
     isDarkMode,
@@ -71,6 +95,7 @@ export default function CodeEditor({
     content,
     setContent,
     loading,
+    contentReady,
     loadError,
     reload,
     saving,
@@ -107,12 +132,146 @@ export default function CodeEditor({
   useEffect(() => {
     setMarkdownPreview(false);
     setHtmlPreview(false);
+    setSearchOpen(false);
+    setSearchQueryState('');
+    setSearchMatchIndex(0);
+    setSearchNavigation(null);
   }, [file.path]);
 
   const htmlPreviewUrl = useMemo(() => {
     if (!isHtmlFile || !projectName) return null;
     return api.projectPreviewUrl(projectName, file.path, projectPath);
   }, [file.path, isHtmlFile, projectName, projectPath]);
+
+  // CodeMirror represents CRLF and CR as LF. Search, synchronization and the
+  // rendered buffer must share those offsets; retain raw content for saving.
+  const editorContent = useMemo(() => content.replace(/\r\n?/g, '\n'), [content]);
+  const textSearchMatches = useMemo(
+    () => findTextSearchMatches(editorContent, searchQuery),
+    [editorContent, searchQuery],
+  );
+
+  useEffect(() => {
+    if (!isActive || !contentReady || globalSearchTarget?.kind !== 'files'
+      || globalSearchTarget.project.name !== projectName
+      || consumedGlobalRequest.current === globalSearchTarget.requestId
+      || !file.path.replace(/\\/g, '/').endsWith(globalSearchTarget.path || '\0')) return;
+    const query = globalSearchTarget.line ? globalSearchTarget.query : '';
+    const matches = findTextSearchMatches(editorContent, query);
+    const lineStart = editorContent.split('\n').slice(0, Math.max(0, (globalSearchTarget.line || 1) - 1))
+      .reduce((sum, line) => sum + line.length + 1, 0);
+    const matchIndex = matches.findIndex(match => match.from >= lineStart);
+    consumedGlobalRequest.current = globalSearchTarget.requestId;
+    setSearchQueryState(query);
+    setSearchMatchIndex(Math.max(0, matchIndex));
+    setSearchNavigation({ query, index: Math.max(0, matchIndex) });
+    setSearchOpen(false);
+    if (query) { setMarkdownPreview(false); setHtmlPreview(false); }
+  }, [globalSearchTarget, isActive, contentReady, projectName, file.path, editorContent]);
+  const {
+    matchCount: markdownSearchMatchCount,
+    highlightStyles: markdownSearchHighlightStyles,
+  } = useDomFileSearch({
+    rootRef: markdownPreviewRootRef,
+    query: searchQuery,
+    activeIndex: searchMatchIndex,
+    onActiveIndexChange: setSearchMatchIndex,
+    enabled: markdownPreview && isMarkdownFile,
+    contentKey: content,
+  });
+  const searchMatchCount = markdownPreview && isMarkdownFile
+    ? markdownSearchMatchCount
+    : textSearchMatches.length;
+
+  useEffect(() => {
+    setSearchMatchIndex((current) => (
+      searchMatchCount > 0 ? Math.min(current, searchMatchCount - 1) : 0
+    ));
+  }, [searchMatchCount]);
+
+  const handleSearchQueryChange = useCallback((query: string) => {
+    setSearchQueryState(query);
+    setSearchMatchIndex(0);
+    setSearchNavigation({ query, index: 0 });
+  }, []);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQueryState('');
+    setSearchMatchIndex(0);
+    setSearchNavigation(null);
+  }, []);
+
+  const openSearch = useCallback(() => {
+    if (htmlPreview) {
+      setHtmlPreview(false);
+    }
+    setSearchOpen(true);
+  }, [htmlPreview]);
+
+  const toggleSearch = useCallback(() => {
+    if (searchOpen) {
+      closeSearch();
+    } else {
+      openSearch();
+    }
+  }, [closeSearch, openSearch, searchOpen]);
+
+  const moveSearch = useCallback((direction: -1 | 1) => {
+    if (searchMatchCount === 0) return;
+    const index = (searchMatchIndex + direction + searchMatchCount) % searchMatchCount;
+    setSearchMatchIndex(index);
+    setSearchNavigation({ query: searchQuery, index });
+  }, [searchMatchCount, searchMatchIndex, searchQuery]);
+
+  const handleEditorViewChange = useCallback((view: EditorView | null) => {
+    setEditorView(view);
+  }, []);
+
+  useFileSearchShortcut({
+    containerRef: surfaceRef,
+    enabled: isActive,
+    onOpen: openSearch,
+  });
+
+  useEffect(() => {
+    if (!editorView || markdownPreview || htmlPreview) return;
+    editorView.dispatch({
+      effects: setFileSearchHighlights.of({ matches: textSearchMatches, activeIndex: searchMatchIndex }),
+    });
+  }, [editorView, htmlPreview, markdownPreview, textSearchMatches, searchMatchIndex]);
+
+  useEffect(() => {
+    if (
+      !editorView
+      || markdownPreview
+      || htmlPreview
+      || !isActive || loading
+      || !searchNavigation
+      || appliedSearchNavigation.current === searchNavigation
+      || editorView.state.doc.toString() !== editorContent
+    ) {
+      return;
+    }
+    // Document changes refresh decorations above, but must never take the
+    // selection away from typing. Only explicit navigation requests select.
+    appliedSearchNavigation.current = searchNavigation;
+    const matches = findTextSearchMatches(editorContent, searchNavigation.query);
+    const match = matches[Math.min(searchNavigation.index, matches.length - 1)];
+    if (!match) return;
+    editorView.dispatch({
+      selection: { anchor: match.from, head: match.to },
+      effects: EditorView.scrollIntoView(EditorSelection.range(match.from, match.to), { y: 'center', x: 'center' }),
+    });
+  }, [
+    editorView,
+    htmlPreview,
+    markdownPreview,
+    isActive,
+    loading,
+    editorContent,
+    searchNavigation,
+  ]);
 
   const minimapExtension = useMemo(
     () => (
@@ -265,10 +424,15 @@ export default function CodeEditor({
   return (
     <>
       <style>{getEditorStyles(isDarkMode)}</style>
+      <style>{markdownSearchHighlightStyles}</style>
       <div className={outerContainerClassName}>
-        <div className={innerContainerClassName}>
-          <div className="relative flex-shrink-0">
-            {headerPrefix}
+        <div
+          ref={surfaceRef}
+          data-file-search-surface
+          className={innerContainerClassName}
+        >
+          <div className={compactHeader ? 'relative flex min-w-0 shrink-0' : 'relative shrink-0'}>
+            {headerPrefix ? <div className="min-w-0 flex-1">{headerPrefix}</div> : null}
             <CodeEditorHeader
               file={file}
               isSidebar={isSidebar}
@@ -286,11 +450,16 @@ export default function CodeEditor({
               onGoBack={onGoBack}
               onToggleMarkdownPreview={() => {
                 if (isHtmlFile) {
+                  if (!htmlPreview) {
+                    closeSearch();
+                  }
                   setHtmlPreview((previous) => !previous);
                 } else {
                   setMarkdownPreview((previous) => !previous);
                 }
               }}
+              searchOpen={searchOpen}
+              onToggleSearch={globalSearch ? null : toggleSearch}
               onDownload={handleDownload}
               onSave={handleSave}
               onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
@@ -313,8 +482,26 @@ export default function CodeEditor({
                 collapse: t('actions.collapse', { defaultValue: 'Collapse to split view' }),
                 close: t('actions.close'),
                 goBack: t('actions.goBack'),
+                search: t('builtinOfficePreview.search'),
               }}
             />
+            {searchOpen ? (
+              <FloatingFileSearchControls
+                query={searchQuery}
+                onQueryChange={handleSearchQueryChange}
+                matchIndex={searchMatchIndex}
+                matchCount={searchMatchCount}
+                onPrevious={() => moveSearch(-1)}
+                onNext={() => moveSearch(1)}
+                onClose={closeSearch}
+                searchLabel={t('builtinOfficePreview.search')}
+                placeholder={t('builtinOfficePreview.searchPlaceholder')}
+                previousLabel={t('pdfToolbar.previousResult')}
+                nextLabel={t('pdfToolbar.nextResult')}
+                closeLabel={t('builtinOfficePreview.closeSearch')}
+                noMatchesLabel={t('builtinOfficePreview.noMatches')}
+              />
+            ) : null}
           </div>
 
           {saveError && (
@@ -325,7 +512,7 @@ export default function CodeEditor({
 
           <div className="flex-1 overflow-hidden">
             <CodeEditorSurface
-              content={content}
+              content={editorContent}
               onChange={setContent}
               markdownPreview={markdownPreview}
               isMarkdownFile={isMarkdownFile}
@@ -339,6 +526,8 @@ export default function CodeEditor({
               extensions={extensions}
               baseFilePath={file.path}
               onFileOpen={onPreviewFileOpen}
+              previewRootRef={markdownPreviewRootRef}
+              onEditorViewChange={handleEditorViewChange}
             />
           </div>
 

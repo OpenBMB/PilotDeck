@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +21,14 @@ afterEach(() => {
 });
 
 describe('gateway WeCom routes', () => {
+  it('reports every message channel off when no adapters are configured', async () => {
+    const { request } = await createGatewayApp({});
+    const status = await request('/api/gateway/status');
+    for (const channel of ['feishu', 'weixin', 'wecom']) {
+      expect(status[channel].enabled).toBe(false);
+    }
+  });
+
   it('returns WeCom status from pilotdeck.yaml', async () => {
     const { request } = await createGatewayApp({
       adapters: {
@@ -183,13 +192,91 @@ describe('gateway WeCom routes', () => {
       },
     });
   });
+
+  it('broadcasts the latest config revision after a channel save', async () => {
+    const broadcasts = [];
+    const onBroadcast = (payload) => broadcasts.push(payload);
+    process.on('pilotdeck:config-broadcast', onBroadcast);
+    try {
+      const { request, configPath } = await createGatewayApp({});
+
+      const result = await request('/api/gateway/wecom/save', {
+        method: 'POST',
+        body: JSON.stringify({ botId: 'bot-broadcast', secret: 'secret-broadcast' }),
+      });
+
+      expect(result.ok).toBe(true);
+      expect(broadcasts).toHaveLength(1);
+      expect(broadcasts[0]).toMatchObject({
+        source: 'gateway-save',
+        exists: true,
+        validation: { valid: true },
+      });
+      expect(broadcasts[0].revision).toBe(
+        createHash('sha256').update(readFileSync(configPath, 'utf8')).digest('hex'),
+      );
+      expect(broadcasts[0].raw).toContain('wecom:');
+    } finally {
+      process.off('pilotdeck:config-broadcast', onBroadcast);
+    }
+  });
+
+  it('preserves hand-written model indentation when saving a channel', async () => {
+    const raw = [
+      '# hand-maintained config',
+      'model:',
+      '    providers:',
+      '        custom:',
+      '            protocol: openai',
+      '            url: https://example.test/v1',
+      '            apiKey: REDACTED',
+      '            models:',
+      '                demo: {}',
+      'adapters:',
+      '    # keep this channel untouched',
+      '    weixin:',
+      '        enabled: false',
+      '',
+    ].join('\n');
+    const { request, configPath } = await createGatewayApp(raw);
+
+    const result = await request('/api/gateway/wecom/save', {
+      method: 'POST',
+      body: JSON.stringify({ botId: 'bot-manual', secret: 'secret-manual' }),
+    });
+
+    expect(result.ok).toBe(true);
+    const saved = readFileSync(configPath, 'utf8');
+    expect(saved).toContain('# hand-maintained config');
+    expect(saved).toContain('            apiKey: REDACTED');
+    expect(saved).toContain('                demo: {}');
+    expect(saved).toContain('    # keep this channel untouched\n    weixin:\n        enabled: false');
+    expect(() => parseYaml(saved)).not.toThrow();
+  });
+
+  it('rejects channel saves without changing invalid YAML', async () => {
+    const raw = 'schemaVersion: 1\nmodel:\n    providers: [\n';
+    const { request, configPath } = await createGatewayApp(raw);
+
+    const result = await request('/api/gateway/wecom/save', {
+      method: 'POST',
+      body: JSON.stringify({ botId: 'bot-manual', secret: 'secret-manual' }),
+    });
+
+    expect(result).toMatchObject({ ok: false, code: 'INVALID_CONFIG_YAML' });
+    expect(readFileSync(configPath, 'utf8')).toBe(raw);
+  });
 });
 
 async function createGatewayApp(initialConfig) {
   const pilotHome = mkdtempSync(join(tmpdir(), 'pilotdeck-wecom-gateway-'));
   tempDirs.push(pilotHome);
   const configPath = join(pilotHome, 'pilotdeck.yaml');
-  writeFileSync(configPath, stringifyYaml(initialConfig), 'utf-8');
+  writeFileSync(
+    configPath,
+    typeof initialConfig === 'string' ? initialConfig : stringifyYaml(initialConfig),
+    'utf-8',
+  );
 
   process.env.PILOT_HOME = pilotHome;
   process.env.PILOTDECK_CONFIG_PATH = configPath;
@@ -199,9 +286,6 @@ async function createGatewayApp(initialConfig) {
   }));
   vi.doMock('../services/pilotdeckConfigReloader.js', () => ({
     reloadPilotDeckConfig: vi.fn(async () => undefined),
-  }));
-  vi.doMock('../services/pilotdeckConfig.js', () => ({
-    readPilotDeckConfigFile: vi.fn(() => ({ config: {} })),
   }));
   vi.doMock('../pilotdeck-bridge.js', () => ({
     getPilotDeckGateway: vi.fn(async () => ({ reloadConfig: vi.fn(async () => undefined) })),

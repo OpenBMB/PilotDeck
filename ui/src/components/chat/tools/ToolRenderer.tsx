@@ -1,7 +1,10 @@
+import { useTranslation } from 'react-i18next';
 import React, { memo, useMemo, useCallback } from 'react';
 import type { Project } from '../../../types/app';
 import type { SubagentChildTool } from '../types/types';
 import { getCanonicalToolName, getToolConfig } from './configs/toolConfigs';
+import { TodoToolContent } from './components/ContentRenderers/TodoToolContent';
+import ScheduledTaskCard from './components/ContentRenderers/ScheduledTaskCard';
 import { OneLineDisplay, CollapsibleDisplay, ToolDiffViewer, MarkdownContent, FileListContent, TodoListContent, TaskListContent, TextContent, QuestionAnswerContent, SubagentContainer, PlanApprovedCard } from './components';
 
 type DiffLine = {
@@ -16,23 +19,36 @@ interface ToolRendererProps {
   toolResult?: any;
   toolId?: string;
   mode: 'input' | 'result';
+  contentOnly?: boolean;
   onFileOpen?: (filePath: string, diffInfo?: any) => void;
   createDiff?: (oldStr: string, newStr: string) => DiffLine[];
   selectedProject?: Project | null;
   autoExpandTools?: boolean;
-  showRawParameters?: boolean;
-  rawToolInput?: string;
+  expansionKey?: string;
+  isToolSectionExpanded?: (sectionKey: string, defaultExpanded?: boolean) => boolean;
+  onToolSectionExpandedChange?: (sectionKey: string, expanded: boolean) => void;
   isSubagentContainer?: boolean;
   subagentState?: {
     childTools: SubagentChildTool[];
     currentToolIndex: number;
     isComplete: boolean;
+    isFailed?: boolean;
   };
 }
 
 type ToolRendererErrorBoundaryState = {
   error: Error | null;
 };
+
+function ToolRenderError({ toolName }: { toolName: string }) {
+  const { t } = useTranslation('common');
+  return (
+    <div className="my-1 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/20 dark:text-amber-200">
+      <div className="font-medium">{t('uiText.toolRenderFailed')}</div>
+      <div className="mt-0.5 opacity-80">{toolName}</div>
+    </div>
+  );
+}
 
 class ToolRendererErrorBoundary extends React.Component<
   { toolName: string; toolId?: string; children: React.ReactNode },
@@ -64,12 +80,7 @@ class ToolRendererErrorBoundary extends React.Component<
 
   render() {
     if (this.state.error) {
-      return (
-        <div className="my-1 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800/50 dark:bg-amber-950/20 dark:text-amber-200">
-          <div className="font-medium">Tool output could not be rendered.</div>
-          <div className="mt-0.5 opacity-80">{this.props.toolName}</div>
-        </div>
-      );
+      return <ToolRenderError toolName={this.props.toolName} />;
     }
 
     return this.props.children;
@@ -123,17 +134,20 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
   toolResult,
   toolId,
   mode,
+  contentOnly = false,
   onFileOpen,
   createDiff,
   selectedProject,
   autoExpandTools = false,
-  showRawParameters = false,
-  rawToolInput,
+  expansionKey,
+  isToolSectionExpanded,
+  onToolSectionExpandedChange,
   isSubagentContainer,
   subagentState
 }) => {
+  const { t } = useTranslation('common');
   const canonicalToolName = getCanonicalToolName(toolName);
-  const config = getToolConfig(toolName);
+  const config = getToolConfig(toolName, t);
   const displayConfig: any = mode === 'input' ? config.input : config.result;
 
   const parsedData = useMemo(() => {
@@ -204,14 +218,17 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
         () => typeof displayConfig.title === 'function'
           ? displayConfig.title(parsedData, { toolResult })
           : displayConfig.title,
-        'Details',
+        t('uiText.toolDetails'),
       ),
-      'Details',
+      t('uiText.toolDetails'),
     );
 
     const defaultOpen = displayConfig.defaultOpen !== undefined
       ? displayConfig.defaultOpen
       : autoExpandTools;
+    const expanded = expansionKey
+      ? isToolSectionExpanded?.(expansionKey, defaultOpen)
+      : undefined;
 
     const contentProps = toObject(safeCall(
       'content props getter',
@@ -260,6 +277,9 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
         break;
 
       case 'todo-list':
+        if (mode === 'input' && !contentOnly && ['TodoWrite', 'todo_write'].includes(canonicalToolName)) {
+          return <TodoToolContent todos={contentProps.todos || []} resolved={Boolean(toolResult && !toolResult.isError)} />;
+        }
         if (contentProps.todos?.length > 0) {
           contentComponent = (
             <TodoListContent
@@ -279,6 +299,7 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
           <QuestionAnswerContent
             questions={contentProps.questions || []}
             answers={contentProps.answers || {}}
+            resolved={toolResult !== undefined && toolResult !== null}
           />
         );
         break;
@@ -305,8 +326,8 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
 
       case 'success-message': {
         const msg = toDisplayString(
-          safeCall('success message getter', toolName, () => displayConfig.getMessage?.(parsedData), 'Success'),
-          'Success',
+          safeCall('success message getter', toolName, () => displayConfig.getMessage?.(parsedData), t('status.success')),
+          t('status.success'),
         );
         contentComponent = (
           <div className="flex items-center gap-1.5 text-xs text-green-600 dark:text-green-400">
@@ -319,6 +340,8 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
         break;
       }
     }
+
+    if (contentOnly || canonicalToolName === 'AskUserQuestion') return contentComponent;
 
     // For edit tools, make the title (filename) clickable to open the file
     const handleTitleClick = (canonicalToolName === 'Edit' || canonicalToolName === 'Write' || canonicalToolName === 'ApplyPatch') && contentProps.filePath && onFileOpen
@@ -334,9 +357,11 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
         toolId={toolId}
         title={title}
         defaultOpen={defaultOpen}
+        open={expanded}
+        onOpenChange={expansionKey && onToolSectionExpandedChange
+          ? (nextExpanded) => onToolSectionExpandedChange(expansionKey, nextExpanded)
+          : undefined}
         onTitleClick={handleTitleClick}
-        showRawParameters={mode === 'input' && showRawParameters}
-        rawContent={rawToolInput}
         toolCategory={getToolCategory(canonicalToolName)}
       >
         {contentComponent}
@@ -354,6 +379,9 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
 
     let cardComponent: React.ReactNode = null;
     switch (displayConfig.contentType) {
+      case 'scheduled-task':
+        cardComponent = <ScheduledTaskCard result={contentProps.result} />;
+        break;
       case 'plan-card':
         cardComponent = (
           <PlanApprovedCard

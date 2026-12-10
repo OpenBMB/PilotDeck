@@ -90,6 +90,7 @@ export function createAgentSessionWithStorage(options: CreateAgentSessionOptions
     dependencies.lifecycle,
     runtimeContext,
     {
+      fileHistory: dependencies.fileHistory,
       metadataStore,
       sessionTitleGenerator: options.sessionTitleGenerator,
       autoGenerateSessionTitle: options.config.isSubagent !== true,
@@ -97,6 +98,8 @@ export function createAgentSessionWithStorage(options: CreateAgentSessionOptions
   );
   return {
     session: new AgentSession({
+      releaseSessionResources: dependencies.releaseSessionResources,
+      acquireTurnResources: dependencies.acquireTurnResources,
       sessionId: options.sessionId,
       turnRunner,
       cwd: runtimeContext.cwd,

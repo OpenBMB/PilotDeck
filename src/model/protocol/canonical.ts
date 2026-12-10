@@ -1,3 +1,5 @@
+import type { TimelinePosition } from "./timeline.js";
+import type { ModelThinkingSettings } from "../thinking/settings.js";
 import type { ModelCapabilities } from "./capabilities.js";
 import type { CanonicalModelError } from "./errors.js";
 import type { MultimodalConstraints } from "./multimodal.js";
@@ -7,13 +9,19 @@ export type ModelProtocol = "anthropic" | "openai" | "openai-responses" | "googl
 export type CanonicalRole = "user" | "assistant";
 
 export type CanonicalTextBlock = {
+  timeline?: TimelinePosition;
   type: "text";
   text: string;
+  /** UI stream/history identity; never a provider request field. */
+  blockId?: string;
 };
 
 export type CanonicalThinkingBlock = {
+  timeline?: TimelinePosition;
   type: "thinking";
   text: string;
+  /** UI stream/history identity; never a provider request field. */
+  blockId?: string;
   /**
    * Provider-supplied signature accompanying the thinking block (Anthropic
    * extended-thinking signature_delta). Required for prompt-cache validity
@@ -52,6 +60,7 @@ export type CanonicalAudioBlock = {
 };
 
 export type CanonicalToolCall = {
+  timeline?: TimelinePosition;
   id: string;
   name: string;
   input: unknown;
@@ -122,7 +131,7 @@ export type CanonicalMediaReferenceBlock = {
 
 export type CanonicalToolResult = CanonicalToolResultBlock;
 
-export type CanonicalContentBlock =
+export type CanonicalContentBlock = { timeline?: TimelinePosition } & (
   | CanonicalTextBlock
   | CanonicalThinkingBlock
   | CanonicalImageBlock
@@ -131,16 +140,26 @@ export type CanonicalContentBlock =
   | CanonicalToolCallBlock
   | CanonicalToolResultBlock
   | CanonicalToolResultReferenceBlock
-  | CanonicalMediaReferenceBlock;
+  | CanonicalMediaReferenceBlock);
 
 export type CanonicalMessageMetadata = {
+  /** Actual model that generated this assistant message. */
+  model?: string;
   /** True for messages injected by the system (e.g. JSON self-correct prompts). */
   synthetic?: boolean;
   /** Synthetic prompt that should be consumed by the next assistant response only. */
   transient?: boolean;
   /** Stable id used by the agent loop to expire transient synthetic prompts. */
   transientId?: string;
+  /** Originating tool call for projected supplemental result messages. */
+  toolCallId?: string;
+  /** Message replaces compacted history and is omitted from the visible transcript. */
+  compactReplacement?: boolean;
+  /** Compaction id of the effective replacement snapshot persisted in the transcript. */
+  compactSnapshotId?: string;
   purpose?: string;
+  /** Stable queued-input id for a user message injected during an active turn. */
+  queueItemId?: string;
   forkCarryover?: {
     sourceSessionId: string;
     sourceTurnId?: string;
@@ -171,7 +190,6 @@ export type CanonicalToolChoice =
 export type CanonicalThinkingConfig = {
   mode?: "default" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
   enabled: boolean;
-  budgetTokens?: number;
   preserve?: boolean;
   splitReasoning?: boolean;
 };
@@ -204,6 +222,17 @@ export type CanonicalOutputSchema = {
   strict?: boolean;
 };
 
+/** Internal provider-boundary prompt-cache layout; never persisted. */
+export type CachePlan = {
+  provider?: string;
+  model?: string;
+  system: boolean;
+  tools: boolean;
+  messages: number[];
+  fingerprint: string;
+  generation: number;
+};
+
 export type CanonicalModelRequest = {
   model: string;
   provider: string;
@@ -212,7 +241,7 @@ export type CanonicalModelRequest = {
   tools?: CanonicalToolSchema[];
   toolChoice?: CanonicalToolChoice;
   maxOutputTokens?: number;
-  temperature?: number;
+  speed?: number;
   thinking?: CanonicalThinkingConfig;
   stream?: boolean;
   metadata?: Record<string, unknown>;
@@ -220,10 +249,13 @@ export type CanonicalModelRequest = {
   outputSchema?: CanonicalOutputSchema;
   /**
    * A4: indices into `messages` whose final content block should be marked
-   * `cache_control: { type: "ephemeral" }` when lowered to Anthropic. Other
-   * providers ignore this. Set by `CachedMicroCompactionEngine`.
+   * `cache_control: { type: "ephemeral", ttl: "5m" }` when lowered to
+   * Anthropic. Other providers ignore this. The default context layout uses
+   * up to three recent messages, reserving an anchor before request-only tails.
    */
   cacheBreakpoints?: number[];
+  /** Internal prompt-cache layout computed by the context runtime. */
+  cachePlan?: CachePlan;
 };
 
 export type CanonicalUsage = {
@@ -250,6 +282,8 @@ export type CanonicalModelEvent =
       provider: string;
       model: string;
       providerBaseUrl?: string;
+      /** Opaque digest of the exact request dispatched to the provider. */
+      requestFingerprint?: string;
       metadata?: Record<string, unknown>;
     }
   | { type: "message_start"; role: "assistant"; raw?: unknown }
@@ -271,6 +305,7 @@ export type CanonicalModelResponse = {
 };
 
 export type ModelDefinition = {
+  thinking?: ModelThinkingSettings;
   id: string;
   displayName?: string;
   capabilities: ModelCapabilities;
@@ -283,7 +318,7 @@ export type ProviderRetryConfig = {
   requestMaxRetries?: number;
   /** Max retries for dropped SSE streams. Default 2. */
   streamMaxRetries?: number;
-  /** First-token / idle timeout (ms) for streaming responses. Defaults through request timeout when omitted. */
+  /** First-token / idle timeout (ms) for streaming responses. Defaults to 600000ms when omitted. */
   streamIdleTimeoutMs?: number;
   /** Maximum streaming duration (ms). Default disabled. */
   maxStreamingDurationMs?: number;
@@ -297,6 +332,8 @@ export type ProviderRetryConfig = {
   jitter?: number;
 };
 
+export type SpeedMapping = "openai_service_tier" | "anthropic_speed";
+
 export type ProviderConfig = {
   id: string;
   protocol: ModelProtocol;
@@ -304,8 +341,12 @@ export type ProviderConfig = {
   apiKey: string;
   timeoutMs?: number;
   headers: Record<string, string>;
+  /** Automatic attribution headers. Global PILOTDECK_REQUEST_HEADERS=off always wins. */
+  requestHeadersMode?: import("../../network/requestContext.js").RequestHeadersMode;
   /** Arbitrary fields merged into every request body (e.g. OpenRouter provider preferences). */
   extraBody?: Record<string, unknown>;
+  /** Explicit native mapping for the normalized model speed preference. */
+  speedMapping?: SpeedMapping;
   retry?: ProviderRetryConfig;
   models: Record<string, ModelDefinition>;
 };
