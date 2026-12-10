@@ -22,38 +22,45 @@ import { prepareModelRequest } from "../../src/agent/loop/prepareModelRequest.js
 import { createDefaultPermissionContext } from "../../src/permission/index.js";
 import { buildPostCompactMessages } from "../../src/context/compaction/CompactionEngine.js";
 
-test("4096-token summaries partition ordinary text without dropping source text", async () => {
-  const budget = new TokenBudgetManager();
-  const messages: CanonicalMessage[] = Array.from({ length: 10 }, (_, index) => ({
-    role: index % 2 ? "assistant" : "user",
-    content: [{ type: "text", text: `segment-${index} ${"ordinary dialogue ".repeat(400)}` }],
-  }));
-  let calls = 0;
-  let source = "";
-  const original = structuredClone(messages);
-  const result = await new CompactionEngine({
-    provider: "test", model_: "test", tokenBudget: budget,
-    model: { async *stream(request) {
-      calls++;
-      const tokens = budget.estimateMessagesTokens(request.messages)
-        + budget.estimateTextTokens(request.systemPrompt ?? "");
-      assert.ok(tokens + request.maxOutputTokens! <= 4096, `${tokens} input tokens`);
-      assert.deepEqual(request.tools, []);
-      assert.equal(request.toolChoice, "none");
-      source += request.messages.at(-2)!.content
-        .filter(block => block.type === "text").map(block => block.text).join("");
-      yield { type: "text_delta", text: "## Objective\nContinue.\n## Remaining\nFinish." };
-      yield { type: "message_end", finishReason: "stop" };
-    } },
-  }).run({ trigger: "reactive", messages, effectiveContextTokens: 4096 });
-  assert.equal(result.error, undefined);
-  assert.ok(calls > 1);
-  for (const message of messages) {
-    const block = message.content[0]!;
-    assert.ok(block.type === "text" && source.includes(block.text));
-  }
-  assert.deepEqual(messages, original);
-});
+for (const withTools of [false, true]) {
+  test(`4096-token summaries partition ordinary text without dropping source text (tools=${withTools})`, async () => {
+    const budget = new TokenBudgetManager();
+    const messages: CanonicalMessage[] = Array.from({ length: 10 }, (_, index) => ({
+      role: index % 2 ? "assistant" : "user",
+      content: [{ type: "text", text: `segment-${index} ${"ordinary dialogue ".repeat(400)}` }],
+    }));
+    let calls = 0;
+    const tools = withTools
+      ? [{ name: "read_file", description: "Read files", inputSchema: { type: "object" } }]
+      : [];
+    let source = "";
+    const original = structuredClone(messages);
+    const result = await new CompactionEngine({
+      provider: "test", model_: "test", tokenBudget: budget,
+      model: { async *stream(request) {
+        calls++;
+        const tokens = budget.estimateMessagesTokens(request.messages)
+          + budget.estimateTextTokens(request.systemPrompt ?? "");
+        assert.ok(tokens + request.maxOutputTokens! <= 4096, `${tokens} input tokens`);
+        assert.deepEqual(request.tools, tools);
+        assert.equal(request.toolChoice, "none");
+        source += request.messages.at(-2)!.content
+          .filter(block => block.type === "text").map(block => block.text).join("");
+        yield { type: "text_delta", text: "## Objective\nContinue.\n## Remaining\nFinish." };
+        yield { type: "message_end", finishReason: "stop" };
+      } },
+    }).run({ trigger: "reactive", messages, effectiveContextTokens: 4096,
+      prepareSummaryRequest: withTools
+        ? async () => ({ provider: "test", model: "test", messages, tools }) : undefined });
+    assert.equal(result.error, undefined);
+    assert.ok(calls > 1);
+    for (const message of messages) {
+      const block = message.content[0]!;
+      assert.ok(block.type === "text" && source.includes(block.text));
+    }
+    assert.deepEqual(messages, original);
+  });
+}
 
 test("recovery follows persisted tool-result paths to evidence absent from JSONL previews", async () => {
   const root = await mkdtemp(join(tmpdir(), "pr772-tool-recovery-"));

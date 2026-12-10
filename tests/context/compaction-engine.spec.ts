@@ -31,6 +31,7 @@ for (const delivery of ["event", "throw"] as const) {
         ] },
       ],
     }];
+    const tools = [{ name: "read_file", description: "Read files", inputSchema: { type: "object" } }];
     const original = structuredClone(messages);
     const requests: CanonicalModelRequest[] = [];
     const error = normalizeModelError("test", "openai",
@@ -39,6 +40,8 @@ for (const delivery of ["event", "throw"] as const) {
       provider: "test", model_: "test",
       model: { async *stream(request) {
         requests.push(request);
+        assert.deepEqual(request.tools, tools);
+        assert.equal(request.toolChoice, "none");
         if (requests.length === 1) {
           yield { type: "text_delta", text: "Discard this partial summary" };
           yield { type: "message_end", finishReason: "length" };
@@ -54,7 +57,8 @@ for (const delivery of ["event", "throw"] as const) {
         yield { type: "message_end", finishReason: "stop" };
       } },
     });
-    const result = await engine.run({ trigger: "auto", messages });
+    const result = await engine.run({ trigger: "auto", messages,
+      prepareSummaryRequest: async () => ({ provider: "test", model: "test", messages, tools }) });
     assert.equal(result.error, undefined);
     assert.equal(requests.length, 2);
     assert.doesNotMatch(JSON.stringify(result.summaryMessage), /Discard this partial/);
@@ -136,7 +140,7 @@ test("automatic summary appends control after the unchanged live request prefix"
   assert.equal(summary.provider, prefix.provider);
   assert.equal(summary.model, prefix.model);
   assert.equal(summary.systemPrompt, prefix.systemPrompt);
-  assert.deepEqual(summary.tools, []);
+  assert.deepEqual(summary.tools, original.tools);
   assert.equal(summary.toolChoice, "none");
   assert.deepEqual(summary.cacheBreakpoints, []);
   assert.deepEqual(summary.messages.slice(0, -1), original.messages);

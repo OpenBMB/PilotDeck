@@ -466,7 +466,6 @@ export class CompactionEngine {
       // use the bounded/projected summary input rather than re-attaching the
       // full live conversation.
       messages: [...messages, trailingPrompt],
-      tools: [],
       toolChoice: "none",
       cachePlan: undefined,
       cacheBreakpoints: [],
@@ -483,9 +482,10 @@ export class CompactionEngine {
       maxOutputTokens: maxOutputTokens ?? this.options.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS,
       stream: true,
       cacheBreakpoints: [],
+      tools: [],
     };
 
-    request.tools = [];
+    // Preserve tool definitions for prefix-cache reuse; disable invocation only.
     request.toolChoice = "none";
     // Reserve a bounded part of a small window for the summary itself.
     const window = positiveTokenCount(effectiveContextTokens);
