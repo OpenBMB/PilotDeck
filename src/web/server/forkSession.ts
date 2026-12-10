@@ -28,6 +28,7 @@ import type {
 } from "../../session/transcript/TranscriptEntry.js";
 import type { WebAgentRunMode, WebGatewayMode, WebForkSessionInput, WebForkSessionResult } from "../client/protocol.js";
 import { ImageStore, type GeneratedImage } from "../../tool/builtin/images/ImageStore.js";
+import { createFallbackTaskAnchor } from "../../context/compaction/taskAnchors.js";
 
 export type ForkWebSessionOptions = {
   projectRoot: string;
@@ -651,13 +652,22 @@ export async function forkWebSession(
     const line = targetLines.get(original.sequence);
     if (line === undefined) throw new ForkSessionError("fork_anchor_unavailable", "Task anchor source is not in inherited history.");
     const locator = { path: newTranscriptPath, line, messageIndex: source.messageIndex };
+    const fallback = createFallbackTaskAnchor({ id: "fork-anchor", message, ...locator });
     return {
       ...message,
       content: message.content.map(block => {
         if (block.type !== "text") return block;
         const parts = block.text.split("\n");
-        const data = JSON.parse(parts[1]!) as Record<string, unknown>;
-        data.originalSource = locator;
+        let data: unknown;
+        try {
+          data = JSON.parse(parts[1]!);
+        } catch {
+          return fallback.content[0]!;
+        }
+        if (typeof data !== "object" || data === null || Array.isArray(data)) {
+          return fallback.content[0]!;
+        }
+        (data as Record<string, unknown>).originalSource = locator;
         parts[1] = JSON.stringify(data);
         return { ...block, text: parts.join("\n") };
       }),
