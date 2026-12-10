@@ -27,3 +27,22 @@ The workflow borrows ExpeDistillation's quality boundaries without importing its
 Written-only evaluation remains the default. For an explicitly authorized executable-artifact smoke test, both arms may build disposable local artifacts in separate run directories and receive the same browser verification. Neither may edit the user's application or perform external actions. Freeze criteria and the trial budget first; label forced skill reading separately from natural selection. A query-only example bypasses historical-session ranking, so it cannot validate that stage.
 
 `feedback-ledger` is the persistent data-flywheel artifact. It appends one record per run and later reuse: source sessions, selection signals, task type, candidate version, whether the skill was selected/read/applied, baseline and with-skill outcomes, user corrections, confirmation, and reuse count. Future scoring reads this ledger; missing usage remains unknown.
+
+## Offline Session Sources
+
+`skills/skill-evolve/scripts/sessions.mjs` supports:
+
+```bash
+node skills/skill-evolve/scripts/sessions.mjs list \
+  --source pilotdeck|codex|auto \
+  --project <substring> \
+  --exclude-session <id[,id]> \
+  --query <text> \
+  --limit <n>
+```
+
+The default source is `pilotdeck` for backward compatibility. `codex` reads local rollout JSONL under `~/.codex/sessions/`; `auto` combines both sources and exposes `source` in every list/read result. Truncated JSONL tails are ignored. Codex records are summarized from user/assistant messages and tool call/result blocks. Same-source duplicate session IDs are de-duplicated by latest modification time.
+
+## Installation Verification
+
+`skills/skill-evolve/scripts/verify-install.mjs` is an installation-time verifier. It checks byte equality between the evaluated and installed complete `SKILL.md`, frontmatter and preamble changes, Markdown heading-path additions/deletions/renames/edits against `allowedScope`, and duplicate heading paths. It does not enforce runtime write permissions.
