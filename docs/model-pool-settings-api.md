@@ -7,6 +7,7 @@ Base path: `/api/config` on the UI Server (default local port 3001). Use JSON an
 | Method | Path | Contract |
 | --- | --- | --- |
 | GET | `/api/config` | Masked full configuration snapshot |
+| GET | `/api/config/provider` | Active provider ID, protocol, endpoint, saved key and selected model for web onboarding |
 | PUT | `/api/config` | Validate, persist and reload a full configuration |
 | POST | `/api/config/validate` | Validate without writing or reload |
 | GET | `/api/config/model-references` | Current provider/model consumers |
@@ -14,6 +15,8 @@ Base path: `/api/config` on the UI Server (default local port 3001). Use JSON an
 A read returns exists, path, raw, revision, config and validation. Secrets are masked as `********`. Missing files report exists=false. Invalid YAML still returns a 200 snapshot with configDisabled, parseError and validation.valid=false; reading must not replace it with defaults.
 
 A write accepts either raw YAML or structured config, with optional baseRevision, providerRenames, modelRenames and modelTestBindings. Preserve unrelated sections and recover masked keys only within their valid provider/endpoint scope. A stale baseRevision returns 409 CONFIG_CONFLICT with currentRevision. Successful writes return the updated snapshot and reload result; parse/validation/mask errors return 400, and unclassified write/reload failures return 500. Validate returns `{ valid, errors, warnings }`, HTTP 200 or 400, and has no persistence side effects.
+
+When reopening onboarding, a saved MiniMax M4 connection on the China endpoint lists and tests models at that endpoint. Choosing the global preset clears the regional key. The catalog environment key remains scoped to the catalog endpoint.
 
 Provider IDs and model IDs are exact, case-sensitive map keys. Display-name changes do not change identity. Rename metadata disambiguates a rename from removal plus insertion:
 

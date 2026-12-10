@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { authenticatedFetch } from '../../../../utils/api';
-import { findCatalogProviderByUrl, type CatalogProvider, type CatalogProviderProtocol } from '../../../../shared/catalogProviders';
+import { findCatalogProviderById, findCatalogProviderByUrl, type CatalogProvider, type CatalogProviderProtocol } from '../../../../shared/catalogProviders';
 import { resolveModelTokenLimits } from '../../../../shared/modelTokenLimits';
 import { fetchProviderModels, fetchRemoteDefaultModels, type ApiModelListItem } from '../../../../shared/modelListApi';
 import { CUSTOM_PROVIDER_ID, DEFAULT_PROVIDER, MAX_ONBOARDING_MODELS, RESERVED_CUSTOM_PROVIDER_IDS } from '../constants';
@@ -47,6 +47,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
   const selectedModels = apiModels ?? selectedProvider?.models ?? [];
   const selectedDefaultUrl = selectedProvider?.defaultUrl ?? '';
   const effectiveUrl = customUrl.trim() || selectedProvider?.defaultUrl || '';
+  const usesDefaultEndpoint = effectiveUrl === selectedDefaultUrl;
   const effectiveModelIds = uniqueModelIds(modelIds);
   const effectiveModelId = effectiveModelIds[0] || '';
   const effectiveProtocol: CatalogProviderProtocol = isCustomMode
@@ -63,7 +64,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
     !isCustomMode
     && selectedProvider?.apiKeyEnvVar
     && environmentCredentialProviderIds.includes(selectedProvider.id)
-    && effectiveUrl === selectedProvider.defaultUrl,
+    && usesDefaultEndpoint,
   );
   const apiKeyInputRequired = selectedProviderRequiresApiKey && !hasEnvironmentApiKeyFallback;
   const modelListRequiresApiKey = selectedProvider?.modelListRequiresApiKey === true;
@@ -121,9 +122,12 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
         const existingKeyIsUsable = hasUsableApiKey(p.apiKey);
         if (existingKeyIsUsable) setApiKey(p.apiKey);
         if (p.baseUrl) {
-          const match = findCatalogProviderByUrl(p.baseUrl);
+          const savedProvider = findCatalogProviderById(p.id);
+          const match = savedProvider && savedProvider.protocol === p.type
+            ? savedProvider : findCatalogProviderByUrl(p.baseUrl);
           if (match) {
             setSelectedProvider(match);
+            setCustomUrl(p.baseUrl === match.defaultUrl ? '' : p.baseUrl);
             const existingModel = typeof p.model === 'string' ? p.model.trim() : '';
             setModelIds(existingModel ? [existingModel] : []);
           }
@@ -139,7 +143,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
   }, [effectiveProviderId, effectiveProtocol, effectiveUrl]);
 
   useEffect(() => {
-    if (!selectedProvider || isCustomMode || apiKey.trim()) return;
+    if (!selectedProvider || isCustomMode || !usesDefaultEndpoint || apiKey.trim()) return;
     if (!selectedProviderRequiresApiKey || modelListRequiresApiKey) return;
     const catalogModels = selectedProvider.models;
     const controller = new AbortController();
@@ -157,7 +161,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
         setModelListStatus('idle');
       });
     return () => controller.abort();
-  }, [apiKey, isCustomMode, modelListRequiresApiKey, selectedProvider, selectedProviderRequiresApiKey]);
+  }, [apiKey, isCustomMode, modelListRequiresApiKey, selectedProvider, selectedProviderRequiresApiKey, usesDefaultEndpoint]);
 
   useEffect(() => {
     const key = apiKey.trim();
@@ -199,7 +203,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
     setModelListMessage('');
     try {
       const key = apiKey.trim();
-      const models = !isCustomMode && !hasUsableApiKey(key) && !hasEnvironmentApiKeyFallback
+      const models = !isCustomMode && usesDefaultEndpoint && !hasUsableApiKey(key) && !hasEnvironmentApiKeyFallback
         ? await fetchRemoteDefaultModels(effectiveProviderId)
         : await fetchProviderModels({
             protocol: effectiveProtocol,
@@ -216,17 +220,15 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
       setModelListStatus('error');
       setModelListMessage(error instanceof Error ? error.message : String(error));
     }
-  }, [apiKey, canFetchModels, effectiveProviderId, effectiveProtocol, effectiveUrl, hasEnvironmentApiKeyFallback, isCustomMode, selectedProvider]);
+  }, [apiKey, canFetchModels, effectiveProviderId, effectiveProtocol, effectiveUrl, hasEnvironmentApiKeyFallback, isCustomMode, selectedProvider, usesDefaultEndpoint]);
 
   const handleProviderSelect = useCallback((provider: CatalogProvider) => {
     if (savingRef.current) return;
     resetTest();
-    setSelectedProvider((prev) => {
-      if (prev?.id !== provider.id) {
-        setApiKey('');
-      }
-      return provider;
-    });
+    if (selectedProvider?.id !== provider.id || effectiveUrl !== provider.defaultUrl) {
+      setApiKey('');
+    }
+    setSelectedProvider(provider);
     setModelIds([]);
     setApiModels(null);
     setModelListStatus('idle');
@@ -234,7 +236,7 @@ export default function useLlmSetup({ onSaved }: UseLlmSetupOptions = {}): LlmSe
     setCustomUrl('');
     setCustomProviderId('');
     setCustomProtocol('openai');
-  }, [resetTest]);
+  }, [effectiveUrl, resetTest, selectedProvider]);
 
   const selectModelId = useCallback((modelId: string) => {
     if (savingRef.current) return;

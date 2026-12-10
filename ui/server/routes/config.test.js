@@ -67,6 +67,16 @@ describe('pilotdeck config model validation', () => {
 });
 
 describe('config provider credential availability', () => {
+  it('reports the stored provider ID alongside a regional model endpoint', async () => {
+    const endpoint = 'https://api.minimaxi.com/v1';
+    const { requestStatus } = await createConfigApp({ config: {
+      agent: { model: 'minimax/MiniMax-M4' },
+      model: { providers: { minimax: { protocol: 'openai', url: endpoint, models: { 'MiniMax-M4': {} } } } },
+    } });
+    const response = await requestStatus('/api/config/provider');
+    expect(response.body.provider).toMatchObject({ id: 'minimax', baseUrl: endpoint, model: 'MiniMax-M4' });
+  });
+
   it('reports only environment-backed catalog credentials without exposing their values', async () => {
     vi.stubEnv('DEEPSEEK_API_KEY', 'secret-for-test');
     vi.stubEnv('OPENROUTER_API_KEY', '');
