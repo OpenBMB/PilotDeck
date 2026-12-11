@@ -92,7 +92,7 @@ export async function complete(
       const body = buildModelRequest(nonStreamingRequest, config);
       const response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
       if (!response.ok) {
-        const raw = await safeReadJson(response);
+        const raw = await readErrorBody(response, options.signal);
         const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
         error.retryAfterMs ??= parseRetryAfterHeader(response.headers.get("retry-after"));
         throw new ModelProviderError(error);
@@ -182,7 +182,7 @@ export async function* streamModel(
     }
 
     if (!response.ok) {
-      const raw = await safeReadJson(response);
+      const raw = await readErrorBody(response, options.signal);
       const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
       if (error.retryAfterMs === undefined) {
         const headerMs = parseRetryAfterHeader(response.headers.get("retry-after"));
@@ -661,7 +661,8 @@ async function sendProviderRequest(
   options?: ModelRuntimeOptions,
 ): Promise<Response> {
   const controller = new AbortController();
-  const detachAbort = signal ? forwardAbort(signal, controller) : undefined;
+  // Cancellation must still reach the body after this function returns its headers.
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const effectiveTimeoutMs = stream
     ? resolveStreamIdleTimeout(provider, options)
     : provider.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -681,7 +682,7 @@ async function sendProviderRequest(
       method: "POST",
       headers: buildProviderHeaders(provider, finalBody, options?.requestContext),
       body: JSON.stringify(finalBody),
-      signal: controller.signal,
+      signal: requestSignal,
     };
     let usageFallbackBody: string | undefined;
     if (provider.protocol === "openai" && stream && finalBody.stream_options !== undefined
@@ -699,13 +700,12 @@ async function sendProviderRequest(
     if (timeout) {
       clearTimeout(timeout);
     }
-    detachAbort?.();
   }
 }
 
 async function rejectsStreamUsageOption(response: Response): Promise<boolean> {
   if (response.status !== 400 && response.status !== 422) return false;
-  const raw = await safeReadJson(response.clone());
+  const raw = await readErrorBody(response.clone());
   const text = typeof raw === "string" ? raw : JSON.stringify(raw);
   return /\b(stream_options|include_usage)\b/i.test(text)
     && /\b(unknown|unrecognized|unexpected|unsupported)\b|not\s+(supported|allowed|permitted)|extra_forbidden/i.test(text);
@@ -735,6 +735,7 @@ async function sendWithEndpointFallback(
     signal: fetchOptions.signal instanceof AbortSignal ? fetchOptions.signal : undefined,
     fetchImpl: transport === fetch ? undefined : transport,
     timeoutMs,
+    streamResponse: stream,
     retry: { maxRetries: 0, retryOnPost: true },
   };
   let lastResponse: Response | undefined;
@@ -820,8 +821,16 @@ function appendAnthropicBeta(headers: Record<string, string>, beta: string): voi
   headers[key] = values.join(", ");
 }
 
-async function safeReadJson(response: Response): Promise<unknown> {
-  const text = await response.text();
+async function readErrorBody(response: Response, signal?: AbortSignal): Promise<unknown> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    throwIfAborted(signal);
+    // Status headers still determine retryability when a proxy drops its diagnostic body.
+    if (error instanceof NetworkFetchError && error.code !== "network_abort") return undefined;
+    throw error;
+  }
   try {
     return JSON.parse(text);
   } catch {

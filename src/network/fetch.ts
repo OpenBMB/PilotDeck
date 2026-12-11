@@ -34,6 +34,8 @@ export type NetworkRetryOptions = {
 
 export type NetworkFetchOptions = {
   timeoutMs?: number;
+  /** The caller enforces read deadlines on successful streams. Error bodies keep the request deadline. */
+  streamResponse?: boolean;
   signal?: AbortSignal;
   retry?: NetworkRetryOptions;
   fetchImpl?: typeof fetch;
@@ -92,6 +94,7 @@ export async function networkFetch(
         continue;
       }
 
+      if (options.streamResponse && response.ok && timeout) clearTimeout(timeout);
       if (!response.body || (!parentSignal && !timeout)) return response;
       const result = trackResponseBody(response, controller.signal, parentSignal, cleanup);
       bodyOwnsCleanup = true;
