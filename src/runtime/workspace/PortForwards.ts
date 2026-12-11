@@ -73,13 +73,13 @@ export class PortForwards {
       entry.timer.unref();
     };
     entry.timer = setTimeout(() => fail("SSH port forwarding timed out."), 30_000); entry.timer.unref();
-    child.stdout.on("data", bytes => {
-      stdout = (stdout + bytes).slice(-4096);
+    child.stdout.setEncoding("utf8").on("data", text => {
+      stdout = (stdout + text).slice(-4096);
       if (entry.child === child && stdout.includes(marker)) {
         clearTimeout(entry.timer); entry.timer = undefined; entry.state = "connected"; entry.error = undefined; entry.failures = 0;
       }
     });
-    child.stderr.on("data", bytes => { stderr = (stderr + bytes).slice(-4096); });
+    child.stderr.setEncoding("utf8").on("data", text => { stderr = (stderr + text).slice(-4096); });
     child.stdin.on("error", () => {});
     child.on("error", error => fail(error.message));
     child.on("close", () => fail(stderr.trim() || "SSH connection closed; retrying."));

@@ -10,6 +10,6 @@ The Gateway binds a project's workspace tools to its registered location once pe
 - [remoteGit.ts](remoteGit.ts) supplies Git execution and review fingerprints. Checkpoint and user-edit entry points remain in [session/checkpoints](../../session/README.md).
 - The Web server's `remoteWorkspaces`, `remoteProjectFiles`, `remoteGitRoutes` and `remoteShell` adapters use this same provider. UI file writes still go through Gateway checkpoint coordination.
 
-Execution location and lifetime are independent: a remote file read finishes immediately, a finite job owns a mutation lease through exit, and an interactive terminal retains a PTY until closed or expired. The Worker buffers output while the model is idle; polling observes existing processes and never recreates them.
+Execution location and lifetime are independent: a remote file read finishes immediately, a finite job owns a mutation lease through exit, and an interactive terminal retains a PTY until closed or expired. The Worker buffers output while the model is idle; polling observes existing processes and never recreates them. Remote terminals decode each pipe across byte pages. Their resume cursors count bytes through the last displayed character, so reconnecting can recover an unfinished UTF-8 character.
 
 See [the remote workspace reference](../../../docs/remote-workspaces.md) for deployment, limits and validation. Tests use isolated metadata roots and synthetic projects. Network tests require an explicit SSH host.

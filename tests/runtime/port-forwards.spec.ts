@@ -21,9 +21,13 @@ test('forwards bind loopback, surface readiness/failure, and retire only the sel
   assert.equal(manager.list(profile)[0].state, 'connected');
   assert.equal(manager.list({ ...profile, name: 'Renamed' })[0].state, 'connected');
   assert.equal(children.length, 1);
-  children[0].stderr.write('Connection lost'); children[0].emit('close', 255);
+  const diagnostic = Buffer.from('Connection lost · 连接中断');
+  const split = diagnostic.length - 1;
+  children[0].stderr.write(diagnostic.subarray(0, split));
+  children[0].stderr.write(diagnostic.subarray(split));
+  children[0].emit('close', 255);
   assert.equal(manager.list(profile)[0].state, 'reconnecting');
-  assert.match(manager.list(profile)[0].error!, /Connection lost/);
+  assert.equal(manager.list(profile)[0].error, 'Connection lost · 连接中断');
   manager.list({ ...profile, port: 2222 });
   assert.equal(children.length, 2); assert.ok(args[1].includes('2222'));
   await manager.add({ ...profile, id: 'b' }, 8000, 43211);

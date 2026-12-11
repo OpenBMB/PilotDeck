@@ -12,6 +12,7 @@ import { editNotebookContent } from "../../tool/builtin/editNotebook.js";
 import { extractGlobBaseDirectory, formatGlobResult } from "../../tool/builtin/glob.js";
 import { globPatternToRegExp } from "../../tool/builtin/filesystem/globPattern.js";
 import { formatTaskOutputText, formatTaskWaitText, type TaskOutputResult, type TaskWaitResult } from "../../tool/builtin/taskTools.js";
+import { RemoteTerminalStream } from "./RemoteTerminalStream.js";
 import { SshWorkspace } from "./SshWorkspace.js";
 
 const WORKSPACE_TOOLS = new Set(["read_file", "write_file", "edit_file", "edit_notebook", "glob", "grep", "bash", "terminal", "task_create", "task_list", "task_wait", "task_output", "task_stop"]);
@@ -21,7 +22,7 @@ const output = (text: string, data?: unknown) => ({ content: [{ type: "text" as 
 /** Keep model schemas and central permissions; replace only the execution host. */
 export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace, projectKey: string) {
   const snapshots = new Map<string, string>();
-  const cursors = new Map<string, { stdout: number; stderr: number }>();
+  const cursors = new Map<string, { stdout: RemoteTerminalStream; stderr: RemoteTerminalStream }>();
   const owners = new Set<string>();
   const releases = new Map<string, () => Promise<void>>();
   const processOwners = new Map<string, string>();
@@ -81,13 +82,18 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
     return context.fileHistory?.runEdit ? context.fileHistory.runEdit(filePath, work, context.abortSignal) : work();
   }
   async function processRead(owner: string, id: string, wait: number, offset?: number) {
-    const cursor = cursors.get(id) ?? { stdout: 0, stderr: 0 };
+    const previous = cursors.get(id);
+    const stdout = previous && (offset === undefined || offset === previous.stdout.displayedOffset)
+      ? previous.stdout : new RemoteTerminalStream(offset);
+    const stderr = previous?.stderr ?? new RemoteTerminalStream();
     let r;
-    try { r = await workspace.observe(owner, id, offset ?? cursor.stdout, cursor.stderr, wait); }
+    try { r = await workspace.observe(owner, id, stdout.readOffset, stderr.readOffset, wait); }
     catch (error) { if (String(error).includes("PROCESS_GONE:")) await settle(id); throw error; }
-    cursors.set(id, { stdout: r.stdout.nextOffset, stderr: r.stderr.nextOffset });
-    if (r.status === "exited") await settle(id);
-    return { ...r, text: Buffer.from(r.stdout.data, "base64").toString("utf8") + Buffer.from(r.stderr.data, "base64").toString("utf8") };
+    const exited = r.status === "exited";
+    if (exited) await settle(id);
+    const text = stdout.read(r.stdout, exited) + stderr.read(r.stderr, exited);
+    cursors.set(id, { stdout, stderr });
+    return { ...r, text, nextOffset: stdout.displayedOffset };
   }
   for (const original of registry.list()) {
     if (!WORKSPACE_TOOLS.has(original.name)) {
@@ -249,7 +255,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             try {
               const result = await processRead(owner, id, input.wait_ms ?? 1000, input.offset);
               const data = { terminal_id: id, status: result.status, exitCode: result.exitCode, output: result.text,
-                nextOffset: result.stdout.nextOffset, hasMore: result.stdout.hasMore || result.stderr.hasMore, truncated: result.stdout.truncated || result.stderr.truncated };
+                nextOffset: result.nextOffset, hasMore: result.stdout.hasMore || result.stderr.hasMore, truncated: result.stdout.truncated || result.stderr.truncated };
               return output(`terminal_id=${id} status=${result.status} nextOffset=${data.nextOffset}\n${result.text}`, data);
             } finally { context.abortSignal?.removeEventListener("abort", cancel); }
           }

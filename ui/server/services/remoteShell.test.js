@@ -54,3 +54,30 @@ it('WebSocket reconnect resumes the remembered terminal from its output cursors'
   expect(workspace.observe).toHaveBeenCalledWith(expect.any(String), 'original', 42, 7, 1000);
   expect(workspace.spawn).not.toHaveBeenCalled();
 });
+
+it('saves only displayed byte offsets and resumes split UTF-8 independently on each pipe', async () => {
+  const page = (bytes, nextOffset) => ({ data: Buffer.from(bytes).toString('base64'), nextOffset });
+  const first = fixture();
+  first.workspace.observe.mockResolvedValueOnce({
+    status: 'running', stdout: page([0x41, 0xf0, 0x9f], 3), stderr: page([0xe4, 0xb8], 2),
+  }).mockImplementationOnce(async () => { first.ws.emit('close'); });
+  await connectRemoteShell(first.ws, { projectPath: 'project' });
+  await vi.waitFor(() => expect(first.release).toHaveBeenCalledOnce());
+  const saved = first.frames.find(f => 'stdoutOffset' in f);
+  expect(saved).toMatchObject({ data: 'A', stdoutOffset: 1, stderrOffset: 0 });
+  expect(first.workspace.observe.mock.calls[1].slice(2, 4)).toEqual([3, 2]);
+
+  const resumed = fixture();
+  resumed.workspace.observe.mockResolvedValueOnce({
+    status: 'running', stdout: page([0xf0, 0x9f], 3), stderr: page([0xe4, 0xb8], 2),
+  }).mockResolvedValueOnce({
+    status: 'exited', exitCode: 0, stdout: page([0x98, 0x80, 0xe4], 6), stderr: page([0xad], 3),
+  });
+  await connectRemoteShell(resumed.ws, { projectPath: 'project', remoteTerminalId: 'original',
+    stdoutOffset: saved.stdoutOffset, stderrOffset: saved.stderrOffset });
+  await vi.waitFor(() => expect(resumed.release).toHaveBeenCalledOnce());
+  expect(resumed.workspace.observe.mock.calls.map(call => call.slice(2, 4))).toEqual([[1, 0], [3, 2]]);
+  const outputs = resumed.frames.filter(f => 'stdoutOffset' in f);
+  expect(outputs.map(f => f.data).join('')).toBe('😀�中');
+  expect(outputs.at(-1)).toMatchObject({ stdoutOffset: 6, stderrOffset: 3 });
+});
