@@ -4,6 +4,7 @@ import { EditorSelection, type Extension } from '@codemirror/state';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -151,7 +152,8 @@ export default function CodeEditor({
     [editorContent, searchQuery],
   );
 
-  useEffect(() => {
+  // Queue the search selection before the newly loaded editor can accept input.
+  useLayoutEffect(() => {
     if (!isActive || !contentReady || globalSearchTarget?.kind !== 'files'
       || globalSearchTarget.project.name !== projectName
       || consumedGlobalRequest.current === globalSearchTarget.requestId

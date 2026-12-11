@@ -84,8 +84,17 @@ describe('CodeEditor search navigation with a real CodeMirror editor', () => {
   it('does not replay pending CRLF navigation on the first or subsequent edit', async () => {
     state.content = 'first\r\nsecond\r\nneedle text\r\nlast';
     state.context = { target: target('crlf-edit', 3) };
+    // Type as soon as the editor is mounted, before a polling interval can hide a late selection.
+    const editorMounted = new Promise<void>(resolve => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('.cm-content')) return;
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
     const mounted = render(<CodeEditor {...props} />);
-    await waitFor(() => expect(document.querySelector('.cm-content')).toBeTruthy());
+    await editorMounted;
     act(() => view().dispatch({ selection: { anchor: view().state.doc.length } }));
     let expected = 'first\nsecond\nneedle text\nlast';
     for (const text of ['!', ' continued', ' typing']) {
