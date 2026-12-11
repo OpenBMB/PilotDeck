@@ -42,7 +42,9 @@ export function normalizeModelError(
 
   const networkCode = classifyNetworkError(error, message);
   const semanticCode = classifySemanticError(message, status, readString(source?.code) ?? readString(source?.type));
-  const code: CanonicalModelErrorCode | (string & {}) =
+  // An HTTP 401 requires new credentials, even when an upstream auth service
+  // describes its own timeout or returns a provider-specific error code.
+  const code: CanonicalModelErrorCode | (string & {}) = status === 401 ? "auth_error" :
     networkCode ?? semanticCode ?? readString(source?.code) ?? readString(source?.type) ?? statusCodeToCode(status, message);
 
   const hint = resolveUserHint(code, message, status, provider);

@@ -14,6 +14,8 @@ Transient transport failures share the [agent recovery budget](../agent/README.m
 
 The stream idle timeout covers the wait for response headers and each subsequent read. Active streams can run beyond one idle interval. SSE streams finish at the provider’s terminal frame, even when the connection stays open. Chat Completions can report trailing token usage before `[DONE]`. Failed HTTP responses keep a bounded diagnostic read, and caller cancellation applies until body consumption finishes.
 
+Google prompt blocks end the response with a content-filter status. A provider-reported malformed or unexpected function call invalidates the entire batch and enters tool-argument recovery. Closing the consumer or ending an attempt releases the Google SDK iterator and cancels its request.
+
 Interrupted text continuations rebuild explicit cache indices from the new message sequence while preserving system/tool cache policy. Requests without cache opt-in remain unmarked; repeated continuations replace their partial-text suffix without changing the original request.
 
 Tests: [tests/model](../../tests/model). See the [test guide](../../docs/testing.md) for runner selection.

@@ -619,6 +619,60 @@ for (const [kind, retries, expected] of [
   });
 }
 
+for (const reason of ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "prompt_block"]) {
+  test(`Google ${reason} discards sibling calls and reports the correct recovery`, async t => {
+    const config = parseModelConfig({ providers: { test: {
+      protocol: "google", url: "https://example.test", apiKey: "synthetic",
+      retry: { streamMaxRetries: 1, baseDelayMs: 0 }, models: { "test-model": {} },
+    } } });
+    let attempts = 0;
+    const modelRuntime = createModelRuntime(config, { googleClientFactory: () => ({ models: {
+      generateContent: async () => ({} as never),
+      generateContentStream: async () => (async function* () {
+        attempts++;
+        if (attempts === 1) {
+          if (reason === "prompt_block") {
+            yield { promptFeedback: { blockReason: "SAFETY" } } as never;
+          } else {
+            yield { candidates: [{ content: { parts: [{ functionCall: {
+              id: "unexecuted", name: "write_file", args: { content: "incomplete batch" },
+            } }] } }] } as never;
+            yield { candidates: [{ finishReason: reason }] } as never;
+          }
+        } else if (reason !== "prompt_block" && attempts === 2) {
+          yield { candidates: [{ content: { parts: [{ functionCall: {
+            id: "finished", name: "write_file", args: { content: "valid" },
+          } }] }, finishReason: "STOP" }] } as never;
+        } else {
+          yield { candidates: [{ content: { parts: [{ text: "Recovered." }] }, finishReason: "STOP" }] } as never;
+        }
+      })(),
+    } }) });
+    const router = createRouterRuntime({ scenarios: { default: {
+      id: "test/test-model", provider: "test", model: "test-model",
+    } }, stats: { enabled: false } }, { modelRuntime });
+    t.after(() => router.shutdown());
+    const durable: CanonicalMessage[] = [];
+    const scheduled: CanonicalToolCall[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, calls => scheduled.push(...calls), { jsonSelfCorrect: true }).run({
+      sessionId: "google-finish", turnId: "turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "Write a section" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) events.push(event);
+    assert.deepEqual(scheduled.map(call => call.id), reason === "prompt_block" ? [] : ["finished"]);
+    assert.doesNotMatch(JSON.stringify(durable), /incomplete batch/);
+    assert.equal(attempts, reason === "prompt_block" ? 1 : 3);
+    assert.equal(events.find(e => e.type === "turn_completed")?.result.type, "success");
+    if (reason === "prompt_block") {
+      assert.ok(events.some(e => e.type === "model_event" && e.event.type === "message_end" && e.event.finishReason === "content_filter"));
+    } else {
+      assert.ok(events.some(e => e.type === "model_event" && e.event.type === "error" && e.event.error.code === "invalid_tool_arguments"));
+      assert.equal(events.filter(e => e.type === "retry_progress").length, 1);
+    }
+  });
+}
+
 for (const phase of ["before dispatch", "after execution"] as const) {
   test(`cancellation ${phase} pairs durable tool calls with their actual outcome`, async t => {
     const abort = new AbortController();
@@ -663,6 +717,7 @@ for (const phase of ["before dispatch", "after execution"] as const) {
 function createLoop(
   execute: AgentRouterRuntime["execute"],
   onSchedule: (calls: CanonicalToolCall[]) => void,
+  overrides: Partial<AgentRuntimeConfig> = {},
 ): AgentLoop {
   const router: AgentRouterRuntime = {
     invalidateSticky: () => ({ orchestrating: false }),
@@ -694,6 +749,7 @@ function createLoop(
       canPrompt: false,
       bypassAvailable: true,
     }),
+    ...overrides,
   };
   const context: AgentRuntimeDependencies["context"] = {
     prepareForModel: async (input) => ({

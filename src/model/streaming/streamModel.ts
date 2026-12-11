@@ -381,6 +381,15 @@ async function* streamGoogleProviderRequest(params: {
     };
     const streamAbort = new AbortController();
     const detachAbort = params.options.signal ? forwardAbort(params.options.signal, streamAbort) : undefined;
+    let stream: AsyncGenerator<unknown> | undefined;
+    const closeStream = () => {
+      streamAbort.abort();
+      detachAbort?.();
+      if (stream) {
+        void stream.return(undefined).catch(() => undefined);
+        stream = undefined;
+      }
+    };
     try {
       const body = withGoogleAbortSignal(buildModelRequest(currentRequest, {
         providers: { [params.provider.id]: params.provider },
@@ -404,8 +413,13 @@ async function* streamGoogleProviderRequest(params: {
       });
       const streamIdleTimeoutMs = resolveStreamIdleTimeout(params.provider, params.options);
       const abortForIdleTimeout = (error: StreamIdleTimeoutError) => streamAbort.abort(error);
-      const stream = await withIdleTimeout(
-        () => client.models.generateContentStream(body as unknown as GoogleRequestBody),
+      const iterator = await withIdleTimeout(
+        async () => {
+          stream = await client.models.generateContentStream(body as unknown as GoogleRequestBody);
+          const acquired = stream;
+          if (streamAbort.signal.aborted) closeStream();
+          return acquired;
+        },
         streamIdleTimeoutMs,
         params.options.signal,
         abortForIdleTimeout,
@@ -416,7 +430,7 @@ async function* streamGoogleProviderRequest(params: {
 
       while (true) {
         const { value: chunk, done } = await withIdleTimeout(
-          () => stream.next(),
+          () => iterator.next(),
           streamIdleTimeoutMs,
           params.options.signal,
           abortForIdleTimeout,
@@ -426,7 +440,7 @@ async function* streamGoogleProviderRequest(params: {
         }
         throwIfAborted(params.options.signal);
         streamGuard.checkDuration();
-        for (const event of normalizeGoogleStreamEvent(chunk, state)) {
+        for (const event of normalizeGoogleStreamEvent(chunk, state, params.provider.id)) {
           const terminalEvent = event.type === "message_end" || event.type === "error";
           if (terminalEvent) {
             sawTerminalEvent = true;
@@ -437,8 +451,8 @@ async function* streamGoogleProviderRequest(params: {
           streamGuard.observe(event);
           params.checkpoint.onEvent(event);
           yield event;
+          throwIfAborted(params.options.signal);
           if (terminalEvent) {
-            void stream.return(undefined).catch(() => undefined);
             return;
           }
         }
@@ -450,8 +464,13 @@ async function* streamGoogleProviderRequest(params: {
       }
       return;
     } catch (error) {
+      closeStream();
       throwIfGoogleAbort(error, params.options.signal);
       const providerError = toProviderError(params.provider, error);
+      if (providerError.error.code === "invalid_tool_arguments") {
+        yield { type: "error", error: { ...providerError.error, streamInterruption: params.checkpoint.interruption() } };
+        return;
+      }
       const retryable = isRetryableGoogleStreamError(providerError, error);
       if (
         retryable &&
@@ -482,7 +501,7 @@ async function* streamGoogleProviderRequest(params: {
       };
       return;
     } finally {
-      detachAbort?.();
+      closeStream();
     }
   }
 }
@@ -497,6 +516,7 @@ function throwIfGoogleAbort(error: unknown, signal: AbortSignal | undefined): vo
 }
 
 function isRetryableGoogleStreamError(providerError: ModelProviderError, raw: unknown): boolean {
+  if (providerError.error.status !== undefined) return providerError.error.retryable;
   return providerError.error.retryable || isRetryableStreamError(raw);
 }
 

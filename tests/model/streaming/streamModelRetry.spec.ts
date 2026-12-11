@@ -470,6 +470,23 @@ test("Google does not retry a TLS failure hidden behind a generic fetch message"
   assert.equal(error?.error.code, 'tls_error');
 });
 
+test("a Google SDK authentication failure with timeout wording is permanent", async () => {
+  let attempts = 0;
+  const events = await collect(streamModel(createRequest(), createGoogleConfig({ streamMaxRetries: 2 }), {
+    googleClientFactory: () => ({ models: {
+      generateContent: async () => ({} as never),
+      generateContentStream: async () => {
+        attempts++;
+        throw Object.assign(new Error("Unauthorized: timeout validating token"), { status: 401 });
+      },
+    } }),
+  }));
+  assert.equal(attempts, 1);
+  const failure = events.find(event => event.type === "error");
+  assert.equal(failure?.error.code, "auth_error");
+  assert.equal(failure.error.retryable, false);
+});
+
 test("Google recovers a stream ending without a finish event", async () => {
   const config = createGoogleConfig();
   const googleClientFactory: GoogleClientFactory = () => ({
@@ -537,6 +554,52 @@ test("Google stops reading once it emits a terminal event", async () => {
   assert.equal(readAfterFinish, false);
   assert.equal(events.some((event) => event.type === "error"), false);
   assert.equal(events.filter((event) => event.type === "message_end").length, 1);
+});
+
+for (const stopAt of ["text_delta", "message_end"] as const) {
+  test(`Google releases the SDK stream when its consumer leaves at ${stopAt}`, async () => {
+    let signal: AbortSignal | undefined;
+    let closed = false;
+    const stream = streamModel(createRequest(), createGoogleConfig(), {
+      googleClientFactory: () => ({ models: {
+        generateContent: async () => ({} as never),
+        generateContentStream: async params => {
+          signal = params.config?.abortSignal;
+          return (async function* () {
+            try {
+              yield { candidates: [{ finishReason: "STOP", content: { parts: [{ text: "complete" }] } }] } as never;
+            } finally {
+              closed = true;
+            }
+          })();
+        },
+      } }),
+    });
+    for await (const event of stream) if (event.type === stopAt) break;
+    assert.equal(signal?.aborted, true);
+    assert.equal(closed, true);
+  });
+}
+
+test("Google cancellation drops remaining events from the same SDK chunk", async () => {
+  const abort = new AbortController();
+  const received: string[] = [];
+  const stream = streamModel(createRequest(), createGoogleConfig(), {
+    signal: abort.signal,
+    googleClientFactory: () => ({ models: {
+      generateContent: async () => ({} as never),
+      generateContentStream: async () => (async function* () {
+        yield { candidates: [{ finishReason: "STOP", content: { parts: [{ text: "buffered text" }] } }] } as never;
+      })(),
+    } }),
+  });
+  await assert.rejects(async () => {
+    for await (const event of stream) {
+      received.push(event.type);
+      if (event.type === "message_start") abort.abort();
+    }
+  }, { name: "AbortError" });
+  assert.deepEqual(received, ["request_started", "message_start"]);
 });
 
 test("first-token timeout uses stream-idle guidance", async () => {
