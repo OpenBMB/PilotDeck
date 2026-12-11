@@ -35,3 +35,10 @@ export function globPatternToRegExp(pattern: string): RegExp {
 function escapeRegExp(value: string): string {
   return value.replace(/[\\^$+?.()|[\]{}]/g, "\\$&");
 }
+
+/** Expand comma alternatives while keeping matching independent of the client OS. */
+export function expandGlobBraces(pattern: string): string[] {
+  const brace = /\{([^{}]+)\}/.exec(pattern);
+  if (!brace) return [pattern];
+  return brace[1].split(",").flatMap(part => expandGlobBraces(pattern.replace(brace[0], part)));
+}

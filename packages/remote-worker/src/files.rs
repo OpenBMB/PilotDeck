@@ -99,6 +99,29 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
             entries.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_owned());
             Ok(json!({"entries": entries}))
         }
+        "fs.fingerprint" => {
+            let meta = dir.symlink_metadata(&path).map_err(err)?;
+            let mut digest = Sha256::new();
+            if meta.is_symlink() {
+                use std::os::unix::ffi::OsStrExt;
+                digest.update(dir.read_link(&path).map_err(err)?.as_os_str().as_bytes());
+            } else if meta.is_file() {
+                let mut file = dir.open(&path).map_err(err)?;
+                let mut buffer = [0u8; 32 * 1024];
+                loop {
+                    let size = file.read(&mut buffer).map_err(err)?;
+                    if size == 0 {
+                        break;
+                    }
+                    digest.update(&buffer[..size]);
+                }
+            } else if !meta.is_dir() {
+                return Err("unsupported Git entry type".into());
+            }
+            let info = metadata(meta);
+            digest.update(info.to_string().as_bytes());
+            Ok(json!({"version": format!("{:x}", digest.finalize()), "type": info["type"]}))
+        }
         "fs.read" => {
             let data = read(&dir, &path)?;
             Ok(json!({"data": STANDARD.encode(&data), "version": hash(&data)}))

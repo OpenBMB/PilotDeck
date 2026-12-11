@@ -11,6 +11,15 @@ export async function remoteGit(workspace: SshWorkspace, args: string[]) {
 }
 export async function remoteFileFingerprint(workspace: SshWorkspace, relative: string) {
   if (posix.isAbsolute(relative) || relative.split("/").includes("..")) throw new Error("Invalid repository path.");
-  try { const file = await workspace.read(relative), info = await workspace.stat(relative); return createHash("sha256").update(JSON.stringify([file.version, info.mode, info.mtimeMs])).digest("hex"); }
-  catch (error) { if (/No such file|os error 2\b/.test(String(error))) return "absent"; throw error; }
+  try {
+    // Hash on the server in bounded chunks, independent of the file preview cap.
+    // lstat/readlink semantics also cover dangling or external symlink targets.
+    const info = await workspace.call<{ version: string; type: string }>("fs.fingerprint", { path: relative });
+    if (info.type !== "directory") return info.version;
+    // A Git directory entry is a submodule: staging records its HEAD, not the
+    // directory bytes. Include dirty status so the review refreshes as well.
+    const head = await remoteGit(workspace, ["-C", relative, "rev-parse", "HEAD"]);
+    const status = await remoteGit(workspace, ["-C", relative, "status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    return createHash("sha256").update(JSON.stringify([head.stdout, status.stdout])).digest("hex");
+  } catch (error) { if (/No such file|os error 2\b/.test(String(error))) return "absent"; throw error; }
 }

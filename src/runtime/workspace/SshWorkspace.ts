@@ -169,9 +169,10 @@ export class SshWorkspace implements WorkspaceProvider {
   async spawn(owner: string, command: string, pty = false, timeoutMs?: number) { return this.call<{ processId: string }>("process.spawn", { owner, command, pty, timeoutMs }); }
   observe(owner: string, processId: string, stdoutOffset = 0, stderrOffset = 0, waitMs = 1000) { return this.call<ProcessObservation>("process.read", { owner, processId, stdoutOffset, stderrOffset, waitMs }); }
   close(owner: string, processId: string) { return this.call("process.close", { owner, processId }); }
-  async run(owner: string, command: string, options: { timeoutMs?: number; signal?: AbortSignal } = {}) {
+  async run(owner: string, command: string, options: { timeoutMs?: number; signal?: AbortSignal; onSpawn?: (processId: string) => void } = {}) {
     if (options.signal?.aborted) throw new Error("Command cancelled before dispatch.");
     const { processId } = await this.spawn(owner, command, false, options.timeoutMs ?? 30_000);
+    options.onSpawn?.(processId);
     const cancel = () => { void this.close(owner, processId).catch(() => {}); }; options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) cancel();
     let stdout = Buffer.alloc(0), stderr = Buffer.alloc(0), out = 0, error = 0, truncated = false;

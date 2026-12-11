@@ -40,7 +40,7 @@ async function fixture(t: TestContext) {
       additionalWorkingDirectories: [], canPrompt: false, bypassAvailable: false, rules: { allow: [], deny: [], ask: [] } },
   };
   const invoke = (name: string, input: unknown, ctx = context) => registry.get(name)!.execute(input, ctx);
-  return { home, projectKey, files, reads, context, invoke };
+  return { home, projectKey, files, reads, context, invoke, workspace };
 }
 
 test('remote large-file and ranged reads authorize version-checked edits without a 64 KB ceiling', async t => {
@@ -113,4 +113,48 @@ test('Linux-only filenames are not interpreted as native client paths', async t 
   assert.deepEqual(f.reads, [remotePath]);
   assert.deepEqual(await readdir(f.projectKey), ['.pilotdeck']);
   assert.deepEqual(await readdir(join(f.projectKey, '.pilotdeck', 'remote-read')), []);
+});
+
+
+test('remote notebook edits clear execution results, preserve format and insert before cell zero without an id', async t => {
+  const f = await fixture(t);
+  f.files.set('test.ipynb', Buffer.from(JSON.stringify({ nbformat: 4, nbformat_minor: 4, cells: [
+    { cell_type: 'code', source: 'print(1)', execution_count: 7, outputs: [{ text: '1' }], metadata: {} },
+    { cell_type: 'markdown', source: 'second', metadata: {} },
+  ] })));
+  const cells = () => JSON.parse(f.files.get('test.ipynb')!.toString()).cells;
+  await f.invoke('read_file', { file_path: 'test.ipynb' });
+  await f.invoke('edit_notebook', { notebook_path: 'test.ipynb', cell_id: 'cell-0', new_source: 'print(2)' });
+  assert.equal(cells()[0].source, 'print(2)'); assert.equal(cells()[0].execution_count, null); assert.deepEqual(cells()[0].outputs, []);
+  await f.invoke('edit_notebook', { notebook_path: 'test.ipynb', edit_mode: 'insert', cell_type: 'markdown', new_source: 'first' });
+  assert.deepEqual(cells().map((cell: any) => cell.source), ['first', 'print(2)', 'second']);
+  assert.equal(cells()[0].id, undefined, 'nbformat 4.4 does not require cell ids');
+  await f.invoke('edit_notebook', { notebook_path: 'test.ipynb', cell_id: 'cell-1', cell_type: 'markdown', new_source: 'converted' });
+  assert.equal('outputs' in cells()[1], false); assert.equal('execution_count' in cells()[1], false);
+  await f.invoke('edit_notebook', { notebook_path: 'test.ipynb', cell_id: 'cell-1', cell_type: 'code', new_source: 'print(3)' });
+  assert.deepEqual(cells()[1].outputs, []); assert.equal(cells()[1].execution_count, null);
+  await assert.rejects(f.invoke('edit_notebook', { notebook_path: 'test.ipynb', new_source: 'invalid' }), /cell_id is required/);
+});
+
+test('remote glob resolves absolute and brace patterns on every client OS and rejects escapes', async t => {
+  const f = await fixture(t);
+  const files = ['src/a.ts', 'src/b.js', 'src/c.md'];
+  const bases: string[] = [];
+  f.workspace.call = async (_method, params) => { bases.push(String(params?.path)); return { entries: files.map(path => ({ path })) } as any; };
+  const glob = async (input: unknown) => (await f.invoke('glob', input)).data as any;
+  assert.deepEqual((await glob({ pattern: 'src/*.ts' })).files, ['src/a.ts']);
+  assert.deepEqual((await glob({ pattern: '/srv/synthetic/src/*.ts' })).files, ['src/a.ts']);
+  assert.deepEqual((await glob({ path: 'src', pattern: '*.{ts,js}' })).files, ['src/a.ts', 'src/b.js']);
+  assert.deepEqual((await glob({ pattern: '/srv/synthetic/src/*.{ts,js}', limit: 1 })), { files: ['src/a.ts'], count: 2, truncated: true });
+  assert.deepEqual(bases, ['.', 'src', 'src', 'src']);
+  await assert.rejects(glob({ pattern: '/outside/*.ts' }), /outside/);
+});
+
+test('remote bash propagates nonzero exits and diagnostics as tool failures', async t => {
+  const f = await fixture(t);
+  f.workspace.run = async () => ({ processId: 'failed', stdout: 'partial output', stderr: 'failure details', exitCode: 7, truncated: false });
+  await assert.rejects(f.invoke('bash', { command: 'exit 7' }), (error: any) => {
+    assert.equal(error.code, 'tool_execution_failed'); assert.equal(error.details.exitCode, 7);
+    assert.equal(error.details.stdout, 'partial output'); assert.equal(error.details.stderr, 'failure details'); return true;
+  });
 });

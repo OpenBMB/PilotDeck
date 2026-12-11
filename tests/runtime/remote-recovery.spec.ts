@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createTaskCreateTool, createTaskWaitTool } from '../../src/tool/builtin/taskTools.js';
 import { bindRemoteTools } from '../../src/runtime/workspace/remoteTools.js';
 import { SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 import { createBuiltinRegistry } from '../../src/tool/registry/createBuiltinRegistry.js';
@@ -67,4 +68,51 @@ test('observing PROCESS_GONE settles a finite writer immediately', async t => {
     sessionId: 'synthetic', fileHistory: { trackCommand: async () => async () => { releases++; } },
   } as any), /PROCESS_GONE/);
   assert.equal(releases, 1); assert.equal(dispose.activeCount(), 0);
+});
+
+
+test('foreground bash keeps its checkpoint lease across lost observations until authoritative exit', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  let releases = 0, disconnected = true, starts = 0;
+  workspace.spawn = async () => { starts++; return { processId: 'foreground' }; };
+  workspace.observe = async () => { throw new Error('SSH disconnected'); };
+  workspace.call = async () => { if (disconnected) throw new Error('SSH disconnected'); return { processes: [{ id: 'foreground', status: 'exited' }] } as any; };
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); connection.dispose(); });
+  await assert.rejects(registry.get('bash')!.execute({ command: 'synthetic command' }, {
+    sessionId: 'synthetic', fileHistory: { trackCommand: async () => async () => { releases++; } },
+  } as any), /SSH disconnected/);
+  await delay(2100);
+  assert.equal(releases, 0); assert.equal(dispose.activeCount(), 1);
+  disconnected = false;
+  await delay(2100);
+  assert.equal(releases, 1); assert.equal(dispose.activeCount(), 0); assert.equal(starts, 1);
+});
+
+test('task_wait waits through output and 30-second RPC windows, and supports deadline and cancellation', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  registry.register(createTaskWaitTool());
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); connection.dispose(); });
+  let calls = 0, status = 'running';
+  workspace.observe = async (_owner, _id, offset, _err, wait) => {
+    calls++;
+    if (calls > 1) { await delay(Math.min(wait ?? 0, 60)); if (calls === 3) status = 'exited'; }
+    return { status, exitCode: status === 'exited' ? 0 : null,
+      stdout: { data: Buffer.from(calls === 1 ? 'start' : calls === 3 ? 'finished' : '').toString('base64'), nextOffset: (offset ?? 0) + (calls === 1 ? 5 : calls === 3 ? 8 : 0) }, stderr: { data: '', nextOffset: 0 } } as any;
+  };
+  const invoke = (input: unknown, signal?: AbortSignal) => registry.get('task_wait')!.execute(input, { sessionId: 'synthetic', abortSignal: signal } as any);
+  const completed = (await invoke({ taskId: 'job', timeoutMs: 50_000 })).data as any;
+  assert.equal(completed.status, 'completed'); assert.equal(completed.timedOut, false); assert.equal(completed.content, 'startfinished'); assert.ok(completed.waitedMs >= 100);
+  calls = 10; status = 'running';
+  const timeout = (await invoke({ taskId: 'job', timeoutMs: 30 })).data as any;
+  assert.equal(timeout.status, 'running'); assert.equal(timeout.timedOut, true);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20);
+  await assert.rejects(invoke({ taskId: 'job', timeoutMs: 5000 }, controller.signal), (error: any) => error.code === 'tool_aborted');
+  clearTimeout(timer);
 });

@@ -139,6 +139,7 @@ export function useShellConnection({
         wsRef.current = socket;
 
         socket.onopen = () => {
+          if (wsRef.current !== socket) return;
           retryAttempts.current = 0;
           setRemoteState(selectedProjectRef.current?.location?.kind === 'ssh' ? 'connecting' : undefined);
           setIsConnected(true);
@@ -147,6 +148,7 @@ export function useShellConnection({
           setAuthUrl('');
 
           window.setTimeout(() => {
+            if (wsRef.current !== socket) return;
             const currentTerminal = terminalRef.current;
             const currentFitAddon = fitAddonRef.current;
             const currentProject = selectedProjectRef.current;
@@ -172,6 +174,7 @@ export function useShellConnection({
         };
 
         socket.onmessage = (event) => {
+          if (wsRef.current !== socket) return;
           const rawPayload = typeof event.data === 'string' ? event.data : String(event.data ?? '');
           handleSocketMessage(rawPayload);
         };
@@ -227,6 +230,7 @@ export function useShellConnection({
 
   const disconnectFromShell = useCallback((pauseAutoConnect = false) => {
     manuallyDisconnected.current = pauseAutoConnect;
+    retryAttempts.current = 0;
     remoteTerminal.current = {};
     setRemoteState(undefined);
     closeSocket();
