@@ -60,6 +60,12 @@ jobs:
       - name: Install Web/Gateway dependencies only
         run: pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
 
+      - name: Prepare native terminal for Web integration tests
+        # A restored pnpm store can contain node-pty without its native build.
+        run: |
+          pnpm rebuild node-pty
+          node -e "require('node-pty')"
+
       - name: Build Gateway and Web UI
         run: pnpm run build:web
 
