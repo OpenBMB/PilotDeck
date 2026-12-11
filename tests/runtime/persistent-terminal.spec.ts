@@ -5,12 +5,13 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { TerminalTextStream } from "../../src/runtime/terminal/TerminalTextStream.js";
 import { PersistentTerminalRuntime, type PersistentTerminalOptions, type TerminalOutput } from "../../src/runtime/terminal/PersistentTerminalRuntime.js";
 
 async function fixture(t: TestContext, options?: PersistentTerminalOptions) {
   const cwd = await mkdtemp(join(tmpdir(), "pilotdeck-terminal-"));
   const runtime = new PersistentTerminalRuntime(options);
-  t.after(() => { runtime.dispose(); return rm(cwd, { recursive: true, force: true }); });
+  t.after(() => { runtime.dispose(); return rm(cwd, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); });
   const context = { sessionId: "owner", cwd };
   let sequence = 0;
   return {
@@ -105,7 +106,7 @@ test("output is bounded, replayable and reports overflow and unread chunks", asy
     output += read.output;
   }
   assert.ok(output.length <= 64);
-  assert.ok(output.endsWith("😀DONE"));
+  assert.ok(output.endsWith("😀DONE"), JSON.stringify(output));
   assert.equal(output.includes("�"), false);
   assert.equal(read.nextOffset, read.totalChars);
 });
@@ -186,5 +187,16 @@ test("disposal kills an interactive foreground child even when it ignores hangup
     if (result.status !== 0 || result.stdout.trim().startsWith("Z")) break;
     assert.ok(Date.now() < deadline, "Owned foreground job must stop on disposal");
     await delay(10);
+  }
+});
+
+
+test("VT sequences never leak into output when PTY events or pages split their payload", () => {
+  const sequence = "A\x1b[31mB\x1b[0m\x1b]0;private title\x07C\x1bPprivate data\x1b\\😀DONE";
+  for (let width = 1; width <= sequence.length; width++) {
+    const stream = new TerminalTextStream();
+    let text = '';
+    for (let offset = 0; offset < sequence.length; offset += width) text += stream.write(sequence.slice(offset, offset + width));
+    assert.equal(text, 'ABC😀DONE', `PTY chunk size ${width}`);
   }
 });

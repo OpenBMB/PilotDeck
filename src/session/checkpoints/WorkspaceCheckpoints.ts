@@ -2,6 +2,7 @@ import { remoteWorkspaceFor, type SshWorkspace } from "../../runtime/workspace/S
 import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { CanonicalMessage } from "../../model/index.js";
 import { getPilotProjectChatDir } from "../../pilot/paths.js";
 import { buildStructuredPatch } from "../../tool/builtin/filesystem/structuredPatch.js";
@@ -144,7 +145,17 @@ export class CheckpointStore {
     try {
       const handle = await fs.open(temporary, "wx", 0o600);
       try { await handle.writeFile(content); await handle.sync(); } finally { await handle.close(); }
-      if (update) await fs.rename(temporary, destination); else await fs.link(temporary, destination);
+      if (update) {
+        // Windows indexers/scanners can briefly lock an existing checkpoint.
+        // Retry the atomic rename; never remove or overwrite it non-atomically.
+        for (let attempt = 0; ; attempt++) {
+          try { await fs.rename(temporary, destination); break; }
+          catch (error) {
+            if (process.platform !== "win32" || attempt >= 10 || !["EPERM", "EACCES", "EBUSY"].some(code => hasCode(error, code))) throw error;
+            await delay(50 * (attempt + 1));
+          }
+        }
+      } else await fs.link(temporary, destination);
     } finally { await fs.unlink(temporary).catch(() => {}); }
   }
   async readCheckpoint(id: string, sessionId: string): Promise<Checkpoint> {

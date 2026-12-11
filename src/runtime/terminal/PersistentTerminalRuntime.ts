@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { stripVTControlCharacters } from "node:util";
+import { TerminalTextStream } from "./TerminalTextStream.js";
 import type { IPty } from "node-pty";
-import { resolveDefaultCommandShell } from "../commandShell.js";
+import { resolveDefaultCommandShell, terminalShellArgs } from "../commandShell.js";
 
 export type TerminalInput = {
   command: string;
@@ -40,6 +40,7 @@ type TerminalEntry = {
   id: string;
   owner: string;
   pty: IPty;
+  ptyDisposed: boolean;
   status: TerminalOutput["status"];
   exitCode: number | null;
   closeReason?: string;
@@ -115,7 +116,8 @@ export class PersistentTerminalRuntime {
         this.terminate(entry, "closed by caller");
       } else if (input.terminal_id && input.is_input && input.command) {
         if (entry.status !== "running") throw new Error("This terminal has ended; input was not sent. Open a new terminal explicitly.");
-        entry.pty.write(input.command);
+        // ConPTY treats CR as Enter; LF alone only moves the cursor.
+        entry.pty.write(process.platform === "win32" ? input.command.replace(/\r?\n/g, "\r") : input.command);
       }
       await this.observe(entry, offset, input.wait_ms ?? 1_000, context.signal);
       context.signal?.throwIfAborted();
@@ -166,16 +168,18 @@ export class PersistentTerminalRuntime {
       const shell = resolveDefaultCommandShell({ env });
       // A noninteractive launcher exits with its foreground program. In
       // particular, exiting SSH must never expose a waiting local shell prompt.
-      const pty = spawn(shell.shell, shell.args(command), {
+      const pty = spawn(shell.shell, terminalShellArgs(shell, command), {
         cwd: context.cwd, env, name: "xterm-256color", cols: 120, rows: 40,
       });
       const entry: TerminalEntry = {
-        id: randomUUID(), owner: context.sessionId, pty, status: "running", exitCode: null,
+        id: randomUUID(), owner: context.sessionId, pty, ptyDisposed: false, status: "running", exitCode: null,
         output: "", totalChars: 0, cursor: 0, touchedAt: this.now(), busy: false,
         listeners: new Set(), onSettled: context.onSettled,
       };
       this.entries.set(entry.id, entry);
-      const dataSubscription = pty.onData(chunk => {
+      const text = new TerminalTextStream();
+      const dataSubscription = pty.onData(raw => {
+        const chunk = text.write(raw);
         entry.totalChars += chunk.length;
         entry.output = (entry.output + chunk).slice(-this.maxOutputChars);
         try { entry.onOutput?.(chunk); } catch { /* Progress sinks are best effort. */ }
@@ -186,6 +190,9 @@ export class PersistentTerminalRuntime {
         if (entry.status === "running") entry.status = "exited";
         dataSubscription.dispose();
         exitSubscription.dispose();
+        // node-pty's Windows output worker outlives the shell unless the PTY is
+        // disposed explicitly, even after a natural exit.
+        if (process.platform === "win32") this.disposePty(entry);
         this.settle(entry);
         for (const notify of entry.listeners) notify();
       });
@@ -204,6 +211,12 @@ export class PersistentTerminalRuntime {
     });
   }
 
+  private disposePty(entry: TerminalEntry): void {
+    if (entry.ptyDisposed) return;
+    entry.ptyDisposed = true;
+    try { entry.pty.kill(); } catch { /* Already exited. */ }
+  }
+
   private terminate(entry: TerminalEntry, reason: string): void {
     if (entry.status !== "running") return;
     entry.status = "closed";
@@ -214,8 +227,12 @@ export class PersistentTerminalRuntime {
     if (process.platform !== "win32") {
       killDescendants(entry.pty.pid);
       try { process.kill(-entry.pty.pid, "SIGKILL"); } catch { /* Already exited. */ }
+    } else {
+      // Stop the owned tree before closing ConPTY; closing a live console can
+      // block while descendants still hold its pipes.
+      spawnSync("taskkill", ["/pid", String(entry.pty.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore", timeout: 5000 });
     }
-    try { entry.pty.kill(); } catch { /* Already exited. */ }
+    this.disposePty(entry);
     for (const notify of entry.listeners) notify();
   }
 
@@ -258,7 +275,7 @@ export class PersistentTerminalRuntime {
     if (end < entry.totalChars && isLowSurrogate(entry.output.charCodeAt(end - base))) end--;
     return {
       terminal_id: entry.id, status: entry.status,
-      output: stripVTControlCharacters(entry.output.slice(start - base, end - base)),
+      output: entry.output.slice(start - base, end - base),
       nextOffset: end, totalChars: entry.totalChars, truncated: requested < base,
       hasMore: end < entry.totalChars, exitCode: entry.exitCode,
       ...(entry.closeReason ? { closeReason: entry.closeReason } : {}),

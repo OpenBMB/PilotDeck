@@ -5,7 +5,7 @@
 | Tool call | Behavior |
 | --- | --- |
 | `{command: "ssh user@example.com"}` | Starts a foreground program in a PTY and returns `terminal_id`. |
-| `{terminal_id, is_input: true, command: "pwd\n"}` | Sends literal input to that program; newline presses Enter. |
+| `{terminal_id, is_input: true, command: "pwd\n"}` | Sends input to that program; newline presses Enter (normalized to CR for Windows ConPTY). |
 | `{terminal_id, command: "", wait_ms: 1000}` | Reads new output, waiting at most the observation deadline. |
 | `{terminal_id, command: "", close: true}` | Terminates the owned terminal. |
 
@@ -15,7 +15,7 @@ The launcher is noninteractive and exits with its foreground program. SSH discon
 
 The PTY reader remains registered between calls and turns. Output is held in memory without a model call, persistent transcript write or automatic agent wakeup. Progress sinks are attached only during a call. PTY stdout/stderr are combined; returned text strips VT escape sequences but is not a full-screen terminal emulator.
 
-Reads use an implicit per-terminal cursor; pass `offset` to replay retained output. Cursor values count UTF-16 code units in the original PTY stream; reuse `nextOffset` rather than calculating them from displayed text. Defaults retain 256,000 characters and return 32,000 per call. `truncated` reports eviction of requested output and `hasMore` reports unread retained output. Buffers, active terminals (eight) and retained exit records are bounded. Concurrent calls to one terminal are rejected.
+Reads use an implicit per-terminal cursor; pass `offset` to replay retained output. VT control sequences are removed incrementally before buffering, so chunk boundaries and eviction cannot expose partial escape sequences. Cursor values count UTF-16 code units in that text stream; reuse `nextOffset` rather than calculating them from displayed text. Defaults retain 256,000 characters and return 32,000 per call. `truncated` reports eviction of requested output and `hasMore` reports unread retained output. Buffers, active terminals (eight) and retained exit records are bounded. Concurrent calls to one terminal are rejected.
 
 Every operation checks the agent session ID. Subagents cannot access parent terminals; their terminals share the owning session runtime's resource cap and disposal. A terminal closes after 30 minutes without tool use, session eviction/recreation or Gateway shutdown. It survives ordinary model turns, but not server restart. Reload leaves the current owner alive until session recreation. Dead/expired IDs fail explicitly and never reconnect or retry input. Active terminals contribute to Gateway active-work counts.
 
