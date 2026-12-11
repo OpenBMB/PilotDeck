@@ -1702,7 +1702,7 @@ export function useSessionStore() {
 
   const has = useCallback((sessionId: string) => storeRef.current.has(sessionId), []);
 
-  const historyRequestsRef = useRef(new Map<string, Promise<SessionSlot | null>>());
+  const historyRequestsRef = useRef(new Map<string, Promise<SessionSlot | null | undefined>>());
 
   /**
    * Fetch messages from the unified endpoint and populate serverMessages.
@@ -1720,12 +1720,30 @@ export function useSessionStore() {
       offset?: number;
       direction?: 'forward' | 'backward';
       includeFromId?: string;
+      afterRestore?: boolean;
     } = {},
   ) => {
     const slot = getSlot(sessionId, 'history');
     historyCache.beginHistory(sessionId);
     const requestGeneration = slot._serverRequestGeneration + 1;
     slot._serverRequestGeneration = requestGeneration;
+    if (opts.afterRestore) {
+      // Discard the abandoned branch before awaiting HTTP, so live input or
+      // stream frames received on the restored branch survive the read.
+      slot.serverMessages = [];
+      slot.realtimeMessages = [];
+      slot.activityMessages = [];
+      slot.subagentDetailMessages.clear();
+      slot.subagentLinks.clear();
+      slot.timeline = undefined;
+      slot.total = 0;
+      slot.hasMore = false;
+      slot.offset = 0;
+      slot.historyCursor = undefined;
+      slot.fetchedAt = 0;
+      slot.tokenUsage = null;
+      recomputeMergedIfNeeded(slot);
+    }
     // A revisit supersedes the previous visit before either HTTP response arrives.
     slot._serverWindowGeneration = requestGeneration;
     slot._serverLoadingGeneration = requestGeneration;
@@ -1765,7 +1783,7 @@ export function useSessionStore() {
       }
 
       const data = await response.json();
-      if (requestGeneration !== slot._serverWindowGeneration) return slot;
+      if (requestGeneration !== slot._serverWindowGeneration) return;
       if (Array.isArray(data.stream?.messages)) applyTimelineFrames(slot, data.stream.messages);
       const messages: NormalizedMessage[] = data.messages || [];
       reconcileTimelineHistory(slot, messages, !data.hasMore && (opts.offset ?? 0) === 0);
@@ -1803,7 +1821,7 @@ export function useSessionStore() {
       historyCache.confirmHistory(sessionId, slot, Boolean(data.stream?.messages?.length));
       return slot;
     } catch (error) {
-      if (slot._serverLoadingGeneration !== requestGeneration) return slot;
+      if (slot._serverLoadingGeneration !== requestGeneration) return;
       slot._serverLoadingGeneration = null;
       console.error(`[SessionStore] fetch failed for ${sessionId}:`, error);
       slot.status = 'error';
@@ -1831,7 +1849,8 @@ export function useSessionStore() {
     } = {},
   ) => {
     const slot = getSlot(sessionId, 'history');
-    if (!slot.hasMore || slot._serverLoadingGeneration !== null) return slot;
+    if (slot._serverLoadingGeneration !== null) return;
+    if (!slot.hasMore) return slot;
     const pending = historyRequestsRef.current.get(sessionId);
     if (pending) return pending;
     historyCache.beginHistory(sessionId);
@@ -1872,7 +1891,7 @@ export function useSessionStore() {
         }
         const data = await response.json();
         const olderMessages: NormalizedMessage[] = data.messages || [];
-        if (!currentPage()) return slot;
+        if (!currentPage()) return;
 
         // Prepend older messages (they're earlier in the conversation)
         const existing = new Set(slot.serverMessages.map(message => message.id));
@@ -1897,7 +1916,7 @@ export function useSessionStore() {
         historyCache.confirmHistory(sessionId, slot, Boolean(data.stream?.messages?.length));
         return slot;
       } catch (error) {
-        if (!currentPage()) return slot;
+        if (!currentPage()) return;
         console.error(`[SessionStore] fetchMore failed for ${sessionId}:`, error);
         return null;
       }
@@ -1986,6 +2005,11 @@ export function useSessionStore() {
       return prefix.filter((message) => !belongsToReplacedTurn(message));
     };
 
+    // The gateway committed the edit. A read started on the previous branch
+    // can still return discarded transcript rows or a cursor reset.
+    slot._serverWindowGeneration = ++slot._serverRequestGeneration;
+    slot._serverLoadingGeneration = null;
+    historyRequestsRef.current.delete(sessionId);
     const previousServerMessageCount = slot.serverMessages.length;
     slot.timeline?.removeTurn(replacedTurnId);
     slot.serverMessages = truncateAtTurn(slot.serverMessages);
@@ -2281,6 +2305,7 @@ export function useSessionStore() {
       afterRestore?: boolean;
     } = {},
   ) => {
+    if (opts.afterRestore) return fetchFromServer(sessionId, opts);
     const slot = getSlot(sessionId, 'history');
     historyCache.beginHistory(sessionId);
     const requestGeneration = slot._serverRequestGeneration + 1;
@@ -2312,32 +2337,26 @@ export function useSessionStore() {
       const data = await response.json();
       const incomingMessages = data.messages || [];
       if (requestGeneration < slot._serverWindowGeneration) return;
-      // A just-opened session may still have its authoritative full-history
-      // request in flight. An empty background refresh is commonly the
-      // transcript-commit race described below, so it must not supersede that
-      // load merely because the refresh started later.
-      if (
-        incomingMessages.length === 0
-        && slot._serverLoadingGeneration !== null
-        && requestGeneration > slot._serverLoadingGeneration
-      ) {
+      // A commit-race refresh can carry live frames before transcript rows are
+      // readable. Keep the confirmed window and its in-flight reads intact.
+      if (incomingMessages.length === 0 && (slot.serverMessages.length > 0 || slot._serverLoadingGeneration !== null)) {
+        if (Array.isArray(data.stream?.messages) && data.stream.messages.length > 0) {
+          applyTimelineFrames(slot, data.stream.messages);
+          forceRecomputeMerged(slot);
+          notify(sessionId, 'history');
+          historyCache.confirmHistory(sessionId, slot, true);
+        }
         return;
       }
       slot._serverWindowGeneration = requestGeneration;
+      historyRequestsRef.current.delete(sessionId);
       if (Array.isArray(data.stream?.messages)) applyTimelineFrames(slot, data.stream.messages);
-      // Don't overwrite existing server messages with empty response
-      // (race condition: server hasn't committed yet after stop/complete).
-      if (opts.afterRestore) {
-        slot.realtimeMessages = [];
-        slot.activityMessages = [];
-        slot.timeline = undefined;
-      }
-      if (opts.afterRestore || incomingMessages.length > 0 || slot.serverMessages.length === 0) {
-        reconcileTimelineHistory(slot, incomingMessages, !data.hasMore);
-        const previousById = new Map(slot.serverMessages.map(message => [message.id, message]));
-        slot.serverMessages = enrichConfirmedUsers(incomingMessages, slot.realtimeMessages)
-          .map(message => preserveUserInputs(message, previousById.get(message.id)));
-      }
+      reconcileTimelineHistory(slot, incomingMessages, !data.hasMore);
+      const previousById = new Map(slot.serverMessages.map(message => [message.id, message]));
+      slot.serverMessages = enrichConfirmedUsers(incomingMessages, slot.realtimeMessages)
+        .map(message => preserveUserInputs(message, previousById.get(message.id)));
+      slot.offset = incomingMessages.length;
+      slot.historyCursor = data.nextCursor;
       slot.total = data.total ?? slot.serverMessages.length;
       slot.hasMore = Boolean(data.hasMore);
       slot.fetchedAt = Date.now();
@@ -2375,7 +2394,7 @@ export function useSessionStore() {
     } finally {
       historyCache.endHistory(sessionId);
     }
-  }, [getSlot, notify, historyCache]);
+  }, [fetchFromServer, getSlot, notify, historyCache]);
 
   /**
    * Update session status.

@@ -139,6 +139,27 @@ test('rapid session revisits retain the streaming tail while old and current his
   await expect(page.locator('[data-message-key]').last()).toContainText('Current reply continues');
 });
 
+test('a late cursor reset cannot reinsert the edited turn into the visible transcript', async ({ page }) => {
+  const stale = history(1);
+  let pageRoute;
+  await page.route('**/api/sessions/a/messages*', route => {
+    if (new URL(route.request().url()).searchParams.has('cursor')) { pageRoute = route; return; }
+    return route.fulfill({ json: { messages: stale, total: 20, hasMore: true, nextCursor: 'before:u-0' } });
+  });
+  await page.goto('/e2e/fixtures/history-loading.html');
+  await expect(page.getByText('Question 0', { exact: true })).toBeVisible();
+  const older = page.evaluate(async () => { await window.historyFixture.store.fetchMore('a'); });
+  await expect.poll(() => Boolean(pageRoute)).toBe(true);
+  await page.evaluate(row => window.historyFixture.store.replaceLastTurn('a', 'r-0', row), {
+    ...stale[0], id: 'edited-input', runId: 'edited', content: 'Revised question',
+  });
+  await expect(page.getByText('Revised question', { exact: true })).toBeVisible();
+  await pageRoute.fulfill({ json: { messages: stale, total: 2, hasMore: false, historyReset: true } });
+  await older;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.locator('[data-message-key]')).toHaveText([/Revised question/]);
+});
+
 test('reentry preserves an older reading anchor while refreshing newly appended turns', async ({ page }) => {
   const messages = history(220);
   const server = await serve(page, messages);

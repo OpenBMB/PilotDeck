@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ChatReviewProvider, type ReviewOpenRequest } from './ChatReviewContext';
+import { ChatReviewProvider, REVIEW_RESTORED_EVENT, type ReviewOpenRequest } from './ChatReviewContext';
 import TurnChangesCard from './TurnChangesCard';
 import ChatReviewSidePanel from './ChatReviewSidePanel';
 import type { Project, ProjectSession } from '../../types/app';
@@ -106,6 +106,8 @@ it('projects user-only counts, statistics and navigation in both turn and sessio
 });
 
 it('defaults to restoring recorded internal work files without exposing their paths or selecting conflicts', async () => {
+  const restored = new Promise<CustomEvent>(resolve => window.addEventListener(REVIEW_RESTORED_EVENT,
+    event => resolve(event as CustomEvent), { once: true }));
   setup(mixedChanges, mixedPlan);
   const card = await screen.findByTestId('turn-changes-card');
   fireEvent.click(within(card).getByText('撤销'));
@@ -116,6 +118,7 @@ it('defaults to restoring recorded internal work files without exposing their pa
   fireEvent.click(within(dialog).getByText('确认恢复 1 个文件'));
   await waitFor(() => expect(mocks.fetch.mock.calls.some(([, options]) => options?.body && JSON.parse(options.body).action === 'restore')).toBe(true));
   const [, request] = mocks.fetch.mock.calls.find(([, options]) => options?.body && JSON.parse(options.body).action === 'restore')!;
+  expect((await restored).detail).toEqual({ sessionId: 'session', mode: 'files', projectName: 'workspace', projectPath: '/workspace' });
   expect(JSON.parse(request.body).paths).toEqual(['.pilotdeck/work/patch.py', 'report.pptx']);
 });
 

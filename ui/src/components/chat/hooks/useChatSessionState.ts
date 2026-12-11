@@ -826,11 +826,24 @@ export function useChatSessionState({
       setIsAborting(false);
     }
 
+    // These flags belong to the view that issued the request. Its pending
+    // callbacks will be ignored after switching, including on a cache hit.
+    setCurrentSessionId(selectedSession.id);
+    setSessionLoadError(null);
+    setHistoryLoadError(false);
+    setIsLoadingMoreMessages(false);
+    setIsLoadingAllMessages(false);
+    isLoadingMoreRef.current = false;
+    setViewHiddenCount(0);
+    if (sessionChanged) {
+      setTokenBudget(null);
+      setIsLoading(false);
+    }
+
     // Event-driven task views retain the same session cache across navigation.
     const cached = sessionStore.getSessionSlot(selectedSession.id);
     if (eventDriven && cached?.fetchedAt) {
       lastLoadedSessionKeyRef.current = sessionKey;
-      setCurrentSessionId(selectedSession.id);
       setHasMoreMessages(cached.hasMore);
       setTotalMessages(cached.total);
       setAllMessagesLoaded(!cached.hasMore);
@@ -846,24 +859,10 @@ export function useChatSessionState({
       return;
     }
 
-    // Reset pagination/scroll state
     setHasMoreMessages(false);
     setTotalMessages(0);
     setAllMessagesLoaded(false);
     allMessagesLoadedRef.current = false;
-    setIsLoadingAllMessages(false);
-    setViewHiddenCount(0);
-
-    if (sessionChanged) {
-      setTokenBudget(null);
-      setIsLoading(false);
-    }
-
-    setCurrentSessionId(selectedSession.id);
-    setSessionLoadError(null);
-    setHistoryLoadError(false);
-    setIsLoadingMoreMessages(false);
-    isLoadingMoreRef.current = false;
 
     // Check session status
     if (ws && !sessionIsReadOnly) {

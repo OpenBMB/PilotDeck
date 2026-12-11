@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import AttachmentPreview from './subcomponents/AttachmentPreview';
 import ImageLightbox from './subcomponents/ImageLightbox';
 import ChatInterface from './ChatInterface';
+import { REVIEW_RESTORED_EVENT } from '../../chat-review/ChatReviewContext';
 import { useChatRealtimeHandlers } from '../hooks/useChatRealtimeHandlers';
 import { api } from '../../../utils/api';
 
@@ -13,6 +14,7 @@ vi.mock('../utils/rasterizeAttachmentImage', () => ({ rasterizeAttachmentImage: 
 const queueMocks = vi.hoisted(() => ({
   useSessionInputQueue: vi.fn(),
   useChatSessionState: vi.fn(),
+  refreshFromServer: vi.fn(),
   handleAbortSession: vi.fn(),
   messagesPane: vi.fn(),
 }));
@@ -43,7 +45,7 @@ vi.mock('../../../contexts/WebSocketContext', () => ({
 }));
 
 vi.mock('../../../stores/useSessionStore', () => ({
-  useSessionStore: () => ({ refreshFromServer: vi.fn() }),
+  useSessionStore: () => ({ refreshFromServer: queueMocks.refreshFromServer, has: (id: string) => id === 'session-a' }),
 }));
 
 vi.mock('../../../hooks/useSessionWatch', () => ({ useSessionWatch: vi.fn() }));
@@ -149,6 +151,24 @@ describe('ChatInterface queue integration', () => {
     await act(async () => { await queueMocks.messagesPane.mock.calls.at(-1)![0].onRetrySessionLoad(); });
     expect(state.retrySessionMessages).toHaveBeenCalledTimes(1);
     expect(state.refreshSessionMessages).not.toHaveBeenCalled();
+  });
+  it('refreshes the cached restored session if the reader switches projects before the restore finishes', async () => {
+    const state = createChatSessionState({ isLoading: false });
+    queueMocks.useChatSessionState.mockReturnValue(state);
+    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
+    const props = { selectedProject: { name: 'first', fullPath: '/first', displayName: 'First' }, selectedSession: { id: 'session-a' },
+      ws: null, sendMessage: vi.fn() };
+    const view = render(<ChatInterface {...props} />);
+    view.rerender(<ChatInterface {...props} selectedProject={{ name: 'second', fullPath: '/second', displayName: 'Second' }}
+      selectedSession={{ id: 'session-b' }} />);
+    const detail = { sessionId: 'session-a', projectName: 'first', projectPath: '/first' };
+    act(() => { window.dispatchEvent(new CustomEvent(REVIEW_RESTORED_EVENT, { detail: { ...detail, mode: 'files' } })); });
+    expect(queueMocks.refreshFromServer).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new CustomEvent(REVIEW_RESTORED_EVENT, { detail: { ...detail, mode: 'both' } })); });
+    expect(state.refreshSessionMessages).not.toHaveBeenCalled();
+    expect(queueMocks.refreshFromServer).toHaveBeenCalledWith('session-a', {
+      afterRestore: true, projectName: 'first', projectPath: '/first',
+    });
   });
   it('opens a completed fork without waiting for a stalled sidebar refresh', async () => {
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({ isLoading: false }));

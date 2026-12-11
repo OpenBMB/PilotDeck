@@ -222,6 +222,64 @@ describe('useSessionStore server request ordering', () => {
     expect(result.current.getSessionSlot('session-1')).toMatchObject({ status: 'error', lastError: 'Current request unauthorized' });
   });
 
+  it.each(['fetchFromServer', 'refreshFromServer', 'fetchMore'] as const)(
+    'rejects a pre-edit %s response after the last turn is replaced',
+    async method => {
+      const oldUser = userMessage('old-user', 'Original', '2026-08-04', { turnId: 'discarded' });
+      const initialHistory = { messages: [oldUser], total: 5, hasMore: true, nextCursor: 'before:old-user' };
+      const pending = deferred<TestResponse>();
+      mocks.authenticatedFetch.mockResolvedValueOnce(response(initialHistory)).mockReturnValueOnce(pending.promise);
+      const { result } = renderHook(useSessionStore);
+      await act(async () => { await result.current.fetchFromServer('session-1', { direction: 'backward' }); });
+      const stale = result.current[method]('session-1');
+      act(() => {
+        result.current.replaceLastTurn('session-1', 'discarded',
+          userMessage('new-user', 'Revised', '2026-08-05', { turnId: 'replacement' }));
+      });
+      await act(async () => {
+        pending.resolve(response({ ...initialHistory, historyReset: true }));
+        expect(await stale).toBeUndefined();
+      });
+      expect(result.current.getMessages('session-1').map(message => message.content)).toEqual(['Revised']);
+      expect(result.current.getSessionSlot('session-1')).toMatchObject({ status: 'streaming', _serverLoadingGeneration: null });
+    },
+  );
+
+  it('accepts empty restored history while a pre-restore read is pending and preserves new live input', async () => {
+    const oldRead = deferred<TestResponse>(), restored = deferred<TestResponse>();
+    mocks.authenticatedFetch.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(restored.promise);
+    const { result } = renderHook(useSessionStore);
+    const stale = result.current.fetchFromServer('session-1');
+    const current = result.current.refreshFromServer('session-1', { afterRestore: true });
+    act(() => result.current.appendRealtime('session-1', userMessage('new-input', 'New input', '2026-08-05')));
+    await act(async () => {
+      restored.resolve(response({ messages: [], total: 0 }));
+      await current;
+      oldRead.resolve(response({ messages: [serverMessage('abandoned', 'Abandoned answer')], total: 1 }));
+      await stale;
+    });
+    expect(result.current.getMessages('session-1').map(message => message.content)).toEqual(['New input']);
+    expect(result.current.getSessionSlot('session-1')).toMatchObject({ total: 0, status: 'idle' });
+  });
+
+  it('keeps the history cursor and its pending page across an empty commit-race refresh', async () => {
+    const page = deferred<TestResponse>();
+    mocks.authenticatedFetch
+      .mockResolvedValueOnce(response({ messages: [serverMessage('latest', 'Latest')], total: 9, hasMore: true, nextCursor: 'before:latest' }))
+      .mockReturnValueOnce(page.promise)
+      .mockResolvedValueOnce(response({ messages: [], total: 0, hasMore: false }));
+    const { result } = renderHook(useSessionStore);
+    await act(async () => { await result.current.fetchFromServer('session-1', { direction: 'backward' }); });
+    const older = result.current.fetchMore('session-1');
+    await act(async () => { await result.current.refreshFromServer('session-1'); });
+    expect(result.current.getSessionSlot('session-1')).toMatchObject({ total: 9, hasMore: true, historyCursor: 'before:latest' });
+    await act(async () => {
+      page.resolve(response({ messages: [serverMessage('earlier', 'Earlier')], hasMore: true, nextCursor: 'before:earlier' }));
+      await older;
+    });
+    expect(result.current.getMessages('session-1').map(message => message.id)).toEqual(['earlier', 'latest']);
+  });
+
   it('does not let an empty commit-race refresh supersede an initial load', async () => {
     const initial = deferred<TestResponse>();
     const refresh = deferred<TestResponse>();
