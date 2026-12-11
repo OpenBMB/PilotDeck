@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { TextDecoder } from "node:util";
+import { PilotDeckToolRuntimeError } from "../../protocol/errors.js";
 import { resolveDefaultCommandShell } from "../../../runtime/commandShell.js";
 
 export type PilotDeckCommandOptions = {
@@ -33,6 +34,9 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
   run(command: string, options: PilotDeckCommandOptions): Promise<PilotDeckCommandResult> {
     const startedAt = Date.now();
     return new Promise((resolve, reject) => {
+      if (options.signal?.aborted) {
+        throw new PilotDeckToolRuntimeError("tool_aborted", "Command cancelled before dispatch.");
+      }
       const isWindows = process.platform === "win32";
       const shell = resolveDefaultCommandShell({ env: options.env });
       const child = this.spawnShell(shell.shell, shell.args(command), {
@@ -46,13 +50,15 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
 
       let stdout = "";
       let stderr = "";
-      let timedOut = false;
+      let termination: "timeout" | "abort" | undefined;
+      let forceFinish: NodeJS.Timeout | undefined;
+      let closeFallback: NodeJS.Timeout | undefined;
       let settled = false;
 
       function killProcessGroup() {
         const pid = child.pid;
         if (!pid) return;
-        if (process.platform === "win32") {
+        if (isWindows) {
           try {
             const killer = spawn("taskkill", ["/pid", String(pid), "/t", "/f"], {
               stdio: "ignore",
@@ -62,7 +68,8 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
             killer.unref();
           } catch { /* best-effort */ }
         } else {
-          try { process.kill(-pid, "SIGTERM"); } catch { /* already dead */ }
+          try { process.kill(-pid, "SIGTERM"); } catch { return; }
+          // A descendant can survive its shell and close its pipes before escalation.
           setTimeout(() => {
             try { process.kill(-pid, "SIGKILL"); } catch { /* already dead */ }
           }, 3000).unref();
@@ -70,37 +77,28 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
       }
 
       const timeout = setTimeout(() => {
-        timedOut = true;
-        killProcessGroup();
-        forceResolveAfterKill();
+        // Windows can still be draining inherited pipes after the shell exited.
+        if (!closeFallback) terminate("timeout");
       }, options.timeoutMs);
 
-      const ABORT_FORCE_RESOLVE_MS = 15_000;
-
-      function forceResolveAfterKill() {
-        setTimeout(() => {
-          if (settled) return;
-          cleanup();
-          resolve({
-            exitCode: null,
-            stdout,
-            stderr: stderr + "\n[PilotDeck] Process did not exit within 15s after termination; force-resolved.",
-            timedOut: true,
-            durationMs: Date.now() - startedAt,
-          });
-        }, ABORT_FORCE_RESOLVE_MS).unref();
+      function terminate(reason: "abort" | "timeout") {
+        if (settled || termination) return;
+        termination = reason;
+        clearTimeout(timeout);
+        if (closeFallback) {
+          // The shell has already exited. Its PID is no longer ours to signal.
+          finish(null, true);
+          return;
+        }
+        killProcessGroup();
+        forceFinish = setTimeout(() => {
+          finish(null, true, "\n[PilotDeck] Process did not exit within 15s after termination; force-resolved.");
+        }, 15_000).unref();
       }
 
-      const onAbort = () => {
-        if (settled) return;
-        killProcessGroup();
-        forceResolveAfterKill();
-      };
-      options.signal?.addEventListener("abort", onAbort, { once: true });
-
+      const onAbort = () => terminate("abort");
       const stdoutDecoder = createShellOutputDecoder();
       const stderrDecoder = createShellOutputDecoder();
-      let closeFallback: ReturnType<typeof setTimeout> | undefined;
 
       function appendOutput(stream: "stdout" | "stderr", text: string) {
         if (!text) return;
@@ -118,54 +116,57 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
         settled = true;
         clearTimeout(timeout);
         clearTimeout(closeFallback);
+        clearTimeout(forceFinish);
         options.signal?.removeEventListener("abort", onAbort);
         appendOutput("stdout", stdoutDecoder.flush());
         appendOutput("stderr", stderrDecoder.flush());
       }
 
-      function finish(exitCode: number | null) {
+      function finish(exitCode: number | null, detachPipes = false, diagnostic = "") {
         if (settled) return;
         cleanup();
-        resolve({
-          exitCode,
-          stdout,
-          stderr,
-          timedOut,
-          durationMs: Date.now() - startedAt,
-        });
+        if (detachPipes) {
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+        }
+        const result = {
+          exitCode, stdout, stderr: stderr + diagnostic,
+          timedOut: termination === "timeout", durationMs: Date.now() - startedAt,
+        };
+        if (termination === "abort") {
+          reject(new PilotDeckToolRuntimeError("tool_aborted", "Command cancelled.", result));
+        } else {
+          resolve(result);
+        }
       }
 
-      child.stdout?.on("data", (chunk: Buffer) => {
-        if (!settled) appendOutput("stdout", stdoutDecoder.decode(chunk));
-      });
-      child.stderr?.on("data", (chunk: Buffer) => {
-        if (!settled) appendOutput("stderr", stderrDecoder.decode(chunk));
-      });
+      function onData(stream: "stdout" | "stderr", decoder: ShellOutputDecoder, chunk: Buffer) {
+        if (settled) return;
+        // Drain active output, but bound reads from pipes held by descendants.
+        if (closeFallback && Date.now() - startedAt < options.timeoutMs) closeFallback.refresh();
+        appendOutput(stream, decoder.decode(chunk));
+      }
+      child.stdout?.on("data", (chunk: Buffer) => onData("stdout", stdoutDecoder, chunk));
+      child.stderr?.on("data", (chunk: Buffer) => onData("stderr", stderrDecoder, chunk));
       child.on("error", (error) => {
         if (settled) return;
-        cleanup();
-        if (options.signal?.aborted) {
-          resolve({
-            exitCode: null,
-            stdout,
-            stderr,
-            timedOut: true,
-            durationMs: Date.now() - startedAt,
-          });
-          return;
+        if (termination) {
+          finish(null, true);
+        } else {
+          cleanup();
+          reject(error);
         }
-        reject(error);
       });
       child.on("exit", (exitCode) => {
-        if (process.platform !== "win32" || settled || closeFallback) {
-          return;
+        if (isWindows && !settled && !closeFallback) {
+          closeFallback = setTimeout(() => finish(exitCode, true), 250).unref();
         }
-        closeFallback = setTimeout(() => finish(exitCode), 250);
-        closeFallback.unref();
       });
       child.on("close", (exitCode) => {
         finish(exitCode);
       });
+      options.signal?.addEventListener("abort", onAbort, { once: true });
+      if (options.signal?.aborted) onAbort();
     });
   }
 }
