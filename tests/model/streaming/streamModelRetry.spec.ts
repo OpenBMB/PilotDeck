@@ -96,6 +96,18 @@ for (const [name, protocol, frame, expected] of [
   });
 }
 
+test("a completed Responses stream still reports unrecoverable tool JSON", async () => {
+  const config = createConfig();
+  config.providers.test!.protocol = "openai-responses";
+  const events = await collect(streamModel(createRequest(), config, { fetch: async () => sse([
+    { type: "response.output_item.added", item: { id: "item-1", type: "function_call", name: "write_file" } },
+    { type: "response.function_call_arguments.done", item_id: "item-1", arguments: "}" },
+    { type: "response.completed", response: {} },
+  ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join("")) }));
+  assert.equal(events.find(e => e.type === "error")?.error.code, "invalid_tool_arguments");
+  assert.ok(events.every(e => e.type !== "tool_call_end"));
+});
+
 test("a Responses content filter stops an unfinished tool without retry", async () => {
   const config = createConfig();
   config.providers.test!.protocol = "openai-responses";

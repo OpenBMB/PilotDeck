@@ -532,9 +532,9 @@ test("native OpenAI tool calls still dispatch exactly once alongside literal exa
 });
 
 // Drive the real router and provider stream with synthetic HTTP responses.
-function providerRouter(fetch: typeof globalThis.fetch, streamMaxRetries?: number) {
+function providerRouter(fetch: typeof globalThis.fetch, streamMaxRetries?: number, protocol = "openai") {
   const config = parseModelConfig({ providers: { test: {
-    protocol: "openai", url: "https://example.test/v1", apiKey: "test",
+    protocol, url: "https://example.test/v1", apiKey: "test",
     retry: { baseDelayMs: 0, maxDelayMs: 0, streamMaxRetries }, models: { "test-model": {} },
   } } });
   return createRouterRuntime({
@@ -616,6 +616,49 @@ for (const [kind, retries, expected] of [
     })) events.push(event);
     assert.equal(requests, expected);
     assert.equal(events.find(e => e.type === "turn_completed")?.result.type, "error");
+  });
+}
+
+for (const protocol of ["anthropic", "openai-responses"] as const) {
+  test(`${protocol} refusal discards complete and malformed sibling tool calls without retrying`, async t => {
+    const frames: object[] = [];
+    for (const [index, args] of ['{"content":"complete"}', '}'].entries()) {
+      const id = `call-${index}`;
+      if (protocol === "anthropic") {
+        frames.push(
+          { type: "content_block_start", index, content_block: { type: "tool_use", id, name: "write_file", input: {} } },
+          { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: args } },
+          { type: "content_block_stop", index },
+        );
+      } else {
+        frames.push(
+          { type: "response.output_item.added", item: { id, type: "function_call", name: "write_file" } },
+          { type: "response.function_call_arguments.done", item_id: id, arguments: args },
+          { type: "response.output_item.done", item: { id, type: "function_call", arguments: args } },
+        );
+      }
+    }
+    frames.push(protocol === "anthropic"
+      ? { type: "message_delta", delta: { stop_reason: "refusal" } }
+      : { type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } });
+    let requests = 0;
+    const router = providerRouter(async () => {
+      requests++;
+      return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    }, 1, protocol);
+    t.after(() => router.shutdown());
+    const scheduled: CanonicalToolCall[] = [];
+    const durable: CanonicalMessage[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, calls => scheduled.push(...calls), { jsonSelfCorrect: true }).run({
+      sessionId: "filtered-call", turnId: "turn", messages: [{ role: "user", content: [{ type: "text", text: "Write a section" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) events.push(event);
+    assert.equal(requests, 1);
+    assert.ok(events.some(e => e.type === "model_event" && e.event.type === "message_end" && e.event.finishReason === "content_filter"));
+    assert.deepEqual(scheduled, []);
+    assert.ok(durable.every(message => message.content.every(block => block.type !== "tool_call")));
+    assert.ok(events.every(e => e.type !== "retry_progress" && e.type !== "turn_failed"));
   });
 }
 

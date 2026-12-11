@@ -48,7 +48,12 @@ export function normalizeAnthropicStreamEvent(
       }
       if (delta.stop_reason) {
         const fr = normalizeAnthropicFinishReason(delta.stop_reason);
-        events.push(...flushFailedToolCalls(state, fr, raw));
+        if (fr === "content_filter") {
+          state.failedToolCalls.length = 0;
+          state.toolCalls.clear();
+        } else {
+          events.push(...flushFailedToolCalls(state, fr, raw));
+        }
         events.push({ type: "message_end", finishReason: fr, raw });
       }
       return events;
