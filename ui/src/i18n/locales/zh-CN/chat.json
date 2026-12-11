@@ -196,6 +196,7 @@
     "retrying": "重连中 {{attempt}}/{{max}}{{delay}}",
     "retryDelay": "（{{seconds}} 秒后）",
     "retryReasons": {
+      "fallback": "切换模型",
       "network_error": "网络连接中断",
       "server_error": "服务商暂时不可用",
       "continuation": "继续中断的回复",

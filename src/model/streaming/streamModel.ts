@@ -136,7 +136,7 @@ export async function* streamModel(
   const { provider } = validateModelRequest(streamingRequest, config);
   const budget = options.retryBudget ?? new StreamRetryBudget();
   const providerLimit = Math.floor(provider.retry?.streamMaxRetries ?? DEFAULT_STREAM_MAX_RETRIES);
-  budget.limit = budget.used === 0 ? providerLimit : Math.min(budget.limit, providerLimit);
+  budget.limit = budget.used === 0 ? providerLimit : Math.max(budget.used, Math.min(budget.limit, providerLimit));
 
   let currentRequest = streamingRequest;
   const checkpoint = new StreamingCheckpointManager();

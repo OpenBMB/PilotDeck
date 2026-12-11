@@ -749,6 +749,7 @@ export function createRouterRuntime(
       await ctx.onRequestPrepared?.(attemptRequest, omittedImages);
       if (ctx.abortSignal?.aborted) return;
 
+      let reportFallback = previousFailure !== undefined;
       if (lastAttempt && previousFailure) {
         // Charge only a candidate that passed projection and will actually dispatch.
         if (!retryBudget.take()) break;
@@ -826,6 +827,15 @@ export function createRouterRuntime(
         let outcome: AttemptOutcome | undefined;
 
         for await (const item of streamAttempt(attemptRequest, deps.modelRuntime, ctx, events, preferFallbackBeforeOutput)) {
+          if (reportFallback) {
+            // The dispatched provider has now applied its own retry limit.
+            reportFallback = false;
+            events.emit({
+              type: "pilotdeck_router_retry_progress", sessionId: ctx.sessionId, turnId: ctx.turnId,
+              attempt: retryBudget.used, maxAttempts: retryBudget.limit, delayMs: 0,
+              reason: "fallback", provider: attempt.provider, model: attempt.model,
+            });
+          }
           if (item.kind === "outcome") {
             outcome = item.outcome;
             break;
@@ -900,7 +910,7 @@ export function createRouterRuntime(
               sessionId: ctx.sessionId,
               turnId: ctx.turnId,
               attempt: retryBudget.used,
-              maxAttempts: Math.min(retryBudget.limit, retryBudget.used + transientRetryMax - transientRetryCount - 1),
+              maxAttempts: retryBudget.limit,
               delayMs: Math.round(delay),
               reason: classifyRetryReason(outcome.error.code),
               provider: attempt.provider,

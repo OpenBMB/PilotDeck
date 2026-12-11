@@ -198,6 +198,7 @@
     "retrying": "Reconnecting {{attempt}}/{{max}}{{delay}}",
     "retryDelay": " ({{seconds}}s)",
     "retryReasons": {
+      "fallback": "Switching model",
       "network_error": "Network interrupted",
       "server_error": "Provider temporarily unavailable",
       "continuation": "Continuing interrupted response",
