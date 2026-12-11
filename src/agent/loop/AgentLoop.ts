@@ -3223,6 +3223,8 @@ function classifyModelError(error: CanonicalModelError): {
 function createModelRequestFailedStatus(args: {
   error: ReturnType<typeof agentError>;
   modelError?: CanonicalModelError;
+  retryCount?: number;
+  reason?: "stream_interrupted" | "unknown_finish";
 }): AgentStatusMessage {
   const providerMessage = args.error.message || args.modelError?.message || "The model request failed, so this turn has stopped.";
   // Context recovery failures have no provider error attached; without this
@@ -3239,7 +3241,13 @@ function createModelRequestFailedStatus(args: {
       message: text,
       messageI18n: {
         key: "chat:agentStatus.modelRequestFailed.message",
-        params: { providerMessage },
+        params: {
+          providerMessage,
+          modelErrorCode: args.modelError?.code,
+          status: args.modelError?.status,
+          retryCount: args.retryCount,
+          reason: args.reason,
+        },
       },
       code: args.error.code,
       userHint: action.userHint,
@@ -3302,13 +3310,13 @@ export function modelFailureAction(error: CanonicalModelError | undefined): {
     const hint = `Increase timeoutMs for${providerLabel} in Settings → Model Provider → Advanced, or check local network/proxy and provider status.`;
     return modelFailureActionResult(hint, "network", "timeout", { provider: error.provider ?? "the provider" });
   }
-  if (error.status === 429 || error.code === "rate_limit_error") {
-    const hint = `Wait for the provider rate limit to reset, reduce concurrency, or switch to another provider/model in Settings.`;
-    return modelFailureActionResult(hint, "provider", "rateLimit");
-  }
   if (error.code === "billing") {
     const hint = `Top up billing/quota on the provider API side, or switch to another provider/model in Settings.`;
     return modelFailureActionResult(hint, "provider", "billing");
+  }
+  if (error.status === 429 || error.code === "rate_limit_error") {
+    const hint = `Wait for the provider rate limit to reset, reduce concurrency, or switch to another provider/model in Settings.`;
+    return modelFailureActionResult(hint, "provider", "rateLimit");
   }
   if (
     error.code === "prompt_too_long"
@@ -3328,6 +3336,9 @@ export function modelFailureAction(error: CanonicalModelError | undefined): {
   if (error.code === "image_too_large") {
     const hint = "Resize or remove large images, then retry.";
     return modelFailureActionResult(hint, "prompt", "imageTooLarge");
+  }
+  if (["transport_error", "dns_error", "connection_reset", "connection_refused", "proxy_error", "tls_error"].includes(error.code)) {
+    return modelFailureActionResult("Check your network, proxy and provider URL, then retry.", "network", "network");
   }
   if (error.retryable || error.code === "server_error" || error.code === "overloaded_error") {
     const hint = `Retry later, check provider API status, or switch to another provider/model in Settings if it repeats.`;
@@ -3368,16 +3379,17 @@ function createToolCallRecoveryExhaustedStatus(args: {
   reason?: string;
 }): AgentStatusMessage {
   const text = args.error.message || "Tool-call recovery was exhausted, so this turn has stopped.";
+  const kind = args.reason === "invalid_tool_arguments" ? "invalidToolCall" : "toolCall";
   return {
     event: "tool_call_recovery_exhausted",
     kind: "error",
     text,
     detail: createAgentTurnErrorDetail({
       message: text,
-      messageI18n: { key: "chat:agentStatus.toolCallRecoveryExhausted.message", params: { message: text } },
+      messageI18n: { key: `chat:conversationError.${kind}.title`, params: { retryCount: args.attempts } },
       code: args.error.code,
       userHint: args.error.userHint ?? "Retry with a shorter prompt, ask the agent to split large tool inputs into smaller steps, or switch to a model with stronger tool-calling support in Settings → Model Provider.",
-      userHintI18n: { key: "chat:agentStatus.toolCallRecoveryExhausted.hint" },
+      userHintI18n: { key: `chat:conversationError.${kind}.hint` },
       detail: {
         attempts: args.attempts,
         reason: args.reason,
@@ -3457,7 +3469,7 @@ function createEmptyResponseStatus(args: {
     text,
     detail: createAgentTurnErrorDetail({
       message: text,
-      messageI18n: { key: "chat:agentStatus.emptyResponse.message" },
+      messageI18n: { key: "chat:agentStatus.emptyResponse.message", params: { retryCount: args.attempts } },
       code: "model_empty_response_exhausted",
       userHint: "Increase max output tokens in Settings → Model Provider, retry with a shorter prompt, or check whether this provider/model supports the requested output format.",
       userHintI18n: { key: "chat:agentStatus.emptyResponse.hint" },

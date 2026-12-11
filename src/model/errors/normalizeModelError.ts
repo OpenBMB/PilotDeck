@@ -41,7 +41,7 @@ export function normalizeModelError(
   const message = sanitizeErrorMessage(rawMessage);
 
   const networkCode = classifyNetworkError(error, message);
-  const semanticCode = classifySemanticError(message, status, protocol);
+  const semanticCode = classifySemanticError(message, status, readString(source?.code) ?? readString(source?.type));
   const code: CanonicalModelErrorCode | (string & {}) =
     networkCode ?? semanticCode ?? readString(source?.code) ?? readString(source?.type) ?? statusCodeToCode(status, message);
 
@@ -162,8 +162,10 @@ function firstErrorRecord(error: unknown): Record<string, unknown> | undefined {
 function classifySemanticError(
   message: string,
   status: number | undefined,
-  protocol: ModelProtocol,
+  providerCode?: string,
 ): CanonicalModelErrorCode | undefined {
+  if (providerCode === "rate_limit_exceeded") return "rate_limit_error";
+  if (providerCode === "timeout_error") return "timeout";
   if (INVALID_API_KEY_PATTERN.test(message)) {
     return "auth_error";
   }
@@ -180,9 +182,11 @@ function classifySemanticError(
     return "max_output_reached";
   }
 
+  if (providerCode === "insufficient_quota" || providerCode === "billing_hard_limit_reached") {
+    return "billing";
+  }
   if (
-    status === 429
-    || RATE_LIMIT_MESSAGE_PATTERN.test(message)
+    RATE_LIMIT_MESSAGE_PATTERN.test(message)
     || (USAGE_LIMIT_PATTERN.test(message) && TRANSIENT_USAGE_SIGNAL_PATTERN.test(message))
   ) {
     return "rate_limit_error";
@@ -190,6 +194,7 @@ function classifySemanticError(
   if (BILLING_PATTERN.test(message)) {
     return "billing";
   }
+  if (status === 429) return "rate_limit_error";
   if (IMAGE_TOO_LARGE_PATTERN.test(message)) {
     return "image_too_large";
   }

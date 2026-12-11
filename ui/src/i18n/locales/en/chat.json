@@ -26,6 +26,12 @@
   "conversationError": {
     "label": "Request failed",
     "details": "Error details",
+    "retryCount_one": "Retried once.",
+    "retryCount_other": "Retried {{count}} times.",
+    "invalidToolCall": { "title": "The model returned invalid tool arguments", "hint": "The invalid call was skipped. Retry the step or choose another model that supports tool calls." },
+    "toolCall": { "title": "The model returned incomplete tool arguments", "hint": "The incomplete call was skipped. Ask the model to continue with a smaller edit or split the tool input into smaller pieces." },
+    "stream": { "title": "The model response stream was interrupted", "hint": "Check the connection to the provider, then continue the conversation. Previously completed tool results are available in the chat." },
+    "unknownFinish": { "title": "The provider ended the response without a recognized finish reason", "hint": "Retry or select another model. If it recurs, check the provider’s streaming API compatibility." },
     "authDetails": "The provider's raw authentication response is not displayed in this conversation. Check your API key and access permissions.",
     "generic": { "title": "This request could not be completed", "hint": "Try again or choose another model in this conversation. Expand the details if the problem continues." },
     "auth": { "title": "The model service could not authenticate this request", "hint": "Check this provider's API key and access permissions in the model pool." },
@@ -746,6 +752,7 @@
         "payloadTooLarge": "Reduce attachments/context size, run /compact, or start a new session before retrying.",
         "maxOutput": "Increase max output tokens in Settings → Model Provider, or ask the agent to split the answer into smaller parts.",
         "imageTooLarge": "Resize or remove large images, then retry.",
+        "network": "Check your network, proxy and provider URL, then retry.",
         "providerRetry": "Retry later, check provider API status, or switch to another provider/model in Settings if it repeats."
       }
     },
@@ -777,8 +784,8 @@
       "hint": "Retry when you are ready to continue. If this was unexpected, check whether you clicked Stop, switched sessions during a run, or lost the gateway connection."
     },
     "toolCallRecoveryExhausted": {
-      "message": "{{message}}",
-      "hint": "Retry with a shorter prompt, ask the agent to split large tool inputs into smaller steps, or switch to a model with stronger tool-calling support in Settings → Model Provider."
+      "message": "$t(chat:conversationError.toolCall.title)",
+      "hint": "$t(chat:conversationError.toolCall.hint)"
     }
   },
   "workspacePicker": {
