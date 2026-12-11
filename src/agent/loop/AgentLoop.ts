@@ -1323,32 +1323,19 @@ export class AgentLoop {
       }
 
       yield { type: "tool_calls_detected", sessionId: input.sessionId, turnId: input.turnId, calls: toolCalls };
-      if (input.abortSignal?.aborted) {
-        const result = this.createTurnResult(input, {
-          type: "aborted",
-          stopReason: "aborted_streaming",
-          usage,
-          permissionDenials,
-          turns: turnCount,
-          startedAt,
-          finalMessage,
-        });
-        await captureTurn(result.type === "error");
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages };
-      }
-
       let results: PilotDeckToolResult[];
       try {
-        const toolContext = this.createToolContext(input, messages);
-        if (assembled.finishReason === "length" || assembled.hasRepairedToolCalls) {
-          toolContext.outputTruncated = true;
+        if (input.abortSignal?.aborted) {
+          results = toolCalls.map(call => createMissingToolResult(
+            call, this.now, "Turn cancelled before tool execution.", missingToolResultRecoveryContext(), "tool_aborted",
+          ));
+        } else {
+          const toolContext = this.createToolContext(input, messages);
+          if (assembled.finishReason === "length" || assembled.hasRepairedToolCalls) {
+            toolContext.outputTruncated = true;
+          }
+          results = yield* this.executeToolsWithEventPump(toolCalls, toolContext, input);
         }
-        results = yield* this.executeToolsWithEventPump(
-          toolCalls,
-          toolContext,
-          input,
-        );
       } catch (error) {
         results = toolCalls.map((call) =>
           createMissingToolResult(
@@ -1358,20 +1345,6 @@ export class AgentLoop {
             missingToolResultRecoveryContext(),
           ),
         );
-      }
-      if (input.abortSignal?.aborted) {
-        const result = this.createTurnResult(input, {
-          type: "aborted",
-          stopReason: "aborted_streaming",
-          usage,
-          permissionDenials,
-          turns: turnCount,
-          startedAt,
-          finalMessage,
-        });
-        await captureTurn(result.type === "error");
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages };
       }
       yield* this.drainEventBuffer();
 
@@ -1447,6 +1420,21 @@ export class AgentLoop {
       for (const appended of appendedMessages) {
         yield { type: "tool_results_projected", sessionId: input.sessionId, turnId: input.turnId, message: appended };
         await input.onDurableMessage?.(appended);
+      }
+
+      if (input.abortSignal?.aborted) {
+        const result = this.createTurnResult(input, {
+          type: "aborted",
+          stopReason: "aborted_tools",
+          usage,
+          permissionDenials,
+          turns: turnCount,
+          startedAt,
+          finalMessage,
+        });
+        await captureTurn(false);
+        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
+        return { result, messages };
       }
 
       if (toolResultRepair) {

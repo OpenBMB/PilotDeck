@@ -619,6 +619,47 @@ for (const [kind, retries, expected] of [
   });
 }
 
+for (const phase of ["before dispatch", "after execution"] as const) {
+  test(`cancellation ${phase} pairs durable tool calls with their actual outcome`, async t => {
+    const abort = new AbortController();
+    let requests = 0, executions = 0;
+    const router = providerRouter(async () => {
+      assert.equal(++requests, 1);
+      return sse(fileDelta('{"content":"complete"}'), "tool_calls");
+    });
+    t.after(() => router.shutdown());
+    const loop = createLoop(router.execute, () => {
+      executions++;
+      if (phase === "after execution") abort.abort();
+    });
+    const durable: CanonicalMessage[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of loop.run({
+      sessionId: "cancel-tool", turnId: "turn", abortSignal: abort.signal,
+      messages: [{ role: "user", content: [{ type: "text", text: "Run a tool" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) {
+      events.push(event);
+      if (event.type === "tool_calls_detected" && phase === "before dispatch") abort.abort();
+    }
+    assert.equal(executions, phase === "after execution" ? 1 : 0);
+    const result = events.find(e => e.type === "turn_completed")?.result;
+    assert.equal(result?.type, "aborted");
+    assert.equal(result.stopReason, "aborted_tools");
+    const blocks = durable.flatMap(message => message.content);
+    assert.deepEqual(blocks.filter(b => b.type === "tool_call").map(b => b.id), ["file-call"]);
+    assert.deepEqual(blocks.filter(b => b.type === "tool_result").map(b => [b.toolCallId, !!b.isError]),
+      [["file-call", phase === "before dispatch"]]);
+    const outcome = events.find(e => e.type === "tool_result")?.result;
+    if (phase === "before dispatch") {
+      assert.equal(outcome?.type, "error");
+      assert.equal(outcome.error.code, "tool_aborted");
+    } else {
+      assert.equal(outcome?.type, "success");
+    }
+  });
+}
+
 function createLoop(
   execute: AgentRouterRuntime["execute"],
   onSchedule: (calls: CanonicalToolCall[]) => void,
