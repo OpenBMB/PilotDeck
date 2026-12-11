@@ -240,7 +240,7 @@ export async function* streamModel(
         streamGuard.checkDuration();
         if (sseEvent.type === "done") {
           sawCompletionSentinel = true;
-          continue;
+          break;
         }
         for (const event of normalizeStreamEvent(provider.protocol, sseEvent.data, state)) {
           if (event.type === "message_end") {
@@ -263,6 +263,15 @@ export async function* streamModel(
           streamGuard.observe(event);
           checkpoint.onEvent(event);
           yield event;
+          throwIfAborted(options.signal);
+        }
+        // Chat Completions can still send usage after finish_reason. Responses
+        // and Anthropic have protocol-specific terminal frames.
+        if (provider.protocol === "openai-responses" && sawCompletionSentinel) break;
+        if (provider.protocol === "anthropic" && sseEvent.data && typeof sseEvent.data === "object" &&
+            "type" in sseEvent.data && sseEvent.data.type === "message_stop") {
+          sawCompletionSentinel = true;
+          break;
         }
       }
       streamGuard.checkDuration();
@@ -271,6 +280,12 @@ export async function* streamModel(
       }
       streamCompleted = true;
     } catch (error) {
+      throwIfAborted(options.signal);
+      if (sawCompletionSentinel && !checkpoint.interruption().activeToolCalls?.length &&
+          (error instanceof StreamIdleTimeoutError || (error instanceof NetworkFetchError && isRetryableStreamError(error)))) {
+        // The provider already finished the message; only an optional trailer was lost.
+        return;
+      }
       const interruption = error instanceof ModelProviderError
         ? error.error.streamInterruption ?? checkpoint.interruption()
         : checkpoint.interruption();
@@ -936,18 +951,16 @@ async function* readServerSentEvents(
   signal?: AbortSignal,
   idleTimeoutMs?: number,
 ): AsyncIterable<ServerSentEvent> {
+  throwIfAborted(signal);
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let trailingCR = false;
   const effectiveIdleMs = idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const cancelReader = () => {
     reader.cancel(signal?.reason).catch(() => undefined);
   };
 
-  if (signal?.aborted) {
-    cancelReader();
-    throw createAbortError(signal.reason);
-  }
   signal?.addEventListener("abort", cancelReader, { once: true });
 
   try {
@@ -961,11 +974,18 @@ async function* readServerSentEvents(
         break;
       }
 
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split(/\r?\n\r?\n/);
-      buffer = chunks.pop() ?? "";
-
-      for (const chunk of chunks) {
+      let text = decoder.decode(value, { stream: true });
+      if (!text) continue;
+      if (trailingCR && text.startsWith("\n")) text = text.slice(1);
+      trailingCR = text.endsWith("\r");
+      // SSE accepts CR, LF and CRLF, including CRLF split across reads.
+      let scanFrom = Math.max(0, buffer.length - 1);
+      buffer += text.replace(/\r\n?/g, "\n");
+      let end: number;
+      while ((end = buffer.indexOf("\n\n", scanFrom)) !== -1) {
+        const chunk = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        scanFrom = 0;
         yield* parseServerSentEventChunk(chunk);
       }
     }
@@ -977,7 +997,8 @@ async function* readServerSentEvents(
     }
   } finally {
     signal?.removeEventListener("abort", cancelReader);
-    await reader.cancel().catch(() => undefined);
+    cancelReader();
+    reader.releaseLock();
   }
 }
 
@@ -1024,54 +1045,29 @@ function readWithIdleTimeout(
   return withIdleTimeout(() => reader.read(), idleMs, signal);
 }
 
-function withIdleTimeout<T>(
+async function withIdleTimeout<T>(
   operation: () => Promise<T>,
   idleMs: number,
   signal?: AbortSignal,
   onIdleTimeout?: (error: StreamIdleTimeoutError) => void,
 ): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        const error = new StreamIdleTimeoutError(idleMs);
-        onIdleTimeout?.(error);
-        reject(error);
-      }
-    }, idleMs);
-    if (typeof timer === "object" && "unref" in timer) {
-      (timer as NodeJS.Timeout).unref();
-    }
-    const onAbort = () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(createAbortError(signal?.reason));
-      }
-    };
-    if (signal) {
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-    operation().then(
-      (result) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          if (signal) signal.removeEventListener("abort", onAbort);
-          resolve(result);
-        }
-      },
-      (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          if (signal) signal.removeEventListener("abort", onAbort);
-          reject(err);
-        }
-      },
-    );
-  });
+  throwIfAborted(signal);
+  let rejectWait!: (reason: Error) => void;
+  const interrupted = new Promise<never>((_, reject) => { rejectWait = reject; });
+  const onAbort = () => rejectWait(createAbortError(signal?.reason));
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    const error = new StreamIdleTimeoutError(idleMs);
+    rejectWait(error);
+    onIdleTimeout?.(error);
+  }, idleMs);
+  timer.unref?.();
+  try {
+    return await Promise.race([interrupted, operation()]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 export function resolveStreamIdleTimeout(provider: ProviderConfig, options?: ModelRuntimeOptions): number {

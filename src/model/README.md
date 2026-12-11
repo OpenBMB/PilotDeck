@@ -12,7 +12,7 @@ Media-reference preparation bounds filesystem reads to four at a time by default
 
 Transient transport failures share the [agent recovery budget](../agent/README.md) across stream setup, reads and text continuation. Retry progress reports the consumed retry count and the configured limit. Incomplete event frames and unfinished structured arguments at EOF use the same recovery path. Endpoint and parameter discovery consume a positive retry budget. Setting retries to zero still permits required endpoint and parameter negotiation for compatible gateways.
 
-The stream idle timeout covers the wait for response headers and each subsequent read. Active streams can run beyond one idle interval. Failed HTTP responses keep a bounded diagnostic read, and caller cancellation applies until body consumption finishes.
+The stream idle timeout covers the wait for response headers and each subsequent read. Active streams can run beyond one idle interval. SSE streams finish at the provider’s terminal frame, even when the connection stays open. Chat Completions can report trailing token usage before `[DONE]`. Failed HTTP responses keep a bounded diagnostic read, and caller cancellation applies until body consumption finishes.
 
 Interrupted text continuations rebuild explicit cache indices from the new message sequence while preserving system/tool cache policy. Requests without cache opt-in remain unmarked; repeated continuations replace their partial-text suffix without changing the original request.
 
