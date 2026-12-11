@@ -7,6 +7,31 @@ import { createBuiltinRegistry } from '../../src/tool/registry/createBuiltinRegi
 import { PersistentTerminalRuntime } from '../../src/runtime/terminal/PersistentTerminalRuntime.js';
 import { createTerminalTool } from '../../src/tool/builtin/terminal.js';
 
+test('cancelling while a remote terminal starts closes that terminal after its ID arrives', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  const terminals = new PersistentTerminalRuntime(); registry.register(createTerminalTool(terminals));
+  const controller = new AbortController();
+  let finishSpawn!: (value: { processId: string }) => void;
+  workspace.spawn = () => new Promise(resolve => { finishSpawn = resolve; });
+  const closed: string[] = [];
+  workspace.close = async (_owner, id) => { closed.push(id); };
+  workspace.observe = async (_owner, id) => ({ status: closed.includes(id) ? 'exited' : 'running', exitCode: -1,
+    stdout: { data: '', nextOffset: 0 }, stderr: { data: '', nextOffset: 0 } }) as any;
+  workspace.call = async () => ({ processes: [] }) as any;
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); terminals.dispose(); connection.dispose(); });
+  const pending = registry.get('terminal')!.execute({ command: 'synthetic command', wait_ms: 0 }, {
+    sessionId: 'synthetic', abortSignal: controller.signal,
+  } as any);
+  controller.abort();
+  finishSpawn({ processId: 'cancelled-start' });
+  await pending;
+  assert.deepEqual(closed, ['cancelled-start']);
+  assert.equal(dispose.activeCount(), 0);
+});
+
 test('network failure keeps a writer lease, but an authoritative missing process releases it without replay', async t => {
   const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
   const workspace = new SshWorkspace(connection, '/srv/synthetic');

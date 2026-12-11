@@ -42,7 +42,9 @@ const PDF_EXTRACT_SIZE_THRESHOLD = 3 * 1024 * 1024;
 const FILE_UNCHANGED_STUB =
   "File unchanged since the last read. Refer to the earlier read_file result instead of re-reading it.";
 
-export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
+// Remote workspaces render a local snapshot but expose the server path in
+// continuation hints. This option is host-owned, never part of the tool schema.
+export function createReadFileTool(options: { displayPath?: string } = {}): PilotDeckToolDefinition<ReadFileInput> {
   return {
     name: "read_file",
     aliases: ["Read"],
@@ -169,6 +171,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       return { ok: true, input };
     },
     execute: async (input, context) => {
+      const displayPath = options.displayPath ?? input.file_path;
       const resolved = resolvePilotDeckWorkspacePath(input.file_path, context, {
         mustExist: true,
         allowRegisteredReadFiles: true,
@@ -187,7 +190,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
         const ranged = await readFileInRange(resolved.absolutePath, input.offset ?? 1, 1, context.abortSignal);
         await recordWriteSnapshot(context, resolved.absolutePath, ranged.content, ranged.mtimeMs,
           { offset: ranged.startLine, limit: 1, fullHash: false });
-        return renderCharacterPage(ranged, input.file_path, input.char_offset);
+        return renderCharacterPage(ranged, displayPath, input.char_offset);
       }
       const readState = context.readFileState ?? (context.readFileState = new Map());
       const dedupKey = buildReadStateKey(resolved.absolutePath, kind, input.offset, input.limit, input.pages);
@@ -504,14 +507,14 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       if (ranged.lineCount === 1 && isOverTextBudget(text)) {
         await recordWriteSnapshot(context, resolved.absolutePath, ranged.content, ranged.mtimeMs,
           { offset: ranged.startLine, limit: 1, fullHash: false });
-        return renderCharacterPage(ranged, input.file_path, 0);
+        return renderCharacterPage(ranged, displayPath, 0);
       }
       if (isOverTextBudget(text) && input.limit === undefined) {
         const firstLine = await readFileInRange(resolved.absolutePath, offset, 1, context.abortSignal);
         if (isOverTextBudget(firstLine.content)) {
           await recordWriteSnapshot(context, resolved.absolutePath, firstLine.content, firstLine.mtimeMs,
             { offset: firstLine.startLine, limit: 1, fullHash: false });
-          return renderCharacterPage(firstLine, input.file_path, 0);
+          return renderCharacterPage(firstLine, displayPath, 0);
         }
       }
       if (isOverTextBudget(text) && input.limit === undefined) {
@@ -523,10 +526,10 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       }
       ensureTokenBudget(text, resolved.relativePath, ranged.startLine);
       if (autoPaged && ranged.truncated) {
-        text += renderReadMoreNotice(input.file_path, ranged.endLine + 1, ranged.lineCount);
+        text += renderReadMoreNotice(displayPath, ranged.endLine + 1, ranged.lineCount);
       }
       if (toolResultRefAutoPaged && ranged.truncated) {
-        text += renderToolResultRefReadMoreNotice(input.file_path, ranged.endLine + 1, ranged.lineCount);
+        text += renderToolResultRefReadMoreNotice(displayPath, ranged.endLine + 1, ranged.lineCount);
       }
       readState.set(dedupKey, {
           managedRevision,

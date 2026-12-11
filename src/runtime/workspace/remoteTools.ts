@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
-import { isAbsolute, relative as localRelative, resolve as localResolve } from "node:path";
+import { isAbsolute, relative as localRelative, resolve as localResolve, sep } from "node:path";
 import { validateTerminalInput } from "../terminal/PersistentTerminalRuntime.js";
 import { sanitizeSessionIdForPath } from "../../session/storage/ProjectSessionStorage.js";
 import { randomUUID } from "node:crypto";
@@ -8,6 +8,7 @@ import type { ToolRegistry } from "../../tool/registry/ToolRegistry.js";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../../tool/protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
 import { classifyBashPermission } from "../../tool/builtin/bash/permissions.js";
+import { createReadFileTool } from "../../tool/builtin/readFile.js";
 import { globPatternToRegExp } from "../../tool/builtin/filesystem/globPattern.js";
 import { SshWorkspace } from "./SshWorkspace.js";
 
@@ -27,8 +28,23 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
   let disposed = false;
   const settle = async (id: string) => { active.delete(id); processOwners.delete(id); const release = releases.get(id); if (release) { releases.delete(id); await release(); } };
   const ownerFor = (context: PilotDeckToolRuntimeContext) => `${projectKey}:${context.sessionId}`;
+  function isLocalRead(value: unknown, context: PilotDeckToolRuntimeContext): boolean {
+    if (typeof value !== "string" || !isAbsolute(value)) return false;
+    const localPath = localResolve(value);
+    if (context.allowedReadFiles?.some(path => localResolve(path) === localPath)) return true;
+    const managed = join(projectKey, ".pilotdeck", "tool-results", sanitizeSessionIdForPath(context.sessionId));
+    const relative = localRelative(managed, localPath);
+    return relative !== ".." && !relative.startsWith(`..${sep}`) && !isAbsolute(relative);
+  }
+  function localReadContext(context: PilotDeckToolRuntimeContext, cwd = projectKey): PilotDeckToolRuntimeContext {
+    return {
+      ...context, cwd, fileHistory: undefined,
+      permissionContext: { ...context.permissionContext, cwd, additionalWorkingDirectories: [] },
+    };
+  }
   function pathOf(value: unknown, write = false) {
     if (typeof value !== "string" || !value || value.includes("\0")) throw new Error("A valid workspace path is required.");
+    if (isAbsolute(value) && !posix.isAbsolute(value)) throw new Error("Path is outside this remote workspace (local client path).");
     const absolute = posix.resolve(workspace.location.rootPath, value);
     const relative = posix.relative(workspace.location.rootPath, absolute);
     if (relative === ".." || relative.startsWith("../")) throw new Error("Path is outside this remote workspace.");
@@ -40,7 +56,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
     const filePath = join(projectKey, relative), key = `${context.sessionId}:${relative}`;
     const work = async () => {
       const previous = await workspace.read(relative).catch(error => { if (missing(error)) return undefined; throw error; });
-      if (previous && snapshots.get(key) !== previous.version) throw new Error("Read the complete current file with read_file before editing; the file may have changed.");
+      if (previous && snapshots.get(key) !== previous.version) throw new Error("Read the current file with read_file before editing; the file may have changed.");
       if (previous?.bytes.includes(0)) throw new Error("Text tools cannot overwrite a binary file.");
       let next: string;
       if (notebook) {
@@ -106,30 +122,30 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
         if (input.command && classifyBashPermission(input.command).type === "deny") throw new PilotDeckToolRuntimeError("permission_denied", "Dangerous command denied.");
         switch (original.name) {
           case "read_file": {
-            const managed = join(projectKey, ".pilotdeck", "tool-results", sanitizeSessionIdForPath(context.sessionId));
-            const localPath = typeof input.file_path === "string" && isAbsolute(input.file_path) ? localResolve(input.file_path) : undefined;
-            const managedRelative = localPath ? localRelative(managed, localPath) : "..";
-            if (localPath && ((managedRelative && !managedRelative.startsWith("..") && !isAbsolute(managedRelative)) || (context.allowedReadFiles?.includes(localPath) && localPath.startsWith(projectKey + "/")))) {
-              return original.execute(input, { ...context, cwd: projectKey });
+            if (isLocalRead(input.file_path, context)) {
+              return original.execute(input, localReadContext(context));
             }
             const relative = pathOf(input.file_path), file = await workspace.read(relative);
-            if (/\.(pdf|ipynb|png|jpe?g|gif|webp)$/i.test(relative)) {
-              const cacheRoot = join(projectKey, ".pilotdeck", "remote-read"); await mkdir(cacheRoot, { recursive: true });
-              const cache = await mkdtemp(join(cacheRoot, "file-")), local = join(cache, posix.basename(relative));
-              try {
-                await writeFile(local, file.bytes, { mode: 0o600 });
-                const result = await original.execute({ ...input, file_path: local }, { ...context, cwd: projectKey });
-                if (/\.ipynb$/i.test(relative) && file.bytes.length <= 64_000) snapshots.set(`${context.sessionId}:${relative}`, file.version);
-                return { ...result, data: { ...(typeof result.data === "object" ? result.data : {}), filePath: posix.join(workspace.location.rootPath, relative), version: file.version } };
-              } finally { await rm(cache, { recursive: true, force: true }); }
-            }
-            if ((input.offset !== undefined && input.offset < 1) || (input.limit !== undefined && input.limit < 1)) throw new Error("offset and limit must be positive.");
-            const text = file.bytes.toString("utf8"), lines = text.split("\n"), start = Math.max(0, (input.offset ?? 1) - 1), end = Math.min(lines.length, start + (input.limit ?? 2000));
-            if (start === 0 && end === lines.length && file.bytes.length <= 64_000) snapshots.set(`${context.sessionId}:${relative}`, file.version);
-            const image = /\.(png|jpe?g|gif|webp)$/i.exec(relative)?.[1].toLowerCase();
-            if (image) return { content: [{ type: "image", mimeType: `image/${image === "jpg" ? "jpeg" : image}`, data: file.bytes.toString("base64") }], data: { filePath: relative, version: file.version } };
-            if (file.bytes.includes(0)) return output(`Binary remote file ${relative} (${file.bytes.length} bytes).`, { filePath: relative });
-            return output(lines.slice(start, end).map((line, i) => `${start + i + 1}\t${line}`).join("\n"), { filePath: relative, version: file.version, totalLines: lines.length });
+            const cacheRoot = join(projectKey, ".pilotdeck", "remote-read"); await mkdir(cacheRoot, { recursive: true });
+            const cache = await mkdtemp(join(cacheRoot, "file-"));
+            // Linux names may contain backslashes, drive syntax or Windows device
+            // names. Never interpret the remote path as a local cache pathname.
+            const extension = posix.extname(relative);
+            const filename = `content${/^\.[a-z0-9]{1,12}$/i.test(extension) ? extension : ""}`;
+            const local = join(cache, filename);
+            try {
+              await writeFile(local, file.bytes, { mode: 0o600 });
+              // Reuse local rendering, paging and validation. Relative display paths
+              // keep continuation hints on the server, never in this temporary cache.
+              const reader = createReadFileTool({ displayPath: relative });
+              const readInput = { ...input, file_path: filename };
+              const readContext = { ...localReadContext(context, cache), readFileState: new Map(), writeSnapshots: new Map() };
+              const validation = await reader.validateInput?.(readInput, readContext);
+              if (validation?.ok === false) throw new PilotDeckToolRuntimeError("invalid_tool_input", validation.issues.map(issue => issue.message).join(" "));
+              const result = await reader.execute(validation?.ok ? validation.input ?? readInput : readInput, readContext);
+              if (readContext.writeSnapshots.has(local)) snapshots.set(`${context.sessionId}:${relative}`, file.version);
+              return { ...result, data: { ...(typeof result.data === "object" ? result.data : {}), filePath: posix.join(workspace.location.rootPath, relative), version: file.version } };
+            } finally { await rm(cache, { recursive: true, force: true }); }
           }
           case "write_file": case "edit_file": return mutate(input, context);
           case "edit_notebook": return mutate(input, context, true);
@@ -140,6 +156,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             return output(paths.join("\n"), { paths });
           }
           case "grep": {
+            if (isLocalRead(input.path, context)) return original.execute(input, localReadContext(context));
             if (input.multiline || input.context || input["-A"] || input["-B"] || input["-C"]) throw new Error("Remote grep does not support multiline/context options yet; use an available remote search command through bash.");
             const query = `${input["-i"] ? "(?i)" : ""}${input.pattern}`;
             const result = await workspace.call<{ entries: { path: string; line: number; text: string }[] }>("fs.search", { path: pathOf(input.path ?? "."), query });
@@ -184,6 +201,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             else if (input.command !== "") throw new Error("Existing terminals require is_input=true to send input.");
             if (!terminal) return output(`taskId=${id} status=running`, { taskId: id, status: "running" });
             const cancel = () => { void workspace.close(owner, id!).catch(() => {}); }; context.abortSignal?.addEventListener("abort", cancel, { once: true });
+            if (context.abortSignal?.aborted) cancel();
             try {
               const result = await processRead(owner, id, input.wait_ms ?? 1000, input.offset);
               const data = { terminal_id: id, status: result.status, exitCode: result.exitCode, output: result.text,

@@ -78,7 +78,7 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   const invoke = (name: string, input: unknown) => registry.get(name)!.execute(input, context);
   await writeFile(join(root, 'a.txt'), 'before\n');
   await history.beginTurn('session', 'turn', []);
-  await assert.rejects(invoke('write_file', { file_path: 'a.txt', content: 'unsafe' }), /Read the complete/);
+  await assert.rejects(invoke('write_file', { file_path: 'a.txt', content: 'unsafe' }), /Read the current/);
   await invoke('read_file', { file_path: 'a.txt' });
   await invoke('edit_file', { file_path: 'a.txt', old_string: 'before', new_string: 'after' });
   const summary = (await history.finishTurn('complete'))!;

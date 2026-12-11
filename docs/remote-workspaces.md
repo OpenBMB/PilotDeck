@@ -56,7 +56,7 @@ Built-in tools declare an execution location (`workspace`, `local`, `service`). 
 
 Protocol 1 uses newline-delimited JSON. `hello` returns an epoch, platform and capabilities. Subsequent requests carry an ID and epoch. The server rejects obsolete generations. Mutation IDs are deduplicated; the most recent 4,096 results are retained and up to 262,144 identity hashes prevent replay after result eviction. `operation.status` queries a retained result. Unknown/expired results require reconciliation, never blind command/input replay. Reaching the identity limit fails closed until a new idle generation starts.
 
-File writes require the version hash returned by the prior read, or `null` for create-only publication. Reads/scans use directory capabilities; symlink escapes fail. Text tools also require a complete current read before replacement. Symbolic-link writes are rejected. This protects against stale snapshots and cooperating concurrent operations; it is not a filesystem transaction against arbitrary external programs racing an overwrite. Git mutations currently require opening the repository root as the project.
+File writes require the version hash returned by the prior read, or `null` for create-only publication. Reads/scans use directory capabilities; symlink escapes fail. Text tools require a current read before replacement, including paged reads; every edit checks the complete remote file's version. Reads reuse the local text/document renderer through a temporary cache that is removed after each call. Large text and UTF-16 character pages retain remote continuation paths. Explicitly registered local transcript/recovery files and the current session's local tool results remain readable/searchable; this never enables general local filesystem fallback or local writes. Symbolic-link writes are rejected. This protects against stale snapshots and cooperating concurrent operations; it is not a filesystem transaction against arbitrary external programs racing an overwrite. Git mutations currently require opening the repository root as the project.
 
 ## Lifetimes and limits
 
@@ -85,12 +85,14 @@ This implementation supplies the project/file/process foundation, not a VS Code 
 ```sh
 cargo build --release --locked --manifest-path packages/remote-worker/Cargo.toml
 pnpm test:remote-worker
-node --import tsx --test tests/runtime/remote-connections.spec.ts tests/runtime/remote-recovery.spec.ts tests/runtime/port-forwards.spec.ts
+pnpm test:remote
 pnpm --dir ui exec vitest run server/services/remoteProjectFiles.test.js server/routes/remoteWorkspaces.test.js src/components/onboarding/view/subcomponents/CreateWorkspaceModal.test.tsx src/components/project-creation-wizard/components/FolderBrowserModal.test.tsx
 PILOTDECK_TEST_SSH_HOST=your-test-alias node --import tsx --test tests/runtime/remote-workspace-ssh.spec.ts
 ```
 
 Run `PILOTDECK_TEST_URL=http://127.0.0.1:5187 node ui/e2e/remote-workspace.smoke.mjs` against Vite for synthetic full-app navigation, file invalidations, port controls and connection status in English/light and Chinese/dark.
+
+PR CI runs `test:remote` on Windows, macOS and Linux. The Worker packaging workflow runs `test:remote-worker` against the actual static Linux x64 and ARM64 artifacts, including Gateway file/checkpoint integration. Missing packaged binaries fail that job rather than skipping its native tests.
 
 The native tests verify path escape rejection, stale writes, duplicate operations, process output draining, PTY reconnect/ownership, Gateway-backed edits, checkpoint restoration and Git staging. The explicit SSH test installs a Worker, creates an isolated temporary server project, replaces the local SSH connection and verifies the same shell PID/cwd/environment. It also verifies external file notifications, loopback HTTP forwarding and recovery on the same local port, plus prompt cancellation and deadlines for nested process groups without stopping another session. It stops its own test processes and removes its temporary project. Never point opt-in tests at production workspaces.
 
