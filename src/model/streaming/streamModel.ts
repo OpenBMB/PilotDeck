@@ -1,5 +1,5 @@
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
-import { MODEL_RETRY_DEFAULTS } from "../config/retryDefaults.js";
+import { MODEL_RETRY_DEFAULTS, StreamRetryBudget } from "../config/retryDefaults.js";
 import { normalizeModelError } from "../errors/normalizeModelError.js";
 import { createGoogleClient, type GoogleClientFactory } from "../providers/google/client.js";
 import { parseGoogleResponse } from "../providers/google/response.js";
@@ -13,7 +13,7 @@ import type {
   ModelProtocol,
   ProviderConfig,
 } from "../protocol/canonical.js";
-import { ModelProviderError, parseRetryAfterHeader } from "../protocol/errors.js";
+import { ModelProviderError, parseRetryAfterHeader, type CanonicalModelError } from "../protocol/errors.js";
 import { parseModelResponse } from "../response/parseModelResponse.js";
 import { createStreamNormalizerState, normalizeStreamEvent } from "./normalizeStreamEvent.js";
 import { createGoogleStreamState, normalizeGoogleStreamEvent } from "../providers/google/stream.js";
@@ -28,17 +28,26 @@ import { mergeRequestHeaders, requestContextHeaders, requestHeadersMode, type Re
 
 export type ModelTransport = typeof fetch;
 
+type StreamEndpointSelection = {
+  budget: StreamRetryBudget;
+  preferred?: string;
+  omitUsageAt: Set<string>;
+};
+
 export type ModelRuntimeOptions = {
   requestContext?: RequestContext;
   fetch?: ModelTransport;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
   streamTimeoutMs?: number;
+  retryBudget?: StreamRetryBudget;
+  /** Let Auto try a compatible alternate before replaying a pre-output failure. */
+  preferFallbackBeforeOutput?: (error: CanonicalModelError) => boolean;
   onRetryProgress?: (progress: ModelStreamRetryProgress) => void;
 };
 
 export type ModelStreamRetryProgress = {
-  reason: "network_error" | "server_error" | "continuation";
+  reason: "network_error" | "server_error" | "rate_limit" | "overloaded" | "continuation";
   attempt: number;
   maxAttempts: number;
   delayMs: number;
@@ -92,7 +101,7 @@ export async function complete(
       const body = buildModelRequest(nonStreamingRequest, config);
       const response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
       if (!response.ok) {
-        const raw = await safeReadJson(response);
+        const raw = await readErrorBody(response, options.signal);
         const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
         error.retryAfterMs ??= parseRetryAfterHeader(response.headers.get("retry-after"));
         throw new ModelProviderError(error);
@@ -125,23 +134,32 @@ export async function* streamModel(
   options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const streamingRequest = { ...request, stream: true };
   const { provider } = validateModelRequest(streamingRequest, config);
-  const maxRetries = provider.retry?.streamMaxRetries ?? DEFAULT_STREAM_MAX_RETRIES;
+  const budget = options.retryBudget ?? new StreamRetryBudget();
+  const providerLimit = Math.floor(provider.retry?.streamMaxRetries ?? DEFAULT_STREAM_MAX_RETRIES);
+  budget.limit = budget.used === 0 ? providerLimit : Math.max(budget.used, Math.min(budget.limit, providerLimit));
 
   let currentRequest = streamingRequest;
   const checkpoint = new StreamingCheckpointManager();
+  const takeRetry = (error: unknown) => {
+    if (options.preferFallbackBeforeOutput && checkpoint.interruption().phase === "empty" &&
+      options.preferFallbackBeforeOutput(streamInterruptionError(provider, error, checkpoint))) return false;
+    return budget.take();
+  };
 
   if (provider.protocol === "google") {
     yield* streamGoogleProviderRequest({
       request: currentRequest,
       provider,
-      maxRetries,
+      budget,
+      takeRetry,
       checkpoint,
       options,
     });
     return;
   }
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+  const endpointSelection: StreamEndpointSelection = { budget, omitUsageAt: new Set() };
+  while (true) {
     throwIfAborted(options.signal);
     yield {
       type: "request_started",
@@ -162,12 +180,13 @@ export async function* streamModel(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options);
+      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options, endpointSelection);
     } catch (error) {
       throwIfAborted(options.signal);
-      if (attempt < maxRetries && isRetryableStreamError(error)) {
+      if (isRetryableStreamError(error) && takeRetry(error)) {
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt);
-        emitModelRetryProgress(options, "network_error", attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, "network_error", attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
@@ -178,11 +197,11 @@ export async function* streamModel(
         };
         return;
       }
-      throw error;
+      throw toProviderError(provider, error);
     }
 
     if (!response.ok) {
-      const raw = await safeReadJson(response);
+      const raw = await readErrorBody(response, options.signal);
       const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
       if (error.retryAfterMs === undefined) {
         const headerMs = parseRetryAfterHeader(response.headers.get("retry-after"));
@@ -190,9 +209,10 @@ export async function* streamModel(
           error.retryAfterMs = headerMs;
         }
       }
-      if (error.retryable && attempt < maxRetries) {
+      if (error.retryable && takeRetry(new ModelProviderError(error))) {
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt, error.retryAfterMs);
-        emitModelRetryProgress(options, retryReasonForError(error.code), attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, retryReasonForError(error.code), attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
@@ -207,14 +227,6 @@ export async function* streamModel(
       return;
     }
 
-    if (!response.body) {
-      yield {
-        type: "error",
-        error: normalizeModelError(provider.id, provider.protocol, new Error("Missing response body.")),
-      };
-      return;
-    }
-
     const state = createStreamNormalizerState(provider.protocol);
     let streamCompleted = false;
     let sawCompletionSentinel = false;
@@ -223,14 +235,26 @@ export async function* streamModel(
     const streamGuard = createStreamGuard(provider);
 
     try {
+      if (!response.body) throw new IncompleteStreamError();
       for await (const sseEvent of readServerSentEvents(response.body, options.signal, streamIdleTimeoutMs)) {
         streamGuard.checkDuration();
         if (sseEvent.type === "done") {
           sawCompletionSentinel = true;
-          continue;
+          break;
         }
         for (const event of normalizeStreamEvent(provider.protocol, sseEvent.data, state)) {
           if (event.type === "message_end") {
+            if (event.finishReason === "content_filter") {
+              yield event;
+              return;
+            }
+            const interruption = checkpoint.interruption();
+            if (event.finishReason === "length" && interruption.activeToolCalls?.length) {
+              throw new ModelProviderError({
+                provider: provider.id, protocol: provider.protocol, code: "max_output_reached",
+                message: "Output ended with incomplete tool arguments.", retryable: true, streamInterruption: interruption,
+              });
+            }
             sawCompletionSentinel = true;
           }
           if (event.type === "error") {
@@ -239,33 +263,58 @@ export async function* streamModel(
           streamGuard.observe(event);
           checkpoint.onEvent(event);
           yield event;
+          throwIfAborted(options.signal);
+        }
+        // Chat Completions can still send usage after finish_reason. Responses
+        // and Anthropic have protocol-specific terminal frames.
+        if (provider.protocol === "openai-responses" && sawCompletionSentinel) break;
+        if (provider.protocol === "anthropic" && sseEvent.data && typeof sseEvent.data === "object" &&
+            "type" in sseEvent.data && sseEvent.data.type === "message_stop") {
+          sawCompletionSentinel = true;
+          break;
         }
       }
       streamGuard.checkDuration();
-      if (!sawCompletionSentinel) {
+      if (!sawCompletionSentinel || checkpoint.interruption().activeToolCalls?.length) {
         throw new IncompleteStreamError();
       }
       streamCompleted = true;
     } catch (error) {
+      throwIfAborted(options.signal);
+      if (sawCompletionSentinel && !checkpoint.interruption().activeToolCalls?.length &&
+          (error instanceof StreamIdleTimeoutError || error instanceof IncompleteStreamError ||
+            (error instanceof NetworkFetchError && isRetryableStreamError(error)))) {
+        // The provider already finished the message; only an optional trailer was lost.
+        return;
+      }
+      const interruption = error instanceof ModelProviderError
+        ? error.error.streamInterruption ?? checkpoint.interruption()
+        : checkpoint.interruption();
+      if (error instanceof ModelProviderError && (error.error.code === "invalid_tool_arguments" ||
+        (error.error.code === "max_output_reached" && interruption.phase === "tool_call"))) {
+        yield { type: "error", error: { ...error.error, streamInterruption: interruption } };
+        return;
+      }
+
       if (
-        attempt < maxRetries &&
         isRetryableStreamError(error) &&
-        checkpoint.canContinueText()
+        checkpoint.canContinueText() && budget.take()
       ) {
         currentRequest = buildLiteLLMContinuationRequest(currentRequest, checkpoint.get().partialText);
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt, retryAfterMsForError(error));
-        emitModelRetryProgress(options, "continuation", attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, "continuation", attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
 
       if (
         isRetryableStreamError(error) &&
-        attempt < maxRetries &&
-        checkpoint.interruption().phase === "empty"
+        checkpoint.interruption().phase === "empty" && takeRetry(error)
       ) {
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt, retryAfterMsForError(error));
-        emitModelRetryProgress(options, retryReasonForThrownError(error), attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, retryReasonForThrownError(error), attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
@@ -275,6 +324,10 @@ export async function* streamModel(
           type: "error",
           error: streamInterruptionError(provider, error, checkpoint),
         };
+        return;
+      }
+      if (error instanceof ModelProviderError) {
+        yield { type: "error", error: error.error };
         return;
       }
       throw error;
@@ -309,13 +362,15 @@ async function sendGoogleCompleteRequest(
 async function* streamGoogleProviderRequest(params: {
   request: CanonicalModelRequest & { stream: boolean };
   provider: ProviderConfig;
-  maxRetries: number;
+  budget: StreamRetryBudget;
+  takeRetry: (error: unknown) => boolean;
   checkpoint: StreamingCheckpointManager;
   options: ModelRuntimeOptions;
 }): AsyncIterable<CanonicalModelEvent> {
   let currentRequest = params.request;
 
-  for (let attempt = 0; attempt <= params.maxRetries; attempt++) {
+  while (true) {
+    const attempt = params.budget.used;
     throwIfAborted(params.options.signal);
     yield {
       type: "request_started",
@@ -327,6 +382,15 @@ async function* streamGoogleProviderRequest(params: {
     };
     const streamAbort = new AbortController();
     const detachAbort = params.options.signal ? forwardAbort(params.options.signal, streamAbort) : undefined;
+    let stream: AsyncGenerator<unknown> | undefined;
+    const closeStream = () => {
+      streamAbort.abort();
+      detachAbort?.();
+      if (stream) {
+        void stream.return(undefined).catch(() => undefined);
+        stream = undefined;
+      }
+    };
     try {
       const body = withGoogleAbortSignal(buildModelRequest(currentRequest, {
         providers: { [params.provider.id]: params.provider },
@@ -350,8 +414,13 @@ async function* streamGoogleProviderRequest(params: {
       });
       const streamIdleTimeoutMs = resolveStreamIdleTimeout(params.provider, params.options);
       const abortForIdleTimeout = (error: StreamIdleTimeoutError) => streamAbort.abort(error);
-      const stream = await withIdleTimeout(
-        () => client.models.generateContentStream(body as unknown as GoogleRequestBody),
+      const iterator = await withIdleTimeout(
+        async () => {
+          stream = await client.models.generateContentStream(body as unknown as GoogleRequestBody);
+          const acquired = stream;
+          if (streamAbort.signal.aborted) closeStream();
+          return acquired;
+        },
         streamIdleTimeoutMs,
         params.options.signal,
         abortForIdleTimeout,
@@ -362,7 +431,7 @@ async function* streamGoogleProviderRequest(params: {
 
       while (true) {
         const { value: chunk, done } = await withIdleTimeout(
-          () => stream.next(),
+          () => iterator.next(),
           streamIdleTimeoutMs,
           params.options.signal,
           abortForIdleTimeout,
@@ -372,7 +441,7 @@ async function* streamGoogleProviderRequest(params: {
         }
         throwIfAborted(params.options.signal);
         streamGuard.checkDuration();
-        for (const event of normalizeGoogleStreamEvent(chunk, state)) {
+        for (const event of normalizeGoogleStreamEvent(chunk, state, params.provider.id)) {
           const terminalEvent = event.type === "message_end" || event.type === "error";
           if (terminalEvent) {
             sawTerminalEvent = true;
@@ -383,8 +452,8 @@ async function* streamGoogleProviderRequest(params: {
           streamGuard.observe(event);
           params.checkpoint.onEvent(event);
           yield event;
+          throwIfAborted(params.options.signal);
           if (terminalEvent) {
-            void stream.return(undefined).catch(() => undefined);
             return;
           }
         }
@@ -396,28 +465,31 @@ async function* streamGoogleProviderRequest(params: {
       }
       return;
     } catch (error) {
+      closeStream();
       throwIfGoogleAbort(error, params.options.signal);
       const providerError = toProviderError(params.provider, error);
+      if (providerError.error.code === "invalid_tool_arguments") {
+        yield { type: "error", error: { ...providerError.error, streamInterruption: params.checkpoint.interruption() } };
+        return;
+      }
       const retryable = isRetryableGoogleStreamError(providerError, error);
       if (
-        attempt < params.maxRetries &&
         retryable &&
-        params.checkpoint.canContinueText()
+        params.checkpoint.canContinueText() && params.budget.take()
       ) {
         currentRequest = buildLiteLLMContinuationRequest(currentRequest, params.checkpoint.get().partialText);
         const delayMs = calculateRetryDelay(params.provider, attempt, providerError.error.retryAfterMs);
-        emitModelRetryProgress(params.options, "continuation", attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
+        emitModelRetryProgress(params.options, "continuation", attempt, params.budget.limit, delayMs, params.provider, currentRequest.model);
         await delay(delayMs, params.options.signal);
         continue;
       }
 
       if (
         retryable &&
-        attempt < params.maxRetries &&
-        params.checkpoint.interruption().phase === "empty"
+        params.checkpoint.interruption().phase === "empty" && params.takeRetry(providerError)
       ) {
         const delayMs = calculateRetryDelay(params.provider, attempt, providerError.error.retryAfterMs);
-        emitModelRetryProgress(params.options, retryReasonForError(providerError.error.code), attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
+        emitModelRetryProgress(params.options, retryReasonForError(providerError.error.code), attempt, params.budget.limit, delayMs, params.provider, currentRequest.model);
         await delay(delayMs, params.options.signal);
         continue;
       }
@@ -430,7 +502,7 @@ async function* streamGoogleProviderRequest(params: {
       };
       return;
     } finally {
-      detachAbort?.();
+      closeStream();
     }
   }
 }
@@ -445,6 +517,7 @@ function throwIfGoogleAbort(error: unknown, signal: AbortSignal | undefined): vo
 }
 
 function isRetryableGoogleStreamError(providerError: ModelProviderError, raw: unknown): boolean {
+  if (providerError.error.status !== undefined) return providerError.error.retryable;
   return providerError.error.retryable || isRetryableStreamError(raw);
 }
 
@@ -475,6 +548,8 @@ function streamInterruptionError(
   const providerError = toProviderError(provider, error).error;
   return {
     ...providerError,
+    provider: provider.id,
+    retryable: true,
     streamInterruption: checkpoint.interruption(),
   };
 }
@@ -572,6 +647,8 @@ function retryReasonForThrownError(error: unknown): ModelStreamRetryProgress["re
 }
 
 function retryReasonForError(code: string): ModelStreamRetryProgress["reason"] {
+  if (code === "rate_limit_error") return "rate_limit";
+  if (code === "overloaded_error") return "overloaded";
   return code === "server_error" ? "server_error" : "network_error";
 }
 
@@ -659,9 +736,11 @@ async function sendProviderRequest(
   transport: ModelTransport,
   signal?: AbortSignal,
   options?: ModelRuntimeOptions,
+  endpointSelection?: StreamEndpointSelection,
 ): Promise<Response> {
   const controller = new AbortController();
-  const detachAbort = signal ? forwardAbort(signal, controller) : undefined;
+  // Cancellation must still reach the body after this function returns its headers.
+  const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const effectiveTimeoutMs = stream
     ? resolveStreamIdleTimeout(provider, options)
     : provider.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -681,7 +760,7 @@ async function sendProviderRequest(
       method: "POST",
       headers: buildProviderHeaders(provider, finalBody, options?.requestContext),
       body: JSON.stringify(finalBody),
-      signal: controller.signal,
+      signal: requestSignal,
     };
     let usageFallbackBody: string | undefined;
     if (provider.protocol === "openai" && stream && finalBody.stream_options !== undefined
@@ -689,7 +768,7 @@ async function sendProviderRequest(
       const { stream_options: _usageOptions, ...fallbackBody } = finalBody;
       usageFallbackBody = JSON.stringify(fallbackBody);
     }
-    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody);
+    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody, endpointSelection);
   } catch (error) {
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -699,13 +778,12 @@ async function sendProviderRequest(
     if (timeout) {
       clearTimeout(timeout);
     }
-    detachAbort?.();
   }
 }
 
 async function rejectsStreamUsageOption(response: Response): Promise<boolean> {
   if (response.status !== 400 && response.status !== 422) return false;
-  const raw = await safeReadJson(response.clone());
+  const raw = await readErrorBody(response.clone());
   const text = typeof raw === "string" ? raw : JSON.stringify(raw);
   return /\b(stream_options|include_usage)\b/i.test(text)
     && /\b(unknown|unrecognized|unexpected|unsupported)\b|not\s+(supported|allowed|permitted)|extra_forbidden/i.test(text);
@@ -729,12 +807,22 @@ async function sendWithEndpointFallback(
   fetchOptions: RequestInit,
   timeoutMs: number,
   usageFallbackBody?: string,
+  selection?: StreamEndpointSelection,
 ): Promise<Response> {
   const endpoints = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url });
+  if (selection?.preferred && endpoints.includes(selection.preferred)) {
+    endpoints.splice(endpoints.indexOf(selection.preferred), 1);
+    endpoints.unshift(selection.preferred);
+  }
+  // Explicit zero disables provider-error retries. Endpoint
+  // and request-format discovery still work for older compatible gateways.
+  const canNegotiate = () => !selection ||
+    (selection.budget.limit === 0 && selection.budget.used === 0) || selection.budget.take();
   const networkOptions = {
     signal: fetchOptions.signal instanceof AbortSignal ? fetchOptions.signal : undefined,
     fetchImpl: transport === fetch ? undefined : transport,
     timeoutMs,
+    streamResponse: stream,
     retry: { maxRetries: 0, retryOnPost: true },
   };
   let lastResponse: Response | undefined;
@@ -745,13 +833,21 @@ async function sendWithEndpointFallback(
     return networkFetch(endpoint, { ...fetchOptions, headers, body }, networkOptions);
   };
   for (const endpoint of endpoints) {
-    let response = await dispatch(endpoint);
-    if (usageFallbackBody !== undefined && await rejectsStreamUsageOption(response)) {
+    if (lastResponse) {
+      if (!canNegotiate()) return lastResponse;
+      void lastResponse.body?.cancel().catch(() => undefined);
+    }
+    const omitUsage = selection?.omitUsageAt.has(endpoint) === true;
+    let response = await dispatch(endpoint, omitUsage ? usageFallbackBody : fetchOptions.body);
+    if (!omitUsage && usageFallbackBody !== undefined && await rejectsStreamUsageOption(response) && canNegotiate()) {
+      selection?.omitUsageAt.add(endpoint);
+      void response.body?.cancel().catch(() => undefined);
       // Retry an explicit parameter rejection at this endpoint before trying
       // another address, which could otherwise hide the rejection with a 404.
       response = await dispatch(endpoint, usageFallbackBody);
     }
     if (await shouldUseEndpointResponse(provider, response, stream, endpoints.length)) {
+      if (selection) selection.preferred = endpoint;
       return response;
     }
     lastResponse = response;
@@ -820,8 +916,16 @@ function appendAnthropicBeta(headers: Record<string, string>, beta: string): voi
   headers[key] = values.join(", ");
 }
 
-async function safeReadJson(response: Response): Promise<unknown> {
-  const text = await response.text();
+async function readErrorBody(response: Response, signal?: AbortSignal): Promise<unknown> {
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    throwIfAborted(signal);
+    // Status headers still determine retryability when a proxy drops its diagnostic body.
+    if (error instanceof NetworkFetchError && error.code !== "network_abort") return undefined;
+    throw error;
+  }
   try {
     return JSON.parse(text);
   } catch {
@@ -839,8 +943,8 @@ class StreamIdleTimeoutError extends Error {
 }
 
 class IncompleteStreamError extends Error {
-  constructor() {
-    super("Network stream ended before provider completion sentinel.");
+  constructor(message = "Network stream ended before provider completion sentinel.") {
+    super(message);
     this.name = "IncompleteStreamError";
   }
 }
@@ -868,18 +972,16 @@ async function* readServerSentEvents(
   signal?: AbortSignal,
   idleTimeoutMs?: number,
 ): AsyncIterable<ServerSentEvent> {
+  throwIfAborted(signal);
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  let trailingCR = false;
   const effectiveIdleMs = idleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
   const cancelReader = () => {
     reader.cancel(signal?.reason).catch(() => undefined);
   };
 
-  if (signal?.aborted) {
-    cancelReader();
-    throw createAbortError(signal.reason);
-  }
   signal?.addEventListener("abort", cancelReader, { once: true });
 
   try {
@@ -893,11 +995,18 @@ async function* readServerSentEvents(
         break;
       }
 
-      buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split(/\n\n/);
-      buffer = chunks.pop() ?? "";
-
-      for (const chunk of chunks) {
+      let text = decoder.decode(value, { stream: true });
+      if (!text) continue;
+      if (trailingCR && text.startsWith("\n")) text = text.slice(1);
+      trailingCR = text.endsWith("\r");
+      // SSE accepts CR, LF and CRLF, including CRLF split across reads.
+      let scanFrom = Math.max(0, buffer.length - 1);
+      buffer += text.replace(/\r\n?/g, "\n");
+      let end: number;
+      while ((end = buffer.indexOf("\n\n", scanFrom)) !== -1) {
+        const chunk = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        scanFrom = 0;
         yield* parseServerSentEventChunk(chunk);
       }
     }
@@ -909,7 +1018,8 @@ async function* readServerSentEvents(
     }
   } finally {
     signal?.removeEventListener("abort", cancelReader);
-    await reader.cancel().catch(() => undefined);
+    cancelReader();
+    reader.releaseLock();
   }
 }
 
@@ -919,6 +1029,17 @@ function* parseServerSentEventChunk(chunk: string): Iterable<ServerSentEvent> {
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice("data:".length).trim());
 
+  if (dataLines.length > 1) {
+    // Standard SSE joins data fields with a newline. Some compatible servers
+    // omit blank lines between independent JSON frames, handled below.
+    try {
+      const frame = JSON.parse(dataLines.join("\n"));
+      yield { type: "data", data: frame };
+      return;
+    } catch {
+      // Try the legacy one-frame-per-line form.
+    }
+  }
   for (const data of dataLines) {
     if (!data) {
       continue;
@@ -927,7 +1048,13 @@ function* parseServerSentEventChunk(chunk: string): Iterable<ServerSentEvent> {
       yield { type: "done" };
       continue;
     }
-    yield { type: "data", data: JSON.parse(data) };
+    let frame: unknown;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      throw new IncompleteStreamError("The provider sent an incomplete or invalid JSON stream event.");
+    }
+    yield { type: "data", data: frame };
   }
 }
 
@@ -939,54 +1066,29 @@ function readWithIdleTimeout(
   return withIdleTimeout(() => reader.read(), idleMs, signal);
 }
 
-function withIdleTimeout<T>(
+async function withIdleTimeout<T>(
   operation: () => Promise<T>,
   idleMs: number,
   signal?: AbortSignal,
   onIdleTimeout?: (error: StreamIdleTimeoutError) => void,
 ): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (!settled) {
-        settled = true;
-        const error = new StreamIdleTimeoutError(idleMs);
-        onIdleTimeout?.(error);
-        reject(error);
-      }
-    }, idleMs);
-    if (typeof timer === "object" && "unref" in timer) {
-      (timer as NodeJS.Timeout).unref();
-    }
-    const onAbort = () => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timer);
-        reject(createAbortError(signal?.reason));
-      }
-    };
-    if (signal) {
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-    operation().then(
-      (result) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          if (signal) signal.removeEventListener("abort", onAbort);
-          resolve(result);
-        }
-      },
-      (err) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timer);
-          if (signal) signal.removeEventListener("abort", onAbort);
-          reject(err);
-        }
-      },
-    );
-  });
+  throwIfAborted(signal);
+  let rejectWait!: (reason: Error) => void;
+  const interrupted = new Promise<never>((_, reject) => { rejectWait = reject; });
+  const onAbort = () => rejectWait(createAbortError(signal?.reason));
+  signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    const error = new StreamIdleTimeoutError(idleMs);
+    rejectWait(error);
+    onIdleTimeout?.(error);
+  }, idleMs);
+  timer.unref?.();
+  try {
+    return await Promise.race([interrupted, operation()]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 export function resolveStreamIdleTimeout(provider: ProviderConfig, options?: ModelRuntimeOptions): number {

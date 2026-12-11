@@ -34,6 +34,8 @@ export type NetworkRetryOptions = {
 
 export type NetworkFetchOptions = {
   timeoutMs?: number;
+  /** The caller enforces read deadlines on successful streams. Error bodies keep the request deadline. */
+  streamResponse?: boolean;
   signal?: AbortSignal;
   retry?: NetworkRetryOptions;
   fetchImpl?: typeof fetch;
@@ -57,10 +59,11 @@ export async function networkFetch(
   const maxRetries = Math.max(0, retry.maxRetries ?? 0);
   const method = resolveMethod(input, init);
   const canRetryMethod = SAFE_METHODS.has(method) || retry.retryOnPost === true;
-  const parentSignal = options.signal ?? (init.signal instanceof AbortSignal ? init.signal : undefined);
+  const parentSignal = options.signal ?? init.signal ?? (input instanceof Request ? input.signal : undefined);
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (parentSignal?.aborted) throw normalizeNetworkError(parentSignal.reason, undefined, parentSignal);
     const controller = new AbortController();
     const detachAbort = parentSignal ? forwardAbort(parentSignal, controller) : undefined;
     const timeout = options.timeoutMs && options.timeoutMs > 0
@@ -86,12 +89,14 @@ export async function networkFetch(
         attempt < maxRetries &&
         shouldRetryStatus(response.status, retry.retryStatuses)
       ) {
-        await response.body?.cancel().catch(() => undefined);
+        // A tee can keep cancellation pending until its other branch also finishes.
+        void response.body?.cancel().catch(() => undefined);
         cleanup();
         await delay(resolveRetryDelay(attempt, retry, response.headers.get("retry-after")), parentSignal);
         continue;
       }
 
+      if (options.streamResponse && response.ok && timeout) clearTimeout(timeout);
       if (!response.body || (!parentSignal && !timeout)) return response;
       const result = trackResponseBody(response, controller.signal, parentSignal, cleanup);
       bodyOwnsCleanup = true;
@@ -134,7 +139,8 @@ function trackResponseBody(
     const error = normalizeNetworkError(signal.reason, signal, parentSignal);
     streamController.error(error);
     finish();
-    void reader.cancel(error).catch(() => undefined).then(() => reader.releaseLock());
+    void reader.cancel(error).catch(() => undefined);
+    reader.releaseLock();
   };
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -160,10 +166,11 @@ function trackResponseBody(
         reader.releaseLock();
       }
     },
-    async cancel(reason) {
+    cancel(reason) {
       finish();
-      try { await reader.cancel(reason); }
-      finally { reader.releaseLock(); }
+      const cancellation = reader.cancel(reason);
+      reader.releaseLock();
+      return cancellation;
     },
   });
   const ResponseClass = response.constructor as typeof Response;

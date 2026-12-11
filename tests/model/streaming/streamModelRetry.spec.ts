@@ -76,6 +76,85 @@ test("stream idle timeout defaults independently from provider request timeout",
   assert.equal(resolveStreamIdleTimeout({ ...provider, retry: { streamIdleTimeoutMs: 5678 } }), 5678);
 });
 
+for (const [name, protocol, frame, expected] of [
+  ["Responses top-level error", "openai-responses", { type: "error", code: "server_error", message: "Unavailable" }, 2],
+  ["Responses nested failure", "openai-responses", { type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Slow down" } } }, 2],
+  ["Chat quota error", "openai", { error: { type: "invalid_request_error", code: "insufficient_quota", message: "Unavailable" } }, 1],
+] as const) {
+  test(`${name} applies the retry policy from the provider error code`, async () => {
+    const config = createConfig();
+    config.providers.test!.protocol = protocol;
+    let requests = 0;
+    const events = await collect(streamModel(createRequest(), config, { fetch: async () => {
+      requests++;
+      return sse("data: " + JSON.stringify(frame) + "\n\n");
+    } }));
+    assert.equal(requests, expected);
+    const error = events.find(event => event.type === "error")?.error;
+    assert.equal(error?.message, name === "Responses nested failure" ? "Slow down" : "Unavailable");
+    if (expected === 1) assert.equal(error?.code, "billing");
+  });
+}
+
+test("an incomplete optional usage frame at EOF does not replay finished Chat Completions output", async () => {
+  let requests = 0;
+  const events = await collect(streamModel(createRequest(), createConfig(), { fetch: async () => {
+    requests++;
+    return sse('data: {"choices":[{"delta":{"content":"Complete."},"finish_reason":"stop"}]}\n\n'
+      + 'data: {"choices":[],"usage":{"prompt_tokens":');
+  } }));
+  assert.equal(requests, 1);
+  assert.deepEqual(events.filter(e => e.type === "text_delta").map(e => e.text), ["Complete."]);
+  assert.ok(events.some(e => e.type === "message_end" && e.finishReason === "stop"));
+  assert.ok(events.every(e => e.type !== "error" && e.type !== "usage"));
+});
+
+test("a completed Responses stream still reports unrecoverable tool JSON", async () => {
+  const config = createConfig();
+  config.providers.test!.protocol = "openai-responses";
+  const events = await collect(streamModel(createRequest(), config, { fetch: async () => sse([
+    { type: "response.output_item.added", item: { id: "item-1", type: "function_call", name: "write_file" } },
+    { type: "response.function_call_arguments.done", item_id: "item-1", arguments: "}" },
+    { type: "response.completed", response: {} },
+  ].map(frame => `data: ${JSON.stringify(frame)}\n\n`).join("")) }));
+  assert.equal(events.find(e => e.type === "error")?.error.code, "invalid_tool_arguments");
+  assert.ok(events.every(e => e.type !== "tool_call_end"));
+});
+
+test("a Responses content filter stops an unfinished tool without retry", async () => {
+  const config = createConfig();
+  config.providers.test!.protocol = "openai-responses";
+  let requests = 0;
+  const events = await collect(streamModel(createRequest(), config, { fetch: async () => {
+    requests++;
+    return sse([
+      { type: "response.output_item.added", item: { type: "function_call", id: "call-1", name: "write_file" } },
+      { type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } },
+    ].map(frame => "data: " + JSON.stringify(frame) + "\r\n\r\n").join(""));
+  } }));
+  assert.equal(requests, 1);
+  assert.equal(events.find(event => event.type === "message_end")?.finishReason, "content_filter");
+  assert.equal(events.some(event => event.type === "tool_call_end" || event.type === "error"), false);
+});
+
+test("reads multiline SSE data and legacy packed JSON events", async () => {
+  const wire = [
+    'data: {"choices": [',
+    'data: {"delta": {"content":"one"}}]}',
+    '',
+    'data: {"choices":[{"delta":{"content":" two"}}]}',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+    'data: [DONE]',
+    '', '',
+  ].join("\r\n");
+  const events = await collect(streamModel(createRequest(), createConfig({ streamMaxRetries: 0 }), {
+    fetch: async () => sse(wire),
+  }));
+  assert.equal(events.filter(event => event.type === "text_delta").map(e => e.text).join(""), "one two");
+  assert.ok(events.some(event => event.type === "message_end" && event.finishReason === "stop"));
+  assert.ok(events.every(event => event.type !== "error"));
+});
+
 test("default retry budget survives five transient failures with bounded exponential backoff", async () => {
   const config = createConfig();
   config.providers.test!.retry = { baseDelayMs: 1, maxDelayMs: 8, jitter: 0 };
@@ -416,6 +495,23 @@ test("Google does not retry a TLS failure hidden behind a generic fetch message"
   assert.equal(error?.error.code, 'tls_error');
 });
 
+test("a Google SDK authentication failure with timeout wording is permanent", async () => {
+  let attempts = 0;
+  const events = await collect(streamModel(createRequest(), createGoogleConfig({ streamMaxRetries: 2 }), {
+    googleClientFactory: () => ({ models: {
+      generateContent: async () => ({} as never),
+      generateContentStream: async () => {
+        attempts++;
+        throw Object.assign(new Error("Unauthorized: timeout validating token"), { status: 401 });
+      },
+    } }),
+  }));
+  assert.equal(attempts, 1);
+  const failure = events.find(event => event.type === "error");
+  assert.equal(failure?.error.code, "auth_error");
+  assert.equal(failure.error.retryable, false);
+});
+
 test("Google recovers a stream ending without a finish event", async () => {
   const config = createGoogleConfig();
   const googleClientFactory: GoogleClientFactory = () => ({
@@ -483,6 +579,52 @@ test("Google stops reading once it emits a terminal event", async () => {
   assert.equal(readAfterFinish, false);
   assert.equal(events.some((event) => event.type === "error"), false);
   assert.equal(events.filter((event) => event.type === "message_end").length, 1);
+});
+
+for (const stopAt of ["text_delta", "message_end"] as const) {
+  test(`Google releases the SDK stream when its consumer leaves at ${stopAt}`, async () => {
+    let signal: AbortSignal | undefined;
+    let closed = false;
+    const stream = streamModel(createRequest(), createGoogleConfig(), {
+      googleClientFactory: () => ({ models: {
+        generateContent: async () => ({} as never),
+        generateContentStream: async params => {
+          signal = params.config?.abortSignal;
+          return (async function* () {
+            try {
+              yield { candidates: [{ finishReason: "STOP", content: { parts: [{ text: "complete" }] } }] } as never;
+            } finally {
+              closed = true;
+            }
+          })();
+        },
+      } }),
+    });
+    for await (const event of stream) if (event.type === stopAt) break;
+    assert.equal(signal?.aborted, true);
+    assert.equal(closed, true);
+  });
+}
+
+test("Google cancellation drops remaining events from the same SDK chunk", async () => {
+  const abort = new AbortController();
+  const received: string[] = [];
+  const stream = streamModel(createRequest(), createGoogleConfig(), {
+    signal: abort.signal,
+    googleClientFactory: () => ({ models: {
+      generateContent: async () => ({} as never),
+      generateContentStream: async () => (async function* () {
+        yield { candidates: [{ finishReason: "STOP", content: { parts: [{ text: "buffered text" }] } }] } as never;
+      })(),
+    } }),
+  });
+  await assert.rejects(async () => {
+    for await (const event of stream) {
+      received.push(event.type);
+      if (event.type === "message_start") abort.abort();
+    }
+  }, { name: "AbortError" });
+  assert.deepEqual(received, ["request_started", "message_start"]);
 });
 
 test("first-token timeout uses stream-idle guidance", async () => {

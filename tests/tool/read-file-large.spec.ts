@@ -7,6 +7,7 @@ import fsPromises from "node:fs/promises";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
+import { getTokenizer } from "../../src/context/budget/tokenizer.js";
 import { createEditFileTool } from "../../src/tool/builtin/editFile.js";
 import { createReadFileTool } from "../../src/tool/builtin/readFile.js";
 import { hasBinaryExtension } from "../../src/tool/builtin/filesystem/fileTypeSafety.js";
@@ -90,13 +91,14 @@ test("read_file explicit limit reads a large file range without auto paging", as
   }
 });
 
-test("read_file auto-shrinks oversized persisted tool-result ref ranges", async () => {
+test("read_file auto-shrinks oversized persisted tool-result ref ranges", async t => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-read-ref-autopage-"));
   try {
     const refPath = join(projectRoot, ".pilotdeck", "tool-results", "refs", "result-0001.txt");
     await mkdir(join(projectRoot, ".pilotdeck", "tool-results", "refs"), { recursive: true });
     await writeFile(refPath, Array.from({ length: 300 }, (_, index) => `line-${index + 1} ${"x".repeat(1200)}`).join("\n"));
 
+    const encode = t.mock.method(getTokenizer(), "encode");
     const result = await createReadFileTool().execute({
       file_path: ".pilotdeck/tool-results/refs/result-0001.txt",
       offset: 1,
@@ -104,6 +106,8 @@ test("read_file auto-shrinks oversized persisted tool-result ref ranges", async 
     }, context(projectRoot));
     const text = textOf(result);
 
+    const encodedPages = encode.mock.calls.map(call => call.arguments[0]);
+    assert.equal(new Set(encodedPages).size, encodedPages.length, "each candidate page is tokenized at most once");
     assert.match(text, /^1\|line-1/m);
     assert.match(text, /persisted tool result was too large for the requested range/);
     assert.match(text, /Continue with read_file\({ file_path: "\.pilotdeck\/tool-results\/refs\/result-0001\.txt", offset: \d+, limit: \d+ }\)/);

@@ -28,9 +28,63 @@ test('cancelling while a remote terminal starts closes that terminal after its I
   } as any);
   controller.abort();
   finishSpawn({ processId: 'cancelled-start' });
-  await pending;
+  await assert.rejects(pending, { code: "tool_aborted" });
   assert.deepEqual(closed, ['cancelled-start']);
   assert.equal(dispose.activeCount(), 0);
+});
+
+test('cancelling while a remote finite command acquires its lease skips dispatch and releases once', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  const terminals = new PersistentTerminalRuntime();
+  registry.register(createTerminalTool(terminals));
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); terminals.dispose(); connection.dispose(); });
+  let starts = 0, releases = 0;
+  workspace.spawn = async () => { starts++; throw new Error('unexpected spawn'); };
+  for (const tool of ['bash', 'terminal']) {
+    const controller = new AbortController();
+    const input = tool === 'terminal' ? { command: 'echo marker', lifecycle: 'finite' } : { command: 'echo marker' };
+    const result = registry.get(tool)!.execute(input, {
+      sessionId: 'synthetic', abortSignal: controller.signal,
+      fileHistory: { trackCommand: async () => {
+        controller.abort();
+        return async () => { releases++; };
+      } },
+    } as any);
+    await assert.rejects(result, { code: 'tool_aborted' });
+  }
+  assert.equal(starts, 0);
+  assert.equal(releases, 2);
+});
+
+test('an interrupted remote terminal read preserves its unread output for the next observation', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  const terminals = new PersistentTerminalRuntime();
+  registry.register(createTerminalTool(terminals));
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); terminals.dispose(); connection.dispose(); });
+  const controller = new AbortController();
+  const offsets: number[] = [];
+  workspace.close = async () => {};
+  workspace.observe = async (_owner, processId, offset = 0) => {
+    offsets.push(offset);
+    controller.abort();
+    const bytes = Buffer.from('final line');
+    return { processId, status: 'exited', exitCode: 0,
+      stdout: { data: bytes.subarray(offset).toString('base64'), nextOffset: bytes.length, hasMore: false, truncated: false },
+      stderr: { data: '', nextOffset: 0, hasMore: false, truncated: false } };
+  };
+  const read = (signal?: AbortSignal) => registry.get('terminal')!.execute(
+    { command: '', terminal_id: 'existing', wait_ms: 0 }, { sessionId: 'synthetic', abortSignal: signal } as any,
+  );
+  await assert.rejects(read(controller.signal), { code: 'tool_aborted' });
+  const resumed = (await read()).data as { output: string };
+  assert.equal(resumed.output, 'final line');
+  assert.deepEqual(offsets, [0, 0]);
 });
 
 test('network failure keeps a writer lease, but an authoritative missing process releases it without replay', async t => {
@@ -118,4 +172,38 @@ test('task_wait waits through output and bounded RPC windows, and supports deadl
   const timer = setTimeout(() => controller.abort(), 20);
   await assert.rejects(invoke({ taskId: 'job', timeoutMs: 5000 }, controller.signal), (error: any) => error.code === 'tool_aborted');
   clearTimeout(timer);
+});
+
+test('remote terminal reads preserve split UTF-8 across polls and discard fragments across an output gap', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  const terminals = new PersistentTerminalRuntime();
+  registry.register(createTerminalTool(terminals));
+  const page = (bytes: number[], nextOffset: number, truncated = false, hasMore = false) =>
+    ({ data: Buffer.from(bytes).toString('base64'), nextOffset, hasMore, truncated });
+  const pages = [
+    { stdout: page([0x41, 0xf0, 0x9f], 3), stderr: page([0xe4, 0xb8], 2) },
+    { stdout: page([0x98, 0x80, 0xe4], 6, false, true), stderr: page([0xad], 3) },
+    { stdout: page([0x42, 0xe4], 12, true), stderr: page([], 3) },
+  ];
+  const requests: number[][] = [];
+  workspace.observe = async (_owner, processId, out = 0, err = 0) => {
+    requests.push([out, err]);
+    const item = pages.shift()!;
+    const exited = pages.length === 0;
+    return { ...item, processId, status: exited ? 'exited' : 'running', exitCode: exited ? 0 : null };
+  };
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); terminals.dispose(); connection.dispose(); });
+  const read = async (offset?: number) => (await registry.get('terminal')!.execute(
+    { command: '', terminal_id: 'existing', wait_ms: 0, offset }, { sessionId: 'synthetic' } as any,
+  )).data as { output: string; nextOffset: number; truncated: boolean };
+  const first = await read();
+  assert.equal(first.output, 'A'); assert.equal(first.nextOffset, 1);
+  const second = await read(first.nextOffset);
+  assert.equal(second.output, '😀中'); assert.equal(second.nextOffset, 5);
+  const last = await read();
+  assert.equal(last.output, 'B�'); assert.equal(last.nextOffset, 12); assert.equal(last.truncated, true);
+  assert.deepEqual(requests, [[0, 0], [3, 2], [6, 3]]);
 });

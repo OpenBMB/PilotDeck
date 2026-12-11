@@ -321,9 +321,9 @@ export type ModelDefinition = {
 };
 
 export type ProviderRetryConfig = {
-  /** Max retries for non-streaming HTTP requests. Default 2. */
+  /** Max retries for non-streaming HTTP requests. Default 5. */
   requestMaxRetries?: number;
-  /** Max retries for dropped SSE streams. Default 2. */
+  /** Max retries for one interrupted or malformed model response. Default 5. */
   streamMaxRetries?: number;
   /** First-token / idle timeout (ms) for streaming responses. Defaults to 600000ms when omitted. */
   streamIdleTimeoutMs?: number;
@@ -333,9 +333,9 @@ export type ProviderRetryConfig = {
   repeatedChunkLimit?: number;
   /** Base delay (ms) for retry backoff. Default 500. */
   baseDelayMs?: number;
-  /** Max delay cap (ms) for backoff. Default 8000. */
+  /** Max delay cap (ms) for backoff. Default 10000. */
   maxDelayMs?: number;
-  /** Jitter multiplier for retry backoff. Default 0.75. */
+  /** Jitter multiplier for retry backoff. Default 0.1. */
   jitter?: number;
 };
 

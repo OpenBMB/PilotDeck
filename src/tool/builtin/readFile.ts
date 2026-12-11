@@ -453,7 +453,7 @@ export function createReadFileTool(options: { displayPath?: string } = {}): Pilo
         const notebook = await readNotebook(resolved.absolutePath);
         const ranged = sliceRenderedText(notebook.text, offset, input.limit);
         const numbered = renderNumberedLines(ranged.lines, ranged.startLine);
-        ensureTokenBudget(numbered, resolved.relativePath);
+        if (isOverTextBudget(numbered)) throwTextBudgetError(resolved.relativePath);
         readState.set(dedupKey, {
           managedRevision,
           mtimeMs: Math.floor(fileStat.mtimeMs),
@@ -489,27 +489,21 @@ export function createReadFileTool(options: { displayPath?: string } = {}): Pilo
       let text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
       let autoPaged = input.limit === undefined && effectiveLimit !== undefined;
       let toolResultRefAutoPaged = false;
-      if (autoPaged) {
-        while (isOverTextBudget(text) && ranged.lineCount > 1) {
-          const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
-          ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
-          text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
-        }
+      const canShrinkRange = autoPaged || isManagedToolResultRefPath(resolved.relativePath);
+      let overBudget = isOverTextBudget(text);
+      while (canShrinkRange && overBudget && ranged.lineCount > 1) {
+        const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
+        ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
+        text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
+        overBudget = isOverTextBudget(text);
+        toolResultRefAutoPaged = !autoPaged;
       }
-      if (!autoPaged && isManagedToolResultRefPath(resolved.relativePath)) {
-        while (isOverTextBudget(text) && ranged.lineCount > 1) {
-          const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
-          ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
-          text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
-          toolResultRefAutoPaged = true;
-        }
-      }
-      if (ranged.lineCount === 1 && isOverTextBudget(text)) {
+      if (overBudget && ranged.lineCount === 1) {
         await recordWriteSnapshot(context, resolved.absolutePath, ranged.content, ranged.mtimeMs,
           { offset: ranged.startLine, limit: 1, fullHash: false });
         return renderCharacterPage(ranged, displayPath, 0);
       }
-      if (isOverTextBudget(text) && input.limit === undefined) {
+      if (overBudget && input.limit === undefined) {
         const firstLine = await readFileInRange(resolved.absolutePath, offset, 1, context.abortSignal);
         if (isOverTextBudget(firstLine.content)) {
           await recordWriteSnapshot(context, resolved.absolutePath, firstLine.content, firstLine.mtimeMs,
@@ -517,14 +511,12 @@ export function createReadFileTool(options: { displayPath?: string } = {}): Pilo
           return renderCharacterPage(firstLine, displayPath, 0);
         }
       }
-      if (isOverTextBudget(text) && input.limit === undefined) {
-        autoPaged = true;
+      if (overBudget && (input.limit === undefined || toolResultRefAutoPaged)) {
+        autoPaged ||= input.limit === undefined;
         text = renderOversizedLinePreview(text, resolved.relativePath, ranged.startLine);
+        overBudget = isOverTextBudget(text);
       }
-      if (isOverTextBudget(text) && toolResultRefAutoPaged) {
-        text = renderOversizedLinePreview(text, resolved.relativePath, ranged.startLine);
-      }
-      ensureTokenBudget(text, resolved.relativePath, ranged.startLine);
+      if (overBudget) throwTextBudgetError(resolved.relativePath, ranged.startLine);
       if (autoPaged && ranged.truncated) {
         text += renderReadMoreNotice(displayPath, ranged.endLine + 1, ranged.lineCount);
       }
@@ -764,16 +756,14 @@ function sliceRenderedText(
   };
 }
 
-function ensureTokenBudget(text: string, filePath: string, suggestedOffset?: number): void {
-  if (isOverTextBudget(text)) {
-    const action = suggestedOffset === undefined
-      ? "Use offset and limit to read a smaller portion."
-      : `Use a smaller limit, for example read_file({ file_path: "${filePath}", offset: ${suggestedOffset}, limit: 500 }).`;
-    throw new PilotDeckToolRuntimeError(
-      "result_too_large",
-      `File content from ${filePath} exceeds the text token budget. ${action}`,
-    );
-  }
+function throwTextBudgetError(filePath: string, suggestedOffset?: number): never {
+  const action = suggestedOffset === undefined
+    ? "Use offset and limit to read a smaller portion."
+    : `Use a smaller limit, for example read_file({ file_path: "${filePath}", offset: ${suggestedOffset}, limit: 500 }).`;
+  throw new PilotDeckToolRuntimeError(
+    "result_too_large",
+    `File content from ${filePath} exceeds the text token budget. ${action}`,
+  );
 }
 
 /**

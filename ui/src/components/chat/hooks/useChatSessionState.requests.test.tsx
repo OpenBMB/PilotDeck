@@ -68,6 +68,34 @@ it('repairs an inactive task cache after its run changed and reuses unchanged ta
   expect(urls('/session-a/messages')).toHaveLength(2);
 });
 
+it.each(['older', 'full'] as const)('clears the pending %s history indicator when switching to a cached task', async kind => {
+  const props = { ...initial, eventDriven: true };
+  const pending = deferred();
+  vi.mocked(authenticatedFetch).mockImplementation(async url => (
+    String(url).includes('/token-usage') ? json({ used: 20 })
+      : json({ messages: [{ id: 'user', kind: 'text', role: 'user', content: 'Question' }],
+        total: 10, hasMore: true, nextCursor: 'before:user' })
+  ));
+  const { result, rerender } = mount(false, props);
+  await waitFor(() => expect(result.current.view.hasMoreMessages).toBe(true));
+  rerender({ ...props, session: sessionB });
+  await waitFor(() => expect(result.current.view.hasMoreMessages).toBe(true));
+  vi.mocked(authenticatedFetch).mockImplementation(async url => String(url).includes('/messages') ? pending.promise : history());
+  act(() => {
+    Object.assign(result.current.view.scrollContainerRef, { current: document.createElement('div') });
+    if (kind === 'older') result.current.view.loadEarlierMessages();
+    else void result.current.view.loadAllMessages();
+  });
+  const loading = () => kind === 'older' ? result.current.view.isLoadingMoreMessages : result.current.view.isLoadingAllMessages;
+  await waitFor(() => expect(loading()).toBe(true));
+  await waitFor(() => expect(urls('/session-b/messages')).toHaveLength(2));
+  rerender(props);
+  await waitFor(() => expect(result.current.view.currentSessionId).toBe(sessionA.id));
+  expect(loading()).toBe(false);
+  await act(async () => { pending.resolve(history()); await pending.promise; });
+  expect(result.current.view.hasMoreMessages).toBe(true);
+});
+
 it('repairs a task on reconnect while retaining the cached messages until recovery finishes', async () => {
   const props = { ...initial, eventDriven: true, historyRevision: 'connection-1' };
   const { result, rerender } = mount(false, props);

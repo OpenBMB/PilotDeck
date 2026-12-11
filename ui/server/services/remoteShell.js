@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { RemoteTerminalStream } from '../../../src/runtime/workspace/RemoteTerminalStream.js';
 import { remoteWorkspaceFor } from '../../../src/runtime/workspace/SshWorkspace.js';
 import { resolveRegisteredProject } from './projectRegistration.js';
 import { resolvePilotHome } from '../utils/pilotPaths.js';
@@ -49,11 +50,13 @@ export async function connectRemoteShell(ws, input) {
   };
   void (async () => {
     const offset = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
-    let out = offset(input.stdoutOffset), error = offset(input.stderrOffset), attempts = 0, resizePending = true;
+    const stdout = new RemoteTerminalStream(offset(input.stdoutOffset));
+    const stderr = new RemoteTerminalStream(offset(input.stderrOffset));
+    let attempts = 0, resizePending = true;
     try {
       while (!closed) {
         try {
-          const result = await workspace.observe(owner, processId, out, error, 1000);
+          const result = await workspace.observe(owner, processId, stdout.readOffset, stderr.readOffset, 1000);
           if (closed) break;
           if (!available || attempts) {
             send('\r\n[SSH reconnected to the same terminal]\r\n');
@@ -62,10 +65,11 @@ export async function connectRemoteShell(ws, input) {
           resizePending = false;
           if (!available || attempts) status('connected');
           available = true; attempts = 0;
-          out = result.stdout.nextOffset; error = result.stderr.nextOffset;
-          if (result.stdout.truncated) send('\r\n[Earlier terminal output has expired]\r\n');
-          send(Buffer.from(result.stdout.data, 'base64').toString('utf8') + Buffer.from(result.stderr.data, 'base64').toString('utf8'), { stdoutOffset: out, stderrOffset: error });
-          if (result.status === 'exited' && !result.stdout.hasMore && !result.stderr.hasMore) {
+          const exited = result.status === 'exited';
+          if (result.stdout.truncated || result.stderr.truncated) send('\r\n[Earlier terminal output has expired]\r\n');
+          const text = stdout.read(result.stdout, exited) + stderr.read(result.stderr, exited);
+          send(text, { stdoutOffset: stdout.displayedOffset, stderrOffset: stderr.displayedOffset });
+          if (exited && !result.stdout.hasMore && !result.stderr.hasMore) {
             available = false; status('exited'); send(`\r\n[Process exited with code ${result.exitCode}]\r\n`); break;
           }
         } catch (failure) {

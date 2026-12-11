@@ -26,6 +26,12 @@ type ContextValue = {
 const Context = createContext<ContextValue | null>(null);
 const EMPTY: ReviewData = { checkpoints: [], sessionChanges: [], operations: [], busy: false };
 export const REVIEW_RESTORED_EVENT = 'pilotdeck:files-restored';
+export type ReviewRestoredDetail = {
+  sessionId: string;
+  mode: RestorePlan['mode'];
+  projectName: string;
+  projectPath: string;
+};
 
 export async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json();
@@ -107,15 +113,23 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
     catch (failure) { if (key === activeKey.current) setError(failure instanceof Error ? failure.message : String(failure)); }
   }, [request, bindingKey]);
   const restore = useCallback(async (paths: string[]) => {
-    if (!plan || restoring) return;
+    if (!plan || !project || !sessionId || restoring) return;
     setRestoring(true); setError(null);
     try {
       await request<RestoreOperation>('restore', { planId: plan.id, paths });
-      setPlan(null); await refresh(); await refreshGit();
-      window.dispatchEvent(new CustomEvent(REVIEW_RESTORED_EVENT, { detail: { sessionId } }));
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); await refresh(); }
-    finally { setRestoring(false); }
-  }, [plan, restoring, request, refresh, refreshGit, sessionId]);
+      window.dispatchEvent(new CustomEvent<ReviewRestoredDetail>(REVIEW_RESTORED_EVENT, {
+        detail: { sessionId, mode: plan.mode, projectName: project.name, projectPath: project.fullPath || project.path || project.name },
+      }));
+      if (bindingKey === activeKey.current) {
+        setPlan(null); await refresh(); await refreshGit();
+      }
+    } catch (failure) {
+      if (bindingKey === activeKey.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+        await refresh();
+      }
+    } finally { setRestoring(false); }
+  }, [plan, project, restoring, request, refresh, refreshGit, sessionId, bindingKey]);
   const value = useMemo<ContextValue>(() => ({ project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, setScope,
     bind, open, close: () => { setPanelOpen(false); setPlan(null); }, refresh, refreshGit, request, preview, undo, plan, setPlan, restore, restoring }),
   [project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, bind, open, refresh, refreshGit, request, preview, undo, plan, restore, restoring]);

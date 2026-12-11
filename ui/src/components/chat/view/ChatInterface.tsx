@@ -41,7 +41,7 @@ import {
 import { useSessionWatch } from '../../../hooks/useSessionWatch';
 import { useWebSocket } from '../../../contexts/WebSocketContext';
 import MessagesPane from './MessagesPane';
-import { REVIEW_RESTORED_EVENT, useChatReview } from '../../chat-review/ChatReviewContext';
+import { REVIEW_RESTORED_EVENT, type ReviewRestoredDetail, useChatReview } from '../../chat-review/ChatReviewContext';
 import Composer from './Composer';
 import QueuedMessagesTray from './QueuedMessagesTray';
 import { buildReconnectStatusMessage, refreshSessionAfterReconnect, shouldRefreshSessionOnReconnect } from '../utils/reconnectRecovery';
@@ -242,15 +242,21 @@ function ChatInterface({
   }, [bindReview, selectedProject, selectedSession?.id, currentSessionId, isLoading, sessionIsReadOnly]);
   useEffect(() => {
     const restored = (event: Event) => {
-      const id = (event as CustomEvent<{ sessionId: string }>).detail?.sessionId;
-      if (!id || id !== (selectedSession?.id ?? currentSessionId) || !selectedProject) return;
+      const detail = (event as CustomEvent<ReviewRestoredDetail>).detail;
+      if (!detail?.sessionId || detail.mode === 'files') return;
+      const { sessionId: id, projectName, projectPath } = detail;
+      if (id !== (selectedSession?.id ?? currentSessionId)) {
+        if (sessionStore.has(id)) void sessionStore.refreshFromServer(id, { afterRestore: true, projectName, projectPath });
+        return;
+      }
+      if (!selectedProject || (projectName && projectName !== selectedProject.name)
+          || (projectPath && projectPath !== (selectedProject.fullPath || selectedProject.path || selectedProject.name))) return;
       resetStreamingState();
-      sessionStore.clearRealtime(id);
       void refreshSessionMessages({ afterRestore: true });
     };
     window.addEventListener(REVIEW_RESTORED_EVENT, restored);
     return () => window.removeEventListener(REVIEW_RESTORED_EVENT, restored);
-  }, [selectedSession?.id, currentSessionId, selectedProject, sessionStore.clearRealtime, refreshSessionMessages, resetStreamingState]);
+  }, [selectedSession?.id, currentSessionId, selectedProject, sessionStore.has, sessionStore.refreshFromServer, refreshSessionMessages, resetStreamingState]);
 
   useEffect(() => {
     const ready = !isLoadingSessionMessages && !sessionLoadError && currentSessionId && currentSessionId === selectedSession?.id && chatMessages.length > 0;
