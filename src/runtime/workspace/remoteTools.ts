@@ -10,7 +10,8 @@ import { classifyBashPermission } from "../../tool/builtin/bash/permissions.js";
 import { createReadFileTool } from "../../tool/builtin/readFile.js";
 import { editNotebookContent } from "../../tool/builtin/editNotebook.js";
 import { extractGlobBaseDirectory, formatGlobResult } from "../../tool/builtin/glob.js";
-import { globPatternToRegExp, expandGlobBraces } from "../../tool/builtin/filesystem/globPattern.js";
+import { globPatternToRegExp } from "../../tool/builtin/filesystem/globPattern.js";
+import { formatTaskOutputText, formatTaskWaitText, type TaskOutputResult, type TaskWaitResult } from "../../tool/builtin/taskTools.js";
 import { SshWorkspace } from "./SshWorkspace.js";
 
 const WORKSPACE_TOOLS = new Set(["read_file", "write_file", "edit_file", "edit_notebook", "glob", "grep", "bash", "terminal", "task_create", "task_list", "task_wait", "task_output", "task_stop"]);
@@ -144,9 +145,10 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             const absolute = posix.isAbsolute(input.pattern);
             const extracted = absolute ? extractGlobBaseDirectory(input.pattern, posix) : undefined;
             const base = pathOf(extracted?.baseDir ?? input.path ?? ".");
-            const patterns = expandGlobBraces(extracted?.relativePattern ?? input.pattern).map(globPatternToRegExp);
+            const patternText = extracted?.relativePattern ?? input.pattern;
+            const pattern = globPatternToRegExp(patternText);
             const result = await workspace.call<{ entries: { path: string }[] }>("fs.scan", { path: base });
-            const matches = result.entries.map(e => e.path).filter(p => patterns.some(pattern => pattern.test(posix.relative(base, p)))).sort();
+            const matches = result.entries.map(e => e.path).filter(p => pattern.test(patternText.includes("/") ? posix.relative(base, p) : posix.basename(p))).sort();
             const files = matches.slice(0, Math.max(0, input.limit ?? 1000)), truncated = files.length < matches.length;
             return { ...output(formatGlobResult(files, matches.length, truncated, input.limit), { files, count: matches.length, truncated }), metadata: { truncated } };
           }
@@ -155,10 +157,10 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             if (input.multiline || input.context || input["-A"] || input["-B"] || input["-C"]) throw new Error("Remote grep does not support multiline/context options yet; use an available remote search command through bash.");
             const query = `${input["-i"] ? "(?i)" : ""}${input.pattern}`;
             const result = await workspace.call<{ entries: { path: string; line: number; text: string }[] }>("fs.search", { path: pathOf(input.path ?? "."), query });
-            const glob = input.glob ? expandGlobBraces(input.glob).map(globPatternToRegExp) : undefined;
+            const glob = input.glob ? globPatternToRegExp(input.glob) : undefined;
             const types: Record<string, string[]> = { js: ["js", "jsx", "mjs", "cjs"], ts: ["ts", "tsx", "mts", "cts"], py: ["py", "pyi"], rust: ["rs"], go: ["go"], json: ["json"], html: ["html", "htm"], css: ["css"], md: ["md", "mdx"], sh: ["sh", "bash", "zsh"] };
             if (input.type && !types[input.type]) throw new Error("Unsupported remote file type filter; use glob instead.");
-            const entries = result.entries.filter(e => (!glob || glob.some(p => p.test(e.path) || (!input.glob.includes("/") && p.test(posix.basename(e.path))))) && (!input.type || types[input.type].includes(e.path.split(".").at(-1)!)));
+            const entries = result.entries.filter(e => (!glob || glob.test(e.path) || (!input.glob.includes("/") && glob.test(posix.basename(e.path)))) && (!input.type || types[input.type].includes(e.path.split(".").at(-1)!)));
             const mode = input.output_mode ?? "files_with_matches";
             const counts = new Map<string, number>(); for (const e of entries) counts.set(e.path, (counts.get(e.path) ?? 0) + 1);
             const lines = mode === "files_with_matches" ? [...counts.keys()] : mode === "count" ? [...counts].map(([path, count]) => `${path}:${count}`) : entries.map(e => `${e.path}:${input["-n"] === false ? "" : `${e.line}:`}${e.text}`);
@@ -194,20 +196,41 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             const started = Date.now(), waiting = original.name === "task_wait";
             const timeout = input.timeoutMs ?? 600_000;
             if (waiting && (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > 600_000)) throw new PilotDeckToolRuntimeError("invalid_tool_input", "timeoutMs must be between 0 and 600000.");
-            let result = await processRead(owner, input.taskId, 0, input.offset);
-            let content = Buffer.from(result.text), truncated = result.stdout.truncated || result.stderr.truncated;
+            const offset = input.offset ?? 0;
+            if (!Number.isSafeInteger(offset) || offset < 0) throw new PilotDeckToolRuntimeError("invalid_tool_input", "offset must be a non-negative integer.");
+            if (input.maxBytes !== undefined && (!Number.isSafeInteger(input.maxBytes) || input.maxBytes < 1)) throw new PilotDeckToolRuntimeError("invalid_tool_input", "maxBytes must be a positive integer.");
             const maxBytes = Math.max(1, Math.min(200_000, input.maxBytes ?? 200_000));
-            while ((waiting && result.status === "running" && Date.now() - started < timeout) || (result.status === "exited" && (result.stdout.hasMore || result.stderr.hasMore) && content.length < maxBytes)) {
+            const read = async (nextOffset: number, budget: number, waitMs = 0) => {
               if (context.abortSignal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Remote task wait cancelled.");
-              result = await processRead(owner, input.taskId, Math.max(0, Math.min(1000, timeout - (Date.now() - started))));
-              content = Buffer.concat([content, Buffer.from(result.text)]);
-              truncated ||= result.stdout.truncated || result.stderr.truncated || content.length > maxBytes;
-              content = content.subarray(0, maxBytes);
+              try { return await workspace.observeOutput(owner, input.taskId, nextOffset, budget, waitMs, waiting); }
+              catch (error) { if (String(error).includes("PROCESS_GONE:")) await settle(input.taskId); throw error; }
+            };
+            // Waiting observes status without consuming output. Read the requested
+            // slice afterwards, just like the local task runtime, so a small page
+            // never advances past bytes that were not delivered to the caller.
+            let result = await read(offset, 0);
+            while (waiting && result.status === "running" && Date.now() - started < timeout) {
+              result = await read(offset, 0, Math.max(0, Math.min(1000, timeout - (Date.now() - started))));
             }
+            if (result.status === "exited") await settle(input.taskId);
+            let nextOffset = offset, bytes = 0, truncated = false;
+            const chunks: Buffer[] = [];
+            do {
+              result = await read(nextOffset, maxBytes - bytes);
+              const chunk = Buffer.from(result.output.data, "base64");
+              chunks.push(chunk); bytes += chunk.length;
+              nextOffset = result.output.nextOffset;
+              truncated ||= result.output.truncated;
+            } while (result.output.hasMore && bytes < maxBytes);
+            if (result.status === "exited") await settle(input.taskId);
             if (context.abortSignal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Remote task wait cancelled.");
-            truncated ||= content.length > maxBytes || result.stdout.hasMore || result.stderr.hasMore;
-            const text = content.subarray(0, maxBytes).toString("utf8");
-            return output(text || `Task ${result.status}`, { taskId: input.taskId, status: result.status === "exited" ? (result.exitCode === 0 ? "completed" : "failed") : "running", content: text, exitCode: result.exitCode, nextOffset: result.stdout.nextOffset, truncated, ...(waiting ? { waitedMs: Date.now() - started, timedOut: result.status === "running" } : {}) });
+            const text = Buffer.concat(chunks).toString("utf8");
+            const data: TaskOutputResult = { taskId: input.taskId, status: result.status === "exited" ? (result.exitCode === 0 ? "completed" : "failed") : "running", content: text, exitCode: result.exitCode, nextOffset, totalBytes: result.output.totalBytes, truncated };
+            if (waiting) {
+              const waited: TaskWaitResult = { ...data, waitedMs: Date.now() - started, timedOut: result.status === "running" };
+              return output(formatTaskWaitText(waited, offset), waited);
+            }
+            return output(formatTaskOutputText(data, offset), data);
           }
           case "terminal": case "task_create": {
             const terminal = original.name === "terminal";

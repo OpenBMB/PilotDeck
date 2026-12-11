@@ -4,7 +4,7 @@ import { access, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { connectionTransportKey, readConnection, readRemoteProject, validateConnection } from "./registry.js";
-import type { ProcessObservation, RemoteConnectionProfile, WorkspaceEntry, WorkspaceFile, WorkspaceProvider } from "./types.js";
+import type { ProcessObservation, ProcessOutputObservation, RemoteConnectionProfile, WorkspaceEntry, WorkspaceFile, WorkspaceProvider } from "./types.js";
 
 type Hello = { protocol: number; epoch: string; platform: string; arch: string; home: string; capabilities: string[] };
 type Pending = { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
@@ -168,6 +168,9 @@ export class SshWorkspace implements WorkspaceProvider {
   stat(path: string): Promise<Omit<WorkspaceEntry, "name">> { return this.call("fs.stat", { path }); }
   async spawn(owner: string, command: string, pty = false, timeoutMs?: number) { return this.call<{ processId: string }>("process.spawn", { owner, command, pty, timeoutMs }); }
   observe(owner: string, processId: string, stdoutOffset = 0, stderrOffset = 0, waitMs = 1000) { return this.call<ProcessObservation>("process.read", { owner, processId, stdoutOffset, stderrOffset, waitMs }); }
+  observeOutput(owner: string, processId: string, offset: number, maxBytes: number, waitMs = 0, waitForExit = false) {
+    return this.call<ProcessOutputObservation>("process.output", { owner, processId, offset, maxBytes, waitMs, waitForExit });
+  }
   close(owner: string, processId: string) { return this.call("process.close", { owner, processId }); }
   async run(owner: string, command: string, options: { timeoutMs?: number; signal?: AbortSignal; onSpawn?: (processId: string) => void } = {}) {
     if (options.signal?.aborted) throw new Error("Command cancelled before dispatch.");

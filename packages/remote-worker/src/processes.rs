@@ -26,19 +26,21 @@ impl Output {
             self.start += drop as u64;
         }
     }
-    fn read(&self, offset: u64) -> Value {
+    fn read(&self, offset: u64, max_bytes: usize) -> Value {
         let actual = offset
             .max(self.start)
             .min(self.start + self.data.len() as u64);
         let from = (actual - self.start) as usize;
-        let end = (from + 32 * 1024).min(self.data.len());
+        let end = (from + max_bytes.min(32 * 1024)).min(self.data.len());
         json!({"data": STANDARD.encode(&self.data[from..end]), "nextOffset": self.start + end as u64,
+            "totalBytes": self.start + self.data.len() as u64,
             "truncated": offset < self.start, "hasMore": end < self.data.len()})
     }
 }
 struct State {
     stdout: Output,
     stderr: Output,
+    combined: Option<Output>,
     exit: Option<i32>,
     closing: bool,
     touched: Instant,
@@ -131,7 +133,30 @@ impl Processes {
                     )
                     .unwrap();
                 Ok(
-                    json!({"processId": id, "stdout": state.stdout.read(out), "stderr": state.stderr.read(error),
+                    json!({"processId": id, "stdout": state.stdout.read(out, 32 * 1024), "stderr": state.stderr.read(error, 32 * 1024),
+                    "exitCode": state.exit, "status": if state.exit.is_some() {"exited"} else {"running"}}),
+                )
+            }
+            "process.output" => {
+                let offset = p["offset"].as_u64().unwrap_or(0);
+                let max_bytes = p["maxBytes"].as_u64().unwrap_or(32 * 1024).min(32 * 1024) as usize;
+                let wait_for_exit = p["waitForExit"].as_bool().unwrap_or(false);
+                let (state, _) = record
+                    .changed
+                    .wait_timeout_while(
+                        record.state.lock().unwrap(),
+                        Duration::from_millis(p["waitMs"].as_u64().unwrap_or(0).min(30_000)),
+                        |s| {
+                            let output = s.combined.as_ref().unwrap_or(&s.stdout);
+                            s.exit.is_none()
+                                && (wait_for_exit
+                                    || output.start + output.data.len() as u64 <= offset)
+                        },
+                    )
+                    .unwrap();
+                let output = state.combined.as_ref().unwrap_or(&state.stdout);
+                Ok(
+                    json!({"processId": id, "output": output.read(offset, max_bytes),
                     "exitCode": state.exit, "status": if state.exit.is_some() {"exited"} else {"running"}}),
                 )
             }
@@ -253,6 +278,7 @@ impl Processes {
                 state: Mutex::new(State {
                     stdout: Output::default(),
                     stderr: Output::default(),
+                    combined: None,
                     exit: None,
                     closing: false,
                     touched: Instant::now(),
@@ -299,6 +325,7 @@ impl Processes {
                 state: Mutex::new(State {
                     stdout: Output::default(),
                     stderr: Output::default(),
+                    combined: Some(Output::default()),
                     exit: None,
                     closing: false,
                     touched: Instant::now(),
@@ -402,6 +429,11 @@ fn pump(
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let mut state = record.state.lock().unwrap();
+                    // A single append order gives task output one replayable byte
+                    // cursor even when stdout and stderr arrive independently.
+                    if let Some(output) = state.combined.as_mut() {
+                        output.append(&buffer[..n]);
+                    }
                     if stderr {
                         state.stderr.append(&buffer[..n]);
                     } else {

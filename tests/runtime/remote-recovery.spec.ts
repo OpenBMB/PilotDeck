@@ -91,7 +91,7 @@ test('foreground bash keeps its checkpoint lease across lost observations until 
   assert.equal(releases, 1); assert.equal(dispose.activeCount(), 0); assert.equal(starts, 1);
 });
 
-test('task_wait waits through output and 30-second RPC windows, and supports deadline and cancellation', async t => {
+test('task_wait waits through output and bounded RPC windows, and supports deadline and cancellation', async t => {
   const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
   const workspace = new SshWorkspace(connection, '/srv/synthetic');
   const registry = createBuiltinRegistry({ agent: false });
@@ -99,11 +99,14 @@ test('task_wait waits through output and 30-second RPC windows, and supports dea
   const dispose = bindRemoteTools(registry, workspace, '/synthetic');
   t.after(() => { dispose(); connection.dispose(); });
   let calls = 0, status = 'running';
-  workspace.observe = async (_owner, _id, offset, _err, wait) => {
+  workspace.observeOutput = async (_owner, _id, offset, maxBytes, wait) => {
     calls++;
     if (calls > 1) { await delay(Math.min(wait ?? 0, 60)); if (calls === 3) status = 'exited'; }
-    return { status, exitCode: status === 'exited' ? 0 : null,
-      stdout: { data: Buffer.from(calls === 1 ? 'start' : calls === 3 ? 'finished' : '').toString('base64'), nextOffset: (offset ?? 0) + (calls === 1 ? 5 : calls === 3 ? 8 : 0) }, stderr: { data: '', nextOffset: 0 } } as any;
+    const bytes = Buffer.from(status === 'exited' ? 'startfinished' : 'start');
+    const end = Math.min(offset + maxBytes, bytes.length);
+    return { processId: _id, status, exitCode: status === 'exited' ? 0 : null,
+      output: { data: bytes.subarray(offset, end).toString('base64'), nextOffset: end, totalBytes: bytes.length,
+        hasMore: end < bytes.length, truncated: false } } as any;
   };
   const invoke = (input: unknown, signal?: AbortSignal) => registry.get('task_wait')!.execute(input, { sessionId: 'synthetic', abortSignal: signal } as any);
   const completed = (await invoke({ taskId: 'job', timeoutMs: 50_000 })).data as any;

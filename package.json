@@ -43,6 +43,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.0.0",
+    "@types/picomatch": "^4.0.3",
     "@types/ws": "^8.18.1",
     "ink-testing-library": "^4.0.0",
     "tsx": "^4.21.0",
@@ -66,6 +67,7 @@
     "mupdf": "^1.27.0",
     "node-pty": "^1.1.0-beta34",
     "parse5": "^8.0.1",
+    "picomatch": "4.0.4",
     "react": "^19.2.6",
     "sharp": "^0.34.5",
     "slice-ansi": "^9.0.0",

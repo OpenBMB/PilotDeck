@@ -9,6 +9,9 @@ export type ProcessObservation = {
   stdout: { data: string; nextOffset: number; truncated: boolean; hasMore: boolean };
   stderr: { data: string; nextOffset: number; truncated: boolean; hasMore: boolean };
 };
+export type ProcessOutputObservation = Pick<ProcessObservation, "processId" | "status" | "exitCode"> & {
+  output: { data: string; nextOffset: number; totalBytes: number; truncated: boolean; hasMore: boolean };
+};
 export interface WorkspaceProvider {
   readonly location: WorkspaceLocation;
   list(path?: string): Promise<WorkspaceEntry[]>;

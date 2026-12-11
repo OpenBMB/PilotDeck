@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { bindRemoteTools } from '../../src/runtime/workspace/remoteTools.js';
 import { SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 import { createBuiltinRegistry } from '../../src/tool/registry/createBuiltinRegistry.js';
+import { createGlobTool } from '../../src/tool/builtin/glob.js';
 import { createAgentProjectSessionStorage } from '../../src/session/storage/ProjectSessionStorage.js';
 import { writeRecoveryTranscript } from '../../src/session/transcript/RecoveryTranscript.js';
 import type { PilotDeckToolExecutionOutput, PilotDeckToolRuntimeContext } from '../../src/tool/protocol/types.js';
@@ -157,4 +158,37 @@ test('remote bash propagates nonzero exits and diagnostics as tool failures', as
     assert.equal(error.code, 'tool_execution_failed'); assert.equal(error.details.exitCode, 7);
     assert.equal(error.details.stdout, 'partial output'); assert.equal(error.details.stderr, 'failure details'); return true;
   });
+});
+
+test('remote glob character classes, escapes, braces and recursive patterns match local glob results', async t => {
+  const f = await fixture(t);
+  const files = ['src/a.ts', 'src/b.ts', 'src/Z.ts', 'src/3.ts', 'src/-.ts', 'src/[a].ts', 'src/.hidden.ts',
+    'src/file0.ts', 'src/file9.ts', 'src/filex.ts', 'src/nested/a.ts', 'src/nested/b.js', 'docs/a.ts'];
+  const localRoot = join(f.home, 'local');
+  for (const path of files) {
+    const target = join(localRoot, path); await mkdir(dirname(target), { recursive: true }); await writeFile(target, 'fixture');
+  }
+  f.workspace.call = async (_method, params) => ({ entries: files.filter(path => params?.path === '.' || path.startsWith(`${params?.path}/`)).map(path => ({ path })) }) as any;
+  const local = createGlobTool();
+  const localContext = { ...f.context, cwd: localRoot, projectKey: localRoot, permissionContext: { ...f.context.permissionContext, cwd: localRoot } };
+  const cases = [
+    { pattern: 'src/[a-z].ts' }, { pattern: 'src/[ab].ts' }, { pattern: 'src/[!a].ts' }, { pattern: 'src/[^a].ts' },
+    { pattern: 'src/file[0-9].ts' }, { pattern: 'src/[-ab].ts' }, { pattern: 'src/[[]a].ts' },
+    { pattern: 'src/**/[a-z].{ts,js}' }, { pattern: '*.ts' },
+    { path: 'src', pattern: '[a-z].ts' }, { pattern: 'src/*.{ts,js}' },
+  ];
+  for (const input of cases) {
+    const expected = (await local.execute(input, localContext)).data as any;
+    const actual = (await f.invoke('glob', input)).data as any;
+    assert.deepEqual(actual.files, expected.files.sort(), JSON.stringify(input));
+  }
+  const absolute = (await local.execute({ pattern: join(localRoot, 'src/[a-z].ts') }, localContext)).data as any;
+  assert.deepEqual(((await f.invoke('glob', { pattern: '/srv/synthetic/src/[a-z].ts' })).data as any).files, absolute.files.sort());
+  assert.deepEqual(((await f.invoke('glob', { pattern: 'src/\\[a\\].ts' })).data as any).files, ['src/[a].ts'], 'remote escapes always use Linux semantics');
+  await assert.rejects(f.invoke('glob', { pattern: 'src/[z-a].ts' }));
+
+  f.workspace.call = async () => ({ entries: files.map(path => ({ path, line: 1, text: 'fixture' })) }) as any;
+  const filtered = await f.invoke('grep', { pattern: 'fixture', glob: 'src/[a-z].ts' });
+  assert.match(text(filtered), /src\/a\.ts/); assert.match(text(filtered), /src\/b\.ts/);
+  assert.doesNotMatch(text(filtered), /file0|nested|docs|src\/Z/);
 });

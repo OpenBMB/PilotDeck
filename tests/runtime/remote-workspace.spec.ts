@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { connectionFor, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 import { saveConnection, registerRemoteProject, readRemoteProject } from '../../src/runtime/workspace/registry.js';
 import { prepareRemoteAttachments } from '../../src/runtime/workspace/remoteAttachments.js';
-import { createTaskCreateTool, createTaskWaitTool } from '../../src/tool/builtin/taskTools.js';
+import { createTaskCreateTool, createTaskOutputTool, createTaskWaitTool } from '../../src/tool/builtin/taskTools.js';
 import { bindRemoteTools } from '../../src/runtime/workspace/remoteTools.js';
 import { createBuiltinRegistry } from '../../src/tool/registry/createBuiltinRegistry.js';
 import { PersistentTerminalRuntime } from '../../src/runtime/terminal/PersistentTerminalRuntime.js';
@@ -67,7 +67,7 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   assert.equal(changed.changed, true);
 
   const registry = createBuiltinRegistry({ agent: false, webSearch: false, webFetch: false }); registry.register(createTerminalTool(new PersistentTerminalRuntime()));
-  registry.register(createTaskCreateTool()); registry.register(createTaskWaitTool());
+  registry.register(createTaskCreateTool()); registry.register(createTaskWaitTool()); registry.register(createTaskOutputTool());
   const dispose = bindRemoteTools(registry, workspace, projectKey);
   const history = new WorkspaceCheckpoints(projectKey, home), store = await getCheckpointStore(projectKey, home);
   t.after(async () => {
@@ -139,6 +139,46 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   const task = (await invoke('task_create', { command: 'printf start; sleep 0.2; printf finished' })).data as any;
   const waited = (await invoke('task_wait', { taskId: task.taskId, timeoutMs: 5000 })).data as any;
   assert.equal(waited.status, 'completed'); assert.equal(waited.content, 'startfinished');
+  const pagedTask = (await invoke('task_create', { command: 'printf ABCD; sleep 0.2; printf EFGHIJ' })).data as any;
+  const firstResult = await invoke('task_wait', { taskId: pagedTask.taskId, timeoutMs: 5000, maxBytes: 4 });
+  const firstPage = firstResult.data as any;
+  assert.equal(firstPage.content, 'ABCD'); assert.equal(firstPage.nextOffset, 4); assert.equal(firstPage.totalBytes, 10);
+  assert.equal(firstPage.truncated, false, 'a bounded page does not mean the retained output was lost');
+  assert.match((firstResult.content[0] as any).text, /nextOffset=4 totalBytes=10/);
+  const page = async (taskId: string, offset?: number, maxBytes = 4) => (await invoke('task_output', { taskId, offset, maxBytes })).data as any;
+  assert.deepEqual(await page(pagedTask.taskId, 0), await page(pagedTask.taskId), 'omitted offsets start at zero, including after task_wait');
+  const secondPage = await page(pagedTask.taskId, firstPage.nextOffset);
+  assert.equal(secondPage.content, 'EFGH'); assert.equal(secondPage.nextOffset, 8);
+  const lastPage = await page(pagedTask.taskId, secondPage.nextOffset);
+  assert.equal(lastPage.content, 'IJ'); assert.equal(lastPage.nextOffset, 10);
+  assert.equal((await page(pagedTask.taskId, lastPage.nextOffset)).content, '');
+  assert.equal((await page(pagedTask.taskId, 4)).content, 'EFGH', 'explicit offsets can replay a page');
+  await assert.rejects(workspace.observeOutput('another-owner', pagedTask.taskId, 0, 4), /belong/);
+
+  const mixedTask = (await invoke('task_create', { command: 'printf stdout; printf stderr >&2; printf tail' })).data as any;
+  const mixed = (await invoke('task_wait', { taskId: mixedTask.taskId, timeoutMs: 5000 })).data as any;
+  assert.equal(mixed.totalBytes, 16); assert.ok(mixed.content.includes('stdout')); assert.ok(mixed.content.includes('stderr'));
+  let combined = '', mixedOffset = 0;
+  while (mixedOffset < mixed.totalBytes) {
+    const chunk = await page(mixedTask.taskId, mixedOffset, 3);
+    combined += chunk.content; assert.ok(chunk.nextOffset > mixedOffset); mixedOffset = chunk.nextOffset;
+  }
+  assert.equal(combined, mixed.content, 'one cursor replays both streams without duplication or omission');
+  const stderrTask = (await invoke('task_create', { command: 'printf diagnostic >&2; exit 7' })).data as any;
+  const stderrPage = (await invoke('task_wait', { taskId: stderrTask.taskId, maxBytes: 3 })).data as any;
+  assert.equal(stderrPage.status, 'failed'); assert.equal(stderrPage.content, 'dia'); assert.equal(stderrPage.nextOffset, 3);
+  assert.equal((await page(stderrTask.taskId, 3, 100)).content, 'gnostic');
+
+  const largeTask = (await invoke('task_create', { command: "head -c 70000 /dev/zero | tr '\\0' x" })).data as any;
+  const largePage = (await invoke('task_wait', { taskId: largeTask.taskId, maxBytes: 40000 })).data as any;
+  assert.equal(largePage.content, 'x'.repeat(40000)); assert.equal(largePage.nextOffset, 40000); assert.equal(largePage.totalBytes, 70000);
+  assert.equal((await page(largeTask.taskId, largePage.nextOffset, 40000)).content, 'x'.repeat(30000), 'pages spanning RPC chunks preserve the remainder');
+  const evictedTask = (await invoke('task_create', { command: "head -c 300000 /dev/zero | tr '\\0' y" })).data as any;
+  const evicted = (await invoke('task_wait', { taskId: evictedTask.taskId, maxBytes: 4 })).data as any;
+  assert.equal(evicted.totalBytes, 300000); assert.equal(evicted.truncated, true);
+  assert.equal(evicted.nextOffset, 300000 - 256 * 1024 + 4); assert.equal(evicted.content, 'yyyy');
+  const retained = await page(evictedTask.taskId, evicted.nextOffset);
+  assert.equal(retained.truncated, false); assert.equal(retained.nextOffset, evicted.nextOffset + 4);
   await assert.rejects(invoke('bash', { command: 'printf diagnostic >&2; exit 7' }), (error: any) => error.code === 'tool_execution_failed' && error.details.exitCode === 7);
   await history.beginTurn('session', 'finite', []);
   const started = await invoke('terminal', { command: "sleep 0.1; printf terminal > final.txt", lifecycle: 'finite', wait_ms: 0 });
