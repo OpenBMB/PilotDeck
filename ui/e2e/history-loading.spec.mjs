@@ -96,6 +96,49 @@ test('reentering paginated versioned history never appends old replies without t
     .toEqual(messages.slice(-200).map(message => message.content));
 });
 
+test('rapid session revisits retain the streaming tail while old and current history responses arrive', async ({ page }) => {
+  const pending = [];
+  await page.route('**/api/sessions/*/messages*', route => {
+    if (new URL(route.request().url()).pathname.endsWith('/a/messages')) pending.push(route);
+    else return route.fulfill({ json: { messages: [], hasMore: false } });
+  });
+  const user = { ...base, id: 'local_question', runId: 'active', kind: 'text', role: 'user', content: 'Current question' };
+  const live = { ...base, id: 'draft', runId: 'active', kind: 'stream_delta', content: 'Current reply',
+    timeline: { version: 1, turnId: 'active', id: 'reply', order: 0, revision: 1, offset: 0 } };
+
+  await page.goto('/e2e/fixtures/history-loading.html');
+  await expect.poll(() => pending.length).toBe(1);
+  await page.evaluate(() => window.historyFixture.setSession(1));
+  await expect.poll(() => page.evaluate(() => window.historyFixture.chat.currentSessionId)).toBe('b');
+  await page.evaluate(({ user, live }) => {
+    const { store, setWorking, setSession } = window.historyFixture;
+    store.appendRealtime('a', user);
+    store.applyTimelineMessage('a', live);
+    setWorking(true);
+    setSession(0);
+  }, { user, live });
+  await expect.poll(() => pending.length).toBe(2);
+  const staleResponse = page.waitForResponse(response => response.url() === pending[0].request().url());
+  await pending[0].fulfill({ json: { messages: [{ ...user, id: 'old', runId: 'old', content: 'Superseded question' }] } });
+  await (await staleResponse).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await page.evaluate(() => window.historyFixture.store.getMessages('a').map(row => row.content)))
+    .toEqual(['Current question', 'Current reply']);
+
+  // A synthetic initial input is omitted by the history reader. The remaining
+  // assistant block retains its canonical position before the running turn.
+  const historical = { ...base, id: 'old-answer', runId: 'early', kind: 'text', role: 'assistant', content: 'Earlier reply',
+    timeline: { version: 1, turnId: 'early', id: 'reply', order: 0, revision: 2 }, isFinal: true };
+  await pending[1].fulfill({ json: { messages: [historical, { ...user, id: 'persisted-question' }], hasMore: false } });
+  await expect(page.getByText('Current reply', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-message-key]').filter({ hasText: /Earlier reply|Current question|Current reply/ }))
+    .toHaveText([/Earlier reply/, /Current question/, /Current reply/]);
+  await page.evaluate(live => window.historyFixture.store.applyTimelineMessage('a', { ...live,
+    content: ' continues', timeline: { ...live.timeline, offset: live.content.length, revision: 2 } }), live);
+  await expect(page.getByText('Current reply continues', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-message-key]').last()).toContainText('Current reply continues');
+});
+
 test('reentry preserves an older reading anchor while refreshing newly appended turns', async ({ page }) => {
   const messages = history(220);
   const server = await serve(page, messages);

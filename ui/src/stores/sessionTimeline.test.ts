@@ -98,6 +98,11 @@ describe('versioned session timeline', () => {
       .toEqual(['question', 'same', 'same']);
   });
 
+  it('omits unprojected protocol blocks even when no timeline rows are visible', () => {
+    const user: NormalizedMessage = { ...frame('user', 0, 0, 'Question'), timeline: undefined, kind: 'text', role: 'user' };
+    expect(mergeTimeline([user, frame('hidden', 0, 1, 'Child detail')], [])).toEqual([user]);
+  });
+
   it('keeps child and parent identities and lifecycle separate', () => {
     const state = new SessionTimeline();
     state.apply(frame('a', 0, 1, 'parent', 0));

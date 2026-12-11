@@ -207,6 +207,21 @@ describe('useSessionStore server request ordering', () => {
     expect(slot?.lastError).toBeNull();
   });
 
+  it('keeps the current history error when an earlier successful refresh arrives late', async () => {
+    const oldRefresh = deferred<TestResponse>();
+    mocks.authenticatedFetch.mockReturnValueOnce(oldRefresh.promise).mockResolvedValueOnce(response({}, false, 401));
+    mocks.readAgentStatusErrorFromResponse.mockResolvedValueOnce({ message: 'Current request unauthorized' });
+    const { result } = renderHook(useSessionStore);
+    const refresh = result.current.refreshFromServer('session-1');
+    await act(async () => { await result.current.fetchFromServer('session-1'); });
+    await act(async () => {
+      oldRefresh.resolve(response({ messages: [serverMessage('early', 'Earlier history')] }));
+      await refresh;
+    });
+    expect(result.current.getMessages('session-1')).toEqual([]);
+    expect(result.current.getSessionSlot('session-1')).toMatchObject({ status: 'error', lastError: 'Current request unauthorized' });
+  });
+
   it('does not let an empty commit-race refresh supersede an initial load', async () => {
     const initial = deferred<TestResponse>();
     const refresh = deferred<TestResponse>();
