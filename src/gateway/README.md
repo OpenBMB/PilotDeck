@@ -16,4 +16,6 @@ Settings requests `python_runtime_status` with `{ initialize: false }` to read m
 
 Config and extension reloads use the same retirement boundary. A project-scoped reload leaves other projects untouched; active turns retain their runtime until their session, turn and background-task leases finish. Per-session MCP connections close on session eviction, while shared connections close after the retired project runtime loses its owners. Gateway shutdown has a separate force-cleanup path.
 
+Each session generation also owns a [persistent terminal runtime](../runtime/terminal/README.md). PTYs survive model turns, remain isolated by agent session ID, and contribute to active-work counts. Eviction/recreation closes that generation's terminals; shutdown closes all remaining terminal runtimes. Registry cloning for per-session MCP tools preserves the terminal tool and its owner.
+
 Tests: [tests/gateway](../../tests/gateway). See the [test guide](../../docs/testing.md) for runner selection.

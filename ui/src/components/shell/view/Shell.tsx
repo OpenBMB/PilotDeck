@@ -49,6 +49,7 @@ export default function Shell({
   const onOutputRef = useRef<(() => void) | null>(null);
 
   const {
+    remoteState,
     terminalContainerRef,
     terminalRef,
     wsRef,
@@ -249,12 +250,13 @@ export default function Shell({
   return (
     <div className="flex h-full w-full flex-col bg-gray-900">
       <ShellHeader
+        remoteStatus={selectedProject?.location?.kind === 'ssh' && remoteState ? t(`common:remoteWorkspace.${remoteState}`) : undefined}
         isConnected={isConnected}
         isInitialized={isInitialized}
         isRestarting={isRestarting}
         hasSession={Boolean(selectedSession)}
         sessionDisplayNameShort={sessionDisplayNameShort}
-        onDisconnect={disconnectFromShell}
+        onDisconnect={() => disconnectFromShell(true)}
         onRestart={handleRestartShell}
         statusNewSessionText={t('shell.status.newSession')}
         statusInitializingText={t('shell.status.initializing')}

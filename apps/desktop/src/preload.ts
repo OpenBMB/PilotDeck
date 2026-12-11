@@ -76,6 +76,7 @@ contextBridge.exposeInMainWorld("pilotdeckDesktop", {
   retryRuntime: () => ipcRenderer.invoke("pilotdeck:retry-runtime"),
   openRuntimeLog: () => ipcRenderer.invoke("pilotdeck:open-runtime-log"),
   pickFolder: () => ipcRenderer.invoke("pilotdeck:pick-folder"),
+  pickSshIdentity: () => ipcRenderer.invoke('pilotdeck:pick-ssh-identity') as Promise<string | null>,
   openDirectory: (directory: string) => ipcRenderer.invoke('pilotdeck:open-directory', directory) as Promise<boolean>,
   pickFiles: (request: FilePickerRequest) => ipcRenderer.invoke('pilotdeck:pick-files', request) as Promise<FilePickerResult>,
 });

@@ -1,3 +1,5 @@
+import { prepareRemoteAttachments } from "../../runtime/workspace/remoteAttachments.js";
+import type { SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
 import type { CronReminder, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
 import { readCronMessageHistory } from "../../cron/runtime/CronMessageHistory.js";
 import { ActiveTimeline } from "../stream/ActiveTimeline.js";
@@ -126,6 +128,7 @@ const DEFAULT_REPLACEMENT_TRANSACTION_TIMEOUT_MS = 60_000;
 const DEFAULT_ABORT_TURN_TIMEOUT_MS = 30_000;
 
 export type InProcessGatewayOptions = {
+  resolveRemoteWorkspace?: (projectKey: string) => SshWorkspace | undefined;
   manageCheckpoints?: (input: import("../../session/checkpoints/WorkspaceCheckpoints.js").CheckpointRequest) => Promise<unknown>;
   /** Absolute command used by the model to install bundled FunASR assets. */
   funasrInstallCommand?: string;
@@ -634,7 +637,9 @@ export class InProcessGateway implements Gateway {
           ? await this.resolveUploadedAttachments(input)
           : [];
         if (cancelled) return;
-        const attachments = [...(input.attachments ?? []), ...uploaded];
+        const combined = [...(input.attachments ?? []), ...uploaded];
+        const remote = input.projectKey ? this.options.resolveRemoteWorkspace?.(input.projectKey) : undefined;
+        const attachments = remote ? await prepareRemoteAttachments(remote, combined, new Set(uploaded.flatMap(a => a.path ? [a.path] : []))) : combined;
         const allowedReadFiles = await collectRegisteredAttachmentReadFiles(attachments);
         const agentInput = await buildAgentInputWithAttachments(
           input.message,
@@ -844,7 +849,9 @@ export class InProcessGateway implements Gateway {
     const uploaded = input.uploadedAttachments?.length
       ? await this.resolveUploadedAttachments(input)
       : [];
-    const attachments = [...(input.attachments ?? []), ...uploaded];
+    const combined = [...(input.attachments ?? []), ...uploaded];
+        const remote = input.projectKey ? this.options.resolveRemoteWorkspace?.(input.projectKey) : undefined;
+        const attachments = remote ? await prepareRemoteAttachments(remote, combined, new Set(uploaded.flatMap(a => a.path ? [a.path] : []))) : combined;
     const allowedReadFiles = await collectRegisteredAttachmentReadFiles(attachments);
     const agentInput = await buildAgentInputWithAttachments(
       input.message,
@@ -981,7 +988,7 @@ export class InProcessGateway implements Gateway {
     if (!registered) {
       throw new DialogGatewayError("PROJECT_NOT_FOUND", `Unknown projectKey: ${input.projectKey}`);
     }
-    return listProjectFiles({ ...input, projectKey: registered.projectKey });
+    return listProjectFiles({ ...input, projectKey: registered.projectKey }, this.options.resolveRemoteWorkspace?.(registered.projectKey));
   }
 
   async commandsList(input: CommandsListInput): Promise<CommandsListResult> {

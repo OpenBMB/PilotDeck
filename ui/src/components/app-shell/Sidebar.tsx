@@ -155,6 +155,7 @@ export type SidebarProps = {
   waitingSessions?: Map<string, 'question' | 'approval'>;
   unreadSessionIds?: Set<string>;
   onSelectProject: (project: Project) => void;
+  onBrowseRemoteFiles?: (project: Project, session?: ProjectSession) => void;
   onSelectSession: (project: Project, sessionId: string) => void;
   onStartNewSession: (project: Project) => void;
   onStartHomeNewConversation?: () => void;
@@ -224,6 +225,7 @@ export default function Sidebar({
   waitingSessions,
   unreadSessionIds,
   onSelectProject,
+  onBrowseRemoteFiles,
   onSelectSession,
   onStartNewSession,
   onStartHomeNewConversation,
@@ -638,11 +640,16 @@ export default function Sidebar({
     }
   }, [contextMenu, requestDeleteProject, requestDeleteSession]);
 
+  const remoteContext = contextMenu?.project.location?.kind === 'ssh';
   const contextDirectory = contextMenu
     ? workingDirectory(contextMenu.project, contextMenu.kind === 'session' ? contextMenu.session : undefined)
     : undefined;
   const handleContextOpenDirectory = async () => {
     setContextMenu(null);
+    if (remoteContext && contextMenu) {
+      onBrowseRemoteFiles?.(contextMenu.project, contextMenu.kind === 'session' ? contextMenu.session : undefined);
+      return;
+    }
     if (!contextDirectory || !desktopOpenDirectory) return;
     try {
       if (await desktopOpenDirectory(contextDirectory)) return;
@@ -951,7 +958,7 @@ export default function Sidebar({
         <button
           key={project.name}
           type="button"
-          title={label as string}
+          title={`${label}${project.executionHost ? ` @ ${project.executionHost}` : ''}\n${project.remoteLabel || project.fullPath}`}
           onClick={() => {
             onSelectProject(project);
             navToProject(project.name);
@@ -998,6 +1005,7 @@ export default function Sidebar({
               onClick={() => handleProjectClick(project)}
               aria-expanded={isExpanded}
               className="project-expand-button"
+              title={`${label}${project.executionHost ? ` @ ${project.executionHost}` : ''}\n${project.remoteLabel || project.fullPath}`}
             >
               <ChevronRight
                 className={cn(
@@ -1375,11 +1383,11 @@ export default function Sidebar({
           )}
           style={{ left: contextMenu.x, top: contextMenu.y, width: desktopOpenDirectory ? 256 : CONTEXT_MENU_WIDTH, maxHeight: 'calc(100vh - 16px)' }}
         >
-          {desktopOpenDirectory && contextDirectory ? (
+          {(remoteContext ? Boolean(onBrowseRemoteFiles) : desktopOpenDirectory && contextDirectory) ? (
             <button type="button" role="menuitem" onClick={() => void handleContextOpenDirectory()}
               className="flex min-h-8 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-neutral-800 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800">
               <Folder className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" strokeWidth={1.75} />
-              <span>{t(`sidebar:contextMenu.${desktopPlatform === 'darwin' ? 'openInFinder' : desktopPlatform === 'win32' ? 'openInFileExplorer' : 'openInFileManager'}`)}</span>
+              <span>{remoteContext ? t('remoteWorkspace.browseFiles') : t(`sidebar:contextMenu.${desktopPlatform === 'darwin' ? 'openInFinder' : desktopPlatform === 'win32' ? 'openInFileExplorer' : 'openInFileManager'}`)}</span>
             </button>
           ) : null}
           <button

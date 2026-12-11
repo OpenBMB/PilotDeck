@@ -352,7 +352,8 @@ router.post('/:projectName/work-cycles/:cycleId/archive', requireRealProjectWork
  */
 router.post('/create-workspace', async (req, res) => {
   try {
-    const { workspaceType, path: workspacePath, githubUrl, githubTokenId, newGithubToken } = req.body;
+    const { workspaceType, path: workspacePath, githubUrl, githubTokenId, newGithubToken, displayName } = req.body;
+    if (displayName !== undefined && (typeof displayName !== 'string' || displayName.length > 120 || /[\0\r\n]/.test(displayName))) return res.status(400).json({ error: 'Invalid project name.' });
 
     // Validate required fields
     if (!workspaceType || !workspacePath) {
@@ -392,7 +393,7 @@ router.post('/create-workspace', async (req, res) => {
       }
 
       // Add the existing workspace to the project list
-      const project = await addProjectManually(absolutePath);
+      const project = await addProjectManually(absolutePath, displayName);
 
       return res.json({
         success: true,

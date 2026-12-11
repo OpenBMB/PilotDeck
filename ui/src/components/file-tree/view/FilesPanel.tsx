@@ -128,7 +128,7 @@ export default function FilesPanel({
 }: FilesPanelProps) {
   const { t } = useTranslation();
   const confirm = useConfirm();
-  const { files, loading, refreshFiles } = useFileTreeData(selectedProject);
+  const { files, loading, error: fileLoadError, refreshFiles } = useFileTreeData(selectedProject);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [activePath, setActivePath] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<FileContextMenu | null>(null);
@@ -183,7 +183,7 @@ export default function FilesPanel({
   const flat = useMemo(() => flatten(files, expanded), [files, expanded]);
 
   const projectName = selectedProject?.name ?? '';
-  const projectRoot = selectedProject?.fullPath || selectedProject?.path || '';
+  const projectRoot = selectedProject?.location?.rootPath || selectedProject?.fullPath || selectedProject?.path || '';
 
   const toggle = useCallback((path: string) => {
     setExpanded((prev) => {
@@ -578,7 +578,7 @@ export default function FilesPanel({
     );
   }
 
-  const cwd = selectedProject.fullPath || selectedProject.path || selectedProject.name;
+  const cwd = selectedProject.location?.rootPath || selectedProject.fullPath || selectedProject.path || selectedProject.name;
   const menuItemClass = cn(
     'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12px] transition-colors',
     'text-neutral-700 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800',
@@ -762,6 +762,10 @@ export default function FilesPanel({
         className="file-tree-scroll"
         onContextMenu={handleBlankContextMenu}
       >
+        {fileLoadError && <div role="alert" className="m-3 rounded-md border border-red-400/30 p-3 text-xs text-red-500">
+          <p className="break-words">{fileLoadError}</p>
+          <button type="button" className="mt-2 underline" disabled={loading} onClick={refreshFiles}>{t('refresh', { defaultValue: 'Refresh' })}</button>
+        </div>}
         {loading && files.length === 0 ? (
           <div className="flex items-center justify-center gap-2 py-6 text-xxs text-neutral-500 dark:text-neutral-400">
             <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} />

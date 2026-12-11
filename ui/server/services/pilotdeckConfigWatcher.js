@@ -19,6 +19,8 @@ let debounceTimer = null;
 let suppressCount = 0;
 let lastSignature = '';
 let onEventHandler = null;
+let generation = 0;
+let stopPolling = null;
 
 function signatureForFile(filePath) {
   try {
@@ -36,7 +38,7 @@ export function suppressNextWatchEvent() {
   }, 1500);
 }
 
-async function handleChange(configPath) {
+async function handleChange(configPath, owner) {
   if (suppressCount > 0) return;
   const signature = signatureForFile(configPath);
   if (signature === lastSignature) return;
@@ -46,6 +48,7 @@ async function handleChange(configPath) {
   try {
     record = readPilotDeckConfigFile();
   } catch (error) {
+    if (owner !== generation) return;
     onEventHandler?.({
       source: 'watcher',
       path: configPath,
@@ -84,6 +87,7 @@ async function handleChange(configPath) {
   try {
     reloadResult = await reloadPilotDeckConfig(record.config);
   } catch (error) {
+    if (owner !== generation) return;
     onEventHandler?.({
       source: 'watcher',
       ...response,
@@ -93,6 +97,7 @@ async function handleChange(configPath) {
     return;
   }
 
+  if (owner !== generation) return;
   onEventHandler?.({
     source: 'watcher',
     ...serializePilotDeckConfigResponse(record, reloadResult),
@@ -129,8 +134,22 @@ async function resolveWatchedConfigPath(configPath) {
   }
 }
 
-async function installWatchers(configPath) {
+function scheduleChange(configPath, owner) {
+  if (owner !== generation) return;
+  if (debounceTimer) clearTimeout(debounceTimer);
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null;
+    void installWatchers(configPath, owner)
+      .then(() => { if (owner === generation) return handleChange(configPath, owner); })
+      .catch((error) => {
+        console.warn('[pilotdeck-config-watcher] failed to refresh watcher:', error?.message || error);
+      });
+  }, 250);
+}
+
+async function installWatchers(configPath, owner) {
   const resolvedPath = await resolveWatchedConfigPath(configPath);
+  if (owner !== generation) return;
   const paths = [...new Set([path.resolve(configPath), resolvedPath])];
   const nextWatchers = [];
 
@@ -140,15 +159,7 @@ async function installWatchers(configPath) {
       const watchedBase = path.basename(watchedPath);
       const activeWatcher = fs.watch(watchedDir, { persistent: false }, (_eventType, filename) => {
         if (filename && filename !== watchedBase) return;
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          debounceTimer = null;
-          void installWatchers(configPath)
-            .then(() => handleChange(configPath))
-            .catch((error) => {
-              console.warn('[pilotdeck-config-watcher] failed to refresh watcher:', error?.message || error);
-            });
-        }, 250);
+        scheduleChange(configPath, owner);
       });
       activeWatcher.on('error', (error) => {
         console.warn('[pilotdeck-config-watcher] watch error:', error?.message || error);
@@ -167,6 +178,7 @@ async function installWatchers(configPath) {
 
 export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
   stopPilotDeckConfigWatcher();
+  const owner = generation;
   onEventHandler = typeof onEvent === 'function' ? onEvent : null;
 
   const configPath = getPilotDeckConfigPath();
@@ -178,16 +190,28 @@ export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
     return;
   }
 
+  if (owner !== generation) return;
   lastSignature = signatureForFile(configPath);
 
+  // Native watchers can miss atomic replacement through symlinks (including
+  // FSEvents startup/coalescing). Stat one file as a low-cost recovery path.
+  const poll = () => {
+    if (signatureForFile(configPath) !== lastSignature) scheduleChange(configPath, owner);
+  };
+  fs.watchFile(configPath, { persistent: false, interval: 1000 }, poll);
+  stopPolling = () => fs.unwatchFile(configPath, poll);
+
   try {
-    await installWatchers(configPath);
+    await installWatchers(configPath, owner);
   } catch (error) {
     console.warn('[pilotdeck-config-watcher] failed to start:', error?.message || error);
   }
 }
 
 export function stopPilotDeckConfigWatcher() {
+  generation++;
+  stopPolling?.();
+  stopPolling = null;
   closeWatchers();
   if (debounceTimer) {
     clearTimeout(debounceTimer);

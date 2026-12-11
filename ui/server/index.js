@@ -2,6 +2,9 @@
 import { webRuntimeLogging } from './runtimeBootstrap.js';
 // Configure paths before evaluating services with persistent storage.
 import { assertRequiredPilotDeckEnv } from './load-env.js';
+import { connectRemoteShell } from "./services/remoteShell.js";
+import { remoteWorkspaceFor } from "../../src/runtime/workspace/SshWorkspace.js";
+import remoteWorkspaceRoutes from './routes/remoteWorkspaces.js';
 import { createErrorDiagnostics, handleUnexpectedError } from './middleware/errorDiagnostics.js';
 import { createWorkspaceFileUploadHandler, createWorkspaceUploadCheckHandler } from './services/workspaceFileUpload.js';
 import { createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
@@ -631,6 +634,7 @@ app.get('/api/projects/files', authenticateToken, async (req, res) => {
 });
 
 // Projects API Routes (protected)
+app.use('/api/remote', authenticateToken, remoteWorkspaceRoutes);
 app.use('/api/projects', authenticateToken, projectsRoutes);
 app.use('/api/search', authenticateToken, searchRoutes);
 // SearchWorkerClient starts on the first search. Warming here scans every
@@ -2760,6 +2764,8 @@ function handleChatConnection(ws, request) {
 // Handle shell WebSocket connections
 function handleShellConnection(ws) {
     console.log('🐚 Shell client connected');
+    let remoteShell;
+    let remoteInit;
     let shellProcess = null;
     let ptySessionKey = null;
     let urlDetectionBuffer = '';
@@ -2769,6 +2775,16 @@ function handleShellConnection(ws) {
         try {
             const data = JSON.parse(message);
             console.log('📨 Shell message received:', data.type);
+            if (remoteInit) await remoteInit;
+            if (remoteShell) { await remoteShell(data); return; }
+            if (data.type === 'init' && data.projectPath) {
+                const remote = remoteWorkspaceFor(data.projectPath, resolvePilotHome(process.env));
+                if (remote) {
+                    remoteInit = connectRemoteShell(ws, data);
+                    try { remoteShell = await remoteInit; } finally { remoteInit = undefined; }
+                    return;
+                }
+            }
 
             if (data.type === 'init') {
                 const projectPath = data.projectPath || process.cwd();
@@ -3230,6 +3246,7 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
         let attachmentDir = null;
         try {
             const projectRoot = await extractProjectDirectory(req.params.projectName);
+            const remote = remoteWorkspaceFor(projectRoot, resolvePilotHome(process.env));
             const targetDir = path.join(projectRoot, '.tmp', 'chat-attachments', `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
             const validation = validatePathInProject(projectRoot, targetDir);
             if (!validation.valid) {
@@ -3262,6 +3279,15 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
                 await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
             }
 
+            if (remote) {
+                for (const item of [...images, ...files]) {
+                    const bytes = await fsPromises.readFile(item.path);
+                    const remotePath = path.relative(projectRoot, item.path).split(path.sep).join('/');
+                    await remote.mkdir(path.posix.dirname(remotePath)); await remote.write(remotePath, bytes, null);
+                    item.path = path.posix.join(remote.location.rootPath, remotePath);
+                }
+                await fsPromises.rm(attachmentDir, { recursive: true, force: true }); attachmentDir = null;
+            }
             res.json({ images, files });
         } catch (error) {
             console.error('Error processing attachments:', error);

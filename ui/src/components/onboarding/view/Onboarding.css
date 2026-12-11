@@ -1932,3 +1932,5 @@
   background: rgba(127, 29, 29, 0.28);
   color: #fca5a5;
 }
+
+/* SSH registration uses the same modal controls as local project creation. */

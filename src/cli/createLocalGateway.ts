@@ -1,3 +1,7 @@
+import { RemoteInstructionDiscovery } from "../runtime/workspace/RemoteInstructionDiscovery.js";
+import { changedRemoteProjects, remoteWorkspaceFor } from "../runtime/workspace/SshWorkspace.js";
+import { readRemoteProject } from "../runtime/workspace/registry.js";
+import { bindRemoteTools } from "../runtime/workspace/remoteTools.js";
 import { generateCronTaskDetails } from "../cron/runtime/CronTaskDetails.js";
 import type { CreateCronRuntimeOptions } from "../cron/runtime/CronRuntime.js";
 import { VideoStore } from "../tool/builtin/videos/VideoStore.js";
@@ -7,7 +11,7 @@ import { VideoJobManager } from "../tool/builtin/videos/VideoJobManager.js";
 import { createSubagentVideoPreparation, createSubagentVideoInheritance } from "./subagentVideoInheritance.js";
 import { ImageStore } from "../tool/builtin/images/ImageStore.js";
 import { createSubagentImageInheritance, createSubagentImagePreparation } from "./subagentImageInheritance.js";
-import { acquireWorkspaceOperation, operationContext } from "../session/checkpoints/WorkspaceCoordinator.js";
+import { acquireWorkspaceOperation, hasWorkspaceTurn, operationContext, workspaceOperationState } from "../session/checkpoints/WorkspaceCoordinator.js";
 import { runWorkspaceFileOperation } from "../session/checkpoints/workspaceFileOperation.js";
 import type { ExplicitModelSelection } from "../gateway/protocol/types.js";
 import { isOptionalFeatureEnabled } from "../pilot/config/optionalFeature.js";
@@ -101,6 +105,8 @@ import {
 } from "../web/server/replaceLastTurn.js";
 import { createRegisteredWebProjectResolver, describeWebProject, listRegisteredWebProjects, listWebProjects } from "../web/server/listProjects.js";
 import { BackgroundTaskRuntime, type BackgroundTaskCompletionEvent } from "../task/runtime/BackgroundTaskRuntime.js";
+import { PersistentTerminalRuntime } from "../runtime/terminal/PersistentTerminalRuntime.js";
+import { createTerminalTool } from "../tool/builtin/terminal.js";
 import { createBuiltinRegistry, createPlanFileManager, filterAvailableTools } from "../tool/index.js";
 import type {
   PilotDeckElicitationChannel,
@@ -404,6 +410,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     };
   };
   const gateway = new InProcessGateway(router, {
+    resolveRemoteWorkspace: key => remoteWorkspaceFor(key, pilotHome),
     activeBackgroundTaskCount: () => registry.activeBackgroundTaskCount(),
     funasrInstallCommand: getPilotDeckInstallCommand(),
     now,
@@ -442,6 +449,11 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       const conversationOnly = requestedMode === "conversation";
       if ((!conversationOnly && store.busy) || (input.action !== "git" && router.hasActiveTurn(input.sessionKey))) throw new CheckpointError("WORKSPACE_BUSY", store.busyReason ?? "The conversation is running. Stop this turn before restoring its history.");
       if (input.action === "git") {
+        const remote = remoteWorkspaceFor(projectKey, pilotHome);
+        if (remote) return store.withExclusive(async () => {
+          try { return await runRepositoryOperation(projectKey, input.repositoryOperation!, remote); }
+          finally { await store.invalidateWorkspace(); }
+        });
         const root = input.repositoryOperation?.operation === "init" ? projectKey : await repositoryRoot(projectKey);
         const repositoryStore = await getCheckpointStore(root, pilotHome);
         if (repositoryStore.busy) throw new CheckpointError("WORKSPACE_BUSY", "The repository is being modified. Stop active turns and background tasks before operating Git.");
@@ -681,6 +693,10 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     // no-op (no invalidation, no session recreation).
     async refreshConfigBeforeTurn() {
       await configStore.reload("turn-start");
+      for (const projectKey of changedRemoteProjects(pilotHome, key => !hasWorkspaceTurn(key) && !workspaceOperationState(key).busy)) {
+        registry.invalidate(projectKey);
+        router?.markProjectDirty(projectKey, "ssh_connection_changed");
+      }
       refreshManagedMcp();
       const result = await registry.refreshPython(configStore.getSnapshot().config.runtime?.python.enabled ?? true);
       if (result.changed) router?.markAllDirty('python_environment_changed');
@@ -822,6 +838,8 @@ class ProjectRuntimeRegistry {
   private readonly runtimes = new Map<string, ProjectRuntime>();
   private readonly taskRuntimes = new Set<BackgroundTaskRuntime>();
   private readonly taskRuntimeUsers = new Map<BackgroundTaskRuntime, number>();
+  private readonly remoteRuntimes = new Set<ReturnType<typeof bindRemoteTools>>();
+  private readonly terminalRuntimes = new Set<PersistentTerminalRuntime>();
   private usageCounter?: UsageCounter;
   private gateway?: InProcessGateway;
   /**
@@ -882,7 +900,8 @@ class ProjectRuntimeRegistry {
 
   activeBackgroundTaskCount(): number {
     const current = new Set([...this.runtimes.values()].map(runtime => runtime.backgroundTasks));
-    let count = 0;
+    let count = [...this.remoteRuntimes].reduce((total, runtime) => total + runtime.activeCount(), 0);
+    count += [...this.terminalRuntimes].reduce((total, runtime) => total + runtime.activeCount(), 0);
     for (const runtime of this.taskRuntimes) {
       const active = runtime.list({ status: ['pending', 'running'] }).length;
       count += active;
@@ -1011,6 +1030,8 @@ class ProjectRuntimeRegistry {
 
   /** Force resource cleanup only when the owning Gateway is shutting down. */
   shutdown(): void {
+    for (const terminals of this.terminalRuntimes) terminals.dispose();
+    this.terminalRuntimes.clear();
     for (const runtime of this.retired) {
       runtime.mcpRuntime?.stop().catch(() => {});
       runtime.memoryService?.close();
@@ -1342,7 +1363,7 @@ class ProjectRuntimeRegistry {
   }
 
   private shouldCollectFileArtifacts(runtime: ProjectRuntime): boolean {
-    return resolve(runtime.projectRoot) !== resolve(this.options.pilotHome);
+    return !readRemoteProject(runtime.projectRoot, this.options.pilotHome) && resolve(runtime.projectRoot) !== resolve(this.options.pilotHome);
   }
 
   private async prepareSessionRuntime(context: GatewaySessionContext) {
@@ -1372,8 +1393,16 @@ class ProjectRuntimeRegistry {
     await this.ensureMcpReady(runtime);
     const contributions = runtime.pluginRuntime.snapshotContributions();
 
+    // Terminals survive turns, but belong to this exact session generation.
+    const terminals = new PersistentTerminalRuntime();
+    this.terminalRuntimes.add(terminals);
+    ownResource(() => {
+      terminals.dispose();
+      this.terminalRuntimes.delete(terminals);
+    });
+    let sessionTools: ToolRegistry = runtime.tools.clone();
+    sessionTools.register(createTerminalTool(terminals));
     // -- per-session MCP runtime (e.g. browser-use) --------------------
-    let sessionTools: ToolRegistry = runtime.tools;
     let sessionMcp: McpRuntime | undefined;
     const perSpecs = runtime.perSessionServerSpecs;
     const maxInstances = runtime.snapshot.config.gateway?.maxPerSessionMcpInstances ?? 5;
@@ -1415,7 +1444,7 @@ class ProjectRuntimeRegistry {
         }
         const defs = await createMcpToolDefinitionsFromRuntime(sessionMcp);
         if (defs.length > 0) {
-          sessionTools = runtime.tools.clone();
+          sessionTools = sessionTools.clone();
           for (const def of defs) {
             if (sessionTools.has(def.name)) {
               sessionTools.replace(def);
@@ -1468,6 +1497,13 @@ class ProjectRuntimeRegistry {
       }
     }
 
+    const remoteWorkspace = remoteWorkspaceFor(runtime.projectRoot, this.options.pilotHome);
+    if (remoteWorkspace) {
+      await remoteWorkspace.connection.connect();
+      const remoteTools = bindRemoteTools(sessionTools, remoteWorkspace, runtime.projectRoot);
+      this.remoteRuntimes.add(remoteTools);
+      ownResource(() => { remoteTools(); this.remoteRuntimes.delete(remoteTools); });
+    }
     const availability = await filterAvailableTools(sessionTools, {
       cwd: runtime.projectRoot,
       env: runtime.python.env,
@@ -1507,6 +1543,12 @@ class ProjectRuntimeRegistry {
         }
       : contributions.hooks;
     const hookRuntime = new HookRuntime(hookSettings);
+    // Installed desktop hooks stay local. Their cwd must never accidentally be
+    // interpreted as an equally named path on the SSH server.
+    if (remoteWorkspace) {
+      const run = hookRuntime.run.bind(hookRuntime);
+      hookRuntime.run = input => run({ ...input, cwd: runtime.projectRoot, hookInput: { ...input.hookInput, cwd: runtime.projectRoot } });
+    }
     if (gw) {
       hookRuntime.getCallbackExecutor().register(
         GATEWAY_PERMISSION_CALLBACK_NAME,
@@ -1649,7 +1691,7 @@ class ProjectRuntimeRegistry {
         runtime.snapshot.config.agent.model.provider,
         runtime.snapshot.config.agent.model.model,
       );
-      const instructionDiscovery = new InstructionDiscovery(
+      const instructionDiscovery = remoteWorkspace ? new RemoteInstructionDiscovery(projectRoot, this.options.pilotHome, remoteWorkspace) : new InstructionDiscovery(
         projectRoot,
         projectRoot,
         this.options.pilotHome,
@@ -1674,8 +1716,8 @@ class ProjectRuntimeRegistry {
         maxContextTokens: runtime.snapshot.config.agent.maxContextTokens ?? caps.maxContextTokens,
         now,
       });
-      const fileHistory = this.shouldCollectFileArtifacts(runtime)
-        ? new WorkspaceCheckpoints(this.createAgentConfig(runtime, context.sessionKey).cwd, this.options.pilotHome)
+      const fileHistory = (remoteWorkspace || this.shouldCollectFileArtifacts(runtime))
+        ? new WorkspaceCheckpoints(remoteWorkspace ? runtime.projectRoot : this.createAgentConfig(runtime, context.sessionKey).cwd, this.options.pilotHome)
         : undefined;
       const gw = this.gateway;
       const elicitation = this.options.autoElicitation
@@ -1784,7 +1826,7 @@ class ProjectRuntimeRegistry {
     const agent = runtime.snapshot.config.agent;
     const override = this._sessionOverrides?.get(sessionKey);
     const permissionMode = override?.permissionMode ?? this.options.permissionMode;
-    const cwd = override?.cwd ?? runtime.projectRoot;
+    const cwd = readRemoteProject(runtime.projectRoot, this.options.pilotHome)?.location.rootPath ?? override?.cwd ?? runtime.projectRoot;
     // Hand `PermissionContext` the same live rule-set reference the
     // gateway permission hook owns (see `getLiveRuleSet`). With this
     // shared reference, an "allow + remember" decision pushed by the
@@ -1846,8 +1888,8 @@ class ProjectRuntimeRegistry {
     }
     return {
       provider: agent.model.provider,
-      env: runtime.python?.env,
-      pythonRuntime: runtime.python?.status,
+      env: readRemoteProject(runtime.projectRoot, this.options.pilotHome) ? undefined : runtime.python?.env,
+      pythonRuntime: readRemoteProject(runtime.projectRoot, this.options.pilotHome) ? undefined : runtime.python?.status,
       model: agent.model.model,
       modelMultimodal,
       cwd,

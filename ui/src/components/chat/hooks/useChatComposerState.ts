@@ -1383,7 +1383,7 @@ export function useChatComposerState({
         .filter((mention) => mention.kind === 'file')
         .map((mention) => projectMentionToAttachment(
           mention,
-          selectedProject.workspaceCwd || selectedProject.fullPath || selectedProject.path || '',
+          selectedProject.location?.rootPath || selectedProject.workspaceCwd || selectedProject.fullPath || selectedProject.path || '',
         ));
       const documentReferenceAttachments = submitDocumentReferences.map(contentReferenceToAttachment);
       const turnAttachments = [...projectMentionAttachments, ...documentReferenceAttachments];

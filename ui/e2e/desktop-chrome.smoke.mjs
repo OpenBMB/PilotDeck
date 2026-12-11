@@ -42,6 +42,7 @@ try {
     const url = new URL(route.request().url());
     let body = {};
     if (url.pathname === '/api/projects') body = projects;
+    else if (url.pathname === '/api/remote/connections') body = { connections: [] };
     else if (url.pathname === '/api/auth/status') body = { authDisabled: true, needsSetup: false };
     else if (url.pathname === '/api/search/global') {
       searchRequests.push(route.request().postDataJSON());

@@ -1,3 +1,5 @@
+import { remoteWorkspaceFor, type SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
+import { resolvePilotHome } from "../../pilot/paths.js";
 import { createHash } from "node:crypto";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
@@ -26,8 +28,19 @@ const EXCLUDED_DIRECTORIES = new Set([
 
 type Cursor = { version: 1; offset: number; signature: string };
 
-export async function listProjectFiles(input: ProjectFilesListInput): Promise<ProjectFilesListResult> {
+export async function listProjectFiles(input: ProjectFilesListInput, remoteWorkspace?: SshWorkspace): Promise<ProjectFilesListResult> {
   const projectRoot = resolveRequiredProjectKey(input.projectKey);
+  const remote = remoteWorkspace ?? remoteWorkspaceFor(projectRoot, resolvePilotHome(process.env));
+  if (remote) {
+    const query = normalizeQuery(input.query), limit = normalizeLimit(input.limit);
+    const signature = querySignature(projectRoot, query, input.includeDirs !== false), offset = decodeCursor(input.cursor, signature);
+    const result = await remote.call<{ entries: { path: string; type: "file" | "directory"; size: number; mtimeMs: number }[] }>("fs.scan", { includeDirs: input.includeDirs !== false });
+    const entries: ProjectFileEntry[] = result.entries.filter(e => e.path.toLowerCase().includes(query)).map(e => ({
+      id: stableEntryId(projectRoot, e.path), name: e.path.split("/").at(-1)!, relativePath: e.path, kind: e.type, size: e.size, mtimeMs: e.mtimeMs,
+    }));
+    entries.sort((a,b) => a.relativePath.localeCompare(b.relativePath));
+    return { projectKey: projectRoot, items: entries.slice(offset, offset + limit), ...(offset + limit < entries.length ? { nextCursor: encodeCursor({ version: 1, offset: offset + limit, signature }) } : {}) };
+  }
   const canonicalRoot = await realpath(projectRoot).catch(() => {
     throw new DialogGatewayError("PROJECT_NOT_FOUND", `Project does not exist: ${input.projectKey}`);
   });

@@ -17,6 +17,7 @@ on:
       - tsconfig.json
       - .npmrc
       - .github/workflows/desktop-*.yml
+      - .github/workflows/remote-worker.yml
       - .github/workflows/release.yml
       - .github/workflows/release-retry.yml
   workflow_dispatch:
@@ -95,6 +96,11 @@ jobs:
         run: pnpm --dir ui exec vitest run server/services/standaloneComputerUse.test.js server/services/macComputerUseRuntime.test.js
       - name: Test checkpoints, restore, Git operations and internal ignore rules
         run: pnpm run test:checkpoints
+
+      - name: Test persistent terminal processes, permissions and session ownership
+        run: pnpm run test:terminal
+      - name: Test SSH tools, recovery, connection profiles and port forwarding
+        run: pnpm run test:remote
       - name: Test General workspace upgrades and continued conversations
         run: >-
           pnpm --dir ui exec vitest run

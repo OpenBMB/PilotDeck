@@ -1,3 +1,4 @@
+import RemoteWorkspaceControls from './RemoteWorkspaceControls';
 import WorkspaceProjectLabel from './WorkspaceProjectLabel';
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -405,10 +406,11 @@ function MainAreaContent(props: MainAreaProps) {
               {headerTitle}
             </h1>
           )}
-          <WorkspaceProjectLabel label={projectName} />
+          <WorkspaceProjectLabel label={projectName} host={selectedProject?.executionHost} title={selectedProject?.remoteLabel || selectedProject?.workspaceCwd || selectedProject?.fullPath} />
         </div>
 
         <div className="workspace-actions ml-4 h-9 shrink-0" aria-label={t('common:uiText.tools')}>
+          {selectedProject?.location?.kind === 'ssh' && <RemoteWorkspaceControls key={selectedProject.name} project={selectedProject} />}
           {projectFilesEnabled ? (
             <button
               type="button"

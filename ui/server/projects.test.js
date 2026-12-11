@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const gateway = vi.hoisted(() => ({
     closeSession: vi.fn(),
+    closeProjectSessions: vi.fn(),
     describeProject: vi.fn(),
     listProjects: vi.fn(),
     listSessions: vi.fn(),
@@ -13,6 +14,7 @@ const gateway = vi.hoisted(() => ({
 vi.mock('./pilotdeck-bridge.js', () => ({
     getPilotDeckGateway: vi.fn(async () => gateway),
     beginSessionDeletion: vi.fn(() => () => {}),
+    beginProjectDeletion: vi.fn(() => () => {}),
     isGatewayUnavailableError: (error) => /Gateway WebSocket/i.test(error?.message || ''),
     withPilotDeckGatewayReadRetry: vi.fn(async (operation) => operation(gateway)),
 }));
@@ -21,7 +23,8 @@ vi.mock('./database/db.js', () => ({
     applyCustomSessionNames: vi.fn(),
 }));
 
-import { addProjectManually, deleteSession, getProjects, getProjectsSnapshot } from './projects.js';
+import { addProjectManually, deleteProject, deleteSession, getProjects, getProjectsSnapshot } from './projects.js';
+import { connectionProjects, deleteConnection, registerRemoteProject, saveConnection } from '../../src/runtime/workspace/registry.js';
 import { createProjectId, sanitizeSessionIdForPath } from './utils/pilotPaths.js';
 
 const originalPilotHome = process.env.PILOT_HOME;
@@ -231,11 +234,34 @@ describe('project registration and snapshot ordering', () => {
         const workspace = path.join(pilotHome, 'workspace');
         const registered = await addProjectManually(workspace);
         expect(registered).toMatchObject({
-            fullPath: workspace, lastActivity: expect.any(Number), projectListRevision: expect.any(Number),
+            fullPath: workspace, executionHost: os.hostname(), lastActivity: expect.any(Number), projectListRevision: expect.any(Number),
         });
         expect(await fs.readFile(path.join(pilotHome, 'projects', registered.name, '.cwd'), 'utf8')).toBe(workspace);
         expect(gateway.listProjects).not.toHaveBeenCalled();
         expect(gateway.listSessions).not.toHaveBeenCalled();
+    });
+
+    it('keeps user-authored SSH names clean, projects host renames, and releases references on removal', async () => {
+        const connection = await saveConnection(pilotHome, { name: 'Linux fixture', host: 'example.test' });
+        const { projectKey } = await registerRemoteProject(pilotHome, connection.id, '/srv/app', 'SSH application');
+        const registered = await addProjectManually(projectKey);
+        expect(registered).toMatchObject({ displayName: 'SSH application', executionHost: 'Linux fixture' });
+        await saveConnection(pilotHome, { ...connection, name: 'Renamed fixture' });
+        const listed = (await getProjects()).find(project => project.name === registered.name);
+        expect(listed).toMatchObject({ displayName: 'SSH application', executionHost: 'Renamed fixture', fullPath: projectKey });
+        await deleteProject(registered.name);
+        expect(await connectionProjects(pilotHome, connection.id)).toEqual([]);
+        await expect(deleteConnection(pilotHome, connection.id)).resolves.toBeUndefined();
+    });
+
+    it('persists the project display name without changing its directory or identity', async () => {
+        const workspace = path.join(pilotHome, 'workspace');
+        await fs.mkdir(workspace);
+        const registered = await addProjectManually(workspace, 'Application');
+        expect(registered.displayName).toBe('Application');
+        expect((await getProjects()).find(project => project.name === registered.name)).toMatchObject({ displayName: 'Application', fullPath: workspace });
+        const reopened = await addProjectManually(workspace);
+        expect(reopened).toMatchObject({ name: registered.name, displayName: 'Application', fullPath: workspace });
     });
 
     it('orders a slow scan before a registration even when it finishes afterwards', async () => {

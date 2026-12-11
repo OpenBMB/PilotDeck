@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 // Native packaging is expensive; ordinary TS/React changes are already built
 // and exercised by Web Regression and the cross-platform checkpoint suite.
 export function needsNativePackaging(files) {
-  return files.some(file => /^(apps\/desktop\/|packages\/|resources\/|skills\/|scripts\/|\.github\/workflows\/(desktop-|release(?:-retry)?\.yml$))/.test(file)
+  return files.some(file => /^(apps\/desktop\/|packages\/|resources\/|skills\/|scripts\/|\.github\/workflows\/(remote-worker\.yml$|desktop-|release(?:-retry)?\.yml$))/.test(file)
     || /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig\.json|\.npmrc)$/.test(file)
     || /^ui\/(package\.json|vite\.config\.|shared\/releaseArtifacts\.|server\/(supervisedBootstrap|webRuntimeSupervisor|services\/(runtimeCoordination|computerUse|updateRuntime)))/.test(file));
 }

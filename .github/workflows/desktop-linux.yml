@@ -34,7 +34,12 @@ env:
   PILOTDECK_UPDATE_REPOSITORY: ${{ github.repository }}
 
 jobs:
+  remote-worker:
+    uses: ./.github/workflows/remote-worker.yml
+    with:
+      artifact-prefix: linux-remote-worker
   deb:
+    needs: remote-worker
     name: DEB ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -53,6 +58,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-remote-worker
+          path: resources/remote-worker
 
       - uses: pnpm/action-setup@v6
         with:
@@ -167,6 +177,7 @@ jobs:
           retention-days: 14
 
   rpm:
+    needs: remote-worker
     name: RPM ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -200,6 +211,11 @@ jobs:
         with:
           node-version: 22.23.1
           package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-remote-worker
+          path: resources/remote-worker
+
       - uses: pnpm/action-setup@v6
         with:
           version: 10.32.1

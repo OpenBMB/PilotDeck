@@ -130,6 +130,17 @@ test('shared native builds cannot select arbitrary source or request release wri
   }
 });
 
+test('SSH regression gates cover desktop clients and both packaged Linux Worker architectures', () => {
+  const clients = workflow('desktop-smoke').jobs['checkpoint-regression'];
+  assert.deepEqual(clients.strategy.matrix.os, ['macos-latest', 'windows-latest', 'ubuntu-latest']);
+  assert.ok(clients.steps.some(step => step.run === 'pnpm run test:remote'));
+  const worker = workflow('remote-worker').jobs.worker;
+  assert.deepEqual(worker.strategy.matrix.include.map(target => target.arch), ['x64', 'arm64']);
+  const integration = worker.steps.find(step => step.run?.includes('pnpm run test:remote-worker'));
+  assert.match(integration.env.PILOTDECK_TEST_WORKER_BINARY, /resources\/remote-worker\/pilotdeck-worker-linux-/);
+  assert.match(integration.run, /accessSync\(process.env.PILOTDECK_TEST_WORKER_BINARY\)/, 'a missing native binary cannot silently skip integration checks');
+});
+
 test('PR checks do not inherit signing secrets or enable production signing', () => {
   const pr = workflow('desktop-smoke');
   assert.equal(pr.permissions.contents, 'read');

@@ -336,6 +336,21 @@ describe('desktop working-directory actions', () => {
     i18n.addResourceBundle('zh-CN', 'sidebar', zhSidebar);
     return { wrapper: ({ children }) => <I18nextProvider i18n={i18n}>{children}</I18nextProvider> };
   }
+  it('browses a remote project and its session without calling the native file manager', async () => {
+    const openDirectory = vi.fn(), onBrowseRemoteFiles = vi.fn();
+    window.pilotdeckDesktop = { platform: 'darwin', openDirectory } as never;
+    const remote: Project = { ...project, location: { kind: 'ssh', connectionId: 'host', rootPath: '/srv/app' }, sessions: [{ id: 'remote-session', title: 'Remote chat' }] };
+    const view = renderSidebar(remote, { projects: [remote], onBrowseRemoteFiles }, await localizedOptions());
+    fireEvent.contextMenu(screen.getByText('PilotDeck'));
+    expect(screen.queryByRole('menuitem', { name: 'Open in Finder' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Browse remote files' }));
+    expect(onBrowseRemoteFiles).toHaveBeenLastCalledWith(remote, undefined);
+    fireEvent.contextMenu(screen.getByText('Remote chat'));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Browse remote files' }));
+    expect(onBrowseRemoteFiles).toHaveBeenLastCalledWith(remote, remote.sessions![0]);
+    expect(openDirectory).not.toHaveBeenCalled(); expect(view.props.onStartNewSession).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['win32', 'en', 'Open in File Explorer'], ['win32', 'zh-CN', '在文件资源管理器中打开'],
     ['darwin', 'en', 'Open in Finder'], ['darwin', 'zh-CN', '在 Finder 中打开'],

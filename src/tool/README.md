@@ -6,6 +6,8 @@ Entry points: [index.ts](index.ts), [todoWrite.ts](builtin/todoWrite.ts), [bash.
 
 Todo updates use stable IDs and explicit merge/cancellation semantics. Shell and file operations must retain their path and ownership checks.
 
+`terminal` keeps an interactive PTY across calls and turns, independently of each observation deadline. Hosts supply and dispose a session-owned runtime; ordinary `bash` calls still start fresh shells. See the [persistent terminal contract](../runtime/terminal/README.md) for input, output cursors, permissions and checkpoint lifetimes.
+
 `read_file` validates image files and returns image content within the tool's byte budget. The agent can store large results as media references. Routing uses the actual target's capabilities to decide what image content to send.
 
 ToolRuntime validates mode restrictions, input schema and prompt capability after hooks and again before dispatch. Permission-rewritten inputs also pass the tool's semantic validator and todo gate. Cancellation after permission handling prevents a new tool body from starting; every early rejection retains its structured result and audit record.

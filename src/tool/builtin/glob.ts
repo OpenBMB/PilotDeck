@@ -10,22 +10,22 @@ export type GlobInput = {
   limit?: number;
 };
 
-export function extractGlobBaseDirectory(pattern: string): {
+export function extractGlobBaseDirectory(pattern: string, paths: typeof path = path): {
   baseDir: string;
   relativePattern: string;
 } {
   const match = pattern.match(/[*?[{]/);
   if (!match || match.index === undefined) {
     return {
-      baseDir: path.dirname(pattern),
-      relativePattern: path.basename(pattern),
+      baseDir: paths.dirname(pattern),
+      relativePattern: paths.basename(pattern),
     };
   }
 
   const staticPrefix = pattern.slice(0, match.index);
   const lastSepIndex = Math.max(
     staticPrefix.lastIndexOf("/"),
-    staticPrefix.lastIndexOf(path.sep),
+    staticPrefix.lastIndexOf(paths.sep),
   );
 
   if (lastSepIndex === -1) {
@@ -38,8 +38,8 @@ export function extractGlobBaseDirectory(pattern: string): {
   if (baseDir === "" && lastSepIndex === 0) {
     baseDir = "/";
   }
-  if (process.platform === "win32" && /^[A-Za-z]:$/.test(baseDir)) {
-    baseDir = `${baseDir}${path.sep}`;
+  if (paths.sep === "\\" && /^[A-Za-z]:$/.test(baseDir)) {
+    baseDir = `${baseDir}${paths.sep}`;
   }
 
   return { baseDir, relativePattern };
@@ -126,7 +126,7 @@ export function createGlobTool(): PilotDeckToolDefinition<GlobInput> {
   };
 }
 
-function formatGlobResult(files: string[], totalCount: number, truncated: boolean, limit: number | undefined): string {
+export function formatGlobResult(files: string[], totalCount: number, truncated: boolean, limit: number | undefined): string {
   const lines = files.length > 0 ? [...files] : ["[No files matched]"];
   lines.push("", `[glob pagination] returned=${files.length} total=${totalCount} truncated=${truncated}${limit !== undefined ? ` limit=${limit}` : ""}`);
   if (truncated) {

@@ -19,6 +19,7 @@ import { badgeBitmap, createDesktopNotifications, nativeNotificationOptions } fr
 import { normalizeAppearance, renderLoadingHtml, startupText, type DesktopAppearance } from "./appearance";
 import { saveAppearancePatch, appearanceImagePath, writeAppearanceImage } from './appearanceStorage';
 import { createFilePicker } from './filePicker';
+import { createSshIdentityPicker } from './sshIdentityPicker';
 import { openDesktopDirectory } from './openDirectory';
 import { ComputerUseController } from './computerUse';
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, Tray, nativeImage, powerMonitor, nativeTheme, clipboard, screen, Notification } from "electron";
@@ -1342,6 +1343,14 @@ const pickFiles = createFilePicker({
   defaults: { images: app.getPath('pictures'), files: app.getPath('downloads'), directory: app.getPath('home') },
   chinese: () => readAppearance().language === 'zh-CN',
   showDialog: (owner, options) => dialog.showOpenDialog(owner, options),
+});
+const pickSshIdentity = createSshIdentityPicker({
+  home: app.getPath('home'), chinese: () => readAppearance().language === 'zh-CN',
+  showDialog: (owner, options) => dialog.showOpenDialog(owner, options),
+});
+ipcMain.handle('pilotdeck:pick-ssh-identity', event => {
+  requireUpdateSender(event);
+  return pickSshIdentity(mainWindow!);
 });
 ipcMain.handle('pilotdeck:pick-files', (event, request: unknown) => {
   requireUpdateSender(event);

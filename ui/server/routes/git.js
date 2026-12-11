@@ -1,3 +1,4 @@
+import { remoteGitRoutes } from '../services/remoteGitRoutes.js';
 import { repositoryFileFingerprint } from "../../../src/session/checkpoints/repositoryOperation.js";
 import express from 'express';
 import { spawn } from 'child_process';
@@ -11,6 +12,8 @@ import { isPathInsideOrEqual } from '../utils/pathSafety.js';
 import { ensurePilotProjectGitIgnore } from '../utils/pilotPaths.js';
 
 const router = express.Router();
+router.post('/generate-commit-message', requestLimiters.model);
+router.use((req, res, next) => remoteGitRoutes(req, res, next, { generateCommitMessage: generateCommitMessageWithAI }));
 const COMMIT_DIFF_CHARACTER_LIMIT = 500_000;
 
 function spawnAsync(command, args, options = {}) {
@@ -714,7 +717,7 @@ router.get('/commit-diff', async (req, res) => {
 });
 
 // Generate commit message based on staged changes using AI
-router.post('/generate-commit-message', requestLimiters.model, async (req, res) => {
+router.post('/generate-commit-message', async (req, res) => {
   const { project, files, provider = 'pilotdeck' } = req.body;
 
   if (!project || !files || files.length === 0) {

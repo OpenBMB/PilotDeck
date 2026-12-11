@@ -93,7 +93,7 @@ export const useEditorSidebar = ({
   const editingFile = currentFile(activeEditorTab ?? undefined);
   const canGoBack = (activeEditorTab?.fileStack.length ?? 0) > 1;
   const parentFile = canGoBack ? activeEditorTab?.fileStack.at(-2) ?? null : null;
-  const workspaceRoot = selectedProject?.fullPath || selectedProject?.path || '';
+  const workspaceRoot = selectedProject?.location?.rootPath || selectedProject?.fullPath || selectedProject?.path || '';
   const recordFileVisit = useGlobalSearch()?.recordFileVisit;
   useEffect(() => {
     if (selectedProject && editingFile?.path && editingFile.projectName === selectedProject.name) {
