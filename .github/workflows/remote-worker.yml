@@ -21,11 +21,22 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.32.1
       - uses: actions/setup-node@v7
         with:
           node-version: 22.23.1
+          cache: pnpm
+      - name: Install Gateway test dependencies
+        run: pnpm install --frozen-lockfile --filter pilotdeck...
       - run: node scripts/build-remote-worker.mjs ${{ matrix.arch }}
-      - run: node --experimental-strip-types --test tests/runtime/remote-worker.spec.ts
+      - name: Test packaged Worker and Gateway integration
+        env:
+          PILOTDECK_TEST_WORKER_BINARY: ${{ github.workspace }}/resources/remote-worker/pilotdeck-worker-linux-${{ matrix.arch }}
+        run: |
+          node -e "require('node:fs').accessSync(process.env.PILOTDECK_TEST_WORKER_BINARY)"
+          pnpm run test:remote-worker
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-prefix }}-${{ matrix.arch }}

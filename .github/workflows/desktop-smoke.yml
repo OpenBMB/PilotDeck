@@ -99,6 +99,8 @@ jobs:
 
       - name: Test persistent terminal processes, permissions and session ownership
         run: pnpm run test:terminal
+      - name: Test SSH tools, recovery, connection profiles and port forwarding
+        run: pnpm run test:remote
       - name: Test General workspace upgrades and continued conversations
         run: >-
           pnpm --dir ui exec vitest run
