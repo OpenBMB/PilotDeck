@@ -26,6 +26,13 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); delete window.pilotdeckDesktop; delete window.refreshProjects; });
 describe('project location selection', () => {
+  it('keeps local project creation available when the host response is malformed', async () => {
+    get.mockImplementation(() => response({}));
+    render(<CreateWorkspaceModal onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
+    expect(await screen.findByTitle('Invalid SSH connections response.')).toBeTruthy();
+    expect(screen.getByRole('menuitemradio', { name: '此电脑' })).toBeTruthy();
+  });
   const manage = async () => {
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
     fireEvent.click(await screen.findByRole('menuitem', { name: '管理 Test Linux' }));

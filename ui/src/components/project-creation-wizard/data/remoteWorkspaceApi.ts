@@ -8,7 +8,9 @@ export async function remoteJson<T>(response: Response): Promise<T> {
   return data as T;
 }
 export async function listSshProfiles() {
-  return (await remoteJson<{ connections: SshProfile[] }>(await api.get('/remote/connections'))).connections;
+  const data = await remoteJson<{ connections: SshProfile[] }>(await api.get('/remote/connections'));
+  if (!Array.isArray(data.connections)) throw new Error('Invalid SSH connections response.');
+  return data.connections;
 }
 export function remoteFolderSource(profile: SshProfile): FolderBrowserSource {
   const base = `/remote/connections/${encodeURIComponent(profile.id)}`;
