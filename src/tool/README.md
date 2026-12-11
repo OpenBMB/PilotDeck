@@ -6,6 +6,8 @@ Entry points: [index.ts](index.ts), [todoWrite.ts](builtin/todoWrite.ts), [bash.
 
 Todo updates use stable IDs and explicit merge/cancellation semantics. Shell and file operations must retain their path and ownership checks.
 
+Foreground `bash` decodes stdout and stderr independently. Windows also detects legacy GB18030 output. Malformed or incomplete characters in the selected encoding appear as `�` in streamed progress and in the command result.
+
 `terminal` keeps an interactive PTY across calls and turns, independently of each observation deadline. Hosts supply and dispose a session-owned runtime; ordinary `bash` calls still start fresh shells. See the [persistent terminal contract](../runtime/terminal/README.md) for input, output cursors, permissions and checkpoint lifetimes.
 
 `read_file` validates image files and returns image content within the tool's byte budget. The agent can store large results as media references. Routing uses the actual target's capabilities to decide what image content to send.

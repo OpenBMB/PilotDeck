@@ -98,23 +98,33 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
       };
       options.signal?.addEventListener("abort", onAbort, { once: true });
 
-      function cleanup() {
-        settled = true;
-        clearTimeout(timeout);
-        options.signal?.removeEventListener("abort", onAbort);
-      }
-
       const stdoutDecoder = createShellOutputDecoder();
       const stderrDecoder = createShellOutputDecoder();
       let closeFallback: ReturnType<typeof setTimeout> | undefined;
 
-      function finish(exitCode: number | null) {
-        if (closeFallback) {
-          clearTimeout(closeFallback);
-          closeFallback = undefined;
+      function appendOutput(stream: "stdout" | "stderr", text: string) {
+        if (!text) return;
+        const callback = stream === "stdout" ? options.onStdout : options.onStderr;
+        if (stream === "stdout") stdout += text;
+        else stderr += text;
+        try {
+          callback?.(text);
+        } catch {
+          // A progress sink must not interrupt output collection.
         }
-        stdout += stdoutDecoder.flush();
-        stderr += stderrDecoder.flush();
+      }
+
+      function cleanup() {
+        settled = true;
+        clearTimeout(timeout);
+        clearTimeout(closeFallback);
+        options.signal?.removeEventListener("abort", onAbort);
+        appendOutput("stdout", stdoutDecoder.flush());
+        appendOutput("stderr", stderrDecoder.flush());
+      }
+
+      function finish(exitCode: number | null) {
+        if (settled) return;
         cleanup();
         resolve({
           exitCode,
@@ -126,30 +136,13 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
       }
 
       child.stdout?.on("data", (chunk: Buffer) => {
-        const text = stdoutDecoder.decode(chunk);
-        stdout += text;
-        if (options.onStdout) {
-          try {
-            options.onStdout(text);
-          } catch {
-            // Progress callbacks are fire-and-forget; never crash the runner.
-          }
-        }
+        if (!settled) appendOutput("stdout", stdoutDecoder.decode(chunk));
       });
       child.stderr?.on("data", (chunk: Buffer) => {
-        const text = stderrDecoder.decode(chunk);
-        stderr += text;
-        if (options.onStderr) {
-          try {
-            options.onStderr(text);
-          } catch {
-            // Progress callbacks are fire-and-forget; never crash the runner.
-          }
-        }
+        if (!settled) appendOutput("stderr", stderrDecoder.decode(chunk));
       });
       child.on("error", (error) => {
-        stdout += stdoutDecoder.flush();
-        stderr += stderrDecoder.flush();
+        if (settled) return;
         cleanup();
         if (options.signal?.aborted) {
           resolve({
@@ -167,10 +160,7 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
         if (process.platform !== "win32" || settled || closeFallback) {
           return;
         }
-        closeFallback = setTimeout(() => {
-          if (settled) return;
-          finish(exitCode);
-        }, 250);
+        closeFallback = setTimeout(() => finish(exitCode), 250);
         closeFallback.unref();
       });
       child.on("close", (exitCode) => {
@@ -185,8 +175,8 @@ export type ShellOutputDecoder = {
   flush(): string;
 };
 
-export function createShellOutputDecoder(): ShellOutputDecoder {
-  if (process.platform !== "win32") {
+export function createShellOutputDecoder(platform = process.platform): ShellOutputDecoder {
+  if (platform !== "win32") {
     const decoder = new TextDecoder("utf-8");
     return {
       decode: (chunk) => decoder.decode(chunk, { stream: true }),
@@ -206,108 +196,48 @@ export function decodeShellOutput(chunk: Buffer): string {
 }
 
 function createWindowsShellOutputDecoder(): ShellOutputDecoder {
-  let mode: "unknown" | "utf8" | "gb18030" = "unknown";
+  const utf8Decoder = new TextDecoder("utf-8");
+  let decoder: TextDecoder | undefined;
   let pending = Buffer.alloc(0);
-  const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
-  let gb18030Decoder: TextDecoder | undefined;
-
   return {
-    decode: (chunk) => {
-      if (mode === "utf8") {
-        return utf8Decoder.decode(chunk, { stream: true });
-      }
-      if (mode === "gb18030") {
-        gb18030Decoder ??= new TextDecoder("gb18030");
-        return gb18030Decoder.decode(chunk, { stream: true });
+    decode(chunk) {
+      if (decoder) return decoder.decode(chunk, { stream: true });
+
+      const first = pending.length ? 0 : chunk.findIndex(byte => byte >= 0x80);
+      if (first === -1) return utf8Decoder.decode(chunk, { stream: true });
+
+      const ascii = utf8Decoder.decode(chunk.subarray(0, first), { stream: true });
+      const bytes = pending.length ? Buffer.concat([pending, chunk]) : chunk.subarray(first);
+      decoder = detectWindowsEncoding(bytes, utf8Decoder);
+      if (!decoder) {
+        // Only the incomplete first character (at most three bytes) is held.
+        pending = Buffer.from(bytes);
+        return ascii;
       }
 
-      pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : Buffer.from(chunk);
-      if (!hasNonAsciiByte(pending)) {
-        const text = pending.toString("utf8");
-        pending = Buffer.alloc(0);
-        return text;
-      }
-
-      const utf8Status = inspectUtf8(pending);
-      if (utf8Status === "incomplete") {
-        return "";
-      }
-      if (utf8Status === "valid") {
-        mode = "utf8";
-        const text = utf8Decoder.decode(pending, { stream: true });
-        pending = Buffer.alloc(0);
-        return text;
-      }
-
-      mode = "gb18030";
-      gb18030Decoder = new TextDecoder("gb18030");
-      const text = gb18030Decoder.decode(pending, { stream: true });
       pending = Buffer.alloc(0);
-      return text;
+      return ascii + decoder.decode(bytes, { stream: true });
     },
-    flush: () => {
-      if (mode === "utf8") {
-        return utf8Decoder.decode();
-      }
-      if (mode === "gb18030") {
-        return gb18030Decoder?.decode() ?? "";
-      }
-      const text = pending.toString("utf8");
+    flush() {
+      const tail = decoder ? decoder.decode() : pending.toString("utf8");
       pending = Buffer.alloc(0);
-      return text;
+      return tail;
     },
   };
 }
 
-function hasNonAsciiByte(chunk: Buffer): boolean {
-  return chunk.some((byte) => byte >= 0x80);
-}
-
-function inspectUtf8(chunk: Buffer): "valid" | "incomplete" | "invalid" {
-  for (let i = 0; i < chunk.length; i += 1) {
-    const byte = chunk[i]!;
-    if (byte <= 0x7f) continue;
-
-    let expectedContinuation = 0;
-    let minCodePoint = 0;
-    let codePoint = 0;
-    if (byte >= 0xc2 && byte <= 0xdf) {
-      expectedContinuation = 1;
-      minCodePoint = 0x80;
-      codePoint = byte & 0x1f;
-    } else if (byte >= 0xe0 && byte <= 0xef) {
-      expectedContinuation = 2;
-      minCodePoint = 0x800;
-      codePoint = byte & 0x0f;
-    } else if (byte >= 0xf0 && byte <= 0xf4) {
-      expectedContinuation = 3;
-      minCodePoint = 0x10000;
-      codePoint = byte & 0x07;
-    } else {
-      return "invalid";
+function detectWindowsEncoding(bytes: Buffer, utf8Decoder: TextDecoder): TextDecoder | undefined {
+  // Strict decoding is only a probe. Once selected, the actual decoder must
+  // accept arbitrary bytes, including a partial character at process exit.
+  try {
+    const probe = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    if (!probe.decode(bytes, { stream: true })) return undefined;
+  } catch {
+    try {
+      return new TextDecoder("gb18030");
+    } catch {
+      // A Node build without this legacy encoding can still display lossy UTF-8.
     }
-
-    if (i + expectedContinuation >= chunk.length) {
-      return "incomplete";
-    }
-
-    for (let offset = 1; offset <= expectedContinuation; offset += 1) {
-      const continuation = chunk[i + offset]!;
-      if ((continuation & 0xc0) !== 0x80) {
-        return "invalid";
-      }
-      codePoint = (codePoint << 6) | (continuation & 0x3f);
-    }
-
-    if (
-      codePoint < minCodePoint ||
-      codePoint > 0x10ffff ||
-      (codePoint >= 0xd800 && codePoint <= 0xdfff)
-    ) {
-      return "invalid";
-    }
-
-    i += expectedContinuation;
   }
-  return "valid";
+  return utf8Decoder;
 }
