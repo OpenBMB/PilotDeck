@@ -46,3 +46,5 @@ Web Regression CI runs this suite for browser-affecting changes and uploads fail
 It uses synthetic chat events and a local Vite server; set `PILOTDECK_TEST_BROWSER_CHANNEL=chrome` to use an installed Chrome instead of Playwright Chromium.
 
 The import audit, `node scripts/audit-ui-reachability.mjs --exports`, reports review candidates only. Dynamic consumers and intentional test helpers need manual review before deletion. See [API references](../docs/README.md) and [test guidance](../docs/testing.md).
+
+Remote project creation, files, Git and terminals use [the workspace provider](../src/runtime/workspace/README.md). See [remote setup and limits](../docs/remote-workspaces.md); remote errors never fall through to local filesystem handlers.

@@ -256,6 +256,8 @@ function prepareRuntimeTree(installEnv = process.env) {
   renameSync(installRoot, runtimeRoot);
   rmSync(resolve(runtimeRoot, "pnpm-lock.yaml"), { force: true });
   copyFiltered(resolve(repoRoot, "dist"), resolve(runtimeRoot, "dist"), skipBuildArtifact);
+  run(process.execPath, [resolve(repoRoot, "scripts/build-remote-worker.mjs"), "--verify"], repoRoot);
+  cpSync(resolve(repoRoot, "resources/remote-worker"), resolve(runtimeRoot, "resources/remote-worker"), { recursive: true });
   copyFiltered(resolve(repoRoot, "skills"), resolve(runtimeRoot, "skills"), skipBuildArtifact);
   copyFiltered(
     resolve(repoRoot, "src", "context", "memory", "edgeclaw-memory-core"),

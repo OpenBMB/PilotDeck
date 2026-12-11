@@ -1,0 +1,57 @@
+name: Linux workspace worker
+on:
+  workflow_call:
+    inputs:
+      artifact-prefix:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  worker:
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.1
+      - run: node scripts/build-remote-worker.mjs ${{ matrix.arch }}
+      - run: node --experimental-strip-types --test tests/runtime/remote-worker.spec.ts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-prefix }}-${{ matrix.arch }}
+          path: resources/remote-worker
+  assets:
+    needs: worker
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ inputs.artifact-prefix }}-*
+          path: artifacts/workers
+      - name: Merge platform assets
+        env:
+          PREFIX: ${{ inputs.artifact-prefix }}
+        run: |
+          mkdir -p resources/remote-worker
+          cp artifacts/workers/*/pilotdeck-worker-* resources/remote-worker/
+          cp "artifacts/workers/$PREFIX-x64/THIRD-PARTY-NOTICES.txt" "artifacts/workers/$PREFIX-x64/RUST-LIBRARY-COPYRIGHT.html" resources/remote-worker/
+          cp -R "artifacts/workers/$PREFIX-x64/rust-licenses" resources/remote-worker/
+          node --input-type=module -e 'import fs from "node:fs"; const dir="artifacts/workers/"; let manifest={}; for(const name of fs.readdirSync(dir)) Object.assign(manifest,JSON.parse(fs.readFileSync(dir+name+"/manifest.json"))); fs.writeFileSync("resources/remote-worker/manifest.json",JSON.stringify(manifest,null,2));'
+          node scripts/build-remote-worker.mjs --verify
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ inputs.artifact-prefix }}
+          path: resources/remote-worker

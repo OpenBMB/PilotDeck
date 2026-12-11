@@ -37,6 +37,12 @@ function matchRulePattern(
 ): boolean {
   if (!rule.pattern) return true;
   if (toolName === "bash") return matchBashPattern(rule, input);
+  if (toolName === "terminal") {
+    // Shell prefix grants may authorize starting a program, never arbitrary
+    // later keystrokes into it (which need not be shell syntax at all).
+    if (rule.behavior === "allow" && typeof input === "object" && input !== null && "terminal_id" in input) return false;
+    return matchBashPattern(rule, input);
+  }
   if (FILE_PATH_PATTERN_TOOLS.has(toolName)) return matchFilePathPattern(rule.pattern, input, context);
   return true;
 }

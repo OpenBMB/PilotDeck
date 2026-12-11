@@ -42,6 +42,15 @@ async function setup() {
 }
 const first = (items: Project[]) => [...items].sort(compareProjectsBySidebarOrder)[0].name;
 
+it('refreshes the selected host label over HTTP without replacing its conversation', async () => {
+  const { result } = await setup();
+  act(() => { result.current.setSelectedProject(projects[1]); result.current.setSelectedSession(projects[1].sessions![0]); });
+  vi.mocked(api.projects).mockResolvedValue(response([projects[0], { ...projects[1], executionHost: 'Renamed server' }], 20));
+  await act(async () => { await result.current.refreshProjectsSilently(); });
+  expect(result.current.selectedProject?.executionHost).toBe('Renamed server');
+  expect(result.current.selectedSession?.id).toBe(projects[1].sessions![0].id);
+});
+
 it.each([true, false])('keeps a just-active project first (same socket frame replay: %s)', async (replay) => {
   const { result, publish } = await setup();
   const message: AppSocketMessage = { type: 'projects_updated', projects, projectListRevision: 20 };

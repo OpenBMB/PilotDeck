@@ -13,6 +13,8 @@ pnpm --filter pilotdeck-desktop compile
 pnpm --filter pilotdeck-desktop test
 ```
 
+Build both Linux Worker targets before manual packaging, as described in [Remote workspaces](../../docs/remote-workspaces.md#requirements-and-deployment). CI supplies these assets automatically.
+
 Development and packaging prepare an architecture-matched runtime and pinned native resources. Packaging depends on the matching host architecture and platform toolchain. Use [release instructions](../../docs/release.md), [DEB support](../../docs/ubuntu-desktop-support.md) or [RPM support](../../docs/redhat-desktop-support.md) for build and signing setup.
 
 Desktop includes Python 3.12, uv/uvx and a curated set of agent, data, statistics, plotting and document libraries on all six Windows/macOS/Linux x64/ARM64 targets. Settings > Advanced > Python environment enables it by default. The Gateway creates an offline, writable virtual environment under `PILOT_HOME/runtimes/python`, sharing the immutable bundled base libraries. Preference changes apply to subsequent turns and retain running tasks and MCP connections. See [bundled Python release inputs](../../docs/release.md#bundled-python).
@@ -23,6 +25,7 @@ Settings > Advanced shows Git beside Python, including the executing host's sour
 
 - [main.ts](src/main.ts): application lifecycle, IPC and supervised Web/Gateway processes.
 - [preload.ts](src/preload.ts): the constrained renderer bridge.
+- [sshIdentityPicker.ts](src/sshIdentityPicker.ts): a native private-key path selector, separate from upload/file-input handling. It exposes no key contents to the renderer.
 - [applicationMenu.ts](src/applicationMenu.ts): native commands and shortcuts.
 - [updates.ts](src/updates.ts), [JsonReleaseProvider.ts](src/JsonReleaseProvider.ts) and [updateDownload.ts](src/updateDownload.ts): pinned release identity, differential/full download recovery and transport control; see [release policy](../../docs/release.md#differential-downloads-and-recovery).
 - [build-runtime.mjs](scripts/build-runtime.mjs): runtime assembly; [installer documentation](resources/installer/README.md) explains transactional Windows payload replacement.

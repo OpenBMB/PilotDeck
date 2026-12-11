@@ -1,4 +1,5 @@
 type ShellHeaderProps = {
+  remoteStatus?: string;
   isConnected: boolean;
   isInitialized: boolean;
   isRestarting: boolean;
@@ -17,6 +18,7 @@ type ShellHeaderProps = {
 };
 
 export default function ShellHeader({
+  remoteStatus,
   isConnected,
   isInitialized,
   isRestarting,
@@ -39,6 +41,7 @@ export default function ShellHeader({
         <div className="flex items-center space-x-2">
           <div className={`h-2 w-2 rounded-full ${isConnected ? 'bg-green-500' : 'bg-red-500'}`} />
 
+          {remoteStatus && <span role="status" className="text-xs text-gray-300">{remoteStatus}</span>}
           {hasSession && sessionDisplayNameShort && (
             <span className="text-xs text-blue-300">({sessionDisplayNameShort}...)</span>
           )}

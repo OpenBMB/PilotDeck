@@ -44,6 +44,7 @@ export type MainContentProps = {
   selectedSession: ProjectSession | null;
   activeTab: AppTab;
   reviewOpenRequest?: ReviewOpenRequest;
+  filesOpenRequest?: { projectName: string; sequence: number };
   setActiveTab: (tab: AppTab) => void;
   alwaysOnSubTab?: AlwaysOnSubTab;
   onAlwaysOnSubTabChange?: (tab: AlwaysOnSubTab) => void;

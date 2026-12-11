@@ -1,0 +1,231 @@
+import { mkdir, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { isAbsolute, relative as localRelative, resolve as localResolve } from "node:path";
+import { validateTerminalInput } from "../terminal/PersistentTerminalRuntime.js";
+import { sanitizeSessionIdForPath } from "../../session/storage/ProjectSessionStorage.js";
+import { randomUUID } from "node:crypto";
+import { join, posix } from "node:path";
+import type { ToolRegistry } from "../../tool/registry/ToolRegistry.js";
+import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../../tool/protocol/types.js";
+import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
+import { classifyBashPermission } from "../../tool/builtin/bash/permissions.js";
+import { globPatternToRegExp } from "../../tool/builtin/filesystem/globPattern.js";
+import { SshWorkspace } from "./SshWorkspace.js";
+
+const WORKSPACE_TOOLS = new Set(["read_file", "write_file", "edit_file", "edit_notebook", "glob", "grep", "bash", "terminal", "task_create", "task_list", "task_wait", "task_output", "task_stop"]);
+const missing = (e: unknown) => /No such file or directory|os error 2\b/.test(String(e));
+const output = (text: string, data?: unknown) => ({ content: [{ type: "text" as const, text }], ...(data === undefined ? {} : { data }) });
+
+/** Keep model schemas and central permissions; replace only the execution host. */
+export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace, projectKey: string) {
+  const snapshots = new Map<string, string>();
+  const cursors = new Map<string, { stdout: number; stderr: number }>();
+  const owners = new Set<string>();
+  const releases = new Map<string, () => Promise<void>>();
+  const processOwners = new Map<string, string>();
+  const active = new Set<string>();
+  const releaseConnection = workspace.connection.retain();
+  let disposed = false;
+  const settle = async (id: string) => { active.delete(id); processOwners.delete(id); const release = releases.get(id); if (release) { releases.delete(id); await release(); } };
+  const ownerFor = (context: PilotDeckToolRuntimeContext) => `${projectKey}:${context.sessionId}`;
+  function pathOf(value: unknown, write = false) {
+    if (typeof value !== "string" || !value || value.includes("\0")) throw new Error("A valid workspace path is required.");
+    const absolute = posix.resolve(workspace.location.rootPath, value);
+    const relative = posix.relative(workspace.location.rootPath, absolute);
+    if (relative === ".." || relative.startsWith("../")) throw new Error("Path is outside this remote workspace.");
+    if (write && relative.split("/").some(part => [".git", "node_modules", "dist"].includes(part))) throw new Error("Writing to a protected directory is not allowed.");
+    return relative || ".";
+  }
+  async function mutate(input: any, context: PilotDeckToolRuntimeContext, notebook = false) {
+    const relative = pathOf(input.file_path ?? input.notebook_path, true);
+    const filePath = join(projectKey, relative), key = `${context.sessionId}:${relative}`;
+    const work = async () => {
+      const previous = await workspace.read(relative).catch(error => { if (missing(error)) return undefined; throw error; });
+      if (previous && snapshots.get(key) !== previous.version) throw new Error("Read the complete current file with read_file before editing; the file may have changed.");
+      if (previous?.bytes.includes(0)) throw new Error("Text tools cannot overwrite a binary file.");
+      let next: string;
+      if (notebook) {
+        if (!previous) throw new Error("Notebook does not exist.");
+        const document = JSON.parse(previous.bytes.toString("utf8"));
+        if (!Array.isArray(document.cells)) throw new Error("Invalid notebook.");
+        let index = document.cells.findIndex((cell: any, i: number) => cell.id === input.cell_id || `cell-${i}` === input.cell_id);
+        if ((input.edit_mode ?? "replace") !== "insert" && index < 0) throw new Error("Notebook cell not found.");
+        if (input.edit_mode === "delete") document.cells.splice(index, 1);
+        else if (input.edit_mode === "insert") {
+          if (!["code", "markdown"].includes(input.cell_type)) throw new Error("insert requires cell_type.");
+          if (input.cell_id && index < 0) throw new Error("Notebook cell not found.");
+          document.cells.splice(index + 1, 0, { id: randomUUID().slice(0, 8), cell_type: input.cell_type, source: input.new_source, metadata: {}, ...(input.cell_type === "code" ? { outputs: [], execution_count: null } : {}) });
+        } else { document.cells[index].source = input.new_source; if (input.cell_type) document.cells[index].cell_type = input.cell_type; }
+        next = JSON.stringify(document, null, 2) + "\n";
+      } else if (input.content !== undefined) next = input.content;
+      else {
+        if (!previous || !input.old_string) throw new Error("edit_file requires an existing file and nonempty old_string.");
+        const original = previous.bytes.toString("utf8"), count = original.split(input.old_string).length - 1;
+        if (!count || (!input.replace_all && count > 1)) throw new Error("old_string must match exactly once unless replace_all is set.");
+        next = input.replace_all ? original.split(input.old_string).join(input.new_string) : original.replace(input.old_string, () => input.new_string);
+      }
+      await context.fileHistory?.trackEdit(filePath, context.messageId ?? context.turnId);
+      if (!previous) await workspace.mkdir(posix.dirname(relative));
+      const result = await workspace.write(relative, Buffer.from(next), previous?.version ?? null);
+      snapshots.set(key, result.version);
+      await context.fileHistory?.recordEdit?.(filePath, context.messageId ?? context.turnId, next);
+      return output(`Updated remote file ${relative}`, { filePath: posix.join(workspace.location.rootPath, relative), type: previous ? "update" : "create", content: next, originalFile: previous?.bytes.toString("utf8") ?? null });
+    };
+    return context.fileHistory?.runEdit ? context.fileHistory.runEdit(filePath, work, context.abortSignal) : work();
+  }
+  async function processRead(owner: string, id: string, wait: number, offset?: number) {
+    const cursor = cursors.get(id) ?? { stdout: 0, stderr: 0 };
+    let r;
+    try { r = await workspace.observe(owner, id, offset ?? cursor.stdout, cursor.stderr, wait); }
+    catch (error) { if (String(error).includes("PROCESS_GONE:")) await settle(id); throw error; }
+    cursors.set(id, { stdout: r.stdout.nextOffset, stderr: r.stderr.nextOffset });
+    if (r.status === "exited") await settle(id);
+    return { ...r, text: Buffer.from(r.stdout.data, "base64").toString("utf8") + Buffer.from(r.stderr.data, "base64").toString("utf8") };
+  }
+  for (const original of registry.list()) {
+    if (!WORKSPACE_TOOLS.has(original.name)) {
+      if ((original.executionLocation === "workspace" || original.kind === "filesystem" || original.kind === "shell" || original.name === "execute_code") && original.name !== "read_skill" && original.executionLocation !== "local") {
+        registry.unregister(original.name);
+        registry.markUnavailable({ toolName: original.name, code: "unavailable", reason: "This tool has no remote workspace implementation; local fallback is disabled." }, original.aliases);
+      }
+      continue;
+    }
+    const tool: PilotDeckToolDefinition<any> = {
+      ...original,
+      executionLocation: "workspace",
+      description: (original.name === "terminal"
+        ? "Persistent Linux terminal on this project's SSH server. Open with command and no terminal_id; send literal input (including newline) with terminal_id and is_input=true; read incremental output with the ID and command=''; close with close=true and command=''. wait_ms limits observation, not lifetime. Keep the returned ID across calls and turns. Open an interactive shell to preserve cwd and environment. Disconnecting the desktop detaches; processes survive for 30 minutes without a client lease. Server/Worker restart invalidates IDs; never replay input to recreate state. Eight live terminals per session; 256 KiB retained output, 32 KiB per read, byte cursors. Use lifecycle='finite' for bounded writes to hold a checkpoint lease until exit; services do not attribute background changes to a turn. Each start/input/close requires permission. A prompt does not prove command success: inspect exit markers."
+        : original.name === "grep" ? "Search remote workspace text with Rust regular expressions. Supports file/directory paths, glob/type filters and content/files_with_matches/count modes. For context or multiline queries use bash with an available remote search program."
+        : original.description) + `\nExecution location: SSH ${workspace.connection.profile.name}, Linux workspace ${workspace.location.rootPath}. Paths refer to this remote workspace. Do not SSH again to reach it.`,
+      checkAvailability: undefined,
+      validateInput: undefined,
+      checkPermissions: original.name === "terminal" ? original.checkPermissions : async input => original.kind === "shell" && input.command ? classifyBashPermission(input.command) : { type: "passthrough" },
+      execute: async (input, context) => {
+        if (disposed) throw new Error("Remote session resources were disposed.");
+        if (context.abortSignal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Cancelled before remote dispatch.");
+        const owner = ownerFor(context); owners.add(owner);
+        if (input.command && classifyBashPermission(input.command).type === "deny") throw new PilotDeckToolRuntimeError("permission_denied", "Dangerous command denied.");
+        switch (original.name) {
+          case "read_file": {
+            const managed = join(projectKey, ".pilotdeck", "tool-results", sanitizeSessionIdForPath(context.sessionId));
+            const localPath = typeof input.file_path === "string" && isAbsolute(input.file_path) ? localResolve(input.file_path) : undefined;
+            const managedRelative = localPath ? localRelative(managed, localPath) : "..";
+            if (localPath && ((managedRelative && !managedRelative.startsWith("..") && !isAbsolute(managedRelative)) || (context.allowedReadFiles?.includes(localPath) && localPath.startsWith(projectKey + "/")))) {
+              return original.execute(input, { ...context, cwd: projectKey });
+            }
+            const relative = pathOf(input.file_path), file = await workspace.read(relative);
+            if (/\.(pdf|ipynb|png|jpe?g|gif|webp)$/i.test(relative)) {
+              const cacheRoot = join(projectKey, ".pilotdeck", "remote-read"); await mkdir(cacheRoot, { recursive: true });
+              const cache = await mkdtemp(join(cacheRoot, "file-")), local = join(cache, posix.basename(relative));
+              try {
+                await writeFile(local, file.bytes, { mode: 0o600 });
+                const result = await original.execute({ ...input, file_path: local }, { ...context, cwd: projectKey });
+                if (/\.ipynb$/i.test(relative) && file.bytes.length <= 64_000) snapshots.set(`${context.sessionId}:${relative}`, file.version);
+                return { ...result, data: { ...(typeof result.data === "object" ? result.data : {}), filePath: posix.join(workspace.location.rootPath, relative), version: file.version } };
+              } finally { await rm(cache, { recursive: true, force: true }); }
+            }
+            if ((input.offset !== undefined && input.offset < 1) || (input.limit !== undefined && input.limit < 1)) throw new Error("offset and limit must be positive.");
+            const text = file.bytes.toString("utf8"), lines = text.split("\n"), start = Math.max(0, (input.offset ?? 1) - 1), end = Math.min(lines.length, start + (input.limit ?? 2000));
+            if (start === 0 && end === lines.length && file.bytes.length <= 64_000) snapshots.set(`${context.sessionId}:${relative}`, file.version);
+            const image = /\.(png|jpe?g|gif|webp)$/i.exec(relative)?.[1].toLowerCase();
+            if (image) return { content: [{ type: "image", mimeType: `image/${image === "jpg" ? "jpeg" : image}`, data: file.bytes.toString("base64") }], data: { filePath: relative, version: file.version } };
+            if (file.bytes.includes(0)) return output(`Binary remote file ${relative} (${file.bytes.length} bytes).`, { filePath: relative });
+            return output(lines.slice(start, end).map((line, i) => `${start + i + 1}\t${line}`).join("\n"), { filePath: relative, version: file.version, totalLines: lines.length });
+          }
+          case "write_file": case "edit_file": return mutate(input, context);
+          case "edit_notebook": return mutate(input, context, true);
+          case "glob": {
+            const base = pathOf(input.path ?? "."); const pattern = globPatternToRegExp(input.pattern);
+            const result = await workspace.call<{ entries: { path: string }[] }>("fs.scan", { path: base });
+            const paths = result.entries.map(e => e.path).filter(p => pattern.test(posix.relative(base, p))).sort().slice(0, input.limit ?? 1000);
+            return output(paths.join("\n"), { paths });
+          }
+          case "grep": {
+            if (input.multiline || input.context || input["-A"] || input["-B"] || input["-C"]) throw new Error("Remote grep does not support multiline/context options yet; use an available remote search command through bash.");
+            const query = `${input["-i"] ? "(?i)" : ""}${input.pattern}`;
+            const result = await workspace.call<{ entries: { path: string; line: number; text: string }[] }>("fs.search", { path: pathOf(input.path ?? "."), query });
+            const patterns = (pattern: string): RegExp[] => {
+              const brace = /\{([^{}]+)\}/.exec(pattern);
+              return brace ? brace[1].split(",").flatMap(part => patterns(pattern.replace(brace[0], part))) : [globPatternToRegExp(pattern)];
+            };
+            const glob = input.glob ? patterns(input.glob) : undefined;
+            const types: Record<string, string[]> = { js: ["js", "jsx", "mjs", "cjs"], ts: ["ts", "tsx", "mts", "cts"], py: ["py", "pyi"], rust: ["rs"], go: ["go"], json: ["json"], html: ["html", "htm"], css: ["css"], md: ["md", "mdx"], sh: ["sh", "bash", "zsh"] };
+            if (input.type && !types[input.type]) throw new Error("Unsupported remote file type filter; use glob instead.");
+            const entries = result.entries.filter(e => (!glob || glob.some(p => p.test(e.path) || (!input.glob.includes("/") && p.test(posix.basename(e.path))))) && (!input.type || types[input.type].includes(e.path.split(".").at(-1)!)));
+            const mode = input.output_mode ?? "files_with_matches";
+            const counts = new Map<string, number>(); for (const e of entries) counts.set(e.path, (counts.get(e.path) ?? 0) + 1);
+            const lines = mode === "files_with_matches" ? [...counts.keys()] : mode === "count" ? [...counts].map(([path, count]) => `${path}:${count}`) : entries.map(e => `${e.path}:${input["-n"] === false ? "" : `${e.line}:`}${e.text}`);
+            const offset = Math.max(0, input.offset ?? 0), limit = input.head_limit === 0 ? lines.length : Math.max(1, input.head_limit ?? 250);
+            return output(lines.slice(offset, offset + limit).join("\n"), { files: [...counts.keys()], count: entries.length, truncated: offset + limit < lines.length });
+          }
+          case "bash": {
+            const run = async () => { const result = await workspace.run(owner, input.command, { timeoutMs: input.timeout, signal: context.abortSignal }); return output(`exitCode=${result.exitCode}${result.truncated ? " output_truncated=true" : ""}\n${result.stdout}${result.stderr}`, result); };
+            return context.fileHistory?.runCommand ? context.fileHistory.runCommand(run, { signal: context.abortSignal }) : run();
+          }
+          case "task_list": {
+            const result = await workspace.call("process.list", { owner });
+            const tasks = result.processes.map((p: any) => ({ taskId: p.id, status: p.status === "running" ? "running" : p.exitCode === 0 ? "completed" : "failed", exitCode: p.exitCode }));
+            return output(JSON.stringify({ tasks }), { tasks });
+          }
+          case "task_stop": await workspace.close(owner, input.taskId); return output(`Stopped ${input.taskId}`);
+          case "task_wait": case "task_output": {
+            const result = await processRead(owner, input.taskId, original.name === "task_wait" ? Math.min(input.timeoutMs ?? 30_000, 30_000) : 0, input.offset);
+            return output(result.text || `Task ${result.status}`, { taskId: input.taskId, status: result.status === "exited" ? (result.exitCode === 0 ? "completed" : "failed") : "running", content: result.text, exitCode: result.exitCode, nextOffset: result.stdout.nextOffset, truncated: result.stdout.truncated || result.stderr.truncated });
+          }
+          case "terminal": case "task_create": {
+            const terminal = original.name === "terminal";
+            if (terminal) validateTerminalInput(input);
+            let id = input.terminal_id as string | undefined;
+            if (!id) {
+              const release = input.lifecycle === "finite" ? await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal }) : undefined;
+              try { id = (await workspace.spawn(owner, input.command, terminal)).processId; active.add(id); processOwners.set(id, owner); if (release) releases.set(id, release); }
+              catch (e) { await release?.(); throw e; }
+            } else if (input.close) await workspace.close(owner, id);
+            else if (input.is_input) await workspace.call("process.input", { owner, processId: id, data: Buffer.from(input.command).toString("base64") });
+            else if (input.command !== "") throw new Error("Existing terminals require is_input=true to send input.");
+            if (!terminal) return output(`taskId=${id} status=running`, { taskId: id, status: "running" });
+            const cancel = () => { void workspace.close(owner, id!).catch(() => {}); }; context.abortSignal?.addEventListener("abort", cancel, { once: true });
+            try {
+              const result = await processRead(owner, id, input.wait_ms ?? 1000, input.offset);
+              const data = { terminal_id: id, status: result.status, exitCode: result.exitCode, output: result.text,
+                nextOffset: result.stdout.nextOffset, hasMore: result.stdout.hasMore || result.stderr.hasMore, truncated: result.stdout.truncated || result.stderr.truncated };
+              return output(`terminal_id=${id} status=${result.status} nextOffset=${data.nextOffset}\n${result.text}`, data);
+            } finally { context.abortSignal?.removeEventListener("abort", cancel); }
+          }
+        }
+        throw new Error("Remote tool not implemented.");
+      },
+    };
+    registry.unregister(original.name); registry.register(tool);
+  }
+  let polling = false;
+  const poll = async () => {
+    if (polling) return; polling = true;
+    try {
+      if (disposed) {
+        // Retiring a session must not strand a checkpoint writer lease. Stop only
+        // finite writers; interactive shells and services retain detach semantics.
+        for (const [id, owner] of processOwners) {
+          if (!releases.has(id)) continue;
+          try {
+            await workspace.close(owner, id);
+            if ((await workspace.observe(owner, id, 0, 0, 0)).status === "exited") await settle(id);
+          } catch (error) { if (String(error).includes("PROCESS_GONE:")) await settle(id); }
+        }
+        return;
+      }
+      for (const owner of owners) {
+        const result = await workspace.call("process.list", { owner });
+        // A successful list is authoritative, including after a Worker restart.
+        // A failed request must never be mistaken for an empty process table.
+        const present = new Set(result.processes.map((p: { id: string }) => p.id));
+        for (const [id, processOwner] of processOwners) if (processOwner === owner && !present.has(id)) await settle(id);
+        for (const p of result.processes) { if (p.status === "exited") await settle(p.id); else { active.add(p.id); processOwners.set(p.id, owner); } }
+      }
+    } catch { /* A disconnect leaves leases unresolved; a reconnect reconciles by process ID. */ }
+    finally { polling = false; if (disposed && !releases.size) { clearInterval(keepAlive); releaseConnection(); } }
+  };
+  const keepAlive = setInterval(poll, 2000);
+  keepAlive.unref();
+  const dispose = () => { if (disposed) return; disposed = true; void poll(); };
+  return Object.assign(dispose, { activeCount: () => disposed ? 0 : active.size });
+}

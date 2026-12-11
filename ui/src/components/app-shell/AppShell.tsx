@@ -114,6 +114,7 @@ function AppShellContent() {
 
   const { isMobile } = useDeviceSettings({ trackPWA: false });
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [filesOpenRequest, setFilesOpenRequest] = useState<{ projectName: string; sequence: number }>();
   const { ws, sendMessage, isConnected, subscribe } = useWebSocket();
   const wasConnectedRef = useRef(false);
   const { user } = useAuth();
@@ -741,6 +742,13 @@ function AppShellContent() {
       processingSessions={processingSessions}
       waitingSessions={waitingSessions}
       unreadSessionIds={unreadSessionIds}
+      onBrowseRemoteFiles={(project, session) => {
+        if (session) handleSelectSession(project, session.id, session, { preserveActiveTab: true });
+        else if (project.name !== selectedProject?.name) handleSelectProject(project);
+        else if (isDedicatedRoute) navigate(workspacePath);
+        setActiveTab('files');
+        setFilesOpenRequest(previous => ({ projectName: project.name, sequence: (previous?.sequence ?? 0) + 1 }));
+      }}
       onSelectProject={handleSelectProject}
       onSelectSession={handleSelectSession}
       onStartNewSession={handleStartNewSession}
@@ -815,6 +823,7 @@ function AppShellContent() {
           value={{ request: skillConversationRequest, consume: consumeSkillConversation }}
         >
           <MainArea
+            filesOpenRequest={filesOpenRequest}
             onSkillsProjectChange={handleSkillsProjectChange}
             onUseSkill={handleUseSkill}
             workspaceUpload={workspaceUpload}

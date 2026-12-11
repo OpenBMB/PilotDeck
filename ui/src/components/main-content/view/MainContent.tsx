@@ -214,6 +214,7 @@ function MainContent({
   selectedSession,
   activeTab,
   reviewOpenRequest,
+  filesOpenRequest,
   setActiveTab,
   alwaysOnSubTab = "dashboard",
   onAlwaysOnSubTabChange,
@@ -554,6 +555,7 @@ function MainContent({
           selectedSession={selectedSession}
           activeTab={activeTab}
           reviewOpenRequest={reviewOpenRequest}
+          filesOpenRequest={filesOpenRequest}
           shouldShowTasksTab={shouldShowTasksTab}
           tasksEnabled={tasksEnabled}
           setActiveTab={setActiveTab}
@@ -639,6 +641,7 @@ type SplitBodyProps = {
   selectedSession: ProjectSession | null;
   activeTab: AppTab;
   reviewOpenRequest?: MainContentProps['reviewOpenRequest'];
+  filesOpenRequest?: MainContentProps['filesOpenRequest'];
   shouldShowTasksTab: boolean;
   tasksEnabled: boolean;
   setActiveTab: (tab: any) => void;
@@ -704,6 +707,7 @@ function SplitBody(props: SplitBodyProps) {
     selectedSession,
     activeTab,
     reviewOpenRequest,
+    filesOpenRequest,
     shouldShowTasksTab,
     tasksEnabled,
     setActiveTab,
@@ -814,6 +818,16 @@ function SplitBody(props: SplitBodyProps) {
     setAssistantCollapsed(false);
     setAssistantOverlayOpen(false);
   }, [isFiles]);
+
+  const openedFilesRequest = useRef<number>();
+  useEffect(() => {
+    if (!isFiles || filesOpenRequest?.projectName !== selectedProject?.name || openedFilesRequest.current === filesOpenRequest?.sequence) return;
+    openedFilesRequest.current = filesOpenRequest?.sequence;
+    if (props.editorExpanded) props.editorSidebarProps.onToggleEditorExpand?.();
+    setExplorerCollapsed(false);
+    setActiveDockPanel("explorer");
+    setAssistantOverlayOpen(true);
+  }, [isFiles, selectedProject?.name, filesOpenRequest]);
 
   useEffect(() => {
     const container = filesSplitContainerRef.current;

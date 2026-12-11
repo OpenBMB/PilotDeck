@@ -105,7 +105,7 @@ export function useShellRuntime({
     closeSocket,
   });
 
-  const { isConnected, isConnecting, connectToShell, disconnectFromShell } = useShellConnection({
+  const { remoteState, isConnected, isConnecting, connectToShell, disconnectFromShell } = useShellConnection({
     wsRef,
     terminalRef,
     fitAddonRef,
@@ -150,6 +150,7 @@ export function useShellRuntime({
   }, [disconnectFromShell, isInitialized, selectedSession?.id]);
 
   return {
+    remoteState,
     terminalContainerRef,
     terminalRef,
     wsRef,

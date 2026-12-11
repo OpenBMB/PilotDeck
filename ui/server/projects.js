@@ -1,3 +1,4 @@
+import { readConnection, readRemoteProject, unregisterRemoteProject } from '../../src/runtime/workspace/registry.js';
 /**
  * Project / session metadata layer (PilotDeck-only).
  *
@@ -257,9 +258,12 @@ async function getProjects(progressCallback = null) {
                 hasTaskmaster: false,
             }));
 
+            const remote = readRemoteProject(fullPath);
+            const savedDisplayName = await readProjectDisplayName(name);
             result[index] = {
                 name,
-                displayName: projectDisplayName(fullPath),
+                displayName: remote ? remote.name : savedDisplayName || projectDisplayName(fullPath),
+                ...projectExecutionLocation(remote),
                 fullPath,
                 path: fullPath,
                 // A project's activity is the newest interaction in one of its
@@ -362,6 +366,7 @@ async function getProjects(progressCallback = null) {
         name: 'general',
         displayName: 'general',
         kind: 'general',
+        executionHost: os.hostname(),
         fullPath: generalHome,
         path: generalHome,
         ...(generalWorkspaceCwd ? { workspaceCwd: generalWorkspaceCwd } : {}),
@@ -464,7 +469,13 @@ async function extractProjectDirectory(projectName) {
     return resolvePilotHome(process.env);
 }
 
-async function addProjectManually(projectPath, _displayName = null) {
+async function readProjectDisplayName(id) {
+    const value = await fs.readFile(path.join(resolvePilotHome(process.env), 'projects', id, '.display-name'), 'utf8').catch(() => '');
+    return value.length <= 120 && !/[\0\r\n]/.test(value) ? value.trim() : '';
+}
+
+async function addProjectManually(projectPath, displayName = null) {
+    if (displayName != null && (typeof displayName !== 'string' || displayName.length > 120 || /[\0\r\n]/.test(displayName))) throw new Error('Invalid project name.');
     if (!projectPath) {
         throw new Error('projectPath is required');
     }
@@ -485,6 +496,7 @@ async function addProjectManually(projectPath, _displayName = null) {
     try {
         await fs.mkdir(projectDir, { recursive: true });
         await fs.writeFile(path.join(projectDir, '.cwd'), absolute, 'utf8');
+        if (displayName?.trim()) await fs.writeFile(path.join(projectDir, '.display-name'), displayName.trim(), { mode: 0o600 });
     } catch (error) {
         console.warn(
             `[projects] failed to materialize PilotDeck project dir for ${name}:`,
@@ -495,12 +507,21 @@ async function addProjectManually(projectPath, _displayName = null) {
 
     return {
         name,
-        displayName: projectDisplayName(absolute),
+        displayName: readRemoteProject(absolute)?.name || displayName?.trim() || await readProjectDisplayName(name) || projectDisplayName(absolute),
+        ...projectExecutionLocation(readRemoteProject(absolute)),
         fullPath: absolute,
         path: absolute,
         lastActivity: await readProjectCreatedAt(name),
         projectListRevision: nextProjectListRevision(),
     };
+}
+
+function projectExecutionLocation(remote) {
+    if (!remote) return { executionHost: os.hostname() };
+    let connection;
+    try { connection = readConnection(resolvePilotHome(process.env), remote.location.connectionId); } catch { /* Keep history visible if external edits removed the profile. */ }
+    return { location: remote.location, executionHost: connection?.name || remote.location.connectionId,
+        remoteLabel: `${connection?.host || remote.location.connectionId}:${remote.location.rootPath}` };
 }
 
 async function allocateProjectIdForPath(absolutePath, pilotHome) {
@@ -590,6 +611,7 @@ async function deleteProject(projectName, force = false) {
     try {
         await gateway.closeProjectSessions({ projectKey: fullPath });
         await fs.rm(projectDir, { recursive: true, force });
+        await unregisterRemoteProject(fullPath, pilotHome);
         deleted = true;
         directoryCache.delete(projectName);
         return true;

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../../utils/api';
 import type { CodeEditorFile } from '../types/types';
 import { isBinaryFile } from '../utils/binaryFile';
+import { REMOTE_FILES_CHANGED } from '../../app-shell/useRemoteWorkspace';
 
 type UseCodeEditorDocumentParams = {
   file: CodeEditorFile;
@@ -40,6 +41,30 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
   const renamedFromPath = file.renamedFromPath;
   const loadedFilePathRef = useRef(filePath);
   const [loadedDocument, setLoadedDocument] = useState<{ path: string; projectName: string | undefined } | null>(null);
+  const liveBuffer = useRef({ content, savedContent, loading, saving });
+  liveBuffer.current = { content, savedContent, loading, saving };
+  useEffect(() => {
+    if (file.diffInfo || isBinary || !fileProjectName) return;
+    let cancelled = false, timer: ReturnType<typeof setTimeout>;
+    const changed = (event: Event) => {
+      if ((event as CustomEvent).detail?.projectName !== fileProjectName) return;
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const before = liveBuffer.current;
+        if (before.loading || before.saving || before.content !== before.savedContent) return;
+        try {
+          const response = await api.readFile(fileProjectName, filePath);
+          if (!response.ok) return;
+          const data = await response.json(), current = liveBuffer.current;
+          // A remote event must never overwrite a draft typed while this read was in flight.
+          if (cancelled || current.loading || current.saving || current.content !== before.content || current.content !== current.savedContent) return;
+          setContent(data.content ?? ''); setSavedContent(data.content ?? ''); savedHash.current = data.hash;
+        } catch { /* Keep the current buffer; explicit reload/save still surfaces failures. */ }
+      }, 300);
+    };
+    window.addEventListener(REMOTE_FILES_CHANGED, changed);
+    return () => { cancelled = true; clearTimeout(timer); window.removeEventListener(REMOTE_FILES_CHANGED, changed); };
+  }, [fileProjectName, filePath, file.diffInfo, isBinary]);
 
   useEffect(() => {
     const previousFilePath = loadedFilePathRef.current;

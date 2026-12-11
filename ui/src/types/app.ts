@@ -280,6 +280,9 @@ export interface ProjectTaskmasterInfo {
 }
 
 export interface Project {
+  location?: { kind: "local" | "ssh"; rootPath: string; connectionId?: string };
+  remoteLabel?: string;
+  executionHost?: string;
   name: string;
   displayName: string;
   fullPath: string;
