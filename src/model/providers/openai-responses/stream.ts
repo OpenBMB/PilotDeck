@@ -1,6 +1,7 @@
 import { jsonrepair } from "jsonrepair";
 import { randomUUID } from "node:crypto";
 import type { CanonicalModelEvent, CanonicalToolCall } from "../../protocol/canonical.js";
+import { normalizeModelError } from "../../errors/normalizeModelError.js";
 import { ModelProviderError } from "../../protocol/errors.js";
 import { normalizeOpenAIUsage } from "../../response/normalizeUsage.js";
 
@@ -114,7 +115,8 @@ export function normalizeOpenAIResponsesStreamEvent(
 
   if (type === "response.incomplete") {
     ensureStarted(events, state, raw);
-    events.push({ type: "message_end", finishReason: "length", raw });
+    const reason = asRecord(response.incomplete_details).reason;
+    events.push({ type: "message_end", finishReason: reason === "content_filter" ? "content_filter" : "length", raw });
   }
 
   if (type === "response.failed" || type === "error") {
@@ -123,17 +125,11 @@ export function normalizeOpenAIResponsesStreamEvent(
     }
     const responseError = asRecord(response.error);
     const eventError = asRecord(event.error);
-    const error = Object.keys(responseError).length > 0 ? responseError : eventError;
+    const error = Object.keys(responseError).length > 0 ? responseError
+      : Object.keys(eventError).length > 0 ? eventError : event;
     events.push({
       type: "error",
-      error: {
-        provider: "openai-responses",
-        protocol: "openai-responses",
-        code: readNonEmptyString(error.code) ?? "provider_error",
-        message: readNonEmptyString(error.message) ?? "OpenAI Responses request failed.",
-        retryable: false,
-        raw,
-      },
+      error: normalizeModelError("openai-responses", "openai-responses", error),
     });
     if (type === "response.failed") {
       events.push({ type: "message_end", finishReason: "error", raw });

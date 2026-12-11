@@ -76,6 +76,60 @@ test("stream idle timeout defaults independently from provider request timeout",
   assert.equal(resolveStreamIdleTimeout({ ...provider, retry: { streamIdleTimeoutMs: 5678 } }), 5678);
 });
 
+for (const [name, protocol, frame, expected] of [
+  ["Responses top-level error", "openai-responses", { type: "error", code: "server_error", message: "Unavailable" }, 2],
+  ["Responses nested failure", "openai-responses", { type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Slow down" } } }, 2],
+  ["Chat quota error", "openai", { error: { type: "invalid_request_error", code: "insufficient_quota", message: "Unavailable" } }, 1],
+] as const) {
+  test(`${name} applies the retry policy from the provider error code`, async () => {
+    const config = createConfig();
+    config.providers.test!.protocol = protocol;
+    let requests = 0;
+    const events = await collect(streamModel(createRequest(), config, { fetch: async () => {
+      requests++;
+      return sse("data: " + JSON.stringify(frame) + "\n\n");
+    } }));
+    assert.equal(requests, expected);
+    const error = events.find(event => event.type === "error")?.error;
+    assert.equal(error?.message, name === "Responses nested failure" ? "Slow down" : "Unavailable");
+    if (expected === 1) assert.equal(error?.code, "billing");
+  });
+}
+
+test("a Responses content filter stops an unfinished tool without retry", async () => {
+  const config = createConfig();
+  config.providers.test!.protocol = "openai-responses";
+  let requests = 0;
+  const events = await collect(streamModel(createRequest(), config, { fetch: async () => {
+    requests++;
+    return sse([
+      { type: "response.output_item.added", item: { type: "function_call", id: "call-1", name: "write_file" } },
+      { type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } },
+    ].map(frame => "data: " + JSON.stringify(frame) + "\r\n\r\n").join(""));
+  } }));
+  assert.equal(requests, 1);
+  assert.equal(events.find(event => event.type === "message_end")?.finishReason, "content_filter");
+  assert.equal(events.some(event => event.type === "tool_call_end" || event.type === "error"), false);
+});
+
+test("reads multiline SSE data and legacy packed JSON events", async () => {
+  const wire = [
+    'data: {"choices": [',
+    'data: {"delta": {"content":"one"}}]}',
+    '',
+    'data: {"choices":[{"delta":{"content":" two"}}]}',
+    'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+    'data: [DONE]',
+    '', '',
+  ].join("\r\n");
+  const events = await collect(streamModel(createRequest(), createConfig({ streamMaxRetries: 0 }), {
+    fetch: async () => sse(wire),
+  }));
+  assert.equal(events.filter(event => event.type === "text_delta").map(e => e.text).join(""), "one two");
+  assert.ok(events.some(event => event.type === "message_end" && event.finishReason === "stop"));
+  assert.ok(events.every(event => event.type !== "error"));
+});
+
 test("default retry budget survives five transient failures with bounded exponential backoff", async () => {
   const config = createConfig();
   config.providers.test!.retry = { baseDelayMs: 1, maxDelayMs: 8, jitter: 0 };

@@ -115,6 +115,7 @@ it.each([
   [{ reason: 'unknown_finish' }, 'unknownFinish'],
   [{ modelErrorCode: 'server_error', status: 502 }, 'server'],
   [{ modelErrorCode: 'dns_error' }, 'network'],
+  [{ modelErrorCode: 'max_output_reached' }, 'outputLimit'],
 ])('classifies the provider diagnostic independently of appended advice', async (fields, kind) => {
   const i18n = await createTestI18n();
   const t = i18n.getFixedT('en', 'chat');

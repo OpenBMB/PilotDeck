@@ -48,6 +48,7 @@ export function conversationError(message: ChatMessage, t: TFunction) {
     : descriptorKey === 'conversationError.toolCall.title' || descriptorKey === 'agentStatus.toolCallRecoveryExhausted.message' || /repaired.truncated tool call|tool call still looked repaired/i.test(evidence) ? 'toolCall'
     : params?.reason === 'unknown_finish' || /unknown finish reason recovery exhausted/i.test(evidence) ? 'unknownFinish'
     : params?.reason === 'stream_interrupted' || /stream interruption recovery exhausted/i.test(evidence) ? 'stream'
+    : /max_output_reached|maxOutput|output (?:token )?limit (?:hit|reached)/i.test(evidence) ? 'outputLimit'
     : /timeout|timed? out|ETIMEDOUT|超时/i.test(evidence) ? 'timeout'
     : /ECONN(?:RESET|REFUSED|ABORTED)|ENOTFOUND|fetch failed|network|socket hang up|transport_error|connection_(?:refused|reset)|(?:dns|proxy|tls)_error|网络|连接中断/i.test(evidence) ? 'network'
     : /\b(?:500|502|503|504|529)\b|server_error|overloaded|service unavailable|internal server error/i.test(evidence) ? 'server'

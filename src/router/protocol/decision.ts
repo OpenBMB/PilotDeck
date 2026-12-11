@@ -98,6 +98,7 @@ export type RouterDecisionInput = {
 };
 
 export type RouterExecuteContext = {
+  retryBudget?: import("../../model/config/retryDefaults.js").StreamRetryBudget;
   sessionId: string;
   turnId: string;
   projectPath?: string;

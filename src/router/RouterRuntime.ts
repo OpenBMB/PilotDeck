@@ -1,4 +1,6 @@
+import { StreamRetryBudget } from "../model/config/retryDefaults.js";
 import type {
+  CanonicalModelError,
   CanonicalModelEvent,
   CanonicalModelRequest,
   ModelRuntime,
@@ -643,6 +645,8 @@ export function createRouterRuntime(
     request: CanonicalModelRequest,
     ctx: RouterExecuteContext,
   ): AsyncIterable<CanonicalModelEvent> {
+    const retryBudget = ctx.retryBudget ?? new StreamRetryBudget();
+    ctx = { ...ctx, retryBudget };
     const media: MediaPreparation = { resizedImages: resizedImagesByDecision.get(decision) ?? new Map(), signal: ctx.abortSignal };
     resizedImagesByDecision.delete(decision);
     if (!enabled) {
@@ -746,6 +750,8 @@ export function createRouterRuntime(
       if (ctx.abortSignal?.aborted) return;
 
       if (lastAttempt && previousFailure) {
+        // Charge only a candidate that passed projection and will actually dispatch.
+        if (!retryBudget.take()) break;
         events.emit({
           type: "pilotdeck_router_fallback",
           sessionId: ctx.sessionId,
@@ -802,6 +808,12 @@ export function createRouterRuntime(
         }
       }
 
+      const preferFallbackBeforeOutput = (error: CanonicalModelError) => {
+        if (attemptsStarted >= MAX_MODEL_ATTEMPTS || retryBudget.used >= retryBudget.limit || !isFallbackEligible(error)) return false;
+        const providerWide = isProviderWideFailure(error);
+        return attempts.slice(attemptIndex + 1, allowPlaceholders ? attempts.length : nativeCandidates.length)
+          .some(next => (!providerWide || next.provider !== attempt.provider) && canAttempt(next, turnRouting));
+      };
       let zeroUsageAttempt = 0;
       let transientRetryCount = 0;
       while (true) {
@@ -813,12 +825,13 @@ export function createRouterRuntime(
         const pending: CanonicalModelEvent[] = [];
         let outcome: AttemptOutcome | undefined;
 
-        for await (const item of streamAttempt(attemptRequest, deps.modelRuntime, ctx, events)) {
+        for await (const item of streamAttempt(attemptRequest, deps.modelRuntime, ctx, events, preferFallbackBeforeOutput)) {
           if (item.kind === "outcome") {
             outcome = item.outcome;
             break;
           }
           const event = item.event;
+          if (event.type === "error") continue;
           if (!hasYieldedContent && isContentEvent(event)) {
             // Flush any framing events queued before the first content delta
             // (request_started / message_start) and the content event itself.
@@ -852,13 +865,7 @@ export function createRouterRuntime(
           lastError = outcome.error;
           const providerWide = isProviderWideFailure(outcome.error);
           if (providerWide) getHealthTracker(ctx.sessionId).recordFailure(attempt.provider);
-          if (
-            !hasYieldedContent && isFallbackEligible(outcome.error)
-            && attemptsStarted < MAX_MODEL_ATTEMPTS
-            && attempts.slice(attemptIndex + 1, allowPlaceholders ? attempts.length : nativeCandidates.length).some(next =>
-              (!providerWide || next.provider !== attempt.provider) && canAttempt(next, turnRouting)
-            )
-          ) {
+          if (!hasYieldedContent && preferFallbackBeforeOutput(outcome.error)) {
             if (providerWide) turnRouting.failedProviders.add(attempt.provider);
             else turnRouting.failedModels.add(attempt.id);
             previousFailure = outcome.error;
@@ -866,9 +873,11 @@ export function createRouterRuntime(
           }
           if (
             !hasYieldedContent &&
+            (outcome.error.retryable || outcome.error.code === "connection_refused") &&
+            !outcome.error.streamInterruption &&
             isFallbackEligible(outcome.error) &&
             transientRetryEnabled &&
-            transientRetryCount < transientRetryMax
+            transientRetryCount < transientRetryMax && retryBudget.take()
           ) {
             const delay = outcome.error.retryAfterMs != null
               ? Math.min(outcome.error.retryAfterMs, transientMaxDelayMs)
@@ -890,8 +899,8 @@ export function createRouterRuntime(
               type: "pilotdeck_router_retry_progress",
               sessionId: ctx.sessionId,
               turnId: ctx.turnId,
-              attempt: transientRetryCount + 1,
-              maxAttempts: transientRetryMax,
+              attempt: retryBudget.used,
+              maxAttempts: Math.min(retryBudget.limit, retryBudget.used + transientRetryMax - transientRetryCount - 1),
               delayMs: Math.round(delay),
               reason: classifyRetryReason(outcome.error.code),
               provider: attempt.provider,
@@ -917,9 +926,6 @@ export function createRouterRuntime(
             transientRetryCount++;
             continue;
           }
-          for (const queued of pending) {
-            yield queued;
-          }
           lastHasYieldedContent = hasYieldedContent;
           break outer;
         }
@@ -928,7 +934,7 @@ export function createRouterRuntime(
           !hasYieldedContent &&
           zeroUsageEnabled &&
           outcome.shouldRetryZeroUsage &&
-          zeroUsageAttempt < zeroUsageMax
+          zeroUsageAttempt < zeroUsageMax && retryBudget.take()
         ) {
           console.warn(
             `[PilotDeck] zeroUsageRetry: empty response from ${attempt.provider}/${attempt.model} ` +
@@ -946,8 +952,8 @@ export function createRouterRuntime(
             type: "pilotdeck_router_retry_progress",
             sessionId: ctx.sessionId,
             turnId: ctx.turnId,
-            attempt: zeroUsageAttempt,
-            maxAttempts: zeroUsageMax,
+            attempt: retryBudget.used,
+            maxAttempts: retryBudget.limit,
             delayMs: 500 * zeroUsageAttempt,
             reason: "zero_usage",
             provider: attempt.provider,
@@ -1304,6 +1310,7 @@ async function* streamAttempt(
   modelRuntime: ModelRuntime,
   ctx: RouterExecuteContext,
   events: RouterEventBus,
+  preferFallbackBeforeOutput?: (error: CanonicalModelError) => boolean,
 ): AsyncGenerator<
   | { kind: "event"; event: CanonicalModelEvent }
   | { kind: "outcome"; outcome: AttemptOutcome }
@@ -1316,6 +1323,8 @@ async function* streamAttempt(
   try {
     for await (const event of modelRuntime.stream(request, {
       signal: abortSignal,
+      retryBudget: ctx.retryBudget,
+      preferFallbackBeforeOutput,
       requestContext: {
         sessionId: ctx.sessionId,
         // "compact" is an internal routing marker, not a user turn identity.

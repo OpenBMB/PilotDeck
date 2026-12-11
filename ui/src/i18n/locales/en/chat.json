@@ -28,6 +28,7 @@
     "details": "Error details",
     "retryCount_one": "Retried once.",
     "retryCount_other": "Retried {{count}} times.",
+    "outputLimit": { "title": "The model reached its output limit", "hint": "Ask for a shorter response or split the work into steps. If the model supports a larger output limit, you can raise it in the model settings." },
     "invalidToolCall": { "title": "The model returned invalid tool arguments", "hint": "The invalid call was skipped. Retry the step or choose another model that supports tool calls." },
     "toolCall": { "title": "The model returned incomplete tool arguments", "hint": "The incomplete call was skipped. Ask the model to continue with a smaller edit or split the tool input into smaller pieces." },
     "stream": { "title": "The model response stream was interrupted", "hint": "Check the connection to the provider, then continue the conversation. Previously completed tool results are available in the chat." },

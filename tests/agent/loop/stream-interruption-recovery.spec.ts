@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createModelRuntime } from "../../../src/model/ModelRuntime.js";
+import { parseModelConfig } from "../../../src/model/config/parseModelConfig.js";
+import { createRouterRuntime } from "../../../src/router/RouterRuntime.js";
 import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRouterRuntime, AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
@@ -349,7 +352,8 @@ test("stream interruption exhaustion persists the final safe text fragment", asy
     // Consume the complete recovery flow.
   }
 
-  assert.ok(durable.some((text) => text.includes("final-fragment-3")));
+  assert.equal(attempt, 6);
+  assert.equal(durable.at(-1), "final-fragment-6");
 });
 
 test("unknown finish exhaustion persists the final safe text fragment", async () => {
@@ -373,7 +377,8 @@ test("unknown finish exhaustion persists the final safe text fragment", async ()
     // Consume the complete recovery flow.
   }
 
-  assert.ok(durable.some((text) => text.includes("unknown-fragment-3")));
+  assert.equal(attempt, 6);
+  assert.equal(durable.at(-1), "unknown-fragment-6");
 });
 
 test("literal tool syntax without message_end does not trigger tool recovery", async () => {
@@ -525,6 +530,94 @@ test("native OpenAI tool calls still dispatch exactly once alongside literal exa
   assert.equal(durable[0]!.content.find((block) => block.type === "text")?.text, literalToolExamples.think);
   assert.equal(events.find((event) => event.type === "turn_completed")?.result.type, "success");
 });
+
+// Drive the real router and provider stream with synthetic HTTP responses.
+function providerRouter(fetch: typeof globalThis.fetch, streamMaxRetries?: number) {
+  const config = parseModelConfig({ providers: { test: {
+    protocol: "openai", url: "https://example.test/v1", apiKey: "test",
+    retry: { baseDelayMs: 0, maxDelayMs: 0, streamMaxRetries }, models: { "test-model": {} },
+  } } });
+  return createRouterRuntime({
+    scenarios: { default: { id: "test/test-model", provider: "test", model: "test-model" } },
+    stats: { enabled: false },
+  }, { modelRuntime: createModelRuntime(config, { fetch }) });
+}
+
+function sse(delta: object, finish_reason?: string) {
+  const frame = JSON.stringify({ choices: [{ delta, finish_reason }] });
+  return new Response("data: " + frame + "\r\n\r\n", { headers: { "content-type": "text/event-stream" } });
+}
+
+function fileDelta(args: string) {
+  return { tool_calls: [{ index: 0, id: "file-call", type: "function", function: { name: "write_file", arguments: args } }] };
+}
+
+for (const recover of [true, false]) {
+  test(`five retries across transport, tool interruption and malformed arguments (recover: ${recover})`, async t => {
+    let requests = 0;
+    const requestsAfterWrite: string[] = [];
+    const router = providerRouter(async (_url, init) => {
+      requests++;
+      if (requests === 1) return sse(fileDelta('{"content":"complete"}'), "tool_calls");
+      requestsAfterWrite.push(String(init?.body));
+      switch (requests) {
+        case 2: case 5: return new Response('{"error":{"message":"Server unavailable"}}', { status: 503 });
+        case 3: return sse(fileDelta('{"content":"partial-secret'));
+        case 4: return sse(fileDelta('{"content":"partial-secret'), "length");
+        case 6: return sse(fileDelta('{"content":"partial-secret'), "tool_calls");
+        case 7: return recover ? sse({ content: "finished" }, "stop") : sse(fileDelta('{"content":"partial-secret'), "tool_calls");
+        default: assert.fail("Retry limit exceeded");
+      }
+    });
+    t.after(() => router.shutdown());
+    const scheduled: CanonicalToolCall[] = [];
+    const durable: CanonicalMessage[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, calls => scheduled.push(...calls)).run({
+      sessionId: "mixed-retry", turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "Create and check a file" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) events.push(event);
+    assert.equal(requests, 7, "one completed work step, then one initial attempt and five retries");
+    assert.deepEqual(scheduled.map(call => call.input), [{ content: "complete" }]);
+    assert.equal(durable.flatMap(m => m.content).filter(block => block.type === "tool_call").length, 1);
+    assert.doesNotMatch(JSON.stringify(durable), /partial-secret/);
+    assert.ok(requestsAfterWrite.every(body => !body.includes("partial-secret")));
+    assert.deepEqual(events.filter(e => e.type === "retry_progress").map(e => e.detail.attempt), [2, 3, 5]);
+    const result = events.find(e => e.type === "turn_completed")?.result;
+    assert.equal(result?.type, recover ? "success" : "error");
+    if (!recover) {
+      assert.equal(result?.finalMessage, undefined);
+      const status = events.find(e => e.type === "agent_status" && e.event === "tool_call_recovery_exhausted");
+      assert.ok(status);
+    }
+  });
+}
+
+for (const [kind, retries, expected] of [
+  ["unavailable", undefined, 6], ["output-limit", undefined, 6], ["unauthorized", undefined, 1],
+  ["truncated", 0, 1], ["incomplete-frame", 2, 3], ["empty", 2, 3],
+] as const) {
+  test(`the complete agent respects the configured retry limit for ${kind}`, async t => {
+    let requests = 0;
+    const router = providerRouter(async () => {
+      assert.ok(++requests <= expected, "retry limit exceeded");
+      if (kind === "unavailable") return new Response("temporarily unavailable", { status: 503 });
+      if (kind === "output-limit") return new Response('{"error":{"message":"maximum output tokens exceeded"}}', { status: 400 });
+      if (kind === "unauthorized") return new Response("invalid api key", { status: 401 });
+      if (kind === "empty") return sse({ reasoning_content: "thinking only" }, "stop");
+      if (kind === "incomplete-frame") return new Response('data: {"choices": [');
+      return sse(fileDelta('{"content":"partial'), "tool_calls");
+    }, retries);
+    t.after(() => router.shutdown());
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, () => assert.fail("Unexpected tool execution")).run({
+      sessionId: "model-error", turnId: "turn-1", messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],
+    })) events.push(event);
+    assert.equal(requests, expected);
+    assert.equal(events.find(e => e.type === "turn_completed")?.result.type, "error");
+  });
+}
 
 function createLoop(
   execute: AgentRouterRuntime["execute"],

@@ -10,6 +10,8 @@ Within one loop iteration, runtimes supporting staged preparation resolve each h
 
 Todo guidance is captured once per request attempt and appended as synthetic `todo_reminder` context after media preparation and before the plan-mode reminder. Its text and trigger policy are unchanged; changing Todo progress does not rewrite system instructions or persisted history. Stable application prompt addenda retain their system-prompt behavior.
 
+A failed model response has one retry budget shared with the router and streaming transport. The default is five retries after the initial attempt, overridden by the selected provider's `retry.streamMaxRetries`. Recoverable disconnects, unknown finish reasons, empty responses and malformed tool calls consume this budget. Partial tool batches are discarded together. Corrective prompts can request smaller file edits and preserve earlier completed work. A new tool step starts a fresh budget. Ordinary output-length continuations that produce visible text retain their separate continuation limit.
+
 Tool execution events are drained before results or failures leave the loop. Rejections retain their original reason, including falsy values, so every requested tool call receives a paired result during recovery.
 
 The optional `refreshToolCatalog` dependency updates the owning registry before request preparation. Subagents pass their own registry and tool allowlist; refresh cannot expand their permission surface or mutate a parent's active tool batch. A failed refresh retains the previous complete contracts, and cancellation prevents model dispatch.

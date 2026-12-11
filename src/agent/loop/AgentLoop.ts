@@ -1,3 +1,4 @@
+import { StreamRetryBudget } from "../../model/config/retryDefaults.js";
 import { TurnTimeline } from "../stream/TurnTimeline.js";
 import { recoveryTranscriptPath } from "../../session/transcript/RecoveryTranscript.js";
 import { createModelContextSnapshot, type ModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
@@ -284,12 +285,6 @@ export class AgentLoop {
      */
     let hasAttemptedOutputRetry = false;
     /**
-     * Single-shot guard for empty assistant responses (no text, no tool
-     * calls). The model's thinking may have consumed the full output
-     * budget leaving nothing visible; we prompt it once to retry.
-     */
-    let hasAttemptedEmptyRetry = false;
-    /**
      * Multi-turn continuation recovery counter for `max_output_reached`.
      * After the single-shot token bump, the loop injects a continuation
      * prompt and preserves the truncated assistant message so the model can
@@ -298,17 +293,18 @@ export class AgentLoop {
      */
     const MAX_OUTPUT_RECOVERY_LIMIT = 50;
     let maxOutputRecoveryCount = 0;
-    const MAX_CONSECUTIVE_EMPTY = 3;
-    let consecutiveEmptyCount = 0;
-    const MAX_JSON_SELF_CORRECT_RETRIES = 3;
-    let jsonSelfCorrectCount = 0;
     let hasAttemptedReasoningContentRetry = false;
     /** Prevent a provider that keeps rejecting text-only retries from looping forever. */
     let hasAttemptedImageStrip = false;
-    const MAX_STREAM_INTERRUPTION_RECOVERIES = 2;
-    let streamInterruptionRecoveryCount = 0;
-    const MAX_UNKNOWN_FINISH_RECOVERIES = 2;
-    let unknownFinishRecoveryCount = 0;
+    const retryBudget = new StreamRetryBudget();
+    const recoveryProgress = (target: { provider: string; model: string }, reason: "continuation" | "zero_usage"): AgentEvent => ({
+      type: "retry_progress", sessionId: input.sessionId, turnId: input.turnId,
+      detail: {
+        type: "pilotdeck_router_retry_progress", sessionId: input.sessionId, turnId: input.turnId,
+        reason, attempt: retryBudget.used, maxAttempts: retryBudget.limit, delayMs: 0,
+        provider: target.provider, model: target.model,
+      },
+    });
     const largeFileRepair = new LargeFileRepair();
 
     /**
@@ -381,7 +377,6 @@ export class AgentLoop {
 
     const continueWithSyntheticPrompt = async (
       decision: LargeFileRepairDecision,
-      options: { stripCurrentAssistant?: boolean } = {},
     ): Promise<{
       type: "continue";
       event: AgentEvent;
@@ -405,15 +400,10 @@ export class AgentLoop {
         });
         return { type: "completed", result, status: createToolErrorLoopStatus({ error }) };
       }
-      if (options.stripCurrentAssistant !== false) {
-        if (decision.strip === "error_pair") {
-          messages = stripTrailingErrorPair(messages);
-        } else if (decision.strip === "assistant") {
-          const last = messages[messages.length - 1];
-          if (last?.role === "assistant") {
-            messages = messages.slice(0, -1);
-          }
-        }
+      if (decision.strip === "error_pair") {
+        messages = stripTrailingErrorPair(messages);
+      } else if (decision.strip === "assistant" && messages.at(-1)?.role === "assistant") {
+        messages = messages.slice(0, -1);
       }
       pushTransientSyntheticPrompt(decision.prompt, decision.purpose);
       if (this.config.maxOutputTokens !== undefined
@@ -692,6 +682,7 @@ export class AgentLoop {
       let omittedImages = 0;
       try {
         for await (const event of this.dependencies.router.execute(decision, request, {
+          retryBudget,
           sessionId: input.sessionId,
           turnId: input.turnId,
           projectPath: this.config.cwd,
@@ -790,6 +781,7 @@ export class AgentLoop {
           yield await emitStatus(createModelRequestFailedStatus({
             error: result.errors![0]!,
             modelError,
+            retryCount: retryBudget.used || undefined,
           }));
         }
         yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: result.errors![0]! };
@@ -846,308 +838,89 @@ export class AgentLoop {
       ) {
         this.recordTokenCalibration(calibrationRequest, assembled.usage, requestInputEstimate);
       }
-      const assistantMessage = assembled.message;
+      // A provider filter may end a response after it already streamed a tool.
+      const filtered = !assembled.error && assembled.finishReason === "content_filter";
+      const assistantMessage = filtered
+        ? { ...assembled.message, content: assembled.message.content.filter(block => block.type !== "tool_call") }
+        : assembled.message;
       const toolCalls = collectToolCalls(assistantMessage);
       finalMessage = assistantMessage;
       expireConsumedTransientPrompts();
 
-      const streamInterruption = assembled.error?.streamInterruption;
-      if (streamInterruption) {
-        if (streamInterruptionRecoveryCount < MAX_STREAM_INTERRUPTION_RECOVERIES) {
-          streamInterruptionRecoveryCount++;
-          const hasStructuredToolCall = toolCalls.length > 0 || streamInterruption.phase === "tool_call";
-          if (hasStructuredToolCall) {
-            // Never persist unexecuted structured calls when recovery is cancelled.
-            finalMessage = undefined;
-          }
-          if (streamInterruption.phase === "text" && !hasStructuredToolCall) {
-            const partialTextMessage = withoutThinkingBlocks(assistantMessage);
-            if (textFromMessage(partialTextMessage).trim().length > 0) {
-              finalMessage = partialTextMessage;
-              messages.push(partialTextMessage);
-              yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: partialTextMessage };
-              await input.onDurableMessage?.(partialTextMessage);
-            }
-          }
-          pushTransientSyntheticPrompt(
-            buildStreamInterruptionRecoveryPrompt(
-              hasStructuredToolCall ? { ...streamInterruption, phase: "tool_call" } : streamInterruption,
-            ),
-            "stream_interruption_recovery",
-          );
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
-          continue;
+      const interruption = assembled.error?.streamInterruption;
+      const invalidJson = assembled.error?.code === "invalid_tool_arguments";
+      const invalidTool = invalidJson || (assembled.error?.code === "max_output_reached" && interruption?.phase === "tool_call")
+        || (!assembled.error && !filtered && assembled.hasRepairedToolCalls);
+      const unknownFinish = !assembled.error && assembled.hasMessageEnd && assembled.finishReason === "unknown";
+      if (invalidTool || interruption || unknownFinish) {
+        // A completed sibling in this same response is also unexecuted. Only
+        // ordinary text from a response without structured calls is durable.
+        finalMessage = invalidTool || interruption?.phase === "tool_call"
+          ? undefined : safeFinalTextMessage(assistantMessage, toolCalls);
+        if (finalMessage) {
+          messages.push(finalMessage);
+          yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: finalMessage };
+          await input.onDurableMessage?.(finalMessage);
         }
 
-        const error = agentError(
-          "agent_model_error",
-          `Stream interruption recovery exhausted after ${MAX_STREAM_INTERRUPTION_RECOVERIES} attempts (${streamInterruption.phase}).`,
-          assembled.error,
-          "The model stream repeatedly disconnected. Retry the turn or switch providers.",
-        );
-        const exhaustedMessage = safeFinalTextMessage(assistantMessage, toolCalls);
-        finalMessage = exhaustedMessage;
-        if (exhaustedMessage) {
-          messages.push(exhaustedMessage);
-          yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: exhaustedMessage };
-          await input.onDurableMessage?.(exhaustedMessage);
-        }
-        await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
-        yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: error.message };
-        const result = this.createTurnResult(input, {
-          type: "error",
-          stopReason: "model_error",
-          usage,
-          permissionDenials,
-          turns: turnCount,
-          startedAt,
-          finalMessage,
-          structuredOutput,
-          errors: [error],
-        });
-        yield await emitStatus(createModelRequestFailedStatus({ error, modelError: assembled.error }));
-        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error };
-        await captureTurn(true);
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages };
-      }
-      streamInterruptionRecoveryCount = 0;
-
-      if (!assembled.error && assembled.hasMessageEnd && assembled.finishReason === "unknown") {
-        if (unknownFinishRecoveryCount < MAX_UNKNOWN_FINISH_RECOVERIES) {
-          unknownFinishRecoveryCount++;
-          const partialTextMessage = withoutThinkingBlocks(assistantMessage);
-          if (toolCalls.length === 0 && textFromMessage(partialTextMessage).trim().length > 0) {
-            finalMessage = partialTextMessage;
-            messages.push(partialTextMessage);
-            yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: partialTextMessage };
-            await input.onDurableMessage?.(partialTextMessage);
-          }
-          pushTransientSyntheticPrompt(
-            buildUnknownFinishRecoveryPrompt(toolCalls),
-            "unknown_finish_recovery",
-          );
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
-          continue;
-        }
-
-        const error = agentError(
-          "agent_model_error",
-          `Unknown finish reason recovery exhausted after ${MAX_UNKNOWN_FINISH_RECOVERIES} attempts.`,
-          undefined,
-          "The provider repeatedly ended the stream without a recognized finish reason. Retry the turn or switch providers.",
-        );
-        const exhaustedMessage = safeFinalTextMessage(assistantMessage, toolCalls);
-        finalMessage = exhaustedMessage;
-        if (exhaustedMessage) {
-          messages.push(exhaustedMessage);
-          yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: exhaustedMessage };
-          await input.onDurableMessage?.(exhaustedMessage);
-        }
-        await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
-        yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: error.message };
-        const result = this.createTurnResult(input, {
-          type: "error",
-          stopReason: "model_error",
-          usage,
-          permissionDenials,
-          turns: turnCount,
-          startedAt,
-          finalMessage,
-          structuredOutput,
-          errors: [error],
-        });
-        yield await emitStatus(createModelRequestFailedStatus({ error }));
-        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error };
-        await captureTurn(true);
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages };
-      }
-      unknownFinishRecoveryCount = 0;
-
-      // When jsonrepair silently "fixed" truncated JSON and the response
-      // was cut by max_tokens, the tool call arguments are likely incomplete
-      // (e.g. half-written file content). Apply the same recovery as
-      // max_output_reached: token doubling → continuation prompt → give up.
-      //
-      // This gate intentionally runs before durable assistant emission. The
-      // recovered response should replace the dirty repaired/truncated message,
-      // not leave an unmatched tool_call in the transcript.
-      if (assembled.hasRepairedToolCalls && (assembled.finishReason === "length" || assembled.finishReason === "tool_call" || assembled.finishReason === "stop")) {
-        console.warn(
-          `[AgentLoop] Blocking ${toolCalls.length} repaired-but-truncated tool call(s) — entering max_output recovery`,
-        );
-
-        const largeFileDecision = largeFileRepair.recoverFromRepairedTruncation(toolCalls);
-        if (largeFileDecision) {
-          const continued = await continueWithSyntheticPrompt(largeFileDecision, { stripCurrentAssistant: false });
-          if (continued.type === "completed") {
-            if (continued.status) {
-              yield await emitStatus(continued.status);
-            }
-            yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: continued.result.errors![0]! };
-            await captureTurn(continued.result.type === "error");
-            yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: continued.result };
-            return { result: continued.result, messages };
-          }
-          yield continued.event;
-          continue;
-        }
-
-        // Phase A: token doubling (if not yet attempted). Only mark the
-        // single-shot guard as consumed when we actually changed the cap; if
-        // `nextMaxOutputTokens` is undefined (already at model cap, or no
-        // model cap known), Phase A did nothing and Phase B must still be
-        // allowed to run, *and* a future recovery attempt should still be
-        // able to retry Phase A (e.g. transient state where the bump would
-        // succeed later).
-        if (!hasAttemptedOutputRetry) {
-          const nextMaxOutputTokens = resolveOutputTokenRetryBump({
-            currentMaxOutputTokens: this.currentMaxOutputTokens(decision.provider, decision.model),
-            modelMaxOutputTokens: routedMaxOutputTokens,
-          });
-          if (nextMaxOutputTokens !== undefined) {
-            hasAttemptedOutputRetry = true;
-            const previousOutput = this.currentMaxOutputTokens(decision.provider, decision.model);
-            this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
-            yield {
-              type: "token_cap_adjusted",
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              provider: decision.provider,
-              model: decision.model,
-              cap: "output",
-              previous: previousOutput,
-              next: nextMaxOutputTokens,
-              reason: "max-output-retry-bump",
-            };
-            yield {
-              type: "turn_continued",
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              reason: "model_error",
-            };
-            continue;
-          }
-        }
-
-        // Phase B: continuation recovery
-        if (maxOutputRecoveryCount < MAX_OUTPUT_RECOVERY_LIMIT) {
-          maxOutputRecoveryCount++;
-          pushTransientSyntheticPrompt(
-            "Output token limit hit. Resume directly - no apology, no recap of what you were doing. "
-              + "Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.",
-            "max_output_recovery",
-          );
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
-          continue;
-        }
-
-        // Phase C: exhausted. Do not execute repaired/truncated calls; the
-        // arguments may be syntactically repaired while semantically partial.
-        const result = this.createTurnResult(input, {
-          type: "error",
-          stopReason: "model_error",
-          usage,
-          permissionDenials,
-          turns: turnCount,
-          startedAt,
-          finalMessage,
-          structuredOutput,
-          errors: [agentError(
-            "agent_model_error",
-            "Recovered tool call still looked repaired/truncated after max-output recovery was exhausted.",
-          )],
-        });
-        yield await emitStatus(createToolCallRecoveryExhaustedStatus({
-          error: result.errors![0]!,
-          attempts: maxOutputRecoveryCount,
-          reason: "repaired_truncated_tool_calls",
-        }));
-        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: result.errors![0]! };
-        await captureTurn(result.type === "error");
-        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-        return { result, messages };
-      }
-
-      if (!assembled.error && toolCalls.length === 0 && textFromMessage(assistantMessage).length === 0) {
-        if (maxOutputRecoveryCount > 0) {
-          consecutiveEmptyCount++;
-          if (consecutiveEmptyCount < MAX_CONSECUTIVE_EMPTY
-            && maxOutputRecoveryCount < MAX_OUTPUT_RECOVERY_LIMIT) {
-            maxOutputRecoveryCount++;
-            if (assembled.finishReason === "length") {
-              const previousMaxOutputTokens = this.currentMaxOutputTokens(decision.provider, decision.model);
-              const nextMaxOutputTokens = clampOutputToModelCap(
-                Math.max((previousMaxOutputTokens ?? 0) * 2, EMPTY_LENGTH_OUTPUT_RETRY_FLOOR),
-                routedMaxOutputTokens,
-              );
-              if (nextMaxOutputTokens !== undefined && nextMaxOutputTokens !== previousMaxOutputTokens) {
-                this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
-                yield {
-                  type: "empty_output_recovery",
-                  sessionId: input.sessionId,
-                  turnId: input.turnId,
-                  provider: decision.provider,
-                  model: decision.model,
-                  finishReason: assembled.finishReason,
-                  previousMaxOutputTokens,
-                  nextMaxOutputTokens,
-                };
+        if ((!invalidJson || this.config.jsonSelfCorrect) && retryBudget.take()) {
+          if (invalidTool) {
+            const names = [...toolCalls.map(call => call.name), ...(interruption?.activeToolCalls ?? []).map(call => call.name)];
+            const fileRecovery = largeFileRepair.recoverFromRepairedTruncation(names, retryBudget.used, retryBudget.limit);
+            pushTransientSyntheticPrompt(
+              fileRecovery?.prompt ?? "The previous tool arguments were incomplete or invalid. No tool from that response ran. Send one smaller, complete tool call with valid JSON.",
+              fileRecovery?.purpose ?? "json_self_correct",
+            );
+            if (!hasAttemptedOutputRetry) {
+              const previous = this.currentMaxOutputTokens(decision.provider, decision.model);
+              const next = resolveOutputTokenRetryBump({ currentMaxOutputTokens: previous, modelMaxOutputTokens: routedMaxOutputTokens });
+              if (next !== undefined) {
+                hasAttemptedOutputRetry = true;
+                this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: next });
+                yield { type: "token_cap_adjusted", sessionId: input.sessionId, turnId: input.turnId,
+                  provider: decision.provider, model: decision.model, cap: "output", previous, next, reason: "max-output-retry-bump" };
               }
             }
+          } else if (interruption) {
             pushTransientSyntheticPrompt(
-              "Output token limit hit. Resume directly - no apology, no recap of what you were doing. "
-                + "Pick up mid-sentence if that is where the cut happened.",
-              "max_output_recovery",
+              buildStreamInterruptionRecoveryPrompt(toolCalls.length ? { ...interruption, phase: "tool_call" } : interruption),
+              "stream_interruption_recovery",
             );
-            yield {
-              type: "turn_continued",
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              reason: "model_error",
-            };
-            continue;
+          } else {
+            pushTransientSyntheticPrompt(buildUnknownFinishRecoveryPrompt(toolCalls), "unknown_finish_recovery");
           }
-          finalMessage = messages.filter((m) => m.role === "assistant").at(-1);
-          const status = createEmptyResponseStatus({
-            provider: request.provider,
-            model: request.model,
-            attempts: consecutiveEmptyCount,
-          });
-          yield await emitStatus(status);
-          const result = this.createTurnResult(input, {
-            type: "success",
-            stopReason: "completed",
-            usage,
-            permissionDenials,
-            turns: turnCount,
-            startedAt,
-            finalMessage,
-          });
-          await captureTurn(true);
-          yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-          return { result, messages };
+          yield recoveryProgress(executedRequest ?? decision, "continuation");
+          yield { type: "turn_continued", sessionId: input.sessionId, turnId: input.turnId, reason: "model_error" };
+          continue;
         }
 
-        if (!hasAttemptedEmptyRetry) {
-          hasAttemptedEmptyRetry = true;
-          maxOutputRecoveryCount++;
+        const message = invalidTool
+          ? "The model returned incomplete or invalid tool arguments. No tool from that response ran."
+          : interruption ? "The model stream ended before the response was complete."
+          : "The provider ended the response without a recognized finish reason.";
+        const error = agentError("agent_model_error", message, assembled.error);
+        await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
+        yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: error.message };
+        const result = this.createTurnResult(input, {
+          type: "error", stopReason: "model_error", usage, permissionDenials,
+          turns: turnCount, startedAt, finalMessage, structuredOutput, errors: [error],
+        });
+        yield await emitStatus(invalidTool
+          ? createToolCallRecoveryExhaustedStatus({ error, attempts: retryBudget.used,
+            reason: invalidJson ? "invalid_tool_arguments" : "repaired_truncated_tool_calls" })
+          : createModelRequestFailedStatus({ error, modelError: assembled.error, retryCount: retryBudget.used,
+            reason: interruption ? "stream_interrupted" : "unknown_finish" }));
+        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error };
+        await captureTurn(true);
+        yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
+        return { result, messages };
+      }
+
+      const hasVisibleOutput = assistantMessage.content.some(block =>
+        block.type !== "thinking" && (block.type !== "text" || block.text.trim().length > 0));
+      if (!assembled.error && !filtered && !hasVisibleOutput) {
+        finalMessage = undefined;
+        if (retryBudget.take()) {
           if (assembled.finishReason === "length") {
             const previousMaxOutputTokens = this.currentMaxOutputTokens(decision.provider, decision.model);
             const nextMaxOutputTokens = clampOutputToModelCap(
@@ -1157,54 +930,43 @@ export class AgentLoop {
             if (nextMaxOutputTokens !== undefined && nextMaxOutputTokens !== previousMaxOutputTokens) {
               this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
               yield {
-                type: "empty_output_recovery",
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                provider: decision.provider,
-                model: decision.model,
-                finishReason: assembled.finishReason,
-                previousMaxOutputTokens,
-                nextMaxOutputTokens,
+                type: "empty_output_recovery", sessionId: input.sessionId, turnId: input.turnId,
+                provider: decision.provider, model: decision.model, finishReason: assembled.finishReason,
+                previousMaxOutputTokens, nextMaxOutputTokens,
               };
             }
           }
           pushTransientSyntheticPrompt(
-            "Your previous response was empty (thinking only, no visible text). "
-              + "Please provide your answer as visible text output.",
+            "Your previous response was empty (no visible text or tool call). Continue the original task with visible output.",
             "empty_response_retry",
           );
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
+          yield recoveryProgress(executedRequest ?? decision, "zero_usage");
+          yield { type: "turn_continued", sessionId: input.sessionId, turnId: input.turnId, reason: "model_error" };
           continue;
         }
-
         const status = createEmptyResponseStatus({
-          provider: request.provider,
-          model: request.model,
-          attempts: 2,
+          provider: request.provider, model: request.model, attempts: retryBudget.used,
+        });
+        const error = agentError("agent_model_error", status.text);
+        const result = this.createTurnResult(input, {
+          type: "error", stopReason: "model_error", usage, permissionDenials,
+          turns: turnCount, startedAt, finalMessage, errors: [error],
         });
         yield await emitStatus(status);
-        const result = this.createTurnResult(input, {
-          type: "success",
-          stopReason: "completed",
-          usage,
-          permissionDenials,
-          turns: turnCount,
-          startedAt,
-          finalMessage: messages.filter((m) => m.role === "assistant").at(-1),
-        });
+        yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error };
         await captureTurn(true);
         yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
         return { result, messages };
       }
 
+      if (!assembled.error && (toolCalls.length || !largeFileRepair.hasPendingRepair)) retryBudget.used = 0;
       messages.push(assistantMessage);
-      yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: assistantMessage };
-      await input.onDurableMessage?.(assistantMessage);
+      if (!assembled.error || hasVisibleOutput) {
+        yield { type: "assistant_message", sessionId: input.sessionId, turnId: input.turnId, message: assistantMessage };
+        await input.onDurableMessage?.(assistantMessage);
+      } else {
+        finalMessage = undefined;
+      }
 
       if (assembled.error) {
         if (
@@ -1240,31 +1002,13 @@ export class AgentLoop {
           }
         }
 
-        if (
-          this.config.jsonSelfCorrect &&
-          assembled.error.code === "invalid_tool_arguments" &&
-          jsonSelfCorrectCount < MAX_JSON_SELF_CORRECT_RETRIES
-        ) {
-          jsonSelfCorrectCount++;
-          pushTransientSyntheticPrompt(
-            "Your previous tool call contained invalid JSON in the arguments and could not be parsed. "
-              + "Please retry with valid JSON. Common issues: missing quotes around keys/values, "
-              + "trailing commas, unescaped special characters in strings.",
-            "json_self_correct",
-          );
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
-          continue;
-        }
-
         // Reactive recovery: ask context runtime if it can recover from the
         // model error (e.g. `prompt_too_long` → summarize and retry).
         // Single-shot per turn — see legacy parity §3.1 #8.
-        const recovery = await this.tryReactiveRecover(input, assembled.error, messages, hasAttemptedCompact);
+        const outputLimitError = assembled.error.code === "max_output_reached";
+        const canRecoverOutput = !outputLimitError || retryBudget.take();
+        const recovery = canRecoverOutput
+          ? await this.tryReactiveRecover(input, assembled.error, messages, hasAttemptedCompact) : undefined;
         const stripImagesAfterSummary = recovery?.type === "strip_images_and_retry";
         const reactive = recovery?.type === "truncate_head_and_retry" || stripImagesAfterSummary
           ? { type: "compact_and_retry" as const, reason: recovery.reason }
@@ -1404,64 +1148,31 @@ export class AgentLoop {
           }
         }
 
-        // `max_output_reached`: output token limit hit (or truncated JSON
-        // reclassified from invalid_tool_arguments when finishReason=length).
-        //
-        // Phase A — single-shot token doubling for explicit caps only.
-        // Phase B — multi-turn continuation: keep the truncated assistant
-        // message in context and inject a "resume" prompt so the model can
-        // pick up where it was cut off (up to MAX_OUTPUT_RECOVERY_LIMIT).
-        // Phase C — exhausted: fall through to error surfacing.
-        if (assembled.error.code === "max_output_reached") {
-          // Phase A
+        // An explicit provider error consumes the same failure budget even when
+        // it reports an output limit. Only successful text continuations below
+        // can keep the longer continuation allowance.
+        if (outputLimitError && canRecoverOutput) {
           if (!hasAttemptedOutputRetry) {
-            hasAttemptedOutputRetry = true;
-            const nextMaxOutputTokens = resolveOutputTokenRetryBump({
-              currentMaxOutputTokens: this.currentMaxOutputTokens(decision.provider, decision.model),
-              modelMaxOutputTokens: routedMaxOutputTokens,
-            });
-            if (nextMaxOutputTokens !== undefined) {
-              messages = stripTrailingErrorPair(messages);
-              const previousOutput = this.currentMaxOutputTokens(decision.provider, decision.model);
-              this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
+            const previous = this.currentMaxOutputTokens(decision.provider, decision.model);
+            const next = resolveOutputTokenRetryBump({ currentMaxOutputTokens: previous, modelMaxOutputTokens: routedMaxOutputTokens });
+            if (next !== undefined) {
+              hasAttemptedOutputRetry = true;
+              this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: next });
               yield {
-                type: "token_cap_adjusted",
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                provider: decision.provider,
-                model: decision.model,
-                cap: "output",
-                previous: previousOutput,
-                next: nextMaxOutputTokens,
-                reason: "max-output-retry-bump",
+                type: "token_cap_adjusted", sessionId: input.sessionId, turnId: input.turnId,
+                provider: decision.provider, model: decision.model, cap: "output",
+                previous, next, reason: "max-output-retry-bump",
               };
-              yield {
-                type: "turn_continued",
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                reason: "model_error",
-              };
-              continue;
             }
           }
-
-          // Phase B
-          if (maxOutputRecoveryCount < MAX_OUTPUT_RECOVERY_LIMIT) {
-            maxOutputRecoveryCount++;
-            pushTransientSyntheticPrompt(
-              "Output token limit hit. Resume directly - no apology, no recap of what you were doing. "
-                + "Pick up mid-thought if that is where the cut happened. Break remaining work into smaller pieces.",
-              "max_output_recovery",
-            );
-            yield {
-              type: "turn_continued",
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              reason: "model_error",
-            };
-            continue;
-          }
-          // Phase C: fall through to error surfacing
+          if (!hasVisibleOutput) messages = stripTrailingErrorPair(messages);
+          pushTransientSyntheticPrompt(
+            "The provider reported an output limit. Continue the original task with a shorter response or smaller tool inputs.",
+            "max_output_recovery",
+          );
+          yield recoveryProgress(executedRequest ?? decision, "continuation");
+          yield { type: "turn_continued", sessionId: input.sessionId, turnId: input.turnId, reason: "model_error" };
+          continue;
         }
 
         // RouterRuntime already handled cross-model failover and retries.
@@ -1481,6 +1192,7 @@ export class AgentLoop {
         yield await emitStatus(createModelRequestFailedStatus({
           error: classified.error,
           modelError: assembled.error,
+          retryCount: retryBudget.used || undefined,
         }));
         yield { type: "turn_failed", sessionId: input.sessionId, turnId: input.turnId, error: result.errors![0]! };
         await captureTurn(result.type === "error");
@@ -1491,119 +1203,6 @@ export class AgentLoop {
       if (toolCalls.length === 0) {
         const assistantText = textFromMessage(assistantMessage);
 
-        // Global guard: empty assistant response (no text, no tool calls).
-        // The model produced nothing visible — typically because extended
-        // thinking consumed the entire output budget.
-        if (assistantText.length === 0) {
-          messages.pop();
-
-          if (maxOutputRecoveryCount > 0) {
-            consecutiveEmptyCount++;
-            if (consecutiveEmptyCount < MAX_CONSECUTIVE_EMPTY
-              && maxOutputRecoveryCount < MAX_OUTPUT_RECOVERY_LIMIT) {
-              maxOutputRecoveryCount++;
-              if (assembled.finishReason === "length") {
-                const previousMaxOutputTokens = this.currentMaxOutputTokens(decision.provider, decision.model);
-                const nextMaxOutputTokens = clampOutputToModelCap(
-                  Math.max((previousMaxOutputTokens ?? 0) * 2, EMPTY_LENGTH_OUTPUT_RETRY_FLOOR),
-                  routedMaxOutputTokens,
-                );
-                if (nextMaxOutputTokens !== undefined && nextMaxOutputTokens !== previousMaxOutputTokens) {
-                  this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
-                  yield {
-                    type: "empty_output_recovery",
-                    sessionId: input.sessionId,
-                    turnId: input.turnId,
-                    provider: decision.provider,
-                    model: decision.model,
-                    finishReason: assembled.finishReason,
-                    previousMaxOutputTokens,
-                    nextMaxOutputTokens,
-                  };
-                }
-              }
-              pushTransientSyntheticPrompt(
-                "Output token limit hit. Resume directly - no apology, no recap of what you were doing. "
-                  + "Pick up mid-sentence if that is where the cut happened.",
-                "max_output_recovery",
-              );
-              yield {
-                type: "turn_continued",
-                sessionId: input.sessionId,
-                turnId: input.turnId,
-                reason: "model_error",
-              };
-              continue;
-            }
-            // Exhausted consecutive empty retries — surface a UI-only status
-            // message instead of injecting diagnostic assistant text into the
-            // model transcript.
-            finalMessage = messages.filter((m) => m.role === "assistant").at(-1);
-            const status = createEmptyResponseStatus({
-              provider: request.provider,
-              model: request.model,
-              attempts: consecutiveEmptyCount,
-            });
-            yield await emitStatus(status);
-            const result = this.createTurnResult(input, {
-              type: "success",
-              stopReason: "completed",
-              usage,
-              permissionDenials,
-              turns: turnCount,
-              startedAt,
-              finalMessage,
-            });
-            await captureTurn(true);
-            yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result };
-            return { result, messages };
-          } else if (!hasAttemptedEmptyRetry) {
-            // First occurrence: prompt the model to produce visible output.
-            hasAttemptedEmptyRetry = true;
-            maxOutputRecoveryCount++;
-            if (assembled.finishReason === "length") {
-              const previousMaxOutputTokens = this.currentMaxOutputTokens(decision.provider, decision.model);
-              const nextMaxOutputTokens = clampOutputToModelCap(
-                Math.max((previousMaxOutputTokens ?? 0) * 2, EMPTY_LENGTH_OUTPUT_RETRY_FLOOR),
-                routedMaxOutputTokens,
-              );
-              if (nextMaxOutputTokens !== undefined && nextMaxOutputTokens !== previousMaxOutputTokens) {
-                this.setTransientTokenCap(decision.provider, decision.model, { requestedMaxOutputTokens: nextMaxOutputTokens });
-                yield {
-                  type: "empty_output_recovery",
-                  sessionId: input.sessionId,
-                  turnId: input.turnId,
-                  provider: decision.provider,
-                  model: decision.model,
-                  finishReason: assembled.finishReason,
-                  previousMaxOutputTokens,
-                  nextMaxOutputTokens,
-                };
-              }
-            }
-            pushTransientSyntheticPrompt(
-              "Your previous response was empty (thinking only, no visible text). "
-                + "Please provide your answer as visible text output.",
-              "empty_response_retry",
-            );
-            yield {
-              type: "turn_continued",
-              sessionId: input.sessionId,
-              turnId: input.turnId,
-              reason: "model_error",
-            };
-            continue;
-          } else {
-            const status = createEmptyResponseStatus({
-              provider: request.provider,
-              model: request.model,
-              attempts: 2,
-            });
-            yield await emitStatus(status);
-          }
-          // fall through to normal stop
-        }
-
         // Pure-text output truncated by max_output_tokens: the model was
         // mid-sentence with no tool calls. Unlike tool-call truncation we
         // skip the "strip-and-retry-with-doubled-tokens" phase (Phase A)
@@ -1613,7 +1212,6 @@ export class AgentLoop {
         // Instead, keep the truncated assistant message in context and
         // inject a continuation prompt so the model resumes from the cut.
         if (assembled.finishReason === "length") {
-          consecutiveEmptyCount = 0;
           if (maxOutputRecoveryCount < MAX_OUTPUT_RECOVERY_LIMIT) {
             maxOutputRecoveryCount++;
             pushTransientSyntheticPrompt(
@@ -1635,9 +1233,12 @@ export class AgentLoop {
           yield await emitStatus(status);
         }
 
-        const largeFileDecision = largeFileRepair.onNoToolCalls();
+        const largeFileDecision = filtered ? undefined : largeFileRepair.onNoToolCalls();
         if (largeFileDecision) {
-          const continued = await continueWithSyntheticPrompt(largeFileDecision);
+          const decision = largeFileDecision.type === "continue" && !retryBudget.take()
+            ? { type: "stop" as const, reason: "The model did not produce a complete file tool call within the retry limit." }
+            : largeFileDecision;
+          const continued = await continueWithSyntheticPrompt(decision);
           if (continued.type === "completed") {
             if (continued.status) {
               yield await emitStatus(continued.status);
@@ -1962,9 +1563,7 @@ export class AgentLoop {
           lastToolFailureFingerprint = undefined;
         }
         maxOutputRecoveryCount = 0;
-        consecutiveEmptyCount = 0;
         hasAttemptedOutputRetry = false;
-        hasAttemptedEmptyRetry = false;
         hasAttemptedImageStrip = false;
       }
 

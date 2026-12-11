@@ -1,5 +1,5 @@
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
-import { MODEL_RETRY_DEFAULTS } from "../config/retryDefaults.js";
+import { MODEL_RETRY_DEFAULTS, StreamRetryBudget } from "../config/retryDefaults.js";
 import { normalizeModelError } from "../errors/normalizeModelError.js";
 import { createGoogleClient, type GoogleClientFactory } from "../providers/google/client.js";
 import { parseGoogleResponse } from "../providers/google/response.js";
@@ -13,7 +13,7 @@ import type {
   ModelProtocol,
   ProviderConfig,
 } from "../protocol/canonical.js";
-import { ModelProviderError, parseRetryAfterHeader } from "../protocol/errors.js";
+import { ModelProviderError, parseRetryAfterHeader, type CanonicalModelError } from "../protocol/errors.js";
 import { parseModelResponse } from "../response/parseModelResponse.js";
 import { createStreamNormalizerState, normalizeStreamEvent } from "./normalizeStreamEvent.js";
 import { createGoogleStreamState, normalizeGoogleStreamEvent } from "../providers/google/stream.js";
@@ -28,17 +28,26 @@ import { mergeRequestHeaders, requestContextHeaders, requestHeadersMode, type Re
 
 export type ModelTransport = typeof fetch;
 
+type StreamEndpointSelection = {
+  budget: StreamRetryBudget;
+  preferred?: string;
+  omitUsageAt: Set<string>;
+};
+
 export type ModelRuntimeOptions = {
   requestContext?: RequestContext;
   fetch?: ModelTransport;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
   streamTimeoutMs?: number;
+  retryBudget?: StreamRetryBudget;
+  /** Let Auto try a compatible alternate before replaying a pre-output failure. */
+  preferFallbackBeforeOutput?: (error: CanonicalModelError) => boolean;
   onRetryProgress?: (progress: ModelStreamRetryProgress) => void;
 };
 
 export type ModelStreamRetryProgress = {
-  reason: "network_error" | "server_error" | "continuation";
+  reason: "network_error" | "server_error" | "rate_limit" | "overloaded" | "continuation";
   attempt: number;
   maxAttempts: number;
   delayMs: number;
@@ -125,23 +134,32 @@ export async function* streamModel(
   options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const streamingRequest = { ...request, stream: true };
   const { provider } = validateModelRequest(streamingRequest, config);
-  const maxRetries = provider.retry?.streamMaxRetries ?? DEFAULT_STREAM_MAX_RETRIES;
+  const budget = options.retryBudget ?? new StreamRetryBudget();
+  const providerLimit = Math.floor(provider.retry?.streamMaxRetries ?? DEFAULT_STREAM_MAX_RETRIES);
+  budget.limit = budget.used === 0 ? providerLimit : Math.min(budget.limit, providerLimit);
 
   let currentRequest = streamingRequest;
   const checkpoint = new StreamingCheckpointManager();
+  const takeRetry = (error: unknown) => {
+    if (options.preferFallbackBeforeOutput && checkpoint.interruption().phase === "empty" &&
+      options.preferFallbackBeforeOutput(streamInterruptionError(provider, error, checkpoint))) return false;
+    return budget.take();
+  };
 
   if (provider.protocol === "google") {
     yield* streamGoogleProviderRequest({
       request: currentRequest,
       provider,
-      maxRetries,
+      budget,
+      takeRetry,
       checkpoint,
       options,
     });
     return;
   }
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+  const endpointSelection: StreamEndpointSelection = { budget, omitUsageAt: new Set() };
+  while (true) {
     throwIfAborted(options.signal);
     yield {
       type: "request_started",
@@ -162,12 +180,13 @@ export async function* streamModel(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options);
+      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options, endpointSelection);
     } catch (error) {
       throwIfAborted(options.signal);
-      if (attempt < maxRetries && isRetryableStreamError(error)) {
+      if (isRetryableStreamError(error) && takeRetry(error)) {
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt);
-        emitModelRetryProgress(options, "network_error", attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, "network_error", attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
@@ -178,7 +197,7 @@ export async function* streamModel(
         };
         return;
       }
-      throw error;
+      throw toProviderError(provider, error);
     }
 
     if (!response.ok) {
@@ -190,9 +209,10 @@ export async function* streamModel(
           error.retryAfterMs = headerMs;
         }
       }
-      if (error.retryable && attempt < maxRetries) {
+      if (error.retryable && takeRetry(new ModelProviderError(error))) {
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt, error.retryAfterMs);
-        emitModelRetryProgress(options, retryReasonForError(error.code), attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, retryReasonForError(error.code), attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
@@ -207,14 +227,6 @@ export async function* streamModel(
       return;
     }
 
-    if (!response.body) {
-      yield {
-        type: "error",
-        error: normalizeModelError(provider.id, provider.protocol, new Error("Missing response body.")),
-      };
-      return;
-    }
-
     const state = createStreamNormalizerState(provider.protocol);
     let streamCompleted = false;
     let sawCompletionSentinel = false;
@@ -223,6 +235,7 @@ export async function* streamModel(
     const streamGuard = createStreamGuard(provider);
 
     try {
+      if (!response.body) throw new IncompleteStreamError();
       for await (const sseEvent of readServerSentEvents(response.body, options.signal, streamIdleTimeoutMs)) {
         streamGuard.checkDuration();
         if (sseEvent.type === "done") {
@@ -231,6 +244,17 @@ export async function* streamModel(
         }
         for (const event of normalizeStreamEvent(provider.protocol, sseEvent.data, state)) {
           if (event.type === "message_end") {
+            if (event.finishReason === "content_filter") {
+              yield event;
+              return;
+            }
+            const interruption = checkpoint.interruption();
+            if (event.finishReason === "length" && interruption.activeToolCalls?.length) {
+              throw new ModelProviderError({
+                provider: provider.id, protocol: provider.protocol, code: "max_output_reached",
+                message: "Output ended with incomplete tool arguments.", retryable: true, streamInterruption: interruption,
+              });
+            }
             sawCompletionSentinel = true;
           }
           if (event.type === "error") {
@@ -242,30 +266,39 @@ export async function* streamModel(
         }
       }
       streamGuard.checkDuration();
-      if (!sawCompletionSentinel) {
+      if (!sawCompletionSentinel || checkpoint.interruption().activeToolCalls?.length) {
         throw new IncompleteStreamError();
       }
       streamCompleted = true;
     } catch (error) {
+      const interruption = error instanceof ModelProviderError
+        ? error.error.streamInterruption ?? checkpoint.interruption()
+        : checkpoint.interruption();
+      if (error instanceof ModelProviderError && (error.error.code === "invalid_tool_arguments" ||
+        (error.error.code === "max_output_reached" && interruption.phase === "tool_call"))) {
+        yield { type: "error", error: { ...error.error, streamInterruption: interruption } };
+        return;
+      }
+
       if (
-        attempt < maxRetries &&
         isRetryableStreamError(error) &&
-        checkpoint.canContinueText()
+        checkpoint.canContinueText() && budget.take()
       ) {
         currentRequest = buildLiteLLMContinuationRequest(currentRequest, checkpoint.get().partialText);
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt, retryAfterMsForError(error));
-        emitModelRetryProgress(options, "continuation", attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, "continuation", attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
 
       if (
         isRetryableStreamError(error) &&
-        attempt < maxRetries &&
-        checkpoint.interruption().phase === "empty"
+        checkpoint.interruption().phase === "empty" && takeRetry(error)
       ) {
+        const attempt = budget.used - 1;
         const delayMs = calculateRetryDelay(provider, attempt, retryAfterMsForError(error));
-        emitModelRetryProgress(options, retryReasonForThrownError(error), attempt, maxRetries, delayMs, provider, currentRequest.model);
+        emitModelRetryProgress(options, retryReasonForThrownError(error), attempt, budget.limit, delayMs, provider, currentRequest.model);
         await delay(delayMs, options.signal);
         continue;
       }
@@ -275,6 +308,10 @@ export async function* streamModel(
           type: "error",
           error: streamInterruptionError(provider, error, checkpoint),
         };
+        return;
+      }
+      if (error instanceof ModelProviderError) {
+        yield { type: "error", error: error.error };
         return;
       }
       throw error;
@@ -309,13 +346,15 @@ async function sendGoogleCompleteRequest(
 async function* streamGoogleProviderRequest(params: {
   request: CanonicalModelRequest & { stream: boolean };
   provider: ProviderConfig;
-  maxRetries: number;
+  budget: StreamRetryBudget;
+  takeRetry: (error: unknown) => boolean;
   checkpoint: StreamingCheckpointManager;
   options: ModelRuntimeOptions;
 }): AsyncIterable<CanonicalModelEvent> {
   let currentRequest = params.request;
 
-  for (let attempt = 0; attempt <= params.maxRetries; attempt++) {
+  while (true) {
+    const attempt = params.budget.used;
     throwIfAborted(params.options.signal);
     yield {
       type: "request_started",
@@ -400,24 +439,22 @@ async function* streamGoogleProviderRequest(params: {
       const providerError = toProviderError(params.provider, error);
       const retryable = isRetryableGoogleStreamError(providerError, error);
       if (
-        attempt < params.maxRetries &&
         retryable &&
-        params.checkpoint.canContinueText()
+        params.checkpoint.canContinueText() && params.budget.take()
       ) {
         currentRequest = buildLiteLLMContinuationRequest(currentRequest, params.checkpoint.get().partialText);
         const delayMs = calculateRetryDelay(params.provider, attempt, providerError.error.retryAfterMs);
-        emitModelRetryProgress(params.options, "continuation", attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
+        emitModelRetryProgress(params.options, "continuation", attempt, params.budget.limit, delayMs, params.provider, currentRequest.model);
         await delay(delayMs, params.options.signal);
         continue;
       }
 
       if (
         retryable &&
-        attempt < params.maxRetries &&
-        params.checkpoint.interruption().phase === "empty"
+        params.checkpoint.interruption().phase === "empty" && params.takeRetry(providerError)
       ) {
         const delayMs = calculateRetryDelay(params.provider, attempt, providerError.error.retryAfterMs);
-        emitModelRetryProgress(params.options, retryReasonForError(providerError.error.code), attempt, params.maxRetries, delayMs, params.provider, currentRequest.model);
+        emitModelRetryProgress(params.options, retryReasonForError(providerError.error.code), attempt, params.budget.limit, delayMs, params.provider, currentRequest.model);
         await delay(delayMs, params.options.signal);
         continue;
       }
@@ -475,6 +512,8 @@ function streamInterruptionError(
   const providerError = toProviderError(provider, error).error;
   return {
     ...providerError,
+    provider: provider.id,
+    retryable: true,
     streamInterruption: checkpoint.interruption(),
   };
 }
@@ -572,6 +611,8 @@ function retryReasonForThrownError(error: unknown): ModelStreamRetryProgress["re
 }
 
 function retryReasonForError(code: string): ModelStreamRetryProgress["reason"] {
+  if (code === "rate_limit_error") return "rate_limit";
+  if (code === "overloaded_error") return "overloaded";
   return code === "server_error" ? "server_error" : "network_error";
 }
 
@@ -659,6 +700,7 @@ async function sendProviderRequest(
   transport: ModelTransport,
   signal?: AbortSignal,
   options?: ModelRuntimeOptions,
+  endpointSelection?: StreamEndpointSelection,
 ): Promise<Response> {
   const controller = new AbortController();
   // Cancellation must still reach the body after this function returns its headers.
@@ -690,7 +732,7 @@ async function sendProviderRequest(
       const { stream_options: _usageOptions, ...fallbackBody } = finalBody;
       usageFallbackBody = JSON.stringify(fallbackBody);
     }
-    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody);
+    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody, endpointSelection);
   } catch (error) {
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -729,8 +771,17 @@ async function sendWithEndpointFallback(
   fetchOptions: RequestInit,
   timeoutMs: number,
   usageFallbackBody?: string,
+  selection?: StreamEndpointSelection,
 ): Promise<Response> {
   const endpoints = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url });
+  if (selection?.preferred && endpoints.includes(selection.preferred)) {
+    endpoints.splice(endpoints.indexOf(selection.preferred), 1);
+    endpoints.unshift(selection.preferred);
+  }
+  // Explicit zero disables provider-error retries. Endpoint
+  // and request-format discovery still work for older compatible gateways.
+  const canNegotiate = () => !selection ||
+    (selection.budget.limit === 0 && selection.budget.used === 0) || selection.budget.take();
   const networkOptions = {
     signal: fetchOptions.signal instanceof AbortSignal ? fetchOptions.signal : undefined,
     fetchImpl: transport === fetch ? undefined : transport,
@@ -746,13 +797,21 @@ async function sendWithEndpointFallback(
     return networkFetch(endpoint, { ...fetchOptions, headers, body }, networkOptions);
   };
   for (const endpoint of endpoints) {
-    let response = await dispatch(endpoint);
-    if (usageFallbackBody !== undefined && await rejectsStreamUsageOption(response)) {
+    if (lastResponse) {
+      if (!canNegotiate()) return lastResponse;
+      void lastResponse.body?.cancel().catch(() => undefined);
+    }
+    const omitUsage = selection?.omitUsageAt.has(endpoint) === true;
+    let response = await dispatch(endpoint, omitUsage ? usageFallbackBody : fetchOptions.body);
+    if (!omitUsage && usageFallbackBody !== undefined && await rejectsStreamUsageOption(response) && canNegotiate()) {
+      selection?.omitUsageAt.add(endpoint);
+      void response.body?.cancel().catch(() => undefined);
       // Retry an explicit parameter rejection at this endpoint before trying
       // another address, which could otherwise hide the rejection with a 404.
       response = await dispatch(endpoint, usageFallbackBody);
     }
     if (await shouldUseEndpointResponse(provider, response, stream, endpoints.length)) {
+      if (selection) selection.preferred = endpoint;
       return response;
     }
     lastResponse = response;
@@ -848,8 +907,8 @@ class StreamIdleTimeoutError extends Error {
 }
 
 class IncompleteStreamError extends Error {
-  constructor() {
-    super("Network stream ended before provider completion sentinel.");
+  constructor(message = "Network stream ended before provider completion sentinel.") {
+    super(message);
     this.name = "IncompleteStreamError";
   }
 }
@@ -903,7 +962,7 @@ async function* readServerSentEvents(
       }
 
       buffer += decoder.decode(value, { stream: true });
-      const chunks = buffer.split(/\n\n/);
+      const chunks = buffer.split(/\r?\n\r?\n/);
       buffer = chunks.pop() ?? "";
 
       for (const chunk of chunks) {
@@ -928,6 +987,17 @@ function* parseServerSentEventChunk(chunk: string): Iterable<ServerSentEvent> {
     .filter((line) => line.startsWith("data:"))
     .map((line) => line.slice("data:".length).trim());
 
+  if (dataLines.length > 1) {
+    // Standard SSE joins data fields with a newline. Some compatible servers
+    // omit blank lines between independent JSON frames, handled below.
+    try {
+      const frame = JSON.parse(dataLines.join("\n"));
+      yield { type: "data", data: frame };
+      return;
+    } catch {
+      // Try the legacy one-frame-per-line form.
+    }
+  }
   for (const data of dataLines) {
     if (!data) {
       continue;
@@ -936,7 +1006,13 @@ function* parseServerSentEventChunk(chunk: string): Iterable<ServerSentEvent> {
       yield { type: "done" };
       continue;
     }
-    yield { type: "data", data: JSON.parse(data) };
+    let frame: unknown;
+    try {
+      frame = JSON.parse(data);
+    } catch {
+      throw new IncompleteStreamError("The provider sent an incomplete or invalid JSON stream event.");
+    }
+    yield { type: "data", data: frame };
   }
 }
 
