@@ -19,6 +19,10 @@ const WORKSPACE_TOOLS = new Set(["read_file", "write_file", "edit_file", "edit_n
 const missing = (e: unknown) => /No such file or directory|os error 2\b/.test(String(e));
 const output = (text: string, data?: unknown) => ({ content: [{ type: "text" as const, text }], ...(data === undefined ? {} : { data }) });
 
+function checkRemoteCancellation(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Remote tool call cancelled.");
+}
+
 /** Keep model schemas and central permissions; replace only the execution host. */
 export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace, projectKey: string) {
   const snapshots = new Map<string, string>();
@@ -81,16 +85,22 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
     };
     return context.fileHistory?.runEdit ? context.fileHistory.runEdit(filePath, work, context.abortSignal) : work();
   }
-  async function processRead(owner: string, id: string, wait: number, offset?: number) {
+  async function processRead(owner: string, id: string, wait: number, offset?: number, signal?: AbortSignal) {
     const previous = cursors.get(id);
     const stdout = previous && (offset === undefined || offset === previous.stdout.displayedOffset)
       ? previous.stdout : new RemoteTerminalStream(offset);
     const stderr = previous?.stderr ?? new RemoteTerminalStream();
     let r;
     try { r = await workspace.observe(owner, id, stdout.readOffset, stderr.readOffset, wait); }
-    catch (error) { if (String(error).includes("PROCESS_GONE:")) await settle(id); throw error; }
+    catch (error) {
+      if (String(error).includes("PROCESS_GONE:")) await settle(id);
+      checkRemoteCancellation(signal);
+      throw error;
+    }
     const exited = r.status === "exited";
     if (exited) await settle(id);
+    // Keep the last delivered cursor when an observation is cancelled in flight.
+    checkRemoteCancellation(signal);
     const text = stdout.read(r.stdout, exited) + stderr.read(r.stderr, exited);
     cursors.set(id, { stdout, stderr });
     return { ...r, text, nextOffset: stdout.displayedOffset };
@@ -115,7 +125,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
       checkPermissions: original.name === "terminal" ? original.checkPermissions : async input => original.kind === "shell" && input.command ? classifyBashPermission(input.command) : { type: "passthrough" },
       execute: async (input, context) => {
         if (disposed) throw new Error("Remote session resources were disposed.");
-        if (context.abortSignal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Cancelled before remote dispatch.");
+        checkRemoteCancellation(context.abortSignal);
         const owner = ownerFor(context); owners.add(owner);
         if (input.command && classifyBashPermission(input.command).type === "deny") throw new PilotDeckToolRuntimeError("permission_denied", "Dangerous command denied.");
         switch (original.name) {
@@ -179,6 +189,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             const release = await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal });
             let processId: string | undefined;
             try {
+              checkRemoteCancellation(context.abortSignal);
               const result = await workspace.run(owner, input.command, { timeoutMs: input.timeout, signal: context.abortSignal, onSpawn: id => {
                 processId = id; active.add(id); processOwners.set(id, owner); if (release) releases.set(id, release);
               } });
@@ -244,8 +255,11 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             let id = input.terminal_id as string | undefined;
             if (!id) {
               const release = input.lifecycle === "finite" ? await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal }) : undefined;
-              try { id = (await workspace.spawn(owner, input.command, terminal)).processId; active.add(id); processOwners.set(id, owner); if (release) releases.set(id, release); }
-              catch (e) { await release?.(); throw e; }
+              try {
+                checkRemoteCancellation(context.abortSignal);
+                id = (await workspace.spawn(owner, input.command, terminal)).processId;
+                active.add(id); processOwners.set(id, owner); if (release) releases.set(id, release);
+              } catch (e) { await release?.(); throw e; }
             } else if (input.close) await workspace.close(owner, id);
             else if (input.is_input) await workspace.call("process.input", { owner, processId: id, data: Buffer.from(input.command).toString("base64") });
             else if (input.command !== "") throw new Error("Existing terminals require is_input=true to send input.");
@@ -253,7 +267,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             const cancel = () => { void workspace.close(owner, id!).catch(() => {}); }; context.abortSignal?.addEventListener("abort", cancel, { once: true });
             if (context.abortSignal?.aborted) cancel();
             try {
-              const result = await processRead(owner, id, input.wait_ms ?? 1000, input.offset);
+              const result = await processRead(owner, id, input.wait_ms ?? 1000, input.offset, context.abortSignal);
               const data = { terminal_id: id, status: result.status, exitCode: result.exitCode, output: result.text,
                 nextOffset: result.nextOffset, hasMore: result.stdout.hasMore || result.stderr.hasMore, truncated: result.stdout.truncated || result.stderr.truncated };
               return output(`terminal_id=${id} status=${result.status} nextOffset=${data.nextOffset}\n${result.text}`, data);
