@@ -96,6 +96,19 @@ for (const [name, protocol, frame, expected] of [
   });
 }
 
+test("an incomplete optional usage frame at EOF does not replay finished Chat Completions output", async () => {
+  let requests = 0;
+  const events = await collect(streamModel(createRequest(), createConfig(), { fetch: async () => {
+    requests++;
+    return sse('data: {"choices":[{"delta":{"content":"Complete."},"finish_reason":"stop"}]}\n\n'
+      + 'data: {"choices":[],"usage":{"prompt_tokens":');
+  } }));
+  assert.equal(requests, 1);
+  assert.deepEqual(events.filter(e => e.type === "text_delta").map(e => e.text), ["Complete."]);
+  assert.ok(events.some(e => e.type === "message_end" && e.finishReason === "stop"));
+  assert.ok(events.every(e => e.type !== "error" && e.type !== "usage"));
+});
+
 test("a completed Responses stream still reports unrecoverable tool JSON", async () => {
   const config = createConfig();
   config.providers.test!.protocol = "openai-responses";

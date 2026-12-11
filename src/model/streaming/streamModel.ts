@@ -282,7 +282,8 @@ export async function* streamModel(
     } catch (error) {
       throwIfAborted(options.signal);
       if (sawCompletionSentinel && !checkpoint.interruption().activeToolCalls?.length &&
-          (error instanceof StreamIdleTimeoutError || (error instanceof NetworkFetchError && isRetryableStreamError(error)))) {
+          (error instanceof StreamIdleTimeoutError || error instanceof IncompleteStreamError ||
+            (error instanceof NetworkFetchError && isRetryableStreamError(error)))) {
         // The provider already finished the message; only an optional trailer was lost.
         return;
       }
