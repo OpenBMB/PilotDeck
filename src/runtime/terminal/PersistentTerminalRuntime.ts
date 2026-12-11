@@ -41,6 +41,7 @@ type TerminalEntry = {
   owner: string;
   pty: IPty;
   ptyDisposed: boolean;
+  ptyReady: boolean;
   status: TerminalOutput["status"];
   exitCode: number | null;
   closeReason?: string;
@@ -172,13 +173,20 @@ export class PersistentTerminalRuntime {
         cwd: context.cwd, env, name: "xterm-256color", cols: 120, rows: 40,
       });
       const entry: TerminalEntry = {
-        id: randomUUID(), owner: context.sessionId, pty, ptyDisposed: false, status: "running", exitCode: null,
+        id: randomUUID(), owner: context.sessionId, pty, ptyDisposed: false,
+        ptyReady: process.platform !== "win32", status: "running", exitCode: null,
         output: "", totalChars: 0, cursor: 0, touchedAt: this.now(), busy: false,
         listeners: new Set(), onSettled: context.onSettled,
       };
       this.entries.set(entry.id, entry);
       const text = new TerminalTextStream();
       const dataSubscription = pty.onData(raw => {
+        if (!entry.ptyReady) {
+          entry.ptyReady = true;
+          // node-pty marks ConPTY ready after dispatching the first data event.
+          // Killing its shell earlier can strand its deferred kill forever.
+          if (entry.status === "closed") queueMicrotask(() => this.killOwnedProcess(entry));
+        }
         const chunk = text.write(raw);
         entry.totalChars += chunk.length;
         entry.output = (entry.output + chunk).slice(-this.maxOutputChars);
@@ -221,19 +229,23 @@ export class PersistentTerminalRuntime {
     if (entry.status !== "running") return;
     entry.status = "closed";
     entry.closeReason = reason;
+    if (entry.ptyReady) this.killOwnedProcess(entry);
+    for (const notify of entry.listeners) notify();
+  }
+
+  private killOwnedProcess(entry: TerminalEntry): void {
+    if (entry.ptyDisposed) return;
     // Interactive shells give foreground jobs a separate process group; a
     // group kill of the launcher alone leaves jobs that ignore SIGHUP alive.
     // ConPTY's kill closes its process tree on Windows.
     if (process.platform !== "win32") {
       killDescendants(entry.pty.pid);
       try { process.kill(-entry.pty.pid, "SIGKILL"); } catch { /* Already exited. */ }
-    } else {
-      // Stop the owned tree before closing ConPTY; closing a live console can
-      // block while descendants still hold its pipes.
-      spawnSync("taskkill", ["/pid", String(entry.pty.pid), "/t", "/f"], { windowsHide: true, stdio: "ignore", timeout: 5000 });
     }
+    // On Windows close ConPTY while its shell is alive. Killing the shell
+    // first lets node-pty discard the native handle before it can close the
+    // console, leaking its working-directory handle.
     this.disposePty(entry);
-    for (const notify of entry.listeners) notify();
   }
 
   private sweep(): void {

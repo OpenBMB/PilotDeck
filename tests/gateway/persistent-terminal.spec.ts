@@ -60,7 +60,8 @@ telemetry: { enabled: false }
     await local.gateway.closeSession({ sessionKey: "web:terminal" });
     await local.gateway.closeSession({ sessionKey: "web:other" });
     local.dispose();
-    await rm(home, { recursive: true, force: true });
+    // ConPTY closes its output worker asynchronously after the shell exits.
+    await rm(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   const turn = async (input: TerminalInput, sessionKey = "web:terminal", expectOk = true) => {
     action = input;

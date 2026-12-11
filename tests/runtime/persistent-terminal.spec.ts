@@ -164,6 +164,21 @@ test("finite work retains its completion callback across waits and releases it o
   assert.equal(releases, 2);
 });
 
+test("closing immediately after spawn releases every owned process", async t => {
+  const f = await fixture(t);
+  let settled = 0;
+  for (let index = 0; index < 6; index++) {
+    const started = await f.start("setInterval(() => {}, 1000)", 0, { onSettled: async () => { settled++; } });
+    await f.runtime.execute({ terminal_id: started.terminal_id, command: "", close: true }, f.context);
+  }
+  f.runtime.dispose();
+  const deadline = Date.now() + 10_000;
+  while (settled !== 6) {
+    assert.ok(Date.now() < deadline, `Only ${settled} immediately closed processes exited`);
+    await delay(20);
+  }
+});
+
 test("Ctrl-C reaches the program as input without destroying the terminal", async t => {
   const f = await fixture(t);
   const first = await f.start("process.on('SIGINT', () => console.log('INTERRUPTED')); console.log('READY'); setInterval(() => {}, 1000)");
