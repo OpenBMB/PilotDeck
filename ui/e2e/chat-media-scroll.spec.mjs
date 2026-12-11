@@ -82,14 +82,18 @@ test('bidirectional wheels through virtualized delayed media retain each reading
   const pixel = await page.evaluate(() => 1 / devicePixelRatio + 1 / 64);
   await viewport(page).hover({ position: { x: 200, y: 300 } });
   for (const delta of [...Array(35).fill(-480), ...Array(24).fill(480), ...Array(20).fill(-480)]) {
-    await viewport(page).evaluate(node => node.addEventListener('wheel', () => {
-      const edge = node.getBoundingClientRect().top;
-      const row = [...node.querySelectorAll('.chat-message[data-message-key]')].find(row => row.getBoundingClientRect().bottom > edge);
-      window.mediaReading = { key: row.dataset.messageKey, y: row.getBoundingClientRect().top };
-    }, { once: true, capture: true }));
+    await viewport(page).evaluate(node => {
+      window.mediaReading = undefined;
+      node.addEventListener('wheel', () => {
+        const edge = node.getBoundingClientRect().top;
+        const row = [...node.querySelectorAll('.chat-message[data-message-key]')].find(row => row.getBoundingClientRect().bottom > edge);
+        if (row) window.mediaReading = { key: row.dataset.messageKey, y: row.getBoundingClientRect().top };
+      }, { once: true, capture: true });
+    });
     await page.mouse.wheel(0, delta);
     await expect.poll(() => viewport(page).evaluate((node, delta) => {
       const anchor = window.mediaReading;
+      if (!anchor) return Infinity;
       const row = [...node.querySelectorAll('.chat-message[data-message-key]')].find(row => row.dataset.messageKey === anchor.key);
       return row ? Math.abs(row.getBoundingClientRect().top - anchor.y + delta) : Infinity;
     }, delta), { timeout: 3000 }).toBeLessThanOrEqual(pixel);
