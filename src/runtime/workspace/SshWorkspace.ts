@@ -98,8 +98,10 @@ export class SshConnection {
       if (this.disposed) throw new Error("SSH connection was disposed.");
       const child = spawn("ssh", this.sshArgs(command), { stdio: "pipe", windowsHide: true });
       this.child = child; this.buffer = Buffer.alloc(0); this.stderr = "";
-      child.stdout.on("data", b => this.receive(b));
-      child.stderr.setEncoding("utf8").on("data", text => { this.stderr = (this.stderr + text).slice(-8000); });
+      child.stdout.on("data", b => { if (this.child === child) this.receive(b); });
+      child.stderr.setEncoding("utf8").on("data", text => {
+        if (this.child === child) this.stderr = (this.stderr + text).slice(-8000);
+      });
       child.on("error", e => this.lost(child, e.message)); child.on("close", () => this.lost(child, this.stderr || "SSH disconnected"));
       child.stdin.on("error", () => {});
       const previous = this.hello?.epoch;
@@ -125,12 +127,13 @@ export class SshConnection {
     } finally { release(); }
   }
   private send<T>(method: string, params: unknown, id: string, epoch?: string, timeoutMs = 45_000): Promise<T> {
-    if (!this.child) return Promise.reject(new Error("SSH disconnected."));
+    const child = this.child;
+    if (!child) return Promise.reject(new Error("SSH disconnected."));
     if (this.pending.has(id)) return Promise.reject(new Error("Operation already in flight."));
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { this.pending.delete(id); reject(new RemoteOperationError("Remote response timed out. The operation may have completed; do not repeat a write or command without checking its status.", id)); }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.child!.stdin.write(JSON.stringify({ id, method, params, epoch }) + "\n", error => { if (error) this.lost(this.child!, error.message); });
+      child.stdin.write(JSON.stringify({ id, method, params, epoch }) + "\n", error => { if (error) this.lost(child, error.message); });
     });
   }
   private receive(chunk: Buffer) {
