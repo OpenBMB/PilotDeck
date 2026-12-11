@@ -40,6 +40,30 @@ test("custom prompts do not discover extension sections that they replace", () =
   assert.deepEqual(result.sections.systemContext, []);
 });
 
+test("compacted contexts expose the durable transcript with custom prompts", async () => {
+  const transcriptPath = "/home/user/.pilotdeck/projects/demo/chats/session.jsonl";
+  const result = await new DefaultContextRuntime().prepareForModel(contextInput({
+    transcriptPath,
+    customSystemPrompt: "Custom application policy",
+    messages: [text('<compact-boundary trigger="auto" />'),
+      { role: "assistant", content: [{ type: "text", text: "[CONTEXT COMPACTION - REFERENCE ONLY] summary" }] },
+      text("Continue.")],
+  }));
+  assert.ok(result.systemPrompt?.includes(transcriptPath));
+  assert.match(result.systemPrompt ?? "", /Use the `grep` tool/);
+  assert.match(result.systemPrompt ?? "", /Custom application policy/);
+});
+
+test("transcript recovery guidance requires both compaction and a transcript path", async () => {
+  const runtime = new DefaultContextRuntime();
+  const uncompacted = await runtime.prepareForModel(contextInput({ transcriptPath: "/tmp/session.jsonl" }));
+  const noTranscript = await runtime.prepareForModel(contextInput({
+    messages: [text('<compact-boundary trigger="auto" />'), text("Continue.")],
+  }));
+  assert.doesNotMatch(uncompacted.systemPrompt ?? "", /Original conversation recovery|\/tmp\/session.jsonl/);
+  assert.doesNotMatch(noTranscript.systemPrompt ?? "", /Original conversation recovery/);
+});
+
 test("tool guidance only recommends execution capabilities exposed to the model", () => {
   const assembler = new PromptAssembler(new NullExtensionResolver());
   const searchOnly = assembler.assemble(input({ tools: [{ name: "web_search", inputSchema: { type: "object" } }] })).joined;

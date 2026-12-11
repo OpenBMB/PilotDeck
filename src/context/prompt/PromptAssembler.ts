@@ -12,6 +12,8 @@ import { toolGuidance } from "./toolGuidance.js";
 export type PromptAssemblerInput = {
   pythonRuntime?: PythonRuntimeStatus;
   cwd: string;
+  transcriptPath?: string;
+  hasCompactedHistory?: boolean;
   provider: string;
   model: string;
   permissionMode: string;
@@ -70,6 +72,17 @@ export class PromptAssembler {
       }
     } else {
       parts.push(...sections.defaultSystemPrompt);
+    }
+
+    if (input.transcriptPath && input.hasCompactedHistory) {
+      parts.push(
+        "Original conversation recovery:\n" +
+        `The conversation history was compacted. Current-branch original records are available in ${input.transcriptPath}. ` +
+        "Use the `grep` tool on that JSONL file to search original messages and tool results, then use `read_file` for matching lines when needed. " +
+        "For oversized JSONL lines, follow the `read_file` char_offset continuation to recover the rest of the same line. " +
+        "Large tool output bodies are stored separately: locate the tool call and its toolCallId in JSONL, find the matching tool_result_reference, then grep or read_file its readFilePath (or absolute path). JSONL previews may omit the middle of the output. " +
+        "Do not assume the compact summary contains every detail.",
+      );
     }
 
     parts.push(...sections.userContext);

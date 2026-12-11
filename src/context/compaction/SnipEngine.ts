@@ -120,6 +120,9 @@ export class SnipEngine {
     }
 
     const keepIndexes = new Set<number>();
+    for (let index = 0; index < turns.length; index++) {
+      if (turns[index]!.some(message => message.metadata?.taskAnchorSource)) keepIndexes.add(index);
+    }
     if (targetTokens === undefined) {
       for (let index = 0; index < Math.min(this.keepHeadTurns, turns.length); index += 1) {
         keepIndexes.add(index);

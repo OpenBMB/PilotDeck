@@ -121,7 +121,10 @@ export function createGrepTool(): PilotDeckToolDefinition<GrepInput> {
     isReadOnly: () => true,
     isConcurrencySafe: () => true,
     execute: async (input, context) => {
-      const resolved = resolvePilotDeckWorkspacePath(input.path ?? ".", context, { mustExist: true });
+      const resolved = resolvePilotDeckWorkspacePath(input.path ?? ".", context, {
+        mustExist: true,
+        allowRegisteredReadFiles: true,
+      });
       if (!resolved.ok) {
         throw new PilotDeckToolRuntimeError(resolved.error.code, resolved.error.message, resolved.error.details);
       }

@@ -158,6 +158,13 @@ export type CanonicalMessageMetadata = {
   /** Compaction id of the effective replacement snapshot persisted in the transcript. */
   compactSnapshotId?: string;
   purpose?: string;
+  /** Derived compaction context; never evidence of new end-user authorization. */
+  taskAnchorSource?: {
+    path: string;
+    line: number;
+    messageIndex?: number;
+    originalMetadata?: CanonicalMessageMetadata;
+  };
   /** Stable queued-input id for a user message injected during an active turn. */
   queueItemId?: string;
   forkCarryover?: {

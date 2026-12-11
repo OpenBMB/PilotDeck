@@ -1,4 +1,5 @@
 import { TurnTimeline } from "../stream/TurnTimeline.js";
+import { recoveryTranscriptPath } from "../../session/transcript/RecoveryTranscript.js";
 import { createModelContextSnapshot, type ModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
@@ -38,8 +39,8 @@ import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
 import type { LifecycleDispatchResult } from "../../lifecycle/index.js";
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
-import { truncateHeadPreservingCheckpoint } from "../../context/compaction/CompactionEngine.js";
 import type { AgentContextRuntime } from "../../context/ContextRuntime.js";
+import { stripImagesFromMessages } from "../../context/compaction/stripMultimedia.js";
 import type {
   CompactionResult,
   ContextRecoveryDecision,
@@ -473,11 +474,14 @@ export class AgentLoop {
         try {
           const reservedOutputTokens = this.getReservedOutputTokens();
           const compact = yield* this.awaitCompactionWithEvents(ctx.tryAutoCompact({
+            transcriptPath: this.config.transcriptPath,
             sessionId: input.sessionId,
             turnId: input.turnId,
             messages,
+            maxMessages: this.config.maxContextMessages,
             abortSignal: input.abortSignal,
             reservedOutputTokens,
+            prepareSummaryRequest: prepareCandidate ? async candidate => (await prepareCandidate(candidate)).request : undefined,
             budgetEvaluator: this.createBudgetEvaluator(input, {
               prepareRequest: prepareCandidate ? async candidate => (await prepareCandidate(candidate)).request : undefined,
               maxContextTokens: preRoutingMaxContextTokens,
@@ -581,12 +585,18 @@ export class AgentLoop {
           try {
             const reservedOutputTokens = this.getReservedOutputTokens(decision.provider, decision.model);
             const recompact = yield* this.awaitCompactionWithEvents(ctx.tryAutoCompact({
+              transcriptPath: this.config.transcriptPath,
               sessionId: input.sessionId,
               turnId: input.turnId,
               messages,
+              maxMessages: this.config.maxContextMessages,
               abortSignal: input.abortSignal,
               maxContextTokens: routedMaxCtx,
               reservedOutputTokens,
+              prepareSummaryRequest: prepareCandidate ? async candidate => {
+                const prepared = (await prepareCandidate(candidate, decision)).request;
+                return this.dependencies.router.materializeRequest?.(decision, prepared) ?? prepared;
+              } : undefined,
               budgetEvaluator: this.createBudgetEvaluator(input, {
                 prepareRequest: prepareCandidate ? async candidate => (await prepareCandidate(candidate, decision)).request : undefined,
                 decision,
@@ -1252,9 +1262,13 @@ export class AgentLoop {
         }
 
         // Reactive recovery: ask context runtime if it can recover from the
-        // model error (e.g. `prompt_too_long` → truncate head and retry).
+        // model error (e.g. `prompt_too_long` → summarize and retry).
         // Single-shot per turn — see legacy parity §3.1 #8.
-        const reactive = await this.tryReactiveRecover(input, assembled.error, messages, hasAttemptedCompact);
+        const recovery = await this.tryReactiveRecover(input, assembled.error, messages, hasAttemptedCompact);
+        const stripImagesAfterSummary = recovery?.type === "strip_images_and_retry";
+        const reactive = recovery?.type === "truncate_head_and_retry" || stripImagesAfterSummary
+          ? { type: "compact_and_retry" as const, reason: recovery.reason }
+          : recovery;
         if (reactive && reactive.type === "adjust_output_and_retry" && !hasAttemptedOutputRetry) {
           hasAttemptedOutputRetry = true;
           const target = modelErrorTarget(assembled.error, decision.provider, decision.model);
@@ -1286,7 +1300,10 @@ export class AgentLoop {
           continue;
         }
 
-        if (reactive && reactive.type === "compact_and_retry" && !hasAttemptedCompact) {
+        if (reactive && reactive.type === "compact_and_retry" && !hasAttemptedCompact
+          && (!stripImagesAfterSummary || !hasAttemptedImageStrip)) {
+          hasAttemptedCompact = true;
+          let recovered = false;
           const target = modelErrorTarget(assembled.error, decision.provider, decision.model);
           const previousContext = this.currentMaxContextTokens(target.provider, target.model);
           if (reactive.maxContextTokens !== undefined) {
@@ -1332,12 +1349,19 @@ export class AgentLoop {
                 model: target.model,
               };
               const compact = yield* this.awaitCompactionWithEvents(ctx.tryAutoCompact({
+                transcriptPath: this.config.transcriptPath,
                 sessionId: input.sessionId,
                 turnId: input.turnId,
                 messages,
                 abortSignal: input.abortSignal,
                 maxContextTokens,
                 reservedOutputTokens,
+                force: true,
+                maxMessages: this.config.maxContextMessages,
+                prepareSummaryRequest: prepareCandidate ? async candidate => {
+                  const prepared = (await prepareCandidate(candidate, recoveryDecision)).request;
+                  return this.dependencies.router.materializeRequest?.(recoveryDecision, prepared) ?? prepared;
+                } : undefined,
                 budgetEvaluator: this.createBudgetEvaluator(input, {
                   decision: recoveryDecision,
                   baseRequest: { ...request, provider: target.provider, model: target.model },
@@ -1347,9 +1371,14 @@ export class AgentLoop {
                 allowFallbackOnFailure: true,
               }));
               if (compact.type === "compacted") {
+                recovered = compact.result?.summaryMessage !== undefined && compact.result.error === undefined;
                 messages = compact.messages;
+                if (recovered && stripImagesAfterSummary) {
+                  hasAttemptedImageStrip = true;
+                  messages = stripImagesFromMessages(messages);
+                }
                 this.tokenCalibrationByRoute.clear();
-                await this.persistCompactSnapshot(input, compact);
+                await this.persistCompactSnapshot(input, { ...compact, messages });
                 if (compact.error) {
                   const failure = await contextOverflowAfterEmergency(compact);
                   yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
@@ -1359,58 +1388,20 @@ export class AgentLoop {
                   yield { type: "turn_completed", sessionId: input.sessionId, turnId: input.turnId, result: failure.result };
                   return { result: failure.result, messages };
                 }
-              } else {
-                messages = truncateHeadKeepRatio(messages, 0.5);
-                this.tokenCalibrationByRoute.clear();
               }
             } catch (error: unknown) {
               logAutoCompactFailure("model-error-recovery", input, error);
-              messages = truncateHeadKeepRatio(messages, 0.5);
-              this.tokenCalibrationByRoute.clear();
             }
-          } else {
-            messages = truncateHeadKeepRatio(messages, 0.5);
-            this.tokenCalibrationByRoute.clear();
           }
-          hasAttemptedCompact = true;
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
-          continue;
-        }
-
-        if (reactive && reactive.type === "truncate_head_and_retry") {
-          // Drop the failed assistant message + any synthetic tool_result we just
-          // pushed so the retry doesn't carry a half-baked tool_call. Then apply
-          // keepRatio so the cap is computed against valid history only.
-          messages = stripTrailingErrorPair(messages);
-          messages = truncateHeadKeepRatio(messages, reactive.keepRatio);
-          this.tokenCalibrationByRoute.clear();
-          hasAttemptedCompact = true;
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
-          continue;
-        }
-
-        if (reactive && reactive.type === "strip_images_and_retry" && !hasAttemptedImageStrip) {
-          hasAttemptedImageStrip = true;
-          messages = stripTrailingErrorPair(messages);
-          messages = stripImagesFromMessages(messages);
-          this.tokenCalibrationByRoute.clear();
-          yield {
-            type: "turn_continued",
-            sessionId: input.sessionId,
-            turnId: input.turnId,
-            reason: "model_error",
-          };
-          continue;
+          if (recovered) {
+            yield {
+              type: "turn_continued",
+              sessionId: input.sessionId,
+              turnId: input.turnId,
+              reason: "model_error",
+            };
+            continue;
+          }
         }
 
         // `max_output_reached`: output token limit hit (or truncated JSON
@@ -2390,7 +2381,10 @@ export class AgentLoop {
       modelMultimodal: this.config.modelMultimodal,
       maxOutputTokens: this.config.maxOutputTokens,
       readFileState: this.readFileState,
-      allowedReadFiles: [...this.allowedReadFiles],
+      allowedReadFiles: [
+        ...(this.config.transcriptPath ? [this.config.transcriptPath, recoveryTranscriptPath(this.config.transcriptPath)] : []),
+        ...this.allowedReadFiles,
+      ],
       writeSnapshots: this.writeSnapshots,
       fileUpdateNotifier: this.dependencies.fileUpdateNotifier,
       ...(planTodo ? { planTodo } : {}),
@@ -2482,6 +2476,7 @@ export class AgentLoop {
           abortSignal: composedAbort.signal,
           sidechainTranscript: sidechain
             ? {
+                transcriptPath: sidechain.transcriptPath,
                 recordAcceptedInput: sidechain.recordAcceptedInput.bind(sidechain),
                 recordDurableMessage: sidechain.recordDurableMessage.bind(sidechain),
               }
@@ -2968,11 +2963,6 @@ function subagentIdFromSessionId(sessionId: string): string | undefined {
   return subagentId.length > 0 ? subagentId : undefined;
 }
 
-/** Keep a bounded tail without dropping the user request that initiated it. */
-function truncateHeadKeepRatio(messages: CanonicalMessage[], keepRatio: number): CanonicalMessage[] {
-  return truncateHeadPreservingCheckpoint(messages, keepRatio);
-}
-
 function buildInvalidFingerprint(results: PilotDeckToolResult[]): string {
   return results
     .filter(
@@ -3005,32 +2995,6 @@ function stripTrailingErrorPair(messages: CanonicalMessage[]): CanonicalMessage[
     out.pop();
   }
   return out;
-}
-
-/**
- * Strip all image blocks from messages, replacing them with a text placeholder.
- * Used as a recovery strategy when a multimodal processor fails on corrupted images.
- */
-function stripImagesFromMessages(messages: CanonicalMessage[]): CanonicalMessage[] {
-  return messages.map((msg) => {
-    const newContent = msg.content.map((block) => {
-      if (block.type === "image") {
-        return { type: "text" as const, text: "[Image removed: multimodal processor error recovery]" };
-      }
-      if (block.type === "tool_result" && block.content.some((c) => c.type === "image")) {
-        return {
-          ...block,
-          content: block.content.map((c) =>
-            c.type === "image"
-              ? { type: "text" as const, text: "[Image removed: multimodal processor error recovery]" }
-              : c,
-          ),
-        };
-      }
-      return block;
-    });
-    return { ...msg, content: newContent };
-  });
 }
 
 function removeTransientPromptsById(

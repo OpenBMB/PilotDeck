@@ -1,8 +1,11 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { getRealtimeMessagesToKeepAfterServerRefresh, useSessionStore, type NormalizedMessage } from './useSessionStore';
 vi.mock('../utils/api', () => ({ authenticatedFetch: (...args: unknown[]) => fetch(...args as Parameters<typeof fetch>), readAgentStatusErrorFromResponse: vi.fn() }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 let gatewayEventToFrames: (event: unknown, sessionId: string, provider: string) => NormalizedMessage[];
 beforeAll(async () => {
   // Load the real backend once, before any React hooks or fetch mocks exist.
