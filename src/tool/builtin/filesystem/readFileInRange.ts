@@ -6,7 +6,7 @@ import { PilotDeckToolRuntimeError } from "../../protocol/errors.js";
 
 export type ReadFileRangeResult = {
   content: string;
-  /** Full file content (BOM-stripped). Available for snapshot hashing. */
+  /** Full file content as decoded from disk, BOM included, so its hash matches write freshness checks. */
   fullContent?: string;
   lineCount: number;
   totalLines: number;
@@ -142,7 +142,8 @@ export async function readFileInRange(
     throw new PilotDeckToolRuntimeError("invalid_tool_input", `${filePath} appears to be a binary file.`);
   }
 
-  const text = stripBom(buffer.toString("utf8"));
+  const rawText = buffer.toString("utf8");
+  const text = stripBom(rawText);
   const lines = text.split(/\r?\n/);
   const normalizedStart = Math.max(1, startLine);
   const startIndex = normalizedStart - 1;
@@ -156,7 +157,7 @@ export async function readFileInRange(
 
   return {
     content,
-    fullContent: text,
+    fullContent: rawText,
     lineCount: selected.length,
     totalLines: lines.length,
     totalBytes: buffer.byteLength,
