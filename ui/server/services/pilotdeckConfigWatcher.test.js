@@ -6,6 +6,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import fs from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +27,10 @@ afterEach(() => {
 });
 
 describe('pilotdeck config watcher', () => {
-  it.for(['directory', 'file'])('reloads when a config through a %s link is atomically replaced', async (type, context) => {
+  it.for(['directory', 'file', 'missed native event'])('reloads when a config through a %s link is atomically replaced', async (type, context) => {
+    if (type === 'missed native event') {
+      vi.spyOn(fs, 'watch').mockImplementation(() => Object.assign(new EventEmitter(), { close: vi.fn() }));
+    }
     tempDir = mkdtempSync(join(tmpdir(), 'pilotdeck-config-watcher-'));
     const linkDir = join(tempDir, 'link');
     const targetDir = join(tempDir, 'managed');
@@ -62,5 +67,11 @@ describe('pilotdeck config watcher', () => {
       config: { customEnv: { VALUE: 'after' } },
     });
     expect(reloadPilotDeckConfig).toHaveBeenCalledOnce();
+    watcherModule.stopPilotDeckConfigWatcher();
+    writeFileSync(targetPath, 'schemaVersion: 1\ncustomEnv:\n  VALUE: stopped\n', 'utf8');
+    if (type === 'missed native event') {
+      await new Promise(resolve => setTimeout(resolve, 1300));
+      expect(reloadPilotDeckConfig).toHaveBeenCalledOnce();
+    }
   });
 });
