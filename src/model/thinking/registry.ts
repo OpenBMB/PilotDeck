@@ -49,6 +49,22 @@ export function resolveThinkingPlan(
   const fail = (message: string): ThinkingPlan => ({ ...plan, unsupportedReason: `${model.id}: ${message}` });
   const effort = mode !== 'default' && mode !== 'off' ? mode as ThinkingEffort : undefined;
   if (effort && !settings?.efforts.includes(effort)) return fail(`Reasoning effort '${effort}' is not configured. Select Default or configure the model's supported efforts.`);
+  if (settings?.format === 'provider' && provider.id === 'minimax'
+      && ['MiniMax-M3.1-Flash', 'MiniMax-M3', 'MiniMax-M4'].includes(model.id)) {
+    const adaptiveOnly = model.id !== 'MiniMax-M3';
+    if (adaptiveOnly && off) return fail('This MiniMax model uses adaptive thinking and cannot disable it.');
+    if (provider.protocol === 'openai-responses') {
+      return { ...plan, useOpenAIReasoning: true, effort: off ? 'none' : effort };
+    }
+    if (provider.protocol === 'anthropic') {
+      return { ...plan, thinkingType: off ? undefined : 'adaptive',
+        useAnthropicOutputEffort: adaptiveOnly, effort };
+    }
+    if (provider.protocol === 'openai') {
+      return { ...plan, bodyPatch: { thinking: { type: off ? 'disabled' : 'adaptive' },
+        ...(adaptiveOnly && effort ? { reasoning_effort: effort } : {}) } };
+    }
+  }
   const format = resolveFormat(provider, settings?.format ?? 'provider');
   if (format === 'server-default') {
     if (off || effort) return fail('This parameter format only supports the server default. Choose a thinking parameter format in model settings.');

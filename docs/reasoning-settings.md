@@ -49,13 +49,18 @@ to OpenAI, regardless of the model name; choose a model-level override if the pr
 expects another format. No arbitrary field-name or JSON mapping is provided.
 
 Provider presets: OpenAI → OpenAI; DashScope → Qwen cloud; DeepSeek, Moonshot and Zhipu
-→ thinking-type; OpenRouter → OpenRouter. Ollama, MiniMax and Volcano Ark keep the
+→ thinking-type; OpenRouter → OpenRouter. Ollama, uncataloged MiniMax models and Volcano Ark keep the
 server default unless explicitly overridden. Native protocols use their native formats.
 
 Model versions still differ. Official Kimi K3 and GLM 5.3 use effort without a switch
 and reject off locally. Gemini 3 passes only low/medium/high without remapping;
 unsupported levels fail explicitly. Older budget-only Claude/Gemini models keep the
 server default and reject explicit effort. Other invalid choices may be rejected upstream.
+
+For MiniMax M4 and M3.1 Flash, the native provider format maps configured efforts to
+Chat Completions, Messages, or Responses. Both models use adaptive thinking.
+Leave the model setting at Default to let the server choose. M3 also accepts a
+disabled setting. Explicit formats on custom endpoints follow the selected adapter.
 
 ## Migration
 
