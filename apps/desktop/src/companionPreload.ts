@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { CompanionPanel } from '../../../ui/shared/companion';
+import type { CompanionPanel, CompanionRead } from '../../../ui/shared/companion';
 
 // Sandboxed, local-only page. No application preload, URLs, files or generic IPC.
 contextBridge.exposeInMainWorld('pico', {
@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('pico', {
   panel: (panel: CompanionPanel) => ipcRenderer.send('pico:panel', panel),
   mini: () => ipcRenderer.send('pico:mini'),
   pin: (id: string) => ipcRenderer.send('pico:pin', id),
+  markRead: (results: CompanionRead[]) => ipcRenderer.send('pico:read', results),
   togglePrivacy: () => ipcRenderer.send('pico:privacy'),
   ignore: (ignore: boolean) => ipcRenderer.send('pico:ignore', ignore),
   drag: (phase: string, x: number, y: number) => ipcRenderer.send('pico:drag', phase, x, y),

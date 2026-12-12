@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useSystemNotifications } from '../../hooks/useSystemNotifications';
-import type { CompanionProgress } from '../../../shared/companion';
+import type { CompanionProgress, CompanionRead } from '../../../shared/companion';
 
 export const SessionViewReadyContext = createContext<(sessionId: string | null) => void>(() => {});
 type ReadRecord = {runId: string; unread: boolean; attentionAt?: string};
@@ -94,12 +94,25 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
     if (changed) publish();
     if (nextProgress !== progress) publishProgress(nextProgress);
   };
-  const markRead = (id: string | null, expectedRunId?: string) => {
-    if (!id || !records[id]?.unread || (expectedRunId !== undefined && records[id].runId !== expectedRunId)) return;
+  const clearUnread = (id: string | null, expectedRunId?: string) => {
+    if (!id || !records[id]?.unread || (expectedRunId !== undefined && records[id].runId !== expectedRunId)) return false;
     records[id] = {...records[id], unread: false};
-    persist(); publish();
+    return true;
   };
-  return {receive, markRead, restore, progressStore, readRecords: () => records, unreadRun: (id: string) => records[id]?.unread ? records[id].runId : undefined, getSnapshot: () => snapshot, subscribe: (listener: () => void) => {
+  const markRead = (id: string | null, expectedRunId?: string) => {
+    if (clearUnread(id, expectedRunId)) { persist(); publish(); }
+  };
+  // A result may have been replaced or its session restarted while the click
+  // was in transit. Commit the remaining matches in one storage update.
+  const markResultsRead = (results: CompanionRead[]) => {
+    let changed = false;
+    for (const { sessionId, unreadId } of results) {
+      if (!unreadId || processing.has(sessionId) || waiting.has(sessionId)) continue;
+      if (clearUnread(sessionId, unreadId)) changed = true;
+    }
+    if (changed) { persist(); publish(); }
+  };
+  return {receive, markRead, markResultsRead, restore, progressStore, readRecords: () => records, unreadRun: (id: string) => records[id]?.unread ? records[id].runId : undefined, getSnapshot: () => snapshot, subscribe: (listener: () => void) => {
     listeners.add(listener); return () => { listeners.delete(listener); };
   }};
 }
@@ -149,5 +162,6 @@ export function useSessionIndicators({scope, viewedSessionId, subscribe, sendMes
     return () => window.removeEventListener('storage', restored);
   }, [store, key]);
   useSystemNotifications({ store, viewedSessionId, scope, subscribe, isConnected, sessionNames });
-  return {...useSyncExternalStore(store.subscribe, store.getSnapshot), progressStore: store.progressStore, unreadRun: store.unreadRun, markRead: store.markRead, acknowledge, selectSession};
+  return {...useSyncExternalStore(store.subscribe, store.getSnapshot), progressStore: store.progressStore, unreadRun: store.unreadRun,
+    markRead: store.markRead, markResultsRead: store.markResultsRead, acknowledge, selectSession};
 }

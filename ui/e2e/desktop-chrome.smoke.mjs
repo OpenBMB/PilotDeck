@@ -480,6 +480,7 @@ try {
     items: [{ id: 'test/example', provider: 'test', model: 'example', available: true }],
     defaultSelection: { mode: 'model', provider: 'test', model: 'example' },
   } }));
+  projects[0].sessions.push({ ...projects[1].sessions[0], id: 'read-test', title: 'Background result' });
   await page.goto('http://127.0.0.1:5187/settings/general');
   await page.locator('[aria-label="Show Pico on the desktop"]').click();
   await expect.poll(() => app.windows().length).toBe(2);
@@ -490,6 +491,33 @@ try {
   const draft = page.locator('textarea:visible').first();
   await draft.fill('Unsent draft');
   const draftUrl = page.url();
+  const result = (sessionId, attentionId) => chatSocket.send(JSON.stringify({
+    type: 'session-activity', activity: { sessionId, processing: false, attentionId },
+  }));
+  const indicator = page.locator('[data-session-indicator="read-test"]').first();
+  result('read-test', 'first-result');
+  result('failed-task', 'error:failed-result');
+  await expect(indicator).toHaveAttribute('data-status', 'unread');
+  await expect(pico.locator('#activity b')).toHaveText('2');
+  await pico.locator('#activity').click();
+  const completed = pico.locator('.row[data-status=completed]');
+  await completed.hover();
+  await expect(completed.locator('.read')).toHaveCSS('opacity', '1');
+  await completed.locator('.read').click();
+  await expect(indicator).toHaveAttribute('data-status', 'idle');
+  await expect(pico.locator('.row')).toHaveCount(1);
+  await expect(pico.locator('#list')).toContainText('Needs attention');
+  result('read-test', 'second-result');
+  await expect(indicator).toHaveAttribute('data-status', 'unread');
+  await expect(pico.locator('.row')).toHaveCount(2);
+  await pico.getByRole('button', { name: 'Mark all as read' }).click();
+  await expect(pico.locator('#list')).toHaveText('All caught up');
+  await expect(pico.locator('#read-all')).toBeHidden();
+  await expect(indicator).toHaveAttribute('data-status', 'idle');
+  await pico.locator('#close').click();
+  await expect(pico.locator('#activity b')).toBeHidden();
+  expect(page.url()).toBe(draftUrl);
+  await expect(draft).toHaveValue('Unsent draft');
   const now = Date.now();
   chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
     sessionId: 'chrome-review', processing: true,

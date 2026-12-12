@@ -10,7 +10,7 @@ import { followLegacyProgress } from './legacyCompanionProgress';
 import { companionTasks, type Indicators } from './useCompanionEnabled';
 import { hasBlockingDialog } from './useDesktopCommands';
 
-type Props = { indicators: Indicators & Pick<ReturnType<typeof useSessionIndicators>, 'progressStore'>;
+type Props = { indicators: Indicators & Pick<ReturnType<typeof useSessionIndicators>, 'progressStore' | 'markResultsRead'>;
   scope: string; projects: Project[]; names: Record<string, string> };
 
 export default function DesktopCompanion({ indicators, scope, projects, names }: Props) {
@@ -18,7 +18,7 @@ export default function DesktopCompanion({ indicators, scope, projects, names }:
   const { modelSelection, isModelSelectionReady } = useChatModelSelection();
   const { permissionMode, isPermissionModeReady } = useChatPermissionMode();
   const desktop = window.pilotdeckDesktop!;
-  const { progressStore } = indicators;
+  const { progressStore, markResultsRead } = indicators;
   const progress = useSyncExternalStore(progressStore.subscribe, progressStore.getSnapshot);
   const serverScope = progressStore.legacyScope();
   const [legacy, setLegacy] = useState<{ scope: string; socket: WebSocket; updates: Map<string, CompanionProgress> }>();
@@ -37,6 +37,9 @@ export default function DesktopCompanion({ indicators, scope, projects, names }:
     void desktop.publishCompanion?.({ scope, connected: isConnected, tasks }).catch(() => {});
   }, [scope, desktop, isConnected, names, processingSessions, waitingSessions, unreadSessionIds, unreadRun, progress, legacy, serverScope, ws]);
   useEffect(() => () => { void desktop.publishCompanion?.(null).catch(() => {}); }, [desktop, scope]);
+  useEffect(() => desktop.onCompanionRead?.((results, sourceScope) => {
+    if (scope === sourceScope) markResultsRead(results);
+  }), [desktop, scope, markResultsRead]);
   useEffect(() => desktop.onCompanionSubmit?.((text, sourceScope) => {
     const general = projects.find(project => project.kind === 'general' || project.name === 'general');
     if (sourceScope !== scope || !general?.fullPath || general.workspaceUnavailable || !isConnected

@@ -76,11 +76,12 @@ export function droppedPosition(area: Rectangle, bounds: Rectangle): Point {
 
 export function normalizeActivity(value: CompanionActivity): CompanionActivity {
   if (typeof value?.scope !== 'string' || !Array.isArray(value.tasks)) throw new Error('Invalid companion activity');
-  const tasks = value.tasks.map(({ sessionId, title, status, progress: source }) => {
+  const tasks = value.tasks.map(({ sessionId, title, status, progress: source, unreadId }) => {
     if (!sessionId || typeof sessionId !== 'string' || typeof title !== 'string'
       || !['approval', 'question', 'error', 'completed', 'running'].includes(status)) throw new Error('Invalid task');
     const progress = normalizeProgress(source);
-    return { sessionId, status, title: title.slice(0, 80), ...(progress ? { progress } : {}) };
+    const readable = (status === 'completed' || status === 'error') && typeof unreadId === 'string' && unreadId;
+    return { sessionId, status, title: title.slice(0, 80), ...(progress ? { progress } : {}), ...(readable ? { unreadId } : {}) };
   });
   return { scope: value.scope, connected: value.connected === true, tasks };
 }

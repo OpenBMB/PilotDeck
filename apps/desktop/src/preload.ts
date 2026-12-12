@@ -5,7 +5,7 @@ import type { DesktopCommand, DesktopMenuState } from "./desktopCommands";
 import type { DesktopAppearance } from './appearance';
 import type { FilePickerRequest, FilePickerResult } from './filePicker';
 import type { NotificationPreferences, SystemNotification } from '../../../ui/shared/notifications';
-import type { CompanionActivity } from '../../../ui/shared/companion';
+import type { CompanionActivity, CompanionRead } from '../../../ui/shared/companion';
 
 installWindowChrome(process.platform, ipcRenderer);
 
@@ -28,6 +28,11 @@ contextBridge.exposeInMainWorld("pilotdeckDesktop", {
     return () => ipcRenderer.off('pilotdeck:pico-enabled', receive);
   },
   publishCompanion: (activity: CompanionActivity | null) => ipcRenderer.invoke('pilotdeck:pico-activity', activity),
+  onCompanionRead: (listener: (results: CompanionRead[], scope: string) => void) => {
+    const receive = (_: IpcRendererEvent, results: CompanionRead[], scope: string) => listener(results, scope);
+    ipcRenderer.on('pilotdeck:pico-read', receive);
+    return () => ipcRenderer.off('pilotdeck:pico-read', receive);
+  },
   onCompanionSubmit: (submit: (text: string, scope: string) => boolean) => {
     const receive = (_: IpcRendererEvent, id: string, text: string, scope: string) => {
       let success = false;

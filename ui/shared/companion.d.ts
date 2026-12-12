@@ -14,8 +14,10 @@ export type CompanionTask = {
   sessionId: string;
   title: string;
   status: 'approval' | 'question' | 'error' | 'completed' | 'running';
+  unreadId?: string;
   progress?: CompanionProgress;
 };
+export type CompanionRead = { sessionId: string; unreadId: string };
 export type CompanionActivity = {
   scope: string;
   connected: boolean;

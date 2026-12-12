@@ -1,5 +1,5 @@
 import type { DesktopCommand, DesktopMenuState } from "../../shared/desktopCommands";
-import type { CompanionActivity } from '../../shared/companion';
+import type { CompanionActivity, CompanionRead } from '../../shared/companion';
 import type { DesktopUpdateCheck, DesktopUpdateState } from "../utils/desktopUpdates";
 import type { LightAppearance } from '../lib/lightAppearance';
 import type { InterfacePreferences } from '../lib/interfacePreferences';
@@ -24,6 +24,7 @@ declare global {
       companionEnabled?: (value?: boolean) => Promise<boolean>;
       onCompanionEnabled?: (listener: (enabled: boolean) => void) => () => void;
       publishCompanion?: (activity: CompanionActivity | null) => Promise<void>;
+      onCompanionRead?: (listener: (results: CompanionRead[], scope: string) => void) => () => void;
       onCompanionSubmit?: (listener: (text: string, scope: string) => boolean) => () => void;
       reconcileSystemNotifications?: (value: { scope: string; ids: string[] }) => Promise<void>;
       dismissSystemNotification?: (value: { scope: string; id: string }) => Promise<void>;

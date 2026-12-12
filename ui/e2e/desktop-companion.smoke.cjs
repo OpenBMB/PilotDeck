@@ -109,7 +109,37 @@ app.whenReady().then(async () => {
   await click('#activity');
   await until(() => visible('#list'), 'activity');
   assert.equal(await run("document.querySelectorAll('#list .open').length"), 2);
+  assert(!await visible('#read-all'));
   await capture('activity');
+  await call(`window.readRequests = []; pilotdeckDesktop.onCompanionRead((results, scope) =>
+    window.readRequests.push({results, scope})); true`);
+  const ready = { sessionId: 'result', status: 'completed', title: '查询北京今日天气', unreadId: 'r1' };
+  const failed = { sessionId: 'failed', status: 'error', title: '导出周报', unreadId: 'error:r2' };
+  const mixed = { ...activity, tasks: [...activity.tasks, ready, failed] };
+  await publish(mixed);
+  await until(() => visible('#read-all'), 'read results');
+  assert.equal(await run("document.querySelector('#read-all').title"), '全部标为已读');
+  assert.equal(await run("document.querySelectorAll('.read:not([hidden])').length"), 2);
+  await run("document.querySelector('[data-status=completed] .read').focus()");
+  await capture('read-results');
+  await click('[data-status=completed] .read');
+  await until(() => call('window.readRequests.length === 1'), 'single read');
+  assert.deepEqual(await call('window.readRequests[0]'), {
+    results: [{ sessionId: ready.sessionId, unreadId: ready.unreadId }], scope: activity.scope,
+  });
+  await click('#privacy');
+  await until(() => run("!document.querySelector('#list').textContent.includes('天气')"), 'private results');
+  await run("pico.markRead([{ sessionId: 'result', unreadId: 'stale' }, { sessionId: 'alpha', unreadId: 'approval:x' }])");
+  await click('#read-all');
+  await until(() => call('window.readRequests.length >= 2'), 'all read');
+  assert.deepEqual(await call('window.readRequests[1]'), {
+    results: [ready, failed].map(({ sessionId, unreadId }) => ({ sessionId, unreadId })), scope: activity.scope,
+  });
+  assert(!opened);
+  await click('#privacy');
+  await publish(activity);
+  await until(async () => !await visible('#read-all') && await visible('.row:nth-child(2) .pin'), 'live tasks remain');
+  observations.readResults = true;
   await click('#list button');
   await until(() => opened, 'navigation');
   assert.deepEqual(opened, { sessionId: 'alpha', scope: 'fixture' });

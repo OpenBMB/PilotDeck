@@ -68,8 +68,12 @@ header button { width: 26px; height: 26px }
 .row + .row { border-top: 1px solid var(--edge) }
 .open { flex: 1; min-width: 0; padding: 10px 6px; border-radius: 10px; color: var(--ink) }
 .open strong { font-weight: 600; font-size: 13px }
-.pin { width: 29px; height: 29px }
-.pin svg { width: 16px }
+.pin, .read { width: 29px; height: 29px }
+.pin svg, .read svg { width: 16px }
+.read:hover, #read-all:hover { color: light-dark(#235dc4,#90b8ff) }
+@media (hover: hover) {
+  .row:not(:hover):not(:focus-within) .read { opacity: 0 }
+}
 [aria-pressed=true] { color: light-dark(#235dc4,#90b8ff); background: light-dark(#e5efff,#273c62) }
 #privacy[aria-pressed=false] path:last-child { display: none }
 form { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0 }

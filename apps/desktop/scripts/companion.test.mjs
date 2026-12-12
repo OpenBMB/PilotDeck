@@ -34,6 +34,13 @@ test('only a bounded title, session identity and valid state reach the companion
   assert.throws(() => api.normalizeActivity({ scope: 'test', tasks: [{ ...task, status: 'unknown' }] }));
 });
 
+test('only unread results expose a read action', () => {
+  const statuses = ['approval', 'question', 'running', 'completed', 'error'];
+  const tasks = statuses.map(status => ({ sessionId: status, title: '', status, unreadId: 'event' }));
+  const normalized = api.normalizeActivity({ scope: 'test', tasks });
+  assert.deepEqual(normalized.tasks.filter(task => task.unreadId).map(task => task.status), ['completed', 'error']);
+});
+
 test('only active decisions and fresh failures interrupt pinned progress', () => {
   const a = { sessionId: 'a', status: 'running' };
   const b = { sessionId: 'b', status: 'running' };

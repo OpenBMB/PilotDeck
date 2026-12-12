@@ -40,6 +40,8 @@ Closing the window keeps background work running when a supported tray is availa
 
 The home bubble shows a single active task with its current action and elapsed time. Parallel sessions collapse to a count. Hover to preview them, or use the bell to pin a session. Pending decisions and new failures can temporarily take priority over the pin. Brief actions stay readable for about 1.6 seconds while expanded rows update immediately. Completed tasks return to the bell after five seconds. The pin lasts until the run ends, the companion closes or the user unpins it.
 
+In Activity, the double check marks all displayed completions and failures as read. Hover or focus a result to mark it individually. The main UI checks the current profile, session and unread event before updating its read markers. Running tasks, pending decisions and newer replies remain in the list.
+
 Runtime readiness owns its probe sockets, retry timers and process listeners. Success, process failure, cancellation and the startup deadline release them before a replacement attempt begins; failed starts do not leave background polling behind.
 Quit, update installation and runtime replacement cancel pending readiness before awaiting startup settlement. Gateway retry and configuration changes can cancel Gateway readiness independently while keeping the Web server alive. Each runtime coalesces launch and cleanup, prevents late startup stages from launching processes after shutdown, and retains failed cleanup for an explicit retry.
 

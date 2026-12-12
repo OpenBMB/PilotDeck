@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import type { CompanionRead } from '../../../shared/companion';
 import type { Project } from '../../types/app';
 import { createSessionIndicatorStore } from '../app-shell/useSessionIndicators';
 import DesktopCompanion from './DesktopCompanion';
@@ -32,7 +33,7 @@ it.each(['7', '8'])('uses the authenticated snapshot for local previews and reje
   const store = createSessionIndicatorStore('local', undefined);
   const activity = { sessionId: 'a', runId: 'r1', processing: true };
   store.receive({ type: 'session-activity-snapshot', scope: '7', activities: [activity] });
-  const indicators = { ...store.getSnapshot(), unreadRun: store.unreadRun, progressStore: store.progressStore };
+  const indicators = { ...store, ...store.getSnapshot() };
   const { unmount } = render(<DesktopCompanion scope="local" names={{}} projects={[]} indicators={indicators} />);
   act(() => {
     receive({ type: 'session-activity-snapshot', scope: observed, activities: [activity] });
@@ -69,6 +70,48 @@ it('prioritizes live decisions, deduplicates waiting/unread/processing and drops
   expect(tasks().map(t => t.status)).toEqual(['completed', 'running', 'running']);
 });
 
+it('marks only displayed results in the current profile and keeps new replies and decisions unread', () => {
+  const storage = window.localStorage;
+  const key = 'test-pico-results';
+  storage.removeItem(key);
+  const store = createSessionIndicatorStore(key, storage);
+  const initial = [
+    { sessionId: 'done', attentionId: 'r1' },
+    { sessionId: 'failed', attentionId: 'error:r2' },
+    { sessionId: 'newer', attentionId: 'old' },
+    { sessionId: 'again', attentionId: 'previous' },
+    { sessionId: 'wait', processing: true, waitingFor: 'approval', attentionId: 'approval:a' },
+    { sessionId: 'ask', processing: true, waitingFor: 'question', attentionId: 'question:b' },
+  ];
+  const snapshot = { type: 'session-activity-snapshot', companionProgress: true, activities: initial };
+  store.receive(snapshot);
+  let read!: (results: CompanionRead[], scope: string) => void;
+  const stop = vi.fn();
+  window.pilotdeckDesktop = {
+    onCompanionRead: (listener: typeof read) => { read = listener; return stop; },
+  } as unknown as Window['pilotdeckDesktop'];
+  const indicators = { ...store, ...store.getSnapshot() };
+  const { unmount } = render(<DesktopCompanion scope="owner" indicators={indicators} names={{}} projects={[]} />);
+  const results = companionTasks(indicators, {}).flatMap(({ sessionId, unreadId }) => unreadId ? [{ sessionId, unreadId }] : []);
+  expect(results).toHaveLength(4);
+  store.receive({ type: 'session-activity', activity: { sessionId: 'again', processing: true } });
+  store.receive({ type: 'session-activity', activity: { sessionId: 'newer', attentionId: 'new' } });
+  const changed = vi.fn();
+  store.subscribe(changed);
+  read(results, 'other');
+  expect(changed).not.toHaveBeenCalled();
+  read(results, 'owner');
+  read(results, 'owner');
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(store.unreadRun('newer')).toBe('new');
+  const restored = createSessionIndicatorStore(key, storage);
+  restored.receive({ ...snapshot, activities: initial.slice(0, 2) });
+  expect([...restored.getSnapshot().unreadSessionIds]).toEqual(['newer', 'again', 'wait', 'ask']);
+  unmount();
+  expect(stop).toHaveBeenCalledOnce();
+  storage.removeItem(key);
+});
+
 it('starts a fresh background chat only in General, isolates profiles and clears on logout', async () => {
   let submit: (text: string, scope: string) => boolean;
   const publish = vi.fn(async () => {});
@@ -77,7 +120,7 @@ it('starts a fresh background chat only in General, isolates profiles and clears
     onCompanionSubmit: (callback: typeof submit) => { submit = callback; return () => {}; },
   } as unknown as Window['pilotdeckDesktop'];
   const store = createSessionIndicatorStore('test', undefined);
-  const indicators = { ...store.getSnapshot(), unreadRun: store.unreadRun, progressStore: store.progressStore };
+  const indicators = { ...store, ...store.getSnapshot() };
   const projects = [{ name: 'demo', fullPath: '/fixture/project' }, { name: 'general', fullPath: '/fixture/general' }] as Project[];
   const { unmount } = render(<DesktopCompanion scope="owner" names={{}} projects={projects} indicators={indicators} />);
   await waitFor(() => expect(publish).toHaveBeenCalledWith({ scope: 'owner', connected: true, tasks: [] }));

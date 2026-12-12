@@ -15,6 +15,7 @@ const copy = {
     idle: 'Ready', running: 'Running', approval: 'Approval needed', question: 'Reply needed',
     completed: 'Ready to view', error: 'Needs attention', offline: 'Reconnecting',
     compose: 'New chat · General', activity: 'Activity', empty: 'All caught up', close: 'Close',
+    markRead: 'Mark as read', readAll: 'Mark all as read',
     mini: 'Mini mode', expand: 'Show Pico', send: 'Send', placeholder: 'What can I help with?',
     unavailable: 'Not sent. Check your connection and settings in PilotDeck.',
     uncertain: 'Check PilotDeck before sending again.', sent: 'Sent', task: 'Conversation',
@@ -35,6 +36,7 @@ const copy = {
     idle: '随时待命', running: '运行中', approval: '待确认', question: '待回答',
     completed: '完成未读', error: '需要处理', offline: '正在重新连接',
     compose: '新对话 · 通用', activity: '任务动态', empty: '暂时没有任务', close: '关闭',
+    markRead: '标为已读', readAll: '全部标为已读',
     mini: '精简模式', expand: '显示 Pico', send: '发送', placeholder: '想让我帮你做什么？',
     unavailable: '未发送，请检查连接、通用工作区和模型设置。',
     uncertain: '发送状态未知，请先在主界面核对。', sent: '已发送', task: '对话',
@@ -170,6 +172,11 @@ function headline(task) {
   return lastHeadline.progress;
 }
 
+function markRead(tasks) {
+  const results = tasks.flatMap(({ sessionId, unreadId }) => unreadId ? [{ sessionId, unreadId }] : []);
+  if (results.length) pico.markRead(results);
+}
+
 function renderList(tasks, t) {
   const active = new Map(tasks.map(task => [task.sessionId, task]));
   for (const [id, row] of rows) {
@@ -197,6 +204,11 @@ function renderList(tasks, t) {
     row.querySelector('strong').textContent = task.title || t.task + ' ' + index;
     setSummary(row.querySelector('span'), task, t, task.progress);
     setTime(row.querySelector('time'), task);
+    const read = row.querySelector('.read');
+    read.hidden = !task.unreadId;
+    read.title = t.markRead;
+    read.setAttribute('aria-label', t.markRead + ' · ' + row.querySelector('strong').textContent);
+    read.onclick = () => markRead([task]);
     const pin = row.querySelector('.pin');
     pin.hidden = task.status !== 'running' || state.privateMode;
     pin.setAttribute('aria-pressed', String(id === state.pin));
@@ -228,6 +240,8 @@ function render(next) {
   find('#panel').hidden = home;
   form.hidden = panel !== 'compose';
   list.hidden = panel !== 'activity' && panel !== 'peek';
+  find('#read-all').hidden = list.hidden || !tasks.some(task => task.unreadId);
+  label('#read-all', t.readAll);
   find('#privacy').hidden = list.hidden;
   find('#privacy').setAttribute('aria-pressed', String(state.privateMode));
   label('#privacy', state.privateMode ? t.reveal : t.privacy);
@@ -299,6 +313,7 @@ document.onkeydown = event => {
   if (event.key === 'Escape' && !event.isComposing && state.panel !== 'home') pico.panel('home');
 };
 find('#close').onclick = () => pico.panel('home');
+find('#read-all').onclick = () => markRead(state.activity.tasks);
 find('#privacy').onclick = () => pico.togglePrivacy();
 find('#mini').onclick = () => pico.mini();
 find('#compose').onclick = () => pico.panel('compose');

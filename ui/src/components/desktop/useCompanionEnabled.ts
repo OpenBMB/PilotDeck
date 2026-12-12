@@ -17,7 +17,10 @@ export function companionTasks(indicators: Indicators, names: Record<string, str
     const status = waiting ?? (processingSessions.has(sessionId) ? 'running'
       : !unread || /^(question|approval|disconnected):/.test(unread) ? null
       : unread.startsWith('error:') ? 'error' : 'completed');
-    if (status) tasks.push({ sessionId, status, title: Object.hasOwn(names, sessionId) ? names[sessionId].slice(0, 80) : '' });
+    if (status) tasks.push({
+      sessionId, status, title: Object.hasOwn(names, sessionId) ? names[sessionId].slice(0, 80) : '',
+      ...(status === 'completed' || status === 'error' ? { unreadId: unread } : {}),
+    });
   }
   return tasks.sort((a, b) => priority[a.status] - priority[b.status]);
 }

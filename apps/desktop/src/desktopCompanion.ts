@@ -72,7 +72,7 @@ export function createDesktopCompanion(host: Host) {
       }
     }
     const visible = prefs.privateMode ? { ...activity,
-      tasks: activity.tasks.map(({ sessionId, status }) => ({ sessionId, status, title: '' })) } : activity;
+      tasks: activity.tasks.map(({ sessionId, status, unreadId }) => ({ sessionId, status, unreadId, title: '' })) } : activity;
     window.webContents.send('pico:state', {
       panel, mini: prefs.mini, language, activity: visible, wayland, forwardsMouse,
       featured: featured?.sessionId, detailed, privateMode: Boolean(prefs.privateMode), pin,
@@ -237,6 +237,15 @@ export function createDesktopCompanion(host: Host) {
     if (isPet(event) && ['home', 'activity', 'compose', 'peek'].includes(next)) showPanel(next);
   });
   ipcMain.on('pico:privacy', event => { if (isPet(event)) togglePrivacy(); });
+  ipcMain.on('pico:read', (event, requested) => {
+    if (!isPet(event) || !activity || !Array.isArray(requested) || (panel !== 'activity' && panel !== 'peek')) return;
+    const main = host.main();
+    if (!main || main.isDestroyed()) return;
+    const ids = new Map(requested.map(item => [item?.sessionId, item?.unreadId]));
+    const matches = activity.tasks.flatMap(({ sessionId, unreadId }) =>
+      unreadId && ids.get(sessionId) === unreadId ? [{ sessionId, unreadId }] : []);
+    if (matches.length) main.webContents.send('pilotdeck:pico-read', matches, activity.scope);
+  });
   ipcMain.on('pico:pin', (event, id) => {
     if (!isPet(event) || !activity?.tasks.some(t => t.sessionId === id && t.status === 'running')) return;
     pin = pin === id ? undefined : id;
