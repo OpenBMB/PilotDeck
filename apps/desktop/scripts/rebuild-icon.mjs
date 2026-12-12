@@ -4,7 +4,7 @@
  * icon.ico        – full multi-res ICO (256..16) for app exe (rcedit)
  * installer-icon.ico – compact ICO (48/32/16 BMP only) for NSIS installer
  * icon-mac.png    – Dock and dialog artwork matching the macOS ICNS
- * icon.png        – 1024x1024 PNG for Linux / general use
+ * icon.png        – 1024x1024 PNG for Windows tiles and general use
  * linux/          – standard PNG sizes installed into the Linux hicolor theme
  *
  * All ICO entries use BMP encoding (no PNG compression) for maximum
@@ -15,7 +15,7 @@
  */
 
 import sharp from "sharp";
-import { renderIcon, renderMacIcon, writeBrandAssets } from "./pico-icons.mjs";
+import { renderIcon, renderLinuxLauncher, renderMacIcon, writeBrandAssets } from "./pico-icons.mjs";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -163,7 +163,9 @@ async function main() {
   // Keep the complete canonical canvas at high DPI; never add a white plate.
   const png = await renderIcon(1024);
   writeFileSync(join(ICONS_DIR, "icon-source.png"), png);
+  // Keep both Linux tray states independent of launcher padding.
   writeFileSync(join(ICONS_DIR, "tray-linux.png"), await renderIcon(24));
+  writeFileSync(join(ICONS_DIR, "tray-linux-badge-base.png"), await renderIcon(32));
   const pngPath = join(ICONS_DIR, "icon.png");
   writeFileSync(pngPath, png);
   console.log(`Wrote ${pngPath} (${png.length} bytes)`);
@@ -173,7 +175,7 @@ async function main() {
   const linuxIcons = join(ICONS_DIR, 'linux');
   mkdirSync(linuxIcons, { recursive: true });
   for (const size of [16, 32, 48, 64, 128, 256, 512]) {
-    writeFileSync(join(linuxIcons, `${size}x${size}.png`), await renderIcon(size));
+    writeFileSync(join(linuxIcons, `${size}x${size}.png`), await renderLinuxLauncher(size));
   }
 
   const icnsPath = join(ICONS_DIR, 'icon.icns');

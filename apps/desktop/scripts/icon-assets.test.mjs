@@ -37,16 +37,20 @@ test('the shared high-resolution PNG retains the full canvas', async () => {
   await filledCanvas(png);
 });
 
-async function checkMacTile(png, size) {
+function checkMacTile(png, size) {
+  const inset = new Map([[16, 1], [32, 3], [64, 6], [128, 13], [256, 25], [512, 50], [1024, 100]]).get(size);
+  return checkInsetTile(png, size, inset, 42);
+}
+
+async function checkInsetTile(png, size, inset, maxShadowAlpha = 0) {
   const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   assert.deepEqual([info.width, info.height], [size, size]);
-  const inset = new Map([[16, 1], [32, 3], [64, 6], [128, 13], [256, 25], [512, 50], [1024, 100]]).get(size);
   assert.ok(inset);
   const alpha = (x, y) => data[(y * size + x) * 4 + 3];
   for (let i = 0; i < size; i++) {
     const inside = i >= inset && i < size - inset;
     for (const opacity of [alpha(i, size / 2), alpha(size / 2, i)]) {
-      assert.ok(inside ? opacity >= 250 : opacity <= 42, `misaligned ${size}px Dock tile at ${i}`);
+      assert.ok(inside ? opacity >= 250 : opacity <= maxShadowAlpha, `misaligned ${size}px tile at ${i}`);
     }
   }
   assert.equal(alpha(0, 0), 0);
@@ -126,7 +130,7 @@ test('Windows ships an explicit Start/Search tile with a matching background and
   assert.ok(pkg.build.win.extraFiles.some(file => file.to === 'PilotDeck.VisualElementsManifest.xml'));
 });
 
-test('Linux packaging resolves full-canvas icons at every standard launcher size', async () => {
+test('Linux packaging preserves centered transparent margins at every launcher size', async () => {
   const require = createRequire(import.meta.url);
   const builderRequire = createRequire(require.resolve('electron-builder/package.json'));
   const { convertIcon } = builderRequire('app-builder-lib/out/util/iconConverter.js');
@@ -136,11 +140,10 @@ test('Linux packaging resolves full-canvas icons at every standard launcher size
   try {
     const { icons: resolved } = await convertIcon({ sources: [pkg.build.linux.icon], fallbackSources: [],
       roots: [desktop], format: 'set', outDir: output });
-    assert.deepEqual(resolved.map(icon => icon.size), [16, 32, 48, 64, 128, 256, 512]);
-    for (const icon of resolved) {
-      const metadata = await sharp(icon.file).metadata();
-      assert.equal(metadata.width, icon.size);
-      await filledCanvas(icon.file);
+    const insets = new Map([[16, 1], [32, 1], [48, 2], [64, 3], [128, 5], [256, 11], [512, 21]]);
+    assert.deepEqual(resolved.map(icon => icon.size), [...insets.keys()]);
+    for (const { file, size } of resolved) {
+      await checkInsetTile(file, size, insets.get(size));
     }
   } finally {
     assert.ok(path.resolve(output).startsWith(path.resolve(os.tmpdir()) + path.sep));
@@ -171,9 +174,11 @@ test('Web manifest entries load at their advertised sizes and OS masks have opaq
 });
 
 test('Linux tray uses compact color artwork and monochrome templates preserve transparency', async () => {
-  const linux = fs.readFileSync(new URL('tray-linux.png', icons));
-  assert.equal((await sharp(linux).metadata()).width, 24);
-  await filledCanvas(linux);
+  for (const [name, size] of [['tray-linux.png', 24], ['tray-linux-badge-base.png', 32]]) {
+    const linux = fs.readFileSync(new URL(name, icons));
+    assert.equal((await sharp(linux).metadata()).width, size);
+    await filledCanvas(linux);
+  }
   for (const [url, size] of [
     [new URL('trayTemplate.png', icons), 18],
     [new URL('trayTemplate@2x.png', icons), 36],

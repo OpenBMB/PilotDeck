@@ -63,6 +63,17 @@ const raster = (svg, width) => sharp(Buffer.from(svg), { density: width === 1024
 
 export const renderIcon = (size, options) => raster(skyIcon(size, options), size);
 
+// Match the visual weight of a 44px tile in Ubuntu's 48px launcher slot.
+// Snap each transparent margin to whole pixels so the small icons stay sharp.
+export async function renderLinuxLauncher(size) {
+  const inset = Math.round(size / 24);
+  const tile = await renderIcon(size - 2 * inset);
+  return sharp(tile).extend({
+    top: inset, right: inset, bottom: inset, left: inset,
+    background: { r: 0, g: 0, b: 0, alpha: 0 },
+  }).png().toBuffer();
+}
+
 // The classic macOS ICNS and Electron Dock API display the entire bitmap.
 // Keep the 824px tile centered on a 1024px canvas, snapping small insets to pixels.
 export async function renderMacIcon(size, options) {

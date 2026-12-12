@@ -83,7 +83,11 @@ let updateOrigin: string | null = null;
 let desktopTray: ReturnType<typeof createDesktopTray> | null = null;
 
 const APP_ID = "cn.pilotdeck.desktop";
-const APP_ICON = process.platform === "darwin" ? "icon-mac.png" : process.platform === "win32" ? "icon.ico" : "icon.png";
+const APP_ICONS: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "icon-mac.png",
+  win32: "icon.ico",
+  linux: "linux/512x512.png",
+};
 const EXTERNAL_NAVIGATION_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
 const PLAYWRIGHT_BROWSER_DIR = "playwright-browsers";
 const DEFAULT_UPDATE_REPOSITORY = "OpenBMB/PilotDeck";
@@ -949,7 +953,7 @@ function resolveBundledGitPaths(): BundledGitPaths | undefined {
   };
 }
 
-function resolveAppIcon(fileName = APP_ICON): string | undefined {
+function resolveAppIcon(fileName = APP_ICONS[process.platform] ?? "icon.png"): string | undefined {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "icons", fileName)
     : path.resolve(__dirname, "..", "resources", "icons", fileName);
@@ -1424,7 +1428,7 @@ if (!ownsInstance) {
           buildMenu: items => Menu.buildFromTemplate(items),
           ...(process.platform === 'linux' ? { notificationImage: (count: number) => {
             if (!count) return loadTrayImage("tray-linux.png");
-            const bitmap = loadTrayImage("linux/32x32.png").toBitmap();
+            const bitmap = loadTrayImage("tray-linux-badge-base.png").toBitmap();
             const badge = nativeImage.createFromBitmap(badgeBitmap(count), { width: 32, height: 32 }).resize({ width: 20, height: 20 }).toBitmap();
             for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
               const source = (y * 20 + x) * 4;
