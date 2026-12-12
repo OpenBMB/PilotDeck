@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm, access } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, access, readdir } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -168,7 +168,10 @@ test("closing immediately after spawn releases every owned process", async t => 
   const f = await fixture(t);
   let settled = 0;
   for (let index = 0; index < 6; index++) {
-    const started = await f.start("setInterval(() => {}, 1000)", 0, { onSettled: async () => { settled++; } });
+    const started = await f.start(`
+      if (process.platform === 'win32') require('node:fs').writeFileSync('child-' + process.pid, '');
+      setInterval(() => {}, 1000);
+    `, 0, { onSettled: async () => { settled++; } });
     await f.runtime.execute({ terminal_id: started.terminal_id, command: "", close: true }, f.context);
   }
   f.runtime.dispose();
@@ -177,6 +180,42 @@ test("closing immediately after spawn releases every owned process", async t => 
     assert.ok(Date.now() < deadline, `Only ${settled} immediately closed processes exited`);
     await delay(20);
   }
+  // A shell can exit while its foreground job still holds cwd. Some launches
+  // are cancelled before JS runs, so verify every PID that reached startup.
+  if (process.platform === "win32") {
+    for (const name of await readdir(f.context.cwd)) {
+      const match = /^child-(\d+)$/.exec(name);
+      if (match) await assertWindowsProcessExited(Number(match[1]));
+    }
+  }
+});
+
+async function assertWindowsProcessExited(pid: number) {
+  const deadline = Date.now() + 3000;
+  while (true) {
+    try { process.kill(pid, 0); }
+    catch (error) {
+      assert.equal((error as NodeJS.ErrnoException).code, "ESRCH");
+      return;
+    }
+    assert.ok(Date.now() < deadline, `Terminal child ${pid} is still running`);
+    await delay(20);
+  }
+}
+
+test("closing a Windows terminal stops a foreground job that ignores hangup", { skip: process.platform !== "win32" }, async t => {
+  const f = await fixture(t);
+  const first = await f.start(`
+    process.on('SIGHUP', () => {});
+    console.log('CHILD_PID=' + process.pid + ' READY');
+    setTimeout(() => {}, 30000);
+  `);
+  const child = await f.until(first, (_, output) => /CHILD_PID=\d+ READY/.test(output));
+  const pid = Number(/CHILD_PID=(\d+)/.exec(child.output)![1]);
+  assert.doesNotThrow(() => process.kill(pid, 0));
+  const closed = await f.runtime.execute({ terminal_id: first.terminal_id, command: "", close: true }, f.context);
+  assert.equal(closed.status, "closed");
+  await assertWindowsProcessExited(pid);
 });
 
 test("Ctrl-C reaches the program as input without destroying the terminal", async t => {
