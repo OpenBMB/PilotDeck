@@ -313,3 +313,39 @@ test('excludes task-owned transcripts from ordinary title and message search', a
   assert.equal((await search({ query: 'task-only-result-marker', kind: 'chats' })).counts.chats, 0);
   assert.equal((await search({ query: 'needle', kind: 'chats' })).counts.chats, 1);
 });
+
+test('refreshes cached project labels without reindexing unchanged messages', async () => {
+  const { search, project } = await fixture();
+  const query = { query: 'needle', kind: 'chats' };
+  assert.equal((await search(query)).groups.chats[0].project.displayName, 'Example');
+  const before = await search.metrics();
+  project.displayName = 'Updated title';
+  assert.equal((await search(query)).groups.chats[0].project.displayName, 'Updated title');
+  assert.equal((await search.metrics()).metrics.transcriptFullReads, before.metrics.transcriptFullReads);
+  assert.equal((await search(query)).timings.cacheHit, true);
+});
+
+test('closing while project discovery is pending cannot restart the search worker', async () => {
+  let complete;
+  const projects = new Promise(resolve => { complete = resolve; });
+  const { search } = await fixture({ listProjects: () => projects });
+  const pending = search({ query: 'needle' });
+  await search.close();
+  complete([]);
+  await assert.rejects(pending, /Search is closed/);
+  await assert.rejects(search.warm(), /Search is closed/);
+  await assert.rejects(search.invalidate('registered', 'chats'), /Search is closed/);
+  await assert.rejects(search.metrics(), /Search is closed/);
+});
+
+test('removes a failed results listener while other subscribers finish normally', async () => {
+  const { search } = await fixture({ refreshOnQuery: false });
+  let calls = 0;
+  const failed = search({ query: 'needle', kind: 'chats' }, { onUpdate() {
+    if (++calls === 1) throw new Error('stream closed');
+  } });
+  const other = search({ query: 'needle', kind: 'chats' });
+  await assert.rejects(failed, /stream closed/);
+  assert.equal((await other).counts.chats, 1);
+  assert.equal(calls, 1);
+});

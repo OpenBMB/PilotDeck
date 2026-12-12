@@ -1,6 +1,6 @@
 import { resolvePilotHome } from '../utils/pilotPaths.js';
 import { SearchWorkerClient } from './search/searchWorkerClient.js';
-import { ByteLru, SEARCH_KINDS, emptyResults, normalize, pageResults, validateInput } from './search/searchCommon.js';
+import { ByteLru, SEARCH_KINDS, emptyResults, normalize, pageResults, stableId, validateInput } from './search/searchCommon.js';
 export { listSearchProjects } from './search/searchRegistry.js';
 
 const aliases = value => Object.entries(value || {}).filter(([, title]) => typeof title === 'string')
@@ -11,17 +11,31 @@ export function createGlobalSearch({ listProjects, refreshOnQuery = Boolean(list
   const worker = new SearchWorkerClient({ pilotHome, watch: !listProjects, ...options });
   const cache = new ByteLru(64 * 1024 * 1024, 128);
   const active = new Map();
-  let closed = false;
-  const state = async () => worker.call('state', listProjects ? { projects: await listProjects(), forceRefresh: refreshOnQuery } : undefined);
+  const pending = new Set();
+  let closing;
+  const checkOpen = () => { if (closing) throw new Error('Search is closed'); };
+  // Project discovery runs outside the worker. Check ownership again after
+  // it completes so a late result cannot start another worker on shutdown.
+  const call = async (method, input) => {
+    checkOpen();
+    const request = worker.call(method, input);
+    pending.add(request);
+    try { return await request; }
+    finally { pending.delete(request); }
+  };
+  const state = async () => {
+    checkOpen();
+    return call('state', listProjects ? { projects: await listProjects(), forceRefresh: refreshOnQuery } : undefined);
+  };
   const search = async (body, { signal, onUpdate, userKey = 'local' } = {}) => {
     const input = validateInput(body); signal?.throwIfAborted();
-    if (closed) throw new Error('Search is closed');
     const started = performance.now();
-    const current = await state(); signal?.throwIfAborted();
-    const key = JSON.stringify([userKey, normalize(input.query), input.projectName || '', aliases(input.sessionTitles), aliases(input.projectNames)]);
+    const current = await state(); checkOpen(); signal?.throwIfAborted();
+    // Keep large per-user title maps out of the cache keys.
+    const key = stableId(userKey, normalize(input.query), input.projectName || '', aliases(input.sessionTitles), aliases(input.projectNames));
     let job = active.get(key) || cache.get(key);
-    const cacheHit = Boolean(job && !current.dirty && job.revision === current.generation);
-    if (job && !active.has(key) && (!cacheHit || Date.now() - job.updated > 30_000)) { cache.delete(key); job = null; }
+    const cacheHit = Boolean(job && !current.dirty && job.revision === current.generation && Date.now() - job.updated <= 30_000);
+    if (job && !active.has(key) && !cacheHit) { cache.delete(key); job = null; }
     if (!job) job = { ...emptyResults(), stages: {}, revisions: {}, subscribers: new Set(), revision: current.generation, updated: Date.now(), tasks: {} };
     const kinds = input.kind === 'all' ? SEARCH_KINDS : [input.kind];
     let firstResultMs;
@@ -39,7 +53,9 @@ export function createGlobalSearch({ listProjects, refreshOnQuery = Boolean(list
       };
       const subscriber = { notify: () => {
         if (signal?.aborted) return;
-        const next = snapshot(); onUpdate?.(next);
+        const next = snapshot();
+        try { onUpdate?.(next); }
+        catch (error) { cleanup(); reject(error); return; }
         if (kinds.every(kind => job.stages[kind] === 'done')) { cleanup(); resolve(next); }
       }, fail: error => { cleanup(); reject(error); } };
       job.subscribers.add(subscriber); signal?.addEventListener('abort', abort, { once: true });
@@ -60,15 +76,23 @@ export function createGlobalSearch({ listProjects, refreshOnQuery = Boolean(list
           for (const listener of [...job.subscribers]) listener.fail(error);
         }).finally(() => {
           delete job.tasks[kind];
-          if (!Object.keys(job.tasks).length) { active.delete(key); cache.set(key, job, Buffer.byteLength(JSON.stringify({ groups: job.groups, partial: job.partial }))); }
+          if (!Object.keys(job.tasks).length) {
+            active.delete(key);
+            if (!closing) cache.set(key, job, Buffer.byteLength(JSON.stringify({ groups: job.groups, partial: job.partial })));
+          }
         });
       }
       subscriber.notify();
     });
   };
-  search.warm = () => worker.call('warm');
-  search.invalidate = async (projectName, kind) => { cache.clear(); return worker.call('invalidate', { projectName, kind }); };
+  search.warm = () => call('warm');
+  search.invalidate = (projectName, kind) => { cache.clear(); return call('invalidate', { projectName, kind }); };
   search.metrics = async () => ({ ...(await state()), queryCacheBytes: cache.bytes, queryCacheEntries: cache.entries.size, activeQueries: active.size });
-  search.close = async () => { closed = true; cache.clear(); await Promise.allSettled([...active.values()].flatMap(job => Object.values(job.tasks))); await worker.close(); };
+  search.close = () => {
+    cache.clear();
+    closing ??= Promise.allSettled([...pending, ...[...active.values()].flatMap(job => Object.values(job.tasks))])
+      .then(() => worker.close());
+    return closing;
+  };
   return search;
 }
