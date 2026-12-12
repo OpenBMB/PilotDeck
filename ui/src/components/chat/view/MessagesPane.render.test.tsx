@@ -11,7 +11,6 @@ import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/upl
 import { ChatReviewProvider } from '../../chat-review/ChatReviewContext';
 import MessagesPane from './MessagesPane';
 import { ChatHistorySearchControllerProvider } from './ChatHistorySearchController';
-import { ThinkingBlock } from './ThinkingBlock';
 import {
   getChatResponseReserveTarget,
   shouldKeepChatResponseReservedSpace,
@@ -46,22 +45,6 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
-});
-
-describe('ThinkingBlock phase transitions', () => {
-  it('opens while streaming, respects manual toggles, and closes once on completion', () => {
-    const view = render(<ThinkingBlock content="First thought" isStreaming />);
-    const toggle = screen.getByRole('button');
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
-    view.rerender(<ThinkingBlock content="First thought and more" isStreaming />);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    view.rerender(<ThinkingBlock content="Completed thought" isStreaming={false} />);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(toggle);
-    view.rerender(<ThinkingBlock content="Completed thought, persisted" isStreaming={false} />);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  });
 });
 
 describe('getContextStatus', () => {
@@ -148,7 +131,9 @@ function createPaneElement({
   autoExpandTools = false,
   workingStatus,
   onRegenerate,
+  selectedProject = null,
 }: {
+  selectedProject?: React.ComponentProps<typeof MessagesPane>['selectedProject'];
   messages: ChatMessage[];
   activityMessages?: ChatMessage[];
   sendingInputs?: QueuedInputSummary[];
@@ -184,7 +169,7 @@ function createPaneElement({
         allMessagesLoaded
         isLoadingAllMessages={false}
         provider="pilotdeck"
-        selectedProject={null}
+        selectedProject={selectedProject}
         selectedSession={null}
         createDiff={() => []}
         setInput={() => {}}
@@ -204,22 +189,7 @@ function createPaneElement({
   );
 }
 
-function renderPane(options: {
-  messages: ChatMessage[];
-  activityMessages?: ChatMessage[];
-  sendingInputs?: QueuedInputSummary[];
-  isAssistantWorking?: boolean;
-  pendingPermissionRequests?: PendingPermissionRequest[];
-  sessionRuntimeState?: SessionRuntimeState;
-  activeRunId?: string | null;
-  runMode?: ChatRunMode;
-  planModeActive?: boolean;
-  showThinking?: boolean;
-  inlineThinking?: boolean;
-  autoExpandTools?: boolean;
-  workingStatus?: import('../types/types').PilotDeckWorkStatus;
-  onRegenerate?: (message: ChatMessage, editedText: string) => Promise<void>;
-}) {
+function renderPane(options: Parameters<typeof createPaneElement>[0]) {
   return render(createPaneElement(options));
 }
 
@@ -321,6 +291,40 @@ describe('MessagesPane render behavior', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByRole('search')).toBeNull();
   });
+  it('uses the artifact card as the only file navigation affordance', () => {
+    const fileName = '今日热点-2026-08-0803.docx';
+    const filePath = `reports/${fileName}`;
+    const message: ChatMessage = {
+      id: 'assistant-file-result',
+      entryId: 'assistant-file-result',
+      type: 'assistant',
+      content: `已完成今日热点总结并生成文件：[${fileName}](${fileName})`,
+      timestamp: '2026-08-03T08:00:00.000Z',
+      artifacts: [{
+        id: 'artifact-1',
+        name: fileName,
+        path: filePath,
+        operation: 'created',
+        source: 'workspace_diff',
+        status: 'complete',
+        size: 1024,
+        sha256: 'sha256',
+        createdAt: '2026-08-03T08:00:00.000Z',
+      }],
+    };
+
+    const { container } = renderPane({
+      selectedProject: { name: 'office', displayName: 'office', fullPath: '/workspace/office' },
+      messages: [makeMessage(0), { ...message, turnId: 'document' }],
+    });
+    expect(screen.queryByRole('link', { name: fileName })).toBeNull();
+    expect(screen.getByText(`已完成今日热点总结并生成文件：${fileName}`)).toBeTruthy();
+    const cards = container.querySelectorAll(`[data-file-artifact="${filePath}"]`);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain(fileName);
+    expect(cards[0].closest('[data-turn-file-footer]')).not.toBeNull();
+  });
+
   it('offers editing only on the latest user message', () => {
     const now = new Date().toISOString();
     renderPane({

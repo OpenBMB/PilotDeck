@@ -52,6 +52,7 @@ it('respects a manual collapse while tokens arrive and starts a new phase expand
   expect(disclosure?.getAttribute('aria-hidden')).toBe('true');
   expect(disclosure?.hasAttribute('inert')).toBe(true);
   view.rerender(<ThinkingBlock content="First complete" isStreaming={false} />);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
   view.rerender(<ThinkingBlock content="New phase" isStreaming />);
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
 });
