@@ -107,11 +107,20 @@ class OperationFailure(RuntimeError):
 
 
 class AWS:
-    def __init__(self, auth, minutes=15, workers=1, heartbeat=30, object_seconds=300):
+    def __init__(self, auth, minutes=15, workers=1, heartbeat=30, object_seconds=900,
+                 attempt_seconds=300, max_attempts=3, retry_backoff_seconds=5):
         if minutes not in (15, 45, 50) or not 1 <= workers <= 4:
             raise RuntimeError("Unsupported diagnostic budget or concurrency")
+        if (attempt_seconds <= 0 or object_seconds < attempt_seconds or max_attempts < 1
+                or retry_backoff_seconds < 0):
+            raise RuntimeError("Invalid OBS operation retry settings")
         self.deadline = time.monotonic() + min(minutes * 60, 50 * 60, credential_lifetime(auth) - 120)
-        self.heartbeat, self.object_seconds, self.workers = heartbeat, object_seconds, workers
+        self.heartbeat = heartbeat
+        self.object_seconds = object_seconds
+        self.attempt_seconds = attempt_seconds
+        self.max_attempts = max_attempts
+        self.retry_backoff_seconds = retry_backoff_seconds
+        self.workers = workers
         self.stopped = threading.Event()
         self.lock = threading.Lock()
         self.processes = set()
@@ -120,7 +129,7 @@ class AWS:
         self.env.update(AWS_ACCESS_KEY_ID=auth["access_key_id"], AWS_SECRET_ACCESS_KEY=auth["secret_access_key"],
                         AWS_SESSION_TOKEN=auth["security_token"], AWS_DEFAULT_REGION="cn-north-4",
                         AWS_EC2_METADATA_DISABLED="true", AWS_REQUEST_CHECKSUM_CALCULATION="when_required",
-                        AWS_RESPONSE_CHECKSUM_VALIDATION="when_required", AWS_MAX_ATTEMPTS="2")
+                        AWS_RESPONSE_CHECKSUM_VALIDATION="when_required", AWS_MAX_ATTEMPTS="3")
 
     def stop(self):
         self.stopped.set()
@@ -129,11 +138,8 @@ class AWS:
                 if process.poll() is None:
                     process.kill()
 
-    def run(self, stage, args, *, output=None, stdin=None, file="", size=0, limit=None):
+    def _run_attempt(self, stage, args, *, output, stdin, file, size, end):
         started = time.monotonic()
-        end = min(self.deadline, started + (limit or self.object_seconds))
-        if self.stopped.is_set() or started >= end:
-            raise OperationFailure(stage, "deadline")
         log(stage + "-start", file=file, bytes=size, remaining_seconds=round(end - started))
         with tempfile.TemporaryFile() as errors, tempfile.TemporaryFile() as captured:
             with self.lock:
@@ -155,6 +161,8 @@ class AWS:
                         log(stage + "-heartbeat", file=file, elapsed_seconds=round(time.monotonic() - started),
                             remaining_seconds=max(0, round(end - time.monotonic())))
                 if status:
+                    if self.stopped.is_set():
+                        raise OperationFailure(stage, "cancelled")
                     errors.seek(0)
                     # Never print raw stderr: it may contain signed request details.
                     error = errors.read(65536).decode("utf-8", errors="replace")
@@ -174,6 +182,36 @@ class AWS:
                 process.wait()
                 with self.lock:
                     self.processes.discard(process)
+
+    def run(self, stage, args, *, output=None, stdin=None, file="", size=0, limit=None):
+        started = time.monotonic()
+        operation_end = min(self.deadline, started + (limit or self.object_seconds))
+        if self.stopped.is_set() or started >= operation_end:
+            raise OperationFailure(stage, "deadline")
+        last_failure = None
+        for attempt in range(1, self.max_attempts + 1):
+            if self.stopped.is_set():
+                raise OperationFailure(stage, "cancelled")
+            attempt_end = min(operation_end, time.monotonic() + self.attempt_seconds)
+            try:
+                if stdin is not None and stdin.seekable():
+                    stdin.seek(0)
+                return self._run_attempt(stage, args, output=output, stdin=stdin, file=file,
+                                         size=size, end=attempt_end)
+            except OperationFailure as failure:
+                if self.stopped.is_set():
+                    raise OperationFailure(stage, "cancelled") from failure
+                last_failure = failure
+                retryable = failure.category in ("timeout", "client-or-network")
+                if not retryable or attempt == self.max_attempts or time.monotonic() >= operation_end:
+                    raise
+                delay = min(self.retry_backoff_seconds * attempt,
+                            max(0, operation_end - time.monotonic()))
+                log(stage + "-retry", file=file, attempt=attempt + 1,
+                    reason=failure.category, delay_seconds=round(delay, 2))
+                if delay:
+                    time.sleep(delay)
+        raise last_failure
 
 
 def s3(*args):

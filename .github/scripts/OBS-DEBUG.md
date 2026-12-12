@@ -25,9 +25,11 @@ The tests job freezes the current latest formal release JSON as an artifact. The
 live job downloads that pinned release and validates local files before requesting
 credentials. Returned credential scope must exactly match `PilotDeck/`.
 
-The first diagnostic uses serial readback, a five-minute per-object limit and a
-shared fifteen-minute OBS budget (also bounded by credential expiry minus two
-minutes). Each operation logs start/end, file name, byte count and elapsed time;
+The first diagnostic uses serial readback. Each attempt has a five-minute
+per-object limit; transient timeouts and client/network failures retry up to
+three times within a shared fifteen-minute OBS budget (also bounded by
+credential expiry minus two minutes). Each operation logs start/end, file name,
+byte count and elapsed time;
 every thirty seconds it emits a heartbeat. Raw AWS stderr and credentials are not
 logged; failures report only a category and allowlisted AWS error-code format.
 
