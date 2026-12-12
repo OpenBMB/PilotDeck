@@ -2,37 +2,57 @@ import type { PilotDeckSettings } from '../types/types';
 import { authenticatedFetch } from '../../../utils/api.js';
 
 export const PILOTDECK_SETTINGS_KEY = 'pilotdeck-settings';
+const DRAFT_PREFIX = 'draft_input_';
 
 export const getDraftInputStorageKey = (
   projectName: string,
   sessionId?: string | null,
-): string => `draft_input_${projectName}:${sessionId || 'new'}`;
+): string => `${DRAFT_PREFIX}${projectName}:${sessionId || 'new'}`;
+
+// Drafts and their :queue-attempt receipts are user data. Keep the last
+// durable copy intact and prefer newer tab-local edits until saved or sent.
+const inMemoryDrafts = new Map<string, string>();
+
+function clearDraftFallback(key: string) {
+  if (!key.startsWith(DRAFT_PREFIX)) return;
+  inMemoryDrafts.delete(key);
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Session storage can be disabled independently of local storage.
+  }
+}
 
 export const safeLocalStorage = {
   setItem: (key: string, value: string) => {
     try {
       localStorage.setItem(key, value);
-    } catch (error: any) {
-      if (error?.name === 'QuotaExceededError') {
-        console.warn('localStorage quota exceeded, clearing old data');
-
-        const keys = Object.keys(localStorage);
-        const draftKeys = keys.filter((k) => k.startsWith('draft_input_'));
-        draftKeys.forEach((k) => {
-          localStorage.removeItem(k);
-        });
-
-        try {
-          localStorage.setItem(key, value);
-        } catch (retryError) {
-          console.error('Failed to save to localStorage even after cleanup:', retryError);
-        }
-      } else {
+    } catch (error) {
+      if (!key.startsWith(DRAFT_PREFIX)) {
         console.error('localStorage error:', error);
+        return;
       }
+      try {
+        sessionStorage.setItem(key, value);
+        inMemoryDrafts.delete(key);
+      } catch {
+        inMemoryDrafts.set(key, value);
+      }
+      return;
     }
+    clearDraftFallback(key);
   },
   getItem: (key: string): string | null => {
+    if (key.startsWith(DRAFT_PREFIX)) {
+      const pending = inMemoryDrafts.get(key);
+      if (pending !== undefined) return pending;
+      try {
+        const saved = sessionStorage.getItem(key);
+        if (saved !== null) return saved;
+      } catch {
+        // A missing tab-local store must not hide the durable draft.
+      }
+    }
     try {
       return localStorage.getItem(key);
     } catch (error) {
@@ -46,6 +66,7 @@ export const safeLocalStorage = {
     } catch (error) {
       console.error('localStorage removeItem error:', error);
     }
+    clearDraftFallback(key);
   },
 };
 
