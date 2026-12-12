@@ -9,7 +9,11 @@ export async function writeIcns(source, destination) {
   const rendered = new Map();
   const chunks = [];
   for (const [type, size] of entries) {
-    if (!rendered.has(size)) rendered.set(size, await sharp(source).resize(size, size).png().toBuffer());
+    if (!rendered.has(size)) {
+      // A renderer can supply optically simplified artwork for the smaller sizes.
+      const png = typeof source === 'function' ? await source(size) : await sharp(source).resize(size, size).png().toBuffer();
+      rendered.set(size, png);
+    }
     const png = rendered.get(size);
     const header = Buffer.alloc(8); header.write(type); header.writeUInt32BE(png.length + 8, 4);
     chunks.push(header, png);

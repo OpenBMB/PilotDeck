@@ -1,7 +1,43 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="92" fill="#0A0A0A"/>
-  <text x="256" y="317" text-anchor="middle"
-        font-family="Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
-        font-weight="800" font-size="236" letter-spacing="-11.80"
-        fill="#FAFAFA">PD</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 512 512" role="img" aria-label="PilotDeck">
+  <defs>
+    <linearGradient id="picoSky" x1="30.53%" y1="-9.92%" x2="69.47%" y2="109.92%">
+      <stop stop-color="#96C5FF"/>
+      <stop offset=".65" stop-color="#CDE8FF"/>
+      <stop offset="1" stop-color="#E6F2FF"/>
+    </linearGradient>
+    <clipPath id="picoCorners"><rect width="512" height="512" rx="111"/></clipPath>
+  </defs>
+  <g clip-path="url(#picoCorners)">
+    <rect width="512" height="512" fill="url(#picoSky)"/>
+    <g fill="#FFFFFF">
+      <path d="M-20 129Q25 91 73 108C92 61 127 41 176 41Q190 2 243 -18H-20Z" opacity=".26"/>
+      <path d="M-24 79Q13 57 50 68Q75 17 150 -8H-24Z" opacity=".49"/>
+      <path d="M-25 453Q29 415 86 451Q149 429 207 479C255 460 303 444 359 448Q388 392 446 400Q466 352 542 349V530H-25Z" opacity=".51"/>
+      <path d="M178 527Q262 472 331 492Q380 442 428 455Q459 401 534 411V533H178Z" opacity=".84"/>
+      <path d="M-10 319C10 310 21 268 43 270C61 272 56 299 36 296C6 292 13 234 90 211C228 170 339 222 429 83" fill="none" stroke="#FFFFFF" stroke-width="3.1" stroke-dasharray="7 9" stroke-linecap="round" opacity=".84"/>
+      <path d="M414 65L458 49L445 94L435 75Z"/>
+    </g>
+  </g>
+  <g transform="translate(48 76)">
+  <path fill="#FF6043" d="M17 281Q15 276 20 277C46 285 67 289 110 286L326 270C339 310 263 349 181 349Q146 349 119 338C80 352 40 347 9 330Q4 327 10 325Q31 321 50 313Q27 305 17 281Z"/>
+  <path fill="#0B2353" d="M45 198C40 99 100 36 187 26C280 15 337 60 357 145L352 218C350 273 288 306 223 315C147 325 87 307 62 265Z"/>
+  <path fill="#3877EF" d="M37 181C35 93 103 18 189 9C273 0 347 39 363 132L345 146C315 79 260 68 189 78C124 88 72 110 51 180Z"/>
+  <path fill="#2459C8" d="M45 167C21 169 7 207 14 239C20 266 43 279 66 279C76 279 82 272 80 261L69 194Q64 165 45 167Z"/>
+  <path fill="#2459C8" d="M354 127C374 119 397 144 400 182C403 218 389 245 362 250C355 251 351 247 350 239L340 160Q336 134 354 127Z"/>
+  <path fill="#FFFBEB" d="M205 148C228 101 298 96 332 142C350 166 358 206 345 239C332 272 293 295 232 304C171 313 119 307 92 281C63 253 65 201 88 168C114 131 165 113 205 148Z"/>
+  <ellipse cx="153" cy="204" rx="16.5" ry="24.5" transform="rotate(-10 153 204)" fill="#0B2353"/>
+  <ellipse cx="275" cy="184" rx="16.5" ry="24.5" transform="rotate(-10 275 184)" fill="#0B2353"/>
+  <path fill="#FFA713" d="M192 227C201 216 209 208 216 207C225 205 239 212 248 217Q252 220 249 224C240 237 235 245 228 247C220 249 204 241 193 234Q188 231 192 227Z"/>
+  <path fill="#FFBD43" d="M155 84Q190 65 220 71L225 92Q189 90 161 108Z"/>
+  <g transform="translate(121 100) rotate(-21)">
+    <ellipse rx="66" ry="49.5" fill="#FFBD43"/>
+    <ellipse rx="49" ry="34.5" fill="#123565"/>
+    <path fill="#69CDF5" d="M-39 -3C-36 -17 -14 -29 5 -26C16 -24 14 -16 2 -10C-9 -4 -21 0 -30 1C-36 2 -40 1 -39 -3Z"/>
+  </g>
+  <g transform="translate(262 67) rotate(-9)">
+    <ellipse rx="65" ry="49.5" fill="#FFBD43"/>
+    <ellipse rx="48" ry="34.5" fill="#123565"/>
+    <path fill="#69CDF5" d="M-39 -3C-36 -17 -14 -29 5 -26C16 -24 14 -16 2 -10C-9 -4 -21 0 -30 1C-36 2 -40 1 -39 -3Z"/>
+  </g>
+  </g>
 </svg>

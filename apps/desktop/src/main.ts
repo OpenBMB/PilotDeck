@@ -946,12 +946,19 @@ function resolveBundledGitPaths(): BundledGitPaths | undefined {
   };
 }
 
-function resolveAppIcon(): string | undefined {
-  const fileName = process.platform === "win32" ? "icon.ico" : "icon.png";
+function resolveAppIcon(fileName = process.platform === "win32" ? "icon.ico" : "icon.png"): string | undefined {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "icons", fileName)
     : path.resolve(__dirname, "..", "resources", "icons", fileName);
   return fs.existsSync(iconPath) ? iconPath : undefined;
+}
+
+function loadTrayImage(fileName: string) {
+  const iconPath = resolveAppIcon(fileName);
+  if (!iconPath) throw new Error(`PilotDeck tray icon is missing: ${fileName}`);
+  const image = nativeImage.createFromPath(iconPath);
+  if (image.isEmpty()) throw new Error(`PilotDeck tray icon is invalid: ${fileName}`);
+  return image;
 }
 
 function resolvePlaywrightBrowsersPath(runtimeRoot: string): string {
@@ -1402,28 +1409,19 @@ if (!ownsInstance) {
           platform: process.platform,
           createTray: () => {
             if (process.platform === "darwin") {
-              const iconPath = app.isPackaged
-                ? path.join(process.resourcesPath, "icons", "trayTemplate.png")
-                : path.resolve(__dirname, "..", "resources", "icons", "trayTemplate.png");
-              const image = nativeImage.createFromPath(iconPath);
-              if (image.isEmpty()) throw new Error("PilotDeck menu bar icon is missing");
+              const image = loadTrayImage("trayTemplate.png");
               image.setTemplateImage(true);
               return new Tray(image);
             }
+            if (process.platform === "linux") return new Tray(loadTrayImage("tray-linux.png"));
             const iconPath = resolveAppIcon();
             if (!iconPath) throw new Error("PilotDeck tray icon is missing");
-            if (process.platform === "linux") {
-              const image = nativeImage.createFromPath(iconPath).resize({ width: 24, height: 24 });
-              if (image.isEmpty()) throw new Error("PilotDeck tray icon is invalid");
-              return new Tray(image);
-            }
             return new Tray(iconPath);
           },
           buildMenu: items => Menu.buildFromTemplate(items),
           ...(process.platform === 'linux' ? { notificationImage: (count: number) => {
-            const base = nativeImage.createFromPath(resolveAppIcon()!).resize({ width: 32, height: 32 });
-            if (!count) return base;
-            const bitmap = base.toBitmap();
+            if (!count) return loadTrayImage("tray-linux.png");
+            const bitmap = loadTrayImage("linux/32x32.png").toBitmap();
             const badge = nativeImage.createFromBitmap(badgeBitmap(count), { width: 32, height: 32 }).resize({ width: 20, height: 20 }).toBitmap();
             for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
               const source = (y * 20 + x) * 4;

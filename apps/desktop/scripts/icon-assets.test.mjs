@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import sharp from 'sharp';
 
 const icons = new URL('../resources/icons/', import.meta.url);
+const web = new URL('../../../ui/public/', import.meta.url);
+
 async function filledCanvas(input) {
   const { data, info } = await sharp(input).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   assert.equal(info.width, info.height);
@@ -15,8 +17,18 @@ async function filledCanvas(input) {
   for (const [x, y] of [[0, mid], [info.width - 1, mid], [mid, 0], [mid, info.height - 1]]) {
     const offset = (y * info.width + x) * 4;
     assert.ok(data[offset + 3] > 240, 'artwork must reach every side of its canvas');
-    assert.ok(data[offset] < 80 && data[offset + 2] > data[offset], 'edges must retain the navy brand fill, without a white plate');
+    const [r, g, b] = data.subarray(offset, offset + 3);
+    assert.ok(r > 130 && g >= r && b >= g && b > 235, 'edges must retain the light sky and clouds');
   }
+  const top = mid * 4;
+  assert.ok(data[top + 2] - data[top] > 65, 'the top edge must be blue, not a white plate');
+  const middle = (mid * info.width + mid) * 4;
+  assert.ok(data[middle] > 225 && data[middle + 1] > 204, 'Pico must have a cream face');
+  let scarf = false;
+  for (let i = 4 * info.width * Math.floor(info.height * .68); i < data.length; i += 4) {
+    if (data[i] > 190 && data[i + 1] < 165 && data[i + 2] < 140) scarf = true;
+  }
+  assert.ok(scarf, 'the red scarf must survive downscaling');
 }
 test('Linux PNG and every macOS ICNS representation fill the canonical canvas', async () => {
   const png = fs.readFileSync(new URL('icon.png', icons));
@@ -32,11 +44,15 @@ test('Linux PNG and every macOS ICNS representation fill the canonical canvas', 
   }
   assert.equal(entries, 11);
 });
-test('all Windows ICO sizes fill their canvas, including fractional DPI sizes', async () => {
-  const ico = fs.readFileSync(new URL('icon.ico', icons));
+for (const [filename, expected] of [
+  ['icon.ico', [256, 128, 96, 64, 48, 40, 32, 24, 20, 16]],
+  ['installer-icon.ico', [48, 32, 16]],
+]) test(`Windows ${filename} contains Pico in all expected BMP sizes`, async () => {
+  const ico = fs.readFileSync(new URL(filename, icons));
   const sizes = [];
   for (let i = 0; i < ico.readUInt16LE(4); i++) {
     const entry = 6 + i * 16, size = ico[entry] || 256, offset = ico.readUInt32LE(entry + 12);
+    assert.equal(ico.readUInt32LE(offset), 40, 'NSIS requires bitmap icon entries');
     const rgba = Buffer.alloc(size * size * 4);
     for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
       const source = offset + 40 + ((size - y - 1) * size + x) * 4, target = (y * size + x) * 4;
@@ -45,11 +61,11 @@ test('all Windows ICO sizes fill their canvas, including fractional DPI sizes', 
     await filledCanvas(await sharp(rgba, { raw: { width: size, height: size, channels: 4 } }).png().toBuffer());
     sizes.push(size);
   }
-  assert.ok(sizes.includes(20) && sizes.includes(24) && sizes.includes(40));
+  assert.deepEqual(sizes, expected);
 });
 test('Windows ships an explicit Start/Search tile with a matching background and full-size artwork', () => {
   const manifest = fs.readFileSync(new URL('../resources/PilotDeck.VisualElementsManifest.xml', import.meta.url), 'utf8');
-  assert.match(manifest, /BackgroundColor="#0B2353"/);
+  assert.match(manifest, /BackgroundColor="#CDE8FF"/);
   for (const name of ['Square150x150Logo', 'Square70x70Logo']) assert.ok(manifest.includes(`${name}="resources\\icons\\icon.png"`));
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url)));
   assert.ok(pkg.build.win.extraFiles.some(file => file.to === 'PilotDeck.VisualElementsManifest.xml'));
@@ -74,5 +90,48 @@ test('Linux packaging resolves full-canvas icons at every standard launcher size
   } finally {
     assert.ok(path.resolve(output).startsWith(path.resolve(os.tmpdir()) + path.sep));
     fs.rmSync(output, { recursive: true, force: true });
+  }
+});
+
+test('Web manifest entries load at their advertised sizes and OS masks have opaque edges', async () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('manifest.json', web)));
+  for (const purpose of ['any', 'maskable']) {
+    for (const size of [192, 512]) {
+      assert.ok(manifest.icons.some(icon => icon.purpose === purpose && icon.sizes === `${size}x${size}`));
+    }
+  }
+  for (const { src, sizes, purpose } of manifest.icons) {
+    const file = fs.readFileSync(new URL('.' + src, web));
+    const { width, height, format } = await sharp(file).metadata();
+    assert.equal(format, 'png');
+    assert.equal(`${width}x${height}`, sizes);
+    await filledCanvas(file);
+    if (purpose === 'maskable') assert.equal((await sharp(file).stats()).isOpaque, true);
+  }
+  for (const size of [152, 180]) {
+    const file = fs.readFileSync(new URL(`icons/icon-${size}x${size}.png`, web));
+    assert.equal((await sharp(file).metadata()).width, size);
+    assert.equal((await sharp(file).stats()).isOpaque, true);
+  }
+});
+
+test('Linux tray uses compact color artwork and monochrome templates preserve transparency', async () => {
+  const linux = fs.readFileSync(new URL('tray-linux.png', icons));
+  assert.equal((await sharp(linux).metadata()).width, 24);
+  await filledCanvas(linux);
+  for (const [url, size] of [
+    [new URL('trayTemplate.png', icons), 18],
+    [new URL('trayTemplate@2x.png', icons), 36],
+    [new URL('icons/badge.png', web), 96],
+  ]) {
+    const { data, info } = await sharp(fs.readFileSync(url)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    assert.equal(info.width, size);
+    assert.equal(info.height, size);
+    let opaque = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      assert.equal(data[i] + data[i + 1] + data[i + 2], 0);
+      if (data[i + 3] >= 128) opaque++;
+    }
+    assert.ok(opaque > size * size * 0.2 && opaque < size * size * 0.8, 'template must be a visible silhouette');
   }
 });

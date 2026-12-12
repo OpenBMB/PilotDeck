@@ -11,7 +11,7 @@ export function needsNativePackaging(files) {
 }
 
 const dependencyInput = file => /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig\.json|\.npmrc|ui\/package\.json)$/.test(file);
-const sharedAppearance = file => /^apps\/desktop\/src\/(lightAppearance|interfacePreferences|appearance|startupPresentation|startupStyle)\./.test(file);
+const sharedAppearance = file => /^apps\/desktop\/src\/(lightAppearance|interfacePreferences|appearance|startupPresentation|startupStyle|brand)\./.test(file);
 const routingInput = file => /^apps\/desktop\/scripts\/classify-ci-changes(?:\.test)?\.mjs$/.test(file);
 const documentation = file => /^(docs\/|README[^/]*\.md$|CONTRIBUTING\.md$|AGENTS\.md$)/.test(file)
   || ['apps/desktop/README.md', 'ui/README.md', 'src/README.md'].includes(file)

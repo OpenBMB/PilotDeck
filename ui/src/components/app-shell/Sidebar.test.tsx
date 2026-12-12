@@ -90,7 +90,7 @@ describe('Sidebar layout', () => {
     expect(sidebar.classList.contains('compact')).toBe(true);
     expect(sidebar.closest<HTMLElement>('.app-shell')!.style.gridTemplateColumns).toBe('76px 1px minmax(0, 1fr)');
     expect(screen.getByTestId('task-compact-state').textContent).toBe('true');
-    expect(screen.queryByRole('img', { name: 'PILOTDECK' })).toBeNull();
+    expect(screen.queryByRole('img', { name: 'PilotDeck' })).toBeNull();
     rerender(<Sidebar {...props} activeTab="chat" />);
     expect(sidebar.style.width).toBe('76px');
     expect(sidebar.classList.contains('compact')).toBe(true);
@@ -118,7 +118,7 @@ describe('Sidebar layout', () => {
     expect(sidebar.classList.contains('compact')).toBe(false);
     expect(screen.getByTestId('task-compact-state').textContent).toBe('false');
     expect(sidebar.closest<HTMLElement>('.app-shell')!.style.gridTemplateColumns).toBe('300px 1px minmax(0, 1fr)');
-    expect(screen.getByRole('img', { name: 'PILOTDECK' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'PilotDeck' })).toBeTruthy();
   });
 
   it('keeps the full task list layout in the mobile overlay even with a compact desktop preference', () => {
@@ -145,13 +145,17 @@ describe('Sidebar layout', () => {
   it('shows brand text, quick actions, projects and conversations together', () => {
     renderSidebar(null);
 
-    const brand = screen.getByRole('img', { name: 'PILOTDECK' });
+    const brand = screen.getByRole('img', { name: 'PilotDeck' });
     const brandSources = Array.from(brand.querySelectorAll('img')).map((image) =>
-      image.getAttribute('src'),
+      decodeURIComponent(image.src),
     );
     expect(brandSources).toHaveLength(2);
-    expect(brandSources[0]).toContain('pilotdeck-wordmark-light.png');
-    expect(brandSources[1]).toContain('pilotdeck-wordmark-dark.png');
+    for (const source of brandSources) {
+      expect(source).toMatch(/^data:image\/svg\+xml,<svg/);
+      expect(source).toContain('fill="#FF6043"'); // Pico's scarf is present in both themes.
+    }
+    expect(brandSources[0]).toContain('fill="#0B2353" fill-rule="evenodd"');
+    expect(brandSources[1]).toContain('fill="#FFFBEB" fill-rule="evenodd"');
     expect(screen.getByRole('navigation', { name: /Quick actions|Primary actions/ })).toBeTruthy();
     expect(screen.getByText(/New conversation|新对话/)).toBeTruthy();
     expect(screen.getByRole('button', { name: /Start a new conversation in PilotDeck|在 PilotDeck 中新建对话/ })).toBeTruthy();
@@ -176,11 +180,11 @@ describe('Sidebar layout', () => {
     localStorage.setItem('sidebar-v2-width', '76');
     renderSidebar(null);
 
-    expect(screen.queryByRole('img', { name: 'PILOTDECK' })).toBeNull();
+    expect(screen.queryByRole('img', { name: 'PilotDeck' })).toBeNull();
     const expand = screen.getByRole('button', { name: /Expand project sidebar|展开项目侧栏/ });
     expect(expand.querySelector('img')).toBeNull();
     fireEvent.click(expand);
-    expect(screen.getByRole('img', { name: 'PILOTDECK' })).toBeTruthy();
+    expect(screen.getByRole('img', { name: 'PilotDeck' })).toBeTruthy();
   });
 
   it.each([

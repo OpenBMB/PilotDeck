@@ -26,6 +26,7 @@ apps/desktop/src/*
 !apps/desktop/src/appearance.ts
 !apps/desktop/src/startupPresentation.ts
 !apps/desktop/src/startupStyle.ts
+!apps/desktop/src/brand.ts
 packages/*
 !packages/config/
 *.log

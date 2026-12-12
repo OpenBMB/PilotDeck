@@ -1189,27 +1189,23 @@
   }
 
   .brand-wordmark {
-    /* Original artwork: 5810px wide; the lettering starts at x=1482.
-       Scale the 165px lockup down slightly, then clip only the emblem/gap. */
-    --wordmark-image-width: 152px;
-    position: relative;
     display: block;
-    width: calc(var(--wordmark-image-width) * 4330 / 5810);
-    margin-inline-start: 12px;
-    height: 24px;
+    width: 148px;
     max-width: 100%;
-    overflow: hidden;
+    aspect-ratio: 844 / 156;
+    pointer-events: none;
+  }
+
+  .sidebar-brand-row .brand-wordmark,
+  .settings-sidebar .sidebar-brand .brand-wordmark {
+    margin-inline-start: 12px;
+    max-width: calc(100% - 12px);
   }
 
   .brand-wordmark-image {
-    position: absolute;
-    left: calc(var(--wordmark-image-width) * -1480 / 5810);
-    top: 50%;
-    width: var(--wordmark-image-width);
+    display: block;
+    width: 100%;
     height: auto;
-    max-width: none;
-    transform: translateY(-50%);
-    pointer-events: none;
   }
 
   .brand-wordmark-dark { display: none; }
