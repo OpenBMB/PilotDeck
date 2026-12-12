@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChatReviewProvider, useChatReview, type GitEntry } from './ChatReviewContext';
 import GitReviewTab from './GitReviewTab';
@@ -208,4 +208,36 @@ it('reveals remote setup on demand and associates the supplied existing reposito
   await waitFor(() => expect(operations()).toHaveLength(1));
   expect(operations()[0]).toMatchObject({ operation: 'remote', remoteUrl: 'https://github.com/example/existing.git' });
   await waitFor(() => expect(screen.queryByLabelText('远程仓库地址')).toBeNull());
+});
+
+it('shows only the latest Git diff even when the earlier response arrives last', async () => {
+  renderRepository([gitEntry('first.txt'), gitEntry('second.txt')]);
+  const first = await screen.findByLabelText('查看未暂存差异 first.txt');
+  let complete!: (response: Response) => void;
+  const original = mocks.fetch.getMockImplementation()!;
+  mocks.fetch.mockImplementation((url: string, options) => {
+    if (!url.includes('/git/review-diff')) return original(url, options);
+    if (url.includes('first.txt')) return new Promise(resolve => { complete = resolve; });
+    return Promise.resolve(Response.json({ diff: 'Diff two' }));
+  });
+  fireEvent.click(first);
+  fireEvent.click(screen.getByLabelText('查看未暂存差异 second.txt'));
+  expect(await screen.findByText('Diff two')).toBeTruthy();
+  await act(async () => complete(Response.json({ diff: 'Diff one' })));
+  expect(screen.queryByText('Diff one')).toBeNull();
+  expect(screen.getByText('Diff two')).toBeTruthy();
+});
+
+it('clears a Git diff when an updated status removes the reviewed side', async () => {
+  const fixture = renderRepository([gitEntry('draft.txt')]);
+  const show = await screen.findByLabelText('查看未暂存差异 draft.txt');
+  const original = mocks.fetch.getMockImplementation()!;
+  mocks.fetch.mockImplementation((url: string, options) => url.includes('/git/review-diff')
+    ? Promise.resolve(Response.json({ diff: 'Unstaged draft' })) : original(url, options));
+  fireEvent.click(show);
+  expect(await screen.findByText('Unstaged draft')).toBeTruthy();
+  fixture.setEntries([gitEntry('draft.txt', { staged: true, unstaged: false })]);
+  fireEvent.click(screen.getByText('Refresh test'));
+  await screen.findByRole('group', { name: '已暂存' });
+  expect(screen.queryByText('Unstaged draft')).toBeNull();
 });

@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ChatReviewProvider, REVIEW_RESTORED_EVENT, type ReviewOpenRequest } from './ChatReviewContext';
+import { ChatReviewProvider, REVIEW_RESTORED_EVENT, useChatReview, type ReviewOpenRequest } from './ChatReviewContext';
 import TurnChangesCard from './TurnChangesCard';
 import ChatReviewSidePanel from './ChatReviewSidePanel';
 import type { Project, ProjectSession } from '../../types/app';
@@ -207,4 +207,70 @@ it('clears the previous file diff immediately while the next file is loading', a
   expect(screen.queryByText('first-version')).toBeNull();
   await act(async () => { finishNext(result('conflict.txt', 'second-version')); });
   expect(await screen.findByText('second-version')).toBeTruthy();
+});
+
+it('defers repository scans until the Git tab is opened', async () => {
+  setup();
+  const card = await screen.findByTestId('turn-changes-card');
+  const scans = () => mocks.fetch.mock.calls.filter(([url]) => url.includes('/git/status'));
+  expect(scans()).toHaveLength(0);
+  fireEvent.click(within(card).getByText('查看变更'));
+  expect(scans()).toHaveLength(0);
+  fireEvent.click(screen.getByRole('button', { name: 'Git' }));
+  await screen.findByText('工作区干净');
+  expect(scans()).toHaveLength(1);
+});
+
+it('does not reopen a cancelled restore preview after closing and reopening the panel', async () => {
+  setup();
+  const card = await screen.findByTestId('turn-changes-card');
+  const original = mocks.fetch.getMockImplementation()!;
+  let complete!: (response: Response) => void;
+  mocks.fetch.mockImplementation((url, options) => options?.body && JSON.parse(options.body).action === 'preview'
+    ? new Promise(resolve => { complete = resolve; }) : original(url, options));
+  fireEvent.click(within(card).getByText('撤销'));
+  fireEvent.click(screen.getByLabelText('收起改动面板'));
+  await act(async () => complete(Response.json(plan)));
+  fireEvent.click(within(card).getByText('查看变更'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it('keeps a failed restore visible in the dialog after the list reloads', async () => {
+  setup();
+  const card = await screen.findByTestId('turn-changes-card');
+  const original = mocks.fetch.getMockImplementation()!;
+  mocks.fetch.mockImplementation((url, options) => options?.body && JSON.parse(options.body).action === 'restore'
+    ? Promise.resolve(Response.json({ error: 'Changes detected. Preview again.' }, { status: 409 })) : original(url, options));
+  fireEvent.click(within(card).getByText('撤销'));
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.click(within(dialog).getByText('确认恢复 1 个文件'));
+  await waitFor(() => expect(mocks.fetch.mock.calls.filter(([, options]) => options?.body && JSON.parse(options.body).action === 'list')).toHaveLength(2));
+  expect(within(dialog).getByRole('alert').textContent).toContain('Changes detected.');
+});
+
+it('clears the last repository draft and ignores its late branch response after switching projects', async () => {
+  let finish!: (response: Response) => void;
+  mocks.fetch.mockImplementation(async (url: string) => {
+    if (url.startsWith('/api/git/status')) {
+      const name = new URL(url, 'https://example.com').searchParams.get('project');
+      return Response.json({ branch: 'main', repositoryRoot: '/' + name, hasCommits: true, entries: [] });
+    }
+    if (url.includes('/git/branches?project=old')) return new Promise(resolve => { finish = resolve; });
+    if (url.includes('/git/branches')) return Response.json({ localBranches: ['current-branch'] });
+    return Response.json({});
+  });
+  function Switcher() {
+    const review = useChatReview()!;
+    return <button onClick={() => review.bind({ name: 'new', fullPath: '/new' } as Project, null, false, false)}>Switch project</button>;
+  }
+  render(<ChatReviewProvider project={{ name: 'old', fullPath: '/old' } as Project} session={null} openGit onOpen={() => {}}>
+    <Switcher />
+    <ChatReviewSidePanel width={500} minWidth={300} maxWidth={800} isMobile={false} onResizeStart={() => {}} onResizeBy={() => {}} />
+  </ChatReviewProvider>);
+  fireEvent.change(await screen.findByLabelText('Git 提交说明'), { target: { value: 'old project draft' } });
+  fireEvent.click(screen.getByText('Switch project'));
+  await screen.findByText('current-branch');
+  await act(async () => finish(Response.json({ localBranches: ['old-branch'] })));
+  expect(screen.queryByText('old-branch')).toBeNull();
+  expect((screen.getByLabelText('Git 提交说明') as HTMLTextAreaElement).value).toBe('');
 });

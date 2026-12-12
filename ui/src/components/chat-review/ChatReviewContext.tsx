@@ -20,7 +20,7 @@ type ContextValue = {
   close: () => void; refresh: () => Promise<void>; refreshGit: () => Promise<void>;
   request: <T>(action: CheckpointRequest['action'], options?: Partial<CheckpointRequest>) => Promise<T>;
   preview: (id: string, scope?: CheckpointRequest['scope'], mode?: RestorePlan['mode']) => Promise<void>;
-  undo: (id: string) => Promise<void>; plan: RestorePlan | null; setPlan: (plan: RestorePlan | null) => void;
+  undo: (id: string) => Promise<void>; plan: RestorePlan | null; cancelPreview: () => void;
   restore: (paths: string[]) => Promise<void>; restoring: boolean;
 };
 const Context = createContext<ContextValue | null>(null);
@@ -48,38 +48,47 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
   const [checkpointId, setCheckpointId] = useState<string | null>(null), [filePath, setFilePath] = useState<string | null>(null);
   const [scope, setScope] = useState<'turn' | 'session'>('turn');
   const [data, setData] = useState<ReviewData>(EMPTY), [git, setGit] = useState<GitStatus | null>(null);
-  const [loading, setLoading] = useState(false), [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false), [listError, setListError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const error = actionError ?? listError;
   const [plan, setPlan] = useState<RestorePlan | null>(null), [restoring, setRestoring] = useState(false);
-  const generation = useRef(0), gitGeneration = useRef(0);
+  const generation = useRef(0), gitGeneration = useRef(0), previewGeneration = useRef(0);
   const handledOpenRequest = useRef<ReviewOpenRequest>();
-  const bindingKey = `${project?.fullPath || project?.path || project?.name || ''}\0${sessionId || ''}`;
+  // Keep a distinct lifetime when returning to the same project and session.
+  const projectName = project?.name, projectPath = project?.fullPath || project?.path;
+  const bindingKey = useMemo(() => ({ projectName, projectPath, sessionId }), [projectName, projectPath, sessionId]);
   const activeKey = useRef(bindingKey);
   activeKey.current = bindingKey;
   const bind = useCallback((nextProject: Project | null, id: string | null, active: boolean, immutable: boolean) => {
     setBinding(previous => previous.project === nextProject && previous.sessionId === id && previous.running === active && previous.readOnly === immutable ? previous : { project: nextProject, sessionId: id, running: active, readOnly: immutable });
   }, []);
   const request = useCallback(async <T,>(action: CheckpointRequest['action'], options: Partial<CheckpointRequest> = {}): Promise<T> => {
-    if (!project || !sessionId) throw new Error('请选择一个项目对话。');
+    if (!projectName || !sessionId) throw new Error('请选择一个项目对话。');
     return readJson<T>(await authenticatedFetch('/api/checkpoints', { method: 'POST', suppressServerErrorToast: true,
-      body: JSON.stringify({ ...options, action, project: project.name, sessionId }) }));
-  }, [project, sessionId]);
+      body: JSON.stringify({ ...options, action, project: projectName, sessionId }) }));
+  }, [projectName, sessionId]);
   const refresh = useCallback(async () => {
-    if (!project || !sessionId) return;
+    if (!projectName || !sessionId || bindingKey !== activeKey.current) return;
     const sequence = ++generation.current, key = bindingKey;
     setLoading(true);
-    try { const result = await request<ReviewData>('list'); if (sequence === generation.current && key === activeKey.current) { setData(result); setError(null); } }
-    catch (failure) { if (sequence === generation.current && key === activeKey.current) setError(failure instanceof Error ? failure.message : String(failure)); }
+    try { const result = await request<ReviewData>('list'); if (sequence === generation.current && key === activeKey.current) { setData(result); setListError(null); } }
+    catch (failure) { if (sequence === generation.current && key === activeKey.current) setListError(failure instanceof Error ? failure.message : String(failure)); }
     finally { if (sequence === generation.current && key === activeKey.current) setLoading(false); }
-  }, [project, sessionId, bindingKey, request]);
+  }, [projectName, sessionId, bindingKey, request]);
   const refreshGit = useCallback(async () => {
-    if (!project) return;
+    if (!projectName || bindingKey !== activeKey.current) return;
     const sequence = ++gitGeneration.current, key = bindingKey;
     try {
-      const response = await authenticatedFetch(`/api/git/status?project=${encodeURIComponent(project.name)}`, { suppressServerErrorToast: true });
+      const response = await authenticatedFetch(`/api/git/status?project=${encodeURIComponent(projectName)}`, { suppressServerErrorToast: true });
       const status = await response.json() as GitStatus;
       if (sequence === gitGeneration.current && key === activeKey.current) setGit(status);
     } catch { if (sequence === gitGeneration.current && key === activeKey.current) setGit({ error: 'Git 状态读取失败，请刷新重试。' }); }
-  }, [project, bindingKey]);
+  }, [projectName, bindingKey]);
+  const cancelPreview = useCallback(() => {
+    previewGeneration.current++;
+    setPlan(null);
+    setActionError(null);
+  }, []);
   const open = useCallback((nextTab: ReviewTab = 'changes', id?: string, relative?: string) => {
     onOpen(); setTab(nextTab); setPanelOpen(true);
     if (id) { setCheckpointId(id); setScope('turn'); }
@@ -92,47 +101,59 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
     open(openRequest.tab);
   }, [openRequest, open]);
   useEffect(() => {
-    generation.current++; gitGeneration.current++; setData(EMPTY); setGit(null); setError(null); setPlan(null); setCheckpointId(null); setFilePath(null); setScope('turn');
-  }, [bindingKey]);
-  useEffect(() => { void refresh(); void refreshGit(); }, [refresh, refreshGit, running]);
+    generation.current++; gitGeneration.current++;
+    setLoading(false); setData(EMPTY); setGit(null); setListError(null); cancelPreview();
+    setCheckpointId(null); setFilePath(null); setScope('turn');
+  }, [bindingKey, cancelPreview]);
+  useEffect(() => { void refresh(); }, [refresh, running]);
+  const gitOpen = panelOpen && tab === 'git';
+  useEffect(() => {
+    if (gitOpen) void refreshGit();
+    else {
+      gitGeneration.current++;
+      setGit(null);
+    }
+  }, [gitOpen, refreshGit, running]);
   useEffect(() => {
     if (!running && !panelOpen) return undefined;
     const timer = window.setInterval(() => { void refresh(); if (panelOpen && tab === 'git') void refreshGit(); }, 5000);
     return () => window.clearInterval(timer);
   }, [running, panelOpen, tab, refresh, refreshGit]);
-  const preview = useCallback(async (id: string, restoreScope: CheckpointRequest['scope'] = 'turn', mode: RestorePlan['mode'] = 'files') => {
-    const key = bindingKey;
-    setError(null);
-    try { const next = await request<RestorePlan>('preview', { checkpointId: id, scope: restoreScope, mode }); if (key === activeKey.current) setPlan(next); }
-    catch (failure) { if (key === activeKey.current) setError(failure instanceof Error ? failure.message : String(failure)); }
+  const loadPlan = useCallback(async (action: 'preview' | 'undo', options: Partial<CheckpointRequest>) => {
+    const sequence = ++previewGeneration.current;
+    const current = () => sequence === previewGeneration.current && bindingKey === activeKey.current;
+    setActionError(null);
+    try {
+      const next = await request<RestorePlan>(action, options);
+      if (current()) setPlan(next);
+    } catch (failure) {
+      if (current()) setActionError(failure instanceof Error ? failure.message : String(failure));
+    }
   }, [request, bindingKey]);
-  const undo = useCallback(async (id: string) => {
-    const key = bindingKey;
-    setError(null);
-    try { const next = await request<RestorePlan>('undo', { operationId: id }); if (key === activeKey.current) setPlan(next); }
-    catch (failure) { if (key === activeKey.current) setError(failure instanceof Error ? failure.message : String(failure)); }
-  }, [request, bindingKey]);
+  const preview = useCallback((id: string, restoreScope: CheckpointRequest['scope'] = 'turn', mode: RestorePlan['mode'] = 'files') =>
+    loadPlan('preview', { checkpointId: id, scope: restoreScope, mode }), [loadPlan]);
+  const undo = useCallback((id: string) => loadPlan('undo', { operationId: id }), [loadPlan]);
   const restore = useCallback(async (paths: string[]) => {
     if (!plan || !project || !sessionId || restoring) return;
-    setRestoring(true); setError(null);
+    setRestoring(true); setActionError(null);
     try {
       await request<RestoreOperation>('restore', { planId: plan.id, paths });
       window.dispatchEvent(new CustomEvent<ReviewRestoredDetail>(REVIEW_RESTORED_EVENT, {
         detail: { sessionId, mode: plan.mode, projectName: project.name, projectPath: project.fullPath || project.path || project.name },
       }));
       if (bindingKey === activeKey.current) {
-        setPlan(null); await refresh(); await refreshGit();
+        cancelPreview(); await refresh(); if (gitOpen) await refreshGit();
       }
     } catch (failure) {
       if (bindingKey === activeKey.current) {
-        setError(failure instanceof Error ? failure.message : String(failure));
+        setActionError(failure instanceof Error ? failure.message : String(failure));
         await refresh();
       }
     } finally { setRestoring(false); }
-  }, [plan, project, restoring, request, refresh, refreshGit, sessionId, bindingKey]);
+  }, [plan, project, restoring, request, refresh, refreshGit, sessionId, bindingKey, cancelPreview, gitOpen]);
   const value = useMemo<ContextValue>(() => ({ project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, setScope,
-    bind, open, close: () => { setPanelOpen(false); setPlan(null); }, refresh, refreshGit, request, preview, undo, plan, setPlan, restore, restoring }),
-  [project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, bind, open, refresh, refreshGit, request, preview, undo, plan, restore, restoring]);
+    bind, open, close: () => { setPanelOpen(false); cancelPreview(); }, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring }),
+  [project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, bind, open, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
