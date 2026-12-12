@@ -26,7 +26,9 @@ export function observeRemoteProject(projectKey, home, send, resolveWorkspace = 
               emit({ type: 'status', state: 'connecting' });
             }
             await connection.connect();
+            if (monitor.abort.signal.aborted) break;
             emit({ type: 'status', state: 'connected' });
+            if (monitor.abort.signal.aborted) break;
             const change = await workspace.call('fs.watch', { cursor, waitMs: 15000 });
             if (monitor.abort.signal.aborted) break;
             if (change.cursor !== cursor || attempts) emit({ type: 'files', revision: change.cursor });
@@ -42,9 +44,18 @@ export function observeRemoteProject(projectKey, home, send, resolveWorkspace = 
       } finally { release?.(); }
     })();
   }
-  monitor.listeners.add(send); send(monitor.last);
-  return () => {
-    monitor.listeners.delete(send);
+  // One failed SSE writer must not interrupt the shared watch or disconnect
+  // other clients. Each subscription owns its own cleanup, even on a retry.
+  const deliver = event => {
+    try { send(event); }
+    catch { unsubscribe(); }
+  };
+  const unsubscribe = () => {
+    if (!monitor.listeners.delete(deliver)) return;
     if (!monitor.listeners.size) { monitor.abort.abort(); monitors.delete(key); }
   };
+  monitor.listeners.add(deliver);
+  try { send(monitor.last); }
+  catch (error) { unsubscribe(); throw error; }
+  return unsubscribe;
 }
