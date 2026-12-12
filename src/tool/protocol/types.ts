@@ -257,6 +257,7 @@ export type PilotDeckToolRuntimeContext = {
    */
   toolAliases?: Record<string, string>;
   permissionMode: PermissionMode;
+  approval?: import("../../permission/review/ApprovalPolicy.js").ApprovalContext;
   permissionContext: PermissionContext;
   auditRecorder?: PilotDeckToolAuditRecorder;
   /**

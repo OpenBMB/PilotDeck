@@ -129,6 +129,8 @@ const DEFAULT_REPLACEMENT_TRANSACTION_TIMEOUT_MS = 60_000;
 const DEFAULT_ABORT_TURN_TIMEOUT_MS = 30_000;
 
 export type InProcessGatewayOptions = {
+  permissionEnv?: NodeJS.ProcessEnv;
+  defaultPermissionMode?: import("../../permission/index.js").PermissionMode;
   resolveRemoteWorkspace?: (projectKey: string) => SshWorkspace | undefined;
   manageCheckpoints?: (input: import("../../session/checkpoints/WorkspaceCheckpoints.js").CheckpointRequest) => Promise<unknown>;
   /** Absolute command used by the model to install bundled FunASR assets. */
@@ -610,11 +612,14 @@ export class InProcessGateway implements Gateway {
         runningSession = session;
         markTiming("sessionMs");
         if (cancelled) return;
-        const permissionSettings = readPermissionSettings();
+        const permissionSettings = readPermissionSettings(this.options.permissionEnv);
         const inputMode = normalizeGatewayModeForLegacyInput((input as { mode?: unknown }).mode);
         const runMode = normalizeGatewayRunMode((input as { runMode?: unknown }).runMode)
           ?? (inputMode === "plan" ? "plan" : "agent");
-        const permissionMode = inputMode ?? (permissionSettings.skipPermissions ? "bypassPermissions" : undefined);
+        const interactive = input.channelKey === "web" && !taskExecution && input.canPrompt !== false;
+        const permissionMode = inputMode ?? (interactive
+          ? this.options.defaultPermissionMode ?? permissionSettings.mode
+          : permissionSettings.skipPermissions ? "bypassPermissions" : undefined);
         const basePermissionMode = normalizeGatewayModeForLegacyInput((input as { basePermissionMode?: unknown }).basePermissionMode);
         const allowPlanModeTools = input.allowPlanModeTools ?? inputMode === "plan";
         const persistedRules = permissionSettingsToRuleSet(permissionSettings);
@@ -694,6 +699,7 @@ export class InProcessGateway implements Gateway {
             basePermissionMode,
             allowPlanModeTools,
             canPrompt: input.canPrompt,
+            ...(interactive ? { interactiveRequest: input.message } : {}),
             allowedReadFiles,
             permissionRules: {
               ...persistedRules,
@@ -1647,7 +1653,7 @@ export function normalizeGatewayModeForLegacyInput(value: unknown): GatewaySubmi
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  if (value === "default" || value === "plan" || value === "bypassPermissions") {
+  if (value === "default" || value === "autoReview" || value === "plan" || value === "bypassPermissions") {
     return value;
   }
   return undefined;
@@ -1656,12 +1662,12 @@ export function normalizeGatewayModeForLegacyInput(value: unknown): GatewaySubmi
 function validateGatewayPermissionModes(input: GatewaySubmitTurnInput): string | undefined {
   const mode = (input as { mode?: unknown }).mode;
   if (mode !== undefined && mode !== null && mode !== ""
-    && mode !== "default" && mode !== "plan" && mode !== "bypassPermissions") {
+    && mode !== "default" && mode !== "autoReview" && mode !== "plan" && mode !== "bypassPermissions") {
     return `Invalid mode: ${String(mode)}.`;
   }
   const baseMode = (input as { basePermissionMode?: unknown }).basePermissionMode;
   if (baseMode !== undefined && baseMode !== null && baseMode !== ""
-    && baseMode !== "default" && baseMode !== "bypassPermissions") {
+    && baseMode !== "default" && baseMode !== "autoReview" && baseMode !== "bypassPermissions") {
     return `Invalid basePermissionMode: ${String(baseMode)}.`;
   }
   return undefined;
@@ -2117,6 +2123,7 @@ function mapAgentEventForTurn(event: AgentEvent, runId: string): GatewayEvent[] 
       return [
         {
           type: "tool_call_finished",
+          ...(event.result.type === "success" && event.result.approvalReview?.reason === "approved" ? { autoApproved: true } : {}),
           toolCallId: event.result.toolCallId,
           ok: event.result.type === "success",
           resultPreview,

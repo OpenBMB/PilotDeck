@@ -21,6 +21,8 @@ export type AgentRuntimeConfig = {
   stopOnStructuredOutput?: boolean;
   runMode?: AgentRunMode;
   permissionMode: PermissionMode;
+  /** Subagents review against the original user request and parent model. */
+  parentApproval?: import("../../permission/review/ApprovalPolicy.js").ApprovalContext;
   /** Who last set the current mode: "user" (UI/CLI) or "tool" (enter_plan_mode). */
   permissionModeOrigin?: "user" | "tool";
   /** Saved mode before entering plan mode, restored on exit. */

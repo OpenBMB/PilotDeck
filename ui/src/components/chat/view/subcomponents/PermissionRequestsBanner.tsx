@@ -22,6 +22,13 @@ interface PermissionRequestsBannerProps {
   onPlanExecutionApproved?: () => void;
 }
 
+function reviewReason(request: PendingPermissionRequest) {
+  const context = request.context;
+  const reason = context && typeof context === 'object' && 'reviewReason' in context ? context.reviewReason : null;
+  return typeof reason === 'string' && ['risk', 'scope', 'uncertain', 'manual', 'timeout', 'unavailable', 'invalid'].includes(reason)
+    ? reason : null;
+}
+
 export default function PermissionRequestsBanner({
   pendingPermissionRequests,
   handlePermissionDecision,
@@ -58,7 +65,8 @@ export default function PermissionRequestsBanner({
       continue;
     }
     const rawInput = formatToolInputForDisplay(request.input);
-    const entry = buildPilotDeckToolPermissionEntry(request.toolName, rawInput) ?? request.requestId;
+    const entry = reviewReason(request) ? request.requestId
+      : buildPilotDeckToolPermissionEntry(request.toolName, rawInput) ?? request.requestId;
     const group = grouped.get(entry);
     if (group) {
       group.push(request);
@@ -83,6 +91,7 @@ export default function PermissionRequestsBanner({
 
       {Array.from(grouped.entries()).map(([entry, requests]) => {
         const first = requests[0];
+        const reason = reviewReason(first);
         const allIds = requests.map((r) => r.requestId);
         const rawInput = formatToolInputForDisplay(first.input);
         const permissionEntry = buildPilotDeckToolPermissionEntry(first.toolName, rawInput);
@@ -103,6 +112,7 @@ export default function PermissionRequestsBanner({
                     : t('permissionBanner.title')}
                 </div>
                 <div className="text-xs text-amber-800 dark:text-amber-200">
+                  {reason && <div className="my-1">{t(`permissionBanner.review.${reason}`)}</div>}
                   {t('permissionBanner.tool')} <span className="font-mono">{first.toolName}</span>
                 </div>
               </div>

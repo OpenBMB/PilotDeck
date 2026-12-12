@@ -114,6 +114,7 @@ export type AgentLoopInput = {
   maxTurns?: number;
   runMode?: AgentRunMode;
   permissionMode?: PermissionMode;
+  interactiveRequest?: string;
   allowedReadFiles?: string[];
   /** The user's actual permission preference before plan-mode override. */
   basePermissionMode?: PermissionMode;
@@ -1335,7 +1336,7 @@ export class AgentLoop {
             call, this.now, "Turn cancelled before tool execution.", missingToolResultRecoveryContext(), "tool_aborted",
           ));
         } else {
-          const toolContext = this.createToolContext(input, messages);
+          const toolContext = this.createToolContext(input, messages, executedRequest ?? decision);
           if (assembled.finishReason === "length" || assembled.hasRepairedToolCalls) {
             toolContext.outputTruncated = true;
           }
@@ -1919,13 +1920,18 @@ export class AgentLoop {
   private createToolContext(
     input: AgentLoopInput,
     messages: CanonicalMessage[],
+    target: { provider: string; model: string },
   ): PilotDeckToolRuntimeContext {
+    const approval = this.config.parentApproval ?? (input.interactiveRequest !== undefined
+      ? { intent: input.interactiveRequest, provider: target.provider, model: target.model }
+      : undefined);
     const planDirectoryPath = this.dependencies.planFileManager?.getPlanDirectoryPath();
     const planTodo = this.dependencies.planTodoManager?.forSession(input.sessionId);
     const canPrompt = input.canPrompt ?? this.config.permissionContext.canPrompt;
     const permissionContext = {
       ...this.config.permissionContext,
       cwd: this.config.cwd,
+      interactiveAccess: Boolean(approval),
       canPrompt,
       ...(planDirectoryPath ? { planDirectoryPath } : {}),
     };
@@ -1945,6 +1951,7 @@ export class AgentLoop {
       runMode: this.config.runMode ?? "agent",
       permissionMode: this.config.permissionMode,
       permissionContext,
+      ...(this.config.permissionMode === "autoReview" && canPrompt ? { approval } : {}),
       auditRecorder: this.dependencies.auditRecorder,
       now: this.now,
       ...this.turnEnvironment(input),
@@ -1966,7 +1973,7 @@ export class AgentLoop {
       elicitation: this.dependencies.elicitation,
       fileHistory: this.dependencies.fileHistory,
       subagentDepth: this.config.subagentDepth ?? 0,
-      subagent: this.buildSubagentForkApi(input, messages),
+      subagent: this.buildSubagentForkApi(input, messages, approval),
       modelMultimodal: this.config.modelMultimodal,
       maxOutputTokens: this.config.maxOutputTokens,
       readFileState: this.readFileState,
@@ -1994,6 +2001,7 @@ export class AgentLoop {
   private buildSubagentForkApi(
     input: AgentLoopInput,
     messages: CanonicalMessage[],
+    approval: AgentRuntimeConfig["parentApproval"],
   ): PilotDeckSubagentForkApi {
     const depth = this.config.subagentDepth ?? 0;
     const maxDepth = this.config.maxSubagentDepth ?? 1;
@@ -2048,6 +2056,7 @@ export class AgentLoop {
           directive,
           parentConfig: {
             ...this.config,
+            parentApproval: approval,
             permissionContext: {
               ...this.config.permissionContext,
               canPrompt: input.canPrompt ?? this.config.permissionContext.canPrompt,
@@ -2791,6 +2800,7 @@ function isPermissionMode(value: unknown): value is AgentRuntimeConfig["permissi
   return (
     value === "default" ||
     value === "plan" ||
+    value === "autoReview" ||
     value === "bypassPermissions"
   );
 }

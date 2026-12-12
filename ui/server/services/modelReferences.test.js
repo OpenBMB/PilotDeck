@@ -64,6 +64,18 @@ describe('findModelReferences', () => {
 });
 
 describe('planModelRemoval', () => {
+  it('requires an explicit replacement for a fixed reviewer and never silently inherits', () => {
+    const input = reportedConfig();
+    input.approval = { model: 'HX API/other' };
+    const target = { providerId: 'HX API', modelId: 'other' };
+    expect(planModelRemoval(input, target).blocked).toBeTruthy();
+    const plan = planModelRemoval(input, target, { replacement: 'deepseek/deepseek-chat' });
+    expect(plan.config.approval.model).toBe('deepseek/deepseek-chat');
+    const last = planModelRemoval({ model: { providers: { local: provider(['only']) } },
+      approval: { model: 'local/only' } }, { providerId: 'local' });
+    expect(last.config.approval.model).toBe('');
+  });
+
   it('classifies references and requires a replacement before applying', () => {
     const plan = planModelRemoval(reportedConfig(), { providerId: 'HX API' });
     expect(plan.blocked?.code).toBe('REPLACEMENT_REQUIRED');

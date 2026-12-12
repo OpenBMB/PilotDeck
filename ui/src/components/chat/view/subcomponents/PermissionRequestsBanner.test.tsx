@@ -7,6 +7,21 @@ import PermissionRequestsBanner from './PermissionRequestsBanner';
 
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+it('keeps automatic review escalations separate even when their rule suggestion is identical', async () => {
+  const i18n = await createTestI18n('en');
+  const decide = vi.fn();
+  const requests = ['timeout', 'scope'].map(reason => ({
+    requestId: reason, toolName: 'bash', input: { command: 'pnpm test' }, context: { reviewReason: reason },
+  }));
+  render(<I18nextProvider i18n={i18n}><PermissionRequestsBanner
+    pendingPermissionRequests={requests} handlePermissionDecision={decide}
+    handleGrantToolPermission={() => ({ success: true })} /></I18nextProvider>);
+  expect(screen.getByText(/Review timed out/)).toBeTruthy();
+  expect(screen.getByText(/beyond your request/)).toBeTruthy();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Allow once' })[0]);
+  expect(decide).toHaveBeenCalledWith(['timeout'], { allow: true });
+});
+
 it('sends the answer immediately, retains an inert closing seat, then removes it once', async () => {
   const i18n = await createTestI18n('en');
   vi.useFakeTimers();

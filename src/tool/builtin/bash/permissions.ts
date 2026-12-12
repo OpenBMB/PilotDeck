@@ -316,6 +316,13 @@ function isReadOnlyArgv(argv: ShellWord[]): boolean {
   }
   const literalArgs = args as string[];
 
+  if (commandName === "rg" || commandName === "grep") {
+    // Only literal searches with simple output flags. rg --pre runs a program.
+    return literalArgs.length > 0 && literalArgs.every(arg =>
+      arg.startsWith("-") ? /^-[inFlwc]+$/u.test(arg) || arg === "--files" || arg === "--"
+        : !/(?:^|[\\/])(?:\.\.|\.env(?:\..*)?|\.ssh|\.git)(?:[\\/]|$)|^[~/]|[:\\*?{}]/u.test(arg));
+  }
+
   if (normalizedCommandName === "git") {
     const subcommand = getGitSubcommand(literalArgs);
     return (

@@ -8,7 +8,7 @@ import type { ContentReference } from '../../../types/contentReference';
 
 export type Provider = SessionProvider;
 
-export type PermissionMode = 'default' | 'bypassPermissions' | 'plan';
+export type PermissionMode = 'default' | 'autoReview' | 'bypassPermissions' | 'plan';
 export type ChatRunMode = 'agent' | 'plan' | 'ask';
 export type SessionRuntimeState = 'synchronizing' | 'running' | 'inactive';
 
@@ -67,6 +67,7 @@ export interface ToolResult {
    * affordance so it only fires for genuine permission failures.
    */
   errorCode?: string;
+  autoApproved?: boolean;
   timestamp?: string | number | Date;
   toolUseResult?: unknown;
   /**
@@ -210,6 +211,7 @@ export interface PilotDeckSettings {
   askTools: string[];
   disallowedTools: string[];
   skipPermissions: boolean;
+  mode?: Exclude<PermissionMode, 'plan'>;
   projectSortOrder: string;
   lastUpdated?: string;
   [key: string]: unknown;

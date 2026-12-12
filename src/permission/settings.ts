@@ -4,7 +4,8 @@ import { resolvePilotHome } from "../pilot/paths.js";
 import type { PermissionRule, PermissionRuleSet } from "./protocol/types.js";
 
 export type PermissionSettings = {
-  version: 1;
+  version: 2;
+  mode: "default" | "autoReview" | "bypassPermissions";
   allowedTools: string[];
   askTools: string[];
   disallowedTools: string[];
@@ -13,7 +14,8 @@ export type PermissionSettings = {
 };
 
 export const DEFAULT_PERMISSION_SETTINGS: PermissionSettings = {
-  version: 1,
+  version: 2,
+  mode: "default",
   allowedTools: [],
   askTools: [],
   disallowedTools: [],
@@ -56,6 +58,9 @@ export function writePermissionSettings(
   const next = normalizePermissionSettings({
     ...readPermissionSettings(env),
     ...settings,
+    ...(settings.mode === undefined && settings.skipPermissions !== undefined
+      ? { mode: settings.skipPermissions ? "bypassPermissions" : "default" }
+      : {}),
     lastUpdated: new Date().toISOString(),
   });
   const filePath = getPermissionSettingsPath(env);
@@ -87,12 +92,15 @@ export function normalizePermissionEntry(entry: string): string {
 
 export function normalizePermissionSettings(value: unknown): PermissionSettings {
   const record = isRecord(value) ? value : {};
+  const mode = record.mode === "autoReview" || record.mode === "bypassPermissions" ? record.mode
+    : record.mode === undefined && record.skipPermissions === true ? "bypassPermissions" : "default";
   return {
-    version: 1,
+    version: 2,
+    mode,
     allowedTools: normalizeStringArray(record.allowedTools),
     askTools: normalizeStringArray(record.askTools),
     disallowedTools: normalizeStringArray(record.disallowedTools),
-    skipPermissions: Boolean(record.skipPermissions),
+    skipPermissions: mode === "bypassPermissions",
     lastUpdated: typeof record.lastUpdated === "string" ? record.lastUpdated : undefined,
   };
 }

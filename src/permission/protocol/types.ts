@@ -1,4 +1,4 @@
-export type PermissionMode = "default" | "plan" | "bypassPermissions";
+export type PermissionMode = "default" | "autoReview" | "plan" | "bypassPermissions";
 
 export type PermissionRuleBehavior = "allow" | "deny" | "ask";
 
@@ -24,6 +24,8 @@ export type PermissionContext = {
   additionalWorkingDirectories: string[];
   canPrompt: boolean;
   bypassAvailable: boolean;
+  /** Only interactive Web/Desktop turns opt into ignoring personal rules in Full Access. */
+  interactiveAccess?: boolean;
   /** Absolute path of the current writable plan directory. */
   planDirectoryPath?: string;
 };

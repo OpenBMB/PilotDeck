@@ -19,38 +19,43 @@ export class PermissionRuntime {
     toolCallId: string,
   ): Promise<PermissionDecision> {
     const permissionContext = context.permissionContext;
-    const sessionAllowRule = findMatchingRule(
+    const interactive = permissionContext.interactiveAccess && permissionContext.canPrompt;
+    const full = interactive && permissionContext.mode === "bypassPermissions";
+    // Personal preferences are dormant during interactive Full Access.
+    // Keep project and policy restrictions and always run hard tool checks.
+    const applicable = (rules: PermissionRule[]) => full
+      ? rules.filter(rule => rule.source !== "user" && rule.source !== "session") : rules;
+    const sessionAllowRule = full ? undefined : findMatchingRule(
       permissionContext.rules.allow.filter((rule) => rule.source === "session"),
       tool.name,
       input,
       permissionContext,
     );
 
-    const denyRule = findMatchingRule(permissionContext.rules.deny, tool.name, input, permissionContext);
+    const denyRule = findMatchingRule(applicable(permissionContext.rules.deny), tool.name, input, permissionContext);
     if (denyRule) {
-      if (sessionAllowRule && denyRule.source === "user") {
+      if (!interactive && sessionAllowRule && denyRule.source === "user") {
         return this.allowSessionRule(tool, input, context, toolCallId, sessionAllowRule);
       }
       return denyFromRule(denyRule);
     }
 
-    const askRule = findMatchingRule(permissionContext.rules.ask, tool.name, input, permissionContext);
+    const checked = interactive ? await tool.checkPermissions?.(input, context) : undefined;
+    if (checked?.type === "deny" || checked?.type === "cancel") return checked;
+
+    const askRule = findMatchingRule(applicable(permissionContext.rules.ask), tool.name, input, permissionContext);
     if (askRule) {
+      if (full) return askFromRule(tool, input, toolCallId, askRule);
       return finalizeAsk(askFromRule(tool, input, toolCallId, askRule), permissionContext);
     }
 
     if (sessionAllowRule) {
-      return this.allowSessionRule(tool, input, context, toolCallId, sessionAllowRule);
+      return this.allowSessionRule(tool, input, context, toolCallId, sessionAllowRule, interactive ? { checked } : undefined);
     }
 
-    // Check user-configured allow rules BEFORE consulting the tool's own
-    // checkPermissions, so an explicit "Allow + remember" grant wins
-    // over a tool that hardcodes ask (web_fetch / web_search do this).
-    // Without this ordering, the user's grant is effectively ignored:
-    // tool.checkPermissions returns ask → runtime surfaces another
-    // permission prompt → next call repeats → infinite prompts.
-    // Deny rules (checked above) still win over allow rules.
-    const allowRule = findMatchingRule(permissionContext.rules.allow, tool.name, input, permissionContext);
+    // A remembered allow suppresses normal tool prompts. Interactive hard
+    // denials and explicit user confirmations have already taken precedence.
+    const allowRule = findMatchingRule(applicable(permissionContext.rules.allow), tool.name, input, permissionContext);
     if (allowRule) {
       // Plan mode deny takes precedence over user allow rules for
       // non-readonly tools (except plan-directory markdown writes). Without this guard,
@@ -72,7 +77,7 @@ export class PermissionRuntime {
       }
     }
 
-    const toolPermission = await tool.checkPermissions?.(input, context);
+    const toolPermission = interactive ? checked : await tool.checkPermissions?.(input, context);
     const toolDecision = normalizeToolPermission(toolPermission, tool, input, toolCallId, permissionContext);
     if (toolDecision) {
       if (toolDecision.type === "ask") {
@@ -129,8 +134,9 @@ export class PermissionRuntime {
     context: PilotDeckToolRuntimeContext,
     toolCallId: string,
     rule: PermissionRule,
+    preflight?: { checked?: PermissionResult },
   ): Promise<PermissionDecision> {
-    const toolPermission = await tool.checkPermissions?.(input, context);
+    const toolPermission = preflight ? preflight.checked : await tool.checkPermissions?.(input, context);
     const toolDecision = normalizeToolPermission(toolPermission, tool, input, toolCallId, context.permissionContext);
     if (toolDecision && toolDecision.type !== "ask") {
       return toolDecision;

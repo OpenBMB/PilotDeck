@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, relative, resolve } from "node:path";
+import { approvalScope, type ReviewScope } from "../../permission/review/ApprovalReviewer.js";
 import { PermissionRuntime } from "../../permission/index.js";
 import type { LifecycleRuntime, PilotDeckHookEffect } from "../../lifecycle/index.js";
 import { toolError } from "../protocol/errors.js";
@@ -174,10 +176,21 @@ export class ToolRuntime {
     }
 
     let decision = await this.permissionRuntime.decide(tool, executeInput, context, call.id);
+    let review: ReviewScope | undefined;
     if (decision.type === "ask") {
-      const permissionHookResult = await this.dispatchLifecycle("PermissionRequest", tool.name, call.id, executeInput, context, {
-        permissionSuggestions: decision.request.options,
+      const permissionSuggestions = decision.request.options;
+      const dispatch = () => this.dispatchLifecycle("PermissionRequest", toolName, call.id, executeInput, context, {
+        permissionSuggestions,
       });
+      if (context.permissionContext.mode === "autoReview" && context.permissionContext.canPrompt
+        && context.approval && (context.runMode ?? "agent") === "agent"
+        && (decision.reason.type === "tool" || decision.reason.type === "mode")) {
+        review = {
+          toolCallId: call.id, signal: context.abortSignal,
+          request: { ...context.approval, toolName, cwd: context.cwd, input: structuredClone(executeInput) },
+        };
+      }
+      const permissionHookResult = await approvalScope.run(review, dispatch);
       this.eventEmitter?.({ type: "permission_requested", sessionId: context.sessionId, turnId: context.turnId, toolCallId: call.id, toolName: tool.name });
       const permissionRequestResult = findEffect(permissionHookResult.effects, "permission_request_result");
       if (permissionRequestResult?.result.behavior === "allow") {
@@ -194,6 +207,10 @@ export class ToolRuntime {
         };
       }
     }
+    if (review?.record?.reason === "approved" && decision.type === "allow"
+      && !isDeepStrictEqual(decision.updatedInput !== undefined ? decision.updatedInput : executeInput, review.request.input)) {
+      return this.errorResult(call.id, tool.name, "permission_required", "The reviewed tool input changed. Request approval again.", startedAt, context);
+    }
     await context.auditRecorder?.recordPermission({
       type: "permission",
       sessionId: context.sessionId,
@@ -202,6 +219,7 @@ export class ToolRuntime {
       toolName: tool.name,
       mode: context.permissionContext.mode,
       decision: decision.type,
+      ...(review?.record ? { review: review.record } : {}),
       reason: decision.reason,
       createdAt: now(context).toISOString(),
     });
@@ -304,6 +322,7 @@ export class ToolRuntime {
         content: output.content,
         supplementalMessages: output.supplementalMessages,
         data: output.data,
+        ...(review?.record ? { approvalReview: review.record } : {}),
         metadata: mergeMetadata(
           output.metadata,
           mergeMetadata(

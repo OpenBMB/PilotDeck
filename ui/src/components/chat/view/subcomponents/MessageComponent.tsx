@@ -444,6 +444,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                   />
                 )}
 
+                {message.toolResult?.autoApproved && (
+                  <span className="text-xs text-emerald-700 dark:text-emerald-300">{t('permissionBanner.autoApproved')}</span>
+                )}
                 {/* Tool-result inline images (read_file PNGs, rendered PDF pages, …).
                     Rendered outside the legacy `Read` config (which sets `hidden: true`)
                     so the picture appears on the assistant/tool side instead of leaking

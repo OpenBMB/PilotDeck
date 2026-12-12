@@ -361,7 +361,17 @@
     "allowOnce": "Allow once",
     "allowRemember": "Allow & remember",
     "allowSaved": "Allow (saved)",
-    "deny": "Deny"
+    "deny": "Deny",
+    "autoApproved": "Approved by AI",
+    "review": {
+      "manual": "This action needs your personal confirmation.",
+      "risk": "The reviewer flagged a risk. Check the action before approving.",
+      "scope": "This action may go beyond your request.",
+      "uncertain": "The reviewer is unsure whether this action is safe.",
+      "timeout": "Review timed out. Please decide.",
+      "unavailable": "The reviewer is unavailable. Please decide.",
+      "invalid": "No valid review was received. Please decide."
+    }
   },
   "todo": {
     "updated": "Todo list has been updated successfully",
@@ -477,10 +487,12 @@
     "contextStatusBlocking": "{{percentLabel}} used. {{used}} tokens used out of {{total}}. Auto compact ran, but the context is still at the protection threshold.",
     "contextStatusUnknown": "Context usage unknown. It will appear after the next model response.",
     "permissions": {
-      "default": "Default Permissions",
-      "defaultDescription": "Ask before risky operations",
+      "default": "Ask for approval",
+      "defaultDescription": "Ask me when approval is needed",
+      "autoReview": "Review for me",
+      "autoReviewDescription": "Ask me about risky or uncertain actions",
       "bypassPermissions": "Full Access",
-      "bypassPermissionsDescription": "Skip confirmations and allow full access",
+      "bypassPermissionsDescription": "Skip personal rules and approvals",
       "change": "Select permission mode",
       "saveFailed": "Unable to load or save permissions. Please retry before sending.",
       "retry": "Retry"

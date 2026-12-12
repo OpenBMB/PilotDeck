@@ -118,7 +118,7 @@ export async function fetchPilotDeckPermissionSettings(): Promise<PilotDeckSetti
     throw new Error(`Failed to fetch permission settings: HTTP ${response.status}`);
   }
   const data = await response.json();
-  return mergePermissionSettings(data.permissions);
+  return mergePermissionSettings(data.success === false ? null : data.permissions);
 }
 
 export async function savePilotDeckPermissionSettings(
@@ -132,7 +132,7 @@ export async function savePilotDeckPermissionSettings(
     throw new Error(`Failed to save permission settings: HTTP ${response.status}`);
   }
   const data = await response.json();
-  const next = mergePermissionSettings(data.permissions);
+  const next = mergePermissionSettings(data.success === false ? null : data.permissions);
   safeLocalStorage.setItem(PILOTDECK_SETTINGS_KEY, JSON.stringify({
     ...getPilotDeckSettings(),
     ...next,
@@ -141,25 +141,24 @@ export async function savePilotDeckPermissionSettings(
   return next;
 }
 
-function unionStringArrays(a: string[], b: string[]): string[] {
-  const set = new Set(a);
-  for (const item of b) set.add(item);
-  return [...set];
-}
-
+// Each successful response contains the complete rule lists. Merging them
+// with this browser's previous lists would restore deleted or moved rules.
 function mergePermissionSettings(value: unknown): PilotDeckSettings {
   const current = getPilotDeckSettings();
-  const parsed = value && typeof value === 'object' ? value as Partial<PilotDeckSettings> : {};
-  const backendAllowed = Array.isArray(parsed.allowedTools) ? parsed.allowedTools : [];
-  const backendAsk = Array.isArray(parsed.askTools) ? parsed.askTools : [];
-  const backendDisallowed = Array.isArray(parsed.disallowedTools) ? parsed.disallowedTools : [];
+  const parsed = value as Partial<PilotDeckSettings> | null;
+  const validRules = (rules: unknown): rules is string[] =>
+    Array.isArray(rules) && rules.every(item => typeof item === 'string');
+  if (!parsed || !validRules(parsed.allowedTools) || !validRules(parsed.disallowedTools)
+    || (parsed.askTools !== undefined && !validRules(parsed.askTools)) || typeof parsed.skipPermissions !== 'boolean') {
+    throw new Error('Invalid permission settings response.');
+  }
   return {
     ...current,
-    ...parsed,
-    allowedTools: unionStringArrays(current.allowedTools, backendAllowed),
-    askTools: unionStringArrays(current.askTools, backendAsk),
-    disallowedTools: unionStringArrays(current.disallowedTools, backendDisallowed),
-    skipPermissions: typeof parsed.skipPermissions === 'boolean' ? parsed.skipPermissions : current.skipPermissions,
-    projectSortOrder: current.projectSortOrder || 'date',
+    allowedTools: parsed.allowedTools,
+    askTools: parsed.askTools ?? [],
+    disallowedTools: parsed.disallowedTools,
+    mode: parsed.mode === 'autoReview' ? 'autoReview' : parsed.skipPermissions ? 'bypassPermissions' : 'default',
+    skipPermissions: parsed.skipPermissions,
+    lastUpdated: parsed.lastUpdated,
   };
 }

@@ -135,7 +135,7 @@ export interface CronJobOverview {
   workspaceCwd?: string;
   workspaceMode?: 'local' | 'worktree';
   notificationPolicy?: 'all' | 'findings' | 'failures';
-  mode?: 'default' | 'bypassPermissions';
+  mode?: 'default' | 'autoReview' | 'bypassPermissions';
   modelSelection?: { provider: string; model: string };
   originSessionKey?: string;
   targetSessionKey?: string;

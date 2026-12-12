@@ -4,7 +4,15 @@ Evaluates allow/ask/deny rules and persists the shared permission preference.
 
 Entry points: [index.ts](index.ts), [settings.ts](settings.ts), [PermissionRuntime.ts](decision/PermissionRuntime.ts).
 
-The composer global preference maps skipPermissions to Full Access. Plan mode remains a per-turn override; accepted and queued requests retain their captured mode.
+The composer and Security & Privacy share the access preference in `permissions.json`. Version 2 persists `mode`. Legacy `skipPermissions` selects Full Access when true and normal confirmation otherwise. A rule-only update leaves the mode intact. Plan mode is a per-turn override. Accepted and queued requests retain their captured mode.
+
+- `default` resolves hard restrictions, personal deny, explicit confirmation and allow rules before falling back to the tool and mode defaults.
+- `autoReview` has the same precedence. On interactive local Web and Desktop agent turns, the [review policy](review/ApprovalPolicy.ts) selects a subset of ordinary prompts. Explicit confirmations always go to the user. Persistent terminals, arbitrary commands, unknown tools, external writes and potentially sensitive operations require manual confirmation when prompted.
+- `bypassPermissions` suspends personal and session rules for interactive chat. Tool safety denials, project and policy restrictions, plan constraints and input validation remain active. Stored rules resume when the user switches back.
+
+[ApprovalReviewer](review/ApprovalReviewer.ts) uses the actual parent conversation provider and model unless `approval.model` in `pilotdeck.yaml` is a fixed `provider/model` reference. Omit the section or set the value to `inherit` to follow the conversation. A fixed reviewer may receive the current user text and an action summary at another provider. The request excludes prior messages, attachment data, file bodies and executable tools. Pattern checks reduce exposure but cannot identify every secret in free text.
+
+Each approval covers one call and its reviewed arguments. The reviewer requests a short structured decision with thinking and request retries disabled. Three concurrent reviews per session and a three-second deadline bound the wait. Missing models, errors, unrecognized replies and capacity limits return control to the permission prompt. Cancellation stops execution. An approval never creates a grant. The model does not inspect project scripts or dependency contents and cannot guarantee that a build or install is safe. Use explicit confirmation rules for operations requiring human judgment.
 
 Persistent `terminal` starts and input are side-effecting, regardless of their text. Ask/plan modes only read existing output. Patterned allow rules match launch commands using Bash's compound-command checks and never grant input to an existing terminal; explicit tool-wide grants still apply. See the [terminal contract](../runtime/terminal/README.md).
 

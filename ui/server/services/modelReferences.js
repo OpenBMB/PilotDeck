@@ -26,6 +26,7 @@ function parseModelRef(value) {
 
 function referenceKind(path) {
   if (path.startsWith('router.')) return 'router';
+  if (path.startsWith('approval.')) return 'approval';
   if (path.startsWith('memory.')) return 'memory';
   if (path.startsWith('agent.')) return 'agent';
   return 'model';
@@ -66,6 +67,12 @@ function collectReferenceSlots(config) {
   });
   add('agent.subagents.default', agent?.subagents?.default, 'inherit', {
     inherit: () => { agent.subagents.default = 'inherit'; },
+  });
+  const approval = config?.approval;
+  add('approval.model', approval?.model, 'replace', {
+    set: (next) => { approval.model = next; },
+    // Missing reviewer means manual confirmation until the user selects a replacement.
+    clear: () => { approval.model = ''; },
   });
   const memory = config?.memory;
   add('memory.model', memory?.model, 'inherit', {
@@ -206,7 +213,7 @@ export function planModelRemoval(config, { providerId = '', modelId = '' } = {},
     if (action === 'replace' && !chosen && options.length === 0) {
       // Nothing left to switch to. An empty agent model is allowed (onboarding
       // state); router slots that are not active can simply be dropped.
-      if (slot.path === 'agent.model') action = 'clear';
+      if (slot.path === 'agent.model' || slot.path === 'approval.model') action = 'clear';
       else if (!slotIsActive(slot)) action = 'remove';
     }
     slot.finalAction = action;
@@ -264,6 +271,7 @@ export function rewriteModelReferences(config, { providerRenames = new Map(), mo
     agent.model = renameRef(agent.model, providerRenames, modelRenames);
     if (agent.subagents) agent.subagents.default = renameRef(agent.subagents.default, providerRenames, modelRenames);
   }
+  if (config?.approval) config.approval.model = renameRef(config.approval.model, providerRenames, modelRenames);
   if (config?.memory) config.memory.model = renameRef(config.memory.model, providerRenames, modelRenames);
 
   const router = config?.router;

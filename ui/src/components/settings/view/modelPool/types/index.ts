@@ -15,6 +15,7 @@ export type V2Provider = {
 };
 
 export type PilotDeckConfig = {
+  approval?: { model?: string };
   runtime?: { python?: { enabled?: boolean } };
   agent?: {
     model?: string;

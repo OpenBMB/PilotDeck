@@ -726,7 +726,7 @@ app.get('/api/agents/runtime-config', authenticateToken, (_req, res) => {
         pilotdeck: { provider: 'pilotdeck' },
         permissions: {
             skipPermissions: permSettings.skipPermissions,
-            effectiveMode: permSettings.skipPermissions ? 'bypassPermissions' : 'default',
+            effectiveMode: permSettings.mode,
         },
     });
 });

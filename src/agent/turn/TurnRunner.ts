@@ -27,6 +27,7 @@ export type TurnRunnerOptions = {
   maxTurns?: number;
   runMode?: AgentRunMode;
   permissionMode?: PermissionMode;
+  interactiveRequest?: string;
   allowedReadFiles?: string[];
   /** The user's actual permission preference before plan-mode override. */
   basePermissionMode?: PermissionMode;
@@ -284,6 +285,7 @@ export class TurnRunner {
           maxTurns: options.maxTurns,
           runMode: options.runMode,
           permissionMode: options.permissionMode,
+          interactiveRequest: options.interactiveRequest,
           allowedReadFiles: options.allowedReadFiles,
           basePermissionMode: options.basePermissionMode,
           allowPlanModeTools: options.allowPlanModeTools,

@@ -16,7 +16,7 @@ const routes = [
   ['agent-resident', '.resident-card'], ['agent-search', '.search-card'],
   ['agent-schedule', '.general-card'], ['integrations', '.integration-gateway-card'],
   ['mcp', '.mcp-config-card'], ['office', '.office-page-content .general-card'],
-  ['privacy', '.security-card'], ['advanced', '.advanced-settings-card'],
+  ['privacy', '.security-card .security-row'], ['advanced', '.advanced-settings-card'],
   ['about', '[data-settings-surface=panel]'],
 ];
 const config = { agent:{model:'fixture/test'}, model:{providers:{fixture:{protocol:'openai', url:'https://example.invalid/v1', models:{test:{}}}}},
@@ -40,7 +40,7 @@ async function mockServer(page) {
     else if (p.includes('tasks')) body={tasks:[]};
     else if (p.includes('cron')) body={jobs:[]};
     else if (p.includes('sessions')) body={sessions:[],hasMore:false,total:0};
-    else if (p.includes('permissions')) body={allowedTools:[],askTools:[],disallowedTools:[]};
+    else if (p.includes('permissions')) body={success:true,permissions:{allowedTools:[],askTools:[],disallowedTools:[],skipPermissions:false}};
     await route.fulfill({contentType:'application/json',body:JSON.stringify(body)});
   });
   await page.routeWebSocket('**/ws**', socket => socket.onMessage(() => {}));

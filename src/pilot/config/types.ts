@@ -40,6 +40,7 @@ export type PilotRawConfig = {
   model?: unknown;
   extension?: unknown;
   memory?: unknown;
+  approval?: unknown;
   gateway?: unknown;
   adapters?: unknown;
   router?: unknown;
@@ -214,6 +215,7 @@ export type PilotConfig = {
   model: ModelConfig;
   extension: PilotExtensionConfig;
   memory?: PilotMemoryConfig;
+  approval?: { model: string };
   gateway?: PilotGatewayConfig;
   adapters?: PilotAdaptersConfig;
   router?: RouterConfig;

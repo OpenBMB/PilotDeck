@@ -1,19 +1,251 @@
-import { cleanup, render, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
-import PrivacySections from '.';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { authenticatedFetch } from '../../../../utils/api';
+import { globalPermissionModeStore } from '../../../chat/utils/globalPermissionMode';
+import { getPilotDeckSettings } from '../../../chat/utils/chatStorage';
+import type { Rules } from './types';
+import PrivacySections from '.';
+
 vi.mock('../../../../utils/api', () => ({ authenticatedFetch: vi.fn() }));
-vi.mock('../../../../hooks/usePilotDeckConfig', () => ({ usePilotDeckConfig: () => ({ raw: '{}', commitRaw: vi.fn(), loading: false, error: null }) }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('../../../auth/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1 } }) }));
+vi.mock('../../../project-creation-wizard/data/workspaceApi', () => ({
+  browseFilesystemFolders: async (path: string) => ({ path: path === '~' ? '/work/demo' : path, suggestions: [] }),
+}));
+const commitRaw = vi.fn();
+const originalConfig = '{"other":1,"model":{"providers":{"local":{"models":{"fast/v2":null}}}}}';
+let raw = originalConfig;
+vi.mock('../../../../hooks/usePilotDeckConfig', () => ({
+  usePilotDeckConfig: () => ({ raw, commitRaw, loading: false, error: null }),
+}));
+vi.mock('react-i18next', () => ({ useTranslation: () => ({
+  t: (key: string, vars?: { name?: string; entry?: string }) => vars ? vars.name || vars.entry : key,
+}) }));
+
+const request = vi.mocked(authenticatedFetch as (url: string, init?: RequestInit) => Promise<Response>);
+let permissions: Rules & { skipPermissions: boolean };
+const writes = () => request.mock.calls.filter(([,init]) => init?.method === 'PUT').map(([,init]) => JSON.parse(String(init?.body)));
+const open = async () => {
+  const page = render(<PrivacySections title="Privacy" />);
+  await screen.findByLabelText('permissions.mode', { selector: 'select' });
+  return page;
+};
+const select = (name: string, value: string) =>
+  fireEvent.change(screen.getByRole('combobox', { name }), { target: { value } });
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('button', { name }));
+
+beforeEach(() => {
+  localStorage.clear();
+  commitRaw.mockClear();
+  raw = originalConfig;
+  permissions = { skipPermissions: false, allowedTools: [], askTools: [], disallowedTools: [] };
+  request.mockReset().mockImplementation(async (_, init) => {
+    if (init?.method === 'PUT') Object.assign(permissions, JSON.parse(String(init.body)));
+    return Response.json({ success: true, permissions });
+  });
+});
 afterEach(cleanup);
+
 it('opening and reopening privacy never writes or disables global full access', async () => {
-  const permissions = { skipPermissions: true, allowedTools: ['read_file'], askTools: ['bash'], disallowedTools: ['blocked'] };
-  const fetch = vi.mocked(authenticatedFetch);
-  fetch.mockResolvedValue(new Response(JSON.stringify({ permissions })));
-  const first = render(<PrivacySections title="Privacy" />);
-  await waitFor(() => expect(first.getByText('read_file')).toBeTruthy()); first.unmount();
+  permissions = { skipPermissions: true, allowedTools: ['read_file'], askTools: ['bash'], disallowedTools: ['blocked'] };
+  const first = await open();
+  expect(screen.queryByText('read_file')).toBeNull();
+  first.unmount();
+  await open();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls.every(([,init]) => !init?.method || init.method === 'GET')).toBe(true);
+  expect(getPilotDeckSettings().skipPermissions).toBe(true);
+  expect(screen.queryByText('permissions.newRule')).toBeNull();
+  expect(screen.queryByLabelText('permissions.approvalModel')).toBeNull();
+});
+
+it('moves an existing rule across decisions and resets it without resurrecting cached rules or changing global mode', async () => {
+  localStorage.setItem('pilotdeck-settings', JSON.stringify({ allowedTools: ['old'], projectSortOrder: 'name' }));
+  permissions = { skipPermissions: false, allowedTools: ['web_fetch'], askTools: ['bash'], disallowedTools: ['read_file'] };
+  await open();
+  select('permissions.tools.read_file', 'askTools');
+  await waitFor(() => expect(getPilotDeckSettings().askTools).toEqual(['bash', 'read_file']));
+  expect(writes()).toEqual([{ allowedTools: ['web_fetch'], askTools: ['bash', 'read_file'], disallowedTools: [] }]);
+  select('permissions.tools.read_file', 'allowedTools');
+  await waitFor(() => expect(getPilotDeckSettings().allowedTools).toEqual(['web_fetch', 'read_file']));
+  select('permissions.tools.read_file', 'default');
+  await waitFor(() => expect(getPilotDeckSettings()).toMatchObject({
+    skipPermissions: false, projectSortOrder: 'name', allowedTools: ['web_fetch'], askTools: ['bash'], disallowedTools: [],
+  }));
+});
+
+it('creates, searches and edits a command scope without changing unrelated rules', async () => {
+  permissions.disallowedTools = ['blocked'];
+  await open();
+  click('permissions.newRule');
+  select('permissions.match', 'prefix');
+  fireEvent.change(screen.getByLabelText('permissions.command'), { target: { value: 'npm install' } });
+  expect(screen.getByText('bash:npm install:*')).toBeTruthy();
+  click('permissions.save');
+  await screen.findByText('blocked');
+  expect(permissions.askTools).toEqual(['bash:npm install:*']);
+  fireEvent.change(screen.getByLabelText('permissions.search'), { target: { value: 'NPM INSTALL' } });
+  expect(screen.queryByText('blocked')).toBeNull();
+  click('bash:npm install:*');
+  select('permissions.match', 'exact');
+  select('permissions.policy', 'disallowedTools');
+  click('permissions.save');
+  await screen.findByText('blocked');
+  expect(permissions.askTools).toEqual([]);
+  expect(permissions.disallowedTools).toEqual(['blocked', 'bash:npm install']);
+});
+
+it('requires absolute paths and keeps the entire draft after a failed save', async () => {
+  await open();
+  click('permissions.newRule');
+  select('permissions.operation', 'write_file');
+  select('permissions.match', 'folder');
+  const input = screen.getByLabelText('permissions.path');
+  fireEvent.change(input, { target: { value: 'reports' } });
+  expect(screen.getByText('permissions.errors.absolute')).toBeTruthy();
+  click('permissions.save');
+  expect(writes()).toHaveLength(0);
+  fireEvent.change(input, { target: { value: 'C:\\work\\reports' } });
+  request.mockResolvedValueOnce(Response.json({ success: false }, { status: 500 }));
+  click('permissions.save');
+  await screen.findByText('permissions.saveError');
+  expect(getPilotDeckSettings().askTools).toEqual([]);
+  expect(screen.getByDisplayValue('C:\\work\\reports')).toBeTruthy();
+  click('permissions.save');
+  await waitFor(() => expect(getPilotDeckSettings().askTools).toEqual(['write_file:C:\\work\\reports/*']));
+  expect(screen.queryByText('permissions.saveError')).toBeNull();
+});
+
+it('refuses a duplicate instead of silently replacing a block and ignores Escape during IME composition', async () => {
+  permissions.disallowedTools = ['web_fetch'];
+  await open();
+  click('permissions.newRule');
+  select('permissions.operation', 'web_fetch');
+  expect(screen.queryByLabelText('permissions.match')).toBeNull();
+  expect(screen.getByText('permissions.errors.duplicate')).toBeTruthy();
+  fireEvent.keyDown(screen.getByLabelText('permissions.policy'), { key: 'Escape', isComposing: true });
+  click('permissions.save');
+  expect(writes()).toEqual([]);
+  click('settingsPage.actions.cancel');
+  expect(permissions.disallowedTools).toEqual(['web_fetch']);
+});
+
+it('explicitly confirms full access before updating the composer preference and preserves rules', async () => {
+  permissions.askTools = ['web_fetch'];
+  await open();
+  select('permissions.mode', 'full');
+  click('settingsPage.actions.cancel');
+  expect(writes()).toEqual([]);
+  select('permissions.mode', 'full');
+  click('permissions.enableFull');
+  await waitFor(() => expect(screen.queryByText('permissions.newRule')).toBeNull());
+  expect(globalPermissionModeStore.getSnapshot().mode).toBe('bypassPermissions');
+  select('permissions.mode', 'default');
+  await screen.findByText('permissions.newRule');
+  expect(writes()).toEqual([{ skipPermissions: true }, { skipPermissions: false }]);
+  expect(permissions.askTools).toEqual(['web_fetch']);
+});
+
+it('follows the actual chat model by default and saves a reviewer from the model pool', async () => {
+  await open();
+  select('permissions.mode', 'autoReview');
+  const model = await screen.findByRole('combobox', { name: 'permissions.approvalModel' }) as HTMLSelectElement;
+  expect(model.value).toBe('inherit');
+  expect(writes()).toEqual([{ mode: 'autoReview', skipPermissions: false }]);
+  expect(globalPermissionModeStore.getSnapshot().mode).toBe('autoReview');
+  select('permissions.approvalModel', 'local/fast/v2');
+  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('model: local/fast/v2'));
+  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('other: 1'));
+});
+
+it('keeps missing fixed models visible until the user explicitly chooses a replacement', async () => {
+  raw = JSON.stringify({ ...JSON.parse(originalConfig), approval: { model: 'offline/old' } });
+  Object.assign(permissions, { mode: 'autoReview' });
+  await open();
+  expect(screen.getByText('permissions.missingModel')).toBeTruthy();
+  expect(screen.getByText('offline/old')).toBeTruthy();
+  expect(commitRaw).not.toHaveBeenCalled();
+  select('permissions.approvalModel', 'inherit');
+  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('model: inherit'));
+});
+
+it('requires confirmation for blanket shell grants and does not save on cancellation', async () => {
+  await open();
+  click('permissions.groups.commands');
+  select('permissions.tools.bash', 'allowedTools');
+  expect(screen.getByText('permissions.help.broad')).toBeTruthy();
+  click('settingsPage.actions.cancel');
+  expect(writes()).toHaveLength(0);
+});
+
+it('does not edit from a stale cache on a failed load, and telemetry remains independent', async () => {
+  localStorage.setItem('pilotdeck-settings', JSON.stringify({ allowedTools: ['stale'] }));
+  request.mockResolvedValueOnce(Response.json({ permissions: {} }));
   render(<PrivacySections title="Privacy" />);
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-  expect(fetch.mock.calls.every((call) => !(call[1] as RequestInit)?.method || (call[1] as RequestInit).method === 'GET')).toBe(true);
-  expect(JSON.parse(localStorage.getItem('pilotdeck-settings')!).skipPermissions).toBe(true);
+  await screen.findByText('permissions.loadError');
+  expect(screen.queryByText('permissions.newRule')).toBeNull();
+  click('permissions.retry');
+  await screen.findByText('permissions.newRule');
+  expect(getPilotDeckSettings().allowedTools).toEqual([]);
+  fireEvent.click(screen.getByRole('switch'));
+  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('enabled: true'));
+  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('other: 1'));
+  expect(writes()).toEqual([]);
+});
+
+it('uses the folder picker only to fill the draft and waits for an explicit save', async () => {
+  await open();
+  click('permissions.newRule');
+  select('permissions.operation', 'read_file');
+  select('permissions.match', 'folder');
+  click('generalWorkspace.browse');
+  await screen.findByText('/work/demo');
+  click('projectWizard.folderBrowser.useThisFolder');
+  expect(screen.getByText('read_file:/work/demo/*')).toBeTruthy();
+  expect(writes()).toEqual([]);
+  click('permissions.save');
+  await waitFor(() => expect(getPilotDeckSettings().askTools).toEqual(['read_file:/work/demo/*']));
+});
+
+it('keeps custom tool names distinct from aliases normalized by the server', async () => {
+  permissions.disallowedTools = ['bash'];
+  await open();
+  click('permissions.newRule');
+  select('permissions.operation', 'custom');
+  select('permissions.policy', 'allowedTools');
+  const field = screen.getByLabelText('permissions.toolName');
+  fireEvent.change(field, { target: { value: 'Bash' } });
+  expect(screen.getByText('permissions.errors.invalidTool')).toBeTruthy();
+  click('permissions.save');
+  expect(writes()).toEqual([]);
+  fireEvent.change(field, { target: { value: 'mcp__reports__search' } });
+  click('permissions.save');
+  await screen.findByText('mcp__reports__search');
+  expect(permissions.allowedTools).toEqual(['mcp__reports__search']);
+  expect(permissions.disallowedTools).toEqual(['bash']);
+});
+
+it('warns about unsupported legacy scopes and offers removal without widening the grant', async () => {
+  permissions.askTools = ['web_fetch:example.invalid'];
+  await open();
+  click(/permissions.groups.configured/);
+  expect(screen.getByText('permissions.errors.unsupported')).toBeTruthy();
+  const name = 'web_fetch:example.invalid';
+  const control = screen.getByRole('combobox', { name }) as HTMLSelectElement;
+  expect(Array.from(control.options, option => option.value)).toEqual(['default', 'askTools']);
+  select(name, 'default');
+  await screen.findByText('permissions.empty');
+  expect(permissions.askTools).toEqual([]);
+});
+
+it('reloads remote changes from the server and rejects stale drafts', async () => {
+  permissions.askTools = ['bash:git status:*'];
+  await open();
+  fireEvent.change(screen.getByLabelText('permissions.search'), { target: { value: 'permissions.presets.status' } });
+  click('bash:git status:*');
+  permissions.askTools = [];
+  permissions.disallowedTools = ['bash:git status:*'];
+  fireEvent(window, new StorageEvent('storage', { key: 'pilotdeck-settings' }));
+  await screen.findByText('permissions.invalid');
+  click('permissions.save');
+  expect(writes()).toEqual([]);
 });

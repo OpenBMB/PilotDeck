@@ -41,6 +41,8 @@ export type ModelRuntimeOptions = {
   signal?: AbortSignal;
   streamTimeoutMs?: number;
   retryBudget?: StreamRetryBudget;
+  /** Per-call limit for short auxiliary completions. */
+  requestMaxRetries?: number;
   /** Let Auto try a compatible alternate before replaying a pre-output failure. */
   preferFallbackBeforeOutput?: (error: CanonicalModelError) => boolean;
   onRetryProgress?: (progress: ModelStreamRetryProgress) => void;
@@ -85,7 +87,7 @@ export async function complete(
   options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const nonStreamingRequest = { ...request, stream: false };
   const { provider } = validateModelRequest(nonStreamingRequest, config);
-  const maxRetries = provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
+  const maxRetries = options.requestMaxRetries ?? provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
     try {

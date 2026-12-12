@@ -1,166 +1,164 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ShieldCheck } from "lucide-react";
-import { useTranslation } from "react-i18next";
-import { usePilotDeckConfig } from "../../../../hooks/usePilotDeckConfig";
+import { useEffect, useRef, useState } from 'react';
+import { Bot, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { usePilotDeckConfig } from '../../../../hooks/usePilotDeckConfig';
+import type { PilotDeckSettings } from '../../../chat/types/types';
 import {
-  PILOTDECK_SETTINGS_KEY,
-  fetchPilotDeckPermissionSettings,
-  getPilotDeckSettings,
-  safeLocalStorage,
-} from "../../../chat/utils/chatStorage";
-import { ConfigSaveError } from "../../shared/view";
-import { QUICK_ADD_TOOLS, QUICK_BLOCK_TOOLS } from "./utils/constants";
-import { addUnique, persistPermissionSettings, removeValue } from "./utils/permissions";
-import { readTelemetryEnabled, setTelemetryEnabled } from "./utils/telemetry";
-import PermissionRulesSection from "./components/PermissionRulesSection";
-import TelemetrySection from "./components/TelemetrySection";
-import { showSettingsSuccess } from "../../shared/SettingsSuccessToast";
+  PILOTDECK_SETTINGS_KEY, fetchPilotDeckPermissionSettings,
+  safeLocalStorage, savePilotDeckPermissionSettings,
+} from '../../../chat/utils/chatStorage';
+import { globalPermissionModeStore } from '../../../chat/utils/globalPermissionMode';
+import { ConfigSaveError } from '../../shared/view';
+import { GeneralSelectControl, GeneralSettingRow, GeneralSettingsIcon } from '../../shared/view/GeneralSettingsPrimitives';
+import { showSettingsSuccess } from '../../shared/SettingsSuccessToast';
+import { configToYamlString, safeParseYaml } from '../modelPool/utils/configYaml';
+import { readTelemetryEnabled, setTelemetryEnabled } from './utils/telemetry';
+import PermissionRulesSection from './components/PermissionRulesSection';
+import TelemetrySection from './components/TelemetrySection';
+import './privacy.css';
 
-type PrivacySectionsProps = {
-  title: string;
-};
-
-export default function PrivacySections({ title }: PrivacySectionsProps) {
-  const { t } = useTranslation("settings");
-  const { raw, commitRaw, loading, error } = usePilotDeckConfig();
-  const [allowedTools, setAllowedTools] = useState<string[]>([]);
-  const [askTools, setAskTools] = useState<string[]>([]);
-  const [newAllowed, setNewAllowed] = useState("");
-  const [newApproval, setNewApproval] = useState("");
-  const telemetryEnabled = useMemo(() => readTelemetryEnabled(raw), [raw]);
-
-  const reload = useCallback(() => {
-    const settings = getPilotDeckSettings();
-    setAllowedTools(settings.allowedTools);
-    setAskTools(settings.askTools);
-  }, []);
+export default function PrivacySections({ title }: { title: string }) {
+  const { t } = useTranslation('settings');
+  const { raw, commitRaw, loading, saving: savingConfig, error } = usePilotDeckConfig();
+  const [settings, setSettings] = useState<PilotDeckSettings | null>(null);
+  const [loadState, setLoadState] = useState<'loading' | 'failed' | 'ready'>('loading');
+  const writing = useRef(false);
+  const [attempt, setAttempt] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [confirmFull, setConfirmFull] = useState(false);
 
   useEffect(() => {
-    reload();
-    fetchPilotDeckPermissionSettings()
-      .then((settings) => {
-        safeLocalStorage.setItem(PILOTDECK_SETTINGS_KEY, JSON.stringify(settings));
-        setAllowedTools(settings.allowedTools);
-        setAskTools(settings.askTools);
-      })
-      .catch((error) => {
-        console.error("Failed to load permission settings from backend:", error);
-      });
-
+    let revision = 0;
+    const refresh = () => {
+      // Cache events are hints only. Our own writes already receive the server response.
+      if (writing.current) return;
+      const request = ++revision;
+      setLoadState('loading');
+      setConfirmFull(false);
+      fetchPilotDeckPermissionSettings().then(next => {
+        if (request !== revision) return;
+        safeLocalStorage.setItem(PILOTDECK_SETTINGS_KEY, JSON.stringify(next));
+        setSettings(next);
+        setLoadState('ready');
+      }).catch(() => { if (request === revision) setLoadState('failed'); });
+    };
+    refresh();
     const onStorage = (event: StorageEvent) => {
-      if (event.key === PILOTDECK_SETTINGS_KEY) reload();
+      if (event.key === PILOTDECK_SETTINGS_KEY) refresh();
     };
-    const onCustom = () => reload();
-    window.addEventListener("storage", onStorage);
-    window.addEventListener("pilotdeck-settings-changed", onCustom);
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('pilotdeck-settings-changed', refresh);
     return () => {
-      window.removeEventListener("storage", onStorage);
-      window.removeEventListener("pilotdeck-settings-changed", onCustom);
+      revision++;
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('pilotdeck-settings-changed', refresh);
     };
-  }, [reload]);
+  }, [attempt]);
 
-  const handleAddAllowed = (value: string) => {
-    const next = addUnique(allowedTools, value);
-    if (next === allowedTools) return;
-    const tool = value.trim();
-    const settings = getPilotDeckSettings();
-    const nextAsk = removeValue(askTools, tool);
-    const nextDisallowed = removeValue(settings.disallowedTools, tool);
-    setAllowedTools(next);
-    setAskTools(nextAsk);
-    persistPermissionSettings({
-      allowedTools: next,
-      askTools: nextAsk,
-      disallowedTools: nextDisallowed,
-    });
-    setNewAllowed("");
-    showSettingsSuccess(t("permissions.feedback.allowedAdded", { tool }));
+  const save = async (operation: () => Promise<unknown>) => {
+    if (writing.current || loadState !== 'ready') return false;
+    writing.current = true;
+    setSaving(true);
+    setSaveFailed(false);
+    try {
+      await operation();
+      showSettingsSuccess();
+      return true;
+    } catch {
+      setSaveFailed(true);
+      return false;
+    } finally {
+      writing.current = false;
+      setSaving(false);
+    }
   };
 
-  const handleRemoveAllowed = (value: string) => {
-    const next = removeValue(allowedTools, value);
-    setAllowedTools(next);
-    persistPermissionSettings({ allowedTools: next });
-    showSettingsSuccess(t("permissions.feedback.allowedRemoved", { tool: value }));
-  };
+  const changeMode = (mode: NonNullable<PilotDeckSettings['mode']>) => save(async () => {
+    await globalPermissionModeStore.select(mode);
+    if (globalPermissionModeStore.getSnapshot().mode !== mode) throw new Error('Access mode was not applied.');
+    setSettings(current => current && { ...current, mode, skipPermissions: mode === 'bypassPermissions' });
+    setConfirmFull(false);
+  });
 
-  const handleAddApproval = (value: string) => {
-    const next = addUnique(askTools, value);
-    if (next === askTools) return;
-    const tool = value.trim();
-    const settings = getPilotDeckSettings();
-    const nextAllowed = removeValue(allowedTools, tool);
-    const nextDisallowed = removeValue(settings.disallowedTools, tool);
-    setAskTools(next);
-    setAllowedTools(nextAllowed);
-    persistPermissionSettings({
-      askTools: next,
-      allowedTools: nextAllowed,
-      disallowedTools: nextDisallowed,
-    });
-    setNewApproval("");
-    showSettingsSuccess(t("permissions.feedback.approvalAdded", { tool }));
-  };
-
-  const handleRemoveApproval = (value: string) => {
-    const next = removeValue(askTools, value);
-    setAskTools(next);
-    persistPermissionSettings({ askTools: next });
-    showSettingsSuccess(t("permissions.feedback.approvalRemoved", { tool: value }));
-  };
-
-  const handleTelemetryToggle = useCallback(
-    (value: boolean) => {
-      const nextRaw = setTelemetryEnabled(raw, value);
-      if (!nextRaw) return;
-      void commitRaw(nextRaw);
-    },
-    [commitRaw, raw],
-  );
-
+  const full = settings?.skipPermissions;
+  const review = settings?.mode === 'autoReview';
+  const config = review ? safeParseYaml(raw) : null;
+  const selected = config?.approval === undefined ? 'inherit'
+    : typeof config.approval?.model === 'string' ? config.approval.model.trim() : '';
+  const models = Object.entries(config?.model?.providers ?? {}).flatMap(([provider, value]) =>
+    Object.keys(value?.models ?? {}).map(id => provider + '/' + id));
+  const missing = selected !== 'inherit' && !models.includes(selected);
   return (
     <div className="security-page-content">
       <span className="sr-only">{title}</span>
-      <ConfigSaveError error={error} />
-      <section className="security-section" aria-labelledby="security-permissions-title">
-        <div className="security-card security-permissions-card">
-          <header className="security-card-header">
-            <span className="security-card-header-icon" aria-hidden="true">
-              <ShieldCheck size={19} />
-            </span>
-            <div>
-              <h2 id="security-permissions-title">{t("permissions.controlTitle")}</h2>
-              <p>{t("permissions.controlDescription")}</p>
-            </div>
-          </header>
-          <div className="security-permission-grid">
-            <PermissionRulesSection
-              mode="allowed"
-              tools={allowedTools}
-              newValue={newAllowed}
-              onNewValueChange={setNewAllowed}
-              onAdd={handleAddAllowed}
-              onRemove={handleRemoveAllowed}
-              quickTools={QUICK_ADD_TOOLS}
-            />
-            <PermissionRulesSection
-              mode="approval"
-              tools={askTools}
-              newValue={newApproval}
-              onNewValueChange={setNewApproval}
-              onAdd={handleAddApproval}
-              onRemove={handleRemoveApproval}
-              quickTools={QUICK_BLOCK_TOOLS}
-            />
+      <section className="security-card general-card" aria-label={t('permissions.mode')}>
+        {settings && loadState !== 'failed' ? (
+          <>
+            <GeneralSettingRow
+              icon={<GeneralSettingsIcon icon={full ? ShieldAlert : ShieldCheck} />}
+              title={t('permissions.mode')} htmlFor="security-global-mode"
+              detail={t(full ? 'permissions.fullHint' : review ? 'permissions.reviewHint' : 'permissions.defaultHint')}
+            >
+              <GeneralSelectControl compact id="security-global-mode" value={full ? 'full' : review ? 'autoReview' : 'default'}
+                disabled={saving || loadState !== 'ready'} options={[
+                  { value: 'default', label: t('permissions.defaultMode') },
+                  { value: 'autoReview', label: t('permissions.autoReview') },
+                  { value: 'full', label: t('permissions.fullMode') },
+                ]}
+                onChange={value => value === 'full' ? setConfirmFull(true) : void changeMode(value === 'autoReview' ? 'autoReview' : 'default')}
+              />
+            </GeneralSettingRow>
+            {review && (
+              <div data-model-reference="approval.model" tabIndex={-1}>
+                <GeneralSettingRow icon={<GeneralSettingsIcon icon={Bot} />}
+                  title={t('permissions.approvalModel')} htmlFor="security-approval-model"
+                  detail={t(missing ? 'permissions.missingModel' : 'permissions.modelHint')}>
+                  <GeneralSelectControl id="security-approval-model" value={selected}
+                    disabled={!config || loading || savingConfig || saving || confirmFull || loadState !== 'ready'}
+                    options={[
+                      { value: 'inherit', label: t('permissions.inherit') },
+                      ...(missing ? [{ value: selected, label: selected || t('permissions.unavailable') }] : []),
+                      ...models.map(value => ({ value, label: value })),
+                    ]}
+                    onChange={model => {
+                      if (config && (model === 'inherit' || models.includes(model))) {
+                        void commitRaw(configToYamlString({ ...config, approval: { ...config.approval, model } }));
+                      }
+                    }}
+                  />
+                </GeneralSettingRow>
+              </div>
+            )}
+            {confirmFull && (
+              <div className="security-confirm" role="alert">
+                <span>{t('permissions.confirmFull')}</span>
+                <button className="button compact secondary" type="button" disabled={saving}
+                  onClick={() => setConfirmFull(false)}>{t('settingsPage.actions.cancel')}</button>
+                <button className="button compact destructive-outline" type="button" disabled={saving}
+                  onClick={() => void changeMode('bypassPermissions')}>{t('permissions.enableFull')}</button>
+              </div>
+            )}
+          </>
+        ) : loadState === 'failed' ? (
+          <div className="security-confirm" role="alert">
+            <span>{t('permissions.loadError')}</span>
+            <button className="button compact secondary" type="button"
+              onClick={() => setAttempt(n => n + 1)}>{t('permissions.retry')}</button>
           </div>
-        </div>
+        ) : <div className="security-empty" role="status">{t('permissions.loading')}</div>}
       </section>
-
-      <TelemetrySection
-        enabled={telemetryEnabled}
-        loading={loading}
-        onToggle={handleTelemetryToggle}
-      />
+      {saveFailed && <ConfigSaveError error={t('permissions.saveError')} />}
+      {settings && !full && (
+        <PermissionRulesSection rules={settings} busy={saving || confirmFull || loadState !== 'ready'}
+          onSave={rules => save(async () => { setSettings(await savePilotDeckPermissionSettings(rules)); })}
+        />
+      )}
+      <ConfigSaveError error={error} />
+      <TelemetrySection enabled={readTelemetryEnabled(raw)} loading={loading || savingConfig} onToggle={value => {
+        const nextRaw = setTelemetryEnabled(raw, value);
+        if (nextRaw) void commitRaw(nextRaw);
+      }} />
     </div>
   );
 }

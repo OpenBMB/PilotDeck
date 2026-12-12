@@ -68,7 +68,7 @@ export type GatewayChannelKey =
   | "api_server" | "webhook"
   | (string & {});
 
-export type GatewayMode = "default" | "plan" | "bypassPermissions";
+export type GatewayMode = "default" | "autoReview" | "plan" | "bypassPermissions";
 
 export type ChannelAttachment = {
   type: "file" | "image" | "text" | "unknown";
@@ -208,6 +208,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
   | { type: "tool_call_started"; toolCallId: string; name: string; argsPreview?: string }
   | {
       type: "tool_call_finished";
+      autoApproved?: boolean;
       toolCallId: string;
       ok: boolean;
       resultPreview?: string;
@@ -241,7 +242,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
       data?: Record<string, unknown>;
     }
   | { type: "tool_result_detail_available"; toolCallId: string; resultPath?: string; fullText?: string }
-  | { type: "permission_request"; requestId: string; toolName: string; payload: unknown }
+  | { type: "permission_request"; requestId: string; toolName: string; payload: unknown; reviewReason?: string }
   /**
    * B1 elicitation request: a tool (`ask_user_question`) wants the host
    * channel to render a multiple-choice dialog. The host MUST eventually

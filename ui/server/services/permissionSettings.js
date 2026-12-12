@@ -1,53 +1,34 @@
 import fs from 'fs';
 import path from 'path';
 import { resolvePilotHome } from '../utils/pilotPaths.js';
+import { normalizePermissionEntry } from '../../shared/permissionEntries.js';
+
+export { normalizePermissionEntry };
 
 const DEFAULT_SETTINGS = {
-  version: 1,
+  version: 2,
+  mode: 'default',
   allowedTools: [],
   askTools: [],
   disallowedTools: [],
   skipPermissions: false,
 };
 
-const TOOL_NAME_ALIASES = new Map([
-  ['Read', 'read_file'],
-  ['Write', 'write_file'],
-  ['Edit', 'edit_file'],
-  ['NotebookEdit', 'edit_notebook'],
-  ['MultiEdit', 'edit_file'],
-  ['Glob', 'glob'],
-  ['Grep', 'grep'],
-  ['Bash', 'bash'],
-  ['Task', 'agent'],
-  ['TodoWrite', 'todo_write'],
-  ['WebFetch', 'web_fetch'],
-  ['WebSearch', 'web_search'],
-]);
-
 export function getPermissionSettingsPath(env = process.env) {
   return path.join(resolvePilotHome(env), 'permissions.json');
 }
 
-export function normalizePermissionEntry(entry) {
-  const trimmed = typeof entry === 'string' ? entry.trim() : '';
-  if (!trimmed) return '';
-  const bashMatch = /^Bash\((.*)\)$/.exec(trimmed);
-  if (bashMatch) {
-    const pattern = bashMatch[1]?.trim();
-    return pattern ? `bash:${pattern}` : 'bash';
-  }
-  return TOOL_NAME_ALIASES.get(trimmed) || trimmed;
-}
-
 export function normalizePermissionSettings(value) {
   const obj = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const mode = obj.mode === 'autoReview' || obj.mode === 'bypassPermissions' ? obj.mode
+    : obj.mode === undefined && obj.skipPermissions === true ? 'bypassPermissions' : 'default';
   return {
-    version: 1,
+    version: 2,
+    mode,
     allowedTools: normalizeStringArray(obj.allowedTools),
     askTools: normalizeStringArray(obj.askTools),
     disallowedTools: normalizeStringArray(obj.disallowedTools),
-    skipPermissions: Boolean(obj.skipPermissions),
+    skipPermissions: mode === 'bypassPermissions',
     lastUpdated: typeof obj.lastUpdated === 'string' ? obj.lastUpdated : undefined,
   };
 }
@@ -66,6 +47,9 @@ export function writePermissionSettings(updates, env = process.env) {
   const next = normalizePermissionSettings({
     ...current,
     ...(updates || {}),
+    ...(updates?.mode === undefined && typeof updates?.skipPermissions === 'boolean'
+      ? { mode: updates.skipPermissions ? 'bypassPermissions' : 'default' }
+      : {}),
     lastUpdated: new Date().toISOString(),
   });
   const filePath = getPermissionSettingsPath(env);

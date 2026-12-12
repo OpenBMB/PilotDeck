@@ -182,6 +182,7 @@ function convertSingleMessage(
             isError: Boolean(tr.isError),
             toolUseResult: tr.toolUseResult,
             errorCode: (tr as any).errorCode,
+            ...('autoApproved' in tr && tr.autoApproved === true ? { autoApproved: true } : {}),
             resultPath: (tr as any).resultPath,
             ...(toolResultImages && toolResultImages.length > 0 ? { images: toolResultImages } : {}),
             ...((tr as any).planFilePath ? {

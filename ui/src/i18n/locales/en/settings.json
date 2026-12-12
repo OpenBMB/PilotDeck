@@ -225,7 +225,7 @@
       "mcpServers": "Connect local tools and remote services so agents can safely use external capabilities and context.",
       "officePreview": "Choose how Office documents are previewed. PDFs always open in the built-in viewer.",
       "computerUse": "Let PilotDeck view your screen and operate local applications.",
-      "privacy": "Manage tool rules and anonymous usage data. The chat composer controls global access permissions.",
+      "privacy": "Manage permissions across projects. Choose when to allow, confirm, or block an action.",
       "advanced": "Manage application retry, service, and environment variable settings.",
       "about": "View the current version and check for updates.",
       "aboutWeb": "View the current version and GitHub Releases."
@@ -704,107 +704,130 @@
     "error": "Error: {{error}}"
   },
   "permissions": {
-    "title": "Permission Settings",
-    "controlTitle": "Permission Control",
-    "controlDescription": "Choose the global access mode in the chat composer. These tool rules are retained in Full Access mode, which skips confirmation.",
-    "quickAdd": "Quick add",
-    "quickAddComplete": "All common rules have been added",
-    "description": "Manage which tools the assistant can run without asking. Grants from the chat \"Add permission\" button land here too.",
-    "export": "Export",
-    "import": "Import",
-    "importExportHint": "Share or back up your tool permissions as JSON.",
-    "exportSuccess": "Exported {{allowed}} allowed and {{blocked}} blocked tools.",
-    "exportError": "Failed to export permissions.",
-    "importReadError": "Could not read the selected file.",
-    "importInvalid": "Not a valid permissions export. Expected JSON with allowedTools / disallowedTools.",
-    "importConfirmBody": "Merge {{allowed}} allowed and {{blocked}} blocked tools into your existing permissions?",
-    "importSuccess": "Imported. Added {{addedAllowed}} allowed and {{addedBlocked}} blocked tools.",
-    "skipPermissions": {
-      "title": "Skip permission prompts",
-      "description": "Run tool calls without asking for confirmation. This maps to bypassPermissions and should only be used in trusted workspaces.",
-      "warning": "Permission prompts are currently bypassed. Allowed and blocked rules below are still saved, but this global mode lets the agent run without asking."
+    "mode": "Global access",
+    "defaultMode": "Ask for approval",
+    "fullMode": "Full access",
+    "defaultHint": "Synced with the chat composer. Tools use their own defaults unless a rule applies.",
+    "fullHint": "Skips personal rules and approvals for all projects. Saved rules resume when you switch modes.",
+    "confirmFull": "This skips personal rules, even blocked actions, across all projects. Commands and file changes can run without confirmation.",
+    "enableFull": "Enable full access",
+    "loadError": "Could not load your permissions.",
+    "retry": "Reload",
+    "loading": "Loading permissions…",
+    "saveError": "Could not save the permission change. Please try again.",
+    "rules": "Tool rules",
+    "editRule": "Edit rule",
+    "newRule": "Add rule",
+    "categories": "Tool categories",
+    "search": "Search tools or rules",
+    "clear": "Clear search",
+    "choose": "Permission for {{name}}",
+    "edit": "Edit {{entry}}",
+    "empty": "No custom rules yet. Choose a permission in Common or add a rule.",
+    "noResults": "No matching tools or rules",
+    "operation": "Action",
+    "toolName": "Tool name",
+    "match": "Match",
+    "policy": "Permission",
+    "command": "Command",
+    "path": "Path",
+    "preview": "Rule preview",
+    "save": "Save rule",
+    "dataPrivacy": "Data and privacy",
+    "groups": {
+      "common": "Common",
+      "files": "Files",
+      "commands": "Commands",
+      "network": "Web",
+      "other": "More",
+      "configured": "Configured"
     },
-    "allowedTools": {
-      "title": "Automatically allow",
-      "description": "Tools that are automatically allowed without prompting for permission",
-      "placeholder": "Enter a tool rule",
-      "quickAdd": "Quick add common tools:",
-      "empty": "No tool rules yet"
+    "decision": {
+      "default": "Use default",
+      "allowedTools": "Allow",
+      "askTools": "Ask first",
+      "disallowedTools": "Block"
     },
-    "approvalTools": {
-      "title": "Confirm before running",
-      "description": "Always ask before using these tools",
-      "placeholder": "Enter a tool rule",
-      "empty": "No tool rules yet"
+    "tools": {
+      "write_file": "Write files",
+      "edit_file": "Edit files",
+      "read_file": "Read files",
+      "send_attachment": "Send attachments",
+      "glob": "Find files",
+      "grep": "Search file contents",
+      "web_search": "Search the web",
+      "web_fetch": "Fetch web pages",
+      "bash": "Run commands",
+      "terminal": "Interactive terminal",
+      "execute_code": "Run code",
+      "agent": "Delegate to a subagent",
+      "task_create": "Create background tasks",
+      "custom": "Other tool / MCP"
     },
-    "blockedTools": {
-      "title": "Blocked Tools",
-      "description": "Tools that are automatically blocked without prompting for permission",
-      "placeholder": "e.g., \"Bash(rm:*)\"",
-      "empty": "No blocked tools configured"
+    "details": {
+      "read_file": "Open files with the file reader",
+      "write_file": "Create or overwrite entire files in the workspace",
+      "edit_file": "Change part of a workspace file",
+      "send_attachment": "Send a local file to the current conversation",
+      "web_search": "Send queries to the search provider",
+      "web_fetch": "Retrieve content from a URL",
+      "bash": "All shell commands",
+      "terminal": "Start a terminal and send input to running sessions",
+      "glob": "Find files by name or path",
+      "grep": "Look up text in files",
+      "agent": "Launch a subagent for a separate task",
+      "task_create": "Run tasks in the background",
+      "execute_code": "Run code in the Python environment"
     },
-    "allowedCommands": {
-      "title": "Allowed Shell Commands",
-      "description": "Shell commands that are automatically allowed without prompting",
-      "placeholder": "e.g., \"Shell(ls)\" or \"Shell(git status)\"",
-      "quickAdd": "Quick add common commands:",
-      "empty": "No allowed commands configured"
+    "scope": {
+      "tool": "Entire tool",
+      "workspace": "Workspace files",
+      "prefix": "Starts with",
+      "exact": "Specific command",
+      "pattern": "Wildcard pattern",
+      "folder": "Folder and subfolders",
+      "single": "Specific file"
     },
-    "blockedCommands": {
-      "title": "Blocked Shell Commands",
-      "description": "Shell commands that are automatically blocked",
-      "placeholder": "e.g., \"Shell(rm -rf)\" or \"Shell(sudo)\"",
-      "empty": "No blocked commands configured"
+    "errors": {
+      "invalidTool": "Enter a tool ID like mcp__example__search. Select built-in tools from the action list.",
+      "unsupported": "This tool ignores the scope and matches the entire tool. Choose Use default to remove this rule.",
+      "wildcard": "Choose wildcard matching to use *.",
+      "absolute": "Use an absolute path like /work/reports or C:\\work\\reports.",
+      "duplicate": "This rule already exists. Edit it in Configured."
     },
-    "toolExamples": {
-      "title": "Tool Pattern Examples:",
-      "bashGitLog": "- Allow all git log commands",
-      "bashGitDiff": "- Allow all git diff commands",
-      "write": "- Allow all Write tool usage",
-      "bashRm": "- Block all rm commands (dangerous)"
+    "help": {
+      "prefix": "Matches commands starting with this text, including arguments and other commands with the same prefix.",
+      "exact": "Matches this command without additional arguments.",
+      "pattern": "The * wildcard matches any text, including path separators.",
+      "folder": "Matches files inside this folder and all subfolders.",
+      "terminal": "Scoped allow rules cover startup commands only, not subsequent terminal input.",
+      "broad": "Matching actions can run without confirmation. Check the scope carefully.",
+      "single": "Only the exact file path is matched.",
+      "required": "Enter a value to preview the rule."
     },
-    "shellExamples": {
-      "title": "Shell Command Examples:",
-      "ls": "- Allow ls command",
-      "gitStatus": "- Allow git status",
-      "npmInstall": "- Allow npm install",
-      "rmRf": "- Block recursive delete"
-    },
-    "codex": {
-      "permissionMode": "Permission Mode",
-      "description": "Controls how Codex handles file modifications and command execution",
-      "modes": {
-        "default": {
-          "title": "Default",
-          "description": "Only trusted commands (ls, cat, grep, git status, etc.) run automatically. Other commands are skipped. Can write to workspace."
-        },
-        "bypassPermissions": {
-          "title": "Bypass Permissions",
-          "description": "Full system access with no restrictions. All commands run automatically with full disk and network access. Use with caution."
-        }
-      },
-      "technicalDetails": "Technical details",
-      "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=untrusted. Trusted commands: cat, cd, grep, head, ls, pwd, tail, git status/log/diff/show, find (without -exec), etc.",
-        "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never. Full system access, use only in trusted environments.",
-        "overrideNote": "You can override this per-session using the mode button in the chat interface."
-      }
-    },
-    "actions": {
-      "add": "Add",
-      "remove": "Remove",
-      "removeTool": "Remove {{tool}}"
-    },
-    "feedback": {
-      "allowedAdded": "\"{{tool}}\" will now run automatically",
-      "allowedRemoved": "\"{{tool}}\" was removed from automatic approval",
-      "approvalAdded": "\"{{tool}}\" now requires confirmation",
-      "approvalRemoved": "\"{{tool}}\" no longer has an explicit confirmation rule"
+    "priority": "Personal rules apply in order of priority. Block takes precedence over Ask first, then Allow. Choose Use default to remove a rule.",
+    "customTitle": "Other tool",
+    "invalid": "This rule has changed. Reopen the editor before saving.",
+    "presets": {
+      "status": "Check Git status",
+      "diff": "View Git changes",
+      "log": "View Git history",
+      "remove": "Remove files or directories",
+      "sudo": "Run as another user",
+      "removeItem": "Remove items in PowerShell",
+      "del": "Delete files recursively"
     },
     "telemetry": {
       "title": "Anonymous usage data",
       "description": "Send anonymous feature usage and performance data to help improve PilotDeck. Conversations, file contents, and credentials are never included."
-    }
+    },
+    "autoReview": "Review for me",
+    "reviewHint": "Rules come first. The model reviews eligible prompts. Risky, uncertain and explicitly confirmed actions still require you.",
+    "approvalModel": "Review model",
+    "inherit": "Follow the chat model",
+    "modelHint": "The reviewer receives your current request and an action summary. Choosing a different provider shares this data with them.",
+    "missingModel": "This model is unavailable. You will be asked until you choose another model.",
+    "unavailable": "Model unavailable"
   },
   "mcpServers": {
     "title": "MCP Servers",

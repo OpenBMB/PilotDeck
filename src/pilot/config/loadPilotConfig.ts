@@ -135,12 +135,18 @@ export function loadPilotConfig(options: PilotConfigLoadOptions = {}): PilotConf
   const proxy = parseProxyConfig(rawConfig, diagnostics);
   throwConfigErrorIfFatal(diagnostics);
 
+  // An invalid explicit reference must never silently switch to a different provider.
+  const approval = rawConfig.approval === undefined ? undefined : {
+    model: isRecord(rawConfig.approval) && typeof rawConfig.approval.model === "string"
+      ? rawConfig.approval.model.trim() : "",
+  };
   const redactedSnapshotConfig = redactConfig({
     runtime,
     agent,
     model,
     extension,
     memory,
+    ...(approval ? { approval } : {}),
     gateway,
     adapters,
     router,
@@ -163,6 +169,7 @@ export function loadPilotConfig(options: PilotConfigLoadOptions = {}): PilotConf
       model,
       extension,
       ...(memory ? { memory } : {}),
+      ...(approval ? { approval } : {}),
       ...(gateway ? { gateway } : {}),
       ...(adapters ? { adapters } : {}),
       ...(router ? { router } : {}),
@@ -311,6 +318,7 @@ function validateTopLevel(rawConfig: PilotRawConfig, diagnostics: PilotConfigDia
     "model",
     "extension",
     "memory",
+    "approval",
     "gateway",
     "adapters",
     "router",

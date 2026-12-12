@@ -1,144 +1,134 @@
-import { Check, CircleAlert, CircleCheck, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { useTranslation } from "react-i18next";
-import { isImeEnterEvent } from "../../../../../utils/ime";
+import { useState } from 'react';
+import { Blocks, Pencil, Plus, Search, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { GeneralSelectControl, GeneralSettingsIcon } from '../../../shared/view/GeneralSettingsPrimitives';
+import type { Decision, Rules } from '../types';
+import { commandPresets, commonTools, decisions, groups, isKnownTool, tools, type Group } from '../utils/constants';
+import { changeRule, configuredEntries, decisionFor, draftFor, isCommand, isFile } from '../utils/permissions';
+import RuleEditor from './RuleEditor';
 
-type PermissionRulesSectionProps = {
-  mode: "allowed" | "approval";
-  tools: string[];
-  newValue: string;
-  onNewValueChange: (value: string) => void;
-  onAdd: (value: string) => void;
-  onRemove: (value: string) => void;
-  quickTools: string[];
+type Props = {
+  rules: Rules;
+  busy: boolean;
+  onSave: (rules: Rules) => Promise<boolean>;
 };
 
-export default function PermissionRulesSection({
-  mode,
-  tools,
-  newValue,
-  onNewValueChange,
-  onAdd,
-  onRemove,
-  quickTools,
-}: PermissionRulesSectionProps) {
-  const { t } = useTranslation("settings");
-  const isAllowed = mode === "allowed";
-  const sectionKey = isAllowed ? "allowedTools" : "approvalTools";
-  const [adding, setAdding] = useState(false);
-  const inputRef = useRef<HTMLInputElement>(null);
-  const availableQuickTools = quickTools.filter((tool) => !tools.includes(tool));
-
-  useEffect(() => {
-    if (adding) inputRef.current?.focus();
-  }, [adding]);
-
-  const closeForm = () => {
-    setAdding(false);
-    onNewValueChange("");
+export default function PermissionRulesSection({ rules, busy, onSave }: Props) {
+  const { t } = useTranslation('settings');
+  const [group, setGroup] = useState<Group>('common');
+  const [query, setQuery] = useState('');
+  const [editor, setEditor] = useState<{ entry: string; decision: Decision; previous: Decision } | null>(null);
+  const configured = configuredEntries(rules);
+  const all = [...new Set([...Object.keys(tools), ...commandPresets.keys(), ...configured])];
+  const term = query.trim().toLocaleLowerCase();
+  const toolTitle = (name: string) => isKnownTool(name) ? t('permissions.tools.' + name) : name;
+  const entryTitle = (entry: string) => {
+    const preset = commandPresets.get(entry);
+    const name = entry.split(':')[0];
+    if (preset) return t('permissions.presets.' + preset);
+    return isKnownTool(name) ? toolTitle(name) : t('permissions.customTitle');
   };
+  const category = (entry: string) => {
+    const tool = entry.split(':')[0];
+    return isKnownTool(tool) ? tools[tool].group : 'other';
+  };
+  const entries = term ? all.filter(entry =>
+    [entry, entryTitle(entry), toolTitle(entry.split(':')[0])].some(text => text.toLocaleLowerCase().includes(term))
+  ) : group === 'configured' ? configured : group === 'common' ? commonTools : all.filter(entry => category(entry) === group);
+  const options = ['default', ...decisions].map(value => ({ value, label: t('permissions.decision.' + value) }));
 
-  const submit = () => {
-    if (!newValue.trim()) return;
-    onAdd(newValue);
-    setAdding(false);
+  const saveEditor = async (entry: string, decision: Decision) => {
+    if (await onSave(changeRule(rules, entry, decision, editor?.entry || entry))) {
+      setEditor(null);
+      setQuery('');
+      setGroup('configured');
+    }
   };
 
   return (
-    <section
-      className={`security-permission-column ${isAllowed ? "allowed" : "approval"}`}
-      aria-labelledby={`security-${sectionKey}-title`}
-    >
-      <header className="security-permission-heading">
-        <span className="security-permission-icon" aria-hidden="true">
-          {isAllowed ? <CircleCheck size={14} /> : <CircleAlert size={14} />}
-        </span>
-        <h3 id={`security-${sectionKey}-title`}>
-          {t(`permissions.${sectionKey}.title`)}
-        </h3>
-        <span className="security-permission-count">{tools.length}</span>
-      </header>
-
-      <div
-        className="security-tool-flow"
-        role="list"
-        aria-label={t(`permissions.${sectionKey}.title`)}
-      >
-        {tools.length === 0 && !adding ? (
-          <span className="security-tool-empty">{t(`permissions.${sectionKey}.empty`)}</span>
-        ) : null}
-        {tools.map((tool) => (
-          <span className="security-tool-tag" role="listitem" key={tool}>
-            <code title={tool}>{tool}</code>
-            <button
-              type="button"
-              onClick={() => onRemove(tool)}
-              aria-label={t("permissions.actions.removeTool", { tool })}
-            >
-              <X size={13} />
-            </button>
-          </span>
-        ))}
-        {adding ? (
-          <div className="security-add-form">
-            <input
-              ref={inputRef}
-              value={newValue}
-              onChange={(event) => onNewValueChange(event.target.value)}
-              placeholder={t(`permissions.${sectionKey}.placeholder`)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  if (isImeEnterEvent(event)) return;
-                  event.preventDefault();
-                  submit();
-                } else if (event.key === "Escape") {
-                  closeForm();
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="security-add-cancel"
-              onClick={closeForm}
-              aria-label={t("settingsPage.actions.cancel")}
-            >
-              <X size={14} />
-            </button>
-            <button
-              type="button"
-              className="security-add-confirm"
-              onClick={submit}
-              disabled={!newValue.trim()}
-              aria-label={t("permissions.actions.add")}
-            >
-              <Check size={14} />
-            </button>
-          </div>
-        ) : (
-          <button
-            className="security-add-button"
-            type="button"
-            onClick={() => setAdding(true)}
-          >
-            <Plus size={15} />
-            {t("permissions.actions.add")}
+    <section aria-labelledby="security-permissions-title">
+      <div className="security-heading">
+        <h2 id="security-permissions-title">
+          {t(!editor ? 'permissions.rules' : editor.entry ? 'permissions.editRule' : 'permissions.newRule')}
+        </h2>
+        {!editor && (
+          <button type="button" className="button primary compact" onClick={() => setEditor({ entry: '', decision: 'askTools', previous: 'default' })} disabled={busy}>
+            <Plus size={15} aria-hidden="true" />{t('permissions.newRule')}
           </button>
         )}
       </div>
-
-      <div className="security-quick-add">
-        <span>{t("permissions.quickAdd")}</span>
-        <div>
-          {availableQuickTools.length > 0 ? (
-            availableQuickTools.map((tool) => (
-              <button type="button" key={tool} onClick={() => onAdd(tool)}>
-                {tool}
-              </button>
-            ))
-          ) : (
-            <small>{t("permissions.quickAddComplete")}</small>
-          )}
-        </div>
+      <div className="security-card general-card" aria-busy={busy}>
+        {editor ? (
+          <RuleEditor original={editor.entry} configured={configured} busy={busy}
+            initialDecision={editor.decision} stale={editor.previous !== decisionFor(rules, editor.entry)}
+            onSave={saveEditor} onCancel={() => setEditor(null)} />
+        ) : (
+          <>
+            <div className="security-toolbar">
+              <div className="security-groups" role="group" aria-label={t('permissions.categories')}>
+                {groups.map(value => (
+                  <button type="button" key={value} aria-pressed={!term && group === value}
+                    onClick={() => { setGroup(value); setQuery(''); }}>
+                    {t('permissions.groups.' + value)}
+                    {value === 'configured' && <span>{configured.length}</span>}
+                  </button>
+                ))}
+              </div>
+              <label className="security-search">
+                <Search size={15} aria-hidden="true" />
+                <input className="general-input" value={query} placeholder={t('permissions.search')}
+                  aria-label={t('permissions.search')} onChange={event => setQuery(event.target.value)} />
+                {query && <button type="button" aria-label={t('permissions.clear')} onClick={() => setQuery('')}><X size={14} /></button>}
+              </label>
+            </div>
+            {entries.length === 0 && (
+              <div className="security-empty" role="status">{t(term ? 'permissions.noResults' : 'permissions.empty')}</div>
+            )}
+            <ul className="security-rows">
+              {entries.map(entry => {
+                const name = entry.split(':')[0];
+                const draft = draftFor(entry);
+                const decision = decisionFor(rules, entry);
+                const scoped = draft.scope !== 'tool';
+                const label = entryTitle(entry);
+                const unsupported = scoped && !isCommand(name) && !isFile(name);
+                const subtitle = isKnownTool(name) ? t('permissions.details.' + name) : entry;
+                const editable = !unsupported && (isCommand(name) || isFile(name) || !isKnownTool(name)) && decision !== 'default';
+                return (
+                  <li key={entry} className="security-row">
+                    <span className="security-operation-icon">
+                      <GeneralSettingsIcon icon={isKnownTool(name) ? tools[name].icon : Blocks} />
+                    </span>
+                    <div className="security-rule-name">
+                      <strong title={entry}>{label}</strong>
+                      {scoped ? <span>{t('permissions.scope.' + draft.scope)} · <code>{draft.target}</code></span> : <span>{subtitle}</span>}
+                      {decision !== 'default' && !scoped && subtitle !== entry && <code className="security-entry">{entry}</code>}
+                      {unsupported &&
+                        <span className="security-warning">{t('permissions.errors.unsupported')}</span>}
+                    </div>
+                    {editable && <button className="security-edit" type="button" aria-label={t('permissions.edit', { entry })}
+                      disabled={busy} onClick={() => setEditor({ entry, decision, previous: decision })}><Pencil size={15} /></button>}
+                    <div className="security-decision" data-policy={decision}>
+                      <GeneralSelectControl compact value={decision} disabled={busy}
+                        options={unsupported ? options.filter(o => o.value === 'default' || o.value === decision) : options}
+                        ariaLabel={t('permissions.choose', { name: scoped || !isKnownTool(name) ? entry : label })}
+                        onChange={value => {
+                          if (value === 'allowedTools' && (isCommand(name) || entry.includes('*') || name === 'execute_code')) {
+                            setEditor({ entry, decision: 'allowedTools', previous: decision });
+                            return;
+                          }
+                          void onSave(changeRule(rules, entry, value as Decision));
+                        }} />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            {!term && group === 'configured' && configured.length > 0 && (
+              <p className="security-priority">{t('permissions.priority')}</p>
+            )}
+          </>
+        )}
       </div>
     </section>
   );

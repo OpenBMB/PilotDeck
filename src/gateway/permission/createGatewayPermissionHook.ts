@@ -1,3 +1,4 @@
+import { approvalScope, type ApprovalReviewer } from "../../permission/review/ApprovalReviewer.js";
 import { randomUUID } from "node:crypto";
 import type { CallbackHookHandler } from "../../extension/hooks/execution/CallbackHookExecutor.js";
 import type { PilotDeckHookSyncOutput } from "../../extension/hooks/protocol/output.js";
@@ -29,6 +30,7 @@ export type CreateGatewayPermissionHookOptions = {
   permissionRules: PermissionRule[];
   /** Inject a deterministic UUID for tests. */
   uuid?: () => string;
+  reviewer?: ApprovalReviewer;
 };
 
 /**
@@ -71,6 +73,17 @@ export function createGatewayPermissionHook(
       : "input" in hookInput
         ? hookInput.input
         : {};
+    const scope = approvalScope.getStore();
+    if (scope && options.reviewer && scope.toolCallId === toolCallId && scope.request.toolName === toolName) {
+      const review = await options.reviewer(scope, signal);
+      scope.record = review;
+      signal?.throwIfAborted();
+      scope.signal?.throwIfAborted();
+      if (review.reason === "approved") {
+        // A review is strictly one-shot. Never create a session or personal grant.
+        return { type: "sync", specific: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } } satisfies PilotDeckHookSyncOutput;
+      }
+    }
     const requestId = options.uuid ? options.uuid() : randomUUID();
 
     const delivered = options.emit({
@@ -78,6 +91,7 @@ export function createGatewayPermissionHook(
       requestId,
       toolName,
       payload,
+      ...(scope?.record ? { reviewReason: scope.record.reason } : {}),
     });
 
     if (!delivered) {

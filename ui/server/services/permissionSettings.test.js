@@ -1,0 +1,40 @@
+import { afterEach, beforeEach, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { getPermissionSettingsPath, readPermissionSettings, writePermissionSettings } from './permissionSettings.js';
+import * as runtime from '../../../src/permission/settings.ts';
+
+let env;
+beforeEach(() => { env = { PILOT_HOME: mkdtempSync(join(tmpdir(), 'pd-pref-')) }; });
+afterEach(() => rmSync(env.PILOT_HOME, { recursive: true, force: true }));
+
+it.each([true, false])('migrates v1 skipPermissions=%s without opting into review', skipPermissions => {
+  writeFileSync(getPermissionSettingsPath(env), JSON.stringify({
+    version: 1, skipPermissions, allowedTools: ['Read'], askTools: ['Bash(rm:*)'],
+  }));
+  const expected = { mode: skipPermissions ? 'bypassPermissions' : 'default', skipPermissions,
+    allowedTools: ['read_file'], askTools: ['bash:rm:*'] };
+  expect(readPermissionSettings(env)).toMatchObject(expected);
+  expect(runtime.readPermissionSettings(env)).toMatchObject(expected);
+  writePermissionSettings({ disallowedTools: ['Write'] }, env);
+  expect(runtime.readPermissionSettings(env)).toMatchObject({ ...expected, version: 2, disallowedTools: ['write_file'] });
+});
+
+it('round trips the reviewer across UI and gateway and respects legacy explicit writes', () => {
+  writePermissionSettings({ mode: 'autoReview' }, env);
+  runtime.writePermissionSettings({ askTools: ['web_search'] }, env);
+  expect(readPermissionSettings(env)).toMatchObject({ mode: 'autoReview', skipPermissions: false, askTools: ['web_search'] });
+  writePermissionSettings({ allowedTools: ['read_file'] }, env);
+  expect(runtime.readPermissionSettings(env).mode).toBe('autoReview');
+  runtime.writePermissionSettings({ skipPermissions: true }, env);
+  expect(readPermissionSettings(env).mode).toBe('bypassPermissions');
+  writePermissionSettings({ skipPermissions: false }, env);
+  expect(runtime.readPermissionSettings(env)).toMatchObject({ mode: 'default', askTools: ['web_search'], allowedTools: ['read_file'] });
+});
+
+it('never turns malformed or unsupported modes into full access', () => {
+  writeFileSync(getPermissionSettingsPath(env), '{"mode":"unknown","skipPermissions":true}');
+  expect(runtime.readPermissionSettings(env).mode).toBe('default');
+  expect(readPermissionSettings(env).mode).toBe('default');
+});

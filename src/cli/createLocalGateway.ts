@@ -95,6 +95,7 @@ import type { PilotAgentModelSelection, PilotConfigSnapshot } from "../pilot/con
 import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ALLOWED_TOOLS, DEFAULT_TRIGGER_TIERS, type RouterConfig } from "../router/config/schema.js";
 import { createAgentProjectSessionStorage, listProjectSessions, readTranscript, replayTranscriptEntries, resumeAgentSession } from "../session/index.js";
 import { sanitizeSessionIdForPath } from "../session/storage/ProjectSessionStorage.js";
+import { createApprovalReviewer } from "../permission/review/ApprovalReviewer.js";
 import { createSessionTitleGenerator } from "../session/title/SessionTitleGenerator.js";
 import { readWebSessionMessages, readSubagentWebMessages } from "../web/server/readSessionMessages.js";
 import { forkWebSession } from "../web/server/forkSession.js";
@@ -411,6 +412,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     };
   };
   const gateway = new InProcessGateway(router, {
+    permissionEnv: env,
+    defaultPermissionMode: options.permissionMode,
     resolveRemoteWorkspace: key => remoteWorkspaceFor(key, pilotHome),
     activeBackgroundTaskCount: () => registry.activeBackgroundTaskCount(),
     funasrInstallCommand: getPilotDeckInstallCommand(),
@@ -1551,6 +1554,10 @@ class ProjectRuntimeRegistry {
         createGatewayPermissionHook({
           sessionKey: context.sessionKey,
           bus: gw.getPermissionBus(),
+          reviewer: remoteWorkspace ? undefined : createApprovalReviewer({
+            model: runtime.model,
+            modelRef: () => loadPilotConfig({ projectRoot: runtime.projectRoot, env: this.options.env }).config.approval?.model,
+          }),
           emit: (event) => gw.emitForSession(context.sessionKey, event),
           permissionRules: liveRuleSet.allow,
         }),

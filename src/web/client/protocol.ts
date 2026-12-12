@@ -15,6 +15,7 @@ export const PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB = "1.1";
 export type WebGatewayMode =
   | "default"
   | "plan"
+  | "autoReview"
   | "bypassPermissions";
 
 export type WebAgentRunMode =
@@ -62,6 +63,7 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
     }
   | {
       type: "tool_call_finished";
+      autoApproved?: boolean;
       toolCallId: string;
       ok: boolean;
       resultPreview?: string;
@@ -85,6 +87,7 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
   | { type: "tool_result_detail_available"; toolCallId: string; resultPath?: string; fullText?: string }
   | {
       type: "permission_request";
+      reviewReason?: string;
       requestId: string;
       toolName: string;
       payload: unknown;

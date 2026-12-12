@@ -865,7 +865,7 @@ export function uiFilesToAttachments(files) {
 
 function normalizePermissionMode(value) {
     if (value === undefined || value === null || value === '') return undefined;
-    if (value === 'default' || value === 'plan' || value === 'bypassPermissions') return value;
+    if (value === 'default' || value === 'autoReview' || value === 'plan' || value === 'bypassPermissions') return value;
     return undefined;
 }
 
@@ -881,6 +881,7 @@ export function resolvePermissionMode(options, readPersisted = readPermissionSet
     // override). Later preference changes must not alter an already submitted turn.
     if (explicit) return explicit;
     const persisted = readPersisted();
+    if (persisted.mode === 'autoReview') return 'autoReview';
     if (persisted.skipPermissions === true) {
         return 'bypassPermissions';
     }
@@ -1015,6 +1016,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     toolId: event.toolCallId,
                     content: limitToolResultPreview(event.resultPreview),
                     isError: !event.ok,
+                    ...(event.autoApproved ? { autoApproved: true } : {}),
                     // errorCode lets the UI distinguish permission denials
                     // (`permission_denied` / `permission_required`) from
                     // ordinary execution failures (`tool_execution_failed`,
@@ -1064,7 +1066,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     requestId: event.requestId,
                     toolName: event.toolName,
                     input: event.payload,
-                    context: { provider },
+                    context: { provider, ...(event.reviewReason ? { reviewReason: event.reviewReason } : {}) },
                 }),
             ];
         case 'elicitation_request':
