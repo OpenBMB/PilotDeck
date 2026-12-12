@@ -250,6 +250,13 @@ function prepareRuntimeTree(installEnv = process.env) {
     // node-pty ships no Linux prebuilds; do not rely on cached install side effects.
     runPnpm(["rebuild", "node-pty", "--ignore-workspace", "--config.node-linker=hoisted"],
       installRoot, withBundledPlaywrightEnv(installEnv));
+  } else if (process.platform === "darwin") {
+    // --ignore-workspace skips the root and UI postinstall hooks. Repair the
+    // staged dependency before copying and signing the app.
+    if (!existsSync(resolve(installRoot, "node_modules", "node-pty", "package.json"))) {
+      throw new Error("Missing node-pty in the desktop runtime install");
+    }
+    runRuntimeNode([resolve(repoRoot, "ui", "scripts", "fix-node-pty.js")], installRoot, withBundledNodeEnv(installEnv));
   }
   rmSync(runtimeRoot, { recursive: true, force: true });
   mkdirSync(dirname(runtimeRoot), { recursive: true });
@@ -601,7 +608,7 @@ function verifyRuntime(root, label = "runtime", runtimeArch = targetRuntimeArch)
   }
 
   verifyRuntimeNativeModule("better-sqlite3", label, runtimeArch);
-  if (process.platform === "linux") {
+  if (process.platform === "linux" || process.platform === "darwin") {
     const ptyCheck = spawnRuntimeNodeSync(
       [resolve(desktopRoot, "scripts", "verify-runtime-pty.cjs"), runtimeRoot],
       { cwd: runtimeRoot, encoding: "utf8", timeout: 15_000, env: withBundledNodeEnv() },
