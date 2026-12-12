@@ -2,6 +2,7 @@ import fs from 'fs';
 import fsPromises from 'fs/promises';
 import path from 'path';
 import {
+  configRevision,
   getPilotDeckConfigPath,
   readPilotDeckConfigFile,
   serializePilotDeckConfigResponse,
@@ -16,7 +17,7 @@ import { reloadPilotDeckConfig } from './pilotdeckConfigReloader.js';
 
 let watchers = [];
 let debounceTimer = null;
-let suppressCount = 0;
+let committedRevision = null;
 let lastSignature = '';
 let onEventHandler = null;
 let generation = 0;
@@ -25,28 +26,28 @@ let stopPolling = null;
 function signatureForFile(filePath) {
   try {
     const stat = fs.statSync(filePath);
-    return `${stat.size}:${stat.mtimeMs}`;
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
   } catch {
     return 'missing';
   }
 }
 
-export function suppressNextWatchEvent() {
-  suppressCount += 1;
-  setTimeout(() => {
-    suppressCount = Math.max(0, suppressCount - 1);
-  }, 1500);
+export function suppressNextWatchEvent(revision) {
+  // A local rename and an external edit can produce just one notification.
+  committedRevision = revision;
 }
 
 async function handleChange(configPath, owner) {
-  if (suppressCount > 0) return;
   const signature = signatureForFile(configPath);
   if (signature === lastSignature) return;
   lastSignature = signature;
+  const expected = committedRevision;
+  committedRevision = null;
 
   let record;
   try {
     record = readPilotDeckConfigFile();
+    if (expected && record.exists && configRevision(record.raw) === expected) return;
   } catch (error) {
     if (owner !== generation) return;
     onEventHandler?.({
@@ -140,9 +141,12 @@ function scheduleChange(configPath, owner) {
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
     void installWatchers(configPath, owner)
-      .then(() => { if (owner === generation) return handleChange(configPath, owner); })
       .catch((error) => {
         console.warn('[pilotdeck-config-watcher] failed to refresh watcher:', error?.message || error);
+      })
+      .then(() => { if (owner === generation) return handleChange(configPath, owner); })
+      .catch((error) => {
+        console.warn('[pilotdeck-config-watcher] failed to process change:', error?.message || error);
       });
   }, 250);
 }
@@ -210,6 +214,8 @@ export async function startPilotDeckConfigWatcher({ onEvent } = {}) {
 
 export function stopPilotDeckConfigWatcher() {
   generation++;
+  committedRevision = null;
+  onEventHandler = null;
   stopPolling?.();
   stopPolling = null;
   closeWatchers();

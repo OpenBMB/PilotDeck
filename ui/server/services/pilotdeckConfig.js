@@ -1033,7 +1033,7 @@ async function atomicWritePilotDeckYaml(raw, {
     // yielding back to the event loop, so a detected external save cannot be
     // overwritten by a queued local callback.
     fs.renameSync(tempPath, writePath);
-    onWriteCommitted?.();
+    onWriteCommitted?.(configRevision(raw));
     try {
       const dirHandle = await fsPromises.open(configDir, 'r');
       try { await dirHandle.sync(); } finally { await dirHandle.close(); }
