@@ -20,6 +20,7 @@ async function verify(scenario) {
     const utils = path.join(runtime, 'ui', 'server', 'utils');
     fs.mkdirSync(utils, { recursive: true });
     fs.mkdirSync(path.join(root, 'dist'));
+    fs.cpSync(path.join(desktop, 'companion'), path.join(root, 'companion'), { recursive: true });
     fs.mkdirSync(path.join(root, 'resources', 'icons'), { recursive: true });
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'pilotdeck-tray-test', version: '1.0.0', main: 'fixture.cjs' }));
     fs.writeFileSync(path.join(runtime, 'package.json'), '{"type":"module"}');

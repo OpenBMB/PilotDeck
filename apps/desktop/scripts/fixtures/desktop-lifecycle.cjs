@@ -88,10 +88,10 @@ if (process.argv.includes('--tray-second-instance')) {
         const latency = Date.now() - quitConfirmedAt;
         assert.ok(latency < 500, `quit acknowledgement took ${latency}ms`);
         assert.equal(menu.items[0].enabled, false);
-        assert.equal(menu.items[2].enabled, false);
-        assert.equal(menu.items[2].label, '正在退出…');
+        assert.equal(menu.getMenuItemById('quit').enabled, false);
+        assert.equal(menu.getMenuItemById('quit').label, '正在退出…');
         menu.items[0].click();
-        menu.items[2].click();
+        menu.getMenuItemById('quit').click();
         tray.emit('click');
         tray.emit('double-click');
         await new Promise(resolve => setTimeout(resolve, 1200));
@@ -162,7 +162,7 @@ if (process.argv.includes('--tray-second-instance')) {
     if (scenario === 'idle-quit') {
       await until(async () => (await window.webContents.executeJavaScript('window.pilotdeckDesktop.getRuntimeInfo()'))?.gateway?.state === 'ready', 'idle gateway is ready');
       completedAssertions = true;
-      menu.items[2].click();
+      menu.getMenuItemById('quit').click();
       await pause(200);
       assert.equal(dialogs.length, 0, 'idle quit never opens a confirmation');
       return;
@@ -216,7 +216,7 @@ if (process.argv.includes('--tray-second-instance')) {
     await until(() => fs.existsSync(process.env.PILOTDECK_TRAY_TEST_PID + '.gateway'), 'gateway started');
     if (scenario === 'manual') { completedAssertions = true; return; }
     if (scenario === 'slow-quit') {
-      menu.items[2].click();
+      menu.getMenuItemById('quit').click();
       await until(() => dialogs.length === 1, 'tray quit confirmation before slow cleanup');
       assert.equal(window.isVisible(), true);
       completedAssertions = true;
@@ -226,7 +226,7 @@ if (process.argv.includes('--tray-second-instance')) {
     }
     if (scenario === 'shutdown') {
       window.close();
-      menu.items[2].click();
+      menu.getMenuItemById('quit').click();
       await until(() => dialogs.length === 1, 'confirmation outstanding when shutdown begins');
       let prevented = false;
       completedAssertions = true;
@@ -274,9 +274,17 @@ if (process.argv.includes('--tray-second-instance')) {
       return;
     }
     assert.equal(menu.items[0].label, '打开主界面');
+    assert.equal(menu.getMenuItemById('pico').checked, false);
+    menu.getMenuItemById('pico').click();
+    await window.webContents.executeJavaScript("window.pilotdeckDesktop.publishCompanion({scope:'test',connected:true,tasks:[]})");
+    const pico = BrowserWindow.getAllWindows().find(item => item !== window);
+    await until(() => pico?.isVisible(), 'Pico opened through the tray');
 
     window.close();
     await until(() => !window.isVisible(), 'close hides the window');
+    assert.equal(pico.isVisible(), true);
+    menu.getMenuItemById('pico').click();
+    await until(() => pico.isDestroyed(), 'Pico disabled independently of the main window');
     assert.equal(window.isDestroyed(), false);
     assert.equal(alive(runtimePid), true);
     assert.equal((await fetch(url)).status, 200, 'runtime responds while window is hidden');
@@ -291,6 +299,9 @@ if (process.argv.includes('--tray-second-instance')) {
     await until(() => !window.isMinimized() && window.isVisible(), 'tray click restores minimized window');
 
     if (process.platform === 'darwin') {
+      // Cocoa can drop a full-screen request during the Dock restore animation.
+      await until(() => window.isFocused(), 'restored window has keyboard focus');
+      await pause(500);
       const entered = new Promise(resolve => window.once('enter-full-screen', resolve));
       window.setFullScreen(true);
       await entered;
@@ -323,8 +334,8 @@ if (process.argv.includes('--tray-second-instance')) {
     assert.equal(Number(fs.readFileSync(process.env.PILOTDECK_TRAY_TEST_PID, 'utf8')), runtimePid);
 
     window.close();
-    menu.items[2].click();
-    menu.items[2].click();
+    menu.getMenuItemById('quit').click();
+    menu.getMenuItemById('quit').click();
     await until(() => dialogs.length === 1, 'one quit dialog opens');
     assert.equal(window.isVisible(), true);
     assert.equal(dialogs[0].owner, window);

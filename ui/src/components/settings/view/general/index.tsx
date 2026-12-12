@@ -2,6 +2,7 @@ import ChatInputSection from "./ChatInputSection";
 import CodeEditorSection from "./CodeEditorSection";
 import GeneralSettingsSection from "./GeneralSettingsSection";
 import NotificationsSection from './NotificationsSection';
+import CompanionSection from './CompanionSection';
 import GeneralWorkspaceSection from './GeneralWorkspaceSection';
 
 type GeneralSectionsProps = {
@@ -15,6 +16,7 @@ export default function GeneralSections({ title: _title }: GeneralSectionsProps)
       <ChatInputSection />
       <GeneralWorkspaceSection />
       <NotificationsSection />
+      <CompanionSection />
       <CodeEditorSection />
     </div>
   );

@@ -4,6 +4,29 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionIndicatorStore, useSessionIndicators } from './useSessionIndicators';
 const completed = (id = 's1', runId = 'r1') => ({type:'session-activity',activity:{sessionId:id,processing:false,completedRunId:runId}});
 afterEach(() => {cleanup(); localStorage.clear(); vi.restoreAllMocks();});
+it('keeps per-tool changes out of workspace renders and clears progress on reconnect, deletion and completion', () => {
+  const store = createSessionIndicatorStore('progress', localStorage);
+  const update = (phase: string) => store.receive({ type: 'session-activity', activity: {
+    sessionId: 's1', processing: true, progress: { phase, startedAt: 10, updatedAt: 20 },
+  } });
+  update('reading');
+  const redraw = vi.fn(), refresh = vi.fn();
+  store.subscribe(redraw);
+  store.progressStore.subscribe(refresh);
+  update('editing');
+  expect(store.progressStore.getSnapshot().get('s1')?.phase).toBe('editing');
+  expect(redraw).not.toHaveBeenCalled();
+  expect(refresh).toHaveBeenCalledOnce();
+  store.receive({ type: 'session-activity-snapshot', activities: [] });
+  expect(store.progressStore.getSnapshot().size).toBe(0);
+  update('writing');
+  store.receive({ type: 'session-deleted', sessionId: 's1' });
+  expect(store.progressStore.getSnapshot().size).toBe(0);
+  update('analyzing');
+  store.receive(completed());
+  expect(store.progressStore.getSnapshot().size).toBe(0);
+  expect(localStorage.getItem('progress')).not.toContain('phase');
+});
 it('persists unread completions, deduplicates replays and restores running state from snapshots', () => {
   const store = createSessionIndicatorStore('test', localStorage);
   store.receive({type:'session-activity',activity:{sessionId:'s1',processing:true}});

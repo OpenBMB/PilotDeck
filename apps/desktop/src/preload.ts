@@ -5,6 +5,7 @@ import type { DesktopCommand, DesktopMenuState } from "./desktopCommands";
 import type { DesktopAppearance } from './appearance';
 import type { FilePickerRequest, FilePickerResult } from './filePicker';
 import type { NotificationPreferences, SystemNotification } from '../../../ui/shared/notifications';
+import type { CompanionActivity } from '../../../ui/shared/companion';
 
 installWindowChrome(process.platform, ipcRenderer);
 
@@ -20,6 +21,22 @@ type RuntimeStatus = {
 
 contextBridge.exposeInMainWorld("pilotdeckDesktop", {
   platform: process.platform,
+  companionEnabled: (value?: boolean) => ipcRenderer.invoke('pilotdeck:pico-preference', value),
+  onCompanionEnabled: (listener: (enabled: boolean) => void) => {
+    const receive = (_: IpcRendererEvent, enabled: boolean) => listener(enabled);
+    ipcRenderer.on('pilotdeck:pico-enabled', receive);
+    return () => ipcRenderer.off('pilotdeck:pico-enabled', receive);
+  },
+  publishCompanion: (activity: CompanionActivity | null) => ipcRenderer.invoke('pilotdeck:pico-activity', activity),
+  onCompanionSubmit: (submit: (text: string, scope: string) => boolean) => {
+    const receive = (_: IpcRendererEvent, id: string, text: string, scope: string) => {
+      let success = false;
+      try { success = submit(text, scope); }
+      finally { void ipcRenderer.invoke('pilotdeck:pico-result', id, success).catch(() => {}); }
+    };
+    ipcRenderer.on('pilotdeck:pico-submit', receive);
+    return () => ipcRenderer.off('pilotdeck:pico-submit', receive);
+  },
   reconcileSystemNotifications: (value: { scope: string; ids: string[] }) => ipcRenderer.invoke('pilotdeck:notification-reconcile', value),
   dismissSystemNotification: (value: { scope: string; id: string }) => ipcRenderer.invoke('pilotdeck:notification-dismiss', value),
   onSystemNotificationDismiss: (callback: (value: { scope: string; id: string }) => void) => {

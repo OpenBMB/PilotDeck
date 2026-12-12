@@ -41,6 +41,8 @@ try {
     { name: 'demo', displayName: 'Desktop design review', kind: 'workspace', fullPath: '/fixture/demo', sessions: [{ id: 'chrome-review', title: 'Native title review', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }], capabilities: { files: true } },
   ];
   let completedOnboarding = true;
+  let chatSocket;
+  const commands = [];
   const missing = new Set();
   const searchRequests = [];
   await page.route('**/api/**', async route => {
@@ -60,6 +62,7 @@ try {
     else if (url.pathname.includes('onboarding-status')) body = { hasCompletedOnboarding: completedOnboarding };
     else if (url.pathname === '/api/settings/general-workspace') body = { directory: '', defaultDirectory: '/fixture/general', effectiveDirectory: '/fixture/general' };
     else if (url.pathname === '/api/settings/permissions') body = { success: true, permissions: { skipPermissions: false, allowedTools: [], deniedTools: [] } };
+    else if (url.pathname === '/api/settings/general-workspace') body = { directory: '', effectiveDirectory: '/fixture/general', defaultDirectory: '/fixture/general' };
     else if (url.pathname.includes('/token-usage')) body = { used: 117000, total: 262144, effectiveTotal: 262144, state: 'ok' };
     else if (url.pathname.includes('/messages')) body = { messages: [], hasMore: false, total: 0,
       tokenUsage: { used: 117000, total: 262144, effectiveTotal: 262144, state: 'ok' },
@@ -82,9 +85,11 @@ try {
   });
   await page.route('**/sw.js', route => route.fulfill({ contentType: 'application/javascript', body: '' }));
   await page.routeWebSocket('**/ws**', socket => {
+    chatSocket = socket;
     socket.onMessage(message => {
       try {
         const parsed = JSON.parse(String(message));
+        if (parsed.type === 'pilotdeck-command') commands.push(parsed);
         if (parsed.type === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
       } catch {}
     });
@@ -463,6 +468,64 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
   await expect(page.locator('.app-shell')).toBeVisible();
+
+  // Exercise the real settings switch, both preloads, foreground draft and
+  // native session navigation. Only the model and transport are fixtures.
+  await page.route('**/api/models?*', route => route.fulfill({ json: {
+    items: [{ id: 'test/example', provider: 'test', model: 'example', available: true }],
+    defaultSelection: { mode: 'model', provider: 'test', model: 'example' },
+  } }));
+  await page.goto('http://127.0.0.1:5187/settings/general');
+  await page.locator('[aria-label="Show Pico on the desktop"]').click();
+  await expect.poll(() => app.windows().length).toBe(2);
+  const pico = app.windows().find(other => other !== page);
+  await expect(pico.locator('canvas')).toBeVisible();
+  await page.evaluate(() => window.switchProject('general'));
+  const draft = page.locator('textarea:visible').first();
+  await draft.fill('Unsent draft');
+  const draftUrl = page.url();
+  const now = Date.now();
+  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
+    sessionId: 'chrome-review', processing: true,
+    progress: { phase: 'reading', startedAt: now, updatedAt: now },
+  } }));
+  await pico.locator('#activity').click();
+  await expect(pico.locator('#list')).toContainText('Reading files');
+  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
+    sessionId: 'chrome-review', processing: true,
+    progress: { phase: 'editing', startedAt: now, updatedAt: now, checklist: { done: 1, total: 3 } },
+  } }));
+  await expect(pico.locator('#list')).toContainText('Editing files · 1/3 steps');
+  await pico.locator('.pin').click();
+  await expect(pico.locator('#title')).toContainText('Pinned');
+  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
+    sessionId: 'parallel-task', processing: true,
+    progress: { phase: 'searching', startedAt: now, updatedAt: now },
+  } }));
+  await expect(pico.locator('#signal')).toContainText('+1 more');
+  await pico.locator('#signal').hover();
+  await expect(pico.locator('#list')).toContainText('Searching the web');
+  await pico.locator('#close').click();
+  await expect(pico.locator('#title')).toContainText('Pinned');
+  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
+    sessionId: 'parallel-task', processing: true, waitingFor: 'approval', attentionId: 'approval:1',
+  } }));
+  await expect(pico.locator('#signal')).toContainText('Approval');
+  await pico.locator('#compose').click();
+  await pico.locator('textarea').fill('Check the invoices.');
+  await pico.locator('textarea').press('Enter');
+  await expect.poll(() => commands.length).toBe(1);
+  expect(commands[0]).toMatchObject({ background: true, options: { projectPath: '/fixture/general' } });
+  expect(commands[0].options.sessionId).toBeUndefined();
+  expect(page.url()).toBe(draftUrl);
+  await expect(draft).toHaveValue('Unsent draft');
+  await pico.locator('#activity').click();
+  await pico.locator('#list button', { hasText: 'Native title review' }).click();
+  await expect.poll(() => page.url()).toContain('chrome-review');
+  await page.evaluate(() => window.pilotdeckDesktop.companionEnabled(false));
+  await expect.poll(() => app.windows().length).toBe(1);
+  await page.unroute('**/api/models?*');
+
   completedOnboarding = false;
   await page.reload();
   await expect(page.locator('.desktop-prototype-shell')).toBeVisible();

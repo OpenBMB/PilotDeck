@@ -53,6 +53,7 @@
         "from": ".",
         "filter": [
           "dist/**/*",
+          "companion/**/*",
           "package.json"
         ]
       }

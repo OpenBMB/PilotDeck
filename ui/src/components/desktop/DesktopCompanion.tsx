@@ -1,0 +1,42 @@
+import { useEffect, useSyncExternalStore } from 'react';
+import type { Project } from '../../types/app';
+import { useWebSocket } from '../../contexts/WebSocketContext';
+import type { useSessionIndicators } from '../app-shell/useSessionIndicators';
+import { useChatModelSelection } from '../chat/hooks/useChatModelSelection';
+import { useChatPermissionMode } from '../chat/hooks/useChatPermissionMode';
+import { createUserTurnRunId, getNotificationSessionSummary, startSessionCommand } from '../chat/utils/sessionLauncher';
+import { companionTasks, type Indicators } from './useCompanionEnabled';
+import { hasBlockingDialog } from './useDesktopCommands';
+
+type Props = { indicators: Indicators & Pick<ReturnType<typeof useSessionIndicators>, 'progressStore'>;
+  scope: string; projects: Project[]; names: Record<string, string> };
+
+export default function DesktopCompanion({ indicators, scope, projects, names }: Props) {
+  const { isConnected, sendMessage } = useWebSocket();
+  const { modelSelection, isModelSelectionReady } = useChatModelSelection();
+  const { permissionMode, isPermissionModeReady } = useChatPermissionMode();
+  const desktop = window.pilotdeckDesktop!;
+  const { progressStore } = indicators;
+  const progress = useSyncExternalStore(progressStore.subscribe, progressStore.getSnapshot);
+  const { processingSessions, waitingSessions, unreadSessionIds, unreadRun } = indicators;
+  useEffect(() => {
+    const tasks = companionTasks({ processingSessions, waitingSessions, unreadSessionIds, unreadRun }, names);
+    for (const task of tasks) {
+      const current = progress.get(task.sessionId);
+      if (current && processingSessions.has(task.sessionId)) task.progress = current;
+    }
+    void desktop.publishCompanion?.({ scope, connected: isConnected, tasks }).catch(() => {});
+  }, [scope, desktop, isConnected, names, processingSessions, waitingSessions, unreadSessionIds, unreadRun, progress]);
+  useEffect(() => () => { void desktop.publishCompanion?.(null).catch(() => {}); }, [desktop, scope]);
+  useEffect(() => desktop.onCompanionSubmit?.((text, sourceScope) => {
+    const general = projects.find(project => project.kind === 'general' || project.name === 'general');
+    if (sourceScope !== scope || !general?.fullPath || general.workspaceUnavailable || !isConnected
+      || !isModelSelectionReady || !modelSelection || !isPermissionModeReady || hasBlockingDialog()) return false;
+    return Boolean(startSessionCommand({
+      selectedProject: general, sendMessage, command: text, userVisibleInput: text, runId: createUserTurnRunId(),
+      background: true, modelSelection, runMode: 'agent', permissionMode, basePermissionMode: permissionMode,
+      sessionSummary: getNotificationSessionSummary(null, text),
+    }));
+  }), [desktop, scope, projects, isConnected, isModelSelectionReady, modelSelection, isPermissionModeReady, permissionMode, sendMessage]);
+  return null;
+}

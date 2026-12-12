@@ -7,7 +7,7 @@ import { remoteWorkspaceFor } from "../../src/runtime/workspace/SshWorkspace.js"
 import remoteWorkspaceRoutes from './routes/remoteWorkspaces.js';
 import { createErrorDiagnostics, handleUnexpectedError } from './middleware/errorDiagnostics.js';
 import { createWorkspaceFileUploadHandler, createWorkspaceUploadCheckHandler } from './services/workspaceFileUpload.js';
-import { createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
+import { backgroundChatWriter, createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
 import { createSessionNotificationRegistry } from './session-notifications.js';
 import { notifySessionAttention, notifyTaskReminder } from './services/notification-orchestrator.js';
 import '../../scripts/check-node-runtime.mjs';
@@ -2534,7 +2534,12 @@ function handleChatConnection(ws, request) {
                     }
                 }
                 const providerHint = data.options?.providerHint || data.type.replace('-command', '');
-                await runChatViaGateway(data.command, data.options, streamWriter, providerHint);
+                // A new background conversation must not replace the visible
+                // composer's temporary session or stream into unrelated tabs.
+                const destination = data.background === true && !commandSessionId && data.type === 'pilotdeck-command'
+                    ? backgroundChatWriter(userId, writer, broadcastSessionActivity, broadcastToSessionWatchers)
+                    : streamWriter;
+                await runChatViaGateway(data.command, data.options, destination, providerHint);
             } else if (data.type === 'get-input-queue') {
                 const queueState = await getInputQueueStateViaGateway(requestSessionId, data.options || {});
                 if (queueState) writer.send(queueState);

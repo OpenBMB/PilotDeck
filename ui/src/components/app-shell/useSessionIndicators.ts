@@ -1,15 +1,31 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useSystemNotifications } from '../../hooks/useSystemNotifications';
+import type { CompanionProgress } from '../../../shared/companion';
 
 export const SessionViewReadyContext = createContext<(sessionId: string | null) => void>(() => {});
 type ReadRecord = {runId: string; unread: boolean; attentionAt?: string};
 type WaitingFor = 'question' | 'approval';
-type Activity = {sessionId: string; processing?: boolean; waitingFor?: WaitingFor | null; completedRunId?: string; attentionId?: string; attentionAt?: string};
+type Activity = {sessionId: string; processing?: boolean; waitingFor?: WaitingFor | null; completedRunId?: string; attentionId?: string; attentionAt?: string; progress?: CompanionProgress};
 
 export function createSessionIndicatorStore(storageKey: string, storage: Storage | undefined) {
   let records: Record<string, ReadRecord> = Object.create(null);
   let processing = new Set<string>();
   let waiting = new Map<string, WaitingFor>();
+  // Progress has separate subscribers so a tool transition doesn't redraw
+  // the entire workspace. Only read markers belong in persistent storage.
+  let progress = new Map<string, CompanionProgress>();
+  const progressListeners = new Set<() => void>();
+  const progressStore = {
+    getSnapshot: () => progress,
+    subscribe(listener: () => void) {
+      progressListeners.add(listener);
+      return () => { progressListeners.delete(listener); };
+    },
+  };
+  const publishProgress = (next: Map<string, CompanionProgress>) => {
+    progress = next;
+    progressListeners.forEach(listener => listener());
+  };
   const listeners = new Set<() => void>();
   let snapshot = {processingSessions: processing, waitingSessions: waiting, unreadSessionIds: new Set<string>()};
   const publish = () => {
@@ -32,6 +48,7 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
       if (records[id]) records[id] = { ...records[id], unread: false };
       processing.delete(id);
       waiting.delete(id);
+      if (progress.has(id)) { const next = new Map(progress); next.delete(id); publishProgress(next); }
       persist(); publish();
       return;
     }
@@ -40,10 +57,16 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
     if (!Array.isArray(activities)) return;
     let changed = fullSnapshot && (processing.size > 0 || waiting.size > 0);
     let recordsChanged = false;
+    let nextProgress = fullSnapshot ? new Map<string, CompanionProgress>() : progress;
     if (fullSnapshot) { processing = new Set(); waiting = new Map(); }
     for (const activity of activities) {
       if (!activity || typeof activity.sessionId !== 'string') continue;
       const id = activity.sessionId;
+      if (typeof activity.processing === 'boolean' && (activity.progress || nextProgress.has(id))) {
+        if (nextProgress === progress) nextProgress = new Map(progress);
+        if (activity.processing && activity.progress) nextProgress.set(id, activity.progress);
+        else nextProgress.delete(id);
+      }
       if (activity.waitingFor !== undefined || activity.processing === false) {
         const next = activity.processing === false ? undefined : activity.waitingFor || undefined;
         if (waiting.get(id) !== next) changed = true;
@@ -64,13 +87,14 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
     }
     if (recordsChanged) persist();
     if (changed) publish();
+    if (nextProgress !== progress) publishProgress(nextProgress);
   };
   const markRead = (id: string | null, expectedRunId?: string) => {
     if (!id || !records[id]?.unread || (expectedRunId !== undefined && records[id].runId !== expectedRunId)) return;
     records[id] = {...records[id], unread: false};
     persist(); publish();
   };
-  return {receive, markRead, restore, readRecords: () => records, unreadRun: (id: string) => records[id]?.unread ? records[id].runId : undefined, getSnapshot: () => snapshot, subscribe: (listener: () => void) => {
+  return {receive, markRead, restore, progressStore, readRecords: () => records, unreadRun: (id: string) => records[id]?.unread ? records[id].runId : undefined, getSnapshot: () => snapshot, subscribe: (listener: () => void) => {
     listeners.add(listener); return () => { listeners.delete(listener); };
   }};
 }
@@ -119,5 +143,5 @@ export function useSessionIndicators({scope, viewedSessionId, subscribe, sendMes
     return () => window.removeEventListener('storage', restored);
   }, [store, key]);
   useSystemNotifications({ store, viewedSessionId, scope, subscribe, isConnected, sessionNames });
-  return {...useSyncExternalStore(store.subscribe, store.getSnapshot), markRead: store.markRead, acknowledge, selectSession};
+  return {...useSyncExternalStore(store.subscribe, store.getSnapshot), progressStore: store.progressStore, unreadRun: store.unreadRun, markRead: store.markRead, acknowledge, selectSession};
 }
