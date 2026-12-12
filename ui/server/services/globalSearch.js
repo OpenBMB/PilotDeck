@@ -33,9 +33,12 @@ export function createGlobalSearch({ listProjects, refreshOnQuery = Boolean(list
     const current = await state(); checkOpen(); signal?.throwIfAborted();
     // Keep large per-user title maps out of the cache keys.
     const key = stableId(userKey, normalize(input.query), input.projectName || '', aliases(input.sessionTitles), aliases(input.projectNames));
-    let job = active.get(key) || cache.get(key);
+    // Keep old subscribers alive until their tasks drain, but never attach a
+    // fresh query to work started before a catalog change.
+    const activeKey = `${current.generation}:${key}`;
+    let job = active.get(activeKey) || cache.get(key);
     const cacheHit = Boolean(job && !current.dirty && job.revision === current.generation && Date.now() - job.updated <= 30_000);
-    if (job && !active.has(key) && !cacheHit) { cache.delete(key); job = null; }
+    if (job && !active.has(activeKey) && !cacheHit) { cache.delete(key); job = null; }
     if (!job) job = { ...emptyResults(), stages: {}, revisions: {}, subscribers: new Set(), revision: current.generation, updated: Date.now(), tasks: {} };
     const kinds = input.kind === 'all' ? SEARCH_KINDS : [input.kind];
     let firstResultMs;
@@ -62,9 +65,13 @@ export function createGlobalSearch({ listProjects, refreshOnQuery = Boolean(list
       const notify = () => { for (const listener of [...job.subscribers]) listener.notify(); };
       for (const kind of kinds) {
         if (job.stages[kind]) continue;
-        job.stages[kind] = 'running'; active.set(key, job);
+        // A cached job may need a second kind. Remove the snapshot before
+        // mutating it so no other generation can reuse the running object.
+        if (!active.has(activeKey)) cache.delete(key);
+        job.stages[kind] = 'running'; active.set(activeKey, job);
         job.tasks[kind] = worker.call('query', { ...input, kind }, { onUpdate: event => {
-          job.groups[kind] = event.items; job.revision = event.revision;
+          job.groups[kind] = event.items; job.revisions[kind] = event.revision;
+          job.revision = Math.min(...Object.values(job.revisions));
           job.partial = [...new Set([...job.partial.filter(item => item !== kind), ...event.partial])];
           notify();
         } }).then(result => {
@@ -77,8 +84,10 @@ export function createGlobalSearch({ listProjects, refreshOnQuery = Boolean(list
         }).finally(() => {
           delete job.tasks[kind];
           if (!Object.keys(job.tasks).length) {
-            active.delete(key);
-            if (!closing) cache.set(key, job, Buffer.byteLength(JSON.stringify({ groups: job.groups, partial: job.partial })));
+            active.delete(activeKey);
+            if (!closing && (cache.get(key)?.revision ?? -1) <= job.revision) {
+              cache.set(key, job, Buffer.byteLength(JSON.stringify({ groups: job.groups, partial: job.partial })));
+            }
           }
         });
       }

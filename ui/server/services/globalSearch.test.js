@@ -1,10 +1,11 @@
 // @vitest-environment node
 import assert from 'node:assert/strict';
-import { afterEach, test } from 'vitest';
+import { afterEach, test, vi } from 'vitest';
 import { mkdtemp, mkdir, writeFile, readFile, appendFile, symlink, rm } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { createGlobalSearch } from './globalSearch.js';
+import { SearchWorkerClient } from './search/searchWorkerClient.js';
 import { getPilotProjectChatDir } from '../../../src/pilot/paths.js';
 import { fileSymlinkOrSkip } from '../test-support/symlink.js';
 
@@ -323,6 +324,64 @@ test('refreshes cached project labels without reindexing unchanged messages', as
   assert.equal((await search(query)).groups.chats[0].project.displayName, 'Updated title');
   assert.equal((await search.metrics()).metrics.transcriptFullReads, before.metrics.transcriptFullReads);
   assert.equal((await search(query)).timings.cacheHit, true);
+});
+
+test('a project rename during large-file search cannot cache an old label under the new revision', async () => {
+  const { search, project, workspace } = await fixture({ maxIndexedFileBytes: 1 });
+  for (let i = 0; i < 12; i++) await writeFile(path.join(workspace, `needle-${i}.md`), 'needle content\n');
+  const query = { query: 'needle', kind: 'files' };
+  await search({ query: 'warm up', kind: 'files' });
+  let renamed;
+  const original = await search(query, { onUpdate(result) {
+    if (renamed || !result.pending.files || !result.counts.files) return;
+    project.displayName = 'Renamed project';
+    renamed = search(query);
+  } });
+  const updated = await renamed;
+  const repeated = await search(query);
+  assert.equal(updated.groups.files[0].project.displayName, project.displayName);
+  assert.equal(repeated.groups.files[0].project.displayName, project.displayName);
+  assert.equal(repeated.timings.cacheHit, true);
+  if (original.revision === updated.revision) {
+    assert.equal(original.groups.files[0].project.displayName, project.displayName);
+  }
+});
+
+test('only same-generation searches share in-flight work and close drains both generations', async () => {
+  let generation = 1;
+  const releases = [];
+  const call = vi.spyOn(SearchWorkerClient.prototype, 'call').mockImplementation(async (method, input, options) => {
+    const revision = generation;
+    if (method === 'query') {
+      await new Promise(resolve => releases.push(resolve));
+      options.onUpdate({ revision, items: [{ title: String(revision) }], partial: [] });
+    }
+    return { generation: revision };
+  });
+  const search = createGlobalSearch();
+  const query = { query: 'needle', kind: 'files' };
+  try {
+    const first = search(query);
+    await new Promise(resolve => setImmediate(resolve));
+    generation++;
+    const second = search(query);
+    const shared = search(query);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(releases.length, 2);
+    releases[1]();
+    for (const result of await Promise.all([second, shared])) assert.equal(result.groups.files[0].title, '2');
+    let closed = false;
+    const closing = search.close().then(() => { closed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(closed, false);
+    releases[0]();
+    assert.equal((await first).groups.files[0].title, '1');
+    await closing;
+  } finally {
+    for (const release of releases) release();
+    await search.close();
+    call.mockRestore();
+  }
 });
 
 test('closing while project discovery is pending cannot restart the search worker', async () => {
