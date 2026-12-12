@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 
 type UiPreferences = {
   autoExpandTools: boolean;
@@ -48,6 +48,7 @@ const SYNC_EVENT = 'ui-preferences:sync';
 type SyncEventDetail = {
   storageKey: string;
   sourceId: string;
+  persisted?: boolean;
   value: Partial<Record<UiPreferenceKey, unknown>>;
 };
 
@@ -77,7 +78,7 @@ const readLegacyPreference = (key: UiPreferenceKey, fallback: boolean): boolean 
   }
 };
 
-const readInitialPreferences = (storageKey: string): UiPreferences => {
+const readPreferences = (storageKey: string, fallback?: UiPreferences): UiPreferences => {
   if (typeof window === 'undefined') {
     return DEFAULTS;
   }
@@ -100,6 +101,7 @@ const readInitialPreferences = (storageKey: string): UiPreferences => {
     // Fall back to legacy keys when unified key is missing or invalid.
   }
 
+  if (fallback) return fallback;
   return PREFERENCE_KEYS.reduce((acc, key) => {
     acc[key] = readLegacyPreference(key, DEFAULTS[key]);
     return acc;
@@ -146,75 +148,72 @@ function reducer(state: UiPreferences, action: UiPreferencesAction): UiPreferenc
   }
 }
 
-export function useUiPreferences(storageKey = 'uiPreferences') {
-  const instanceIdRef = useRef(`ui-preferences-${Math.random().toString(36).slice(2)}`);
-  const [state, dispatch] = useReducer(
-    reducer,
-    storageKey,
-    readInitialPreferences
-  );
+function createPreferenceSource(storageKey: string) {
+  let snapshot = readPreferences(storageKey);
+  let memoryOnly = false;
+  const sourceId = `ui-preferences-${Math.random().toString(36).slice(2)}`;
 
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    localStorage.setItem(storageKey, JSON.stringify(state));
-
-    window.dispatchEvent(
-      new CustomEvent<SyncEventDetail>(SYNC_EVENT, {
-        detail: {
-          storageKey,
-          sourceId: instanceIdRef.current,
-          value: state,
-        },
-      })
-    );
-  }, [state, storageKey]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') {
-      return;
-    }
-
-    const applyExternalUpdate = (value: unknown) => {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return;
-      }
-      dispatch({ type: 'set_many', value: value as Partial<Record<UiPreferenceKey, unknown>> });
+  const subscribe = (notify: () => void) => {
+    const apply = (value: SyncEventDetail['value']) => {
+      const next = reducer(snapshot, { type: 'set_many', value });
+      if (next === snapshot) return;
+      snapshot = next;
+      notify();
     };
 
     const handleStorageChange = (event: StorageEvent) => {
-      if (event.key !== storageKey || event.newValue === null) {
-        return;
-      }
-
-      try {
-        const parsed = JSON.parse(event.newValue);
-        applyExternalUpdate(parsed);
-      } catch {
-        // Ignore malformed storage updates.
-      }
+      if (event.key !== null && event.key !== storageKey) return;
+      // Other windows can issue another write before this event is delivered.
+      // Read the current value and never echo a storage event back to disk.
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      memoryOnly = false;
+      apply(readPreferences(storageKey, event.newValue === null ? undefined : snapshot));
     };
-
     const handleSyncEvent = (event: Event) => {
-      const syncEvent = event as CustomEvent<SyncEventDetail>;
-      const detail = syncEvent.detail;
-      if (!detail || detail.storageKey !== storageKey || detail.sourceId === instanceIdRef.current) {
-        return;
+      const detail = (event as CustomEvent<SyncEventDetail>).detail;
+      if (detail?.storageKey === storageKey && detail.value && typeof detail.value === 'object') {
+        memoryOnly = detail.persisted === false;
+        apply(detail.value);
       }
-
-      applyExternalUpdate(detail.value);
     };
 
     window.addEventListener('storage', handleStorageChange);
-    window.addEventListener(SYNC_EVENT, handleSyncEvent as EventListener);
-
+    window.addEventListener(SYNC_EVENT, handleSyncEvent);
+    // Cover changes between render and subscription without publishing on mount.
+    if (!memoryOnly) apply(readPreferences(storageKey));
     return () => {
       window.removeEventListener('storage', handleStorageChange);
-      window.removeEventListener(SYNC_EVENT, handleSyncEvent as EventListener);
+      window.removeEventListener(SYNC_EVENT, handleSyncEvent);
     };
-  }, [storageKey]);
+  };
+
+  const dispatch = (action: UiPreferencesAction) => {
+    if (typeof window === 'undefined') return;
+    // Merge an edit with writes that may still be queued as storage events.
+    const current = memoryOnly ? snapshot : readPreferences(storageKey, snapshot);
+    const next = reducer(current, action);
+    if (next === current && PREFERENCE_KEYS.every(key => snapshot[key] === current[key])) return;
+    let persisted = true;
+    try {
+      if (next !== current) localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Reading may still succeed after a quota error. Do not let a later edit
+      // restore the stale persisted value over the in-memory preferences.
+      persisted = false;
+    }
+    // Includes the initiating view, so consecutive actions in a single event
+    // always reduce against the latest value, even before React renders again.
+    window.dispatchEvent(new CustomEvent<SyncEventDetail>(SYNC_EVENT, {
+      detail: { storageKey, sourceId, value: next, persisted },
+    }));
+  };
+  return { subscribe, getSnapshot: () => snapshot, dispatch };
+}
+
+export function useUiPreferences(storageKey = 'uiPreferences') {
+  const source = useMemo(() => createPreferenceSource(storageKey), [storageKey]);
+  const state = useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+  const { dispatch } = source;
 
   const setPreference = (key: UiPreferenceKey, value: unknown) => {
     dispatch({ type: 'set', key, value });
