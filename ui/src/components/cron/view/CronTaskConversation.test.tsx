@@ -13,14 +13,18 @@ import CronTaskConversation from './CronTaskConversation';
 
 const live = vi.hoisted(() => ({ connected: true, handlers: new Set<(frame: any) => void>(),
   subscribe: (handler: (frame: any) => void) => { live.handlers.add(handler); return () => live.handlers.delete(handler); } }));
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), projects: vi.fn(), jobs: vi.fn(), editor: vi.fn(), chat: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), projects: vi.fn(), jobs: vi.fn(), readFile: vi.fn(), saveFile: vi.fn(), chat: vi.fn() }));
 vi.mock('../../../utils/api', () => ({ authenticatedFetch: mocks.fetch,
-  api: { projects: mocks.projects, allCronJobs: mocks.jobs } }));
+  api: { projects: mocks.projects, allCronJobs: mocks.jobs, readFile: mocks.readFile, saveFile: mocks.saveFile } }));
 vi.mock('../../../contexts/WebSocketContext', () => ({ useWebSocket: () => ({ subscribe: live.subscribe, isConnected: live.connected, ws: null, sendMessage: () => {} }) }));
 vi.mock('../../../hooks/useUiPreferences', () => ({ useUiPreferences: () => ({ preferences: {} }) }));
 vi.mock('../../../hooks/useDeviceSettings', () => ({ useDeviceSettings: () => ({ isMobile: false }) }));
-vi.mock('../../code-editor/hooks/useEditorSidebar', () => ({ useEditorSidebar: (props: unknown) => { mocks.editor(props); return { editorTabs: [] }; } }));
-vi.mock('../../code-editor/view/EditorSidebar', () => ({ default: ({ projectPath }: { projectPath: string }) => <aside data-testid="editor-root">{projectPath}</aside> }));
+vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ isDarkMode: false }) }));
+vi.mock('@uiw/react-codemirror', () => ({
+  default: ({ value, onChange }: { value: string; onChange: (text: string) => void }) => (
+    <textarea aria-label="Task file" value={value} onChange={event => onChange(event.target.value)} />
+  ),
+}));
 vi.mock('../../chat/tools/useVideoJobs', () => ({ useVideoJobs: (messages: unknown) => messages }));
 vi.mock('../../chat/hooks/useScrollFollow', () => ({ useScrollFollow: () => ({
   isPaused: false, canReturnToLatest: false, setPaused() {}, getIsPaused: () => false, pauseAt() {},
@@ -32,7 +36,7 @@ const noop = () => {};
 vi.mock('../../chat/view/ChatInterface', () => ({ default: function TaskChat(props: ChatInterfaceProps) {
   mocks.chat(props);
   const store = useSessionStore(), pendingViewSessionRef = useRef(null);
-  const view = useChatSessionState({ ...props, eventDriven: true, sessionStore: store, pendingViewSessionRef,
+  const view = useChatSessionState({ ...props, eventDriven: props.sessionScope === 'task', sessionStore: store, pendingViewSessionRef,
     resetStreamingState: noop, sendMessage: noop });
   return <section aria-label="Task messages">{view.chatMessages.map(message => <p key={message.id}>{message.content}</p>)}</section>;
 } }));
@@ -44,6 +48,7 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 
 const emit = (activity: unknown) => act(() => { for (const handler of live.handlers) handler({ type: 'session-activity', activity }); });
 beforeEach(() => {
   live.connected = true;
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0));
   vi.stubGlobal('cancelAnimationFrame', clearTimeout);
   mocks.projects.mockImplementation(async () => json([{ name: 'fixture', fullPath: '/fixture' }]));
@@ -79,15 +84,29 @@ it.each(['completed', 'failed'])('recovers an ordinary task reply that %s offscr
   expect(mocks.jobs).toHaveBeenCalledTimes(1);
 });
 
-it('uses the current workspace for file previews even when the last run used another workspace', async () => {
-  mocks.fetch.mockResolvedValue(json({ messages: [], hasMore: false, total: 0 }));
-  render(<I18nextProvider i18n={i18n}><CronTaskConversation projects={[]} job={{ ...job('task-a'),
-    workspaceCwd: '/current/task-worktree', lastRun: { runId: 'old', taskId: 'task-a', sessionKey: 'cron:task-a', startedAt: '2026-01-01', workspaceCwd: '/old/source' } }} /></I18nextProvider>);
-  await waitFor(() => expect(screen.getByTestId('editor-root').textContent).toBe('/current/task-worktree'));
-  expect(mocks.editor).toHaveBeenCalledWith(expect.objectContaining({ selectedProject: expect.objectContaining({ fullPath: '/current/task-worktree', name: 'cron-task:task-a' }) }));
+it('uses the current task workspace for file previews and handles save shortcuts only when visible', async () => {
+  mocks.fetch.mockImplementation(async () => json({ messages: [], hasMore: false, total: 0 }));
+  mocks.readFile.mockImplementation(async () => json({ content: 'Task notes', hash: 'initial' }));
+  mocks.saveFile.mockImplementation(async () => json({ hash: 'saved' }));
+  const view = (active: boolean) => <I18nextProvider i18n={i18n}><CronTaskConversation active={active} projects={[]} job={{ ...job('task-a'),
+    workspaceCwd: '/current/task-worktree', lastRun: { runId: 'old', taskId: 'task-a', sessionKey: 'cron:task-a', startedAt: '2026-01-01', workspaceCwd: '/old/source' } }} /></I18nextProvider>;
+  const { rerender } = render(view(true));
+  act(() => mocks.chat.mock.lastCall?.[0].onFileOpen('/current/task-worktree/notes.txt'));
+  const editor = await screen.findByDisplayValue('Task notes');
+  expect(mocks.readFile).toHaveBeenCalledWith('cron-task:task-a', 'notes.txt');
   expect(mocks.chat).toHaveBeenCalledWith(expect.objectContaining({ selectedProject: expect.objectContaining({
     name: '/fixture', fullPath: '/fixture', workspaceCwd: '/current/task-worktree', fileOperationsKey: 'cron-task:task-a',
   }) }));
+
+  fireEvent.change(editor, { target: { value: 'Unsaved task notes' } });
+  rerender(view(false));
+  const unhandled = fireEvent.keyDown(document, { key: 's', ctrlKey: true });
+  expect(mocks.saveFile).not.toHaveBeenCalled();
+  expect(unhandled).toBe(true);
+  rerender(view(true));
+  expect(screen.getByDisplayValue('Unsaved task notes')).toBe(editor);
+  fireEvent.keyDown(document, { key: 's', ctrlKey: true });
+  await waitFor(() => expect(mocks.saveFile).toHaveBeenCalledWith('cron-task:task-a', 'notes.txt', 'Unsaved task notes', 'initial'));
 });
 
 it('forwards retained task visibility to the composer without replacing the conversation', async () => {
