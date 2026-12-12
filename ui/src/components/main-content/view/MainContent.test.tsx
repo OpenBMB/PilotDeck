@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../utils/api', () => ({
+  authenticatedFetch: async () => Response.json({ branch: 'main', repositoryRoot: '/workspace', hasCommits: true, entries: [] }),
   api: {
     getFiles: mocks.getFiles,
     uploadLimits: async () => ({ ok: true, json: async () => ({ maxFiles: 500, maxFileBytes: 1024 ** 3, maxTaskBytes: 2 * 1024 ** 3 }) }),
@@ -466,4 +467,12 @@ describe('MainContent file workspace routing', () => {
     }).getAttribute('aria-valuenow')).toBe('396');
     expect(smartChatToggle.getAttribute('aria-pressed')).toBe('true');
   });
+});
+
+it.each([true, false])('opens the persisted Git tab in chat review (mobile %s)', async isMobile => {
+  const setActiveTab = vi.fn();
+  render(<MainContent {...propsFor('git', setActiveTab)} isMobile={isMobile} />);
+  expect(await screen.findByTestId('git-review-tab')).toBeTruthy();
+  expect(await screen.findByText('工作区干净')).toBeTruthy();
+  expect(setActiveTab).toHaveBeenCalledWith('chat');
 });

@@ -46,7 +46,6 @@ const AlwaysOnPanel = React.lazy(() => import("../../always-on/view/AlwaysOnPane
 const CronPanel = React.lazy(() => import("../../cron/view/CronPanel"));
 const FilesPanel = React.lazy(() => import("../../file-tree/view/FilesPanel"));
 const ShellWorkspace = React.lazy(() => import("../../shell/view/ShellWorkspace"));
-const GitWorkspace = React.lazy(() => import("../../git-panel/view/GitWorkspace"));
 const Dashboard = React.lazy(
   () => import("../../dashboard/view/Dashboard"),
 );
@@ -1103,11 +1102,6 @@ function SplitBody(props: SplitBodyProps) {
         />
       );
     }
-    if (activeTab === "git") {
-      return (
-        <GitWorkspace selectedProject={selectedProject} onFileOpen={handleFileOpen} />
-      );
-    }
     if (activeTab === "always-on") {
       return (
         <AlwaysOnPanel
@@ -1304,7 +1298,7 @@ function SplitBody(props: SplitBodyProps) {
       ref={filesSplitContainerRef}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
-      {/* Legacy full-screen surfaces (Shell, Git, Tasks, plugin tabs). */}
+      {/* Full-screen surfaces (Shell, Cron, Tasks, plugin tabs). */}
       {showFullScreenTool && (
         <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
           <Suspense fallback={<TabSkeleton />}>{renderTool()}</Suspense>
