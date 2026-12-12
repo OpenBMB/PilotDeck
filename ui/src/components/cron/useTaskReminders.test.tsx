@@ -96,3 +96,46 @@ it('binds the server scope for account-free clients and retries a failed explici
   await waitFor(() => expect(mock.fetch.mock.calls.filter(call => call[1]?.method === 'POST')).toHaveLength(2));
   expect(mock.show).toHaveBeenCalledOnce();
 });
+
+it('does not reconcile an obsolete snapshot after the component unmounts', async () => {
+  let finish!: () => void;
+  const setScope = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  const reconcile = vi.fn(async () => {});
+  window.pilotdeckDesktop = { setNotificationScope: setScope, reconcileSystemNotifications: reconcile } as any;
+  const view = setup();
+  await waitFor(() => expect(setScope).toHaveBeenCalledWith('1'));
+  view.unmount();
+  await act(async () => finish());
+  expect(reconcile).not.toHaveBeenCalled();
+  expect(mock.worker).not.toHaveBeenCalledWith('notification:task-reconcile', expect.anything());
+  expect(mock.show).not.toHaveBeenCalled();
+});
+
+it('does not hand an earlier account snapshot to a newly bound local scope', async () => {
+  setup([]).unmount();
+  mock.user = {};
+  mock.pending = [reminder];
+  let finish!: () => void;
+  const reconcile = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  window.pilotdeckDesktop = { reconcileSystemNotifications: reconcile } as any;
+  render(<Probe />);
+  await waitFor(() => expect(reconcile).toHaveBeenCalledOnce());
+  emit({ type: 'session-activity-snapshot', scope: '2' });
+  await act(async () => finish());
+  expect(mock.show).not.toHaveBeenCalled();
+  emit({ type: 'cron-reminder-changed', scope: '2', id: reminder.id, reminder });
+  await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+  expect(mock.show.mock.calls[0][0].data.scope).toBe('2');
+});
+
+it('deduplicates delivered reminders in memory when storage is unavailable', async () => {
+  const denied = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
+  try {
+    setup();
+    await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+    focus();
+    await waitFor(() => expect(mock.fetch).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(mock.show).toHaveBeenCalledOnce();
+  } finally { denied.mockRestore(); }
+});
