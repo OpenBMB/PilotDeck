@@ -1,5 +1,5 @@
 import type { ModelProtocol } from "../protocol/canonical.js";
-import { NetworkFetchError } from "../../network/fetch.js";
+import { NetworkFetchError, normalizeNetworkError } from "../../network/fetch.js";
 import {
   BILLING_PATTERN,
   CONTEXT_OVERFLOW_PATTERN,
@@ -41,8 +41,10 @@ export function normalizeModelError(
   const message = sanitizeErrorMessage(rawMessage);
 
   const networkCode = classifyNetworkError(error, message);
-  const semanticCode = classifySemanticError(message, status, protocol);
-  const code: CanonicalModelErrorCode | (string & {}) =
+  const semanticCode = classifySemanticError(message, status, readString(source?.code) ?? readString(source?.type));
+  // An HTTP 401 requires new credentials, even when an upstream auth service
+  // describes its own timeout or returns a provider-specific error code.
+  const code: CanonicalModelErrorCode | (string & {}) = status === 401 ? "auth_error" :
     networkCode ?? semanticCode ?? readString(source?.code) ?? readString(source?.type) ?? statusCodeToCode(status, message);
 
   const hint = resolveUserHint(code, message, status, provider);
@@ -102,8 +104,18 @@ function classifyNetworkError(error: unknown, message: string): CanonicalModelEr
         return "server_error";
       case "network_timeout":
         return "timeout";
+      case "network_fetch_failed":
+        return "transport_error";
+      case "network_abort":
+        return "aborted";
       default:
         return undefined;
+    }
+  }
+  if (error instanceof Error) {
+    const normalized = normalizeNetworkError(error);
+    if (normalized.code !== "network_fetch_failed" && normalized.code !== "network_abort") {
+      return classifyNetworkError(normalized, normalized.message);
     }
   }
   const text = message.toLowerCase();
@@ -116,6 +128,26 @@ function classifyNetworkError(error: unknown, message: string): CanonicalModelEr
 }
 
 function firstErrorRecord(error: unknown): Record<string, unknown> | undefined {
+  if (typeof error === "string") {
+    // Some compatible gateways return SSE error frames even with HTTP 4xx.
+    for (const frame of error.split(/\r?\n\r?\n/)) {
+      const data = frame.split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trimStart()).join("\n");
+      if (!data || data === "[DONE]") continue;
+      try {
+        const parsed: unknown = JSON.parse(data);
+        if (isRecord(parsed)) {
+          if (isRecord(parsed.error)) return parsed;
+          if (isRecord(parsed.response) && isRecord(parsed.response.error)) return parsed.response;
+          if (parsed.type === "error" && typeof parsed.message === "string") return parsed;
+        }
+      } catch {
+        // Continue to the next frame when a proxy includes malformed data.
+      }
+    }
+    return undefined;
+  }
   if (isRecord(error)) {
     return error;
   }
@@ -132,8 +164,10 @@ function firstErrorRecord(error: unknown): Record<string, unknown> | undefined {
 function classifySemanticError(
   message: string,
   status: number | undefined,
-  protocol: ModelProtocol,
+  providerCode?: string,
 ): CanonicalModelErrorCode | undefined {
+  if (providerCode === "rate_limit_exceeded") return "rate_limit_error";
+  if (providerCode === "timeout_error") return "timeout";
   if (INVALID_API_KEY_PATTERN.test(message)) {
     return "auth_error";
   }
@@ -150,9 +184,11 @@ function classifySemanticError(
     return "max_output_reached";
   }
 
+  if (providerCode === "insufficient_quota" || providerCode === "billing_hard_limit_reached") {
+    return "billing";
+  }
   if (
-    status === 429
-    || RATE_LIMIT_MESSAGE_PATTERN.test(message)
+    RATE_LIMIT_MESSAGE_PATTERN.test(message)
     || (USAGE_LIMIT_PATTERN.test(message) && TRANSIENT_USAGE_SIGNAL_PATTERN.test(message))
   ) {
     return "rate_limit_error";
@@ -160,6 +196,7 @@ function classifySemanticError(
   if (BILLING_PATTERN.test(message)) {
     return "billing";
   }
+  if (status === 429) return "rate_limit_error";
   if (IMAGE_TOO_LARGE_PATTERN.test(message)) {
     return "image_too_large";
   }
@@ -198,6 +235,7 @@ function isRetryable(status: number | undefined, code: string): boolean {
     "connection_reset",
     "connection_refused",
     "proxy_error",
+    "transport_error",
   ].includes(code);
 }
 

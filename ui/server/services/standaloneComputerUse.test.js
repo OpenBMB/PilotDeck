@@ -62,7 +62,7 @@ describe('native computer use for Web and macOS desktop', () => {
       await service.initialize();
       const status = await service.setEnabled(true);
       expect(status).toMatchObject({ phase: 'ready', permissionOwner: 'PilotDeck Computer Use',
-        permissionAppPath: fs.realpathSync(binary).split('/Contents/')[0], permissions: { accessibility: true, screenRecording: true } });
+        permissionAppPath: fs.realpathSync(binary).split(path.sep + 'Contents' + path.sep)[0], permissions: { accessibility: true, screenRecording: true } });
       expect(execute.mock.calls.some(([command, args]) => command === 'open' && args.includes('permissions'))).toBe(false);
       expect(spawn).not.toHaveBeenCalled();
       expect(descriptor()['pilotdeck-computer-use'].args).toContain(controller.endpoint);
@@ -80,7 +80,7 @@ describe('native computer use for Web and macOS desktop', () => {
   });
   it('exposes and reveals its actual permission app without starting a Driver or requesting grants', async () => {
     const { controller, execute, binary, descriptor } = setup({ managed: true, running: false, grants: true });
-    const app = fs.realpathSync(binary).split('/Contents/')[0];
+    const app = fs.realpathSync(binary).split(path.sep + 'Contents' + path.sep)[0];
     expect(await controller.initialize()).toMatchObject({ permissionAppPath: app });
     execute.mockClear();
     expect(await controller.revealPermissionApp()).toMatchObject({ permissionAppPath: app, enabled: false });
@@ -111,12 +111,97 @@ describe('native computer use for Web and macOS desktop', () => {
     expect(fs.existsSync(path.dirname(endpoint))).toBe(false);
     await controller.stop(); expect(fs.existsSync(controller.instanceDirectory)).toBe(false);
   });
+  it.each(['win32', 'linux'])('reports an exited %s Driver promptly without keeping startup queued', async platform => {
+    vi.useFakeTimers();
+    const f = setup({ platform, managed: true, running: false });
+    f.spawn.mockImplementation(() => {
+      queueMicrotask(() => { f.child.exitCode = 2; f.child.emit('exit', 2); });
+      return f.child;
+    });
+    let status;
+    try {
+      const enabling = f.controller.setEnabled(true).then(value => { status = value; });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(status).toMatchObject({ phase: 'error', error: expect.stringContaining('exited') });
+      expect(f.descriptor()).toEqual({});
+      await enabling;
+    } finally { await vi.runAllTimersAsync(); await f.controller.stop(); vi.useRealTimers(); }
+  });
+  it.each(['disable', 'shutdown'])('cancels Windows startup immediately on %s', async action => {
+    vi.useFakeTimers();
+    const f = setup({ platform: 'win32', managed: true, running: false });
+    // The child is alive but never opens its named pipe.
+    f.spawn.mockImplementation(() => f.child);
+    let stopped = false;
+    try {
+      const enabling = f.controller.setEnabled(true);
+      await vi.advanceTimersByTimeAsync(300);
+      const stopping = (action === 'disable' ? f.controller.setEnabled(false) : f.controller.stop()).then(() => { stopped = true; });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(stopped).toBe(true);
+      expect(f.child.exitCode).toBe(0);
+      expect(f.descriptor()).toEqual({});
+      await Promise.all([enabling, stopping]);
+    } finally { await vi.runAllTimersAsync(); await f.controller.stop(); vi.useRealTimers(); }
+  });
+  it('bounds a hung Windows readiness probe and stops the unready child', async () => {
+    vi.useFakeTimers();
+    const f = setup({ platform: 'win32', managed: true, running: false });
+    f.spawn.mockImplementation(() => f.child);
+    const execute = f.execute.getMockImplementation();
+    f.execute.mockImplementation(async (...args) => {
+      if (args[1][0] === 'status' && f.spawn.mock.calls.length) {
+        await new Promise(resolve => setTimeout(resolve, args[2].timeout));
+        throw new Error('Driver status timed out');
+      }
+      return execute(...args);
+    });
+    let status;
+    try {
+      const enabling = f.controller.setEnabled(true).then(value => { status = value; });
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(status).toMatchObject({ phase: 'error', error: 'Driver status timed out' });
+      expect(f.child.exitCode).toBe(0);
+      expect(f.descriptor()).toEqual({});
+      await enabling;
+    } finally { await vi.runAllTimersAsync(); await f.controller.stop(); vi.useRealTimers(); }
+  });
+  it('does not publish a ready connection if the Windows child exits during its readiness probe', async () => {
+    const f = setup({ platform: 'win32', managed: true, running: false });
+    const execute = f.execute.getMockImplementation();
+    f.execute.mockImplementation(async (...args) => {
+      const result = await execute(...args);
+      if (args[1][0] === 'status' && f.spawn.mock.calls.length) {
+        f.child.exitCode = 2; f.child.emit('exit', 2);
+      }
+      return result;
+    });
+    try {
+      expect(await f.controller.setEnabled(true)).toMatchObject({ phase: 'error' });
+      expect(f.descriptor()).toEqual({});
+    } finally { await f.controller.stop(); }
+  });
+  it('stops a live Windows child when the startup deadline expires without a probe error', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const f = setup({ platform: 'win32', managed: true, running: false });
+    f.spawn.mockImplementation(() => f.child);
+    const execute = f.execute.getMockImplementation();
+    f.execute.mockImplementation(async (...args) => {
+      if (args[1][0] === 'status' && f.spawn.mock.calls.length) vi.setSystemTime(Date.now() + 16_000);
+      return execute(...args);
+    });
+    try {
+      expect(await f.controller.setEnabled(true)).toMatchObject({ phase: 'error' });
+      expect(f.child.exitCode).toBe(0);
+      expect(f.descriptor()).toEqual({});
+    } finally { await f.controller.stop(); vi.useRealTimers(); }
+  });
   it('launches its bundled macOS app with a private socket and liveness FIFO, and closes only that daemon', async () => {
     const { controller, execute, binary, descriptor } = setup({ managed: true, running: false, grants: true });
     expect(await controller.initialize()).toMatchObject({ enabled: false, available: true });
     expect(await controller.setEnabled(true)).toMatchObject({ phase: 'ready', permissionOwner: 'PilotDeck Computer Use' });
     const open = execute.mock.calls.find(([command, args]) => command === 'open' && args.includes('serve'));
-    expect(open[1]).toContain(fs.realpathSync(binary).split('/Contents/')[0]);
+    expect(open[1]).toContain(fs.realpathSync(binary).split(path.sep + 'Contents' + path.sep)[0]);
     expect(open[1]).toContain('--stdin'); expect(open[1]).toContain(controller.endpoint);
     expect(descriptor()['pilotdeck-computer-use']).toBeTruthy(); await controller.stop(); expect(controller.livenessFd).toBeNull();
     expect(execute.mock.calls.some(([, args]) => args[0] === 'stop' && !args.includes(controller.endpoint))).toBe(false);
@@ -125,7 +210,7 @@ describe('native computer use for Web and macOS desktop', () => {
     const { controller, execute, binary } = setup({ managed: true, running: false, grants: false });
     await controller.requestPermission('screenRecording');
     const request = execute.mock.calls.find(([command, args]) => command === 'open' && args.includes('permissions'));
-    expect(request[1]).toContain(fs.realpathSync(binary).split('/Contents/')[0]); expect(request[1]).toContain('screenRecording');
+    expect(request[1]).toContain(fs.realpathSync(binary).split(path.sep + 'Contents' + path.sep)[0]); expect(request[1]).toContain('screenRecording');
     expect(request[1]).not.toContain('-W');
     expect(request[1]).toContain('--stdin'); expect(request[1]).toContain('--parent-liveness-stdio');
     const fifo = request[1][request[1].indexOf('--stdin') + 1];

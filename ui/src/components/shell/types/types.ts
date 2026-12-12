@@ -15,6 +15,9 @@ export type ShellInitMessage = {
   rows: number;
   initialCommand: string | null | undefined;
   isPlainShell: boolean;
+  remoteTerminalId?: string;
+  stdoutOffset?: number;
+  stderrOffset?: number;
 };
 
 export type ShellResizeMessage = {
@@ -61,6 +64,7 @@ export type ShellSharedRefs = {
 };
 
 export type UseShellRuntimeResult = {
+  remoteState?: string;
   terminalContainerRef: RefObject<HTMLDivElement>;
   terminalRef: MutableRefObject<Terminal | null>;
   wsRef: MutableRefObject<WebSocket | null>;
@@ -70,7 +74,7 @@ export type UseShellRuntimeResult = {
   authUrl: string;
   authUrlVersion: number;
   connectToShell: () => void;
-  disconnectFromShell: () => void;
+  disconnectFromShell: (pauseAutoConnect?: boolean) => void;
   openAuthUrlInBrowser: (url?: string) => boolean;
   copyAuthUrlToClipboard: (url?: string) => Promise<boolean>;
 };

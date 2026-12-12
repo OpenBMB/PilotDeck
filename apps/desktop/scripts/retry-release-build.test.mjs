@@ -116,3 +116,11 @@ test('API errors remain failures instead of reporting a successful retry', async
   f.github.request = async () => { throw new Error('GitHub API unavailable'); };
   await assert.rejects(f.execute, /GitHub API unavailable/);
 });
+
+test('a failed shared desktop prerequisite can retry before publication', async () => {
+  for (const name of ['Desktop assets / renderer', 'Desktop assets / worker / worker (x64, ubuntu-24.04)']) {
+    const f = fixture({ results: [job('detect', 'success'), job(name, 'failure'),
+      job('macOS', 'skipped'), job('Windows', 'skipped'), job('Linux', 'skipped'), job('release', 'skipped')] });
+    assert.equal((await f.execute()).retried, true);
+  }
+});

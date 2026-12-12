@@ -1,7 +1,11 @@
+import { createVideoGenerationTools, type VideoToolOptions } from "../builtin/videoGeneration.js";
+import { createImageGenerationTools, type ImageToolOptions } from "../builtin/imageGeneration.js";
 import type { BackgroundTaskRuntime } from "../../task/runtime/BackgroundTaskRuntime.js";
 import { createAgentTool, type CreateAgentToolOptions } from "../builtin/agent.js";
 import { createAskUserQuestionTool } from "../builtin/askUserQuestion.js";
 import { createBashTool, type CreateBashToolOptions } from "../builtin/bash.js";
+import { createTerminalTool } from "../builtin/terminal.js";
+import type { PersistentTerminalRuntime } from "../../runtime/terminal/PersistentTerminalRuntime.js";
 import { createEditFileTool } from "../builtin/editFile.js";
 import { createEditNotebookTool } from "../builtin/editNotebook.js";
 import { createExecuteCodeTool } from "../builtin/executeCode.js";
@@ -27,7 +31,11 @@ import { createWriteFileTool } from "../builtin/writeFile.js";
 import { ToolRegistry } from "./ToolRegistry.js";
 
 export type CreateBuiltinRegistryOptions = {
+  videoGeneration?: VideoToolOptions;
+  imageGeneration?: ImageToolOptions;
   bash?: CreateBashToolOptions;
+  /** Persistent terminals require a session-owned runtime, disposed with its owner. */
+  terminal?: { runtime: PersistentTerminalRuntime };
   /**
    * `web_search` defaults to the GLM/Z.AI provider. Pass `false` to skip
    * registering web_search; pass an options object to select GLM or Tavily
@@ -90,6 +98,12 @@ export type CreateBuiltinRegistryOptions = {
 
 export function createBuiltinRegistry(options?: CreateBuiltinRegistryOptions): ToolRegistry {
   const registry = new ToolRegistry();
+  if (options?.videoGeneration?.getConfig()?.enabled === true) {
+    for (const tool of createVideoGenerationTools(options.videoGeneration)) registry.register(tool);
+  }
+  if (options?.imageGeneration?.getConfig()?.enabled === true) {
+    for (const tool of createImageGenerationTools(options.imageGeneration)) registry.register(tool);
+  }
   registry.register(createGetCurrentTimeTool());
   registry.register(createReadFileTool());
   registry.register(createSendAttachmentTool());
@@ -99,6 +113,7 @@ export function createBuiltinRegistry(options?: CreateBuiltinRegistryOptions): T
   registry.register(createEditNotebookTool());
   registry.register(createWriteFileTool());
   registry.register(createBashTool(options?.bash));
+  if (options?.terminal) registry.register(createTerminalTool(options.terminal.runtime));
   registry.register(createExecuteCodeTool({
     webSearch: options?.webSearch !== false,
   }));
@@ -145,6 +160,11 @@ export function createBuiltinRegistry(options?: CreateBuiltinRegistryOptions): T
   registry.register(createTodoWriteTool());
   if (options?.readSkill) {
     registry.register(createReadSkillTool(options.readSkill));
+  }
+  for (const tool of registry.list()) {
+    tool.executionLocation ??= tool.name === "read_skill" ? "local"
+      : tool.kind === "filesystem" || tool.kind === "shell" || tool.name === "execute_code" ? "workspace"
+      : ["web_search", "web_fetch", "imagegen", "video_generation"].includes(tool.name) ? "service" : "local";
   }
   return registry;
 }

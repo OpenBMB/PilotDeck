@@ -1,4 +1,6 @@
 export type CanonicalModelErrorCode =
+  | "transport_error"
+  | "aborted"
   | "prompt_too_long"
   | "request_too_large"
   | "max_output_reached"
@@ -66,7 +68,7 @@ export type CanonicalModelError = {
   maxOutputTokens?: number;
   /** Provider-reported output space available for this prompt. */
   availableOutputTokens?: number;
-  /** Streaming response ended before its completion sentinel. */
+  /** Safe phase metadata for an interrupted stream or incomplete tool arguments. */
   streamInterruption?: StreamInterruption;
 };
 

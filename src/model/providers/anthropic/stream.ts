@@ -48,7 +48,12 @@ export function normalizeAnthropicStreamEvent(
       }
       if (delta.stop_reason) {
         const fr = normalizeAnthropicFinishReason(delta.stop_reason);
-        events.push(...flushFailedToolCalls(state, fr, raw));
+        if (fr === "content_filter") {
+          state.failedToolCalls.length = 0;
+          state.toolCalls.clear();
+        } else {
+          events.push(...flushFailedToolCalls(state, fr, raw));
+        }
         events.push({ type: "message_end", finishReason: fr, raw });
       }
       return events;
@@ -232,12 +237,9 @@ function flushFailedToolCalls(
     : "Anthropic stream tool call arguments are not valid JSON.";
 
   for (const entry of failed) {
-    const preview = entry.rawInput.length > 500
-      ? entry.rawInput.slice(0, 250) + "\n…[truncated]…\n" + entry.rawInput.slice(-250)
-      : entry.rawInput;
     console.error(
       `[anthropic-stream] ${code} for tool "${entry.name ?? "?"}" (index=${entry.index}, `
-      + `buf_len=${entry.rawInput.length}):\n${preview}`,
+      + `buf_len=${entry.rawInput.length})`,
     );
   }
 

@@ -1,25 +1,31 @@
 // @vitest-environment jsdom
-import type { ComponentProps, ReactNode } from 'react';
+import type { ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AppTab, Project } from '../../../types/app';
-import MainContentView from './MainContent';
-import { useWorkspaceUpload } from '../../main-content-v2/useWorkspaceUpload';
-import AppShellV2 from '../../app-shell/AppShellV2';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import type { AppTab, Project } from '../../../types/app';
+import type CodeEditorBinaryFile from '../../code-editor/view/subcomponents/CodeEditorBinaryFile';
+import { useWorkspaceUpload } from '../../file-tree/hooks/useWorkspaceUpload';
+import AppShell from '../../app-shell/AppShell';
+import MainContentView from './MainContent';
 
 const mocks = vi.hoisted(() => ({
-  handleFileOpen: vi.fn(),
+  preview: vi.fn(),
+  saveFile: vi.fn(),
   onMisroutedFileUrlHandled: vi.fn(),
   getFiles: vi.fn(),
+  readFile: vi.fn(),
   upload: vi.fn(),
   check: vi.fn(),
   subscribe: vi.fn(() => () => {}),
 }));
 
 vi.mock('../../../utils/api', () => ({
+  authenticatedFetch: async () => Response.json({ branch: 'main', repositoryRoot: '/workspace', hasCommits: true, entries: [] }),
   api: {
     getFiles: mocks.getFiles,
+    readFile: mocks.readFile,
+    saveFile: mocks.saveFile,
     uploadLimits: async () => ({ ok: true, json: async () => ({ maxFiles: 500, maxFileBytes: 1024 ** 3, maxTaskBytes: 2 * 1024 ** 3 }) }),
     checkWorkspaceUpload: mocks.check,
     uploadFiles: mocks.upload,
@@ -47,7 +53,7 @@ vi.mock('../../../hooks/useProjectsState', async () => {
     };
   } };
 });
-vi.mock('../../app-shell/SidebarV2', () => ({ default: ({ onSelectTab }: { onSelectTab: (tab: AppTab) => void }) => (
+vi.mock('../../app-shell/Sidebar', () => ({ default: ({ onSelectTab }: { onSelectTab: (tab: AppTab) => void }) => (
   <nav>
     <button onClick={() => onSelectTab('skills')}>Go to skills</button>
     <button onClick={() => onSelectTab('cron')}>Go to scheduled tasks</button>
@@ -57,8 +63,8 @@ vi.mock('../../app-shell/SidebarV2', () => ({ default: ({ onSelectTab }: { onSel
 vi.mock('../../ui/ConnectionBanner', () => ({ ConnectionBanner: () => null }));
 vi.mock('../../settings/Settings', () => ({ default: () => null }));
 vi.mock('../../onboarding/view/subcomponents/CreateWorkspaceModal', () => ({ default: () => null }));
-vi.mock('../../main-content-v2/SkillsV2', () => ({ default: () => <div data-testid="skills-page" /> }));
-vi.mock('../../main-content-v2/CronV2', () => ({ default: () => <div data-testid="cron-page" /> }));
+vi.mock('../../skills/view/SkillsPanel', () => ({ default: () => <div data-testid="skills-page" /> }));
+vi.mock('../../cron/view/CronPanel', () => ({ default: () => <div data-testid="cron-page" /> }));
 
 vi.mock('../../../contexts/TaskMasterContext', () => ({
   useTaskMaster: () => ({
@@ -87,48 +93,23 @@ vi.mock('../../../hooks/useUiPreferences', () => ({
   }),
 }));
 
-vi.mock('../../code-editor/hooks/useEditorSidebar', () => ({
-  useEditorSidebar: () => ({
-    editorTabs: [{
-      id: 'editor-tab-0',
-      fileStack: [{
-        name: 'report.pdf',
-        path: '/workspace/PilotDeck/report.pdf',
-        projectName: 'pilotdeck',
-        diffInfo: null,
-      }],
-      dirty: false,
-    }],
-    activeEditorTabId: 'editor-tab-0',
-    activeFilePath: '/workspace/PilotDeck/report.pdf',
-    editingFile: {
-      name: 'report.pdf',
-      path: '/workspace/PilotDeck/report.pdf',
-      projectName: 'pilotdeck',
-      diffInfo: null,
-    },
-    editorWidth: 600,
-    editorExpanded: false,
-    hasManualWidth: false,
-    resizeHandleRef: { current: null },
-    handleFileOpen: mocks.handleFileOpen,
-    handlePreviewFileOpen: vi.fn(),
-    handleFileGoBack: vi.fn(),
-    handleTabSelect: vi.fn(),
-    handleTabClose: vi.fn(),
-    handleTabDirtyChange: vi.fn(),
-    handleFileRename: vi.fn(),
-    handleFileDelete: vi.fn(),
-    handleToggleEditorExpand: vi.fn(),
-    handleResizeStart: vi.fn(),
-  }),
+vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ isDarkMode: false }) }));
+
+// Keep real workspace tabs, dirty tracking and save shortcuts. Only the document
+// renderers need replacing in jsdom.
+vi.mock('@uiw/react-codemirror', () => ({
+  default: ({ value, onChange }: { value: string; onChange: (text: string) => void }) => (
+    <textarea aria-label="File buffer" value={value} onChange={event => onChange(event.target.value)} />
+  ),
+}));
+vi.mock('../../code-editor/view/subcomponents/CodeEditorBinaryFile', () => ({
+  default: ({ file, headerPrefix }: ComponentProps<typeof CodeEditorBinaryFile>) => {
+    mocks.preview(file);
+    return <>{headerPrefix}</>;
+  },
 }));
 
-vi.mock('../../code-editor/view/EditorSidebar', () => ({
-  default: () => <div data-testid="editor-sidebar" />,
-}));
-
-vi.mock('../../chat-v2/ChatInterfaceV2', () => ({
+vi.mock('../../chat/view/ChatInterface', () => ({
   default: ({ onFileOpen }: { onFileOpen: (filePath: string) => void }) => (
     <button type="button" onClick={() => onFileOpen('/workspace/PilotDeck/generated.pptx')}>
       Open workspace file
@@ -138,10 +119,6 @@ vi.mock('../../chat-v2/ChatInterfaceV2', () => ({
 
 vi.mock('../../plugins/view/PluginTabContent', () => ({
   default: () => null,
-}));
-
-vi.mock('./ErrorBoundary', () => ({
-  default: ({ children }: { children: ReactNode }) => children,
 }));
 
 class ResizeObserverMock {
@@ -156,7 +133,7 @@ const project: Project = {
   fullPath: '/workspace/PilotDeck',
 };
 
-// Standalone layout tests use a persistent owner, as AppShellV2 does in the app.
+// Standalone layout tests use a persistent owner, as AppShell does in the app.
 function MainContent(props: Omit<ComponentProps<typeof MainContentView>, 'workspaceUpload'>) {
   const workspaceUpload = useWorkspaceUpload(props.selectedProject?.name);
   return <MainContentView {...props} workspaceUpload={workspaceUpload} />;
@@ -171,7 +148,6 @@ function propsFor(activeTab: AppTab, setActiveTab = vi.fn()) {
     setActiveTab,
     ws: null,
     sendMessage: vi.fn(),
-    latestMessage: null,
     isMobile: false,
     onMenuClick: vi.fn(),
     isLoading: false,
@@ -193,9 +169,11 @@ function propsFor(activeTab: AppTab, setActiveTab = vi.fn()) {
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', ResizeObserverMock);
   localStorage.clear();
-  mocks.handleFileOpen.mockReset();
+  mocks.preview.mockReset();
+  mocks.saveFile.mockReset().mockImplementation(async () => Response.json({ hash: 'version-2' }));
   mocks.onMisroutedFileUrlHandled.mockReset();
   mocks.getFiles.mockReset().mockResolvedValue({ ok: true, json: async () => [] });
+  mocks.readFile.mockReset().mockImplementation(async () => Response.json({ content: 'On disk', hash: 'version-1' }));
   mocks.upload.mockReset();
   mocks.check.mockReset().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
 });
@@ -204,18 +182,35 @@ function RouteLocation() {
   return <div data-testid="route-location">{useLocation().pathname}</div>;
 }
 
+async function openExplorer() {
+  const toggle = await screen.findByRole('button', { name: /filesWorkbench\.fileDirectory|^Files$/ });
+  if (toggle.getAttribute('aria-pressed') !== 'true') fireEvent.click(toggle);
+  return toggle;
+}
+
+// Opening the first file lazy-loads the real editor and its language modules.
+// Let React commit that import before waiting for document-specific state.
+async function waitForEditorImport() {
+  await act(() => vi.dynamicImportSettled());
+}
+
+async function chooseFiles(container: HTMLElement, files: File[]) {
+  const toggle = await openExplorer();
+  const input = await waitFor(() => {
+    const picker = container.querySelector('input[type="file"]');
+    if (!picker) throw new Error('Waiting for file picker');
+    return picker;
+  });
+  fireEvent.change(input, { target: { files } });
+  await waitFor(() => expect(mocks.check).toHaveBeenCalledOnce());
+  return toggle;
+}
+
 describe('AppShell upload lifetime across dedicated routes', () => {
-  async function openExplorer() {
-    const toggle = await screen.findByRole('button', { name: /filesWorkbench\.fileDirectory|^Files$/ });
-    if (toggle.getAttribute('aria-pressed') !== 'true') fireEvent.click(toggle);
-  }
 
   async function startShellUpload(files = [new File(['upload contents'], 'large.txt')]) {
-    const view = render(<MemoryRouter initialEntries={['/p/pilotdeck']}><AppShellV2 /><RouteLocation /></MemoryRouter>);
-    await openExplorer();
-    await waitFor(() => expect(view.container.querySelector('input[type="file"]')).not.toBeNull());
-    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files } });
-    await waitFor(() => expect(mocks.check).toHaveBeenCalledOnce());
+    const view = render(<MemoryRouter initialEntries={['/p/pilotdeck']}><AppShell /><RouteLocation /></MemoryRouter>);
+    await chooseFiles(view.container, files);
     return { ...view, files };
   }
 
@@ -288,11 +283,8 @@ describe('AppShell upload lifetime across dedicated routes', () => {
 describe('workspace uploads across panel visibility changes', () => {
   async function startUpload() {
     const view = render(<MainContent {...propsFor('files')} />);
-    const toggle = await screen.findByRole('button', { name: /filesWorkbench\.fileDirectory|^Files$/ });
-    if (toggle.getAttribute('aria-pressed') !== 'true') fireEvent.click(toggle);
-    await waitFor(() => expect(view.container.querySelector('input[type="file"]')).not.toBeNull());
     const file = new File(['upload contents'], 'large.txt');
-    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    const toggle = await chooseFiles(view.container, [file]);
     await waitFor(() => expect(mocks.upload).toHaveBeenCalledOnce());
     return { ...view, file, toggle, options: mocks.upload.mock.calls[0][2] };
   }
@@ -396,43 +388,63 @@ describe('MainContent file workspace routing', () => {
     } finally { rect.mockRestore(); }
   });
 
-  it('routes every chat file open into the Files workbench', async () => {
-    const setActiveTab = vi.fn();
-    const { rerender } = render(<MainContent {...propsFor('files', setActiveTab)} />);
+  it.each([false, true])('keeps the unsaved file buffer across Files → Chat → Files (mobile %s)', async isMobile => {
+    mocks.getFiles.mockImplementation(async () => Response.json([
+      { name: 'draft.txt', path: '/workspace/PilotDeck/draft.txt', type: 'file' },
+    ]));
+    const view = (tab: AppTab) => <MainContent {...propsFor(tab)} isMobile={isMobile} />;
+    const { rerender } = render(view('files'));
+    if (!isMobile) await openExplorer();
+    fireEvent.click(await screen.findByText('draft.txt'));
+    await waitForEditorImport();
+    const editor = await screen.findByDisplayValue('On disk');
+    expect(mocks.readFile).toHaveBeenCalledWith('pilotdeck', 'draft.txt');
+    fireEvent.change(editor, { target: { value: 'Unsaved draft' } });
+    expect(screen.getByLabelText('tabs.modified')).toBeTruthy();
 
-    expect(await screen.findByTestId('editor-sidebar')).not.toBeNull();
+    rerender(view('chat'));
+    expect(screen.queryByRole('textbox', { name: 'File buffer' })).toBeNull();
+    fireEvent.keyDown(document, { key: 's', ctrlKey: true });
+    expect(mocks.saveFile).not.toHaveBeenCalled();
 
-    rerender(<MainContent {...propsFor('chat', setActiveTab)} />);
-    expect(screen.queryByTestId('editor-sidebar')).toBeNull();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Open workspace file' }));
-    expect(mocks.handleFileOpen).toHaveBeenCalledWith(
-      '/workspace/PilotDeck/generated.pptx',
-      null,
-    );
-    expect(setActiveTab).toHaveBeenCalledWith('files');
-    expect(screen.queryByTestId('editor-sidebar')).toBeNull();
+    rerender(view('files'));
+    expect(await screen.findByRole('textbox', { name: 'File buffer' })).toHaveProperty('value', 'Unsaved draft');
+    expect(screen.getByLabelText('tabs.modified')).toBeTruthy();
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(document, { key: 's', ctrlKey: true });
+    expect(mocks.saveFile).toHaveBeenCalledExactlyOnceWith('pilotdeck', 'draft.txt', 'Unsaved draft', 'version-1');
+    await waitFor(() => expect(screen.queryByLabelText('tabs.modified')).toBeNull());
   });
 
-  it('routes a file-shaped session URL into Files instead of chat', async () => {
+  it.each([
+    ['chat', 'generated.pptx'],
+    ['session URL', 'report.pdf'],
+  ])('opens a file from %s in the Files workbench', async (source, name) => {
     const setActiveTab = vi.fn();
-    render(
+    const { rerender } = render(
       <MainContent
         {...propsFor('chat', setActiveTab)}
-        misroutedFileFromUrl="/workspace/PilotDeck/report.pdf"
+        misroutedFileFromUrl={source === 'session URL' ? '/workspace/PilotDeck/report.pdf' : undefined}
         onMisroutedFileUrlHandled={mocks.onMisroutedFileUrlHandled}
       />,
     );
-
-    await waitFor(() => {
-      expect(mocks.handleFileOpen).toHaveBeenCalledWith(
-        '/workspace/PilotDeck/report.pdf',
-        null,
-      );
-    });
+    if (source === 'chat') {
+      fireEvent.click(await screen.findByRole('button', { name: 'Open workspace file' }));
+    }
     expect(setActiveTab).toHaveBeenCalledWith('files');
     expect(setActiveTab).not.toHaveBeenCalledWith('chat');
-    expect(mocks.onMisroutedFileUrlHandled).toHaveBeenCalledOnce();
+    expect(mocks.onMisroutedFileUrlHandled).toHaveBeenCalledTimes(source === 'session URL' ? 1 : 0);
+    expect(screen.queryByRole('tabpanel')).toBeNull();
+    expect(mocks.preview).not.toHaveBeenCalled();
+
+    rerender(<MainContent {...propsFor('files', setActiveTab)} />);
+    await waitForEditorImport();
+    expect(await screen.findByRole('tab', { name: `${name} — ${name}`, selected: true })).toBeTruthy();
+    await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith({
+      name, path: name, projectName: 'pilotdeck', diffInfo: null,
+    }));
+    rerender(<MainContent {...propsFor('chat', setActiveTab)} />);
+    expect(screen.queryByRole('tabpanel')).toBeNull();
   });
 
   it('keeps the agent panel collapsible and persists keyboard resizing', async () => {
@@ -467,4 +479,12 @@ describe('MainContent file workspace routing', () => {
     }).getAttribute('aria-valuenow')).toBe('396');
     expect(smartChatToggle.getAttribute('aria-pressed')).toBe('true');
   });
+});
+
+it.each([true, false])('opens the persisted Git tab in chat review (mobile %s)', async isMobile => {
+  const setActiveTab = vi.fn();
+  render(<MainContent {...propsFor('git', setActiveTab)} isMobile={isMobile} />);
+  expect(await screen.findByTestId('git-review-tab')).toBeTruthy();
+  expect(await screen.findByText('工作区干净')).toBeTruthy();
+  expect(setActiveTab).toHaveBeenCalledWith('chat');
 });

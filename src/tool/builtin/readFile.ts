@@ -5,7 +5,7 @@ import type { PermissionResult, PermissionRule } from "../../permission/index.js
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { applyResultSizeLimit } from "../protocol/result.js";
 import { resolvePilotDeckWorkspacePath } from "./filesystem/pathSafety.js";
-import { readFileInRange } from "./filesystem/readFileInRange.js";
+import { readFileInRange, type ReadFileRangeResult } from "./filesystem/readFileInRange.js";
 import {
   countPdfPages,
   getImageMimeType,
@@ -19,11 +19,13 @@ import {
 import { readNotebook } from "./filesystem/readNotebook.js";
 import { recordWriteSnapshot } from "./filesystem/writeSnapshots.js";
 import { countTokens } from "../../context/budget/tokenizer.js";
+import { compressImageToFit } from "../../model/request/compressImage.js";
 
 export type ReadFileInput = {
   file_path: string;
   offset?: number;
   limit?: number;
+  char_offset?: number;
   pages?: string;
 };
 
@@ -33,13 +35,16 @@ const LARGE_TEXT_AUTO_PAGE_BYTES = 200_000;
 const SAFE_TEXT_BUDGET_BYTES = 80_000;
 const OVERSIZED_LINE_PREVIEW_BYTES = 20_000;
 const DEFAULT_LARGE_TEXT_PREVIEW_LINES = 2_000;
+const CHARACTER_PAGE_SIZE = 4_000;
 const MAX_PDF_PAGES_PER_REQUEST = 20;
 const PDF_AT_MENTION_INLINE_THRESHOLD = 10;
 const PDF_EXTRACT_SIZE_THRESHOLD = 3 * 1024 * 1024;
 const FILE_UNCHANGED_STUB =
   "File unchanged since the last read. Refer to the earlier read_file result instead of re-reading it.";
 
-export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
+// Remote workspaces render a local snapshot but expose the server path in
+// continuation hints. This option is host-owned, never part of the tool schema.
+export function createReadFileTool(options: { displayPath?: string } = {}): PilotDeckToolDefinition<ReadFileInput> {
   return {
     name: "read_file",
     aliases: ["Read"],
@@ -52,6 +57,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       + "- By default, offset is 1 and the tool reads from the beginning of the file\n"
       + "- You can optionally specify offset and limit (especially handy for long files), but it's recommended to read the whole file by not providing these parameters\n"
       + "- Results are returned using cat -n format, with line numbers starting at 1\n"
+      + "- For oversized text lines (including JSONL), use offset for the line and char_offset for a zero-based UTF-16 character offset within it; each page returns a continuation offset\n"
       + "- For image files, screenshots, extracted video frames, and PDFs, use this tool to inspect the visual/document content directly\n"
       + "- When the current model supports image input, image files are returned as model-visible image content\n"
       + "- When the current model supports PDF input, small PDF files are returned as model-visible PDF content. When specific PDF pages are requested, pages are rendered as model-visible images if the model supports image input\n"
@@ -83,6 +89,11 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
           description:
             "The number of lines to read. Only provide if the file is too large to read at once.",
         },
+        char_offset: {
+          type: "integer",
+          minimum: 0,
+          description: "Zero-based UTF-16 character offset within the single text line selected by offset. Reads at most 4000 characters; ignores limit.",
+        },
         pages: {
           type: "string",
           description:
@@ -96,6 +107,12 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
     checkPermissions: async (input, context): Promise<PermissionResult> =>
       checkReadFilePermission(input.file_path, context),
     validateInput: async (input, context) => {
+      if (input.char_offset !== undefined && (!Number.isInteger(input.char_offset) || input.char_offset < 0)) {
+        return {
+          ok: false,
+          issues: [{ path: "char_offset", code: "invalid_schema", message: "char_offset must be a non-negative integer." }],
+        };
+      }
       if (input.offset !== undefined && input.offset < 1) {
         return {
           ok: false,
@@ -154,6 +171,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       return { ok: true, input };
     },
     execute: async (input, context) => {
+      const displayPath = options.displayPath ?? input.file_path;
       const resolved = resolvePilotDeckWorkspacePath(input.file_path, context, {
         mustExist: true,
         allowRegisteredReadFiles: true,
@@ -165,10 +183,20 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
 
       const fileStat = await stat(resolved.absolutePath);
       const kind = classifyReadKind(resolved.absolutePath);
+      if (input.char_offset !== undefined) {
+        if (kind !== "text") {
+          throw new PilotDeckToolRuntimeError("invalid_tool_input", "char_offset is only supported for text files.");
+        }
+        const ranged = await readFileInRange(resolved.absolutePath, input.offset ?? 1, 1, context.abortSignal);
+        await recordWriteSnapshot(context, resolved.absolutePath, ranged.content, ranged.mtimeMs,
+          { offset: ranged.startLine, limit: 1, fullHash: false });
+        return renderCharacterPage(ranged, displayPath, input.char_offset);
+      }
       const readState = context.readFileState ?? (context.readFileState = new Map());
       const dedupKey = buildReadStateKey(resolved.absolutePath, kind, input.offset, input.limit, input.pages);
       const previous = readState.get(dedupKey);
-      if (previous && previous.mtimeMs === Math.floor(fileStat.mtimeMs)) {
+      const managedRevision = await context.fileHistory?.readVersion?.(resolved.absolutePath);
+      if (previous && previous.mtimeMs === Math.floor(fileStat.mtimeMs) && previous.managedRevision === managedRevision) {
         return {
           content: [{ type: "text", text: FILE_UNCHANGED_STUB }],
           data: {
@@ -185,19 +213,8 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
         if (!mimeType) {
           throw new PilotDeckToolRuntimeError("invalid_tool_input", `Unsupported image type: ${resolved.relativePath}.`);
         }
-        const supportsImage = context.modelMultimodal?.input?.includes("image");
-        if (!supportsImage) {
-          return {
-            content: [{
-              type: "text",
-              text: `[Image file: ${resolved.relativePath}, ${fileStat.size} bytes, ${mimeType}. Current model does not support image input.]`,
-            }],
-            data: { filePath: resolved.relativePath, kind, modelSupportsImage: false },
-          };
-        }
         const imageBuffer = await readFile(resolved.absolutePath, { signal: context.abortSignal });
-        const maxImageBytes = Math.min(MAX_IMAGE_BYTES, context.modelMultimodal?.maxImageBytes ?? MAX_IMAGE_BYTES);
-        const preparedImage = await prepareImageForModel(imageBuffer, mimeType, maxImageBytes);
+        const preparedImage = await prepareImageForModel(imageBuffer, mimeType, MAX_IMAGE_BYTES);
         if (!preparedImage.ok) {
           return {
             content: [{
@@ -216,6 +233,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
         }
         const compressed = preparedImage.image;
         readState.set(dedupKey, {
+          managedRevision,
           mtimeMs: Math.floor(fileStat.mtimeMs),
           kind,
           offset: input.offset,
@@ -228,7 +246,6 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
             mimeType: compressed.mimeType,
             data: compressed.buffer.toString("base64"),
             bytes: compressed.buffer.byteLength,
-            detail: context.modelMultimodal?.imageDetail,
           }],
           data: {
             filePath: resolved.relativePath,
@@ -291,6 +308,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
             };
           }
           readState.set(dedupKey, {
+          managedRevision,
             mtimeMs: Math.floor(fileStat.mtimeMs),
             kind,
             offset: input.offset,
@@ -351,6 +369,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
           );
           if (rendered.ok) {
             readState.set(dedupKey, {
+          managedRevision,
               mtimeMs: Math.floor(fileStat.mtimeMs),
               kind,
               offset: input.offset,
@@ -393,6 +412,7 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
 
         // Model supports PDF and file is small enough: send as document block
         readState.set(dedupKey, {
+          managedRevision,
           mtimeMs: Math.floor(fileStat.mtimeMs),
           kind,
           offset: input.offset,
@@ -433,15 +453,16 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
         const notebook = await readNotebook(resolved.absolutePath);
         const ranged = sliceRenderedText(notebook.text, offset, input.limit);
         const numbered = renderNumberedLines(ranged.lines, ranged.startLine);
-        ensureTokenBudget(numbered, resolved.relativePath);
+        if (isOverTextBudget(numbered)) throwTextBudgetError(resolved.relativePath);
         readState.set(dedupKey, {
+          managedRevision,
           mtimeMs: Math.floor(fileStat.mtimeMs),
           kind,
           offset: input.offset,
           limit: input.limit,
           pages: input.pages,
         });
-        recordWriteSnapshot(
+        await recordWriteSnapshot(
           context,
           resolved.absolutePath,
           await readFile(resolved.absolutePath, { encoding: "utf8", signal: context.abortSignal }),
@@ -468,48 +489,54 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
       let text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
       let autoPaged = input.limit === undefined && effectiveLimit !== undefined;
       let toolResultRefAutoPaged = false;
-      if (autoPaged) {
-        while (isOverTextBudget(text) && ranged.lineCount > 1) {
-          const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
-          ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
-          text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
+      const canShrinkRange = autoPaged || isManagedToolResultRefPath(resolved.relativePath);
+      let overBudget = isOverTextBudget(text);
+      while (canShrinkRange && overBudget && ranged.lineCount > 1) {
+        const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
+        ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
+        text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
+        overBudget = isOverTextBudget(text);
+        toolResultRefAutoPaged = !autoPaged;
+      }
+      if (overBudget && ranged.lineCount === 1) {
+        await recordWriteSnapshot(context, resolved.absolutePath, ranged.content, ranged.mtimeMs,
+          { offset: ranged.startLine, limit: 1, fullHash: false });
+        return renderCharacterPage(ranged, displayPath, 0);
+      }
+      if (overBudget && input.limit === undefined) {
+        const firstLine = await readFileInRange(resolved.absolutePath, offset, 1, context.abortSignal);
+        if (isOverTextBudget(firstLine.content)) {
+          await recordWriteSnapshot(context, resolved.absolutePath, firstLine.content, firstLine.mtimeMs,
+            { offset: firstLine.startLine, limit: 1, fullHash: false });
+          return renderCharacterPage(firstLine, displayPath, 0);
         }
       }
-      if (!autoPaged && isManagedToolResultRefPath(resolved.relativePath)) {
-        while (isOverTextBudget(text) && ranged.lineCount > 1) {
-          const nextLimit = Math.max(1, Math.floor(ranged.lineCount / 2));
-          ranged = await readFileInRange(resolved.absolutePath, offset, nextLimit, context.abortSignal);
-          text = renderReadableRange(ranged.content, ranged.startLine, ranged.totalLines);
-          toolResultRefAutoPaged = true;
-        }
-      }
-      if (isOverTextBudget(text) && input.limit === undefined) {
-        autoPaged = true;
+      if (overBudget && (input.limit === undefined || toolResultRefAutoPaged)) {
+        autoPaged ||= input.limit === undefined;
         text = renderOversizedLinePreview(text, resolved.relativePath, ranged.startLine);
+        overBudget = isOverTextBudget(text);
       }
-      if (isOverTextBudget(text) && toolResultRefAutoPaged) {
-        text = renderOversizedLinePreview(text, resolved.relativePath, ranged.startLine);
-      }
-      ensureTokenBudget(text, resolved.relativePath, ranged.startLine);
+      if (overBudget) throwTextBudgetError(resolved.relativePath, ranged.startLine);
       if (autoPaged && ranged.truncated) {
-        text += renderReadMoreNotice(resolved.relativePath, ranged.endLine + 1, ranged.lineCount);
+        text += renderReadMoreNotice(displayPath, ranged.endLine + 1, ranged.lineCount);
       }
       if (toolResultRefAutoPaged && ranged.truncated) {
-        text += renderToolResultRefReadMoreNotice(resolved.relativePath, ranged.endLine + 1, ranged.lineCount);
+        text += renderToolResultRefReadMoreNotice(displayPath, ranged.endLine + 1, ranged.lineCount);
       }
       readState.set(dedupKey, {
+          managedRevision,
         mtimeMs: ranged.mtimeMs,
         kind,
         offset: input.offset,
         limit: input.limit,
         pages: input.pages,
       });
-      recordWriteSnapshot(
+      await recordWriteSnapshot(
         context,
         resolved.absolutePath,
         ranged.fullContent ?? ranged.content,
         ranged.mtimeMs,
-        { offset: input.offset, limit: input.limit ?? (ranged.fullContent === undefined ? ranged.lineCount : undefined) },
+        { offset: input.offset, limit: input.limit ?? (ranged.fullContent === undefined ? ranged.lineCount : undefined), fullHash: ranged.fullContent !== undefined },
       );
       return {
         content: [{ type: "text", text }],
@@ -528,6 +555,37 @@ export function createReadFileTool(): PilotDeckToolDefinition<ReadFileInput> {
     },
   };
 }
+
+function renderCharacterPage(ranged: ReadFileRangeResult, filePath: string, charOffset: number) {
+  const end = Math.min(ranged.content.length, charOffset + CHARACTER_PAGE_SIZE);
+  const nextCharOffset = end < ranged.content.length ? end : undefined;
+  const truncated = ranged.truncated || nextCharOffset !== undefined;
+  let text = renderReadableRange(ranged.content.slice(charOffset, end), ranged.startLine, ranged.totalLines);
+  if (nextCharOffset !== undefined) {
+    text += "\n<system-reminder>Continue this line with read_file("
+      + JSON.stringify({ file_path: filePath, offset: ranged.startLine, char_offset: nextCharOffset })
+      + ").</system-reminder>";
+  } else if (ranged.endLine < ranged.totalLines) {
+    text += renderReadMoreNotice(filePath, ranged.endLine + 1, 1);
+  }
+  return {
+    content: [{ type: "text" as const, text }],
+    data: {
+      filePath,
+      kind: "text" as const,
+      startLine: ranged.startLine,
+      endLine: ranged.endLine,
+      totalLines: ranged.totalLines,
+      charOffset,
+      autoPaged: true,
+      nextCharOffset,
+      nextOffset: nextCharOffset === undefined && ranged.endLine < ranged.totalLines ? ranged.endLine + 1 : undefined,
+      truncated,
+    },
+    metadata: { truncated },
+  };
+}
+
 function classifyReadKind(filePath: string): "text" | "image" | "pdf" | "notebook" {
   if (isImagePath(filePath)) {
     return "image";
@@ -698,16 +756,14 @@ function sliceRenderedText(
   };
 }
 
-function ensureTokenBudget(text: string, filePath: string, suggestedOffset?: number): void {
-  if (isOverTextBudget(text)) {
-    const action = suggestedOffset === undefined
-      ? "Use offset and limit to read a smaller portion."
-      : `Use a smaller limit, for example read_file({ file_path: "${filePath}", offset: ${suggestedOffset}, limit: 500 }).`;
-    throw new PilotDeckToolRuntimeError(
-      "result_too_large",
-      `File content from ${filePath} exceeds the text token budget. ${action}`,
-    );
-  }
+function throwTextBudgetError(filePath: string, suggestedOffset?: number): never {
+  const action = suggestedOffset === undefined
+    ? "Use offset and limit to read a smaller portion."
+    : `Use a smaller limit, for example read_file({ file_path: "${filePath}", offset: ${suggestedOffset}, limit: 500 }).`;
+  throw new PilotDeckToolRuntimeError(
+    "result_too_large",
+    `File content from ${filePath} exceeds the text token budget. ${action}`,
+  );
 }
 
 /**
@@ -775,84 +831,20 @@ function formatImageDecodeError(error: unknown): string {
   return message.replace(/\s+/g, " ").slice(0, 300) || "unknown image decode error";
 }
 
-/**
- * Multi-pass image compressor. We size against a single byte budget (which
- * the model's own `maxImageBytes` constraint also enforces) — there's no
- * separate "image token" cap because multimodal LLMs price images by
- * dimensions or fixed tile cost, not by base64 length. A `bytes / 6`
- * heuristic on top of that just rejects perfectly cheap images (e.g. a
- * 250 KB JPEG that the model charges ~700 tokens for).
- *
- * Cascade: pass 1 = format-appropriate 1600px / quality 80, pass 2 =
- * 1200px JPEG quality 55, pass 3 = 800px JPEG quality 40. Only after all
- * three fail to fit do we surface `result_too_large`.
- */
 async function compressImageForBudget(
   buffer: Buffer,
   mimeType: string,
   maxBytes: number,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
-  let output = buffer;
-  let outputMimeType = mimeType;
-  if (output.byteLength > maxBytes) {
-    try {
-      const sharpModule = await import("sharp");
-      const sharp = sharpModule.default;
-      const pipeline = sharp(buffer).rotate();
-      if (mimeType === "image/png") {
-        output = await pipeline
-          .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
-          .png({ compressionLevel: 9 })
-          .toBuffer();
-        outputMimeType = "image/png";
-      } else if (mimeType === "image/webp") {
-        output = await pipeline
-          .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
-          .webp({ quality: 80 })
-          .toBuffer();
-        outputMimeType = "image/webp";
-      } else if (mimeType === "image/gif") {
-        output = await pipeline
-          .resize({ width: 1200, height: 1200, fit: "inside", withoutEnlargement: true })
-          .png({ compressionLevel: 9 })
-          .toBuffer();
-        outputMimeType = "image/png";
-      } else {
-        output = await pipeline
-          .resize({ width: 1600, height: 1600, fit: "inside", withoutEnlargement: true })
-          .jpeg({ quality: 80 })
-          .toBuffer();
-        outputMimeType = "image/jpeg";
-      }
-
-      if (output.byteLength > maxBytes) {
-        output = await sharp(output)
-          .resize({ width: 1200, height: 1200, fit: "inside", withoutEnlargement: true })
-          .jpeg({ quality: 55 })
-          .toBuffer();
-        outputMimeType = "image/jpeg";
-      }
-
-      if (output.byteLength > maxBytes) {
-        output = await sharp(output)
-          .resize({ width: 800, height: 800, fit: "inside", withoutEnlargement: true })
-          .jpeg({ quality: 40 })
-          .toBuffer();
-        outputMimeType = "image/jpeg";
-      }
-    } catch {
-      // Fall back to the original bytes when image compression is unavailable.
-    }
-  }
-
-  if (output.byteLength > maxBytes) {
+  const image = await compressImageToFit(buffer, mimeType, maxBytes);
+  if (!image) {
     throw new PilotDeckToolRuntimeError(
       "result_too_large",
       `Image content exceeds the read_file byte budget after compression attempts (${mimeType}).`,
-      { mimeType: outputMimeType, bytes: output.byteLength, maxBytes },
+      { mimeType, bytes: buffer.byteLength, maxBytes },
     );
   }
-  return { buffer: output, mimeType: outputMimeType };
+  return image;
 }
 
 function checkReadFilePermission(

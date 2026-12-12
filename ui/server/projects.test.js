@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const gateway = vi.hoisted(() => ({
     closeSession: vi.fn(),
+    closeProjectSessions: vi.fn(),
     describeProject: vi.fn(),
     listProjects: vi.fn(),
     listSessions: vi.fn(),
@@ -13,6 +14,7 @@ const gateway = vi.hoisted(() => ({
 vi.mock('./pilotdeck-bridge.js', () => ({
     getPilotDeckGateway: vi.fn(async () => gateway),
     beginSessionDeletion: vi.fn(() => () => {}),
+    beginProjectDeletion: vi.fn(() => () => {}),
     isGatewayUnavailableError: (error) => /Gateway WebSocket/i.test(error?.message || ''),
     withPilotDeckGatewayReadRetry: vi.fn(async (operation) => operation(gateway)),
 }));
@@ -21,7 +23,8 @@ vi.mock('./database/db.js', () => ({
     applyCustomSessionNames: vi.fn(),
 }));
 
-import { addProjectManually, deleteSession, getProjects, getProjectsSnapshot } from './projects.js';
+import { addProjectManually, deleteProject, deleteSession, getProjects, getProjectsSnapshot } from './projects.js';
+import { connectionProjects, deleteConnection, registerRemoteProject, saveConnection } from '../../src/runtime/workspace/registry.js';
 import { createProjectId, sanitizeSessionIdForPath } from './utils/pilotPaths.js';
 
 const originalPilotHome = process.env.PILOT_HOME;
@@ -38,7 +41,7 @@ function deferred() {
 
 describe('getProjects', () => {
     beforeAll(async () => {
-        process.env.PILOT_HOME = '/tmp/pilotdeck-project-sort-test';
+        process.env.PILOT_HOME = path.resolve('/tmp/pilotdeck-project-sort-test');
         testWorkspacesRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'pilotdeck-projects-test-'));
         process.env.WORKSPACES_ROOT = testWorkspacesRoot;
     });
@@ -115,7 +118,7 @@ describe('getProjects', () => {
         expect(projects.find((project) => project.name === 'general')).toMatchObject({
             kind: 'general',
             fullPath: process.env.PILOT_HOME,
-            workspaceCwd: path.join(testWorkspacesRoot, 'general'),
+            workspaceCwd: path.join(testWorkspacesRoot, 'PilotDeckGeneral'),
             capabilities: {
                 files: false,
                 explore: false,
@@ -178,6 +181,29 @@ describe('getProjects', () => {
             await projectsPromise;
         }
     });
+
+    it('bounds concurrent project previews instead of loading projects serially or all at once', async () => {
+        gateway.listProjects.mockResolvedValue({ projects: Array.from({ length: 12 }, (_, index) => ({
+            projectKey: path.resolve(`/workspace/project-${index}`), sessionCount: 1,
+        })) });
+        const release = deferred();
+        let active = 0;
+        let maxActive = 0;
+        gateway.listSessions.mockImplementation(async ({ projectKey }) => {
+            if (projectKey === process.env.PILOT_HOME) return { sessions: [] };
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            await release.promise;
+            active -= 1;
+            return { sessions: [{ sessionId: 'saved', lastModified: 1 }] };
+        });
+        const pending = getProjects();
+        try {
+            await vi.waitFor(() => expect(active).toBe(4));
+        } finally { release.resolve(); }
+        expect(await pending).toHaveLength(13);
+        expect(maxActive).toBe(4);
+    });
 });
 
 
@@ -208,11 +234,34 @@ describe('project registration and snapshot ordering', () => {
         const workspace = path.join(pilotHome, 'workspace');
         const registered = await addProjectManually(workspace);
         expect(registered).toMatchObject({
-            fullPath: workspace, lastActivity: expect.any(Number), projectListRevision: expect.any(Number),
+            fullPath: workspace, executionHost: os.hostname(), lastActivity: expect.any(Number), projectListRevision: expect.any(Number),
         });
         expect(await fs.readFile(path.join(pilotHome, 'projects', registered.name, '.cwd'), 'utf8')).toBe(workspace);
         expect(gateway.listProjects).not.toHaveBeenCalled();
         expect(gateway.listSessions).not.toHaveBeenCalled();
+    });
+
+    it('keeps user-authored SSH names clean, projects host renames, and releases references on removal', async () => {
+        const connection = await saveConnection(pilotHome, { name: 'Linux fixture', host: 'example.test' });
+        const { projectKey } = await registerRemoteProject(pilotHome, connection.id, '/srv/app', 'SSH application');
+        const registered = await addProjectManually(projectKey);
+        expect(registered).toMatchObject({ displayName: 'SSH application', executionHost: 'Linux fixture' });
+        await saveConnection(pilotHome, { ...connection, name: 'Renamed fixture' });
+        const listed = (await getProjects()).find(project => project.name === registered.name);
+        expect(listed).toMatchObject({ displayName: 'SSH application', executionHost: 'Renamed fixture', fullPath: projectKey });
+        await deleteProject(registered.name);
+        expect(await connectionProjects(pilotHome, connection.id)).toEqual([]);
+        await expect(deleteConnection(pilotHome, connection.id)).resolves.toBeUndefined();
+    });
+
+    it('persists the project display name without changing its directory or identity', async () => {
+        const workspace = path.join(pilotHome, 'workspace');
+        await fs.mkdir(workspace);
+        const registered = await addProjectManually(workspace, 'Application');
+        expect(registered.displayName).toBe('Application');
+        expect((await getProjects()).find(project => project.name === registered.name)).toMatchObject({ displayName: 'Application', fullPath: workspace });
+        const reopened = await addProjectManually(workspace);
+        expect(reopened).toMatchObject({ name: registered.name, displayName: 'Application', fullPath: workspace });
     });
 
     it('orders a slow scan before a registration even when it finishes afterwards', async () => {
@@ -249,6 +298,7 @@ describe('deleteSession lifecycle', () => {
         await fs.writeFile(path.join(projectDirectory, '.cwd'), project);
         transcript = path.join(projectDirectory, 'chats', sanitizeSessionIdForPath(sessionId) + '.jsonl');
         await fs.writeFile(transcript, 'original transcript');
+        await fs.writeFile(`${transcript}.context.json`, 'private context snapshot');
         gateway.closeSession.mockReset();
     });
     afterEach(async () => {
@@ -262,13 +312,31 @@ describe('deleteSession lifecycle', () => {
         const deletion = deleteSession(project, sessionId);
         await vi.waitFor(() => expect(gateway.closeSession).toHaveBeenCalledWith({sessionKey: sessionId, reason: 'session_deleted'}));
         expect(await fs.readFile(transcript, 'utf8')).toBe('original transcript');
+        expect(await fs.readFile(`${transcript}.context.json`, 'utf8')).toBe('private context snapshot');
         closing.resolve();
         expect(await deletion).toBe(true);
         await expect(fs.readFile(transcript)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(fs.readFile(`${transcript}.context.json`)).rejects.toMatchObject({code: 'ENOENT'});
     });
     it('leaves the transcript intact when the runtime cannot be closed', async () => {
         gateway.closeSession.mockRejectedValue(new Error('Gateway unavailable'));
         await expect(deleteSession(project, sessionId)).rejects.toThrow('Gateway unavailable');
         expect(await fs.readFile(transcript, 'utf8')).toBe('original transcript');
+        expect(await fs.readFile(`${transcript}.context.json`, 'utf8')).toBe('private context snapshot');
+    });
+    it('removes an orphaned snapshot even when the transcript is already missing', async () => {
+        gateway.closeSession.mockResolvedValue(undefined);
+        await fs.unlink(transcript);
+        await deleteSession(project, sessionId);
+        await expect(fs.readFile(`${transcript}.context.json`)).rejects.toMatchObject({code: 'ENOENT'});
+    });
+    it('keeps legacy raw session keys inside their own chat directory', async () => {
+        const outside = path.resolve(path.dirname(transcript), '../../outside.jsonl');
+        await fs.writeFile(outside, 'another session');
+        await fs.writeFile(`${outside}.context.json`, 'another context');
+        gateway.closeSession.mockResolvedValue(undefined);
+        await deleteSession(project, '../../outside');
+        expect(await fs.readFile(outside, 'utf8')).toBe('another session');
+        expect(await fs.readFile(`${outside}.context.json`, 'utf8')).toBe('another context');
     });
 });

@@ -1,6 +1,7 @@
 import express from 'express';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -13,11 +14,46 @@ import { webSearchConfigForProvider } from '../../src/components/settings/view/a
 
 const nativeFetch = globalThis.fetch;
 const tempDirs = [];
+const configServers = [];
 
-afterEach(() => {
+it('returns Python capability from the executing Gateway and handles disconnected hosts', async () => {
+  const status = { enabled: true, state: 'ready', version: '3.12.16', executable: '/execution-host/python', packages: { numpy: '2' } };
+  const pythonStatus = vi.fn().mockResolvedValueOnce(status).mockRejectedValueOnce(new Error('offline'));
+  const { requestStatus } = await createConfigApp({ pythonStatus });
+  expect((await requestStatus('/api/config/python-runtime')).body).toEqual(status);
+  expect(pythonStatus).toHaveBeenLastCalledWith({ initialize: false });
+  expect((await requestStatus('/api/config/python-runtime')).status).toBe(503);
+});
+
+it('performs a full Python check only on explicit POST and reports Gateway Git', async () => {
+  const pythonStatus = vi.fn().mockResolvedValue({ enabled: true, state: 'ready' });
+  const git = { state: 'ready', source: 'bundled', executable: '/host/git', version: '2.51.2' };
+  const gitStatus = vi.fn().mockResolvedValue(git);
+  const { requestStatus } = await createConfigApp({ pythonStatus, gitStatus });
+  expect((await requestStatus('/api/config/python-runtime/check', { method: 'POST' })).status).toBe(200);
+  expect(pythonStatus).toHaveBeenLastCalledWith();
+  expect((await requestStatus('/api/config/git-runtime')).body).toEqual(git);
+  expect(gitStatus).toHaveBeenCalledTimes(1);
+});
+
+it('normalizes the Python preference to true and rejects non-boolean values', () => {
+  expect(validatePilotDeckConfig({}).config.runtime.python.enabled).toBe(true);
+  expect(validatePilotDeckConfig({ runtime: { python: { enabled: false } } }).config.runtime.python.enabled).toBe(false);
+  for (const runtime of [null, false, { python: null }, { python: { enabled: 'false' } }]) {
+    expect(validatePilotDeckConfig({ runtime }).errors).toContain('runtime.python.enabled must be a boolean');
+  }
+});
+
+afterEach(async () => {
+  // Drain requests before resetting the route mocks or deleting their config.
+  await Promise.all(configServers.splice(0).map(server => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+  })));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  vi.doUnmock('child_process');
+  vi.doUnmock('../services/modelConnectionProbe.js');
   vi.resetModules();
   delete process.env.PILOT_HOME;
   delete process.env.PILOTDECK_CONFIG_PATH;
@@ -52,6 +88,62 @@ describe('config provider credential availability', () => {
 });
 
 describe('config test-connection route', () => {
+  it.each(['legacy', 'versioned'])('keeps probing images when %s text succeeds at a fallback outside the catalog endpoint', async (route) => {
+    const fetch = vi.fn(async (url, init) => String(url).includes('/v1/')
+      ? jsonResponse({ error: { message: 'not found' } }, { ok: false, status: 404 })
+      : jsonResponse(openaiReply(init)));
+    vi.stubGlobal('fetch', fetch);
+    const { request } = await createConfigApp();
+    const legacy = route === 'legacy';
+    const data = await request(legacy ? '/api/config/test-connection' : '/api/config/test-connections', {
+      method: 'POST', body: JSON.stringify(legacy
+        ? { providerId: 'deepseek', providerType: 'openai', baseUrl: 'https://api.deepseek.com', apiKey: 'key', model: 'deepseek-v4-pro' }
+        : { providerId: 'deepseek', protocol: 'openai', endpoint: 'https://api.deepseek.com', apiKey: 'key', models: ['deepseek-v4-pro'], retryPolicy: { maxRetries: 0 } }),
+    });
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(hasImagePayload(fetch.mock.calls[2][1])).toBe(true);
+    expect(legacy ? data.supportsImage : data.models[0].imageInput).toBe(legacy ? true : 'supported');
+  });
+
+  for (const [label, providerId, baseUrl, model, catalogSupport] of [
+    ['official text-only model', 'deepseek', 'https://api.deepseek.com/v1', 'deepseek-v4-pro', false],
+    ['official root endpoint', 'deepseek', 'https://api.deepseek.com/', 'deepseek-v4-pro', false],
+    ['official full endpoint', 'deepseek', 'https://api.deepseek.com/v1/chat/completions', 'deepseek-v4-pro', false],
+    ['custom endpoint under an official provider ID', 'deepseek', 'https://proxy.example/v1', 'deepseek-v4-pro', null],
+    ['custom path on the official origin', 'deepseek', 'https://api.deepseek.com/proxy/v1', 'deepseek-v4-pro', null],
+    ['custom provider with an official model name', 'my-provider', 'https://api.deepseek.com/v1', 'deepseek-v4-pro', null],
+    ['model belonging to another provider', 'openai', 'https://api.openai.com/v1', 'deepseek-v4-pro', null],
+    ['unknown model', 'deepseek', 'https://api.deepseek.com/v1', 'custom-model', null],
+    ['vision model', 'openai', 'https://api.openai.com/v1', 'gpt-4.1', true],
+  ]) {
+    it.each(['legacy', 'versioned'])('scopes catalog capabilities for %s: ' + label, async (route) => {
+      const fetch = vi.fn(async (_url, init) => jsonResponse({
+        choices: [{ message: { content: hasImagePayload(init) ? 'I cannot tell.' : '1' } }],
+      }));
+      vi.stubGlobal('fetch', fetch);
+      const { request } = await createConfigApp();
+      const legacy = route === 'legacy';
+      const data = await request(legacy ? '/api/config/test-connection' : '/api/config/test-connections', {
+        method: 'POST', body: JSON.stringify(legacy
+          ? { providerId, providerType: 'openai', baseUrl, apiKey: 'key', model }
+          : { providerId, protocol: 'openai', endpoint: baseUrl, apiKey: 'key', models: [model], retryPolicy: { maxRetries: 0 } }),
+      });
+      const skipImage = legacy ? catalogSupport !== null : catalogSupport === false;
+      expect(fetch).toHaveBeenCalledTimes(skipImage ? 1 : 2);
+      expect(hasImagePayload(fetch.mock.calls[0][1])).toBe(false);
+      if (!skipImage) expect(hasImagePayload(fetch.mock.calls[1][1])).toBe(true);
+      if (legacy) {
+        expect(data).toMatchObject({ ok: true, supportsImage: catalogSupport, imageCheckSource: skipImage ? 'catalog' : 'probe' });
+      } else {
+        expect(data).toMatchObject({
+          status: skipImage ? 'passed' : 'manual_input_required',
+          manualInputRequired: !skipImage,
+          models: [{ modelId: model, textInput: 'supported', imageInput: skipImage ? 'unsupported' : 'unknown' }],
+        });
+      }
+    });
+  }
+
   it('uses protocol-versioned chat completions when the root base URL works', async () => {
     const calls = [];
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
@@ -527,7 +619,7 @@ describe('config model-list route', () => {
     const authHeaders = [];
     vi.stubEnv('DEEPSEEK_API_KEY', 'deepseek-from-env');
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
-      authHeaders.push(init?.headers?.Authorization);
+      authHeaders.push(new Headers(init?.headers).get('authorization'));
       return jsonResponse({ data: [{ id: 'deepseek-chat' }] });
     }));
 
@@ -550,7 +642,7 @@ describe('config model-list route', () => {
     const authHeaders = [];
     vi.stubEnv('OPENAI_API_KEY', 'responses-from-env');
     vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
-      authHeaders.push(init?.headers?.Authorization);
+      authHeaders.push(new Headers(init?.headers).get('authorization'));
       return jsonResponse({ data: [{ id: 'gpt-4.1' }] });
     }));
 
@@ -1305,7 +1397,7 @@ describe('config model reference and rename routes', () => {
     const { requestStatus } = await createConfigApp({ config: baseConfig });
     const response = await requestStatus('/api/config/model-references?providerId=old-provider&modelId=old-model');
     expect(response.status).toBe(200);
-    expect(response.body.references).toHaveLength(9);
+    expect(response.body.references).toHaveLength(8);
     expect(JSON.stringify(response.body)).not.toContain('key');
   });
 
@@ -1314,7 +1406,7 @@ describe('config model reference and rename routes', () => {
     const response = await requestStatus('/api/config/model-references?providerId=old-provider');
     expect(response.status).toBe(200);
     expect(response.body.modelId).toBeUndefined();
-    expect(response.body.references).toHaveLength(9);
+    expect(response.body.references).toHaveLength(8);
   });
 
   it.each(['HX API', 'my.provider', '自定义模型', `provider-${'a'.repeat(64)}`])('looks up references for legacy provider ID %s', async (providerId) => {
@@ -1327,7 +1419,7 @@ describe('config model reference and rename routes', () => {
       if (modelId) params.set('modelId', modelId);
       const response = await requestStatus(`/api/config/model-references?${params}`);
       expect(response.status).toBe(200);
-      expect(response.body.references).toHaveLength(9);
+      expect(response.body.references).toHaveLength(8);
       expect(response.body.references.every(ref => ref.value === `${providerId}/old-model`)).toBe(true);
       expect(JSON.stringify(response.body)).not.toContain('apiKey');
     }
@@ -1535,7 +1627,7 @@ describe('config model removal route', () => {
     expect(saved.model.providers.deepseek.apiKey).toBe('secret-key');
     expect(saved.agent.model).toBe('deepseek/deepseek-chat');
     expect(saved.router.scenarios.default).toBe('deepseek/deepseek-chat');
-    expect(saved.router.fallback.default).toEqual(['deepseek/deepseek-reasoner']);
+    expect(saved.router.fallback).toEqual(initial.router.fallback);
     expect(saved.router.stats.modelPricing).toEqual({});
   });
 
@@ -1552,7 +1644,7 @@ describe('config model removal route', () => {
     expect(saved.agent.model).toBe('HX API/qwen-max');
   });
 
-  it.each([false, true])('preserves the main-model fallback in preview and persisted removal (whole provider: %s)', async (wholeProvider) => {
+  it.each([false, true])('ignores legacy fallback references in preview and retains the YAML (whole provider: %s)', async (wholeProvider) => {
     const config = structuredClone(initial);
     config.model.providers.retired = provider(['old', 'spare']);
     config.router.fallback.default = ['retired/old', 'HX API/qwen3.6-27b'];
@@ -1565,12 +1657,11 @@ describe('config model removal route', () => {
     const preview = await post(request, { ...target, dryRun: true });
     expect(preview.status).toBe(200);
     expect(preview.body.blocked).toBeNull();
-    expect(preview.body.changes.filter(change => change.path.startsWith('router.fallback.')).map(change => change.value))
-      .toEqual(['retired/old']);
+    expect(preview.body.changes).toEqual([]);
     const response = await post(request, { ...target, baseRevision: preview.body.revision });
     expect(response.status).toBe(200);
     const saved = parseYaml(readFileSync(configPath, 'utf8'));
-    expect(saved.router.fallback.default).toEqual(['HX API/qwen3.6-27b']);
+    expect(saved.router.fallback).toEqual(config.router.fallback);
     expect(saved.router.tokenSaver).toEqual(config.router.tokenSaver);
     expect(saved.agent.model).toBe(config.agent.model);
     if (wholeProvider) expect(saved.model.providers.retired).toBeUndefined();
@@ -1753,7 +1844,7 @@ describe('config test-web-search route', () => {
     let captured;
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       captured = { url: String(url), init };
-      return jsonResponse({ payload: [{ title: 'result' }] });
+      return jsonResponse({ payload: [{ title: 'result', url: 'https://example.test' }] });
     }));
 
     const { requestStatus } = await createConfigApp();
@@ -1777,7 +1868,7 @@ describe('config test-web-search route', () => {
     let captured;
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       captured = { url: String(url), init };
-      return jsonResponse({ results: [{ title: 'result' }] });
+      return jsonResponse({ results: [{ title: 'result', url: 'https://example.test' }] });
     }));
 
     const { requestStatus } = await createConfigApp();
@@ -2363,6 +2454,64 @@ describe('config provider rename secret preservation', () => {
   });
 });
 
+describe('first-run config creation', () => {
+  it.each(['raw', 'config'])('does not create an empty config through a %s preferences save', async (shape) => {
+    const { request, configPath } = await createDiskConfigApp(null);
+    const initial = await request('/api/config');
+    expect(initial.body.exists).toBe(false);
+    const config = initial.body.config;
+    config.alwaysOn.language = 'zh-CN';
+
+    const response = await request('/api/config', {
+      method: 'PUT',
+      body: JSON.stringify(shape === 'raw' ? { raw: stringifyYaml(config) } : { config }),
+    });
+
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe('MODEL_CONFIGURATION_REQUIRED');
+    expect(existsSync(configPath)).toBe(false);
+    const { getModelConfigurationState } = await import('../services/modelConfigurationState.js');
+    expect(getModelConfigurationState({ env: {} })).toMatchObject({
+      state: 'needs_configuration', reason: 'missing_config',
+    });
+  });
+
+  it('creates the file when a model is saved and still permits clearing the model pool later', async () => {
+    const { request, configPath } = await createDiskConfigApp(null);
+    const config = (await request('/api/config')).body.config;
+    config.agent.model = 'ollama/qwen3:0.6b';
+    config.model.providers.ollama = {
+      protocol: 'openai', url: 'http://localhost:11434/v1', models: { 'qwen3:0.6b': {} },
+    };
+    config.alwaysOn.language = 'zh-CN';
+
+    const saved = await request('/api/config', { method: 'PUT', body: JSON.stringify({ config }) });
+
+    expect(saved.status).toBe(200);
+    expect(parseYaml(readFileSync(configPath, 'utf8'))).toMatchObject(config);
+    const { getModelConfigurationState } = await import('../services/modelConfigurationState.js');
+    expect(getModelConfigurationState({ env: {} }).state).toBe('ready');
+
+    config.agent.model = '';
+    config.model.providers = {};
+    expect((await request('/api/config', { method: 'PUT', body: JSON.stringify({ config }) })).status).toBe(200);
+    expect(getModelConfigurationState({ env: {} }).state).toBe('empty');
+  });
+
+  it('does not create a config when asked to open a missing file', async () => {
+    const spawn = vi.fn(() => ({ unref: vi.fn() }));
+    vi.doMock('child_process', async () => ({ ...await vi.importActual('child_process'), spawn }));
+    const { request, configPath } = await createDiskConfigApp(null);
+
+    const response = await request('/api/config/open', { method: 'POST' });
+
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({ success: false, code: 'MODEL_CONFIGURATION_REQUIRED' });
+    expect(existsSync(configPath)).toBe(false);
+    expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
 describe('desktop bootstrap config writes', () => {
   function bootstrapConfig() {
     return {
@@ -2600,7 +2749,7 @@ describe('config routes invalid YAML fallback', () => {
   });
 });
 
-async function createConfigApp({ config = {}, probe } = {}) {
+async function createConfigApp({ config = {}, probe, pythonStatus, gitStatus } = {}) {
   const writePilotDeckConfig = vi.fn(async (nextConfig) => ({
     config: nextConfig,
     raw: stringifyYaml(nextConfig),
@@ -2630,42 +2779,23 @@ async function createConfigApp({ config = {}, probe } = {}) {
     };
   });
   vi.doMock('../pilotdeck-bridge.js', () => ({
-    getPilotDeckGateway: vi.fn(async () => ({ reloadConfig: vi.fn(async () => undefined) })),
+    getPilotDeckGateway: vi.fn(async () => ({ reloadConfig: vi.fn(async () => undefined), getPythonRuntimeStatus: pythonStatus, getGitRuntimeStatus: gitStatus })),
   }));
 
-  const { default: configRoutes } = await import('./config.js');
-  const app = express();
-  app.use(express.json());
-  app.use((req, _res, next) => { req.user = { id: req.headers['x-user'] || 'one' }; next(); });
-  app.use('/api/config', configRoutes);
-
+  const requestStatus = await startConfigServer();
   return {
-    request: (path, init) => requestBodyJson(app, path, init),
-    requestStatus: (path, init) => requestStatusJson(app, path, init),
+    request: async (path, init) => (await requestStatus(path, init)).body,
+    requestStatus,
     writePilotDeckConfig,
     writeRawPilotDeckYaml,
   };
-}
-
-async function requestBodyJson(app, path, init = {}) {
-  const server = app.listen(0);
-  try {
-    const { port } = server.address();
-    const response = await nativeFetch(`http://127.0.0.1:${port}${path}`, {
-      ...init,
-      headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
-    });
-    return response.json();
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
 }
 
 async function createDiskConfigApp(initialRaw, overrides = {}) {
   const pilotHome = mkdtempSync(join(tmpdir(), 'pilotdeck-config-route-'));
   tempDirs.push(pilotHome);
   const configPath = join(pilotHome, 'pilotdeck.yaml');
-  writeFileSync(configPath, initialRaw, 'utf8');
+  if (initialRaw !== null) writeFileSync(configPath, initialRaw, 'utf8');
 
   process.env.PILOT_HOME = pilotHome;
   process.env.PILOTDECK_CONFIG_PATH = configPath;
@@ -2683,30 +2813,28 @@ async function createDiskConfigApp(initialRaw, overrides = {}) {
   }));
 
   if (overrides.probe) vi.doMock('../services/modelConnectionProbe.js', () => ({ probeModelConnection: overrides.probe }));
+  return { configPath, request: await startConfigServer('disk-test-user') };
+}
+
+async function startConfigServer(fixedUser) {
   const { default: configRoutes } = await import('./config.js');
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => { req.user = { id: 'disk-test-user' }; next(); });
+  app.use((req, _res, next) => { req.user = { id: fixedUser || req.headers['x-user'] || 'one' }; next(); });
   app.use('/api/config', configRoutes);
 
-  return {
-    configPath,
-    request: (path, init) => requestStatusJson(app, path, init),
-  };
-}
-
-async function requestStatusJson(app, path, init = {}) {
-  const server = app.listen(0);
-  try {
-    const { port } = server.address();
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  configServers.push(server);
+  const { port } = server.address();
+  return async (path, init = {}) => {
     const response = await nativeFetch(`http://127.0.0.1:${port}${path}`, {
       ...init,
-      headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
+      // A later fixture can be assigned the same port after teardown.
+      headers: { 'Content-Type': 'application/json', ...init.headers, Connection: 'close' },
     });
     return { status: response.status, body: await response.json() };
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
+  };
 }
 
 function jsonResponse(payload, overrides = {}) {
@@ -2732,3 +2860,170 @@ function openaiReply(init) {
 function retryPolicy() {
   return { maxRetries: 2, maxStreamRetries: 3, streamIdleTimeoutMs: 30000, baseDelayMs: 1000, maxDelayMs: 60000 };
 }
+
+it('round-trips custom request templates and response mappings through masked API and YAML', async () => {
+  const customProvider = { method: 'POST', auth: 'headerApiKey', apiKeyParam: 'X-Key', headers: { 'X-Client': 'PilotDeck', Authorization: 'Bearer {{apiKey}}' },
+    queryParams: { format: 'json' }, requestBody: { messages: [{ role: 'user', content: '{{query}}' }], count: '{{limit}}', credentials: { api_key: '{{apiKey}}' } },
+    resultsPath: 'data.hits', urlField: 'links[0].url', titleField: 'headline', snippetField: 'text' };
+  const initial = { tools: { webSearch: { enabled: true, provider: 'custom', providers: { custom: {
+    endpoint: 'https://example.test/search', apiKey: 'private-secret', customProvider,
+  } } } } };
+  const { request, configPath } = await createDiskConfigApp(stringifyYaml(initial));
+  const config = (await request('/api/config')).body.config;
+  expect(config.tools.webSearch.providers.custom.apiKey).toBe('********');
+  expect(config.tools.webSearch.providers.custom.customProvider).toEqual(customProvider);
+  config.tools.webSearch.providers.custom.customProvider.requestBody.extra = true;
+  const saved = await request('/api/config', { method: 'PUT', body: JSON.stringify({ raw: stringifyYaml(config) }) });
+  expect(saved.status).toBe(200);
+  const disk = parseYaml(readFileSync(configPath, 'utf8'));
+  expect(disk.tools.webSearch.providers.custom).toEqual({ endpoint: 'https://example.test/search', apiKey: 'private-secret', customProvider: { ...customProvider, requestBody: { ...customProvider.requestBody, extra: true } } });
+  expect((await request('/api/config')).body.config.tools.webSearch.providers.custom.customProvider).toEqual(disk.tools.webSearch.providers.custom.customProvider);
+});
+
+it('connection probe uses templates, header authentication and real response mapping', async () => {
+  const calls = [];
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+    calls.push({ url: String(url), init });
+    return jsonResponse({ data: { hits: [{ links: [{ url: 'https://example.test' }], headline: 'Title', text: 'summary' }] } });
+  }));
+  const { requestStatus } = await createConfigApp();
+  const config = { provider: 'custom', apiKey: 'custom-secret', endpoint: 'https://example.test/search', customProvider: {
+    auth: 'headerApiKey', apiKeyParam: 'X-Key', requestBody: { messages: [{ content: '{{query}}' }], count: '{{limit}}' },
+    resultsPath: 'data.hits', urlField: 'links[0].url', titleField: 'headline', snippetField: 'text',
+  } };
+  const probe = () => requestStatus('/api/config/test-web-search', { method: 'POST', body: JSON.stringify(config) });
+  expect((await probe()).body).toMatchObject({ ok: true, organicCount: 1 });
+  expect(new Headers(calls[0].init.headers).get('X-Key')).toBe('custom-secret');
+  expect(JSON.parse(calls[0].init.body)).toEqual({ messages: [{ content: 'hello' }], count: 3 });
+  config.customProvider.urlField = 'missing';
+  expect((await probe()).body).toMatchObject({ ok: false, error: expect.stringContaining('URL') });
+  config.customProvider.requestBody.count = '{{unknown}}';
+  expect((await probe()).status).toBe(400);
+  expect(calls).toHaveLength(2);
+});
+
+it.each(['********', 'replacement-key'])('restores masked search templates after reload while preserving a %s API key', async requestedKey => {
+  const calls = [];
+  vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+    calls.push({ url: String(url), init });
+    return jsonResponse({ results: [{ url: 'https://example.test/result', title: 'Found' }] });
+  }));
+  const settings = { endpoint: 'https://example.test/search', apiKey: 'saved-key', customProvider: {
+    auth: 'none', method: 'POST',
+    headers: { 'X-Access-Token': 'Token {{ apiKey }}', 'X-Secret': 'literal-secret' },
+    queryParams: { token: 'v1:{{apiKey}}:{{query}}' },
+    requestBody: { credentials: [{ api_key: '{{query}}/{{apiKey}}/{{limit}}' }] },
+  } };
+  const { request, configPath } = await createDiskConfigApp(stringifyYaml({ tools: { webSearch: {
+    provider: 'custom', providers: { custom: settings },
+  } } }));
+  const loaded = (await request('/api/config')).body.config;
+  const masked = loaded.tools.webSearch.providers.custom;
+  expect(masked.customProvider.headers['X-Access-Token']).toBe('********');
+  expect(masked.customProvider.headers['X-Secret']).toBe('********');
+  expect(JSON.stringify(loaded)).not.toContain('literal-secret');
+  expect((await request('/api/config', { method: 'PUT', body: JSON.stringify({ config: loaded }) })).status).toBe(200);
+  const reloaded = (await request('/api/config')).body.config.tools.webSearch.providers.custom;
+  const result = await request('/api/config/test-web-search', { method: 'POST', body: JSON.stringify({ ...reloaded, provider: 'custom', apiKey: requestedKey }) });
+  expect(result.body).toMatchObject({ ok: true, organicCount: 1 });
+  const key = requestedKey === '********' ? 'saved-key' : requestedKey;
+  expect(new Headers(calls[0].init.headers).get('X-Access-Token')).toBe(`Token ${key}`);
+  expect(new Headers(calls[0].init.headers).get('X-Secret')).toBe('literal-secret');
+  expect(new URL(calls[0].url).searchParams.get('token')).toBe(`v1:${key}:hello`);
+  expect(JSON.parse(calls[0].init.body)).toEqual({ credentials: [{ api_key: `hello/${key}/3` }] });
+  expect(parseYaml(readFileSync(configPath, 'utf8')).tools.webSearch.providers.custom).toEqual(settings);
+});
+
+it.each(['literal-secret+/', 'literal-secret+/{{query}}'])('restores masked search credential %s without a separate API key and redacts echoed errors', async template => {
+  const rendered = template.replace('{{query}}', 'hello');
+  const fetchMock = vi.fn(async (_url, init) => {
+    expect(new Headers(init.headers).get('X-Access-Token')).toBe(rendered);
+    return jsonResponse({ error: `Denied ${rendered} or ${encodeURIComponent(rendered)}` }, { ok: false, status: 401 });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  const { request } = await createDiskConfigApp(stringifyYaml({ tools: { webSearch: {
+    provider: 'custom', endpoint: 'https://example.test/search',
+    customProvider: { auth: 'none', headers: { 'X-Access-Token': template } },
+  } } }));
+  const loaded = (await request('/api/config')).body.config.tools.webSearch;
+  const result = await request('/api/config/test-web-search', { method: 'POST', body: JSON.stringify(loaded) });
+  expect(result.body.ok).toBe(false);
+  expect(result.body.error).toContain('[redacted]');
+  expect(JSON.stringify(result.body)).not.toContain('literal-secret');
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+it('rejects masked search templates when credential scope changes or their original field is missing', async () => {
+  const fetchMock = vi.fn(); vi.stubGlobal('fetch', fetchMock);
+  const { request, configPath } = await createDiskConfigApp(stringifyYaml({ tools: { webSearch: {
+    provider: 'custom', providers: { custom: { endpoint: 'https://example.test/search', apiKey: 'saved-key',
+      customProvider: { auth: 'none', method: 'POST', headers: { 'X-Access-Token': 'Token {{apiKey}}' } },
+    } },
+  } } }));
+  const original = readFileSync(configPath, 'utf8');
+  const loaded = (await request('/api/config')).body.config.tools.webSearch.providers.custom;
+  for (const mutate of [
+    value => { value.endpoint = 'https://other.example/search'; },
+    value => { value.customProvider.auth = 'bearer'; },
+    value => { value.customProvider.method = 'GET'; },
+    value => { value.customProvider.apiKeyParam = 'another-key'; },
+    value => { value.customProvider.headers = { 'X-Different-Token': '********' }; },
+    value => { value.customProvider.requestBody = { nested: [{ api_key: '********' }] }; },
+  ]) {
+    const next = { ...structuredClone(loaded), provider: 'custom', apiKey: 'explicit-new-key' };
+    mutate(next);
+    const result = await request('/api/config/test-web-search', { method: 'POST', body: JSON.stringify(next) });
+    expect(result.status).toBe(400);
+    expect(result.body.ok).toBe(false);
+    const save = await request('/api/config', { method: 'PUT', body: JSON.stringify({ config: {
+      tools: { webSearch: { provider: 'custom', providers: { custom: next } } },
+    } }) });
+    expect(save.status).toBe(400);
+    expect(readFileSync(configPath, 'utf8')).toBe(original);
+  }
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it('rejects invalid custom templates on save without modifying the YAML', async () => {
+  const { request, configPath } = await createDiskConfigApp(stringifyYaml({ tools: { webSearch: { enabled: false } } }));
+  const before = readFileSync(configPath, 'utf8');
+  const invalid = { tools: { webSearch: { enabled: true, provider: 'custom', endpoint: 'https://example.test', customProvider: { auth: 'none', requestBody: { q: '{{unknown}}' } } } } };
+  const saved = await request('/api/config', { method: 'PUT', body: JSON.stringify({ raw: stringifyYaml(invalid) }) });
+  expect(saved.status).toBe(400);
+  expect(readFileSync(configPath, 'utf8')).toBe(before);
+});
+
+it('persists a custom endpoint change after dropping the old endpoint credential', async () => {
+  const { request, configPath } = await createDiskConfigApp(stringifyYaml({ tools: { webSearch: {
+    enabled: true, provider: 'custom', providers: { custom: {
+      endpoint: 'https://old.example/search', apiKey: 'saved-secret',
+      customProvider: { auth: 'bearer', method: 'POST' },
+    } },
+  } } }));
+  const config = (await request('/api/config')).body.config;
+  const ws = config.tools.webSearch;
+  config.tools.webSearch = updateWebSearchProviderConfig(ws, {
+    ...resolveWebSearchConfig(ws), endpoint: 'https://new.example/search', apiKey: undefined,
+  });
+  const saved = await request('/api/config', { method: 'PUT', body: JSON.stringify({ raw: stringifyYaml(config) }) });
+  expect(saved.status).toBe(200);
+  expect(readFileSync(configPath, 'utf8')).toContain('https://new.example/search');
+  expect(readFileSync(configPath, 'utf8')).not.toContain('saved-secret');
+  expect(resolveWebSearchConfig((await request('/api/config')).body.config.tools.webSearch).endpoint).toBe('https://new.example/search');
+});
+
+it.each(['raw', 'config'])('scopes masked video credentials to the saved API address in %s updates', async shape => {
+  const { request, configPath } = await createDiskConfigApp(stringifyYaml({ tools: { videoGeneration: {
+    enabled: false, apiKey: 'saved-video-secret', baseUrl: 'https://videos.example/v1', model: 'video-model',
+  } } }));
+  const config = (await request('/api/config')).body.config;
+  const original = readFileSync(configPath, 'utf8');
+  config.tools.videoGeneration.baseUrl = 'https://other.example/v1';
+  const body = () => JSON.stringify(shape === 'raw' ? { raw: stringifyYaml(config) } : { config });
+  const blocked = await request('/api/config', { method: 'PUT', body: body() });
+  expect(blocked.status).toBe(400); expect(blocked.body.error).toContain('video API key');
+  expect(readFileSync(configPath, 'utf8')).toBe(original);
+  config.tools.videoGeneration.baseUrl = 'https://videos.example/v1'; config.tools.videoGeneration.model = 'changed-model';
+  expect((await request('/api/config', { method: 'PUT', body: body() })).status).toBe(200);
+  expect(parseYaml(readFileSync(configPath, 'utf8')).tools.videoGeneration.apiKey).toBe('saved-video-secret');
+});

@@ -1,4 +1,5 @@
 packages:
+  - 'packages/*'
   - 'apps/desktop'
   - 'ui'
 
@@ -11,7 +12,13 @@ allowBuilds:
   node-pty: true
   protobufjs: true
   sharp: true
+  tree-sitter-bash: false
   unrs-resolver: true
+
+# The Bash parser loads the packaged WASM grammar through web-tree-sitter.
+# No native node-gyp binding is needed on any target.
+ignoredBuiltDependencies:
+  - tree-sitter-bash
 
 # Native/build-time packages that are allowed to run lifecycle scripts during
 # pnpm install. Keeping this at the workspace root makes Docker/CI installs

@@ -1,4 +1,123 @@
 {
+  "pythonRuntime": {
+    "title": "Python 环境",
+    "description": "PilotDeck 提供 Python 3.12 及常用的 Agent、数据和文档处理库。",
+    "enable": "使用内置 Python",
+    "toggleHint": "默认开启。切换对后续轮次生效，正在运行的任务继续使用原环境。后续安装的包保存在用户目录中。",
+    "checking": "正在检查执行主机的 Python 环境…",
+    "available": "已安装内置 Python。任务需要时自动准备环境，也可手动检查。",
+    "initializing": "正在准备 Python 环境，可稍后重新检查结果。",
+    "statusTimedOut": "环境检查耗时过长，可重新检查；正在进行的初始化仍可在后台完成。",
+    "ready": "执行主机上的环境已就绪",
+    "disabled": "后续轮次已停用内置 Python",
+    "external": "优先使用已显式激活的虚拟环境",
+    "unavailable": "执行主机上的内置 Python 不可用。请检查应用安装与运行日志，然后重新检查。",
+    "statusFailed": "无法检查执行主机，请在 Gateway 连接后重试。",
+    "interpreter": "解释器",
+    "libraries": "预装库",
+    "refresh": "重新检查",
+    "saved": "已保存，正在运行的任务继续使用原环境。",
+    "saveFailed": "Python 设置保存失败，请重试。"
+  },
+  "gitRuntime": {
+    "title": "Git 环境",
+    "description": "Windows 桌面版自带 Git 和 Git Bash，其他部署使用执行主机上的 Git。",
+    "checking": "正在检查执行主机上的 Git…",
+    "ready": "执行主机上的 Git 已就绪",
+    "unavailable": "执行主机上的 Git 不可用，请修复 Windows 桌面版安装或在执行主机上安装 Git，然后重新检查。",
+    "statusFailed": "无法检查执行主机，请在 Gateway 连接后重试。",
+    "statusTimedOut": "Git 检查耗时过长，请重试。",
+    "sources": { "bundled": "由 PilotDeck 提供", "configured": "已显式指定的 Git", "system": "系统 Git" },
+    "executable": "可执行文件",
+    "refresh": "重新检查"
+  },
+  "generalWorkspace": {
+    "title": "通用对话",
+    "directory": "工作目录",
+    "description": "用于通用对话后续轮次的执行。已有文件仍保留在原目录，留空则使用默认目录。",
+    "current": "当前目录：{{path}}",
+    "browse": "浏览",
+    "save": "保存",
+    "reset": "使用默认目录",
+    "retry": "重试",
+    "saved": "通用对话目录已更新",
+    "notEmptyError": "此文件夹非空，请选择空文件夹；当前目录未更改。",
+    "unavailableError": "已保存的工作目录不可用或身份无法验证，已有文件未移动。请恢复原文件夹，或选择新的空目录。",
+    "defaultAdjusted": "默认目录 {{originalDirectory}} 与安装位置或已占用路径冲突，已改用 {{directory}}。已有文件仍保留在原目录。",
+    "loadError": "无法加载工作目录，请重试。",
+    "saveError": "无法使用此文件夹，请确认目录可写后重试。",
+    "unsafeError": "请选择与 PilotDeck 配置及会话数据分开的文件夹。",
+    "invalidError": "请输入绝对目录路径，或以 ~ 开头的路径。"
+  },
+  "uninstall": {
+    "title": "卸载 PilotDeck",
+    "description": "先选择是否保留个人数据，再由系统确认卸载应用。",
+    "systemHint": "请使用系统包管理器卸载应用，个人数据将保留。",
+    "failed": "卸载未完成，个人数据已保留。"
+  },
+  "runtimeLogs": {
+    "title": "系统运行日志",
+    "description": "保存排查问题所需的日志，并设置保留时长。",
+    "retention": "日志保留时长",
+    "retentionHint": "保存后立即生效，过期的每日日志和崩溃报告会自动清理。",
+    "days1": "1 天",
+    "days3": "3 天",
+    "days7": "1 周（默认）",
+    "days30": "1 个月",
+    "days90": "3 个月",
+    "location": "日志位置",
+    "save": "下载运行日志",
+    "saved": "运行日志已下载",
+    "saveFailed": "日志下载失败，请尝试其他位置。",
+    "preferenceFailed": "日志保留设置保存失败。"
+  },
+  "multimodalGeneration": {
+    "tabsLabel": "多模态",
+    "image": "图像",
+    "video": "视频"
+  },
+  "imageGeneration": {
+    "enabled": "启用图像生成",
+    "apiKey": "API 密钥",
+    "apiKeyHint": "密钥保存在本地，留空保留已保存的密钥。",
+    "baseUrl": "API 地址",
+    "baseUrlHint": "使用 OpenAI Images 接口，例如 https://api.openai.com/v1。",
+    "model": "模型名称",
+    "modelHint": "填写服务端提供的生图模型名称，与聊天模型分别配置。",
+    "check": "测试连接",
+    "checking": "正在生成测试图片…",
+    "connected": "测试成功，已生成有效图片（耗时 {{seconds}} 秒）。",
+    "connectionFailed": "测试失败：{{error}}",
+    "unknownError": "请检查地址、密钥和服务可用性。",
+    "invalidAddress": "请填写有效的 HTTP 或 HTTPS API 地址。",
+    "keyRequired": "请填写 API 密钥。",
+    "newKeyRequired": "更换 API 地址后，请重新填写密钥。",
+    "modelRequired": "请填写图像模型名称。",
+    "saveFailed": "保存失败，请重试。"
+  },
+  "systemNotifications": {
+    "title": "通知",
+    "enabled": "启用系统通知",
+    "description": "在任务完成、需要审批、需要回答问题或任务无法继续时提醒。",
+    "sound": "通知提示音",
+    "soundDescription": "使用系统默认提示音，声音同时受系统设置影响。",
+    "badge": "显示应用图标角标",
+    "badgeDescription": "显示本次后台期间收到提醒的任务数，返回主窗口后清零。会话未读状态单独保留。",
+    "preview": "显示消息预览",
+    "previewDescription": "在通知中显示回复或问题摘要。关闭后仍显示对话名称和操作提示。",
+    "systemSettings": "系统通知设置",
+    "openSettings": "前往系统设置",
+    "showHelp": "查看设置方法",
+    "systemControlled": "消息横幅和声音由系统控制，请在系统设置中允许 PilotDeck 发送通知。",
+    "granted": "浏览器已允许通知。横幅和声音仍受系统设置影响。",
+    "denied": "通知权限已关闭，请在系统或浏览器设置中重新允许。",
+    "notGranted": "开启系统通知时，请允许浏览器发送通知。",
+    "unsupported": "当前环境不支持系统通知。网页请使用 HTTPS 或本机地址访问。",
+    "unsupportedDesktop": "当前桌面环境暂不支持系统通知，仍可在对话列表中查看提醒。",
+    "browserHelp": "点击浏览器地址栏左侧的网站设置图标，允许此网站发送通知；如仍未显示，请在系统通知设置中允许当前浏览器。",
+    "desktopHelp": "请打开系统设置中的“通知”，找到 PilotDeck 并允许通知。Linux 的入口因桌面环境而异。",
+    "saveError": "未能保存通知设置，请重试。"
+  },
   "openModelSettings": "打开模型设置",
   "title": "设置",
   "tabs": {
@@ -68,6 +187,9 @@
       "agentRoute": "路由",
       "agentMemory": "记忆",
       "agentResident": "常驻",
+      "multimodalGeneration": "多模态",
+      "imageGeneration": "图像生成",
+      "videoGeneration": "视频生成",
       "agentSearch": "搜索",
       "agentSchedule": "定时任务",
       "integrations": "外部集成",
@@ -89,6 +211,8 @@
       "agentRoute": "按任务复杂度选择模型，在保证效果的基础上节省token成本。",
       "agentMemory": "持续整理并记住项目重要信息，在后续任务中自动使用。",
       "agentResident": "在用户离开后持续关注工作区变化，并在合适时机主动推进任务与同步进展。",
+      "imageGeneration": "让智能体在对话和项目工作中生成、编辑图片。",
+      "videoGeneration": "让智能体在对话和项目工作中生成视频。",
       "agentSearch": "让智能体能够检索实时网页信息，为回答补充最新内容与外部事实。",
       "agentSchedule": "按设定的时间自动唤起智能体执行任务，无需你持续在线。",
       "integrations": "连接常用通讯工具，让智能体可以从飞书、微信与企业微信接收消息并回复。",
@@ -108,6 +232,9 @@
       "agentRoute": "智能体 / 路由",
       "agentMemory": "智能体 / 记忆",
       "agentResident": "智能体 / 常驻",
+      "multimodalGeneration": "多模态",
+      "imageGeneration": "图像生成",
+      "videoGeneration": "视频生成",
       "agentSearch": "智能体 / 搜索",
       "agentSchedule": "智能体 / 定时任务",
       "integrations": "外部集成",
@@ -169,6 +296,7 @@
         "reasons": {
           "installing": "正在应用更新，客户端将自动重新打开，请稍候。",
           "noCompatibleInstaller": "该版本缺少当前系统或架构的自动更新文件，暂时无法更新。",
+          "downloadUnavailable": "发现新版本，但下载暂不可用，请稍后重新检查。",
           "checkFailed": "暂时无法检查更新，请检查网络后点击“重新检查”重试。",
           "development": "开发模式不支持自动安装更新。",
           "upToDate": "当前版本无需更新，不会自动降级。",
@@ -245,7 +373,7 @@
       "inputSettings": "输入设置"
     },
     "darkMode": "深色模式",
-    "autoExpandTools": "显示调用工具",
+    "autoExpandTools": "自动展开工具详情",
     "showThinking": "显示思考过程",
     "inlineThinking": "内联思考（打字机动画）",
     "autoScrollToBottom": "自动滚动到底部",
@@ -432,6 +560,8 @@
   },
   "saveStatus": {
     "success": "设置保存成功！",
+    "enabled": "{{label}}已开启",
+    "disabled": "{{label}}已关闭",
     "error": "保存设置失败",
     "saving": "保存中..."
   },
@@ -796,64 +926,64 @@
       "form": "表单",
       "rawYaml": "原始 YAML"
     },
-	    "actions": {
-	      "opening": "正在打开...",
-	      "revealFile": "在访达中显示",
-	      "revealFileMac": "在访达中显示",
-	      "revealFileWindows": "在资源管理器中显示",
-	      "revealFileGeneric": "在文件管理器中显示",
-	      "refresh": "刷新",
-	      "reloadCurrent": "重新加载当前配置",
-	      "saving": "保存中...",
-	      "saveAndReload": "保存并重新加载当前配置",
-	      "saveAndReloadShort": "保存并重载",
-	      "remove": "移除",
-	      "removeModel": "移除模型",
-	      "add": "添加",
-	      "dismiss": "忽略",
-	      "showDetails": "展开配置详情",
-	      "hideDetails": "收起配置详情"
-	    },
-	    "status": {
-	      "unsavedChanges": "未保存更改",
-	      "noUnsavedChanges": "无未保存更改",
-	      "fixYamlInFilesystem": "请在文件系统中修复配置文件后刷新。",
-	      "fixYamlInRawEditor": "请先修复下方原始 YAML，然后保存以重新启用表单设置。",
-	      "subsystems": {
-	        "pending": "等待配置解析。",
-	        "processEnv": {
-	          "label": "进程环境",
-	          "applied": "原生设置已应用到当前进程。"
-	        },
-	        "memory": {
-	          "label": "记忆",
-	          "enabled": "记忆服务已启用。",
-	          "disabled": "memory.enabled 为 false。"
-	        },
-	        "router": {
-	          "label": "路由 (CCR)",
-	          "enabled": "路由看板使用原生记录。",
-	          "disabled": "router.enabled 为 false。"
-	        },
-	        "gateway": {
-	          "label": "网关",
-	          "enabled": "网关已启用。",
-	          "disabled": "gateway.enabled 为 false。"
-	        }
-	      }
-	    },
-	    "rawYaml": {
-	      "configValid": "配置有效",
-	      "unsaved": "（未保存）",
-	      "configInvalid": "配置存在校验错误",
-	      "configInvalidSeeBelow": "配置存在校验错误——见下方",
-	      "errors": "错误",
-	      "warnings": "警告",
-	      "yamlParseError": "配置文件 YAML 解析失败。请修复下方原始 YAML 后保存。",
-	      "yamlParseErrorWithDetail": "配置文件 YAML 解析失败：{{error}}",
-	      "cannotParse": "无法解析配置文件 YAML。请修复上方原始 YAML 后保存，以恢复表单设置。",
-	      "rawYaml": "原始 YAML"
-	    },
+    "actions": {
+      "opening": "正在打开...",
+      "revealFile": "在访达中显示",
+      "revealFileMac": "在访达中显示",
+      "revealFileWindows": "在资源管理器中显示",
+      "revealFileGeneric": "在文件管理器中显示",
+      "refresh": "刷新",
+      "reloadCurrent": "重新加载当前配置",
+      "saving": "保存中...",
+      "saveAndReload": "保存并重新加载当前配置",
+      "saveAndReloadShort": "保存并重载",
+      "remove": "移除",
+      "removeModel": "移除模型",
+      "add": "添加",
+      "dismiss": "忽略",
+      "showDetails": "展开配置详情",
+      "hideDetails": "收起配置详情"
+    },
+    "status": {
+      "unsavedChanges": "未保存更改",
+      "noUnsavedChanges": "无未保存更改",
+      "fixYamlInFilesystem": "请在文件系统中修复配置文件后刷新。",
+      "fixYamlInRawEditor": "请先修复下方原始 YAML，然后保存以重新启用表单设置。",
+      "subsystems": {
+        "pending": "等待配置解析。",
+        "processEnv": {
+          "label": "进程环境",
+          "applied": "原生设置已应用到当前进程。"
+        },
+        "memory": {
+          "label": "记忆",
+          "enabled": "记忆服务已启用。",
+          "disabled": "memory.enabled 为 false。"
+        },
+        "router": {
+          "label": "路由 (CCR)",
+          "enabled": "路由看板使用原生记录。",
+          "disabled": "router.enabled 为 false。"
+        },
+        "gateway": {
+          "label": "网关",
+          "enabled": "网关已启用。",
+          "disabled": "gateway.enabled 为 false。"
+        }
+      }
+    },
+    "rawYaml": {
+      "configValid": "配置有效",
+      "unsaved": "（未保存）",
+      "configInvalid": "配置存在校验错误",
+      "configInvalidSeeBelow": "配置存在校验错误——见下方",
+      "errors": "错误",
+      "warnings": "警告",
+      "yamlParseError": "配置文件 YAML 解析失败。请修复下方原始 YAML 后保存。",
+      "yamlParseErrorWithDetail": "配置文件 YAML 解析失败：{{error}}",
+      "cannotParse": "无法解析配置文件 YAML。请修复上方原始 YAML 后保存，以恢复表单设置。",
+      "rawYaml": "原始 YAML"
+    },
     "sectionGroups": {
       "basic": "基础",
       "basicDescription": "运行本服务前需要配置模型服务。",
@@ -918,12 +1048,30 @@
         "title": "高级重试设置",
         "description": "连接不稳定时的自动恢复策略",
         "fields": {
-          "requestMaxRetries": { "label": "请求最大重试次数", "description": "非流式请求的最大重试次数。" },
-          "streamMaxRetries": { "label": "流式最大重试次数", "description": "流式请求的最大重试次数。" },
-          "streamIdleTimeoutMs": { "label": "流式空闲超时（毫秒）", "description": "在此时间内没有收到数据则中止流。" },
-          "judgeTimeoutMs": { "label": "判定超时（毫秒）", "description": "等待判定结果的最长时间。" },
-          "baseDelayMs": { "label": "基础延迟（毫秒）", "description": "首次重试前的初始等待时间。" },
-          "maxDelayMs": { "label": "最大延迟（毫秒）", "description": "两次重试之间的最长等待时间。" }
+          "requestMaxRetries": {
+            "label": "请求最大重试次数",
+            "description": "非流式请求的最大重试次数。"
+          },
+          "streamMaxRetries": {
+            "label": "流式最大重试次数",
+            "description": "流式请求的最大重试次数。"
+          },
+          "streamIdleTimeoutMs": {
+            "label": "流式空闲超时（毫秒）",
+            "description": "在此时间内没有收到数据则中止流。"
+          },
+          "judgeTimeoutMs": {
+            "label": "判定超时（毫秒）",
+            "description": "等待判定结果的最长时间。"
+          },
+          "baseDelayMs": {
+            "label": "基础延迟（毫秒）",
+            "description": "首次重试前的初始等待时间。"
+          },
+          "maxDelayMs": {
+            "label": "最大延迟（毫秒）",
+            "description": "两次重试之间的最长等待时间。"
+          }
         }
       },
       "runtime": {
@@ -931,14 +1079,38 @@
         "description": "配置服务端口、数据路径和网络代理。修改端口或路径后通常需要重启服务。",
         "advancedToggle": "高级设置",
         "fields": {
-          "host": { "label": "主机", "description": "HTTP/WebSocket 服务器的绑定接口。" },
-          "serverPort": { "label": "服务器端口", "description": "Express + WebSocket 端口。" },
-          "vitePort": { "label": "Vite 端口", "description": "前端开发服务器（仅在运行 npm run dev 时使用）。" },
-          "apiTimeout": { "label": "API 超时（毫秒）", "description": "每次请求的上游超时。" },
-          "databasePath": { "label": "数据库路径", "description": "SQLite 认证/项目数据库（~ 展开为主目录）。" },
-          "workspacesRoot": { "label": "工作区根目录", "description": "项目扫描的根目录。" },
-          "proxyUrl": { "label": "HTTPS 代理", "description": "出站 HTTPS 代理 URL，同时作用于 Gateway 和 UI Server。" },
-          "proxyNoProxy": { "label": "代理排除列表", "description": "逗号分隔的主机名/IP，这些地址不走代理。" }
+          "host": {
+            "label": "主机",
+            "description": "HTTP/WebSocket 服务器的绑定接口。"
+          },
+          "serverPort": {
+            "label": "服务器端口",
+            "description": "Express + WebSocket 端口。"
+          },
+          "vitePort": {
+            "label": "Vite 端口",
+            "description": "前端开发服务器（仅在运行 npm run dev 时使用）。"
+          },
+          "apiTimeout": {
+            "label": "API 超时（毫秒）",
+            "description": "每次请求的上游超时。"
+          },
+          "databasePath": {
+            "label": "数据库路径",
+            "description": "SQLite 认证/项目数据库（~ 展开为主目录）。"
+          },
+          "workspacesRoot": {
+            "label": "工作区根目录",
+            "description": "项目扫描的根目录。"
+          },
+          "proxyUrl": {
+            "label": "HTTPS 代理",
+            "description": "出站 HTTPS 代理 URL，同时作用于 Gateway 和 UI Server。"
+          },
+          "proxyNoProxy": {
+            "label": "代理排除列表",
+            "description": "逗号分隔的主机名/IP，这些地址不走代理。"
+          }
         }
       },
       "officePreview": {
@@ -951,8 +1123,8 @@
           },
           "binaryPath": {
             "label": "LibreOffice 可执行文件路径",
-            "description": "可选。自定义安装位置时填写 soffice 的完整路径；留空后可使用自动扫描。",
-            "placeholder": "/Applications/LibreOffice.app/Contents/MacOS/soffice"
+            "description": "留空时自动检测；自定义安装位置时填写完整路径，修改后保存并检查。",
+            "placeholder": "LibreOffice 可执行文件的完整路径"
           },
           "detectedBinaryPath": {
             "label": "自动扫描结果",
@@ -981,13 +1153,20 @@
           "unknown": "LibreOffice 状态暂不可用",
           "error": "无法检查 LibreOffice 状态",
           "refresh": "重新检查",
+          "saveAndCheck": "保存并检查",
+          "pending": "保存后检查此路径",
           "noDetectedPaths": "暂未扫描到可用候选路径。你仍然可以手动填写完整路径后重新检查。",
           "pathLabel": "路径",
           "versionLabel": "版本",
           "path": "路径：{{path}}",
           "version": "版本：{{version}}"
         },
-        "builtinNote": "内置预览开箱即用：DOCX 保留文档版式，XLSX 支持工作表切换和单元格选择，PPTX 支持幻灯片浏览。旧版 DOC、XLS、PPT 等格式需要 LibreOffice。",
+        "configurationTitle": "LibreOffice 配置",
+        "serviceDetails": {
+          "builtin": "无需安装，直接预览 DOCX、XLSX 和 PPTX。",
+          "libreoffice": "需本机安装，兼容旧版 DOC、XLS、PPT，使用打印版式预览。"
+        },
+        "builtinNote": "支持文档版式、工作表切换与单元格选择，以及幻灯片浏览。",
         "unavailableWarning": "当前选择了 LibreOffice，但本机没有可用的 LibreOffice/soffice。请安装 LibreOffice，或将预览服务切换为“内置预览”。"
       },
       "models": {
@@ -1026,7 +1205,11 @@
           "cancelTest": "取消测试",
           "textRequest": "文本请求",
           "imageRequest": "图片请求",
-          "imageNotDescribed": "未能确认此模型是否支持图片输入，请手动确认并设置。"
+          "imageNotDescribed": "未能确认此模型是否支持图片输入，请手动确认并设置。",
+          "saveAndTest": "保存并测试",
+          "invalidTokenLimits": "请将 Token 上限填写为大于 0 的整数。",
+          "otherTestRunning": "{{provider}} {{model}} 的连接测试尚未结束，请等待或取消上一次测试。",
+          "cancelPreviousTest": "取消上一次测试"
         },
         "title": "模型池",
         "description": "集中管理模型提供商、连接凭据和可用模型。已启用模型将供智能体、路由和记忆功能使用。",
@@ -1184,16 +1367,37 @@
       "alwaysOn": {
         "title": "Always-On",
         "description": "配置全局自动发现，并按工作区单独开关。",
-        "enabled": { "label": "启用", "description": "常驻后台智能体的总开关。" },
+        "enabled": {
+          "label": "启用",
+          "description": "常驻后台智能体的总开关。"
+        },
         "trigger": {
           "title": "触发",
           "description": "在合适的时机主动发现可推进的工作，并避免频繁打扰。",
-          "autoDiscovery": { "label": "自动发现", "description": "启用后，常驻模式会定期检查已接入的工作区并提出后续计划。" },
-          "tickInterval": { "label": "检查间隔（分钟）", "description": "后台检查工作区状态的频率。" },
-          "cooldown": { "label": "冷却时间（分钟）", "description": "每个工作区两次运行之间的最短间隔。" },
-          "dailyBudget": { "label": "每日预算", "description": "每个工作区每天最多可运行的计划数。" },
-          "heartbeatStale": { "label": "心跳过期（秒）", "description": "超过此时间的心跳视为过期。" },
-          "recentUserMsg": { "label": "最近用户消息（分钟）", "description": "仅在用户于此时间窗口内发送过消息时触发。" },
+          "autoDiscovery": {
+            "label": "自动发现",
+            "description": "启用后，常驻模式会定期检查已接入的工作区并提出后续计划。"
+          },
+          "tickInterval": {
+            "label": "检查间隔（分钟）",
+            "description": "后台检查工作区状态的频率。"
+          },
+          "cooldown": {
+            "label": "冷却时间（分钟）",
+            "description": "每个工作区两次运行之间的最短间隔。"
+          },
+          "dailyBudget": {
+            "label": "每日预算",
+            "description": "每个工作区每天最多可运行的计划数。"
+          },
+          "heartbeatStale": {
+            "label": "心跳过期（秒）",
+            "description": "超过此时间的心跳视为过期。"
+          },
+          "recentUserMsg": {
+            "label": "最近用户消息（分钟）",
+            "description": "仅在用户于此时间窗口内发送过消息时触发。"
+          },
           "preferChannel": {
             "label": "首选频道",
             "description": "常驻智能体向你发送进展的默认频道。",
@@ -1207,25 +1411,58 @@
         "dormancy": {
           "title": "休眠",
           "description": "文件系统监听：用户正在活跃编辑时暂停自动发现。",
-          "enabled": { "label": "启用", "description": "当工作区有近期文件变更时暂停发现触发。" },
-          "debounce": { "label": "防抖（毫秒）", "description": "最后一次文件变更后等待此时长再恢复。" },
-          "ignoreGlobs": { "label": "忽略匹配模式", "description": "不参与休眠检测的文件匹配模式，每行一个。" }
+          "enabled": {
+            "label": "启用",
+            "description": "当工作区有近期文件变更时暂停发现触发。"
+          },
+          "debounce": {
+            "label": "防抖（毫秒）",
+            "description": "最后一次文件变更后等待此时长再恢复。"
+          },
+          "ignoreGlobs": {
+            "label": "忽略匹配模式",
+            "description": "不参与休眠检测的文件匹配模式，每行一个。"
+          }
         },
         "workspace": {
           "title": "工作区",
           "description": "常驻模式跑批的工作区隔离策略。",
-          "gitWorktree": { "label": "Git 工作树根目录", "description": "基于 Git 工作树隔离的根目录。" },
-          "snapshotDir": { "label": "快照根目录", "description": "基于快照隔离的根目录。" },
-          "snapshotMaxBytes": { "label": "快照最大字节数", "description": "工作区快照的最大大小。" },
-          "maxPlansPerCycle": { "label": "每周期最大计划数", "description": "单个隔离环境周期内最多可累计执行的计划数量。" },
-          "gitLfs": { "label": "Git LFS", "description": "在工作区快照中包含 Git LFS 对象。" }
+          "gitWorktree": {
+            "label": "Git 工作树根目录",
+            "description": "基于 Git 工作树隔离的根目录。"
+          },
+          "snapshotDir": {
+            "label": "快照根目录",
+            "description": "基于快照隔离的根目录。"
+          },
+          "snapshotMaxBytes": {
+            "label": "快照最大字节数",
+            "description": "工作区快照的最大大小。"
+          },
+          "maxPlansPerCycle": {
+            "label": "每周期最大计划数",
+            "description": "单个隔离环境周期内最多可累计执行的计划数量。"
+          },
+          "gitLfs": {
+            "label": "Git LFS",
+            "description": "在工作区快照中包含 Git LFS 对象。"
+          }
         },
         "execution": {
           "title": "执行",
           "description": "每次常驻模式跑批的安全上限。",
-          "maxTurns": { "label": "最大轮次", "description": "每次运行的最大智能体轮次数。" },
-          "maxToolCalls": { "label": "最大工具调用数", "description": "每次运行的最大工具调用总数。" },
-          "timeout": { "label": "超时（分钟）", "description": "每次运行的硬性超时。" }
+          "maxTurns": {
+            "label": "最大轮次",
+            "description": "每次运行的最大智能体轮次数。"
+          },
+          "maxToolCalls": {
+            "label": "最大工具调用数",
+            "description": "每次运行的最大工具调用总数。"
+          },
+          "timeout": {
+            "label": "超时（分钟）",
+            "description": "每次运行的硬性超时。"
+          }
         },
         "workspaceOptIn": {
           "title": "项目",
@@ -1344,6 +1581,7 @@
         "provider": {
           "label": "搜索提供商",
           "description": "选择智能体当前使用的搜索服务。",
+          "deepseek": "DeepSeek Search",
           "glm": "GLM / Z.AI Web Search",
           "tavily": "Tavily",
           "custom": "自定义",
@@ -1377,7 +1615,7 @@
         },
         "endpoint": {
           "label": "连接地址",
-          "description": "自定义搜索服务的 HTTP(S) 请求地址。",
+          "description": "自定义搜索服务的 HTTP(S) 请求地址。 修改网址会清除原有 API Key，请为新地址重新填写密钥。",
           "placeholder": "https://example.com/search"
         },
         "custom": {
@@ -1423,7 +1661,10 @@
       "router": {
         "title": "PilotDeck Router",
         "description": "内嵌路由器，跨提供商路由分发（按层级分流、Token 节省、自动编排）。",
-        "enabled": { "label": "启用", "description": "启用后，智能体通过路由器而非直接使用配置的提供商。" },
+        "enabled": {
+          "label": "启用",
+          "description": "启用后，智能体通过路由器而非直接使用配置的提供商。"
+        },
         "advancedToggle": "高级设置",
         "ui": {
           "otherProvider": "其他",
@@ -1497,30 +1738,54 @@
         "zeroUsageRetry": {
           "label": "Zero-usage 重试",
           "description": "上游返回零 Token 用量响应时自动重试。",
-          "maxAttempts": { "label": "最大重试次数", "description": "放弃前的最大重试次数。" }
+          "maxAttempts": {
+            "label": "最大重试次数",
+            "description": "放弃前的最大重试次数。"
+          }
         },
         "transientRetry": {
           "label": "瞬态错误重试",
           "description": "遇到瞬态错误（限流、服务端错误、过载）时自动重试，采用指数退避策略。",
-          "maxAttempts": { "label": "最大重试次数", "description": "放弃前的最大重试次数。" },
-          "baseDelayMs": { "label": "基础延迟（毫秒）", "description": "首次重试前的初始等待时间。" },
-          "maxDelayMs": { "label": "最大延迟（毫秒）", "description": "两次重试之间的最长等待时间。" }
+          "maxAttempts": {
+            "label": "最大重试次数",
+            "description": "放弃前的最大重试次数。"
+          },
+          "baseDelayMs": {
+            "label": "基础延迟（毫秒）",
+            "description": "首次重试前的初始等待时间。"
+          },
+          "maxDelayMs": {
+            "label": "最大延迟（毫秒）",
+            "description": "两次重试之间的最长等待时间。"
+          }
         },
         "tokenSaver": {
           "title": "Token 节省",
           "description": "轻量级判定器将每轮对话分类到对应层级，并路由到成本适合的模型。",
           "judgeModel": "判定模型",
           "defaultTier": "默认层级",
-          "judgeTimeout": { "label": "判定超时（毫秒）", "description": "等待判定结果的最长时间。" },
-          "subagentPolicy": { "label": "子智能体策略", "description": "子智能体的路由方式：'judge' 重新评估每个子智能体轮次，'skip' 保持子智能体直接路由。" }
+          "judgeTimeout": {
+            "label": "判定超时（毫秒）",
+            "description": "等待判定结果的最长时间。"
+          },
+          "subagentPolicy": {
+            "label": "子智能体策略",
+            "description": "子智能体的路由方式：'judge' 重新评估每个子智能体轮次，'skip' 保持子智能体直接路由。"
+          }
         },
         "autoOrchestrate": {
           "title": "自动编排",
           "description": "当判定器分配到特定层级时，自动将复杂轮次展开为并行子智能体。",
           "triggerTiers": "触发层级",
-          "slimPrompt": { "label": "精简系统提示", "description": "为编排的子智能体使用更短的系统提示以节省 Token。" }
+          "slimPrompt": {
+            "label": "精简系统提示",
+            "description": "为编排的子智能体使用更短的系统提示以节省 Token。"
+          }
         },
-        "stats": { "label": "统计收集", "description": "跟踪每个会话的 Token 用量和成本。为仪表板提供数据。" },
+        "stats": {
+          "label": "统计收集",
+          "description": "跟踪每个会话的 Token 用量和成本。为仪表板提供数据。"
+        },
         "pricing": {
           "title": "模型定价",
           "description": "每个模型的自定义定价（$/百万 Token）。在 API 不报告成本时使用。",
@@ -1561,8 +1826,14 @@
       "gateway": {
         "title": "网关",
         "description": "消息网关（飞书 / Telegram / Discord / Slack）—— 频道级密钥建议用原始 YAML 编辑。",
-        "enabled": { "label": "启用网关", "description": "统一管理外部消息的接收、路由与回复。" },
-        "home": { "label": "网关主目录", "description": "网关状态和各频道配置的工作目录。" }
+        "enabled": {
+          "label": "启用网关",
+          "description": "统一管理外部消息的接收、路由与回复。"
+        },
+        "home": {
+          "label": "网关主目录",
+          "description": "网关状态和各频道配置的工作目录。"
+        }
       },
       "subsystemReload": {
         "title": "子系统重载状态",
@@ -1639,7 +1910,7 @@
   },
   "gateway": {
     "title": "IM 通道",
-    "description": "配置即时通讯通道，让 Agent 可以通过 IM 应用被访问。",
+    "description": "配置即时通讯通道（飞书/Lark、微信、企业微信、Slack、Telegram），让 Agent 可以通过 IM 应用被访问。",
     "connected": "已连接",
     "notConfigured": "未配置",
     "enabled": "已启用",
@@ -1651,6 +1922,28 @@
     "disable": "停用",
     "cancel": "取消",
     "dismiss": "关闭",
+    "connecting": "正在连接…",
+    "connectionFailed": "连接失败",
+    "verified": "验证通过",
+    "keepSavedToken": "已保存，留空则保持不变",
+    "slack": {
+      "title": "Slack",
+      "summary": "在 Slack 私聊中使用 Agent，或在频道里 @ 它",
+      "guide": "1. 在 api.slack.com/apps 创建应用并开启 Socket Mode（无需公网地址）。\n2. 创建带 connections:write 权限的 App-Level Token。\n3. 添加 Bot 权限：chat:write、app_mentions:read、im:history（在公开 / 私有频道跟进线程需 channels:history / groups:history，👀 已读回执需 reactions:write）。\n4. 订阅 Bot 事件 app_mention 和 message.im（以及 message.channels / message.groups）。\n5. 在 App Home 中开启 Messages Tab，并勾选 \"Allow users to send Slash commands and messages from the messages tab\"，否则 Slack 会禁止用户私聊机器人。然后安装应用并复制 Bot User OAuth Token。\n提示：Slack 会把 \"/\" 开头的消息当作自身命令，请用 !new 开启新会话。",
+      "botToken": "Bot User OAuth Token",
+      "botTokenHint": "OAuth & Permissions → Bot User OAuth Token（xoxb-…）",
+      "appToken": "App-Level Token",
+      "appTokenHint": "Basic Information → App-Level Tokens（xapp-…，权限 connections:write）",
+      "saveSuccess": "Slack 配置已保存，正在连接"
+    },
+    "telegram": {
+      "title": "Telegram",
+      "summary": "通过 Telegram 机器人使用 Agent",
+      "guide": "1. 在 Telegram 中打开 @BotFather，发送 /newbot。\n2. 复制它返回的 Bot Token 并粘贴到下方。\n私聊中机器人会回复所有消息；群聊中被 @ 或被回复时才会响应。使用长轮询，无需公网地址（服务器需能访问 api.telegram.org）。",
+      "token": "Bot Token",
+      "tokenHint": "由 @BotFather 提供，形如 123456789:AA…",
+      "saveSuccess": "Telegram 配置已保存，正在连接"
+    },
     "feishu": {
       "title": "飞书 / Lark",
       "label": "飞书机器人",
@@ -1718,15 +2011,16 @@
     "description": "调整显示模式、配色与背景。更改即时生效并自动保存。",
     "mode": "外观模式",
     "presets": "配色方案",
-    "presetHint": "强调色用于按钮与选中状态。",
+    "presetHint": "一种主题色，搭配有层次的背景与交互状态。每种配色均支持浅色、深色和跟随系统。",
     "autoSave": "更改自动保存",
     "preset": {
-      "default": "默认",
-      "blue": "雾蓝",
-      "mint": "薄荷",
-      "apricot": "暖杏",
+      "gray": "石墨灰",
+      "default": "鸢尾紫",
+      "blue": "雾霭蓝",
+      "mint": "薄荷绿",
+      "apricot": "暖杏橙",
       "lavender": "淡紫",
-      "rose": "玫瑰",
+      "rose": "蔷薇粉",
       "custom": "自定义"
     },
     "accent": "强调色",
@@ -1761,8 +2055,6 @@
     "previewText": "你选择的色彩，会陪伴每一次思考。",
     "deviceOnly": "外观偏好仅保存在此设备",
     "reset": "恢复默认",
-    "lightOnly": "这些配色和背景仅在浅色模式生效。深色外观保持不变。",
-    "editLight": "切换浅色并编辑",
     "saveFailed": "外观保存失败，已恢复上次保存的设置。请检查设备存储后重试。",
     "invalidImage": "请选择不超过 10 MB 的有效 PNG、JPEG 或 WebP 图片。",
     "imageSaveFailed": "图片无法读取或保存，请换一张图片或检查设备存储。",
@@ -1783,7 +2075,10 @@
     "hardwareAcceleration": "使用硬件（3D）加速",
     "hardwareHint": "使用 GPU 渲染界面。遇到显示异常时可关闭，修改后需完全退出并重新打开客户端。",
     "browserHardwareHint": "网页端的硬件加速由浏览器管理，请在浏览器设置中调整。",
-    "restartRequired": "设置已保存。完全退出并重新打开客户端后生效。"
+    "restartRequired": "设置已保存。完全退出并重新打开客户端后生效。",
+    "customHint": "自定义主题色，同时适配明暗外观。",
+    "lightBackgroundHint": "侧栏底色可在浅色模式下调整。",
+    "wallpaperLightOnly": "图片背景在浅色模式下显示。切换深色时，图片和调整参数仍会保留。"
   },
   "computerUse": {
     "controlTitle": "操作控制",
@@ -1830,6 +2125,21 @@
     "missingDriver": "部署环境中的电脑操控组件缺失。请重新部署 PilotDeck；组件随环境提供，无需另行安装。"
   },
   "usage": {
+    "overview": "历史用量概览",
+    "activeDays": "活跃天数",
+    "totalCalls": "累计调用",
+    "period": "统计时间范围",
+    "year": "{{year}} 年",
+    "activityView": "活动视图",
+    "views": { "daily": "每天", "weekly": "每周", "cumulative": "累计总量" },
+    "dailyChart": "每日 Token 活动，可用方向键查看日期。",
+    "weeklyChart": "每周 Token 用量，可用方向键查看各周。",
+    "cumulativeChart": "截至每周末的累计 Token，可用方向键查看各周。",
+    "weekDetail": "{{start}}至{{end}} · {{tokens}} Token · {{count, number}} 次调用",
+    "cumulativeDetail": "{{date}} · 累计 {{tokens}} Token",
+    "tokens": "Token",
+    "intensity": "相对于当前时段单日峰值的 Token 使用强度",
+    "totalToDate": "截至当日累计",
     "today": "今日 Token",
     "total": "累计 Token",
     "peak": "单日峰值",
@@ -1852,8 +2162,8 @@
     "legendBelow": "低于 {{max}} Token",
     "legendRange": "{{min}} 至 {{max}} Token（不含上限）",
     "legendAtLeast": "{{min}} Token 及以上",
-    "dayDetail": "{{date}} · {{tokens}} Token · {{count}} 次调用",
-    "calls": "{{count}} 次调用",
+    "dayDetail": "{{date}} · {{tokens}} Token · {{count, number}} 次调用",
+    "calls": "{{count, number}} 次调用",
     "timeZoneShort": "北京时间",
     "autoRefresh": "每 30 秒更新",
     "updatedShort": "更新于 {{time}}",
@@ -1861,5 +2171,69 @@
     "since": "从 {{date}} 开始记录，此前未记录的用量不包含在内。",
     "empty": "暂无用量记录，完成一次对话后，用量将显示在这里。",
     "updated": "更新于 {{time}} · 每 30 秒自动刷新"
+  },
+  "customSearch": {
+    "basicsTitle": "基础配置",
+    "requestTitle": "请求模板",
+    "previewTitle": "预览与保存",
+    "variablesHelp": "变量与请求规则说明",
+    "namePlaceholder": "自定义搜索",
+    "formEncoding": "URL 编码表单",
+    "title": "自定义请求与响应",
+    "description": "模型调用 web_search(query, gl)，这里负责将参数转换成你的 API 请求，并把响应映射为搜索结果。请先保存此配置，再测试连接。",
+    "endpoint": "请求网址",
+    "name": "提供商名称",
+    "method": "请求方法",
+    "auth": "鉴权方式",
+    "authOptions": {
+      "bearer": "Bearer 令牌",
+      "headerApiKey": "请求头 API Key",
+      "bodyApiKey": "请求体 API Key",
+      "queryApiKey": "查询参数 API Key",
+      "none": "无需鉴权"
+    },
+    "apiKeyParam": "API Key 字段／请求头名称",
+    "queryParam": "旧版查询字段",
+    "variables": "支持变量：{{query}}（搜索词）、{{limit}}（数量）、{{gl}}（国家，默认 us）、{{apiKey}}（已保存的密钥）。在 JSON 值中引用变量，独立的 {{limit}} 会保留数字类型。密钥请填入 API Key 配置项，不要写进模板。",
+    "legacy": "查询参数和请求体都留空时，使用旧版查询字段；显式填写 JSON 对象则完全按模板发送。GET 使用查询参数，不能带请求体。修改网址或鉴权后需重新填写 API Key。",
+    "headers": "请求头（JSON）",
+    "queryParams": "查询参数（JSON）",
+    "bodyEncoding": "请求体编码",
+    "requestBody": "请求体（JSON 模板）",
+    "mapping": "响应字段映射",
+    "paths": "路径支持点号及数组下标，例如 data.results、links[0].url；根数组用 $。结果路径留空时识别常见列表，各字段留空时使用下方占位默认值。列表或网址映射错误会在连接测试中报错。",
+    "resultsPath": "结果列表路径",
+    "titleField": "标题字段",
+    "urlField": "网址字段",
+    "snippetField": "摘要字段",
+    "sourceField": "来源字段",
+    "publishedAtField": "发布时间字段",
+    "testQuery": "预览搜索词",
+    "preview": "预览请求",
+    "previewHint": "JSON 请求体展开显示，发送时仅序列化一次。预览使用占位密钥，不会发送请求。",
+    "save": "保存请求配置",
+    "invalidJson": "JSON 格式错误"
+  },
+  "videoGeneration": {
+    "enabled": "启用视频生成",
+    "apiKey": "API 密钥",
+    "apiKeyHint": "密钥保存在本地，留空保留已保存的密钥。",
+    "baseUrl": "API 地址",
+    "baseUrlHint": "OpenAI 兼容 Videos API 基础地址，例如 http://localhost:8000/v1。",
+    "model": "模型名称",
+    "modelHint": "填写服务端提供的视频生成模型名称，与聊天模型分别配置。",
+    "check": "测试连接",
+    "checking": "正在生成测试视频…",
+    "connected": "测试成功，已生成有效视频（耗时 {{seconds}} 秒）。",
+    "connectionFailed": "测试失败：{{error}}",
+    "unknownError": "请检查地址、密钥和服务可用性。",
+    "invalidAddress": "请填写有效的 HTTP 或 HTTPS API 地址。",
+    "keyRequired": "请填写 API 密钥。",
+    "newKeyRequired": "更换 API 地址后，请重新填写密钥。",
+    "modelRequired": "请填写视频模型名称。",
+    "saveFailed": "保存失败，请重试。",
+    "extraParams": "模型参数（可选）",
+    "extraParamsHint": "填写服务要求的默认参数 JSON。例如 MiniMax-H3：{\"task\":\"t2va\",\"aspect_ratio\":\"16:9\"}。",
+    "invalidParams": "请填写不超过 8 KB 的 JSON 对象。"
   }
 }

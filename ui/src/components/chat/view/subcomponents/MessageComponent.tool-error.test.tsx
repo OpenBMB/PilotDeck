@@ -44,6 +44,11 @@ const permissionRequiredMessage: ChatMessage = {
 };
 
 describe('MessageComponent tool errors', () => {
+  it.each([undefined, 'tool_execution_failed'])('does not offer a local permission grant for remote fetch failure text (%s)', errorCode => {
+    renderToolMessage({ ...permissionRequiredMessage, toolName: 'web_fetch', toolInput: { url: 'https://example.com' },
+      toolResult: { isError: true, errorCode, content: 'HTTP 403: Permission denied; the remote site requires authentication.' } });
+    expect(screen.queryByRole('button', { name: /permissions\.grant|Grant .* for this chat/ })).toBeNull();
+  });
   it('opens the dedicated search settings for web-search setup errors', () => {
     const openSettings = vi.fn();
     window.openSettings = openSettings;
@@ -142,62 +147,26 @@ describe('MessageComponent tool errors', () => {
     });
   });
 
-  it('renders plan-mode tool denials as collapsed tool details without permission actions', () => {
+  it.each([
+    { toolName: 'bash', toolInput: { command: 'cd .', description: 'List files' },
+      errorCode: 'permission_denied', content: 'Plan mode denies side-effecting tool bash.', detail: /Plan mode denies side-effecting tool bash/ },
+    { toolName: 'edit_notebook', toolInput: { file_path: 'notebook.ipynb' },
+      errorCode: 'plan_mode_violation', content: PLAN_MODE_VIOLATION_MESSAGE, detail: /\[PLAN_MODE_VIOLATION\]/ },
+  ] as const)('keeps $errorCode plan denials collapsed without permission actions', ({ toolName, toolInput, errorCode, content, detail }) => {
     const { container } = renderToolMessage({
-      id: 'tool-3',
-      type: 'assistant',
-      content: '',
-      timestamp: '2026-05-18T08:00:00.000Z',
-      isToolUse: true,
-      toolName: 'bash',
-      toolId: 'tool-3',
-      toolInput: '{"command":"cd .","description":"List files"}',
-      toolResult: {
-        isError: true,
-        content: 'Plan mode denies side-effecting tool bash.',
-        errorCode: 'permission_denied',
-      },
+      ...permissionRequiredMessage,
+      toolName,
+      toolInput: JSON.stringify(toolInput),
+      toolResult: { isError: true, content, errorCode },
     });
-
     expect(screen.queryByText('Parameters')).toBeNull();
     expect(container.querySelector('.border-l-red-500')).toBeNull();
-    expect(screen.queryByRole('button', { name: /permissions\.grant|Grant Bash for this chat/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /permissions\.grant|Grant .* for this chat/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /permissions\.openSettings|Open settings/ })).toBeNull();
 
-    const summary = container.querySelector('.tool-call button[aria-expanded]') as HTMLElement;
-    expect(summary).not.toBeNull();
-    expect(summary.getAttribute('aria-expanded')).toBe('false');
-
-    fireEvent.click(summary as HTMLElement);
-    expect(screen.getByText(/Plan mode denies side-effecting tool bash/)).toBeTruthy();
-  });
-
-  it('renders structured plan-mode violations as collapsed tool details without permission actions', () => {
-    const { container } = renderToolMessage({
-      id: 'tool-4',
-      type: 'assistant',
-      content: '',
-      timestamp: '2026-05-18T08:00:00.000Z',
-      isToolUse: true,
-      toolName: 'edit_notebook',
-      toolId: 'tool-4',
-      toolInput: '{"file_path":"notebook.ipynb"}',
-      toolResult: {
-        isError: true,
-        content: PLAN_MODE_VIOLATION_MESSAGE,
-        errorCode: 'plan_mode_violation',
-      },
-    });
-
-    expect(container.querySelector('.border-l-red-500')).toBeNull();
-    expect(screen.queryByRole('button', { name: /permissions\.grant|Grant edit_notebook for this chat/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /permissions\.openSettings|Open settings/ })).toBeNull();
-
-    const summary = container.querySelector('.tool-call button[aria-expanded]') as HTMLElement;
-    expect(summary).not.toBeNull();
-    expect(summary.getAttribute('aria-expanded')).toBe('false');
-
-    fireEvent.click(summary as HTMLElement);
-    expect(screen.getByText(/\[PLAN_MODE_VIOLATION\]/)).toBeTruthy();
+    const summary = screen.getByRole('button', { expanded: false });
+    fireEvent.click(summary);
+    expect(summary.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText(detail)).toBeTruthy();
   });
 });

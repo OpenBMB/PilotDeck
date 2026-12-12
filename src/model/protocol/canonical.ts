@@ -158,6 +158,13 @@ export type CanonicalMessageMetadata = {
   /** Compaction id of the effective replacement snapshot persisted in the transcript. */
   compactSnapshotId?: string;
   purpose?: string;
+  /** Derived compaction context; never evidence of new end-user authorization. */
+  taskAnchorSource?: {
+    path: string;
+    line: number;
+    messageIndex?: number;
+    originalMetadata?: CanonicalMessageMetadata;
+  };
   /** Stable queued-input id for a user message injected during an active turn. */
   queueItemId?: string;
   forkCarryover?: {
@@ -250,8 +257,8 @@ export type CanonicalModelRequest = {
   /**
    * A4: indices into `messages` whose final content block should be marked
    * `cache_control: { type: "ephemeral", ttl: "5m" }` when lowered to
-   * Anthropic. Other providers ignore this. The default context layout marks
-   * the final three non-system messages for the `system + recent3` strategy.
+   * Anthropic. Other providers ignore this. The default context layout uses
+   * up to three recent messages, reserving an anchor before request-only tails.
    */
   cacheBreakpoints?: number[];
   /** Internal prompt-cache layout computed by the context runtime. */
@@ -314,9 +321,9 @@ export type ModelDefinition = {
 };
 
 export type ProviderRetryConfig = {
-  /** Max retries for non-streaming HTTP requests. Default 2. */
+  /** Max retries for non-streaming HTTP requests. Default 5. */
   requestMaxRetries?: number;
-  /** Max retries for dropped SSE streams. Default 2. */
+  /** Max retries for one interrupted or malformed model response. Default 5. */
   streamMaxRetries?: number;
   /** First-token / idle timeout (ms) for streaming responses. Defaults to 600000ms when omitted. */
   streamIdleTimeoutMs?: number;
@@ -326,9 +333,9 @@ export type ProviderRetryConfig = {
   repeatedChunkLimit?: number;
   /** Base delay (ms) for retry backoff. Default 500. */
   baseDelayMs?: number;
-  /** Max delay cap (ms) for backoff. Default 8000. */
+  /** Max delay cap (ms) for backoff. Default 10000. */
   maxDelayMs?: number;
-  /** Jitter multiplier for retry backoff. Default 0.75. */
+  /** Jitter multiplier for retry backoff. Default 0.1. */
   jitter?: number;
 };
 
@@ -341,6 +348,8 @@ export type ProviderConfig = {
   apiKey: string;
   timeoutMs?: number;
   headers: Record<string, string>;
+  /** Automatic attribution headers. Global PILOTDECK_REQUEST_HEADERS=off always wins. */
+  requestHeadersMode?: import("../../network/requestContext.js").RequestHeadersMode;
   /** Arbitrary fields merged into every request body (e.g. OpenRouter provider preferences). */
   extraBody?: Record<string, unknown>;
   /** Explicit native mapping for the normalized model speed preference. */

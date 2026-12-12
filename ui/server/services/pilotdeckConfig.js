@@ -13,6 +13,7 @@ import {
   resolveCatalogProviderDefaultUrl,
 } from '../../../src/model/config/providerCredentialScope.js';
 import { findModelReferences } from './modelReferences.js';
+import { normalizeLogRetentionDays, setRuntimeLogRetention } from '@pilotdeck/config';
 
 // Source of truth: ~/.pilotdeck/pilotdeck.yaml. The disk format and the
 // "internal" config object are the same V2 schema — no more adapter layer.
@@ -106,6 +107,7 @@ function deepMerge(base, override) {
 export function buildDefaultPilotDeckConfig() {
   return {
     schemaVersion: CONFIG_VERSION,
+    runtime: { python: { enabled: true } },
     agent: {
       model: '',
       params: {},
@@ -125,8 +127,9 @@ export function buildDefaultPilotDeckConfig() {
       heartbeatBatchSize: 30,
     },
     router: { enabled: false },
-    tools: { webSearch: { enabled: false } },
+    tools: { webSearch: { enabled: false }, imageGeneration: { enabled: false }, videoGeneration: { enabled: false } },
     alwaysOn: { projects: {} },
+    cron: { enabled: true },
     adapters: {
       feishu: { enabled: false },
       weixin: { enabled: false },
@@ -138,8 +141,10 @@ export function buildDefaultPilotDeckConfig() {
         serverPort: 3001,
         vitePort: 5173,
         apiTimeoutMs: 120000,
+        logRetentionDays: 7,
         databasePath: path.join(PILOT_HOME_DIR, 'auth.db'),
         workspacesRoot: os.homedir(),
+        generalWorkspaceDirectory: '',
       },
       officePreview: {
         service: 'builtin',
@@ -157,6 +162,12 @@ export function buildDefaultPilotDeckConfig() {
 export function normalizePilotDeckConfig(input) {
   const source = isRecord(input) ? input : {};
   const normalized = deepMerge(buildDefaultPilotDeckConfig(), source);
+  if (isRecord(normalized.memory)) Object.assign(normalized.memory, resolveMemoryScheduleConfig(source.memory));
+  if (isRecord(normalized.webui?.runtime)) {
+    normalized.webui.runtime.logRetentionDays = normalizeLogRetentionDays(normalized.webui.runtime.logRetentionDays);
+  }
+  // A bare YAML `cron:` has the same defaults as an omitted section.
+  normalized.cron ??= { enabled: true };
   // Older configured sections implied enabled. Do not let new-user defaults
   // silently switch those existing features off during a read/save cycle.
   for (const key of ['memory', 'router']) {
@@ -194,6 +205,16 @@ export function normalizePilotDeckConfig(input) {
   delete normalized.webui.officePreview.spreadsheetMode;
 
   return normalized;
+}
+
+// Match the Gateway's nested schedule precedence, including partial schedules.
+// Flat fields remain the Web settings projection and legacy config format.
+export function resolveMemoryScheduleConfig(memory = {}) {
+  const defaults = buildDefaultPilotDeckConfig().memory;
+  const keys = ['reasoningMode', 'autoIndexIntervalMinutes', 'autoDreamIntervalMinutes'];
+  const nested = isRecord(memory?.schedule) && keys.some(key => memory.schedule[key] !== undefined);
+  const source = nested ? memory.schedule : memory;
+  return Object.fromEntries(keys.map(key => [key, source?.[key] ?? defaults[key]]));
 }
 
 // Strip surrounding whitespace from provider apiKey + url before they
@@ -389,13 +410,6 @@ function validateRouterModelRefs(config, errors) {
     }
   }
 
-  if (isRecord(router.fallback)) {
-    for (const [key, refs] of Object.entries(router.fallback)) {
-      if (!Array.isArray(refs)) continue;
-      refs.forEach((ref, index) => validateModelRef(config, ref, `router.fallback.${key}[${index}]`, errors));
-    }
-  }
-
   validateRouterPricing(config, router.stats, errors);
   const tokenSaver = router.tokenSaver;
   if (!isRecord(tokenSaver)) return;
@@ -507,6 +521,8 @@ export function validatePilotDeckConfig(config) {
   const errors = [];
   const warnings = [];
 
+  if (!isRecord(normalized.runtime) || !isRecord(normalized.runtime.python)
+    || typeof normalized.runtime.python.enabled !== 'boolean') errors.push('runtime.python.enabled must be a boolean');
   const providers = normalized.model?.providers;
   if (isRecord(providers)) {
     for (const [providerId, provider] of Object.entries(providers)) {
@@ -557,6 +573,11 @@ export function validatePilotDeckConfig(config) {
   if (libreOfficeBinaryPath !== undefined && typeof libreOfficeBinaryPath !== 'string') {
     errors.push('webui.officePreview.binaryPath must be a string');
   }
+  const generalDirectory = normalized.webui?.runtime?.generalWorkspaceDirectory;
+  if (generalDirectory !== undefined && (typeof generalDirectory !== 'string'
+    || (generalDirectory.trim() && !path.isAbsolute(generalDirectory.trim()) && !/^~(?:[\\/]|$)/.test(generalDirectory.trim())))) {
+    errors.push('webui.runtime.generalWorkspaceDirectory must be an absolute path or start with ~');
+  }
   return { valid: errors.length === 0, errors, warnings, config: normalized };
 }
 
@@ -566,15 +587,21 @@ function isSecretKey(key) {
   return SECRET_EXACT_KEYS.has(key) || SECRET_KEY_RE.test(key);
 }
 
-export function maskSecrets(value) {
-  if (Array.isArray(value)) return value.map(maskSecrets);
+export function maskSecrets(value, fieldPath = []) {
+  if (Array.isArray(value)) return value.map(child => maskSecrets(child, fieldPath));
   if (!isRecord(value)) return value;
   const output = {};
   for (const [key, child] of Object.entries(value)) {
-    if (isSecretKey(key) && typeof child === 'string' && child.trim()) {
+    // Search templates contain references, not credentials. Keep only the exact
+    // supported reference syntax visible. Compound templates may also contain
+    // literal credentials; save/probe routes restore them only in the same scope.
+    const templateReference = fieldPath.includes('customProvider')
+      && fieldPath.some(field => ['headers', 'queryParams', 'requestBody'].includes(field))
+      && typeof child === 'string' && /^(?:Bearer )?\{\{\s*(?:apiKey|query|limit|gl)\s*\}\}$/.test(child);
+    if (isSecretKey(key) && typeof child === 'string' && child.trim() && !templateReference) {
       output[key] = MASK;
     } else {
-      output[key] = maskSecrets(child);
+      output[key] = maskSecrets(child, [...fieldPath, key]);
     }
   }
   return output;
@@ -647,6 +674,10 @@ export function buildRuntimeEnv(config) {
     HOST: process.env.HOST || String(runtime.host ?? '0.0.0.0'),
     API_TIMEOUT_MS: String(runtime.apiTimeoutMs ?? 120000),
     PILOTDECK_MEMORY_ENABLED: normalized.memory?.enabled ? '1' : '0',
+    // Always assign the empty value as well, so resetting to the default clears
+    // a previous directory during config hot reload.
+    PILOTDECK_GENERAL_WORKSPACE_DIRECTORY: runtime.generalWorkspaceDirectory?.trim() || '',
+    PILOTDECK_GENERAL_WORKSPACE_ID: runtime.generalWorkspaceId || '',
   };
 
   if (runtime.databasePath) env.DATABASE_PATH = expandTilde(runtime.databasePath);
@@ -723,6 +754,10 @@ export function buildRuntimeEnv(config) {
 
 export function applyConfigToProcessEnv(config) {
   Object.assign(process.env, buildRuntimeEnv(config));
+  const days = setRuntimeLogRetention(config?.webui?.runtime?.logRetentionDays);
+  if (process.connected && typeof process.send === 'function') {
+    process.send({ type: 'pilotdeck:log-retention', days }, () => {});
+  }
 }
 
 // ─── Memory service options ──────────────────────────────────────────────────
@@ -929,6 +964,18 @@ async function resolveConfigWritePath(configPath) {
   }
 }
 
+function requireInitialModelConfiguration(raw) {
+  const validation = validatePilotDeckConfig(parseYaml(raw));
+  const modelRef = normalizeString(process.env.PILOT_AGENT_MODEL) || validation.config.agent.model;
+  const selected = resolveModel(validation.config, modelRef, { allowMissing: true });
+  if (!validation.valid || !selected || isBootstrapPlaceholderProvider(selected.providerId, selected.provider)) {
+    throw configFileError(
+      'MODEL_CONFIGURATION_REQUIRED',
+      'Save a model configuration before creating the configuration file.',
+    );
+  }
+}
+
 async function atomicWritePilotDeckYaml(raw, {
   expectedRevision,
   beforeWrite,
@@ -970,8 +1017,11 @@ async function atomicWritePilotDeckYaml(raw, {
     try {
       currentRaw = fs.readFileSync(writePath, 'utf8');
     } catch (error) {
-      if (error?.code === 'ENOENT') currentRaw = '';
-      else throw error;
+      if (error?.code !== 'ENOENT') throw error;
+      // An existing empty pool remains supported, but preferences/background
+      // writes must not create one and accidentally finish first-run setup.
+      requireInitialModelConfiguration(raw);
+      currentRaw = '';
     }
     if (expectedRevision && configRevision(currentRaw) !== expectedRevision) {
       throw configFileError(
@@ -983,7 +1033,7 @@ async function atomicWritePilotDeckYaml(raw, {
     // yielding back to the event loop, so a detected external save cannot be
     // overwritten by a queued local callback.
     fs.renameSync(tempPath, writePath);
-    onWriteCommitted?.();
+    onWriteCommitted?.(configRevision(raw));
     try {
       const dirHandle = await fsPromises.open(configDir, 'r');
       try { await dirHandle.sync(); } finally { await dirHandle.close(); }
@@ -1072,7 +1122,7 @@ export async function updatePilotDeckConfig(
 //
 // Scope is deliberately narrow:
 //   • only touches `router.scenarios.default` (not tokenSaver tiers,
-//     fallback chains, or other scenario keys — those are user-curated)
+//     other scenario keys — those are user-curated)
 //   • no-ops when agent.model is empty or unparseable
 //   • no-ops when router block doesn't exist (won't create one)
 export function syncAgentModelWithRouter(config) {
@@ -1185,14 +1235,6 @@ function finalizeBootstrapPlaceholder(config) {
   if (isRecord(router.scenarios)) {
     for (const [key, val] of Object.entries(router.scenarios)) {
       if (referencesRemovedProvider(val)) router.scenarios[key] = agentModel;
-    }
-  }
-  if (isRecord(router.fallback)) {
-    for (const [key, refs] of Object.entries(router.fallback)) {
-      if (!Array.isArray(refs)) continue;
-      router.fallback[key] = refs.map(
-        value => referencesRemovedProvider(value) ? agentModel : value,
-      );
     }
   }
   if (isRecord(router.stats?.modelPricing)) {

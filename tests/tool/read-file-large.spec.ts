@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile, utimes } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import fsPromises from "node:fs/promises";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 
+import { getTokenizer } from "../../src/context/budget/tokenizer.js";
 import { createEditFileTool } from "../../src/tool/builtin/editFile.js";
 import { createReadFileTool } from "../../src/tool/builtin/readFile.js";
 import { hasBinaryExtension } from "../../src/tool/builtin/filesystem/fileTypeSafety.js";
@@ -18,7 +22,7 @@ function context(cwd: string) {
     permissionContext: {
       mode: "bypassPermissions" as const,
       cwd,
-      additionalWorkingDirectories: [],
+      additionalWorkingDirectories: [] as string[],
       canPrompt: true,
       bypassAvailable: true,
       rules: { allow: [], deny: [], ask: [] },
@@ -87,13 +91,14 @@ test("read_file explicit limit reads a large file range without auto paging", as
   }
 });
 
-test("read_file auto-shrinks oversized persisted tool-result ref ranges", async () => {
+test("read_file auto-shrinks oversized persisted tool-result ref ranges", async t => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-read-ref-autopage-"));
   try {
     const refPath = join(projectRoot, ".pilotdeck", "tool-results", "refs", "result-0001.txt");
     await mkdir(join(projectRoot, ".pilotdeck", "tool-results", "refs"), { recursive: true });
     await writeFile(refPath, Array.from({ length: 300 }, (_, index) => `line-${index + 1} ${"x".repeat(1200)}`).join("\n"));
 
+    const encode = t.mock.method(getTokenizer(), "encode");
     const result = await createReadFileTool().execute({
       file_path: ".pilotdeck/tool-results/refs/result-0001.txt",
       offset: 1,
@@ -101,6 +106,8 @@ test("read_file auto-shrinks oversized persisted tool-result ref ranges", async 
     }, context(projectRoot));
     const text = textOf(result);
 
+    const encodedPages = encode.mock.calls.map(call => call.arguments[0]);
+    assert.equal(new Set(encodedPages).size, encodedPages.length, "each candidate page is tokenized at most once");
     assert.match(text, /^1\|line-1/m);
     assert.match(text, /persisted tool result was too large for the requested range/);
     assert.match(text, /Continue with read_file\({ file_path: "\.pilotdeck\/tool-results\/refs\/result-0001\.txt", offset: \d+, limit: \d+ }\)/);
@@ -168,19 +175,35 @@ test("read_file auto-paged large files record a ranged snapshot for follow-up ed
   }
 });
 
-test("read_file returns a head-tail preview for a single oversized line", async () => {
+test("read_file character-pages oversized lines regardless of file extension", async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-read-long-line-"));
   try {
-    await writeFile(join(projectRoot, "one-line.txt"), `prefix-${"x".repeat(250_000)}-suffix`);
-
-    const result = await createReadFileTool().execute({ file_path: "one-line.txt" }, context(projectRoot));
-    const text = textOf(result);
-
-    assert.match(text, /^1\|prefix-/);
-    assert.match(text, /-suffix/);
-    assert.match(text, /head\/tail preview/);
-    assert.match(text, /read_file\({ file_path: "one-line\.txt", offset: 1, limit: 1 }\)/);
-    assert.equal((result.data as { autoPaged?: boolean }).autoPaged, true);
+    const content = `prefix-${"x".repeat(125_000)}-middle-${"y".repeat(125_000)}-suffix`;
+    for (const filePath of ["one-line.txt", "minified.js", "data.json", "session.jsonl", "extensionless"]) {
+      await writeFile(join(projectRoot, filePath), content);
+      const reader = createReadFileTool();
+      const runtimeContext = context(projectRoot);
+      for (const input of [{ file_path: filePath }, { file_path: filePath, offset: 1, limit: 1 }]) {
+        const initial = await reader.execute(input, runtimeContext);
+        assert.match(textOf(initial), /^1\|prefix-/);
+        assert.match(textOf(initial), /char_offset/);
+        assert.equal((initial.data as { autoPaged?: boolean }).autoPaged, true);
+      }
+      let reconstructed = "";
+      let charOffset = 0;
+      while (true) {
+        const page = await reader.execute(
+          { file_path: filePath, offset: 1, char_offset: charOffset },
+          runtimeContext,
+        );
+        reconstructed += textOf(page).split("\n")[0].replace(/^1\|/, "");
+        const next = (page.data as { nextCharOffset?: number }).nextCharOffset;
+        if (next === undefined) break;
+        assert.ok(next > charOffset);
+        charOffset = next;
+      }
+      assert.equal(reconstructed, content, filePath);
+    }
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
   }
@@ -189,6 +212,69 @@ test("read_file returns a head-tail preview for a single oversized line", async 
 test("read_file classifies common Office formats as binary", () => {
   for (const extension of ["xlsx", "xls", "docx", "doc", "pptx", "ppt", "ods", "odt", "odp"]) {
     assert.equal(hasBinaryExtension(`sample.${extension}`), true, `expected .${extension} to be binary`);
+  }
+});
+
+test("character pages retain external continuation paths and editable version snapshots", async () => {
+  const root = await mkdtemp(join(tmpdir(), "read-character-edit-"));
+  try {
+    const external = join(root, "extra");
+    await mkdir(external);
+    const target = join(external, "build.log");
+    await writeFile(target, `visible-field ${"x".repeat(250_000)}`);
+    const ctx = context(root);
+    ctx.permissionContext.additionalWorkingDirectories.push(external);
+    const reader = createReadFileTool();
+    const first = await reader.execute({ file_path: target }, ctx);
+    assert.ok(textOf(first).includes(JSON.stringify(target)));
+    for (let charOffset = 4000; charOffset < 250_014; charOffset += 4000) {
+      await reader.execute({ file_path: target, char_offset: charOffset }, ctx);
+    }
+    await createEditFileTool().execute({
+      file_path: target, old_string: "visible-field", new_string: "edited-field",
+    }, ctx);
+    await reader.execute({ file_path: target, char_offset: 0 }, ctx);
+    await writeFile(target, "changed after reading");
+    await utimes(target, new Date(), new Date(Date.now() + 2000));
+    await assert.rejects(createEditFileTool().execute({
+      file_path: target, old_string: "changed", new_string: "unsafe",
+    }, ctx), /changed since the last read/);
+    const refreshed = await reader.execute({ file_path: target, char_offset: 0 }, ctx);
+    assert.match(textOf(refreshed), /changed after reading/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("63 character pages reuse one file-version index instead of rescanning a 4MB log", async t => {
+  const root = await mkdtemp(join(tmpdir(), "read-index-reuse-"));
+  try {
+    const target = join(root, "build.log");
+    await writeFile(target, "x".repeat(250_000) + "\n" + "log output\n".repeat(400_000));
+    const originalRead = fsPromises.readFile;
+    const originalStream = fs.createReadStream;
+    let reads = 0;
+    let scans = 0;
+    const spy = t.mock.method(fsPromises, "readFile", (...args: Parameters<typeof originalRead>) => {
+      if (args[0] === target) reads++;
+      return originalRead(...args);
+    });
+    const streamSpy = t.mock.method(fs, "createReadStream", (...args: Parameters<typeof originalStream>) => {
+      if (args[0] === target) scans++;
+      return originalStream(...args);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { spy.mock.restore(); streamSpy.mock.restore(); syncBuiltinESMExports(); });
+    for (let page = 0; page < 63; page++) {
+      const range = await readFileInRange(target, 1, 1);
+      assert.equal(range.content.length, 250_000);
+      assert.equal(range.totalLines, 400_001);
+    }
+    assert.equal(reads, 0);
+    assert.equal(scans, 1);
+    spy.mock.restore();
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });
 

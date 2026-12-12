@@ -1,0 +1,367 @@
+use base64::{engine::general_purpose::STANDARD, Engine};
+use cap_std::{ambient_authority, fs::Dir};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    time::UNIX_EPOCH,
+};
+
+pub const MAX_FILE: usize = 10 * 1024 * 1024;
+pub fn hash(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+pub fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
+    v.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing string: {key}"))
+}
+fn relative(root: &Path, input: &str) -> Result<PathBuf, String> {
+    let path = Path::new(input);
+    let rel = if path.is_absolute() {
+        path.strip_prefix(root)
+            .map_err(|_| "path is outside workspace")?
+    } else {
+        path
+    };
+    if rel.components().any(|c| {
+        matches!(
+            c,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    }) {
+        return Err("path is outside workspace".into());
+    }
+    Ok(if rel.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        rel.to_path_buf()
+    })
+}
+fn metadata(meta: cap_std::fs::Metadata) -> Value {
+    use cap_std::fs::MetadataExt;
+    json!({"type": if meta.is_dir() {"directory"} else if meta.is_file() {"file"} else {"other"},
+        "size": meta.len(), "mode": meta.mode(), "mtimeMs": meta.modified().ok().and_then(|t| t.into_std().duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)})
+}
+fn read(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
+    let mut file = dir.open(path).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err("not a regular file".into());
+    }
+    let mut data = Vec::new();
+    Read::by_ref(&mut file)
+        .take((MAX_FILE + 1) as u64)
+        .read_to_end(&mut data)
+        .map_err(err)?;
+    if data.len() > MAX_FILE {
+        return Err("file exceeds 10 MiB limit".into());
+    }
+    Ok(data)
+}
+pub fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+// All paths are resolved by a directory capability. Symlink traversal cannot
+// escape the registered workspace, including between validation and opening.
+pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
+    let root = std::fs::canonicalize(text(p, "root")?).map_err(err)?;
+    let dir = Dir::open_ambient_dir(&root, ambient_authority()).map_err(err)?;
+    let path = relative(&root, p.get("path").and_then(Value::as_str).unwrap_or("."))?;
+    match method {
+        "fs.lstat" => Ok(metadata(dir.symlink_metadata(&path).map_err(err)?)),
+        "fs.stat" => Ok(metadata(dir.metadata(&path).map_err(err)?)),
+        "fs.realpath" => {
+            // The capability represents its own root as ".". Strip that
+            // component when publishing an absolute directory identity.
+            let canonical: PathBuf = root
+                .join(dir.canonicalize(&path).map_err(err)?)
+                .components()
+                .collect();
+            Ok(json!({"path": canonical.to_string_lossy()}))
+        }
+        "fs.list" => {
+            let mut entries = Vec::new();
+            for entry in dir.read_dir(&path).map_err(err)?.take(10_001) {
+                let entry = entry.map_err(err)?;
+                let name = entry.file_name().to_string_lossy().to_string();
+                // Do not follow an out-of-workspace symlink to get metadata.
+                if let Ok(meta) = dir.metadata(path.join(&name)) {
+                    let mut value = metadata(meta);
+                    value["name"] = json!(name);
+                    entries.push(value);
+                }
+            }
+            if entries.len() > 10_000 {
+                return Err("directory entry limit exceeded".into());
+            }
+            entries.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_owned());
+            Ok(json!({"entries": entries}))
+        }
+        "fs.fingerprint" => {
+            let meta = dir.symlink_metadata(&path).map_err(err)?;
+            let mut digest = Sha256::new();
+            if meta.is_symlink() {
+                use std::os::unix::ffi::OsStrExt;
+                digest.update(dir.read_link(&path).map_err(err)?.as_os_str().as_bytes());
+            } else if meta.is_file() {
+                let mut file = dir.open(&path).map_err(err)?;
+                let mut buffer = [0u8; 32 * 1024];
+                loop {
+                    let size = file.read(&mut buffer).map_err(err)?;
+                    if size == 0 {
+                        break;
+                    }
+                    digest.update(&buffer[..size]);
+                }
+            } else if !meta.is_dir() {
+                return Err("unsupported Git entry type".into());
+            }
+            let info = metadata(meta);
+            digest.update(info.to_string().as_bytes());
+            Ok(json!({"version": format!("{:x}", digest.finalize()), "type": info["type"]}))
+        }
+        "fs.read" => {
+            let data = read(&dir, &path)?;
+            Ok(json!({"data": STANDARD.encode(&data), "version": hash(&data)}))
+        }
+        "fs.write" => {
+            if dir.symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
+                return Err("Writing through a symbolic link is not supported".into());
+            }
+            let bytes = STANDARD.decode(text(p, "data")?).map_err(err)?;
+            if bytes.len() > MAX_FILE {
+                return Err("file exceeds 10 MiB limit".into());
+            }
+            let expected = p
+                .get("expectedVersion")
+                .ok_or("expectedVersion is required (null means create only)")?;
+            let previous = match read(&dir, &path) {
+                Ok(data) => Some(data),
+                Err(_) if dir.symlink_metadata(&path).is_err() => None,
+                Err(e) => return Err(e),
+            };
+            let version = previous.as_ref().map(|b| hash(b));
+            if expected.as_str() != version.as_deref()
+                || (!expected.is_null() && !expected.is_string())
+            {
+                return Err("FILE_CONFLICT: file changed since it was read".into());
+            }
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let parent_dir = dir.open_dir(parent).map_err(err)?;
+            let temp = format!(".pilotdeck-write-{}", crate::server::random_id());
+            let mut options = cap_std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            let mut output = parent_dir.open_with(&temp, &options).map_err(err)?;
+            let result = (|| {
+                output.write_all(&bytes).map_err(err)?;
+                output.sync_all().map_err(err)?;
+                if let Some(mode) = p["mode"].as_u64() {
+                    use cap_std::fs::PermissionsExt;
+                    output
+                        .set_permissions(cap_std::fs::Permissions::from_mode((mode as u32) & 0o777))
+                        .map_err(err)?;
+                } else if let Ok(meta) = dir.metadata(&path) {
+                    output.set_permissions(meta.permissions()).map_err(err)?;
+                }
+                if expected.is_null() {
+                    parent_dir
+                        .hard_link(
+                            &temp,
+                            &parent_dir,
+                            path.file_name().ok_or("invalid filename")?,
+                        )
+                        .map_err(err)?;
+                    parent_dir.remove_file(&temp).map_err(err)?;
+                } else {
+                    if hash(&read(&dir, &path)?) != expected.as_str().unwrap_or("") {
+                        return Err("FILE_CONFLICT: file changed during write".into());
+                    }
+                    parent_dir
+                        .rename(
+                            &temp,
+                            &parent_dir,
+                            path.file_name().ok_or("invalid filename")?,
+                        )
+                        .map_err(err)?;
+                }
+                Ok(json!({"version": hash(&bytes)}))
+            })();
+            if result.is_err() {
+                let _ = parent_dir.remove_file(&temp);
+            }
+            result
+        }
+        "fs.mkdir" => {
+            dir.create_dir_all(&path).map_err(err)?;
+            Ok(json!({"path": root.join(path).to_string_lossy()}))
+        }
+        "fs.remove" => {
+            if path == Path::new(".") {
+                return Err("cannot remove workspace root".into());
+            }
+            let expected = text(p, "expectedVersion")?;
+            let bytes = read(&dir, &path)?;
+            if hash(&bytes) != expected {
+                return Err("FILE_CONFLICT: file changed since it was read".into());
+            }
+            dir.remove_file(path).map_err(err)?;
+            Ok(json!({}))
+        }
+        "fs.removeTree" => {
+            if path == Path::new(".")
+                || path
+                    .components()
+                    .any(|part| part.as_os_str() == ".git" || part.as_os_str() == ".pilotdeck")
+            {
+                return Err("protected directory".into());
+            }
+            dir.remove_dir_all(path).map_err(err)?;
+            Ok(json!({}))
+        }
+        "fs.rename" => {
+            let to = relative(&root, text(p, "destination")?)?;
+            if dir.symlink_metadata(&to).is_ok() {
+                return Err("destination exists".into());
+            }
+            if path == Path::new(".") || to == Path::new(".") {
+                return Err("cannot rename workspace root".into());
+            }
+            dir.rename(path, &dir, to).map_err(err)?;
+            Ok(json!({}))
+        }
+        "fs.scan" | "fs.search" => {
+            let query = p.get("query").and_then(Value::as_str).unwrap_or("");
+            let regex = if method == "fs.search" {
+                Some(regex::Regex::new(query).map_err(err)?)
+            } else {
+                None
+            };
+            let mut output = Vec::new();
+            let mut count = 0;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            walk(
+                &dir,
+                &path,
+                &regex,
+                &mut output,
+                &mut count,
+                deadline,
+                0,
+                p["includeDirs"].as_bool().unwrap_or(false),
+            )?;
+            Ok(json!({"entries": output}))
+        }
+        _ => Err(format!("unknown file method: {method}")),
+    }
+}
+fn walk(
+    dir: &Dir,
+    path: &Path,
+    regex: &Option<regex::Regex>,
+    output: &mut Vec<Value>,
+    count: &mut usize,
+    deadline: std::time::Instant,
+    depth: usize,
+    include_dirs: bool,
+) -> Result<(), String> {
+    if depth > 64 || *count > 100_000 || std::time::Instant::now() > deadline {
+        return Err("file scan limit exceeded".into());
+    }
+    if dir.symlink_metadata(path).map_err(err)?.is_file() {
+        let display = path.strip_prefix(".").unwrap_or(path).to_string_lossy();
+        if let Some(pattern) = regex {
+            let bytes = read(dir, path)?;
+            if let Ok(content) = std::str::from_utf8(&bytes) {
+                for (i, line) in content.lines().enumerate() {
+                    if pattern.is_match(line) {
+                        output.push(json!({"path": display, "line": i+1, "text": line.chars().take(2000).collect::<String>()}));
+                    }
+                    if output.len() >= 5000 {
+                        return Err("search result limit exceeded; narrow the query".into());
+                    }
+                }
+            }
+        } else {
+            let mut value = metadata(dir.metadata(path).map_err(err)?);
+            value["path"] = json!(display);
+            output.push(value);
+        }
+        return Ok(());
+    }
+    for entry in dir.read_dir(path).map_err(err)? {
+        *count += 1;
+        if *count > 100_000 || std::time::Instant::now() > deadline {
+            return Err("file scan limit exceeded".into());
+        }
+        let entry = entry.map_err(err)?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if [
+            ".tmp",
+            ".git",
+            ".pilotdeck",
+            "node_modules",
+            ".venv",
+            "dist",
+            "build",
+            "__pycache__",
+        ]
+        .contains(&name.as_ref())
+        {
+            continue;
+        }
+        let child = path.join(name.as_ref());
+        // Do not follow directory symlinks during recursive walks.
+        let meta = dir.symlink_metadata(&child).map_err(err)?;
+        if meta.is_symlink() {
+            continue;
+        }
+        let display = child
+            .strip_prefix(".")
+            .unwrap_or(&child)
+            .to_string_lossy()
+            .to_string();
+        if meta.is_dir() {
+            if include_dirs && regex.is_none() {
+                let mut value = metadata(meta);
+                value["path"] = json!(display);
+                output.push(value);
+            }
+            walk(
+                dir,
+                &child,
+                regex,
+                output,
+                count,
+                deadline,
+                depth + 1,
+                include_dirs,
+            )?;
+        } else if meta.is_file() {
+            if let Some(pattern) = regex {
+                if let Ok(bytes) = read(dir, &child) {
+                    if let Ok(content) = std::str::from_utf8(&bytes) {
+                        for (i, line) in content.lines().enumerate() {
+                            if pattern.is_match(line) {
+                                output.push(json!({"path": display, "line": i+1, "text": line.chars().take(2000).collect::<String>()}));
+                            }
+                            if output.len() >= 5000 {
+                                return Err("search result limit exceeded; narrow the query".into());
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut value = metadata(meta);
+                value["path"] = json!(display);
+                output.push(value);
+            }
+        }
+    }
+    Ok(())
+}

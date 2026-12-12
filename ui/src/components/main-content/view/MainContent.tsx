@@ -14,7 +14,7 @@ import {
   Radio,
   type LucideIcon,
 } from "lucide-react";
-import ChatInterfaceV2 from "../../chat-v2/ChatInterfaceV2";
+import ChatInterface from "../../chat/view/ChatInterface";
 import PluginTabContent from "../../plugins/view/PluginTabContent";
 import { cn } from "../../../lib/utils.js";
 import type { MainContentProps } from "../types/types";
@@ -22,6 +22,7 @@ import { useTaskMaster } from "../../../contexts/TaskMasterContext";
 import { useTasksSettings } from "../../../contexts/TasksSettingsContext";
 import { useUiPreferences } from "../../../hooks/useUiPreferences";
 import { useEditorSidebar } from "../../code-editor/hooks/useEditorSidebar";
+import { useGlobalSearch } from '../../global-search/GlobalSearchContext';
 import EditorSidebar from "../../code-editor/view/EditorSidebar";
 import type { CodeEditorDiffInfo } from "../../code-editor/types/types";
 import type {
@@ -39,19 +40,18 @@ import ErrorBoundary from "./ErrorBoundary";
 import ToolSidePanel from "./subcomponents/ToolSidePanel";
 import { ChatReviewProvider } from "../../chat-review/ChatReviewContext";
 import ChatReviewSidePanel from "../../chat-review/ChatReviewSidePanel";
-import type { WorkspaceUploadController } from "../../main-content-v2/useWorkspaceUpload";
+import type { WorkspaceUploadController } from "../../file-tree/hooks/useWorkspaceUpload";
 
-const AlwaysOnV2 = React.lazy(() => import("../../main-content-v2/AlwaysOnV2"));
-const CronV2 = React.lazy(() => import("../../main-content-v2/CronV2"));
-const FilesV2 = React.lazy(() => import("../../main-content-v2/FilesV2"));
-const ShellV2 = React.lazy(() => import("../../main-content-v2/ShellV2"));
-const GitV2 = React.lazy(() => import("../../main-content-v2/GitV2"));
-const DashboardV2 = React.lazy(
-  () => import("../../main-content-v2/DashboardV2"),
+const AlwaysOnPanel = React.lazy(() => import("../../always-on/view/AlwaysOnPanel"));
+const CronPanel = React.lazy(() => import("../../cron/view/CronPanel"));
+const FilesPanel = React.lazy(() => import("../../file-tree/view/FilesPanel"));
+const ShellWorkspace = React.lazy(() => import("../../shell/view/ShellWorkspace"));
+const Dashboard = React.lazy(
+  () => import("../../dashboard/view/Dashboard"),
 );
-const TasksV2 = React.lazy(() => import("../../main-content-v2/TasksV2"));
-const MemoryPanel = React.lazy(() => import("./memory/MemoryPanel"));
-const SkillsV2 = React.lazy(() => import("../../main-content-v2/SkillsV2"));
+const TasksPanel = React.lazy(() => import("../../task-master/view/TasksPanel"));
+const MemoryPanel = React.lazy(() => import("../../memory/view/MemoryPanel"));
+const SkillsPanel = React.lazy(() => import("../../skills/view/SkillsPanel"));
 
 function TabSkeleton() {
   return (
@@ -213,12 +213,12 @@ function MainContent({
   selectedSession,
   activeTab,
   reviewOpenRequest,
+  filesOpenRequest,
   setActiveTab,
   alwaysOnSubTab = "dashboard",
   onAlwaysOnSubTabChange,
   ws,
   sendMessage,
-  latestMessage,
   isMobile,
   onMenuClick,
   isLoading,
@@ -229,6 +229,7 @@ function MainContent({
   onSessionNotProcessing,
   onSessionActivityBump,
   processingSessions,
+  waitingSessions,
   unreadSessionIds,
   onReplaceTemporarySession,
   onNavigateToSession,
@@ -240,6 +241,7 @@ function MainContent({
   onShowSettings,
   onSelectProjectByName,
   externalMessageUpdate,
+  externalMessageUpdateTarget,
   misroutedFileFromUrl,
   onMisroutedFileUrlHandled,
 }: MainContentProps) {
@@ -293,6 +295,16 @@ function MainContent({
     },
     [handleFileOpen, setActiveTab],
   );
+
+  const globalSearchTarget = useGlobalSearch()?.target;
+  const openedSearchTarget = useRef<string | null>(null);
+  useEffect(() => {
+    if (globalSearchTarget?.kind !== 'files' || !globalSearchTarget.path
+      || globalSearchTarget.project.name !== selectedProject?.name
+      || openedSearchTarget.current === globalSearchTarget.requestId) return;
+    openedSearchTarget.current = globalSearchTarget.requestId;
+    openFileInWorkspace(globalSearchTarget.path);
+  }, [globalSearchTarget, selectedProject?.name, openFileInWorkspace]);
 
   const handledMisroutedFileRef = useRef<string | null>(null);
   useEffect(() => {
@@ -542,6 +554,7 @@ function MainContent({
           selectedSession={selectedSession}
           activeTab={activeTab}
           reviewOpenRequest={reviewOpenRequest}
+          filesOpenRequest={filesOpenRequest}
           shouldShowTasksTab={shouldShowTasksTab}
           tasksEnabled={tasksEnabled}
           setActiveTab={setActiveTab}
@@ -549,7 +562,6 @@ function MainContent({
           onAlwaysOnSubTabChange={onAlwaysOnSubTabChange}
           ws={ws}
           sendMessage={sendMessage}
-          latestMessage={latestMessage}
           handleFileOpen={openFileInWorkspace}
           onInputFocusChange={onInputFocusChange}
           onSessionActive={onSessionActive}
@@ -558,6 +570,7 @@ function MainContent({
           onSessionNotProcessing={onSessionNotProcessing}
           onSessionActivityBump={onSessionActivityBump}
           processingSessions={processingSessions}
+          waitingSessions={waitingSessions}
           unreadSessionIds={unreadSessionIds}
           onReplaceTemporarySession={onReplaceTemporarySession}
           onNavigateToSession={onNavigateToSession}
@@ -568,6 +581,7 @@ function MainContent({
           onSelectSession={onSelectSession}
           onShowSettings={onShowSettings}
           externalMessageUpdate={externalMessageUpdate}
+          externalMessageUpdateTarget={externalMessageUpdateTarget}
           autoExpandTools={autoExpandTools}
           showThinking={showThinking}
           inlineThinking={inlineThinking}
@@ -617,7 +631,7 @@ function MainContent({
   );
 }
 
-// V2 split body: chat is the persistent primary surface, Files is a dedicated
+// Split body: chat is the persistent primary surface, Files is a dedicated
 // workbench, and the management dashboards open in a resizable side panel.
 type SplitBodyProps = {
   workspaceUpload: WorkspaceUploadController;
@@ -626,6 +640,7 @@ type SplitBodyProps = {
   selectedSession: ProjectSession | null;
   activeTab: AppTab;
   reviewOpenRequest?: MainContentProps['reviewOpenRequest'];
+  filesOpenRequest?: MainContentProps['filesOpenRequest'];
   shouldShowTasksTab: boolean;
   tasksEnabled: boolean;
   setActiveTab: (tab: any) => void;
@@ -633,7 +648,6 @@ type SplitBodyProps = {
   onAlwaysOnSubTabChange: MainContentProps["onAlwaysOnSubTabChange"];
   ws: any;
   sendMessage: any;
-  latestMessage: any;
   handleFileOpen: (
     filePath: string,
     diffInfo?: CodeEditorDiffInfo | null,
@@ -650,6 +664,7 @@ type SplitBodyProps = {
     inputId?: string,
   ) => void | (() => void);
   processingSessions: Set<string>;
+  waitingSessions?: Map<string, 'question' | 'approval'>;
   unreadSessionIds: Set<string>;
   onReplaceTemporarySession: any;
   onNavigateToSession: (sessionId: string) => void;
@@ -660,6 +675,7 @@ type SplitBodyProps = {
   onSelectSession: MainContentProps["onSelectSession"];
   onShowSettings: any;
   externalMessageUpdate: any;
+  externalMessageUpdateTarget?: MainContentProps['externalMessageUpdateTarget'];
   autoExpandTools: any;
   showThinking: any;
   inlineThinking: any;
@@ -690,6 +706,7 @@ function SplitBody(props: SplitBodyProps) {
     selectedSession,
     activeTab,
     reviewOpenRequest,
+    filesOpenRequest,
     shouldShowTasksTab,
     tasksEnabled,
     setActiveTab,
@@ -697,7 +714,6 @@ function SplitBody(props: SplitBodyProps) {
     onAlwaysOnSubTabChange,
     ws,
     sendMessage,
-    latestMessage,
     handleFileOpen,
     onInputFocusChange,
     onSessionActive,
@@ -706,6 +722,7 @@ function SplitBody(props: SplitBodyProps) {
     onSessionNotProcessing,
     onSessionActivityBump,
     processingSessions,
+    waitingSessions,
     unreadSessionIds,
     onReplaceTemporarySession,
     onNavigateToSession,
@@ -716,6 +733,7 @@ function SplitBody(props: SplitBodyProps) {
     onSelectSession,
     onShowSettings,
     externalMessageUpdate,
+    externalMessageUpdateTarget,
     autoExpandTools,
     showThinking,
     inlineThinking,
@@ -799,6 +817,17 @@ function SplitBody(props: SplitBodyProps) {
     setAssistantCollapsed(false);
     setAssistantOverlayOpen(false);
   }, [isFiles]);
+
+  const openedFilesRequest = useRef<number>();
+  const toggleEditorExpand = editorSidebarProps.onToggleEditorExpand;
+  useEffect(() => {
+    if (!isFiles || filesOpenRequest?.projectName !== selectedProject?.name || openedFilesRequest.current === filesOpenRequest?.sequence) return;
+    openedFilesRequest.current = filesOpenRequest?.sequence;
+    if (editorExpanded) toggleEditorExpand?.();
+    setExplorerCollapsed(false);
+    setActiveDockPanel("explorer");
+    setAssistantOverlayOpen(true);
+  }, [isFiles, selectedProject?.name, filesOpenRequest, editorExpanded, toggleEditorExpand]);
 
   useEffect(() => {
     const container = filesSplitContainerRef.current;
@@ -1067,21 +1096,16 @@ function SplitBody(props: SplitBodyProps) {
   const renderTool = () => {
     if (activeTab === "shell") {
       return (
-        <ShellV2
+        <ShellWorkspace
           selectedProject={selectedProject}
           selectedSession={selectedSession}
           isActive
         />
       );
     }
-    if (activeTab === "git") {
-      return (
-        <GitV2 selectedProject={selectedProject} onFileOpen={handleFileOpen} />
-      );
-    }
     if (activeTab === "always-on") {
       return (
-        <AlwaysOnV2
+        <AlwaysOnPanel
           selectedProject={selectedProject}
           subTab={alwaysOnSubTab}
           onSubTabChange={onAlwaysOnSubTabChange ?? (() => undefined)}
@@ -1091,10 +1115,10 @@ function SplitBody(props: SplitBodyProps) {
         />
       );
     }
-    if (activeTab === "cron") return <CronV2 />;
+    if (activeTab === "cron") return <CronPanel />;
     if (activeTab === "dashboard")
       return (
-        <DashboardV2
+        <Dashboard
           projectFilter={selectedProject?.name}
           projectFullPath={selectedProject?.fullPath}
           onSelectProject={onSelectProjectByName}
@@ -1105,13 +1129,13 @@ function SplitBody(props: SplitBodyProps) {
       return <MemoryPanel selectedProject={selectedProject} />;
     if (activeTab === "skills")
       return (
-        <SkillsV2
+        <SkillsPanel
           selectedProject={selectedProject}
           projects={projects}
           compact
         />
       );
-    if (renderTasksAsTool) return <TasksV2 isVisible />;
+    if (renderTasksAsTool) return <TasksPanel isVisible />;
     if (isPlugin) {
       return (
         <PluginTabContent
@@ -1127,6 +1151,7 @@ function SplitBody(props: SplitBodyProps) {
   const showFullScreenTool =
     isFullScreenTool && (activeTab !== "tasks" || shouldShowTasksTab);
   const showChat = !showFullScreenTool;
+  const editorVisible = isFiles && showChat;
   const singlePanelMode = !dockedHorizontally && workbenchHeight > 0
     && workbenchHeight < FILES_PANEL_SECTION_MIN_HEIGHT * 2 + FILES_PANEL_SPLITTER_HEIGHT;
   const explorerVisible =
@@ -1275,7 +1300,7 @@ function SplitBody(props: SplitBodyProps) {
       ref={filesSplitContainerRef}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
-      {/* Legacy full-screen surfaces (Shell, Git, Tasks, plugin tabs). */}
+      {/* Full-screen surfaces (Shell, Cron, Tasks, plugin tabs). */}
       {showFullScreenTool && (
         <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
           <Suspense fallback={<TabSkeleton />}>{renderTool()}</Suspense>
@@ -1286,7 +1311,7 @@ function SplitBody(props: SplitBodyProps) {
       {isFiles && showChat && !editorExpanded && isMobile && !hasEditor ? (
         <div className="pd-workspace-body flex h-full w-full min-w-0 flex-col overflow-hidden bg-white dark:bg-neutral-950">
           <Suspense fallback={<TabSkeleton />}>
-            <FilesV2
+            <FilesPanel
               key={selectedProject?.name ?? ""}
               selectedProject={selectedProject}
               workspaceUpload={workspaceUpload}
@@ -1300,11 +1325,14 @@ function SplitBody(props: SplitBodyProps) {
         </div>
       ) : null}
 
-      {/* Artifact canvas — the visual center and primary surface in Files. */}
-      {isFiles && showChat && (hasEditor || !isMobile) ? (
-        <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-neutral-50/40 dark:bg-neutral-950">
+      {/* The editor owns unsaved buffers. Keep its place across workbench switches. */}
+      {hasEditor || (editorVisible && !isMobile) ? (
+        <div
+          aria-hidden={!editorVisible}
+          className={editorVisible ? "flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-neutral-50/40 dark:bg-neutral-950" : "hidden"}
+        >
           {hasEditor && selectedProject ? (
-            <EditorSidebar {...editorSidebarProps} workspaceMode />
+            <EditorSidebar {...editorSidebarProps} workspaceMode isVisible={editorVisible} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center px-8 text-center">
               <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-400 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-500">
@@ -1389,7 +1417,7 @@ function SplitBody(props: SplitBodyProps) {
               />
             ) : null}
             <Suspense fallback={<TabSkeleton />}>
-              <FilesV2
+              <FilesPanel
                 key={selectedProject?.name ?? ""}
                 selectedProject={selectedProject}
                 workspaceUpload={workspaceUpload}
@@ -1545,6 +1573,7 @@ function SplitBody(props: SplitBodyProps) {
                   project={selectedProject}
                   selectedSession={selectedSession}
                   processingSessions={processingSessions}
+                  waitingSessions={waitingSessions}
                   unreadSessionIds={unreadSessionIds}
                   onSelectSession={(session) => {
                     if (onSelectSession) {
@@ -1565,12 +1594,11 @@ function SplitBody(props: SplitBodyProps) {
             </header>
           ) : null}
           <ErrorBoundary showDetails>
-            <ChatInterfaceV2
+            <ChatInterface
               selectedProject={selectedProject}
               selectedSession={selectedSession}
               ws={ws}
               sendMessage={sendMessage}
-              latestMessage={latestMessage}
               onFileOpen={handleFileOpen}
               onInputFocusChange={onInputFocusChange}
               onSessionActive={onSessionActive}
@@ -1588,6 +1616,7 @@ function SplitBody(props: SplitBodyProps) {
               autoScrollToBottom={autoScrollToBottom}
               sendByCtrlEnter={sendByCtrlEnter}
               externalMessageUpdate={externalMessageUpdate}
+              externalMessageUpdateTarget={externalMessageUpdateTarget}
               onShowAllTasks={tasksEnabled ? () => setActiveTab("tasks") : null}
               forceWelcome={false}
               onExitWelcome={isFiles ? undefined : () => setActiveTab("chat")}

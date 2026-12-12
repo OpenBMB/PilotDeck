@@ -19,12 +19,14 @@ export const ASK_MODE_ALLOWED_TOOLS = new Set([
   "agent",
   "execute_code",
   "bash",
+  "terminal",
   "task_list",
   "task_output",
   "task_wait",
 ]);
 
 export const ASK_MODE_DESCRIPTION_SUFFIX: Record<string, string> = {
+  terminal: "\n\n[ASK MODE] Only read existing terminal output (empty command, terminal_id, no close). Starting, sending input and closing are blocked.",
   bash: "\n\n[ASK MODE] READ-ONLY commands only. Write/modify/delete commands will be rejected.",
   agent: "\n\n[ASK MODE] Subagents inherit ask mode and the same permission setting. They can read and search, but cannot modify files.",
   execute_code: "\n\n[ASK MODE] READ-ONLY Python scripts only. Scripts that call write_file, edit_file, or non-read-only bash commands will be rejected.",

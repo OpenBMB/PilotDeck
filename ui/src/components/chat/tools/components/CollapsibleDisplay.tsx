@@ -13,7 +13,6 @@ interface CollapsibleDisplayProps {
   children: React.ReactNode;
   className?: string;
   toolCategory?: string;
-  autoExpandable?: boolean;
 }
 
 export const CollapsibleDisplay: React.FC<CollapsibleDisplayProps> = ({
@@ -26,10 +25,9 @@ export const CollapsibleDisplay: React.FC<CollapsibleDisplayProps> = ({
   onTitleClick,
   children,
   className = '',
-  autoExpandable = true
 }) => {
   return (
-    <div className={`my-1 min-w-0 py-0.5 ${className}`}>
+    <div className={`min-w-0 ${className}`}>
       <CollapsibleSection
         title={title}
         toolName={toolName}
@@ -37,7 +35,6 @@ export const CollapsibleDisplay: React.FC<CollapsibleDisplayProps> = ({
         onOpenChange={onOpenChange}
         action={action}
         onTitleClick={onTitleClick}
-        autoExpandable={autoExpandable}
       >
         {children}
       </CollapsibleSection>

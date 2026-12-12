@@ -2,7 +2,7 @@ import type { CanonicalMessage, CanonicalContentBlock } from "../../model/index.
 
 export type MessageProjectorInput = {
   messages: CanonicalMessage[];
-  /** Maximum number of recent messages to retain (post-boundary slice). */
+  /** Post-summary message limit; never applied before a checkpoint exists. */
   maxMessages?: number;
 };
 
@@ -19,7 +19,7 @@ export type MessageProjectorResult = {
 
 /**
  * Project canonical messages so the output is safe to send to a model:
- *  1. Apply a tool-pair-safe sliding window when `maxMessages` is set.
+ *  1. Apply a tool-pair-safe sliding window after successful summarization.
  *  2. Ensure every assistant `tool_call` has a matching `tool_result`
  *     immediately following — inject placeholder results for any that are
  *     missing so the OpenAI API never rejects the payload.
@@ -32,10 +32,13 @@ export class MessageProjector {
     let projected = input.messages;
     let droppedCount = 0;
 
-    if (input.maxMessages !== undefined && projected.length > input.maxMessages && !hasCompactionCheckpoint(projected)) {
-      const result = toolPairSafeTruncate(projected, input.maxMessages);
+    if (input.maxMessages !== undefined && projected.length > input.maxMessages && hasCompactionCheckpoint(projected)) {
+      const result = toolPairSafeTruncate(projected.slice(2), Math.max(1, input.maxMessages - 2));
       droppedCount = result.droppedCount;
-      projected = result.messages;
+      const anchors = projected.slice(2).filter(message =>
+        message.metadata?.taskAnchorSource && !result.messages.includes(message));
+      droppedCount -= anchors.length;
+      projected = [...projected.slice(0, 2), ...anchors, ...result.messages];
       if (droppedCount > 0) {
         warnings.push({
           code: "context_truncated",
@@ -73,23 +76,14 @@ function toolPairSafeTruncate(
 
   let cutIndex = messages.length - max;
 
-  // Walk forward from the naive cut point to find a safe boundary:
-  // skip past any message that is a tool_result-only user message (these
-  // belong to the assistant tool_calls *before* them).
-  while (cutIndex < messages.length && isToolResultOnly(messages[cutIndex])) {
-    cutIndex++;
-  }
-
-  // Also skip if we'd start on an assistant message with tool_calls
-  // whose results come right after — include the whole tool exchange.
-  // But check: if the message at cutIndex is assistant with tool_calls,
-  // we should include it only if the *following* message has matching results.
-  // Since we want to *drop* earlier messages, move cut forward past the
-  // tool exchange.
-  if (cutIndex < messages.length && messages[cutIndex].role === "assistant" && hasToolCalls(messages[cutIndex])) {
-    // If the previous message (cutIndex-1) is also assistant with tool_calls,
-    // that's the one we'd be orphaning; this is fine — we've already moved
-    // past its results. No action needed here.
+  // Expand backward to keep calls for every retained result, even when the
+  // latest complete exchange exceeds the nominal message limit.
+  for (let index = messages.length - 1; index >= cutIndex; index -= 1) {
+    for (const block of messages[index]!.content) {
+      if (!isDirectToolResultBlock(block) && !isMediaReferenceWithId(block)) continue;
+      const callIndex = messages.findIndex(message => collectToolCallIds(message).includes(block.toolCallId));
+      if (callIndex >= 0) cutIndex = Math.min(cutIndex, callIndex);
+    }
   }
 
   const sliced = messages.slice(cutIndex);
@@ -210,16 +204,6 @@ function collectToolCallIds(message: CanonicalMessage): string[] {
       block.type === "tool_call",
     )
     .map((block) => block.id);
-}
-
-function hasToolCalls(message: CanonicalMessage): boolean {
-  return message.content.some((block) => block.type === "tool_call");
-}
-
-function isToolResultOnly(message: CanonicalMessage): boolean {
-  return message.content.length > 0 && message.content.every(
-    (block) => isDirectToolResultBlock(block) || isMediaReferenceWithId(block),
-  );
 }
 
 function isDirectToolResultBlock(block: CanonicalContentBlock): block is Extract<

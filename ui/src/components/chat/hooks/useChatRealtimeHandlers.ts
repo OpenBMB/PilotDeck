@@ -1,6 +1,6 @@
-import { isTimelineMessage, type TimelinePosition } from '../../../stores/sessionTimeline';
 import { useCallback, useEffect, useRef } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import { isTimelineMessage, type TimelinePosition } from '../../../stores/sessionTimeline';
 import type {
   ClaudeWorkStatus,
   CompactProgress,
@@ -357,6 +357,7 @@ function warnResolvedSessionId(msg: LatestChatMessage, fallbackSessionId: string
 }
 
 interface UseChatRealtimeHandlersArgs {
+  sessionScope?: 'chat' | 'task';
   provider: SessionProvider;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
@@ -387,6 +388,7 @@ interface UseChatRealtimeHandlersArgs {
 /* ------------------------------------------------------------------ */
 
 export function useChatRealtimeHandlers({
+  sessionScope = 'chat',
   provider,
   selectedSession,
   currentSessionId,
@@ -464,21 +466,22 @@ export function useChatRealtimeHandlers({
     const activeViewSessionId =
       selectedSession?.id || activeCurrentSessionId || pendingSessionId || null;
 
+    const incomingSessionId = resolveSessionId(latestMessage, fallbackSessionId);
+    if (incomingSessionId && (incomingSessionId.startsWith('cron:') !== (sessionScope === 'task'))) return;
+    if (sessionScope === 'task' && incomingSessionId && incomingSessionId !== activeViewSessionId) return;
+
     /* ---------------------------------------------------------------- */
     /*  Legacy messages (no `kind` field) — handle and return           */
     /* ---------------------------------------------------------------- */
 
     let msg: LatestChatMessage = latestMessage;
-    const clearAccumulators = () => {
-      thinkingBySessionRef.current.clear();
-    };
 
     if (!msg.kind) {
       const messageType = String(msg.type || '');
 
       switch (messageType) {
         case 'websocket-reconnected':
-          clearAccumulators();
+          thinkingBySessionRef.current.clear();
           for (const timer of sessionStatusRetryTimersRef.current.values()) {
             window.clearTimeout(timer);
           }
@@ -508,8 +511,7 @@ export function useChatRealtimeHandlers({
             : '';
           if (!replacedSessionId || !replacedTurnId || !replacementRunId) return;
 
-          clearAccumulators();
-          sessionStore.setActiveSession(replacedSessionId);
+          thinkingBySessionRef.current.delete(replacedSessionId);
           sessionStore.replaceLastTurn?.(
             replacedSessionId,
             replacedTurnId,
@@ -577,7 +579,7 @@ export function useChatRealtimeHandlers({
           }
 
           if (isCurrentSession && Array.isArray(msg.activeTurnMessages) && msg.activeTurnMessages.length > 0) {
-            clearAccumulators();
+            thinkingBySessionRef.current.delete(statusSessionId);
             const slot = sessionStore.getSessionSlot?.(statusSessionId);
             const hasLiveStreaming = Boolean(slot?.realtimeMessages?.some((message) => (
               message.id === `__streaming_${statusSessionId}`
@@ -660,7 +662,7 @@ export function useChatRealtimeHandlers({
             return;
           }
 
-          if (isCurrentSession && msg.tokenBudget) {
+          if (isCurrentSession && msg.tokenBudget && (msg.tokenBudget as Record<string, unknown>).unknown !== true) {
             setTokenBudget(msg.tokenBudget as Record<string, unknown>);
           }
 
@@ -768,6 +770,10 @@ export function useChatRealtimeHandlers({
     }
 
     if (msg.kind === 'agent_activity') {
+      if (msg.phase === 'file_input' && msg.isSubagentDetail && msg.subagentId) {
+        sessionStore.appendSubagentDetailMessage?.(sid, msg.subagentId, msg as NormalizedMessage);
+        return;
+      }
       const activitySubagentId = typeof msg.subagentId === 'string'
         ? msg.subagentId
         : String(msg.activityId || '').startsWith('subagent:')
@@ -962,7 +968,7 @@ export function useChatRealtimeHandlers({
           );
           onNavigateToSession?.(newSessionId);
         }
-        if (window.refreshProjects) {
+        if (sessionScope === 'chat' && window.refreshProjects) {
           void window.refreshProjects();
         }
         break;
@@ -1003,6 +1009,8 @@ export function useChatRealtimeHandlers({
               sessionId: sid,
               projectName: selectedProject?.name,
               projectPath: selectedProject?.fullPath || selectedProject?.path || '',
+              lastTurnUsage: { turnId: msgRunId, completedAt: msg.turnTiming?.completedAt ?? msg.timestamp,
+                calls: msg.turns, usage: msg.usage },
             },
           }));
 
@@ -1052,7 +1060,7 @@ export function useChatRealtimeHandlers({
             onNavigateToSession?.(actualId);
           }
           sessionStorage.removeItem('pendingSessionId');
-          if (window.refreshProjects) {
+          if (sessionScope === 'chat' && window.refreshProjects) {
             setTimeout(() => window.refreshProjects?.(), 500);
           }
         }
@@ -1118,8 +1126,9 @@ export function useChatRealtimeHandlers({
         });
         setIsLoading(true);
         setCanAbortSession(true);
-        setClaudeStatus({ text: 'Waiting for permission', tokens: 0, can_interrupt: true });
-        setPilotDeckStatus({ text: 'Waiting for permission', tokens: 0, can_interrupt: true });
+        const waitingText = /^(ask_?user_?question)$/i.test(msg.toolName || '') ? 'Waiting for answer' : 'Waiting for approval';
+        setClaudeStatus({ text: waitingText, tokens: 0, can_interrupt: true });
+        setPilotDeckStatus({ text: waitingText, tokens: 0, can_interrupt: true });
         break;
       }
 
@@ -1187,6 +1196,7 @@ export function useChatRealtimeHandlers({
         break;
     }
   }, [
+    sessionScope,
     provider,
     sendMessage,
     clearSessionStatusRetry,

@@ -1,5 +1,5 @@
 import { existsSync as defaultExistsSync } from "node:fs";
-import { delimiter, join, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 
 export type CommandShellKind = "bash" | "sh" | "cmd" | "pwsh" | "custom";
 
@@ -132,8 +132,8 @@ function findOnPath(
   const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path");
   const pathValue = pathKey ? env[pathKey] : undefined;
   if (!pathValue) return undefined;
-  for (const entry of pathValue.split(platform === "win32" ? ";" : delimiter).filter(Boolean)) {
-    const candidate = platform === "win32" ? win32.join(entry, command) : join(entry, command);
+  for (const entry of pathValue.split(platform === "win32" ? ";" : ":").filter(Boolean)) {
+    const candidate = platform === "win32" ? win32.join(entry, command) : posix.join(entry, command);
     if (existsSync(candidate)) return candidate;
   }
   return undefined;
@@ -150,4 +150,14 @@ function defaultCommandAvailable(
     return true;
   }
   return Boolean(findOnPath(command, env, platform, existsSync));
+}
+
+/** node-pty accepts a raw Windows argument string; avoid its prequoted-argument heuristic. */
+export function terminalShellArgs(shell: CommandShell, command: string, platform = process.platform): string[] | string {
+  const args = shell.args(command);
+  if (platform !== "win32") return args;
+  if (shell.windowsVerbatimArguments) return args.join(" ");
+  // CommandLineToArgvW escaping: quote every argument, doubling backslashes
+  // before a quote and at the end of a quoted argument.
+  return args.map(arg => '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/g, '$1$1') + '"').join(" ");
 }

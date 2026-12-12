@@ -1,4 +1,5 @@
 import { agentError, normalizeAgentError } from "../protocol/errors.js";
+import { writeModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentInput, AgentModelOverride } from "../protocol/input.js";
 import type { AgentRunMode } from "../protocol/input.js";
@@ -99,12 +100,14 @@ export class TurnRunner {
   async *run(options: TurnRunnerOptions): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
     yield { type: "turn_started", sessionId: options.sessionId, turnId: options.turnId };
     let artifactCollector: FileArtifactCollector | undefined;
+    let ownedPaths: string[] | undefined;
     let checkpointsFinished = false;
     const finishCheckpoints = async (status: "complete" | "incomplete") => {
       if (checkpointsFinished) return;
       checkpointsFinished = true;
       try {
         const checkpoint = await this.turnDependencies.fileHistory?.finishTurn?.(status);
+        if (checkpoint) ownedPaths = checkpoint.changes.map(change => change.path);
         if (checkpoint) await this.transcript.recordAgentStatusMessage?.(options.sessionId, options.turnId, {
           event: "checkpoint_recorded", kind: "status", text: "文件检查点已保存", detail: { checkpointId: checkpoint.id, files: checkpoint.changes.length, unprotected: checkpoint.unprotected },
         });
@@ -141,6 +144,7 @@ export class TurnRunner {
         artifactsFinished = true;
         const artifacts = await artifactCollector.finish(
           result.type === "success" ? "complete" : "incomplete",
+          ownedPaths,
         ).catch(() => []);
         if (artifacts.length > 0) {
           await Promise.resolve(
@@ -286,6 +290,9 @@ export class TurnRunner {
             unacknowledgedSteers.delete(itemId);
           },
           onDurableMessage: (msg) => this.transcript.recordDurableMessage(options.sessionId, options.turnId, msg),
+          onModelContext: this.runtimeContext.transcriptPath
+            ? snapshot => writeModelContextSnapshot(this.runtimeContext.transcriptPath, snapshot)
+            : undefined,
           onAgentStatusMessage: async (status) => {
             if (isVisibleFailureStatus(status)) {
               hasRecordedVisibleFailureStatus = true;
@@ -327,6 +334,7 @@ export class TurnRunner {
           yield event;
         }
 
+        runResult.result = classifySystemAbort(runResult.result, options.abortSignal);
         const unappliedSteers = closeSteerMailbox();
         const artifacts = await finishArtifacts(runResult.result);
         if (artifacts.length > 0) {
@@ -335,12 +343,12 @@ export class TurnRunner {
         for (const event of unappliedSteers) yield event;
         await this.transcript.recordTurnResult(options.sessionId, options.turnId, runResult.result);
         await this.finalizeSessionMetadata(options, sessionTitle);
-        if (turnCompletedEvent) yield turnCompletedEvent;
+        if (turnCompletedEvent) yield { ...turnCompletedEvent, result: runResult.result };
         return runResult;
       } catch (error) {
         const unappliedSteers = closeSteerMailbox();
         const normalized = normalizeAgentError(error);
-        const result = this.createErrorResult(options, normalized);
+        const result = classifySystemAbort(this.createErrorResult(options, normalized), options.abortSignal);
         const artifacts = await finishArtifacts(result);
         if (artifacts.length > 0) {
           yield { type: "file_artifacts", sessionId: options.sessionId, turnId: options.turnId, artifacts };
@@ -583,6 +591,14 @@ function allHumanText(messages: CanonicalMessage[]): string | null {
     }
   }
   return parts.length > 0 ? parts.join("\n") : null;
+}
+
+function classifySystemAbort(result: AgentTurnResult, signal?: AbortSignal): AgentTurnResult {
+  const reason = signal?.reason;
+  if (result.stopReason.startsWith("aborted_") && typeof reason === "string" && /^(system|timeout):/.test(reason)) {
+    return { ...result, stopReason: "system_aborted" };
+  }
+  return result;
 }
 
 function linkAbortSignal(

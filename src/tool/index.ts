@@ -65,6 +65,7 @@ export {
   type PilotDeckUnavailableToolDiagnostic,
 } from "./registry/filterAvailableTools.js";
 export { ConcurrentToolScheduler } from "./scheduler/ConcurrentToolScheduler.js";
+export type { ConcurrentToolSchedulerOptions } from "./scheduler/ConcurrentToolScheduler.js";
 export { SequentialToolScheduler } from "./scheduler/SequentialToolScheduler.js";
 export type { PilotDeckToolScheduler } from "./scheduler/ToolScheduler.js";
 export {
@@ -77,6 +78,8 @@ export {
   type CreateAgentToolOptions,
 } from "./builtin/agent.js";
 export { createReadFileTool, type ReadFileInput } from "./builtin/readFile.js";
+export { createTerminalTool } from "./builtin/terminal.js";
+export { PersistentTerminalRuntime, type PersistentTerminalOptions, type TerminalInput, type TerminalOutput } from "../runtime/terminal/PersistentTerminalRuntime.js";
 export { createReadSkillTool, type ReadSkillDeps, type ReadSkillInput } from "./builtin/readSkill.js";
 export { createGlobTool, extractGlobBaseDirectory, type GlobInput } from "./builtin/glob.js";
 export { createGrepTool, type GrepInput } from "./builtin/grep.js";

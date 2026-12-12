@@ -7,6 +7,10 @@
  * by the parity / contract tests under `tests/web-ui-client/`.
  */
 
+import { AsyncQueue } from "../../gateway/util/AsyncQueue.js";
+import { connectSocket, type GatewayConnection, type WebSocketLike } from "../../gateway/client/connectSocket.js";
+export type { WebSocketLike } from "../../gateway/client/connectSocket.js";
+
 import {
   PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB,
   type WebCancelSteerInput,
@@ -30,24 +34,9 @@ export type GatewayBrowserClientOptions = {
   webSocketFactory?: (url: string) => WebSocketLike;
   /** Override for tests — defaults to `crypto.randomUUID`. */
   newId?: () => string;
-  /** How long to wait for `hello_ok` before failing. */
+  /** Deadline for opening the socket and receiving `hello_ok`. */
   helloTimeoutMs?: number;
 };
-
-/**
- * Subset of WebSocket we use. Allows test doubles in node without `ws`
- * package.
- */
-export interface WebSocketLike {
-  readonly readyState: number;
-  send(data: string): void;
-  close(code?: number, reason?: string): void;
-  addEventListener(
-    type: "open" | "message" | "close" | "error",
-    listener: (event: { data?: unknown; code?: number; reason?: string }) => void,
-    options?: { once?: boolean },
-  ): void;
-}
 
 export type GatewayBrowserStream = AsyncIterable<WebGatewayEvent>;
 
@@ -62,11 +51,9 @@ export class GatewayBrowserClient {
   private ws?: WebSocketLike;
   private hello?: WebHelloOk;
   private readonly pending = new Map<string, PendingRequest>();
-  private readonly streams = new Map<string, AsyncEventQueue<WebGatewayEvent>>();
-  private connectError?: Error;
+  private readonly streams = new Map<string, AsyncQueue<WebGatewayEvent>>();
+  private connection?: GatewayConnection<WebHelloOk>;
   private closed = false;
-  private helloResolve?: (hello: WebHelloOk) => void;
-  private helloReject?: (error: Error) => void;
 
   constructor(private readonly options: GatewayBrowserClientOptions) {}
 
@@ -80,40 +67,29 @@ export class GatewayBrowserClient {
   }
 
   async connect(): Promise<WebHelloOk> {
-    if (this.closed) {
-      throw new Error("GatewayBrowserClient was closed.");
-    }
-    if (this.hello) {
-      return this.hello;
-    }
-    const ws = this.openSocket();
-    this.ws = ws;
-
-    await waitForOpen(ws);
-
-    ws.addEventListener("message", (event) => {
-      this.handleMessage(typeof event.data === "string" ? event.data : String(event.data ?? ""));
-    });
-    ws.addEventListener("close", (event) => {
-      this.handleClose(event.code, event.reason);
-    });
-    ws.addEventListener("error", () => {
-      this.connectError ??= new Error("Gateway WebSocket error.");
-    });
-
-    ws.send(
-      JSON.stringify({
+    if (this.closed) throw new Error("GatewayBrowserClient was closed.");
+    if (this.connection) return this.connection.ready;
+    this.ws = this.openSocket();
+    this.connection = connectSocket<WebHelloOk>(this.ws, {
+      timeoutMs: this.options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS,
+      hello: JSON.stringify({
         type: "hello",
-        protocolVersion:
-          this.options.protocolVersion ?? PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB,
+        protocolVersion: this.options.protocolVersion ?? PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB,
         clientName: this.options.clientName ?? "web",
         clientVersion: this.options.clientVersion ?? "0.1.0",
         token: this.options.token,
       }),
-    );
-
-    const timeoutMs = this.options.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
-    return await this.waitForHello(timeoutMs);
+      onMessage: (raw) => this.handleMessage(raw),
+      onClose: (error) => {
+        // A failed handshake releases this attempt. Only an established
+        // connection or an explicit close() retires the client.
+        if (this.hello) this.closed = true;
+        this.ws = undefined;
+        this.connection = undefined;
+        this.failPendingAndStreams(error);
+      },
+    });
+    return this.connection.ready;
   }
 
   request<T = unknown>(method: WebGatewayMethod, params: unknown): Promise<T> {
@@ -124,16 +100,33 @@ export class GatewayBrowserClient {
         resolve: (value) => resolve(value as T),
         reject,
       });
-      this.send({ type: "request", id, method, params });
+      try {
+        this.send({ type: "request", id, method, params });
+      } catch (error) {
+        this.pending.delete(id);
+        reject(error);
+      }
     });
   }
 
   stream(method: WebGatewayMethod, params: unknown): GatewayBrowserStream {
     this.ensureConnected();
     const id = this.newId();
-    const queue = new AsyncEventQueue<WebGatewayEvent>();
+    const turn = method === "submit_turn" ? params as WebSubmitTurnInput : undefined;
+    const runId = turn ? turn.runId ?? this.newId() : undefined;
+    const queue = new AsyncQueue<WebGatewayEvent>(async () => {
+      if (!this.streams.delete(id) || !turn?.sessionKey || !runId) return;
+      try {
+        await this.request("abort_turn", { requestId: id, sessionKey: turn.sessionKey, runId, reason: "consumer_closed" });
+      } catch { /* Disconnect already ended the stream. */ }
+    });
     this.streams.set(id, queue);
-    this.send({ type: "request", id, method, params });
+    try {
+      this.send({ type: "request", id, method, params: turn ? { ...turn, runId } : params });
+    } catch (error) {
+      this.streams.delete(id);
+      throw error;
+    }
     return queue;
   }
 
@@ -289,8 +282,7 @@ export class GatewayBrowserClient {
       return;
     }
     this.closed = true;
-    this.ws?.close();
-    this.failPendingAndStreams(new Error("Gateway client closed."));
+    this.connection?.close(new Error("Gateway client closed."));
   }
 
   // ---- internals ----------------------------------------------------------
@@ -312,34 +304,6 @@ export class GatewayBrowserClient {
     this.ws.send(JSON.stringify(frame));
   }
 
-  private waitForHello(timeoutMs: number): Promise<WebHelloOk> {
-    if (this.hello) return Promise.resolve(this.hello);
-    if (this.connectError || this.closed) {
-      return Promise.reject(
-        this.connectError ?? new Error("Gateway WebSocket closed before hello."),
-      );
-    }
-    return new Promise<WebHelloOk>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.helloResolve = undefined;
-        this.helloReject = undefined;
-        reject(new Error("Gateway hello timed out."));
-      }, timeoutMs);
-      this.helloResolve = (hello) => {
-        clearTimeout(timer);
-        this.helloResolve = undefined;
-        this.helloReject = undefined;
-        resolve(hello);
-      };
-      this.helloReject = (err) => {
-        clearTimeout(timer);
-        this.helloResolve = undefined;
-        this.helloReject = undefined;
-        reject(err);
-      };
-    });
-  }
-
   private ensureConnected(): void {
     if (!this.hello) {
       throw new Error("GatewayBrowserClient: call connect() before requests.");
@@ -349,28 +313,30 @@ export class GatewayBrowserClient {
     }
   }
 
-  private handleMessage(raw: string): void {
-    let frame: WebGatewayFrame;
-    try {
-      frame = JSON.parse(raw) as WebGatewayFrame;
-    } catch {
-      return;
-    }
-    if ((frame as WebHelloOk).type === "hello_ok") {
-      this.hello = frame as WebHelloOk;
-      this.helloResolve?.(this.hello);
-      return;
+  private handleMessage(raw: string): WebHelloOk | undefined {
+    const frame = JSON.parse(raw) as WebGatewayFrame;
+    if (frame.type === "hello_ok") {
+      this.hello = frame;
+      return frame;
     }
     if (frame.type === "response") {
       const pending = this.pending.get(frame.id);
-      if (!pending) return;
+      if (!pending) {
+
+        if (!frame.ok) {
+          const stream = this.streams.get(frame.id);
+          if (stream) {
+            this.streams.delete(frame.id);
+            stream.fail(responseError(frame.error));
+          }
+        }
+        return;
+      }
       this.pending.delete(frame.id);
       if (frame.ok) {
         pending.resolve(frame.result);
       } else {
-        pending.reject(
-          Object.assign(new Error(frame.error.message), { code: frame.error.code, details: frame.error.details }),
-        );
+        pending.reject(responseError(frame.error));
       }
       return;
     }
@@ -378,7 +344,7 @@ export class GatewayBrowserClient {
       const stream = this.streams.get(frame.id);
       if (!stream) return;
       if (!frame.final) {
-        stream.push(frame.event);
+        stream.enqueue(frame.event);
         return;
       }
       // `final: true` is a synthetic stream-end marker emitted by
@@ -390,21 +356,6 @@ export class GatewayBrowserClient {
       this.streams.delete(frame.id);
       stream.close();
     }
-  }
-
-  private handleClose(code?: number, reason?: string): void {
-    if (this.closed) {
-      return;
-    }
-    this.closed = true;
-    const error = new Error(
-      `Gateway WebSocket closed (code=${code ?? "?"}${reason ? `, reason=${reason}` : ""}).`,
-    );
-    if (!this.hello) {
-      this.connectError ??= error;
-      this.helloReject?.(error);
-    }
-    this.failPendingAndStreams(error);
   }
 
   private failPendingAndStreams(error: Error): void {
@@ -447,75 +398,11 @@ export async function readLocalGatewayToken(
   return body.token;
 }
 
-class AsyncEventQueue<T> implements AsyncIterable<T> {
-  private readonly values: T[] = [];
-  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
-  private closed = false;
-  private error?: Error;
-
-  push(value: T): void {
-    if (this.closed) {
-      return;
-    }
-    const waiter = this.waiters.shift();
-    if (waiter) {
-      waiter({ done: false, value });
-      return;
-    }
-    this.values.push(value);
-  }
-
-  close(): void {
-    if (this.closed) return;
-    this.closed = true;
-    for (const waiter of this.waiters.splice(0)) {
-      waiter({ done: true, value: undefined });
-    }
-  }
-
-  fail(error: Error): void {
-    this.error = error;
-    this.close();
-  }
-
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return {
-      next: () => this.next(),
-    };
-  }
-
-  private next(): Promise<IteratorResult<T>> {
-    if (this.error) {
-      const err = this.error;
-      this.error = undefined;
-      return Promise.reject(err);
-    }
-    const value = this.values.shift();
-    if (value !== undefined) {
-      return Promise.resolve({ done: false, value });
-    }
-    if (this.closed) {
-      return Promise.resolve({ done: true, value: undefined as never });
-    }
-    return new Promise((resolve) => this.waiters.push(resolve));
-  }
-}
-
-function waitForOpen(ws: WebSocketLike): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const onOpen = () => {
-      cleanup();
-      resolve();
-    };
-    const onError = () => {
-      cleanup();
-      reject(new Error("Failed to open Gateway WebSocket."));
-    };
-    function cleanup(): void {
-      // Some implementations of WebSocket may not support removeEventListener
-      // — we set listeners with `once` semantics to avoid leaks.
-    }
-    ws.addEventListener("open", onOpen, { once: true });
-    ws.addEventListener("error", onError, { once: true });
+function responseError(
+  error: { code?: string; message?: string; details?: unknown } | undefined,
+): Error {
+  return Object.assign(new Error(error?.message ?? "Gateway request failed."), {
+    code: error?.code ?? "gateway_request_failed",
+    details: error?.details,
   });
 }

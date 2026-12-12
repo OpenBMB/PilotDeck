@@ -4,14 +4,10 @@ import { getPilotProjectChatDir } from "../../pilot/index.js";
 import { mergeMetadata } from "../metadata/SessionMetadataStore.js";
 import { readSessionLite, SESSION_LITE_READ_BYTES, type SessionLiteFile } from "./SessionLiteReader.js";
 import type { SessionMetadataValue } from "../transcript/TranscriptEntry.js";
+import { isInternalSession, isSessionTranscriptFile, listSessionFiles, type SessionFile } from "./SessionCatalog.js";
 
-const ALWAYS_ON_AUXILIARY_PATTERN = /^always-on-(discovery|workspace|report)[:\-]/;
 const SESSION_METADATA_SCAN_CHUNK_BYTES = 64 * 1024;
 const MAX_SESSION_METADATA_LINE_BYTES = 128 * 1024;
-
-function isInternalSession(sessionId: string): boolean {
-  return ALWAYS_ON_AUXILIARY_PATTERN.test(sessionId);
-}
 
 export type SessionInfo = {
   sessionId: string;
@@ -38,32 +34,55 @@ export type ListProjectSessionsOptions = {
 
 export async function listProjectSessions(options: ListProjectSessionsOptions): Promise<SessionInfo[]> {
   const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
-  let names: string[];
-  try {
-    names = await readdir(chatDir);
-  } catch {
-    return [];
-  }
-
+  const files = (await listSessionFiles(options.pilotHome, chatDir))
+    .filter((file) => options.includeInternal || !isInternalSession(file.sessionId));
   const sessions: SessionInfo[] = [];
-  for (const name of names) {
-    if (!name.endsWith(".jsonl")) {
-      continue;
-    }
-    const sessionId = name.slice(0, -".jsonl".length);
-    if (!options.includeInternal && isInternalSession(sessionId)) {
-      continue;
-    }
-    const info = await readSessionInfo(join(chatDir, name), sessionId, options.projectRoot);
-    if (info) {
-      sessions.push(info);
+  const offset = Math.max(0, options.offset ?? 0);
+  const target = options.limit && options.limit > 0 ? offset + options.limit : Infinity;
+  // Stat/sort first, then read only enough valid summaries to fill the page.
+  // Offset still counts visible sessions, so corrupt records cannot leave gaps.
+  for (let start = 0; start < files.length && sessions.length < target;) {
+    const count = Math.min(8, target - sessions.length, files.length - start);
+    const batch = files.slice(start, start + count);
+    start += count;
+    const infos = await Promise.all(batch.map((file) => readCachedSessionInfo(file, options.projectRoot)));
+    sessions.push(...infos.filter((info): info is SessionInfo => info !== null));
+  }
+  return sessions.slice(offset);
+}
+
+// Derived, bounded process-local cache; transcripts remain the source of truth.
+// File attributes are rechecked on every request, including edits from another
+// process. Failed reads are retried instead of being cached indefinitely.
+const sessionInfoCache = new Map<string, { signature: string; info: SessionInfo; bytes: number }>();
+let sessionInfoCacheBytes = 0;
+async function readCachedSessionInfo(file: SessionFile, projectRoot: string): Promise<SessionInfo | null> {
+  const signature = `${file.mtime}:${file.ctime}:${file.size}`;
+  const cached = sessionInfoCache.get(file.path);
+  if (cached?.signature === signature) {
+    sessionInfoCache.delete(file.path);
+    sessionInfoCache.set(file.path, cached);
+    return { ...cached.info, cwd: projectRoot };
+  }
+  const info = await readSessionInfo(file.path, file.sessionId, projectRoot);
+  const previous = sessionInfoCache.get(file.path);
+  if (previous) sessionInfoCacheBytes -= previous.bytes;
+  sessionInfoCache.delete(file.path);
+  if (info) {
+    const bytes = Buffer.byteLength(JSON.stringify(info));
+    // Oversized prompts must not turn a small title cache into a media cache.
+    if (bytes <= 256 * 1024) {
+      while (sessionInfoCache.size >= 512 || sessionInfoCacheBytes + bytes > 8 * 1024 * 1024) {
+        const key = sessionInfoCache.keys().next().value!;
+        sessionInfoCacheBytes -= sessionInfoCache.get(key)!.bytes;
+        sessionInfoCache.delete(key);
+      }
+      // A concurrent append changes the next request's signature and forces a read.
+      sessionInfoCache.set(file.path, { signature, info: { ...info }, bytes });
+      sessionInfoCacheBytes += bytes;
     }
   }
-
-  sessions.sort((left, right) => right.lastModified - left.lastModified);
-  const offset = Math.max(0, options.offset ?? 0);
-  const limit = options.limit ?? sessions.length;
-  return sessions.slice(offset, limit === 0 ? undefined : offset + limit);
+  return info;
 }
 
 export async function readSessionInfo(
@@ -74,67 +93,13 @@ export async function readSessionInfo(
   const lite = await readSessionLite(path);
   if (!lite) return null;
 
-  const fastInfo = parseSessionInfoFromLite(sessionId, lite, projectRoot);
-  if (fastInfo && lite.size <= SESSION_LITE_READ_BYTES) return fastInfo;
-  const tailSnapshot = readLatestTailSnapshot(lite);
-  if (tailSnapshot) {
-    const snapshotInfo = parseSessionInfoFromMetadata(sessionId, lite, tailSnapshot, projectRoot);
-    if (snapshotInfo) return mergeSessionInfo(fastInfo, snapshotInfo);
+  const preview = readPreview(lite);
+  // Only explicit snapshots in the complete part of the tail can supersede
+  // metadata patches hidden between the two preview windows.
+  if (lite.size > SESSION_LITE_READ_BYTES && !preview.hasTailSnapshot) {
+    preview.metadata = await readLastSessionMetadata(path) ?? preview.metadata;
   }
-
-  // Large inline media can make the first JSONL record exceed the 64 KiB
-  // preview. Fall back unless the preview includes a complete latest metadata
-  // record; an older head title must not hide a newer oversized tail record.
-  const metadata = await readLastSessionMetadata(path);
-  const metadataInfo = metadata
-    ? parseSessionInfoFromMetadata(sessionId, lite, metadata, projectRoot)
-    : null;
-  return mergeSessionInfo(fastInfo, metadataInfo);
-}
-
-function mergeSessionInfo(
-  fastInfo: SessionInfo | null,
-  metadataInfo: SessionInfo | null,
-): SessionInfo | null {
-  if (!metadataInfo) return fastInfo;
-  if (!fastInfo) return metadataInfo;
-  return {
-    ...fastInfo,
-    ...metadataInfo,
-    firstPrompt: metadataInfo.firstPrompt ?? fastInfo.firstPrompt,
-    createdAt: metadataInfo.createdAt ?? fastInfo.createdAt,
-  };
-}
-
-function readLatestTailSnapshot(lite: SessionLiteFile): SessionMetadataValue | undefined {
-  if (lite.size <= SESSION_LITE_READ_BYTES) {
-    return undefined;
-  }
-
-  // The tail starts at an arbitrary byte offset, so its first line can be
-  // partial. Any complete metadata record after it is necessarily newer.
-  let latestMetadata: SessionMetadataValue | undefined;
-  const lines = lite.tail.split(/\r?\n/);
-  for (const line of lines.slice(1)) {
-    if (!line.includes('"type":"session_metadata"')) continue;
-    const metadata = parseSessionMetadataLine(line);
-    if (!metadata) return undefined;
-    latestMetadata = metadata;
-  }
-  // Metadata records are patches. Only `reappendTail()` writes an explicit
-  // full snapshot, so ordinary trailing patches cannot skip title recovery.
-  if (
-    latestMetadata?.isSnapshot === true
-    && (
-      latestMetadata.title?.trim()
-      || latestMetadata.aiTitle?.trim()
-      || latestMetadata.lastPrompt?.trim()
-      || latestMetadata.firstPrompt?.trim()
-    )
-  ) {
-    return latestMetadata;
-  }
-  return undefined;
+  return sessionInfoFromPreview(sessionId, lite, preview, projectRoot);
 }
 
 export function parseSessionInfoFromLite(
@@ -142,20 +107,95 @@ export function parseSessionInfoFromLite(
   lite: SessionLiteFile,
   projectRoot?: string,
 ): SessionInfo | null {
-  const source = `${lite.head}\n${lite.tail}`;
-  const customTitle = lastMetadataStringField(source, "title");
-  const aiTitle = lastMetadataStringField(source, "aiTitle");
-  const tag = lastMetadataStringField(source, "tag");
-  const parentSessionId = lastMetadataStringField(source, "parentSessionId");
-  const forkedFromTurnId = lastMetadataStringField(source, "forkedFromTurnId");
-  const firstPrompt = firstAcceptedInputText(lite.head);
-  const lastPrompt = lastAcceptedInputText(lite.tail) ?? firstPrompt;
-  const summary = customTitle ?? aiTitle ?? lastPrompt;
-  if (!summary) {
-    return null;
-  }
+  return sessionInfoFromPreview(sessionId, lite, readPreview(lite), projectRoot);
+}
 
-  const firstCreatedAt = firstJsonStringField(lite.head, "createdAt");
+type SessionPreview = {
+  metadata: SessionMetadataValue;
+  hasTailSnapshot: boolean;
+  firstPrompt?: string;
+  latestInput?: string;
+  createdAt?: number;
+};
+
+const METADATA_RECORD = /"type"\s*:\s*"session_metadata"/;
+const INPUT_RECORD = /"type"\s*:\s*"accepted_input"/;
+
+function readPreview(lite: SessionLiteFile): SessionPreview {
+  const preview: SessionPreview = { metadata: {}, hasTailSnapshot: false };
+  const scan = (text: string, tail: boolean) => {
+    const lines = text.split(/\r?\n/);
+    for (const [index, line] of lines.entries()) {
+      if (tail && index === 0 && !lite.tailStartsAtLineBoundary) continue;
+      const needsDate = !tail && preview.createdAt === undefined && line.includes('"createdAt"');
+      if (!needsDate && !METADATA_RECORD.test(line) && !INPUT_RECORD.test(line)) continue;
+      const entry = parseRecord(line);
+      if (needsDate) {
+        // An oversized first input can be cut off by the preview. Only that
+        // incomplete prefix may supply a date without a fully parsed record.
+        const truncated = !entry && index === 0 && lines.length === 1 && lite.size > SESSION_LITE_READ_BYTES;
+        const value = truncated ? /"createdAt"\s*:\s*"([^"\\]+)"/.exec(line)?.[1] : entry?.createdAt;
+        const timestamp = typeof value === "string" ? Date.parse(value) : NaN;
+        if (Number.isFinite(timestamp)) preview.createdAt = timestamp;
+      }
+      if (!entry) continue;
+      const metadata = parseSessionMetadata(entry);
+      if (metadata) {
+        preview.metadata = mergeMetadata(preview.metadata, metadata);
+        // A snapshot can describe a newer input outside the preview. Later
+        // accepted inputs in this window supersede it in turn.
+        if (metadata.lastPrompt?.trim()) preview.latestInput = undefined;
+        if (tail && metadata.isSnapshot) preview.hasTailSnapshot = true;
+        continue;
+      }
+      const prompt = acceptedInputText(entry);
+      if (!prompt) continue;
+      if (!tail) preview.firstPrompt ??= prompt;
+      if (tail || lite.size <= SESSION_LITE_READ_BYTES) preview.latestInput = prompt;
+    }
+  };
+  scan(lite.head, false);
+  if (lite.size > SESSION_LITE_READ_BYTES) scan(lite.tail, true);
+  return preview;
+}
+
+function parseRecord(line: string): Record<string, unknown> | undefined {
+  try {
+    const entry: unknown = JSON.parse(line);
+    return isRecord(entry) ? entry : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function acceptedInputText(entry: Record<string, unknown>): string | undefined {
+  if (entry.type !== "accepted_input" || !Array.isArray(entry.messages)) return;
+  for (const message of entry.messages) {
+    if (!isRecord(message) || !Array.isArray(message.content)) continue;
+    for (const block of message.content) {
+      if (isRecord(block) && block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+        return block.text.trim();
+      }
+    }
+  }
+}
+
+function sessionInfoFromPreview(
+  sessionId: string,
+  lite: SessionLiteFile,
+  preview: SessionPreview,
+  projectRoot?: string,
+): SessionInfo | null {
+  const { metadata } = preview;
+  const customTitle = metadata.title?.trim() ? metadata.title : undefined;
+  const aiTitle = metadata.aiTitle?.trim() ? metadata.aiTitle : undefined;
+  // Forks copy parent inputs before writing their own first prompt. In an
+  // ordinary transcript the complete input can exceed the metadata cap.
+  const firstPrompt = metadata.parentSessionId && metadata.firstPrompt?.trim()
+    ? metadata.firstPrompt
+    : preview.firstPrompt ?? metadata.firstPrompt;
+  const summary = customTitle ?? aiTitle ?? preview.latestInput ?? metadata.lastPrompt ?? firstPrompt;
+  if (!summary?.trim()) return null;
   return {
     sessionId,
     summary,
@@ -165,118 +205,7 @@ export function parseSessionInfoFromLite(
     aiTitle,
     firstPrompt,
     cwd: projectRoot,
-    tag,
-    createdAt: firstCreatedAt ? Date.parse(firstCreatedAt) : undefined,
-    parentSessionId,
-    forkedFromTurnId,
-  };
-}
-
-function firstAcceptedInputText(head: string): string | undefined {
-  for (const line of head.split(/\r?\n/)) {
-    if (!line.includes('"type":"accepted_input"')) {
-      continue;
-    }
-    try {
-      const entry = JSON.parse(line) as {
-        messages?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
-      };
-      const text = entry.messages?.flatMap((message) => message.content ?? []).find((block) => block.type === "text")?.text;
-      if (text?.trim()) {
-        return text.trim();
-      }
-    } catch {
-      return undefined;
-    }
-  }
-  return undefined;
-}
-
-function lastAcceptedInputText(tail: string): string | undefined {
-  let last: string | undefined;
-  for (const line of tail.split(/\r?\n/)) {
-    if (!line.includes('"type":"accepted_input"')) {
-      continue;
-    }
-    try {
-      const entry = JSON.parse(line) as {
-        messages?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
-      };
-      const text = entry.messages?.flatMap((message) => message.content ?? []).find((block) => block.type === "text")?.text;
-      if (text?.trim()) {
-        last = text.trim();
-      }
-    } catch {
-      // partial line at tail boundary — skip
-    }
-  }
-  return last;
-}
-
-function firstJsonStringField(source: string, field: string): string | undefined {
-  const match = source.match(new RegExp(`"${escapeRegExp(field)}"\\s*:\\s*"((?:\\\\.|[^"])*)"`));
-  return match?.[1] ? unescapeJsonString(match[1]) : undefined;
-}
-
-function lastJsonStringField(source: string, field: string): string | undefined {
-  const regex = new RegExp(`"${escapeRegExp(field)}"\\s*:\\s*"((?:\\\\.|[^"])*)"`, "g");
-  let value: string | undefined;
-  for (const match of source.matchAll(regex)) {
-    if (match[1]) {
-      value = unescapeJsonString(match[1]);
-    }
-  }
-  return value;
-}
-
-/**
- * Like {@link lastJsonStringField} but restricted to JSONL lines whose
- * `"type"` is `"session_metadata"`. The old approach scanned the entire
- * raw head+tail text for `"title"`, which would pick up stray `"title"`
- * keys from tool-call inputs, web-search results, or activity frames —
- * causing the sidebar to display an intermediate tool argument instead
- * of the actual session title.
- */
-function lastMetadataStringField(source: string, field: string): string | undefined {
-  const fieldRegex = new RegExp(`"${escapeRegExp(field)}"\\s*:\\s*"((?:\\\\.|[^"])*)"`);
-  let value: string | undefined;
-  for (const line of source.split(/\r?\n/)) {
-    if (!line.includes('"session_metadata"')) continue;
-    const match = line.match(fieldRegex);
-    if (match?.[1]) {
-      value = unescapeJsonString(match[1]);
-    }
-  }
-  return value;
-}
-
-function unescapeJsonString(value: string): string {
-  return JSON.parse(`"${value}"`) as string;
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[\\^$*+?.()|[\]{}]/g, "\\$&");
-}
-
-function parseSessionInfoFromMetadata(
-  sessionId: string,
-  lite: SessionLiteFile,
-  metadata: SessionMetadataValue,
-  projectRoot?: string,
-): SessionInfo | null {
-  const summary = metadata.title ?? metadata.aiTitle ?? metadata.lastPrompt ?? metadata.firstPrompt;
-  if (!summary?.trim()) return null;
-  const firstCreatedAt = firstJsonStringField(lite.head, "createdAt");
-  return {
-    sessionId,
-    summary,
-    lastModified: lite.mtime,
-    fileSize: lite.size,
-    customTitle: metadata.title,
-    aiTitle: metadata.aiTitle,
-    firstPrompt: metadata.firstPrompt,
-    cwd: projectRoot,
-    createdAt: firstCreatedAt ? Date.parse(firstCreatedAt) : undefined,
+    createdAt: preview.createdAt,
     tag: metadata.tag,
     parentSessionId: metadata.parentSessionId,
     forkedFromTurnId: metadata.forkedFromTurnId,
@@ -308,7 +237,7 @@ async function readLastSessionMetadata(path: string): Promise<SessionMetadataVal
       // us past the normal per-line cap.
       if (!lineIsSessionMetadata) {
         const prefix = Buffer.concat([...lineChunks, segment]).toString("utf8");
-        lineIsSessionMetadata = prefix.includes('"type":"session_metadata"');
+        lineIsSessionMetadata = METADATA_RECORD.test(prefix);
       }
       if (!lineIsSessionMetadata && lineBytes > MAX_SESSION_METADATA_LINE_BYTES) {
         lineChunks = [];
@@ -319,8 +248,8 @@ async function readLastSessionMetadata(path: string): Promise<SessionMetadataVal
     };
 
     const finishLine = (): void => {
-      if (!lineTooLarge) {
-        const metadata = parseSessionMetadataLine(Buffer.concat(lineChunks).toString("utf8").replace(/\r$/, ""));
+      if (!lineTooLarge && lineIsSessionMetadata) {
+        const metadata = parseSessionMetadata(parseRecord(Buffer.concat(lineChunks).toString("utf8")));
         if (metadata) lastMetadata = mergeMetadata(lastMetadata ?? {}, metadata);
       }
       lineChunks = [];
@@ -352,37 +281,29 @@ async function readLastSessionMetadata(path: string): Promise<SessionMetadataVal
   }
 }
 
-function parseSessionMetadataLine(line: string): SessionMetadataValue | undefined {
-  if (!line.includes('"type":"session_metadata"')) return undefined;
-  try {
-    const entry = JSON.parse(line) as unknown;
-    if (!isRecord(entry) || entry.type !== "session_metadata" || !isRecord(entry.metadata)) {
-      return undefined;
-    }
-    const metadata = entry.metadata;
-    const parsed: SessionMetadataValue = {};
-    if (metadata.isSnapshot === true) {
-      parsed.isSnapshot = true;
-    }
-    const stringFields = [
-      "title",
-      "aiTitle",
-      "tag",
-      "firstPrompt",
-      "lastPrompt",
-      "parentSessionId",
-      "forkedFromTurnId",
-    ] as const;
-    for (const field of stringFields) {
-      const value = stringValue(metadata[field]);
-      if (value !== undefined) {
-        parsed[field] = value;
-      }
-    }
-    return parsed;
-  } catch {
-    return undefined;
+function parseSessionMetadata(entry?: Record<string, unknown>): SessionMetadataValue | undefined {
+  if (entry?.type !== "session_metadata" || !isRecord(entry.metadata)) return undefined;
+  const metadata = entry.metadata;
+  const parsed: SessionMetadataValue = {};
+  if (metadata.isSnapshot === true) {
+    parsed.isSnapshot = true;
   }
+  const stringFields = [
+    "title",
+    "aiTitle",
+    "tag",
+    "firstPrompt",
+    "lastPrompt",
+    "parentSessionId",
+    "forkedFromTurnId",
+  ] as const;
+  for (const field of stringFields) {
+    const value = stringValue(metadata[field]);
+    if (value !== undefined) {
+      parsed[field] = value;
+    }
+  }
+  return parsed;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -427,7 +348,7 @@ export async function listAllSessions(options: ListAllSessionsOptions): Promise<
     }
 
     for (const name of names) {
-      if (!name.endsWith(".jsonl")) continue;
+      if (!isSessionTranscriptFile(name)) continue;
       const sessionId = name.slice(0, -".jsonl".length);
       if (!options.includeInternal && isInternalSession(sessionId)) continue;
       const info = await readSessionInfo(join(chatDir, name), sessionId);
@@ -470,7 +391,7 @@ export async function searchSessionsByTitle(options: SearchSessionsByTitleOption
   const needle = options.query.toLowerCase();
   const results: SessionInfo[] = [];
   for (const name of names) {
-    if (!name.endsWith(".jsonl")) continue;
+    if (!isSessionTranscriptFile(name)) continue;
     const sessionId = name.slice(0, -".jsonl".length);
     if (!options.includeInternal && isInternalSession(sessionId)) continue;
     const info = await readSessionInfo(join(chatDir, name), sessionId, options.projectRoot);

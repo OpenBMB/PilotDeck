@@ -1,8 +1,24 @@
 name: Linux
 
 on:
+  workflow_dispatch:
+    inputs:
+      architecture:
+        description: Native Linux architecture to validate
+        type: choice
+        options: [arm64, x64, all]
+        default: arm64
   workflow_call:
     inputs:
+      shared_assets:
+        description: Use the current run's verified renderer and worker artifacts
+        type: boolean
+        default: false
+      architecture:
+        description: Native Linux architecture to validate (all, x64 or arm64)
+        required: false
+        default: all
+        type: string
       release_date:
         description: Optional release date in YYYY-MM-DD
         required: false
@@ -22,26 +38,26 @@ env:
   PILOTDECK_UPDATE_REPOSITORY: ${{ github.repository }}
 
 jobs:
+  remote-worker:
+    if: ${{ !inputs.shared_assets }}
+    uses: ./.github/workflows/remote-worker.yml
+    with:
+      artifact-prefix: desktop-remote-worker
   deb:
+    needs: remote-worker
+    if: ${{ !cancelled() && (inputs.shared_assets || needs['remote-worker'].result == 'success') }}
     name: DEB ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            deb_arch: amd64
-            unpacked_dir: linux-unpacked
-            runner: ubuntu-22.04
-          - arch: arm64
-            deb_arch: arm64
-            unpacked_dir: linux-arm64-unpacked
-            runner: ubuntu-22.04-arm
-    runs-on: ${{ matrix.runner }}
+        arch: ${{ fromJSON(inputs.architecture == 'arm64' && '["arm64"]' || inputs.architecture == 'x64' && '["x64"]' || '["x64","arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
     timeout-minutes: 90
     env:
       PILOTDECK_RELEASE_DATE: ${{ inputs.release_date }}
       PILOTDECK_RELEASE_REVISION: ${{ inputs.revision }}
       PILOTDECK_COMMIT_SHA: ${{ github.sha }}
+      PILOTDECK_DESKTOP_PREBUILT_UI: ${{ inputs.shared_assets }}
       PILOTDECK_DESKTOP_NODE_ARCH: ${{ matrix.arch }}
       NODE_OPTIONS: --max-old-space-size=2560
     steps:
@@ -49,6 +65,11 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-remote-worker
+          path: resources/remote-worker
 
       - uses: pnpm/action-setup@v6
         with:
@@ -63,7 +84,15 @@ jobs:
         run: node apps/desktop/scripts/check-linux-build-host.mjs ${{ matrix.arch }}
 
       - name: Install workspace dependencies
-        run: pnpm install --frozen-lockfile
+        # node-pty has no Linux prebuilds; native addons need this even on ARM64.
+        # Declare the tools instead of relying on the hosted runner image.
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential python3
+          pnpm install --frozen-lockfile
+
+      - name: Verify runtime PTY probe
+        run: node --test apps/desktop/scripts/verify-runtime-pty.test.mjs apps/desktop/scripts/download-node.test.mjs apps/desktop/scripts/prepare-electron.test.mjs
 
       - name: Verify Linux background and quit lifecycle
         run: node --test apps/desktop/scripts/desktop-lifecycle.test.mjs
@@ -72,7 +101,14 @@ jobs:
         run: node --test apps/desktop/scripts/computer-use.test.mjs
 
       - name: Set desktop release metadata
+        id: metadata
         run: node apps/desktop/scripts/set-ci-version.mjs
+
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.shared_assets }}
+        with:
+          name: desktop-renderer-${{ github.sha }}-${{ steps.metadata.outputs.version }}
+          path: ui/dist
 
       - name: Build Ubuntu ${{ matrix.arch }} DEB
         run: pnpm --filter pilotdeck-desktop run dist:linux:${{ matrix.arch }}
@@ -80,9 +116,9 @@ jobs:
       - name: Verify Ubuntu artifact and updater
         shell: bash
         env:
-          EXPECTED_DEB_ARCH: ${{ matrix.deb_arch }}
+          EXPECTED_DEB_ARCH: ${{ matrix.arch == 'arm64' && 'arm64' || 'amd64' }}
           EXPECTED_ARCH: ${{ matrix.arch }}
-          UNPACKED_DIR: ${{ matrix.unpacked_dir }}
+          UNPACKED_DIR: ${{ matrix.arch == 'arm64' && 'linux-arm64-unpacked' || 'linux-unpacked' }}
         run: |
           set -euo pipefail
           deb_path="$(find apps/desktop/dist-electron -maxdepth 1 -name "*-linux-${EXPECTED_ARCH}.deb" -print -quit)"
@@ -103,7 +139,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            dbus-x11 desktop-file-utils weston x11-utils xauth xvfb
+            dbus-x11 desktop-file-utils fonts-noto-cjk openbox weston x11-utils xauth xvfb
 
       - name: Install DEB and exercise bundled native modules
         env:
@@ -114,8 +150,16 @@ jobs:
           /opt/PilotDeck/resources/node/bin/node \
             apps/desktop/scripts/verify-linux-package.cjs "$EXPECTED_ARCH"
 
+      - name: Verify installed Python and Gateway environment lifecycle
+        env:
+          PILOTDECK_PYTHON_TEST_ROOT: /opt/PilotDeck/resources/python-runtime
+        run: pnpm run test:python
+
       - name: Smoke installed app under X11
         run: bash apps/desktop/scripts/run-linux-display-smoke.sh x11
+
+      - name: Verify task badges and native foreground acknowledgement
+        run: bash apps/desktop/scripts/run-linux-badge-smoke.sh
 
       - name: Smoke installed app under Wayland
         run: bash apps/desktop/scripts/run-linux-display-smoke.sh wayland
@@ -138,6 +182,7 @@ jobs:
       - name: Upload Ubuntu installer
         uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: pilotdeck-desktop-ubuntu-${{ matrix.arch }}
           overwrite: true
           path: |
@@ -147,26 +192,26 @@ jobs:
           retention-days: 14
 
   rpm:
+    needs: remote-worker
+    if: ${{ !cancelled() && (inputs.shared_assets || needs['remote-worker'].result == 'success') }}
     name: RPM ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x64
-            rpm_arch: x86_64
-            unpacked_dir: linux-unpacked
-            runner: ubuntu-22.04
-          - arch: arm64
-            rpm_arch: aarch64
-            unpacked_dir: linux-arm64-unpacked
-            runner: ubuntu-22.04-arm
-    runs-on: ${{ matrix.runner }}
-    container: rockylinux:9
+        arch: ${{ fromJSON(inputs.architecture == 'arm64' && '["arm64"]' || inputs.architecture == 'x64' && '["x64"]' || '["x64","arm64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
+    container:
+      image: rockylinux:9
+      env:
+        # Actions reads the container's configured PATH when adding Node/pnpm.
+        # Keep system commands searchable even when the image omits PATH.
+        PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     timeout-minutes: 90
     env:
       PILOTDECK_RELEASE_DATE: ${{ inputs.release_date }}
       PILOTDECK_RELEASE_REVISION: ${{ inputs.revision }}
       PILOTDECK_COMMIT_SHA: ${{ github.sha }}
+      PILOTDECK_DESKTOP_PREBUILT_UI: ${{ inputs.shared_assets }}
       PILOTDECK_DESKTOP_NODE_ARCH: ${{ matrix.arch }}
       USE_SYSTEM_FPM: "true"
       NODE_OPTIONS: --max-old-space-size=2560
@@ -183,6 +228,11 @@ jobs:
         with:
           node-version: 22.23.1
           package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-remote-worker
+          path: resources/remote-worker
+
       - uses: pnpm/action-setup@v6
         with:
           version: 10.32.1
@@ -191,37 +241,64 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Set desktop release metadata
+        id: metadata
         run: node apps/desktop/scripts/set-ci-version.mjs
+
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.shared_assets }}
+        with:
+          name: desktop-renderer-${{ github.sha }}-${{ steps.metadata.outputs.version }}
+          path: ui/dist
       - name: Build RPM
         run: pnpm --filter pilotdeck-desktop run dist:linux:rpm:${{ matrix.arch }}
       - name: Verify RPM architecture, updater and baseline installation
         shell: bash
+        env:
+          EXPECTED_RPM_ARCH: ${{ matrix.arch == 'arm64' && 'aarch64' || 'x86_64' }}
+          UNPACKED_DIR: ${{ matrix.arch == 'arm64' && 'linux-arm64-unpacked' || 'linux-unpacked' }}
         run: |
           set -euo pipefail
           rpm_path="$(find apps/desktop/dist-electron -maxdepth 1 -name '*-linux-${{ matrix.arch }}.rpm' -print -quit)"
           test -n "$rpm_path"
-          test "$(rpm -qp --qf '%{ARCH}' "$rpm_path")" = '${{ matrix.rpm_arch }}'
+          test "$(rpm -qp --qf '%{ARCH}' "$rpm_path")" = "$EXPECTED_RPM_ARCH"
           feed=latest-rpm-linux.yml
           if [ '${{ matrix.arch }}' = arm64 ]; then feed=latest-rpm-linux-arm64.yml; fi
           test -s "apps/desktop/dist-electron/$feed"
           grep -Fq "$(basename "$rpm_path")" "apps/desktop/dist-electron/$feed"
-          test "$(cat apps/desktop/dist-electron/${{ matrix.unpacked_dir }}/resources/package-type)" = rpm
+          test "$(cat "apps/desktop/dist-electron/$UNPACKED_DIR/resources/package-type")" = rpm
           bash apps/desktop/scripts/verify-rpm-upgrade.sh "$rpm_path"
           desktop-file-validate /usr/share/applications/pilotdeck-desktop.desktop
           /opt/PilotDeck/resources/node/bin/node apps/desktop/scripts/verify-linux-package.cjs '${{ matrix.arch }}' rpm
           ELECTRON_RUN_AS_NODE=1 /opt/PilotDeck/pilotdeck-desktop apps/desktop/scripts/verify-updater.cjs /opt/PilotDeck/resources/app.asar
+      - name: Verify installed Python and Gateway environment lifecycle
+        env:
+          PILOTDECK_PYTHON_TEST_ROOT: /opt/PilotDeck/resources/python-runtime
+        run: pnpm run test:python
       - name: Install headless display tools
         # Weston is a test-only EPEL dependency; verify the RPM baseline first.
         run: |
           dnf install -y epel-release
-          dnf --enablerepo=crb install -y dbus-x11 xorg-x11-server-Xvfb xorg-x11-xauth xwininfo weston
+          dnf --enablerepo=crb install -y dbus-x11 xorg-x11-server-Xvfb xorg-x11-xauth xwininfo weston google-noto-sans-cjk-ttc-fonts
       - name: Smoke installed app under X11
         run: bash apps/desktop/scripts/run-linux-display-smoke.sh x11
       - name: Smoke installed app under Wayland
         run: bash apps/desktop/scripts/run-linux-display-smoke.sh wayland
+      - name: Verify RPM Linux chrome under X11 and Wayland
+        run: |
+          bash apps/desktop/scripts/run-linux-chrome-smoke.sh x11
+          bash apps/desktop/scripts/run-linux-chrome-smoke.sh wayland
+      - name: Upload RPM chrome screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: pilotdeck-rpm-chrome-${{ matrix.arch }}
+          path: outputs/desktop-chrome-review/linux-*/linux-*.png
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload RPM installer and feed
         uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: pilotdeck-desktop-rpm-${{ matrix.arch }}
           path: |
             apps/desktop/dist-electron/*-linux-${{ matrix.arch }}.rpm

@@ -1,6 +1,7 @@
 import { jsonrepair } from "jsonrepair";
 import { randomUUID } from "node:crypto";
 import type { CanonicalModelEvent, CanonicalToolCall, CanonicalUsage } from "../../protocol/canonical.js";
+import { normalizeModelError } from "../../errors/normalizeModelError.js";
 import { ModelProviderError } from "../../protocol/errors.js";
 import { normalizeOpenAIFinishReason } from "../../response/normalizeFinishReason.js";
 import { normalizeOpenAIUsage } from "../../response/normalizeUsage.js";
@@ -48,18 +49,7 @@ export function normalizeOpenAIStreamEvent(
   const events: CanonicalModelEvent[] = [];
   const error = asRecord(chunk.error);
   if (Object.keys(error).length > 0) {
-    const code = readNonEmptyString(error.type) ?? readNonEmptyString(error.code) ?? "provider_error";
-    return [{
-      type: "error",
-      error: {
-        provider: "openai",
-        protocol: "openai",
-        code,
-        message: readNonEmptyString(error.message) ?? "OpenAI stream request failed.",
-        retryable: code === "rate_limit_error" || code === "overloaded_error" || code === "server_error" || code === "timeout_error",
-        raw,
-      },
-    }];
+    return [{ type: "error", error: normalizeModelError("openai", "openai", error) }];
   }
   const responseId = readNonEmptyString(chunk.id);
   if (responseId !== undefined && state.streamResponseId === undefined) {
@@ -113,7 +103,7 @@ export function normalizeOpenAIStreamEvent(
 
     if (choiceRecord.finish_reason) {
       const fr = normalizeOpenAIFinishReason(choiceRecord.finish_reason);
-      events.push(...finishToolCalls(state, raw, fr, choiceIndex));
+      if (fr !== "content_filter") events.push(...finishToolCalls(state, raw, fr, choiceIndex));
       events.push({ type: "message_end", finishReason: fr, raw });
     }
   }
@@ -224,18 +214,18 @@ function finishToolCalls(
           `[openai-stream] repaired invalid JSON for tool "${toolCall.name ?? "?"}" (buf_len=${rawArguments.length})`,
         );
       } catch {
-        const preview = rawArguments.length > 500
-          ? rawArguments.slice(0, 250) + "\n…[truncated]…\n" + rawArguments.slice(-250)
-          : rawArguments;
         const code = isTruncation ? "max_output_reached" : "invalid_tool_arguments";
         console.error(
           `[openai-stream] ${code} for tool "${toolCall.name ?? "?"}" (index=${key}, `
-          + `buf_len=${rawArguments.length}):\n${preview}`,
+          + `buf_len=${rawArguments.length})`,
         );
         throw new ModelProviderError({
           provider: "openai",
           protocol: "openai",
           code,
+          streamInterruption: { phase: "tool_call", activeToolCalls: [{
+            id: toolCall.id ?? key, name: toolCall.name ?? "", argumentChars: rawArguments.length,
+          }] },
           message: isTruncation
             ? "Output token limit reached — tool call arguments were truncated."
             : "OpenAI stream tool call arguments are not valid JSON.",
@@ -256,6 +246,9 @@ function finishToolCalls(
         provider: "openai",
         protocol: "openai",
         code: "max_output_reached",
+        streamInterruption: { phase: "tool_call", activeToolCalls: [{
+          id: toolCall.id ?? key, name: toolCall.name ?? "", argumentChars: rawArguments.length,
+        }] },
         message: "Output token limit reached — repaired tool call arguments are likely incomplete.",
         retryable: true,
         raw,

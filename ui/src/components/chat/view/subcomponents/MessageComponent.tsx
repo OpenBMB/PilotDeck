@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileText, Search, Settings } from 'lucide-react';
 import SessionProviderLogo from '../../../llm-logo-provider/SessionProviderLogo';
@@ -24,9 +24,10 @@ import type { Project } from '../../../../types/app';
 import { ToolRenderer, shouldHideToolResult } from '../../tools';
 import { UnifiedToolCall, usesUnifiedToolCall } from '../../tools/UnifiedToolCall';
 import { CollapsibleDisplay } from '../../tools/components';
-import DocumentReferenceChip from '../../../chat-v2/DocumentReferenceChip';
+import DocumentReferenceChip from './DocumentReferenceChip';
 import { Markdown } from './Markdown';
 import MessageCopyControl from './MessageCopyControl';
+import ConversationError from './ConversationError';
 import ImageLightbox, { type LightboxImage } from './ImageLightbox';
 
 type DiffLine = {
@@ -157,8 +158,6 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
       (prevMessage.type === 'user') ||
       (prevMessage.type === 'tool') ||
       (prevMessage.type === 'error'));
-  const messageRef = useRef<HTMLDivElement | null>(null);
-  const [isExpanded, setIsExpanded] = useState(false);
   const permissionSuggestion = getPilotDeckPermissionSuggestion(message, provider);
   const unifiedTool = usesUnifiedToolCall(message);
   const externalToolError = Boolean(permissionSuggestion || message.toolResult?.errorCode === 'setup_required');
@@ -214,6 +213,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
   const shouldShowAssistantCopyControl = message.type === 'assistant' &&
     assistantCopyContent.trim().length > 0 &&
     !message.isToolUse;
+  // Auto-expansion is a default. Only user actions should write to the
+  // per-turn disclosure map, otherwise switching the preference off cannot fold a tool.
   const toolSectionBaseKey = `${String(message.turnId || message.runId || 'legacy-turn')}:${String(
     message.toolId || message.toolCallId || message.id || message.toolName || 'tool',
   )}`;
@@ -226,49 +227,10 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
     setPermissionGrantState('idle');
   }, [permissionSuggestion?.entry, message.toolId]);
 
-  useEffect(() => {
-    const node = messageRef.current;
-    if (!autoExpandTools || !node || !message.isToolUse) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting && !isExpanded) {
-            setIsExpanded(true);
-            if (onToolSectionExpandedChange) {
-              if (message.toolInput) {
-                onToolSectionExpandedChange(`${toolSectionBaseKey}:input`, true);
-              }
-              if (message.toolResult && !message.toolResult.isError) {
-                onToolSectionExpandedChange(`${toolSectionBaseKey}:result`, true);
-              }
-            }
-            const details = node.querySelectorAll<HTMLDetailsElement>('details:not([data-auto-expand="false"])');
-            details.forEach((detail) => {
-              detail.open = true;
-            });
-          }
-        });
-      },
-      { threshold: 0.1 }
-    );
-
-    observer.observe(node);
-
-    return () => {
-      observer.unobserve(node);
-    };
-  }, [
-    autoExpandTools,
-    isExpanded,
-    message.isToolUse,
-    message.toolInput,
-    message.toolResult,
-    onToolSectionExpandedChange,
-    toolSectionBaseKey,
-  ]);
-
   const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString(), [message.timestamp]);
+  if (message.type === 'error') {
+    return <div className="chat-message error px-3 sm:px-0"><ConversationError message={message} /></div>;
+  }
   const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
 
   if (shouldHideThinkingMessage) {
@@ -277,7 +239,6 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
 
   return (
     <div
-      ref={messageRef}
       data-message-timestamp={message.timestamp || undefined}
       className={`chat-message ${message.type} ${isGrouped ? 'grouped' : ''} ${message.isToolUse ? 'min-w-0' : message.type === 'user' ? 'flex justify-end px-3 sm:px-0' : 'px-3 sm:px-0'}`}
     >
@@ -374,11 +335,15 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
           <span className="text-[11px] tabular-nums text-muted-foreground">{formattedTime}</span>
           <span className="h-px flex-1 bg-emerald-200/70 dark:bg-emerald-900/50" />
         </div>
+      ) : message.isAgentNotice ? (
+        <p role="status" className="my-2 rounded-lg border border-border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+          {messageContent}
+        </p>
       ) : message.isInterruptedNotice ? (
         <div className="my-1 flex w-full items-center justify-center gap-2 px-3 sm:px-0">
           <span className="h-px flex-1 bg-border/60" />
           <span className="rounded-full border border-border/60 bg-muted/40 px-2.5 py-0.5 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
-            {t('interrupted.label')}
+            {t('interrupted.label', { defaultValue: 'The user stopped the conversation' })}
           </span>
           <span className="text-[11px] tabular-nums text-muted-foreground">{formattedTime}</span>
           <span className="h-px flex-1 bg-border/60" />
@@ -490,7 +455,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                         type="button"
                         key={`${image.name || 'tool-image'}-${idx}`}
                         onClick={() => openLightbox(toolResultImages, idx)}
-                        className="block overflow-hidden rounded-lg border border-neutral-200 bg-white shadow-sm transition hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-900"
+                        className="block overflow-hidden rounded-lg border border-neutral-200 bg-white shadow-sm transition hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pd-focus,#3b82f6)] dark:border-neutral-700 dark:bg-neutral-900"
                         aria-label={image.name ? `Preview ${image.name}` : 'Preview image'}
                       >
                         <img
@@ -595,7 +560,6 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                                 ? (expanded) => onToolSectionExpandedChange(toolSectionKey('error'), expanded)
                                 : undefined}
                               toolCategory="default"
-                              autoExpandable={false}
                             >
                               <Markdown className="prose prose-sm max-w-none dark:prose-invert" projectName={selectedProject?.name}
                       onFileOpen={onFileOpen}>

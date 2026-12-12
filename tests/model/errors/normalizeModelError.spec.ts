@@ -1,10 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { normalizeModelError } from "../../../src/model/errors/normalizeModelError.js";
+import { NetworkFetchError } from "../../../src/network/fetch.js";
 
 function codeFor(message: string): string {
   return normalizeModelError("test", "openai", new Error(message)).code;
 }
+
+test("normalizeModelError extracts SSE error details from HTTP error bodies", () => {
+  const message = "Invalid value: 'input_text'. Supported values are: 'output_text' and 'refusal'.";
+  const raw = `event: error\r\ndata: ${JSON.stringify({ error: {
+    type: "invalid_request_error", code: "invalid_request", message,
+  } })}\r\n\r\n`;
+  const error = normalizeModelError("test", "openai-responses", raw, 400);
+
+  assert.equal(error.message, message);
+  assert.equal(error.code, "invalid_request");
+  assert.equal(error.retryable, false);
+  assert.equal(error.raw, raw);
+});
+
+test("normalizeModelError ignores malformed SSE data before an error event", () => {
+  const raw = 'data: not-json\n\ndata: {"error":{"code":"invalid_api_key","message":"Incorrect API key provided"}}\n\n';
+  const error = normalizeModelError("test", "openai-responses", raw, 401);
+  assert.equal(error.code, "auth_error");
+  assert.equal(error.message, "Incorrect API key provided");
+});
 
 test("normalizeModelError classifies common network failures", () => {
   assert.equal(codeFor("getaddrinfo ENOTFOUND api.test"), "dns_error");
@@ -12,6 +33,20 @@ test("normalizeModelError classifies common network failures", () => {
   assert.equal(codeFor("connect ECONNREFUSED 127.0.0.1:443"), "connection_refused");
   assert.equal(codeFor("certificate has expired"), "tls_error");
   assert.equal(codeFor("proxy CONNECT failed"), "proxy_error");
+});
+
+test("classifies transport codes and nested causes without retrying TLS or cancellation", () => {
+  for (const [error, code, retryable] of [
+    [new NetworkFetchError("network_fetch_failed", "Connection closed"), "transport_error", true],
+    [new TypeError("terminated", { cause: { code: "ECONNRESET" } }), "connection_reset", true],
+    [new TypeError("fetch failed", { cause: { code: "ETIMEDOUT" } }), "timeout", true],
+    [new TypeError("fetch failed", { cause: { code: "CERT_HAS_EXPIRED" } }), "tls_error", false],
+    [new NetworkFetchError("network_abort", "Aborted"), "aborted", false],
+  ] as const) {
+    const result = normalizeModelError("test", "openai", error);
+    assert.equal(result.code, code);
+    assert.equal(result.retryable, retryable);
+  }
 });
 
 test("normalizeModelError marks unsupported image model errors as image-strip recoverable", () => {

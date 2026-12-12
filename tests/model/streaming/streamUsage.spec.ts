@@ -224,3 +224,20 @@ test('non-streaming completions do not add stream_options', async () => {
   } });
   assert.equal((await runtime.complete(request)).usage?.totalTokens, 12);
 });
+
+test('endpoint and request-format discovery share the retry limit across a provider outage', async () => {
+  const settings = config(undefined, 'https://example.test');
+  settings.providers.test!.retry = { streamMaxRetries: 5, baseDelayMs: 0, maxDelayMs: 0 };
+  const attempts: string[] = [];
+  const runtime = createModelRuntime(settings, { fetch: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    const usage = Boolean(JSON.parse(String(init?.body)).stream_options);
+    attempts.push(path + (usage ? '+usage' : ''));
+    if (path.startsWith('/v1/')) return new Response('not found', { status: 404 });
+    if (usage) return new Response('unsupported stream_options', { status: 422 });
+    return new Response('unavailable', { status: 503 });
+  } });
+  const events = await collect(runtime.stream(request));
+  assert.deepEqual(attempts, ['/v1/chat/completions+usage', '/chat/completions+usage', ...Array(4).fill('/chat/completions')]);
+  assert.equal(events.find(event => event.type === 'error')?.error.status, 503);
+});

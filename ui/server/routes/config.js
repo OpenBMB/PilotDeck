@@ -1,7 +1,11 @@
+import { videoApiBaseUrl } from "../../../src/pilot/config/videoGenerationConfig.js";
+import { imageApiBaseUrl } from "../../../src/pilot/config/imageGenerationConfig.js";
+import { customSearchRequest, customSearchResults } from "../../../src/pilot/config/customSearch.js";
 import { WEB_SEARCH_ENDPOINTS, isWebSearchProvider, isSerpApiEngine } from "../../../src/pilot/config/webSearchProviders.js";
 import { getWebSearchProviderConfig, migrateWebSearchProviderConfigs, resolveWebSearchConfig } from "../../../src/pilot/config/webSearchConfig.js";
 import { additionalSearchRequest, additionalSearchResults, isAdditionalSearchProvider, redactSearchError } from "../../../src/tool/builtin/additionalWebSearch.js";
 import express from 'express';
+import { mergeRequestHeaders, requestContextHeaders } from '../../../src/network/requestContext.js';
 import { createConnectionTestTasks } from '../services/connectionTestTasks.js';
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -9,7 +13,6 @@ import { spawn } from 'child_process';
 import { prepareBackgroundSpawnOptions } from '../utils/processSpawn.js';
 import { parse as parseYaml } from 'yaml';
 import {
-  buildDefaultPilotDeckConfig,
   configRevision,
   getPilotDeckConfigPath,
   hasUnresolvedMaskedSecrets,
@@ -35,8 +38,8 @@ import {
 } from '../../../src/model/providerEndpoint.js';
 import { lookupCatalogProvider, PROVIDER_CATALOG } from '../../../src/model/catalog/index.js';
 import { NetworkFetchError, networkFetch } from '../../../src/network/fetch.js';
-import { lookupCatalogModel } from '../../../src/model/catalog/lookup.js';
 import { probeModelConnection } from '../services/modelConnectionProbe.js';
+import { resolveCatalogImageSupport } from '../services/modelConnectionCapabilities.js';
 import {
   configuredModelIds,
   findModelReferences,
@@ -68,6 +71,30 @@ async function notifyGatewayConfigReload() {
 }
 
 const router = express.Router();
+
+router.get('/python-runtime', async (_req, res) => {
+  try {
+    const gateway = await getPilotDeckGateway();
+    if (!gateway?.getPythonRuntimeStatus) return res.status(503).json({ error: 'Python runtime status is unavailable' });
+    res.json(await gateway.getPythonRuntimeStatus({ initialize: false }));
+  } catch { res.status(503).json({ error: 'Python runtime status is unavailable' }); }
+});
+
+router.post('/python-runtime/check', async (_req, res) => {
+  try {
+    const gateway = await getPilotDeckGateway();
+    if (!gateway?.getPythonRuntimeStatus) return res.status(503).json({ error: 'Python runtime status is unavailable' });
+    res.json(await gateway.getPythonRuntimeStatus());
+  } catch { res.status(503).json({ error: 'Python runtime status is unavailable' }); }
+});
+
+router.get('/git-runtime', async (_req, res) => {
+  try {
+    const gateway = await getPilotDeckGateway();
+    if (!gateway?.getGitRuntimeStatus) return res.status(503).json({ error: 'Git runtime status is unavailable' });
+    res.json(await gateway.getGitRuntimeStatus());
+  } catch { res.status(503).json({ error: 'Git runtime status is unavailable' }); }
+});
 
 const MASKED_SECRET = '********';
 
@@ -168,15 +195,6 @@ function resolveProviderRequestApiKey({
   return { apiKey: environmentApiKey };
 }
 
-function catalogImageSupport(providerId, modelId) {
-  const provider = String(providerId || '').trim();
-  const model = String(modelId || '').trim();
-  if (!provider || !model) return null;
-  const result = lookupCatalogModel(provider, model);
-  if (!result.model) return null;
-  return Array.isArray(result.model.multimodal?.input) && result.model.multimodal.input.includes('image');
-}
-
 function imageSupportResultFromCatalog(supported) {
   return {
     status: supported ? 'supported' : 'unsupported',
@@ -224,7 +242,7 @@ function normalizeWebSearchProvider(provider) {
 }
 
 function normalizeWebSearchCustomAuth(auth) {
-  return auth === 'bodyApiKey' || auth === 'queryApiKey' || auth === 'none' ? auth : 'bearer';
+  return auth === 'bodyApiKey' || auth === 'queryApiKey' || auth === 'headerApiKey' || auth === 'none' ? auth : 'bearer';
 }
 
 function normalizeWebSearchEndpoint(provider, endpoint) {
@@ -280,16 +298,32 @@ function formatWebSearchApiError(response, raw) {
   return context ? `${context}: ${detail}` : detail;
 }
 
+function validateMaskedMediaKeyReuse(nextConfig, previousConfig) {
+  for (const [section, normalize, label] of [
+    ['imageGeneration', imageApiBaseUrl, 'image'],
+    ['videoGeneration', videoApiBaseUrl, 'video'],
+  ]) {
+    const next = nextConfig?.tools?.[section];
+    if (next?.apiKey !== MASKED_SECRET) continue;
+    const previous = previousConfig?.tools?.[section];
+    try {
+      if (previous?.apiKey && previous.apiKey !== MASKED_SECRET && normalize(next.baseUrl) === normalize(previous.baseUrl)) continue;
+    } catch {}
+    return `Enter the ${label} API key again after changing its API address.`;
+  }
+  return null;
+}
+
 function validateMaskedWebSearchKeyReuse(nextConfig, previousConfig) {
   const nextWebSearch = nextConfig?.tools?.webSearch;
   const previousWebSearch = previousConfig?.tools?.webSearch;
 
   const entries = [];
-  if (nextWebSearch?.apiKey === MASKED_SECRET) {
+  if (nextWebSearch?.apiKey === MASKED_SECRET || containsMaskedValue(nextWebSearch?.customProvider)) {
     entries.push([nextWebSearch, previousWebSearch ?? {}]);
   }
   for (const [provider, settings] of Object.entries(nextWebSearch?.providers ?? {})) {
-    if (!isWebSearchProvider(provider) || settings?.apiKey !== MASKED_SECRET) continue;
+    if (!isWebSearchProvider(provider) || (settings?.apiKey !== MASKED_SECRET && !containsMaskedValue(settings?.customProvider))) continue;
     entries.push([
       { ...settings, provider },
       { ...getWebSearchProviderConfig(previousWebSearch ?? {}, provider), provider },
@@ -297,7 +331,7 @@ function validateMaskedWebSearchKeyReuse(nextConfig, previousConfig) {
   }
   for (const [next, previous] of entries) {
     const previousKey = typeof previous.apiKey === 'string' ? previous.apiKey.trim() : '';
-    if (!previousKey || previousKey === MASKED_SECRET) {
+    if (next.apiKey === MASKED_SECRET && (!previousKey || previousKey === MASKED_SECRET)) {
       return 'Saved Web Search API key is unavailable. Enter the API key again.';
     }
     if (!webSearchCredentialScopeMatches(next, previous)) {
@@ -333,6 +367,23 @@ function containsMaskedValue(value) {
   if (Array.isArray(value)) return value.some(containsMaskedValue);
   if (!isRecord(value)) return false;
   return Object.values(value).some(containsMaskedValue);
+}
+
+// Only call after checking credential scope. Restore each masked field from
+// its original path, and retain its value for redacting upstream error echoes.
+function restoreMaskedSearchValues(next, previous, secrets) {
+  if (next === MASKED_SECRET) {
+    if (typeof previous !== 'string' || previous === MASKED_SECRET) {
+      throw new Error('Saved search template field is unavailable. Enter it again.');
+    }
+    secrets.push(previous);
+    return previous;
+  }
+  if (Array.isArray(next)) return next.map((item, index) => restoreMaskedSearchValues(item, Array.isArray(previous) ? previous[index] : undefined, secrets));
+  if (!isRecord(next)) return next;
+  return Object.fromEntries(Object.entries(next).map(([key, child]) => [key,
+    restoreMaskedSearchValues(child, isRecord(previous) && Object.hasOwn(previous, key) ? previous[key] : undefined, secrets),
+  ]));
 }
 
 function modelProviderCredentialScope(providerId, provider) {
@@ -652,7 +703,7 @@ function isNetworkTimeout(error) {
 async function fetchWithEndpointFallback(urls, options, isExpectedOkBody = null) {
   let lastResult = null;
   for (const url of urls) {
-    const response = await networkFetch(url, options, {
+    const response = await networkFetch(url, { ...options, headers: mergeRequestHeaders(requestContextHeaders({ purpose: 'model-discovery' }), options.headers) }, {
       signal: options?.signal,
       fetchImpl: fetch,
       retry: {
@@ -802,7 +853,7 @@ router.post('/model-removal', async (req, res) => {
       broadcastConfigEvent({ source: 'ui-save', ...response, timestamp: new Date().toISOString() });
       return res.json({ ...response, removal: publicRemovalPlan(plan, revision) });
     } catch (error) {
-      if (['CONFIG_CONFLICT', 'CONFIG_BUSY', 'INVALID_CONFIG_YAML'].includes(error?.code)) {
+      if (['CONFIG_CONFLICT', 'CONFIG_BUSY', 'INVALID_CONFIG_YAML', 'MODEL_CONFIGURATION_REQUIRED'].includes(error?.code)) {
         return res.status(error.statusCode || 409).json({ code: error.code, message: error.message, error: error.message });
       }
       if (error?.validation) {
@@ -828,6 +879,7 @@ router.get('/office-preview/status', async (req, res) => {
     ]);
     res.json({
       service: configuredPreview.service,
+      platform: process.platform,
       configuredBinaryPath: configuredPreview.binaryPath,
       libreOffice: {
         ...libreOffice,
@@ -911,7 +963,7 @@ router.put('/', async (req, res) => {
       if (maskedProviderKeyError) {
         return res.status(400).json({ error: maskedProviderKeyError });
       }
-      const maskedKeyError = validateMaskedWebSearchKeyReuse(renamedConfig, diskRecord.rawYaml ?? {});
+      const maskedKeyError = validateMaskedWebSearchKeyReuse(renamedConfig, diskRecord.rawYaml ?? {}) || validateMaskedMediaKeyReuse(renamedConfig, diskRecord.rawYaml ?? {});
       if (maskedKeyError) {
         return res.status(400).json({ error: maskedKeyError });
       }
@@ -979,7 +1031,7 @@ router.put('/', async (req, res) => {
       if (maskedProviderKeyError) {
         return res.status(400).json({ error: maskedProviderKeyError });
       }
-      const maskedKeyError = validateMaskedWebSearchKeyReuse(renamedConfig, diskRecord.config);
+      const maskedKeyError = validateMaskedWebSearchKeyReuse(renamedConfig, diskRecord.config) || validateMaskedMediaKeyReuse(renamedConfig, diskRecord.config);
       if (maskedKeyError) {
         return res.status(400).json({ error: maskedKeyError });
       }
@@ -1027,7 +1079,7 @@ router.put('/', async (req, res) => {
     broadcastConfigEvent({ source: 'ui-save', ...response, timestamp: new Date().toISOString() });
     res.json(response);
     } catch (error) {
-      if (['CONFIG_CONFLICT', 'CONFIG_BUSY', 'INVALID_CONFIG_YAML'].includes(error?.code)) {
+      if (['CONFIG_CONFLICT', 'CONFIG_BUSY', 'INVALID_CONFIG_YAML', 'MODEL_CONFIGURATION_REQUIRED'].includes(error?.code)) {
         return res.status(error.statusCode || 409).json({
           error: error.message,
           code: error.code,
@@ -1267,7 +1319,7 @@ router.post('/test-connection', async (req, res) => {
         imageCheckSource: null,
       });
     }
-    const catalogSupport = catalogImageSupport(normalizedProviderId, model);
+    const catalogSupport = resolveCatalogImageSupport({ providerId: normalizedProviderId, protocol, endpoint: probe.endpointUrl || normalizedBaseUrl, modelId: model });
     if (catalogSupport !== null) {
       const imageSupport = imageSupportResultFromCatalog(catalogSupport);
       return res.json({
@@ -1336,16 +1388,14 @@ router.post('/test-web-search', async (req, res) => {
     return res.status(400).json({ ok: false, error: 'Unsupported SerpAPI search engine.' });
   }
   const selectedProvider = normalizeWebSearchProvider(provider);
-  const custom = customProvider && typeof customProvider === 'object' ? customProvider : {};
+  let custom = customProvider && typeof customProvider === 'object' ? customProvider : {};
   const customAuth = normalizeWebSearchCustomAuth(custom.auth);
-  const customMethod = custom.method === 'GET' ? 'GET' : 'POST';
-  const queryParam = typeof custom.queryParam === 'string' && custom.queryParam.trim() ? custom.queryParam.trim() : 'query';
-  const apiKeyParam = typeof custom.apiKeyParam === 'string' && custom.apiKeyParam.trim() ? custom.apiKeyParam.trim() : 'api_key';
-  const resultsPath = typeof custom.resultsPath === 'string' ? custom.resultsPath.trim() : '';
   const requestedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
   const trimmedEndpoint = typeof endpoint === 'string' ? endpoint.trim() : '';
+  const maskedTemplate = selectedProvider === 'custom' && containsMaskedValue(custom);
+  const restoredSecrets = [];
   let trimmedKey = requestedKey === MASKED_SECRET ? '' : requestedKey;
-  if (requestedKey === MASKED_SECRET) {
+  if (requestedKey === MASKED_SECRET || maskedTemplate) {
     try {
       const record = readPilotDeckConfigFile();
       const savedWebSearch = {
@@ -1359,22 +1409,34 @@ router.post('/test-web-search', async (req, res) => {
         endpoint: trimmedEndpoint,
         customProvider: custom,
       };
+      if (maskedTemplate) {
+        if (!webSearchCredentialScopeMatches(requestedWebSearch, savedWebSearch)) {
+          return res.status(400).json({ ok: false, error: 'Enter masked search template fields again after changing the provider, endpoint, or authentication settings.' });
+        }
+        custom = restoreMaskedSearchValues(custom, savedWebSearch.customProvider, restoredSecrets);
+      }
       if (
+        requestedKey === MASKED_SECRET &&
         typeof savedKey === 'string' &&
         savedKey.trim() !== MASKED_SECRET &&
         webSearchCredentialScopeMatches(requestedWebSearch, savedWebSearch)
       ) {
         trimmedKey = savedKey.trim();
       } else if (
-        (typeof savedKey === 'string' && savedKey.trim() !== MASKED_SECRET)
-        || (typeof activeKey === 'string' && activeKey.trim() && activeKey.trim() !== MASKED_SECRET)
+        requestedKey === MASKED_SECRET && (
+          (typeof savedKey === 'string' && savedKey.trim() !== MASKED_SECRET)
+          || (typeof activeKey === 'string' && activeKey.trim() && activeKey.trim() !== MASKED_SECRET)
+        )
       ) {
         return res.status(400).json({
           ok: false,
           error: 'Enter the Web Search API key again after changing the provider, endpoint, or authentication settings.',
         });
       }
-    } catch { /* fall through to validation below */ }
+    } catch {
+      if (maskedTemplate) return res.status(400).json({ ok: false, error: 'Saved search template fields are unavailable. Enter them again.' });
+      // Missing saved API keys are rejected by validation below.
+    }
   }
   if (!trimmedKey && !(selectedProvider === 'custom' && customAuth === 'none')) {
     return res.status(400).json({ ok: false, error: 'API key is required.' });
@@ -1383,6 +1445,10 @@ router.post('/test-web-search', async (req, res) => {
     return res.status(400).json({ ok: false, error: 'Custom provider endpoint is required.' });
   }
   const effectiveEndpoint = normalizeWebSearchEndpoint(selectedProvider, trimmedEndpoint);
+  // A masked template can mix literal credentials with variables. Redact its
+  // literal parts too, since the upstream response may echo the rendered value.
+  const probeSecrets = [...restoredSecrets.flatMap(value => [value, ...value.split(/\{\{[^{}]*\}\}/g)]), trimmedKey];
+  const redactProbeError = value => redactSearchError(value, probeSecrets);
 
   let requestUrl;
   let requestInit;
@@ -1434,28 +1500,9 @@ router.post('/test-web-search', async (req, res) => {
         },
       };
     } else if (selectedProvider === 'custom') {
-      const headers = { Accept: 'application/json' };
-      const body = {};
-      if (customMethod === 'GET') {
-        url.searchParams.set(queryParam, 'hello');
-      } else {
-        headers['Content-Type'] = 'application/json';
-        body[queryParam] = 'hello';
-      }
-      if (customAuth === 'bearer' && trimmedKey) {
-        headers.Authorization = `Bearer ${trimmedKey}`;
-      } else if (customAuth === 'queryApiKey' && trimmedKey) {
-        url.searchParams.set(apiKeyParam, trimmedKey);
-      } else if (customAuth === 'bodyApiKey' && trimmedKey) {
-        if (customMethod === 'GET') url.searchParams.set(apiKeyParam, trimmedKey);
-        else body[apiKeyParam] = trimmedKey;
-      }
-      requestUrl = url.toString();
-      requestInit = {
-        method: customMethod,
-        headers,
-        ...(customMethod === 'POST' ? { body: JSON.stringify(body) } : {}),
-      };
+      const request = customSearchRequest(effectiveEndpoint, custom, { query: 'hello', limit: 3, apiKey: trimmedKey });
+      requestUrl = request.url;
+      requestInit = request.init;
     } else {
       requestUrl = effectiveEndpoint;
       requestInit = {
@@ -1473,8 +1520,8 @@ router.post('/test-web-search', async (req, res) => {
           }),
         };
     }
-  } catch {
-    return res.status(400).json({ ok: false, error: `Invalid endpoint URL: ${effectiveEndpoint}` });
+  } catch (error) {
+    return res.status(400).json({ ok: false, error: redactProbeError(error) });
   }
 
   const timeout = 15_000;
@@ -1505,14 +1552,18 @@ router.post('/test-web-search', async (req, res) => {
     const hasApiError = (typeof raw?.error === 'string' && raw.error.trim())
       || (isRecord(raw?.error) && Object.keys(raw.error).length > 0);
     if (!response.ok || hasApiError) {
-      return res.json({ ok: false, error: redactSearchError(formatWebSearchApiError(response, raw), trimmedKey), latencyMs });
+      return res.json({ ok: false, error: redactProbeError(formatWebSearchApiError(response, raw)), latencyMs });
     }
     if (isAdditionalSearchProvider(selectedProvider)) {
       const organic = additionalSearchResults(selectedProvider, raw, 3);
       return res.json({ ok: true, latencyMs, organicCount: organic.length });
     }
+    if (selectedProvider === 'custom') {
+      const organic = customSearchResults(raw, custom, 3);
+      return res.json({ ok: true, latencyMs, organicCount: organic.length });
+    }
     if (raw && typeof raw.code === 'number' && raw.code !== 0) {
-      return res.json({ ok: false, error: redactSearchError(formatWebSearchApiError(response, raw), trimmedKey), latencyMs });
+      return res.json({ ok: false, error: redactProbeError(formatWebSearchApiError(response, raw)), latencyMs });
     }
 
     const organic = selectedProvider === 'tavily'
@@ -1521,8 +1572,6 @@ router.post('/test-web-search', async (req, res) => {
         ? raw?.organic
         : selectedProvider === 'brave'
           ? raw?.web?.results
-      : selectedProvider === 'custom' && resultsPath
-        ? readPath(raw, resultsPath)
         : (raw?.search_result ?? raw?.results ?? raw?.items ?? raw?.data);
     const organicCount = Array.isArray(organic) ? organic.length : 0;
     return res.json({ ok: true, latencyMs, organicCount });
@@ -1531,27 +1580,22 @@ router.post('/test-web-search', async (req, res) => {
     if (isNetworkTimeout(err)) {
       return res.json({ ok: false, error: `Connection timed out after ${timeout / 1000}s.` });
     }
-    return res.json({ ok: false, error: redactSearchError(err, trimmedKey) });
+    return res.json({ ok: false, error: redactProbeError(err) });
   }
 });
-
-function readPath(value, pathValue) {
-  return pathValue.split('.').reduce((current, segment) => {
-    if (!current || typeof current !== 'object' || Array.isArray(current)) return undefined;
-    return current[segment];
-  }, value);
-}
 
 router.post('/open', async (_req, res) => {
   const configPath = getPilotDeckConfigPath();
   try {
-    await fsPromises.mkdir(path.dirname(configPath), { recursive: true });
     try {
       await fsPromises.access(configPath);
-    } catch {
-      await writePilotDeckConfig(buildDefaultPilotDeckConfig(), {
-        expectedRevision: configRevision(''),
-        onWriteCommitted: suppressNextWatchEvent,
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      return res.status(409).json({
+        success: false,
+        code: 'MODEL_CONFIGURATION_REQUIRED',
+        error: 'Save a model configuration before opening the configuration file.',
+        path: configPath,
       });
     }
 

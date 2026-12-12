@@ -1,3 +1,4 @@
+import { withCommandMutation } from "./filesystem/coordinateMutation.js";
 import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { NodeShellCommandRunner, type PilotDeckCommandRunner } from "./bash/commandRunner.js";
@@ -46,6 +47,7 @@ Usage:
 - Use \`timeout\` to override the command timeout in milliseconds. When omitted, the default is 30000ms. Values above 600000ms are rejected; lower the foreground timeout to 600000 or less, or use task_create followed by task_wait for background work that should finish.
 - Use \`description\` to provide a short, clear label for logs and audits. Prefer 3-10 words that say what the command does.
 - Use this tool for short shell commands, simple pipelines, and running saved workspace scripts.
+- Each bash call starts a fresh shell. Use terminal (when available) for persistent SSH, REPLs and interactive shells; reuse its terminal_id across calls.
 - Use task_create for long-running work such as dev servers, watchers, builds, test suites, deploys, CI pollers, or commands that need more than the maximum foreground timeout. For background work that should finish, call task_wait after task_create. Use task_output for progress checks and task_stop for long-lived processes.
 - For non-trivial code or anything you will debug/rerun with changed parameters, first create or edit a script file with write_file/edit_file, then run that file. Avoid large inline heredocs, \`python - <<...\`, long \`python -c\`, or long \`node -e\` programs when a saved script would be reusable.
 - Do not use shell-level backgrounding (\`nohup\`, \`disown\`, \`setsid\`, trailing \`&\`) in bash. Use task_create so PilotDeck can track lifecycle and output.
@@ -138,16 +140,11 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
             }
           }
         : undefined;
-      const finishCommand = !isReadOnlyShellCommand(command) ? await context.fileHistory?.trackCommand?.() : undefined;
-      let result: Awaited<ReturnType<PilotDeckCommandRunner["run"]>>;
-      try { result = await runner.run(command, {
-        cwd: context.cwd,
-        env: context.env,
-        timeoutMs,
-        signal: context.abortSignal,
-        onStdout: emitProgress?.("stdout"),
-        onStderr: emitProgress?.("stderr"),
-      }); } finally { await finishCommand?.(); }
+      const run = () => runner.run(command, {
+        cwd: context.cwd, env: context.env, timeoutMs, signal: context.abortSignal,
+        onStdout: emitProgress?.("stdout"), onStderr: emitProgress?.("stderr"),
+      });
+      const result = isReadOnlyShellCommand(command) ? await run() : await withCommandMutation(context, run);
 
       if (result.timedOut) {
         throw new PilotDeckToolRuntimeError("tool_timeout", `Command timed out after ${timeoutMs}ms.`);

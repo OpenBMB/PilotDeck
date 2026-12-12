@@ -71,6 +71,8 @@ test("unchanged and documentation-only commits skip unless forced", (t) => {
 
 for (const file of [
   "ui/app.js", "apps/desktop/src/main.ts", "Dockerfile",
+  "packages/config/index.cjs", "packages/remote-worker/src/main.rs", "resources/fixture.bin",
+  ".github/workflows/desktop-assets.yml", ".github/workflows/remote-worker.yml",
   ".github/workflows/desktop-build.yml", ".github/workflows/desktop-windows.yml",
   ".github/workflows/desktop-linux.yml", ".github/workflows/desktop-macos.yml",
   ".github/workflows/release.yml", ".github/workflows/release-retry.yml",

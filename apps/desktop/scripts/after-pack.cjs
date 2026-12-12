@@ -1,6 +1,5 @@
 const {
   chmodSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -8,6 +7,7 @@ const {
   realpathSync,
   rmSync,
 } = require("node:fs");
+const { copyFilesSync: cpSync } = require('./copy-files.cjs');
 const { execFileSync } = require("node:child_process");
 const { dirname, join, resolve } = require("node:path");
 
@@ -179,11 +179,21 @@ module.exports = async function afterPack(context) {
   );
 
   verifyPackagedRuntime(target, context, "runtime");
+  require('./verify-python-runtime.cjs').verifyPythonRuntime(join(resourcesDir, 'python-runtime'), context.electronPlatformName);
   if (context.electronPlatformName === "linux") {
     // electron-builder creates the Linux package launcher after this hook. Do not let a
     // restrictive build-shell umask make it unreadable to desktop users.
     process.umask(0o022);
     makePackagedLinuxFilesReadable(context.appOutDir);
+  }
+  if (context.electronPlatformName === "linux" || context.electronPlatformName === "darwin") {
+    // Probe the copied payload too: staging checks cannot detect packaging loss.
+    // Rosetta can spend over 15 seconds preparing a freshly copied x64 Node.
+    // The probe itself still enforces a ten-second terminal deadline.
+    const timeout = context.electronPlatformName === "darwin" ? 60_000 : 15_000;
+    execFileSync(join(nodeRoot, "bin", "node"), [
+      join(__dirname, "verify-runtime-pty.cjs"), runtimeRoot,
+    ], { cwd: runtimeRoot, stdio: "inherit", timeout });
   }
   ensureMacSigningFallback(context);
   if (context.electronPlatformName === "win32") {

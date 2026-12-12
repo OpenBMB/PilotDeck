@@ -17,6 +17,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.29.0
         version: 1.29.0(zod@4.4.3)
+      '@pilotdeck/config':
+        specifier: workspace:*
+        version: link:packages/config
       '@playwright/mcp':
         specifier: 0.0.75
         version: 0.0.75
@@ -50,9 +53,15 @@ importers:
       mupdf:
         specifier: ^1.27.0
         version: 1.27.0
+      node-pty:
+        specifier: ^1.1.0-beta34
+        version: 1.1.0
       parse5:
         specifier: ^8.0.1
         version: 8.0.1
+      picomatch:
+        specifier: 4.0.4
+        version: 4.0.4
       react:
         specifier: ^19.2.6
         version: 19.2.6
@@ -68,12 +77,18 @@ importers:
       strip-ansi:
         specifier: ^7.2.0
         version: 7.2.0
+      tree-sitter-bash:
+        specifier: 0.25.0
+        version: 0.25.0
       turndown:
         specifier: ^7.2.4
         version: 7.2.4
       undici:
         specifier: ^8.2.0
         version: 8.3.0
+      web-tree-sitter:
+        specifier: 0.25.10
+        version: 0.25.10
       weixin-ilink:
         specifier: ^0.1.0
         version: 0.1.0
@@ -87,6 +102,9 @@ importers:
       '@types/node':
         specifier: ^25.0.0
         version: 25.9.1
+      '@types/picomatch':
+        specifier: ^4.0.3
+        version: 4.0.3
       '@types/ws':
         specifier: ^8.18.1
         version: 8.18.1
@@ -102,6 +120,9 @@ importers:
 
   apps/desktop:
     dependencies:
+      '@pilotdeck/config':
+        specifier: workspace:*
+        version: link:../../packages/config
       electron-updater:
         specifier: ^6.8.9
         version: 6.8.9
@@ -118,6 +139,8 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+
+  packages/config: {}
 
   ui:
     dependencies:
@@ -172,6 +195,9 @@ importers:
       '@octokit/rest':
         specifier: ^22.0.0
         version: 22.0.1
+      '@pilotdeck/config':
+        specifier: workspace:*
+        version: link:../packages/config
       '@radix-ui/react-slot':
         specifier: ^1.2.4
         version: 1.2.4(@types/react@18.3.29)(react@18.3.1)
@@ -307,6 +333,9 @@ importers:
       lucide-react:
         specifier: ^0.515.0
         version: 0.515.0(react@18.3.1)
+      mermaid:
+        specifier: 11.15.0
+        version: 11.15.0
       mime-types:
         specifier: ^3.0.1
         version: 3.0.2
@@ -2356,6 +2385,9 @@ packages:
 
   '@types/node@25.9.1':
     resolution: {integrity: sha512-xfrlY7UD5rMJk3ZVJP8BNzS28J36YJg+xp+LPXV1TdWxr8uMH5A860QNxYDGQe/ylDSgjxE52Q9VnO7p75tJxg==}
+
+  '@types/picomatch@4.0.3':
+    resolution: {integrity: sha512-iG0T6+nYJ9FAPmx9SsUlnwcq1ZVRuCXcVEvWnntoPlrOpwtSTKNDC9uVAxTsC3PUvJ+99n4RpAcNgBbHX3JSnQ==}
 
   '@types/prop-types@15.7.15':
     resolution: {integrity: sha512-F6bEyamV9jKGAFBEmlQnesRPGOQqS2+Uwi0Em15xenOxHaf2hv6L8YCVn3rPdPJOiJfPiCnLIRyvwVaqMY3MIw==}
@@ -6644,6 +6676,14 @@ packages:
   traverse@0.3.9:
     resolution: {integrity: sha512-iawgk0hLP3SxGKDfnDJf8wTz4p2qImnyihM5Hh/sGvQ3K37dPi/w8sRhdNIxYA1TwFwc5mDhIJq+O0RsvXBKdQ==}
 
+  tree-sitter-bash@0.25.0:
+    resolution: {integrity: sha512-gZtlj9+qFS81qKxpLfD6H0UssQ3QBc/F0nKkPsiFDyfQF2YBqYvglFJUzchrPpVhZe9kLZTrJ9n2J6lmka69Vg==}
+    peerDependencies:
+      tree-sitter: ^0.25.0
+    peerDependenciesMeta:
+      tree-sitter:
+        optional: true
+
   trigram-utils@2.0.1:
     resolution: {integrity: sha512-nfWIXHEaB+HdyslAfMxSqWKDdmqY9I32jS7GnqpdWQnLH89r6A5sdk3fDVYqGAZ0CrT8ovAFSAo6HRiWcWNIGQ==}
 
@@ -6999,6 +7039,14 @@ packages:
   web-streams-polyfill@3.3.3:
     resolution: {integrity: sha512-d2JWLCivmZYTSIoge9MsgFCZrt571BikcWGYkjC1khllbTeDlGqZ2D8vD8E/lJa8WGWbb7Plm8/XJYV7IJHZZw==}
     engines: {node: '>= 8'}
+
+  web-tree-sitter@0.25.10:
+    resolution: {integrity: sha512-Y09sF44/13XvgVKgO2cNDw5rGk6s26MgoZPXLESvMXeefBf7i6/73eFurre0IsTW6E14Y0ArIzhUMmjoc7xyzA==}
+    peerDependencies:
+      '@types/emscripten': ^1.40.0
+    peerDependenciesMeta:
+      '@types/emscripten':
+        optional: true
 
   webcrypto-core@1.9.2:
     resolution: {integrity: sha512-gsXecm82UQNlTBURJGuqOWy1Ww08S3kZUcr3aOJS02Pk0xLtkfeUAVC0u0xhgdonFme80edSJUIJyuvL/7250Q==}
@@ -9029,6 +9077,8 @@ snapshots:
   '@types/node@25.9.1':
     dependencies:
       undici-types: 7.24.6
+
+  '@types/picomatch@4.0.3': {}
 
   '@types/prop-types@15.7.15': {}
 
@@ -14356,6 +14406,11 @@ snapshots:
 
   traverse@0.3.9: {}
 
+  tree-sitter-bash@0.25.0:
+    dependencies:
+      node-addon-api: 8.8.0
+      node-gyp-build: 4.8.4
+
   trigram-utils@2.0.1:
     dependencies:
       collapse-white-space: 2.1.0
@@ -14717,6 +14772,8 @@ snapshots:
       - supports-color
 
   web-streams-polyfill@3.3.3: {}
+
+  web-tree-sitter@0.25.10: {}
 
   webcrypto-core@1.9.2:
     dependencies:

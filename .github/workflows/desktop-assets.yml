@@ -1,0 +1,62 @@
+name: Desktop assets
+
+on:
+  workflow_call:
+    inputs:
+      release_date:
+        type: string
+        default: ""
+      revision:
+        type: string
+        default: "0"
+    outputs:
+      release_date:
+        value: ${{ jobs.renderer.outputs.release_date }}
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    uses: ./.github/workflows/remote-worker.yml
+    with:
+      artifact-prefix: desktop-remote-worker
+
+  renderer:
+    runs-on: ubuntu-24.04
+    outputs:
+      release_date: ${{ steps.metadata.outputs.release_date }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.32.1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.1
+          cache: pnpm
+      - name: Install renderer dependencies
+        run: pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
+      - name: Set desktop release metadata
+        id: metadata
+        env:
+          PILOTDECK_RELEASE_DATE: ${{ inputs.release_date }}
+          PILOTDECK_RELEASE_REVISION: ${{ inputs.revision }}
+        run: node apps/desktop/scripts/set-ci-version.mjs
+      - name: Build desktop renderer
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          VITE_PILOTDECK_DESKTOP_BUILD: ${{ steps.metadata.outputs.version }}
+        run: pnpm --filter pilotdeck-ui run build
+      - name: Verify renderer entry points and lazy loading
+        run: node scripts/check-ui-build-graph.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-renderer-${{ github.sha }}-${{ steps.metadata.outputs.version }}
+          path: ui/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true

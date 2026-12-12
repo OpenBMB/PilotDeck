@@ -10,6 +10,20 @@ afterEach(() => {
 });
 
 describe('onboarding routes', () => {
+  it.each(['deepseek-v4-pro', 'deepseek-v4-flash', 'deepseek-v3'])('skips image requests for known text-only %s on its official provider', async (modelId) => {
+    const probe = vi.fn().mockResolvedValue({ ok: true });
+    const { request } = await createOnboardingApp({ probe });
+    const result = await request('/api/v1/model-connection-tests', {
+      method: 'POST', body: JSON.stringify({ providerId: 'DeepSeek', apiKey: 'key', models: [modelId], retryPolicy: retryPolicy() }),
+    });
+    expect(result).toMatchObject({ status: 200, body: {
+      status: 'passed', manualInputRequired: false, error: null,
+      models: [{ modelId, textInput: 'supported', imageInput: 'unsupported', error: null }],
+    } });
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ model: modelId, baseUrl: 'https://api.deepseek.com/v1' }));
+  });
+
   it.each([false, true])('saving onboarding preserves advanced features and channels enabled=%s', async (enabled) => {
     const { buildDefaultPilotDeckConfig } = await vi.importActual('../services/pilotdeckConfig.js');
     const config = buildDefaultPilotDeckConfig();
@@ -396,11 +410,11 @@ describe('onboarding routes', () => {
     expect(response).toMatchObject({ status: 409, body: { code: 'GIT_CLONE_FAILED' } });
     expect(cloneGitHubRepository).toHaveBeenCalledWith(
       'https://github.com/openbmb/PilotDeck.git',
-      expect.stringMatching(/^\/tmp\/onboarding-workspace\/\.PilotDeck\.pilotdeck-clone-/),
+      expect.stringMatching(/^[\\/]tmp[\\/]onboarding-workspace[\\/]\.PilotDeck\.pilotdeck-clone-/),
       null,
       expect.objectContaining({ signal: expect.any(AbortSignal), timeoutMs: 300000 }),
     );
-    expect(rm).toHaveBeenCalledWith(expect.stringMatching(/^\/tmp\/onboarding-workspace\/\.PilotDeck\.pilotdeck-clone-/), { recursive: true, force: true });
+    expect(rm).toHaveBeenCalledWith(expect.stringMatching(/^[\\/]tmp[\\/]onboarding-workspace[\\/]\.PilotDeck\.pilotdeck-clone-/), { recursive: true, force: true });
     mkdir.mockRestore();
     access.mockRestore();
     rm.mockRestore();

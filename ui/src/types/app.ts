@@ -1,5 +1,12 @@
+import type { CronTaskSchedule } from '../../../src/cron/protocol/schedules';
+
 export type SessionProvider = 'claude' | 'cursor' | 'codex' | 'gemini' | 'pilotdeck';
 export type ProjectSessionKind = 'background_task';
+export type SessionMessagesUpdateTarget = {
+  projectName: string;
+  sessionId: string;
+  relativeTranscriptPath?: string;
+};
 
 export type AppTab = 'home' | 'chat' | 'always-on' | 'cron' | 'files' | 'shell' | 'git' | 'tasks' | 'memory' | 'skills' | 'preview' | 'dashboard' | `plugin:${string}`;
 
@@ -114,21 +121,26 @@ export interface DiscoveryContextPlanItem {
   summary: string;
 }
 
-export type CronJobOverviewStatus = 'scheduled' | 'running' | 'completed' | 'failed';
+export type CronJobOverviewStatus = 'scheduled' | 'running' | 'paused' | 'completed' | 'failed' | 'missed';
 
-export type CronJobSchedule =
-  | {
-      type: 'once';
-      runAt: string;
-    }
-  | {
-      type: 'cron';
-      expression: string;
-      timezone?: string;
-    };
+export type CronJobSchedule = CronTaskSchedule;
 
 export interface CronJobOverview {
   id: string;
+  sessionKey?: string;
+  updatedAt?: string;
+  name?: string;
+  enabled?: boolean;
+  executionMode?: 'independent' | 'conversation' | 'persistent';
+  workspaceCwd?: string;
+  workspaceMode?: 'local' | 'worktree';
+  notificationPolicy?: 'all' | 'findings' | 'failures';
+  mode?: 'default' | 'bypassPermissions';
+  modelSelection?: { provider: string; model: string };
+  originSessionKey?: string;
+  targetSessionKey?: string;
+  statusDetail?: string;
+  lastRun?: CronRunOverview;
   projectKey: string | null;
   cron: string;
   schedule?: CronJobSchedule;
@@ -142,6 +154,14 @@ export interface CronJobOverview {
   status: CronJobOverviewStatus;
   lastFiredAt?: number;
 }
+
+export type CronRunOverview = {
+  runId: string; taskId: string; sessionKey: string; startedAt: string; finishedAt?: string;
+  scheduledAt?: string; trigger?: 'scheduled' | 'manual'; taskName?: string; message?: string; output?: string;
+  workspaceCwd?: string; outcome?: 'completed' | 'failed' | 'blocked' | 'stopped' | 'aborted';
+  artifacts?: Array<{ id: string; name: string; path: string; size: number; mimeType?: string }>;
+  error?: { code: string; message: string }; deliveryStatus?: 'pending' | 'sent' | 'failed' | 'skipped'; deliveryError?: string;
+};
 
 export interface CronJobsOverviewResponse {
   jobs: CronJobOverview[];
@@ -182,6 +202,7 @@ export interface ProjectDiscoveryContextResponse {
 }
 
 export interface ProjectSession {
+  cwd?: string;
   id: string;
   title?: string;
   summary?: string;
@@ -259,6 +280,9 @@ export interface ProjectTaskmasterInfo {
 }
 
 export interface Project {
+  location?: { kind: "local" | "ssh"; rootPath: string; connectionId?: string };
+  remoteLabel?: string;
+  executionHost?: string;
   name: string;
   displayName: string;
   fullPath: string;
@@ -267,6 +291,10 @@ export interface Project {
   projectListRevision?: number;
   kind?: 'project' | 'general';
   workspaceCwd?: string;
+  workspaceNotice?: { directory: string; originalDirectory: string } | null;
+  /** Filesystem-only route identity; conversation ownership remains name/fullPath. */
+  fileOperationsKey?: string;
+  workspaceUnavailable?: boolean;
   capabilities?: {
     files?: boolean;
     explore?: boolean;

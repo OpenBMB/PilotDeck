@@ -49,6 +49,7 @@ export default function Shell({
   const onOutputRef = useRef<(() => void) | null>(null);
 
   const {
+    remoteState,
     terminalContainerRef,
     terminalRef,
     wsRef,
@@ -249,12 +250,13 @@ export default function Shell({
   return (
     <div className="flex h-full w-full flex-col bg-gray-900">
       <ShellHeader
+        remoteStatus={selectedProject?.location?.kind === 'ssh' && remoteState ? t(`common:remoteWorkspace.${remoteState}`) : undefined}
         isConnected={isConnected}
         isInitialized={isInitialized}
         isRestarting={isRestarting}
         hasSession={Boolean(selectedSession)}
         sessionDisplayNameShort={sessionDisplayNameShort}
-        onDisconnect={disconnectFromShell}
+        onDisconnect={() => disconnectFromShell(true)}
         onRestart={handleRestartShell}
         statusNewSessionText={t('shell.status.newSession')}
         statusInitializingText={t('shell.status.initializing')}
@@ -299,7 +301,7 @@ export default function Shell({
                     sendInput(opt.number);
                     setCliPromptOptions(null);
                   }}
-                  className="max-w-36 truncate rounded bg-blue-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-blue-700"
+                  className="max-w-36 truncate rounded bg-[var(--pd-accent,#2563eb)] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[var(--pd-button-hover,#1d4ed8)]"
                   title={`${opt.number}. ${opt.label}`}
                 >
                   {opt.number}. {opt.label}

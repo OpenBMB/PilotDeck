@@ -1,3 +1,4 @@
+import type { CronReminder, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
 import type { TimelinePosition, StreamBoundary } from "../../model/protocol/timeline.js";
 import type { AgentTurnResult } from "../../agent/index.js";
 import type { AgentStatusMessageInput } from "../../session/transcript/TranscriptWriter.js";
@@ -40,6 +41,8 @@ import type {
 import type {
   SkillCreateInput,
   SkillCreateResult,
+  SkillSetEnabledInput,
+  SkillSetEnabledResult,
   SkillDeleteInput,
   SkillDeleteResult,
   SkillImportInput,
@@ -90,7 +93,13 @@ export type GatewayOutboundAttachment = {
 
 export type TurnUsage = CanonicalUsage;
 
+/** Local execution controls; never serialized into a turn's wire payload. */
+export type GatewayTurnOptions = { signal?: AbortSignal };
+
 export type GatewaySubmitTurnInput = {
+  /** Opaque diagnostics supplied by an authenticated host; never authorization. */
+  requestContext?: Pick<import("../../network/requestContext.js").RequestContext,
+    "userId" | "deviceId" | "clientVersion" | "parentRequestId">;
   sessionKey: string;
   channelKey: GatewayChannelKey;
   message: string;
@@ -270,7 +279,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
       ratio: number;
       state: "ok" | "warning" | "blocking";
     }
-  | { type: "turn_completed"; usage: TurnUsage; finishReason: AgentTurnResult["stopReason"] | string }
+  | { type: "turn_completed"; usage: TurnUsage; finishReason: AgentTurnResult["stopReason"] | string; turns?: number; startedAt?: string; completedAt?: string }
   | { type: "agent_status"; event: string; detail?: Record<string, unknown> }
   | {
       type: "error";
@@ -384,6 +393,10 @@ export type GatewayServerInfo = {
   protocolVersion?: string;
   projectKey?: string;
   sessionCount?: number;
+  /** Agent turns across all channels, including cron, until cleanup ends. */
+  activeTurnCount?: number;
+  /** Agent turns plus pending/running background shell and monitor tasks. */
+  activeTaskCount?: number;
   capabilities?: GatewayCapability[];
 };
 
@@ -515,6 +528,10 @@ export type UploadedAttachmentRef = {
 };
 
 export type GatewayCronController = {
+  /** Resolve task ownership and prepare its trusted execution directory for chat turns. */
+  prepareConversation?(input: { sessionKey: string; projectKey?: string }): Promise<{ task: import('../../cron/protocol/types.js').CronTask; workspaceCwd: string }>;
+  listReminders?(input: CronReminderListInput): Promise<{ reminders: CronReminder[] }>;
+  dismissReminder?(input: CronReminderDismissInput): Promise<{ dismissed: boolean }>;
   createTask(input: CronCreateInput): Promise<CronCreateResult>;
   listTasks(input: CronListInput): Promise<CronListResult>;
   updateTask(input: CronUpdateInput): Promise<CronUpdateResult>;
@@ -570,7 +587,7 @@ export type AlwaysOnRerunPlanResult = {
 
 export interface Gateway {
   manageCheckpoints?(input: import("../../session/checkpoints/WorkspaceCheckpoints.js").CheckpointRequest): Promise<unknown>;
-  submitTurn(input: GatewaySubmitTurnInput): AsyncIterable<GatewayEvent>;
+  submitTurn(input: GatewaySubmitTurnInput, options?: GatewayTurnOptions): AsyncIterable<GatewayEvent>;
   steerTurn(input: GatewaySteerTurnInput): Promise<GatewaySteerTurnResult>;
   cancelSteer(input: GatewayCancelSteerInput): Promise<GatewayCancelSteerResult>;
   abortTurn(input: { sessionKey: string; runId?: string; reason?: string }): Promise<void>;
@@ -588,6 +605,8 @@ export interface Gateway {
   sessionModelSet?(input: SessionModelSetInput): Promise<SessionModelResult>;
   sessionModelClear?(input: SessionModelInput): Promise<void>;
   getActiveTurnSnapshot?(input: GatewayActiveTurnSnapshotInput): Promise<GatewayActiveTurnSnapshot>;
+  cronReminderList?(input: CronReminderListInput): Promise<{ reminders: CronReminder[] }>;
+  cronReminderDismiss?(input: CronReminderDismissInput): Promise<{ dismissed: boolean }>;
   cronCreate(input: CronCreateInput): Promise<CronCreateResult>;
   cronList(input: CronListInput): Promise<CronListResult>;
   cronUpdate(input: CronUpdateInput): Promise<CronUpdateResult>;
@@ -651,6 +670,8 @@ export interface Gateway {
    * capability) may leave it undefined.
    */
   reloadConfig?(): Promise<ReloadConfigResult>;
+  getPythonRuntimeStatus?(input?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatusInput): Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus>;
+  getGitRuntimeStatus?(): Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus>;
 
   /**
    * Ask the gateway host to start or restart the Weixin channel so it can
@@ -693,6 +714,7 @@ export interface Gateway {
   skillRead?(input: SkillAddressInput): Promise<SkillReadResult>;
   skillWrite?(input: SkillWriteInput): Promise<SkillWriteResult>;
   skillCreate?(input: SkillCreateInput): Promise<SkillCreateResult>;
+  skillSetEnabled?(input: SkillSetEnabledInput): Promise<SkillSetEnabledResult>;
   skillDelete?(input: SkillDeleteInput): Promise<SkillDeleteResult>;
   skillImport?(input: SkillImportInput): Promise<SkillImportResult>;
   skillValidate?(input: SkillValidateInput): Promise<SkillValidationResult>;

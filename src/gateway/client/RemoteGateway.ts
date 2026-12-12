@@ -1,3 +1,4 @@
+import type { CronReminder, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
 import type {
   AlwaysOnApplyInput,
   AlwaysOnApplyResult,
@@ -9,6 +10,7 @@ import type {
   GatewayPermissionDecisionInput,
   GatewayServerInfo,
   GatewaySubmitTurnInput,
+  GatewayTurnOptions,
   GatewayCancelSteerInput,
   GatewayCancelSteerResult,
   GatewaySteerTurnInput,
@@ -47,6 +49,8 @@ import type {
   SkillAddressInput,
   SkillCreateInput,
   SkillCreateResult,
+  SkillSetEnabledInput,
+  SkillSetEnabledResult,
   SkillDeleteInput,
   SkillDeleteResult,
   SkillImportInput,
@@ -93,8 +97,8 @@ export class RemoteGateway implements Gateway {
     this.client.onDisconnect(handler);
   }
 
-  submitTurn(input: GatewaySubmitTurnInput): AsyncIterable<GatewayEvent> {
-    return this.client.stream("submit_turn", input);
+  submitTurn(input: GatewaySubmitTurnInput, options?: GatewayTurnOptions): AsyncIterable<GatewayEvent> {
+    return this.client.stream("submit_turn", input, options);
   }
 
   async steerTurn(input: GatewaySteerTurnInput): Promise<GatewaySteerTurnResult> {
@@ -163,6 +167,14 @@ export class RemoteGateway implements Gateway {
 
   async getActiveTurnSnapshot(input: import("../protocol/types.js").GatewayActiveTurnSnapshotInput): Promise<import("../protocol/types.js").GatewayActiveTurnSnapshot> {
     return (await this.client.request("active_turn_snapshot", input)) as import("../protocol/types.js").GatewayActiveTurnSnapshot;
+  }
+
+  async cronReminderList(input: CronReminderListInput): Promise<{ reminders: CronReminder[] }> {
+    return await this.client.request("cron_reminder_list", input) as { reminders: CronReminder[] };
+  }
+
+  async cronReminderDismiss(input: CronReminderDismissInput): Promise<{ dismissed: boolean }> {
+    return await this.client.request("cron_reminder_dismiss", input) as { dismissed: boolean };
   }
 
   async cronCreate(input: CronCreateInput): Promise<CronCreateResult> {
@@ -242,6 +254,14 @@ export class RemoteGateway implements Gateway {
     return parseReloadConfigResult(await this.client.request("reload_config", {}));
   }
 
+  async getPythonRuntimeStatus(input?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatusInput): Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus> {
+    return await this.client.request('python_runtime_status', input ?? {}) as import('../../runtime/pythonRuntime.js').PythonRuntimeStatus;
+  }
+
+  async getGitRuntimeStatus(): Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus> {
+    return await this.client.request('git_runtime_status', {}) as import('../../runtime/gitRuntime.js').GitRuntimeStatus;
+  }
+
   async prepareWeixinLogin(): Promise<PrepareWeixinLoginResult> {
     return (await this.client.request("prepare_weixin_login", {})) as PrepareWeixinLoginResult;
   }
@@ -264,6 +284,10 @@ export class RemoteGateway implements Gateway {
 
   async skillCreate(input: SkillCreateInput): Promise<SkillCreateResult> {
     return (await this.client.request("skill_create", input)) as SkillCreateResult;
+  }
+
+  async skillSetEnabled(input: SkillSetEnabledInput): Promise<SkillSetEnabledResult> {
+    return (await this.client.request("skill_set_enabled", input)) as SkillSetEnabledResult;
   }
 
   async skillDelete(input: SkillDeleteInput): Promise<SkillDeleteResult> {

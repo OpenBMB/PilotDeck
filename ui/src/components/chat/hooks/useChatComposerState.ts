@@ -62,6 +62,7 @@ type PendingViewSession = {
 };
 
 interface UseChatComposerStateArgs {
+  active?: boolean;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   currentSessionId: string | null;
@@ -235,12 +236,16 @@ export type AttachmentAddResult = {
   droppedCount: number;
 };
 
-function attachmentPathForFile(file: File): string {
-  return file.webkitRelativePath || file.name;
-}
-
+const fileIdentities = new WeakMap<File, string>();
+let nextFileIdentity = 0;
 function fileFingerprint(file: File): string {
-  return `${attachmentPathForFile(file)}::${file.size}::${file.lastModified}`;
+  // Distinct clipboard files may share name, size and lastModified.
+  let identity = fileIdentities.get(file);
+  if (!identity) {
+    identity = String(++nextFileIdentity);
+    fileIdentities.set(file, identity);
+  }
+  return identity;
 }
 
 export function addAttachmentFiles(
@@ -263,16 +268,8 @@ export function addAttachmentFiles(
   };
 }
 
-function matchUploadedAttachment(
-  file: File,
-  attachments: NonNullable<AttachmentUploadRecord['attachments']>,
-) {
-  const relativePath = attachmentPathForFile(file);
-  return attachments.find((attachment) => attachment.relativePath === relativePath)
-    || attachments.find((attachment) => attachment.name === file.name);
-}
-
 export function useChatComposerState({
+  active = true,
   selectedProject,
   selectedSession,
   currentSessionId,
@@ -317,6 +314,8 @@ export function useChatComposerState({
   const draftStorageKey = selectedProject
     ? getDraftInputStorageKey(selectedProject.name, selectedSession?.id)
     : null;
+  const activeComposerRef = useRef({ active, draftStorageKey });
+  activeComposerRef.current = { active, draftStorageKey };
   const [input, setInput] = useState(() => {
     if (typeof window !== 'undefined' && draftStorageKey) {
       return safeLocalStorage.getItem(draftStorageKey) || '';
@@ -498,14 +497,15 @@ export function useChatComposerState({
         if (batch.cancelled) return;
 
         const attachments = Array.isArray(result.attachments) ? result.attachments : [];
-        for (const file of filesToUpload) {
+        for (const [index, file] of filesToUpload.entries()) {
           if (
             removedAttachmentFilesRef.current.has(file)
             || !attachedImagesRef.current.includes(file)
           ) {
             continue;
           }
-          const attachment = matchUploadedAttachment(file, attachments);
+          // uploadAttachmentBatch returns metadata in manifest order.
+          const attachment = attachments[index];
           if (!attachment) {
             setImageErrors((previous) => {
               const next = new Map(previous);
@@ -567,6 +567,8 @@ export function useChatComposerState({
 
   useEffect(() => {
     const handleAddDocumentReference = (event: Event) => {
+      const owner = activeComposerRef.current;
+      if (!owner.active || !owner.draftStorageKey) return;
       const detail = (event as CustomEvent).detail;
       const reference = normalizeContentReference(detail);
       if (!reference) return;
@@ -575,7 +577,9 @@ export function useChatComposerState({
         return [...previous, reference];
       });
       requestAnimationFrame(() => {
-        textareaRef.current?.focus();
+        if (activeComposerRef.current.active && activeComposerRef.current.draftStorageKey === owner.draftStorageKey) {
+          textareaRef.current?.focus();
+        }
       });
     };
 
@@ -804,7 +808,7 @@ export function useChatComposerState({
         case 'switchProject': {
           // The server validates that an arg was supplied; project lookup
           // happens here because the client already holds the projects list.
-          // window.switchProject is registered by AppShellV2 and returns
+          // window.switchProject is registered by AppShell and returns
           // false when no project matches, letting us surface a helpful
           // "not found" message in chat without leaving the page.
           if (data.error) {
@@ -1010,7 +1014,9 @@ export function useChatComposerState({
     handleFileMentionsKeyDown,
   } = useFileMentions({
     selectedProject,
-    enabled: Boolean(selectedProject && !isGeneralProject(selectedProject)
+    active,
+    enabled: Boolean(selectedProject && (!isGeneralProject(selectedProject)
+      || (selectedSession?.id.startsWith('cron:') && selectedProject.fileOperationsKey?.startsWith('cron-task:') && selectedProject.workspaceCwd))
       && selectedProject.capabilities?.projectFileMentions !== false),
     mentionScopeKey: draftStorageKey,
     input,
@@ -1377,7 +1383,7 @@ export function useChatComposerState({
         .filter((mention) => mention.kind === 'file')
         .map((mention) => projectMentionToAttachment(
           mention,
-          selectedProject.fullPath || selectedProject.path || '',
+          selectedProject.location?.rootPath || selectedProject.workspaceCwd || selectedProject.fullPath || selectedProject.path || '',
         ));
       const documentReferenceAttachments = submitDocumentReferences.map(contentReferenceToAttachment);
       const turnAttachments = [...projectMentionAttachments, ...documentReferenceAttachments];
@@ -1525,6 +1531,7 @@ export function useChatComposerState({
         images: uploadedImages,
         attachments: turnAttachments,
         uploadedAttachments: uploadedAttachmentRefs,
+        displayAttachments: [...uploadedFiles, ...turnAttachments].map(attachmentDisplayMetadata),
       });
 
       if (!startedSessionId) {

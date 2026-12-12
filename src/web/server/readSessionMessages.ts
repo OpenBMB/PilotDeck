@@ -11,9 +11,9 @@
  *     -> CanonicalMessage[]
  *     -> WebMessage[]
  *
- * Pagination is offset-based (`cursor` is a stringified integer). We do
- * NOT slice individual content blocks within a message — paging cuts at
- * `WebMessage` boundaries.
+ * Forward pagination retains numeric cursors. Backward pages use a stable
+ * before-message identity and extend to the start of the oldest included turn,
+ * so a long process is never severed from its user prompt.
  */
 
 import {
@@ -26,6 +26,7 @@ import {
 import { listProjectSessions, readTranscript, type SessionInfo } from "../../session/index.js";
 import type { AgentTranscriptEntry } from "../../session/transcript/TranscriptEntry.js";
 import { activeTranscriptEntries } from "../../session/transcript/CompactSnapshot.js";
+import { readModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { getPilotProjectChatDir } from "../../pilot/index.js";
 import { sanitizeSessionIdForPath } from "../../session/storage/ProjectSessionStorage.js";
@@ -60,6 +61,15 @@ export async function readWebSessionMessages(
   });
   const { entries: allEntries } = await readTranscript(transcriptPath);
   const entries = activeTranscriptEntries(allEntries);
+  let modelContext: Awaited<ReturnType<typeof readModelContextSnapshot>> = null;
+  if (input.includeModelContext) {
+    const context = await readModelContextSnapshot(transcriptPath, resolve(options.pilotHome, 'projects'));
+    for (let index = entries.length - 1; context && index >= 0; index--) {
+      if (entries[index].type !== 'accepted_input') continue;
+      if (context.turnId === entries[index].turnId) modelContext = context;
+      break;
+    }
+  }
   const webReplay = extractWebVisibleMessages(entries);
   const entryTimestamps = webReplay.timestamps;
   const entryIds = webReplay.entryIds;
@@ -102,20 +112,54 @@ export async function readWebSessionMessages(
   if (incompleteTurnIds.length > 0) {
     allMessages.push(createIncompleteTurnStatusMessage(input, incompleteTurnIds, options));
   }
+  // Keep timing on an existing anchor instead of adding history rows or using
+  // a text block's first-token timestamp as the execution end.
+  const completedTurns = new Map(entries.filter(entry => entry.type === 'turn_result')
+    .map(entry => [entry.turnId, entry.result]));
+  const timedTurns = new Set<string>();
+  for (const message of allMessages) {
+    if (!message.turnId || timedTurns.has(message.turnId)) continue;
+    const result = completedTurns.get(message.turnId);
+    if (!result || !Number.isFinite(Date.parse(result.startedAt)) || !Number.isFinite(Date.parse(result.completedAt))
+      || Date.parse(result.completedAt) < Date.parse(result.startedAt)) continue;
+    message.turnTiming = { startedAt: result.startedAt, completedAt: result.completedAt, finishReason: result.stopReason };
+    timedTurns.add(message.turnId);
+  }
 
   const offset = parseCursor(input.cursor);
   const limit = input.limit ?? allMessages.length;
-  const sliceEnd = limit === 0 ? allMessages.length : offset + limit;
-  const slice = allMessages.slice(offset, sliceEnd);
+  const backward = input.direction === 'backward';
+  const beforeId = backward && input.cursor?.startsWith('before:') ? input.cursor.slice(7) : undefined;
+  const boundary = beforeId === undefined ? undefined : allMessages.findIndex(message => message.id === beforeId);
+  const includeFrom = backward && input.cursor === undefined && input.includeFromId
+    ? allMessages.findIndex(message => message.id === input.includeFromId) : undefined;
+  const historyReset = boundary === -1 || includeFrom === -1;
+  const sliceEnd = backward ? boundary !== undefined && boundary >= 0 ? boundary
+    : Math.min(allMessages.length, input.cursor === undefined || historyReset ? allMessages.length : offset)
+    : limit === 0 ? allMessages.length : offset + limit;
+  let sliceStart = backward ? Math.max(0, sliceEnd - (limit || sliceEnd)) : offset;
+  if (backward) {
+    if (includeFrom !== undefined && includeFrom >= 0) sliceStart = Math.min(sliceStart, includeFrom);
+    // A page is a suffix of complete turns. The head identity remains stable
+    // when live events or delayed artifacts are inserted around the window.
+    // Mid-turn guidance is also a user message, but belongs to the same turn.
+    const oldestTurnId = allMessages[sliceStart]?.turnId;
+    if (oldestTurnId) sliceStart = allMessages.findIndex(message => message.turnId === oldestTurnId);
+    else while (sliceStart > 0 && !(allMessages[sliceStart]?.kind === 'text' && allMessages[sliceStart]?.role === 'user')) sliceStart--;
+  }
+  const slice = allMessages.slice(sliceStart, sliceEnd);
 
   return {
+    ...(input.includeModelContext ? { modelContext } : {}),
     messages: slice,
-    nextCursor:
+    ...(historyReset ? { historyReset: true } : {}),
+    nextCursor: backward ? sliceStart > 0 ? `before:${slice[0]!.id}` : undefined :
       input.limit && offset + slice.length < allMessages.length
         ? String(offset + slice.length)
         : undefined,
     total: allMessages.length,
     tokenUsage: tokenUsageFromTranscript(entries, options),
+    lastTurnUsage: latestTurnUsageSnapshot(entries),
     session: {
       sessionId: sessionInfo?.sessionId ?? input.sessionKey,
       sessionKey: input.sessionKey,
@@ -294,10 +338,14 @@ function tokenUsageFromCompactBoundary(
 }
 
 function latestTurnUsage(entries: AgentTranscriptEntry[]): CanonicalUsage | undefined {
+  return latestTurnUsageSnapshot(entries)?.usage;
+}
+
+function latestTurnUsageSnapshot(entries: AgentTranscriptEntry[]): WebReadSessionMessagesResult['lastTurnUsage'] {
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
     if (entry.type === "turn_result" && hasPositiveUsage(entry.result.usage)) {
-      return entry.result.usage;
+      return { turnId: entry.turnId, completedAt: entry.result.completedAt, calls: entry.result.turns, usage: entry.result.usage };
     }
   }
   return undefined;
@@ -564,7 +612,7 @@ export function flattenCanonicalMessage(
   };
 
   for (const block of message.content) {
-    if (block.type === 'text') {
+    if (block.type === 'text' && (role === 'assistant' || message.metadata?.purpose === 'mid_turn_steer')) {
       if (textBlockId !== block.blockId) flushText();
       textBlockId = block.blockId;
       textTimeline = block.timeline;
@@ -591,10 +639,26 @@ export function flattenCanonicalMessage(
     }
   }
   flushText();
+  // A user submission is one bubble even when attachment resolution inserts
+  // text labels or PDF/audio status blocks between its images. Tool-result
+  // images retain their separate tool ownership above.
+  if (role === 'user' && !message.content.some(block =>
+    block.type === 'tool_result' || block.type === 'tool_result_reference' || block.type === 'media_reference')) {
+    const userRows = out.filter(row => row.kind === 'text' && row.role === 'user');
+    if (userRows.length > 1) {
+      const first = userRows[0]!;
+      first.text = userRows.map(row => row.text || '').join('');
+      first.images = userRows.flatMap(row => row.images ?? []);
+      for (let index = out.length - 1; index >= 0; index--) {
+        if (out[index] !== first && userRows.includes(out[index]!)) out.splice(index, 1);
+      }
+    }
+  }
   const queueItemId = message.metadata?.queueItemId;
   if (typeof queueItemId === "string" && queueItemId) {
     for (const webMessage of out) {
       webMessage.queueItemId = queueItemId;
+      if (message.metadata?.purpose === 'mid_turn_steer') webMessage.isSteer = true;
     }
   }
   return out;
@@ -651,7 +715,7 @@ function flushBlock(
       const errorCode = readToolResultErrorCode(block.raw);
       const toolName = readToolResultToolName(block.raw);
       const planData = readPlanData(block.raw);
-      const searchData = readSearchToolData(block.raw);
+      const presentationData = readToolPresentationData(block.raw);
       const resultImages: NonNullable<WebMessage["images"]> = [];
       for (const sub of block.content) {
         if (sub.type === "image") {
@@ -671,7 +735,7 @@ function flushBlock(
         ok: !block.isError,
         text: resultText,
         ...(errorCode ? { errorCode } : {}),
-        ...(planData || searchData ? { payload: planData ?? searchData } : {}),
+        ...(planData || presentationData ? { payload: planData ?? presentationData } : {}),
         ...(resultImages.length > 0 ? { images: resultImages } : {}),
         source: "history",
       });
@@ -1208,18 +1272,27 @@ function injectAgentStatusMessages(
   projectKey?: string,
 ): void {
   const statusMessages: WebMessage[] = [];
+  const deliveredRuns = new Set<string>();
   for (const entry of entries) {
     if (entry.type !== "agent_status_message") continue;
+    const cronResult = entry.event === "cron_result";
+    if (cronResult && typeof entry.detail?.runId === "string") {
+      if (deliveredRuns.has(entry.detail.runId)) continue;
+      deliveredRuns.add(entry.detail.runId);
+    }
     statusMessages.push({
-      id: entry.entryId ?? `${sessionKey}-agent-status-${entry.turnId}-${entry.sequence}`,
+      id: cronResult && typeof entry.detail?.runId === "string" ? `cron-result:${entry.detail.runId}`
+        : entry.entryId ?? `${sessionKey}-agent-status-${entry.turnId}-${entry.sequence}`,
       sessionKey,
       projectKey,
       createdAt: entry.createdAt,
       provider: "pilotdeck",
-      role: entry.kind === "error" ? "error" : "system",
-      kind: entry.kind,
+      role: cronResult ? "assistant" : entry.kind === "error" ? "error" : "system",
+      kind: cronResult ? "text" : entry.kind,
       turnId: entry.turnId,
-      sequence: entry.sequence,
+      // Background deliveries use a separate writer, so its local counter is
+      // unrelated to the source conversation's sequence. Place them by time.
+      sequence: cronResult ? undefined : entry.sequence,
       text: entry.text,
       ...(isI18nDescriptor(entry.detail?.messageI18n) ? { contentI18n: entry.detail.messageI18n } : {}),
       ...(isI18nDescriptor(entry.detail?.userHintI18n) ? { userHintI18n: entry.detail.userHintI18n } : {}),
@@ -1267,10 +1340,10 @@ function readPlanData(raw: unknown): Record<string, unknown> | undefined {
   };
 }
 
-function readSearchToolData(raw: unknown): Record<string, unknown> | undefined {
+function readToolPresentationData(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const record = raw as { toolName?: unknown; data?: unknown };
-  if (!isSearchToolName(record.toolName)) return undefined;
+  if (!isSearchToolName(record.toolName) && !["ask_user_question", "AskUserQuestion", "generate_image", "edit_image", "save_generated_image", "generate_video", "save_generated_video"].includes(String(record.toolName))) return undefined;
   return record.data && typeof record.data === "object"
     ? record.data as Record<string, unknown>
     : undefined;

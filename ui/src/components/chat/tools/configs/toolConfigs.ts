@@ -36,7 +36,7 @@ export interface ToolDisplayConfig {
     title?: string | ((result: any) => string);
     defaultOpen?: boolean;
     // Special result handlers
-    contentType?: 'markdown' | 'file-list' | 'todo-list' | 'text' | 'success-message' | 'task' | 'question-answer' | 'plan-card';
+    contentType?: 'markdown' | 'file-list' | 'todo-list' | 'text' | 'success-message' | 'task' | 'question-answer' | 'plan-card' | 'scheduled-task';
     getMessage?: (result: any) => string;
     getContentProps?: (result: any) => any;
   };
@@ -321,13 +321,14 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
       defaultOpen: false,
       contentType: 'todo-list',
       getContentProps: (input) => ({
-        todos: parseTodoMarkdown(input.markdown)
+        todos: Array.isArray(input.todos) ? input.todos : parseTodoMarkdown(input.markdown)
       })
     },
     result: {
+      hideOnSuccess: true,
       type: 'collapsible',
       contentType: 'success-message',
-      getMessage: () => 'Todo list updated'
+      getMessage: () => t('common:uiText.todoListUpdated')
     }
   },
 
@@ -338,13 +339,14 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
       defaultOpen: false,
       contentType: 'todo-list',
       getContentProps: (input) => ({
-        todos: parseTodoMarkdown(input.markdown)
+        todos: Array.isArray(input.todos) ? input.todos : parseTodoMarkdown(input.markdown)
       })
     },
     result: {
+      hideOnSuccess: true,
       type: 'collapsible',
       contentType: 'success-message',
-      getMessage: () => 'Todo list updated'
+      getMessage: () => t('common:uiText.todoListUpdated')
     }
   },
 
@@ -356,7 +358,7 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
       action: 'none',
       colorScheme: {
         primary: 'text-gray-500 dark:text-gray-400',
-        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-violet-500'
+        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-[var(--pd-accent-border,#8b5cf6)]'
       }
     },
     result: {
@@ -386,13 +388,11 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
     input: {
       type: 'one-line',
       label: 'CronCreate',
-      getValue: (input) => input.prompt || t('common:uiText.scheduleJob'),
+      getValue: (input) => input.name || input.message || input.prompt || t('common:uiText.scheduleJob'),
       getSecondary: (input) => {
-        const cadence = input.recurring === false ? 'one-shot' : 'recurring';
-        const storage = input.durable ? 'durable' : 'session';
-        return input.cron
-          ? `${input.cron} · ${cadence} · ${storage}`
-          : `${cadence} · ${storage}`;
+        const schedule = input.schedule;
+        return schedule?.type === 'cron' ? `${schedule.expression} · ${schedule.timezone || input.timezone || 'UTC'}`
+          : schedule?.runAt || schedule?.type || input.cron;
       },
       action: 'none',
       colorScheme: {
@@ -402,6 +402,24 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
         icon: 'text-amber-500 dark:text-amber-400'
       }
     },
+    result: {
+      type: 'card',
+      contentType: 'scheduled-task',
+      getContentProps: (result) => ({ result }),
+    }
+  },
+
+  CronUpdate: {
+    input: { type: 'one-line', label: 'Update scheduled task', getValue: (input) => input.taskId, action: 'none' },
+    result: {
+      type: 'card',
+      contentType: 'scheduled-task',
+      getContentProps: (result) => ({ result }),
+    }
+  },
+
+  CronAction: {
+    input: { type: 'one-line', getValue: (input) => input.taskId || input.runId || '', action: 'none' },
     result: {
       type: 'collapsible',
       defaultOpen: false,
@@ -489,8 +507,8 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
       action: 'none',
       colorScheme: {
         primary: 'text-gray-700 dark:text-gray-300',
-        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-violet-500',
-        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-violet-400'
+        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-[var(--pd-accent-border,#8b5cf6)]',
+        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-[var(--pd-accent-strong,#a78bfa)]'
       }
     },
     result: {
@@ -512,8 +530,8 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
       action: 'none',
       colorScheme: {
         primary: 'text-gray-700 dark:text-gray-300',
-        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-violet-500',
-        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-violet-400'
+        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-[var(--pd-accent-border,#8b5cf6)]',
+        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-[var(--pd-accent-strong,#a78bfa)]'
       }
     },
     result: {
@@ -529,8 +547,8 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
       action: 'none',
       colorScheme: {
         primary: 'text-gray-500 dark:text-gray-400',
-        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-violet-500',
-        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-violet-400'
+        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-[var(--pd-accent-border,#8b5cf6)]',
+        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-[var(--pd-accent-strong,#a78bfa)]'
       }
     },
     result: {
@@ -552,8 +570,8 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
       action: 'none',
       colorScheme: {
         primary: 'text-gray-700 dark:text-gray-300',
-        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-violet-500',
-        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-violet-400'
+        border: 'border-[var(--pd-accent,#a78bfa)] dark:border-[var(--pd-accent-border,#8b5cf6)]',
+        icon: 'text-[var(--pd-accent,#8b5cf6)] dark:text-[var(--pd-accent-strong,#a78bfa)]'
       }
     },
     result: {
@@ -614,8 +632,8 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
         };
       },
       colorScheme: {
-        border: 'border-[var(--pd-accent,#a855f7)] dark:border-purple-400',
-        icon: 'text-[var(--pd-accent,#a855f7)] dark:text-purple-400'
+        border: 'border-[var(--pd-accent,#a855f7)] dark:border-[var(--pd-accent-border,#c084fc)]',
+        icon: 'text-[var(--pd-accent,#a855f7)] dark:text-[var(--pd-accent-strong,#c084fc)]'
       }
     },
     result: {
@@ -666,7 +684,7 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
         const questions = Array.isArray(input.questions) ? input.questions : [];
         const count = questions.length;
         const resultAnswers = helpers?.toolResult?.toolUseResult?.answers;
-        const answers = input.answers || resultAnswers;
+        const answers = { ...(input.answers || {}), ...(resultAnswers || {}) };
         const hasAnswers =
           answers &&
           typeof answers === 'object' &&
@@ -687,7 +705,7 @@ function createToolConfigs(t: TFunction): Record<string, ToolDisplayConfig> {
         const resultAnswers = helpers?.toolResult?.toolUseResult?.answers;
         return {
           questions: input.questions,
-          answers: input.answers || resultAnswers || {},
+          answers: { ...(input.answers || {}), ...(resultAnswers || {}) },
         };
       },
     },
@@ -763,6 +781,13 @@ export const TOOL_CONFIGS = createToolConfigs(((...args: Parameters<TFunction>) 
 const translatedConfigs = new WeakMap<TFunction, Record<string, ToolDisplayConfig>>();
 
 const TOOL_NAME_ALIASES: Record<string, string> = {
+  cron_create: 'CronCreate',
+  cron_update: 'CronUpdate',
+  cron_get: 'CronAction',
+  cron_run_now: 'CronAction',
+  cron_stop: 'CronAction',
+  cron_list: 'CronList',
+  cron_delete: 'CronDelete',
   agent: 'Task',
   ask_user_question: 'AskUserQuestion',
   bash: 'Bash',
