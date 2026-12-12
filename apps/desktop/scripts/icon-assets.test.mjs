@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -30,20 +31,74 @@ async function filledCanvas(input) {
   }
   assert.ok(scarf, 'the red scarf must survive downscaling');
 }
-test('Linux PNG and every macOS ICNS representation fill the canonical canvas', async () => {
+test('the shared high-resolution PNG retains the full canvas', async () => {
   const png = fs.readFileSync(new URL('icon.png', icons));
   assert.equal((await sharp(png).metadata()).width, 1024);
   await filledCanvas(png);
+});
+
+async function checkMacTile(png, size) {
+  const { data, info } = await sharp(png).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  assert.deepEqual([info.width, info.height], [size, size]);
+  const inset = new Map([[16, 1], [32, 3], [64, 6], [128, 13], [256, 25], [512, 50], [1024, 100]]).get(size);
+  assert.ok(inset);
+  const alpha = (x, y) => data[(y * size + x) * 4 + 3];
+  for (let i = 0; i < size; i++) {
+    const inside = i >= inset && i < size - inset;
+    for (const opacity of [alpha(i, size / 2), alpha(size / 2, i)]) {
+      assert.ok(inside ? opacity >= 250 : opacity <= 42, `misaligned ${size}px Dock tile at ${i}`);
+    }
+  }
+  assert.equal(alpha(0, 0), 0);
+  assert.equal(alpha(size - 1, size - 1), 0);
+  const width = size - 2 * inset;
+  await filledCanvas(await sharp(png).extract({ left: inset, top: inset, width, height: width }).png().toBuffer());
+}
+
+test('macOS Dock, helper and packaged ICNS tiles share centered optical bounds', async () => {
+  const dock = fs.readFileSync(new URL('icon-mac.png', icons));
+  await checkMacTile(dock, 1024);
+  await checkMacTile(fs.readFileSync(new URL('../../../scripts/computer-use/icon.png', import.meta.url)), 1024);
   const icns = fs.readFileSync(new URL('icon.icns', icons));
   assert.equal(icns.toString('ascii', 0, 4), 'icns');
-  let entries = 0;
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const remaining = new Map(Object.entries({
+    ic04: 16, ic05: 32, ic07: 128, ic08: 256, ic09: 512, ic10: 1024,
+    ic11: 32, ic12: 64, ic13: 256, ic14: 512,
+  }));
   for (let offset = 8; offset < icns.length;) {
+    const type = icns.toString('ascii', offset, offset + 4);
     const length = icns.readUInt32BE(offset + 4);
-    await filledCanvas(icns.subarray(offset + 8, offset + length));
-    offset += length; entries++;
+    assert.ok(remaining.has(type) && length > 8 && offset + length <= icns.length);
+    const payload = icns.subarray(offset + 8, offset + length);
+    if (type === 'ic04' || type === 'ic05') {
+      assert.equal(payload.toString('ascii', 0, 4), 'ARGB');
+    } else {
+      await checkMacTile(payload, remaining.get(type));
+    }
+    if (type === 'ic10') assert.ok(dock.equals(payload), 'the development Dock and packaged 1024px icon must match');
+    remaining.delete(type);
+    offset += length;
   }
-  assert.equal(entries, 11);
+  assert.equal(remaining.size, 0);
 });
+
+test('macOS decodes all standard and Retina icons with Pico intact', { skip: process.platform !== 'darwin' }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-icns-'));
+  try {
+    const output = path.join(root, 'PilotDeck.iconset');
+    execFileSync('/usr/bin/iconutil', ['-c', 'iconset', '-o', output, fileURLToPath(new URL('icon.icns', icons))]);
+    for (const points of [16, 32, 128, 256, 512]) {
+      for (const scale of [1, 2]) {
+        const file = `icon_${points}x${points}${scale === 2 ? '@2x' : ''}.png`;
+        await checkMacTile(fs.readFileSync(path.join(output, file)), points * scale);
+      }
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 for (const [filename, expected] of [
   ['icon.ico', [256, 128, 96, 64, 48, 40, 32, 24, 20, 16]],
   ['installer-icon.ico', [48, 32, 16]],

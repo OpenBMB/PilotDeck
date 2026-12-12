@@ -3,6 +3,7 @@
  *
  * icon.ico        – full multi-res ICO (256..16) for app exe (rcedit)
  * installer-icon.ico – compact ICO (48/32/16 BMP only) for NSIS installer
+ * icon-mac.png    – Dock and dialog artwork matching the macOS ICNS
  * icon.png        – 1024x1024 PNG for Linux / general use
  * linux/          – standard PNG sizes installed into the Linux hicolor theme
  *
@@ -14,7 +15,7 @@
  */
 
 import sharp from "sharp";
-import { renderIcon, writeBrandAssets } from "./pico-icons.mjs";
+import { renderIcon, renderMacIcon, writeBrandAssets } from "./pico-icons.mjs";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -176,7 +177,8 @@ async function main() {
   }
 
   const icnsPath = join(ICONS_DIR, 'icon.icns');
-  await writeIcns(renderIcon, icnsPath);
+  await writeIcns(renderMacIcon, icnsPath);
+  writeFileSync(join(ICONS_DIR, 'icon-mac.png'), await renderMacIcon(1024));
   console.log(`Wrote ${icnsPath}`);
 
   console.log("Done!");

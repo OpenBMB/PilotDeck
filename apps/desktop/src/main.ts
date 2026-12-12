@@ -83,6 +83,7 @@ let updateOrigin: string | null = null;
 let desktopTray: ReturnType<typeof createDesktopTray> | null = null;
 
 const APP_ID = "cn.pilotdeck.desktop";
+const APP_ICON = process.platform === "darwin" ? "icon-mac.png" : process.platform === "win32" ? "icon.ico" : "icon.png";
 const EXTERNAL_NAVIGATION_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
 const PLAYWRIGHT_BROWSER_DIR = "playwright-browsers";
 const DEFAULT_UPDATE_REPOSITORY = "OpenBMB/PilotDeck";
@@ -677,6 +678,8 @@ async function createOrShowWindow(): Promise<void> {
   }
 
   const icon = resolveAppIcon();
+  // The packaged app gets its Dock icon from the bundle's multi-resolution ICNS.
+  if (process.platform === "darwin" && !app.isPackaged && icon) app.dock?.setIcon(icon);
 
   nativeTheme.themeSource = readAppearance().themeMode;
   desktopMenuState = { ...emptyMenuState };
@@ -946,7 +949,7 @@ function resolveBundledGitPaths(): BundledGitPaths | undefined {
   };
 }
 
-function resolveAppIcon(fileName = process.platform === "win32" ? "icon.ico" : "icon.png"): string | undefined {
+function resolveAppIcon(fileName = APP_ICON): string | undefined {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "icons", fileName)
     : path.resolve(__dirname, "..", "resources", "icons", fileName);

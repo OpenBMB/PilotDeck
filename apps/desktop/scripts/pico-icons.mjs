@@ -63,11 +63,29 @@ const raster = (svg, width) => sharp(Buffer.from(svg), { density: width === 1024
 
 export const renderIcon = (size, options) => raster(skyIcon(size, options), size);
 
+// The classic macOS ICNS and Electron Dock API display the entire bitmap.
+// Keep the 824px tile centered on a 1024px canvas, snapping small insets to pixels.
+export async function renderMacIcon(size, options) {
+  const inset = size === 16 ? 1 : Math.round(size * 100 / 1024);
+  const tile = await renderIcon(size - 2 * inset, options);
+  const background = { r: 0, g: 0, b: 0, alpha: 0 };
+  const offset = Math.round(size * 10 / 1024);
+  const padded = await sharp(tile).extend({
+    left: inset, right: inset, top: inset + offset, bottom: inset - offset, background,
+  }).png().toBuffer();
+  if (!offset) return padded;
+
+  // Cast a subtle shadow from the actual silhouette, leaving the sky and Pico intact.
+  const shadow = await sharp(padded).blur(size * 12 / 1024)
+    .linear([0, 0, 0, 0.16], [0, 0, 0, 0]).png().toBuffer();
+  return sharp(shadow).composite([{ input: tile, left: inset, top: inset }]).png().toBuffer();
+}
+
 export async function writeBrandAssets(root) {
   const web = join(root, 'ui/public');
   const assets = join(root, 'ui/src/assets');
   const save = async (file, buffer) => writeFileSync(join(web, file), await buffer);
-  writeFileSync(join(root, 'scripts/computer-use/icon.png'), await renderIcon(1024, { helper: true }));
+  writeFileSync(join(root, 'scripts/computer-use/icon.png'), await renderMacIcon(1024, { helper: true }));
   writeFileSync(join(web, 'logo.svg'), skyIcon(512));
   writeFileSync(join(web, 'favicon.svg'), skyIcon(16));
   await save('favicon.png', renderIcon(32));
