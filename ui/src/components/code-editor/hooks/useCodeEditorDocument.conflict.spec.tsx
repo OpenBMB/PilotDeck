@@ -1,8 +1,8 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { useCodeEditorDocument } from './useCodeEditorDocument';
 import { api } from '../../../utils/api';
 import { REMOTE_FILES_CHANGED } from '../../app-shell/useRemoteWorkspace';
+import { useCodeEditorDocument } from './useCodeEditorDocument';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../utils/api', () => ({ api: { readFile: vi.fn(), saveFile: vi.fn() } }));
@@ -60,6 +60,7 @@ it('does not submit overlapping writes, and keeps edits typed during a save dirt
   act(() => result.current.setContent('second'));
   await act(async () => { finish(fileResponse('first')); await saving; });
   expect(result.current.isDirty).toBe(true);
+  expect(result.current.saveSuccess).toBe(false);
   vi.mocked(api.saveFile).mockResolvedValue(fileResponse('second'));
   await act(() => result.current.handleSave());
   expect(api.saveFile).toHaveBeenLastCalledWith('project', 'draft.txt', 'second', 'hash-first');
@@ -74,9 +75,12 @@ it('isolates save status, saved content and conflict hashes across preview navig
   await waitFor(() => expect(result.current.contentReady).toBe(true));
   let saving!: Promise<void>;
   act(() => { saving = result.current.handleSave(); });
+  act(() => result.current.setContent('queued for one'));
+  act(() => { void result.current.handleSave(); });
   rerender('two.txt');
   await waitFor(() => expect(result.current.contentReady).toBe(true));
   await act(async () => { finish(fileResponse('one.txt')); await saving; });
+  expect(api.saveFile).toHaveBeenCalledTimes(1);
   expect(result.current.content).toBe('two.txt');
   expect(result.current.isDirty).toBe(false);
   expect(result.current.saveSuccess).toBe(false);
@@ -84,4 +88,46 @@ it('isolates save status, saved content and conflict hashes across preview navig
   vi.mocked(api.saveFile).mockResolvedValue(fileResponse('draft'));
   await act(() => result.current.handleSave());
   expect(api.saveFile).toHaveBeenLastCalledWith('project', 'two.txt', 'draft', 'hash-two.txt');
+});
+
+it('serializes the latest explicit save using the returned hash, including undo to the original text', async () => {
+  vi.mocked(api.readFile).mockResolvedValue(fileResponse('original'));
+  let finish!: (response: Response) => void;
+  vi.mocked(api.saveFile)
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(fileResponse('original'));
+  const { result } = renderHook(() => useCodeEditorDocument({ file: textFile('draft.txt') }));
+  await waitFor(() => expect(result.current.contentReady).toBe(true));
+  act(() => result.current.setContent('first'));
+  let saving!: Promise<void>;
+  act(() => { saving = result.current.handleSave(); });
+  act(() => result.current.setContent('second'));
+  act(() => { void result.current.handleSave(); });
+  act(() => result.current.setContent('original'));
+  act(() => { void result.current.handleSave(); });
+  expect(api.saveFile).toHaveBeenCalledTimes(1);
+  expect(result.current.isDirty).toBe(true);
+  await act(async () => { finish(fileResponse('first')); await saving; });
+  expect(api.saveFile).toHaveBeenCalledTimes(2);
+  expect(api.saveFile).toHaveBeenLastCalledWith('project', 'draft.txt', 'original', 'hash-first');
+  expect(result.current.isDirty).toBe(false);
+  expect(result.current.saveSuccess).toBe(true);
+});
+
+it('does not retry a queued edit over a conflicting external change', async () => {
+  vi.mocked(api.readFile).mockResolvedValue(fileResponse('initial'));
+  let finish!: (response: Response) => void;
+  vi.mocked(api.saveFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const { result } = renderHook(() => useCodeEditorDocument({ file: textFile('draft.txt') }));
+  await waitFor(() => expect(result.current.contentReady).toBe(true));
+  act(() => result.current.setContent('first'));
+  let saving!: Promise<void>;
+  act(() => { saving = result.current.handleSave(); });
+  act(() => result.current.setContent('latest'));
+  act(() => { void result.current.handleSave(); });
+  await act(async () => { finish(Response.json({ error: 'Conflict' }, { status: 409 })); await saving; });
+  expect(api.saveFile).toHaveBeenCalledTimes(1);
+  expect(result.current.content).toBe('latest');
+  expect(result.current.isDirty).toBe(true);
+  expect(result.current.saveError).toBe('Conflict');
 });
