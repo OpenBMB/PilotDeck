@@ -31,6 +31,8 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [saving, setSaving] = useState(false);
+  const pendingSave = useRef<symbol | null>(null);
+  const successTimer = useRef<ReturnType<typeof setTimeout>>();
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isBinary, setIsBinary] = useState(false);
@@ -65,6 +67,18 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     window.addEventListener(REMOTE_FILES_CHANGED, changed);
     return () => { cancelled = true; clearTimeout(timer); window.removeEventListener(REMOTE_FILES_CHANGED, changed); };
   }, [fileProjectName, filePath, file.diffInfo, isBinary]);
+
+  // A preview tab reuses its editor while following links. A write can still
+  // finish on disk, but its response belongs only to the document that sent it.
+  useEffect(() => {
+    setSaving(false);
+    setSaveError(null);
+    setSaveSuccess(false);
+    return () => {
+      pendingSave.current = null;
+      clearTimeout(successTimer.current);
+    };
+  }, [fileProjectName, filePath, file.diffInfo, reloadToken]);
 
   useEffect(() => {
     const previousFilePath = loadedFilePathRef.current;
@@ -144,11 +158,13 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     setReloadToken((token) => token + 1);
   }, []);
 
+  const loaded = loadedDocument?.path === filePath && loadedDocument.projectName === fileProjectName;
   const handleSave = useCallback(async () => {
+    if (isBinary || pendingSave.current) return;
     // Guard against persisting a buffer that was never successfully loaded.
     // Without this, a transient read failure followed by Ctrl+S would write
     // empty/stale content to disk.
-    if (loading) {
+    if (loading || !loaded) {
       setSaveError(t('common:uiText.fileLoading'));
       return;
     }
@@ -157,6 +173,10 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
       return;
     }
 
+    const save = Symbol();
+    pendingSave.current = save;
+    clearTimeout(successTimer.current);
+    setSaveSuccess(false);
     setSaving(true);
     setSaveError(null);
 
@@ -182,19 +202,24 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
       }
 
       const saved = await response.json();
+      if (pendingSave.current !== save) return;
       savedHash.current = saved.hash;
 
       setSavedContent(content);
       setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 2000);
+      successTimer.current = setTimeout(() => setSaveSuccess(false), 2000);
     } catch (error) {
+      if (pendingSave.current !== save) return;
       const message = getErrorMessage(error);
       console.error('Error saving file:', error);
       setSaveError(message);
     } finally {
-      setSaving(false);
+      if (pendingSave.current === save) {
+        pendingSave.current = null;
+        setSaving(false);
+      }
     }
-  }, [content, savedContent, filePath, fileProjectName, loadError, loading, t]);
+  }, [content, savedContent, filePath, fileProjectName, isBinary, loaded, loadError, loading, t]);
 
   const handleDownload = useCallback(() => {
     const blob = new Blob([content], { type: 'text/plain' });
@@ -215,7 +240,7 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     content,
     setContent,
     loading,
-    contentReady: !loading && !loadError && loadedDocument?.path === filePath && loadedDocument.projectName === fileProjectName,
+    contentReady: loaded && !loading && !loadError,
     loadError,
     reload,
     saving,

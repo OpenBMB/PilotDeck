@@ -208,3 +208,17 @@ describe('useEditorSidebar file tabs', () => {
     expect(result.current.activeFilePath).toBeNull();
   });
 });
+
+it('preserves a dirty preview if its parent or an unrelated file is deleted', () => {
+  const { result } = renderHook(() => useEditorSidebar({ selectedProject: project, isMobile: false }));
+  act(() => result.current.handleFileOpen('README.md'));
+  act(() => result.current.handlePreviewFileOpen('guide.md'));
+  const id = result.current.activeEditorTabId!;
+  act(() => result.current.handleTabDirtyChange(id, true));
+  act(() => result.current.handleFileDelete('other.md'));
+  expect(result.current.editorTabs[0].dirty).toBe(true);
+  act(() => result.current.handleFileDelete('README.md'));
+  expect(result.current.editorTabs).toMatchObject([{ id, dirty: true, fileStack: [{ path: 'guide.md' }] }]);
+  expect(result.current.activeFilePath).toBe('guide.md');
+  expect(result.current.canGoBack).toBe(false);
+});

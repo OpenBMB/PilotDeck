@@ -36,3 +36,52 @@ it('refreshes a clean file after a remote change and preserves edits made during
   await act(async () => finish({ ok: true, json: async () => ({ content: 'new remote value', hash: 'three' }) } as Response));
   expect(result.current.content).toBe('unsaved draft'); expect(result.current.isDirty).toBe(true);
 });
+
+const textFile = (path: string) => ({ name: path, path, projectName: 'project' });
+const fileResponse = (content: string) => Response.json({ content, hash: 'hash-' + content });
+
+it('ignores the save shortcut while showing a binary preview', async () => {
+  const { result } = renderHook(() => useCodeEditorDocument({ file: textFile('photo.png') }));
+  await waitFor(() => expect(result.current.isBinary).toBe(true));
+  await act(() => result.current.handleSave());
+  expect(api.saveFile).not.toHaveBeenCalled();
+});
+
+it('does not submit overlapping writes, and keeps edits typed during a save dirty', async () => {
+  vi.mocked(api.readFile).mockResolvedValue(fileResponse('original'));
+  let finish!: (response: Response) => void;
+  vi.mocked(api.saveFile).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const { result } = renderHook(() => useCodeEditorDocument({ file: textFile('draft.txt') }));
+  await waitFor(() => expect(result.current.contentReady).toBe(true));
+  act(() => result.current.setContent('first'));
+  let saving!: Promise<void>;
+  act(() => { saving = result.current.handleSave(); void result.current.handleSave(); });
+  expect(api.saveFile).toHaveBeenCalledTimes(1);
+  act(() => result.current.setContent('second'));
+  await act(async () => { finish(fileResponse('first')); await saving; });
+  expect(result.current.isDirty).toBe(true);
+  vi.mocked(api.saveFile).mockResolvedValue(fileResponse('second'));
+  await act(() => result.current.handleSave());
+  expect(api.saveFile).toHaveBeenLastCalledWith('project', 'draft.txt', 'second', 'hash-first');
+  expect(result.current.isDirty).toBe(false);
+});
+
+it('isolates save status, saved content and conflict hashes across preview navigation', async () => {
+  vi.mocked(api.readFile).mockImplementation(async (_, path) => fileResponse(path));
+  let finish!: (response: Response) => void;
+  vi.mocked(api.saveFile).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const { result, rerender } = renderHook((path: string) => useCodeEditorDocument({ file: textFile(path) }), { initialProps: 'one.txt' });
+  await waitFor(() => expect(result.current.contentReady).toBe(true));
+  let saving!: Promise<void>;
+  act(() => { saving = result.current.handleSave(); });
+  rerender('two.txt');
+  await waitFor(() => expect(result.current.contentReady).toBe(true));
+  await act(async () => { finish(fileResponse('one.txt')); await saving; });
+  expect(result.current.content).toBe('two.txt');
+  expect(result.current.isDirty).toBe(false);
+  expect(result.current.saveSuccess).toBe(false);
+  act(() => result.current.setContent('draft'));
+  vi.mocked(api.saveFile).mockResolvedValue(fileResponse('draft'));
+  await act(() => result.current.handleSave());
+  expect(api.saveFile).toHaveBeenLastCalledWith('project', 'two.txt', 'draft', 'hash-two.txt');
+});

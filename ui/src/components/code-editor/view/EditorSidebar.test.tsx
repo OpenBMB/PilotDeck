@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { createRef, type ReactNode } from 'react';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, render, waitFor, screen, fireEvent } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CodeEditorTab } from '../types/types';
+import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import EditorSidebar from './EditorSidebar';
 
 vi.mock('../../../contexts/ThemeContext', () => ({ useTheme: () => ({ isDarkMode: false }) }));
 
 const mocks = vi.hoisted(() => ({
   codeEditorProps: [] as Array<{
+    onGoBack?: () => void;
     isSidebar?: boolean;
     compactHeader?: boolean;
     headerPrefix?: ReactNode;
@@ -17,12 +19,13 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./CodeEditor', () => ({
   default: (props: {
+    onGoBack?: () => void;
     isSidebar?: boolean;
     compactHeader?: boolean;
     headerPrefix?: ReactNode;
   }) => {
     mocks.codeEditorProps.push(props);
-    return <div data-testid="code-editor">{props.headerPrefix}</div>;
+    return <div data-testid="code-editor">{props.headerPrefix}<button onClick={props.onGoBack}>Back</button></div>;
   },
 }));
 
@@ -41,10 +44,11 @@ const editorTabs: CodeEditorTab[] = [{
   dirty: false,
 }];
 
-function renderSidebar(workspaceMode: boolean) {
+function renderSidebar(workspaceMode: boolean, tabs = editorTabs, onGoBack = vi.fn()) {
   return render(
-    <EditorSidebar
-      editorTabs={editorTabs}
+    <ConfirmProvider><EditorSidebar
+      onGoBack={onGoBack}
+      editorTabs={tabs}
       activeEditorTabId="editor-tab-0"
       isMobile
       editorExpanded={false}
@@ -58,7 +62,7 @@ function renderSidebar(workspaceMode: boolean) {
       onTabDirtyChange={vi.fn()}
       onToggleEditorExpand={vi.fn()}
       workspaceMode={workspaceMode}
-    />,
+    /></ConfirmProvider>,
   );
 }
 
@@ -85,4 +89,20 @@ describe('EditorSidebar workspace embedding', () => {
     expect(mocks.codeEditorProps.at(-1)?.compactHeader).toBe(false);
     expect(mocks.codeEditorProps.at(-1)?.headerPrefix).toBeTruthy();
   });
+});
+
+it('requires confirmation before leaving a modified file via preview history', async () => {
+  const onGoBack = vi.fn();
+  const files = ['README.md', 'guide.md'].map(path => ({ name: path, path, projectName: 'project' }));
+  renderSidebar(true, [{ id: 'editor-tab-0', fileStack: files, dirty: true }], onGoBack);
+  const back = await screen.findByText('Back');
+  fireEvent.click(back);
+  expect(onGoBack).not.toHaveBeenCalled();
+  const dialog = await screen.findByRole('dialog');
+  fireEvent.keyDown(dialog, { key: 'Escape' });
+  expect(onGoBack).not.toHaveBeenCalled();
+  fireEvent.click(back);
+  const confirm = await screen.findByRole('dialog');
+  fireEvent.click(confirm.querySelector('footer button:last-child')!);
+  await waitFor(() => expect(onGoBack).toHaveBeenCalledTimes(1));
 });

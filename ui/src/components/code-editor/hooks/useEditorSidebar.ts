@@ -194,9 +194,11 @@ export const useEditorSidebar = ({
     [selectedProject?.name, workspaceRoot],
   );
 
-  const handleFileGoBack = useCallback(() => {
+  const handleFileGoBack = useCallback((expectedTab?: CodeEditorTab) => {
     setTabsState((previous) => {
       if (!previous.activeTabId) return previous;
+      // A discard dialog may have been open while the active document changed.
+      if (expectedTab && previous.tabs.find(tab => tab.id === previous.activeTabId) !== expectedTab) return previous;
       return {
         ...previous,
         tabs: previous.tabs.map((tab) => (
@@ -301,11 +303,6 @@ export const useEditorSidebar = ({
     const normalizedDeletedPath = canonicalizeWorkspaceFilePath(deletedPath, workspaceRoot);
     setTabsState((previous) => {
       const tabs = previous.tabs.flatMap((tab) => {
-        const rootFile = tab.fileStack[0];
-        if (
-          !rootFile
-          || isWorkspacePathAtOrBelow(rootFile.path, normalizedDeletedPath, workspaceRoot)
-        ) return [];
         const fileStack = tab.fileStack.filter(
           (file) => !isWorkspacePathAtOrBelow(
             file.path,
@@ -313,7 +310,9 @@ export const useEditorSidebar = ({
             workspaceRoot,
           ),
         );
-        return [{ ...tab, fileStack, dirty: false }];
+        if (!fileStack.length) return [];
+        if (fileStack.length === tab.fileStack.length) return [tab];
+        return [{ ...tab, fileStack, dirty: tab.dirty && fileStack.at(-1) === currentFile(tab) }];
       });
 
       const activeStillExists = tabs.some((tab) => tab.id === previous.activeTabId);

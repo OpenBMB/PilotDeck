@@ -35,7 +35,7 @@ type EditorSidebarProps = {
   onTabDirtyChange: (tabId: string, dirty: boolean) => void;
   onToggleEditorExpand: () => void;
   onPreviewFileOpen?: (filePath: string) => void;
-  onGoBack?: () => void;
+  onGoBack?: (expectedTab: CodeEditorTab) => void;
   projectPath?: string;
   fillSpace?: boolean;
   workspaceMode?: boolean;
@@ -124,13 +124,21 @@ export default function EditorSidebar({
     return null;
   }
 
+  const confirmDiscard = (tab: CodeEditorTab) => confirm({
+    message: t('tabs.unsavedConfirm', { fileName: tab.fileStack.at(-1)?.name }),
+    destructive: true,
+    confirmLabel: t('common:confirmDialog.discard'),
+  });
+
+  const requestGoBack = async (tab: CodeEditorTab) => {
+    if (tab.dirty && !await confirmDiscard(tab)) return;
+    onGoBack?.(tab);
+  };
+
   const requestCloseTab = async (tabId: string) => {
     const tab = editorTabs.find((candidate) => candidate.id === tabId);
-    const file = tab?.fileStack.at(-1);
-    if (!tab || !file) return;
-    if (tab.dirty && !await confirm({ message: t('tabs.unsavedConfirm', { fileName: file.name }), destructive: true, confirmLabel: t('common:confirmDialog.discard') })) {
-      return;
-    }
+    if (!tab || !tab.fileStack.length) return;
+    if (tab.dirty && !await confirmDiscard(tab)) return;
     if (editorTabs.length === 1) {
       setPoppedOut(false);
     }
@@ -144,10 +152,7 @@ export default function EditorSidebar({
 
     const dirtyTabs = tabsToClose.filter((tab) => tab.dirty);
     if (dirtyTabs.length === 1) {
-      const fileName = dirtyTabs[0].fileStack.at(-1)?.name;
-      if (fileName && !await confirm({ message: t('tabs.unsavedConfirm', { fileName }), destructive: true, confirmLabel: t('common:confirmDialog.discard') })) {
-        return;
-      }
+      if (!await confirmDiscard(dirtyTabs[0])) return;
     } else if (
       dirtyTabs.length > 1
       && !await confirm({ message: t('tabs.unsavedBatchConfirm', { count: dirtyTabs.length }), destructive: true, confirmLabel: t('common:confirmDialog.discard') })
@@ -205,7 +210,7 @@ export default function EditorSidebar({
             onPreviewFileOpen={onPreviewFileOpen}
             canGoBack={canGoBack}
             parentFileName={parentFile?.name ?? null}
-            onGoBack={active ? onGoBack : undefined}
+            onGoBack={active && onGoBack ? () => requestGoBack(tab) : undefined}
             onClose={() => requestCloseTab(tab.id)}
             isSidebar={workspaceMode || (!isMobile && !poppedOut)}
             isExpanded={editorExpanded}
