@@ -491,6 +491,10 @@ try {
   const draft = page.locator('textarea:visible').first();
   await draft.fill('Unsent draft');
   const draftUrl = page.url();
+  // Weston can cover the whole companion when typing in the main window.
+  // Exercise the tray-hidden flow so Pico gets frames for real pointer input.
+  await app.evaluate(() => global.chromeTest.hideMain());
+  await expect.poll(() => app.evaluate(() => global.chromeTest.mainVisible())).toBe(false);
   const result = (sessionId, attentionId) => chatSocket.send(JSON.stringify({
     type: 'session-activity', activity: { sessionId, processing: false, attentionId },
   }));
@@ -561,6 +565,7 @@ try {
   await expect(draft).toHaveValue('Unsent draft');
   await pico.locator('#activity').click();
   await pico.locator('#list button', { hasText: 'Native title review' }).click();
+  await expect.poll(() => app.evaluate(() => global.chromeTest.mainVisible())).toBe(true);
   await expect.poll(() => page.url()).toContain('chrome-review');
   await page.evaluate(() => window.pilotdeckDesktop.companionEnabled(false));
   await expect.poll(() => companionSubscribed).toBe(false);

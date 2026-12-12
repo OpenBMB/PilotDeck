@@ -85,6 +85,7 @@ ipcMain.handle('pilotdeck:show-menu', (_e, request) => {
 ipcMain.handle('pilotdeck:chrome-close-menu', () => captionMenu?.close());
 nativeTheme.on('updated', publish);
 global.chromeTest = { loaded: () => loaded, state: () => state, checks: () => checks, menuRequests: () => menuRequests,
+  hideMain: () => window.hide(), mainVisible: () => window.isVisible(),
   refreshMenu: refresh, openedDirectories: () => openedDirectories,
   about: () => ({ dialogs: aboutDialogs, copiedVersion, openedWebsite }) };
 app.whenReady().then(async () => {
