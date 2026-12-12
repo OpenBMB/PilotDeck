@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import type { Readable } from 'node:stream';
 import { classifyRuntimeError, redactDiagnostic } from '@pilotdeck/config';
 
 const MAX_STDERR_CHARS = 16_384;
@@ -25,29 +26,82 @@ export function runtimeReportArguments(): string[] {
   ];
 }
 
+// A pipe boundary can split both a UTF-8 character and the prefix used for
+// redaction. Frame each pipe independently before logging or clipping text.
+class RuntimeLines {
+  private readonly decoder = new StringDecoder('utf8');
+  private dropping = false;
+  private pending = '';
+
+  constructor(private readonly line: (text: string) => void) {}
+
+  attach(stream: Readable | null): void {
+    if (!stream) return;
+    const finish = () => {
+      stream.off('end', finish);
+      stream.off('close', finish);
+      this.consume(this.decoder.end() + '\n');
+    };
+    stream.on('data', (chunk: Buffer) => this.write(chunk));
+    stream.once('end', finish);
+    stream.once('close', finish);
+  }
+
+  write(chunk: Buffer): void { this.consume(this.decoder.write(chunk)); }
+  partial(): string { return this.pending; }
+
+  private consume(text: string): void {
+    let start = 0;
+    while (start < text.length) {
+      const end = text.indexOf('\n', start);
+      if (!this.dropping) {
+        this.pending += text.slice(start, end < 0 ? undefined : end);
+        if (this.pending.length > MAX_REPORT_CHARS) {
+          // Do not log a suffix after discarding its redaction context.
+          this.pending = '';
+          this.dropping = true;
+          this.line('[oversized runtime line omitted]');
+        }
+      }
+      if (end < 0) break;
+      if (!this.dropping) this.line(this.pending.replace(/\r$/, ''));
+      this.pending = '';
+      this.dropping = false;
+      start = end + 1;
+    }
+  }
+}
+
 export class RuntimeProcessDiagnostics {
   readonly id = randomUUID();
-  private readonly decoder = new StringDecoder('utf8');
+  private readonly stderrLines = new RuntimeLines(line => this.recordStderr(line));
   private stderr = '';
   private fatalLine = '';
-  private partialLine = '';
   private reportPath = '';
   private reportError = '';
   private phase: 'startup' | 'running' = 'startup';
 
-  constructor(private readonly name: string, private readonly logPath: string) {}
+  constructor(private readonly name: string, private readonly logPath: string,
+    private readonly log: (text: string) => void = () => {}) {}
+
+  attach(stdout: Readable | null, stderr: Readable | null): void {
+    new RuntimeLines(line => { if (line.trim()) this.log(line); }).attach(stdout);
+    this.stderrLines.attach(stderr);
+  }
 
   captureStderr(chunk: Buffer): void {
-    const lines = (this.partialLine + this.decoder.write(chunk)).split('\n');
-    this.partialLine = lines.pop() ?? '';
-    if (this.partialLine.length > MAX_REPORT_CHARS) {
-      this.partialLine = this.partialLine.slice(-MAX_STDERR_CHARS);
-    }
-    const ordinary = lines.filter(line => !this.saveReport(line));
-    const text = this.stderr + ordinary.map(line => `${line}\n`).join('');
-    const fatal = text.match(/(?:FATAL ERROR:|Assertion failed:|Check failed:|# Fatal error in )[^\r\n]*/i)?.[0];
+    this.stderrLines.write(chunk);
+  }
+
+  private recordStderr(line: string): void {
+    if (line.trim()) this.log(line);
+    if (this.saveReport(line)) return;
+    const safe = redactDiagnostic(line);
+    const fatal = safe.match(/(?:FATAL ERROR:|Assertion failed:|Check failed:|# Fatal error in )[^\r\n]*/i)?.[0];
     this.fatalLine = fatal?.slice(0, 1_000) ?? this.fatalLine;
-    this.stderr = text.slice(-MAX_STDERR_CHARS);
+    // Amortize tail trimming across short stack frames and progress messages.
+    this.stderr += safe + '\n';
+    if (this.stderr.length > MAX_STDERR_CHARS * 2) this.stderr = this.stderr.slice(-MAX_STDERR_CHARS);
   }
 
   private saveReport(line: string): boolean {
@@ -80,13 +134,13 @@ export class RuntimeProcessDiagnostics {
   }
 
   failure(detail: string): string {
-    const stderr = this.stderr + this.partialLine;
+    const stderr = this.stderr.slice(-MAX_STDERR_CHARS) + redactDiagnostic(this.stderrLines.partial());
     const evidence = `${this.fatalLine}\n${stderr}`;
     // Exit 134 alone does not distinguish OOM from aborts/assertions, notably
     // on Windows. Classify only when the child actually reported the cause.
-    const oom = /FATAL ERROR:[^\r\n]*(?:heap out of memory|process out of memory)/i.test(evidence);
-    const assertion = /Assertion failed:|Check failed:|# Fatal error in /i.test(evidence);
     const diagnosticCode = classifyRuntimeError(new Error(detail), evidence);
+    const oom = diagnosticCode === 'PD_RUNTIME_OUT_OF_MEMORY';
+    const assertion = diagnosticCode === 'PD_RUNTIME_NATIVE_FAILURE';
     const category = oom ? 'OUT_OF_MEMORY' : assertion ? 'NATIVE_FAILURE' : 'PROCESS_FAILED';
     const cause = oom ? 'Node.js ran out of memory.'
       : assertion ? 'The runtime reported a native fatal error or assertion.' : '';

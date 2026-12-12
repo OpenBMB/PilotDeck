@@ -110,6 +110,7 @@ class RuntimeManager {
   private serverProcess: ChildProcess | null = null;
   private gatewayProcess: ChildProcess | null = null;
   private gatewayStartPromise: Promise<void> | null = null;
+  private gatewayStartAbort: AbortController | null = null;
   private gatewayStopPromise: Promise<void> | null = null;
   private commonEnv: NodeJS.ProcessEnv | null = null;
   private pilotHome: string | null = null;
@@ -397,16 +398,12 @@ class RuntimeManager {
       windowsHide: process.platform === "win32",
     }, this.nodeBinary);
     this.processes.push({ name, child });
-    const diagnostics = new RuntimeProcessDiagnostics(name, this.logPath);
+    const diagnostics = new RuntimeProcessDiagnostics(name, this.logPath, line => this.log(`[${name}] ${line}`));
     this.processDiagnostics.set(child, diagnostics);
     this.log(`[${name}] spawn ${bin} ${args.join(" ")}`);
     this.log(`[${name}] diagnostic=${diagnostics.id}`);
 
-    child.stdout?.on("data", (chunk: Buffer) => this.logChunk(name, chunk));
-    child.stderr?.on("data", (chunk: Buffer) => {
-      diagnostics.captureStderr(chunk);
-      this.logChunk(name, chunk);
-    });
+    diagnostics.attach(child.stdout, child.stderr);
     child.on("managed-exit", (code, signal, startupError) => {
       // Retain the group record until stop() confirms all descendants exited.
       this.log(`[${name}] exited code=${code ?? "null"} signal=${signal ?? "null"}`);
@@ -440,6 +437,7 @@ class RuntimeManager {
 
   private handleServerMessage(message: unknown): void {
     if (!message || typeof message !== "object" || !("type" in message)) return;
+    if (this.stopping && message.type !== 'pilotdeck:computer-use-request') return;
     const runtimeMessage = message as {
       type?: string;
       configuration?: ModelConfigurationState;
@@ -496,22 +494,23 @@ class RuntimeManager {
       return this.gatewayStopPromise.then(() => this.startGateway());
     }
     if (this.gatewayProcess && this.gatewayProcess.exitCode === null) return Promise.resolve();
-    if (this.gatewayStartPromise) return this.gatewayStartPromise;
-
-    this.gatewayStartPromise = this.launchGateway().finally(() => {
+    if (this.gatewayStartPromise) {
+      // Only an explicit start following cancellation should queue a replacement.
+      // A Web startup failure also stops the Gateway and must not restart it.
+      return this.gatewayStartAbort?.signal.aborted
+        ? this.gatewayStartPromise.then(() => this.startGateway())
+        : this.gatewayStartPromise;
+    }
+    this.gatewayStartAbort = new AbortController();
+    const signal = AbortSignal.any([this.startupAbort.signal, this.gatewayStartAbort.signal]);
+    this.gatewayStartPromise = this.launchGateway(signal).finally(() => {
       this.gatewayStartPromise = null;
-      if (
-        this.configurationState?.state === "ready"
-        && this.gatewayState.state === "stopped"
-        && !this.gatewayProcess
-      ) {
-        void this.startGateway().catch(error => this.reportGatewayError(error));
-      }
+      this.gatewayStartAbort = null;
     });
     return this.gatewayStartPromise;
   }
 
-  private async launchGateway(): Promise<void> {
+  private async launchGateway(signal: AbortSignal): Promise<void> {
     if (!this.commonEnv || !this.pilotHome || !this.gatewayPort) return;
     this.setGatewayState({ state: "starting" });
     publishRuntimeStatus({
@@ -528,7 +527,7 @@ class RuntimeManager {
         this.expectedExits.add(proc.child);
         await this.stopManagedProcess(proc.child);
       }
-      if (this.stopping || this.configurationState?.state !== "ready") return;
+      if (signal.aborted || this.configurationState?.state !== "ready") return;
       gateway = this.spawnRuntime(
         "gateway",
         this.gatewayCommand(),
@@ -543,9 +542,9 @@ class RuntimeManager {
         "127.0.0.1",
         90_000,
         this.logPath,
-        { signal: this.startupAbort.signal },
+        { signal },
       );
-      if (this.stopping || this.gatewayProcess !== gateway) return;
+      if (signal.aborted || this.gatewayProcess !== gateway) return;
       this.processDiagnostics.get(gateway)?.markReady();
       this.setGatewayState({ state: "ready" });
       publishRuntimeStatus({
@@ -554,7 +553,7 @@ class RuntimeManager {
         logPath: this.logPath,
       });
     } catch (error) {
-      if (this.stopping) return;
+      if (signal.aborted) return;
       if (gateway && this.gatewayProcess !== gateway) return;
       if (gateway && this.gatewayProcess === gateway) {
         this.expectedExits.add(gateway);
@@ -563,7 +562,7 @@ class RuntimeManager {
           this.gatewayProcess = null;
         } catch (stopError) { error = stopError; }
       }
-      if (this.stopping) return;
+      if (signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       const detail = gateway ? this.processDiagnostics.get(gateway)?.failure(message) ?? message : message;
       this.log(`Gateway failed to start: ${detail}`);
@@ -579,6 +578,7 @@ class RuntimeManager {
 
   private async stopGateway(): Promise<void> {
     if (this.gatewayStopPromise) return this.gatewayStopPromise;
+    this.gatewayStartAbort?.abort();
     const gateway = this.gatewayProcess;
     this.gatewayStopPromise = (async () => {
       if (gateway) {
@@ -619,13 +619,6 @@ class RuntimeManager {
     }, (error) => {
       if (error) this.log(`Failed to publish Gateway state: ${error.message}`);
     });
-  }
-
-  private logChunk(name: string, chunk: Buffer): void {
-    const text = chunk.toString("utf8");
-    for (const line of text.split(/\r?\n/)) {
-      if (line.trim()) this.log(`[${name}] ${line}`);
-    }
   }
 
   private log(message: string): void {

@@ -35,7 +35,7 @@ Settings > Advanced shows Git beside Python, including the executing host's sour
 Closing the window keeps background work running when a supported tray is available. Explicit Quit stops owned processes; updater failure must restore a working runtime. Do not terminate unrelated user processes.
 
 Runtime readiness owns its probe sockets, retry timers and process listeners. Success, process failure, cancellation and the startup deadline release them before a replacement attempt begins; failed starts do not leave background polling behind.
-Quit, update installation and runtime replacement cancel pending readiness before awaiting startup settlement. Each runtime coalesces launch and cleanup, prevents late startup stages from launching processes after shutdown, and retains failed cleanup for an explicit retry.
+Quit, update installation and runtime replacement cancel pending readiness before awaiting startup settlement. Gateway retry and configuration changes can cancel Gateway readiness independently while keeping the Web server alive. Each runtime coalesces launch and cleanup, prevents late startup stages from launching processes after shutdown, and retains failed cleanup for an explicit retry.
 
 Caption menus retain each native popup through deferred close completion. `close()` stops hover tracking and returns a promise that resolves after native teardown. Renderer acknowledgements and queued menu switches resume after the native close callback exits; repeated close requests do not cancel that settlement. Native acceptance controls popup closure through renderer IPC and reads main-process debugger state after dismissal.
 
@@ -45,7 +45,7 @@ Notifications follow application preferences and OS policy. Changing accounts or
 
 General uses a registered PilotDeckGeneral workspace (Documents on Windows, home on macOS/Linux). Configuration may select another location; selection and migration must preserve existing files, validate directory identity and reject overlap with installation or state directories. See [configuration and paths](../../src/pilot/README.md).
 
-Runtime logs are managed under userData/logs, or PILOT_HOME/logs for standalone services. The retention setting defaults to seven days. Download runtime logs exports redacted diagnostics; invalid configuration remains available for repair.
+Runtime logs are managed under userData/logs, or PILOT_HOME/logs for standalone services. The retention setting defaults to seven days. Desktop decodes stdout and stderr independently, redacting complete UTF-8 lines before clipping diagnostic excerpts. Lines longer than 1,048,576 UTF-16 code units are replaced with an omission marker to bound memory. Download runtime logs exports redacted diagnostics. Invalid configuration remains available for repair.
 
 ## Preference persistence
 
