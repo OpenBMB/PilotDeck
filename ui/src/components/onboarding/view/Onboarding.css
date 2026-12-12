@@ -163,19 +163,15 @@
 .onboarding-shell .setup-icon {
   width: 44px;
   height: 44px;
-  border-radius: 13px;
   display: grid;
   place-items: center;
-  overflow: hidden;
-  background: transparent;
 }
 
 .onboarding-shell .setup-icon img {
   width: 100%;
   height: 100%;
   display: block;
-  object-fit: cover;
-  transform: scale(1.76);
+  object-fit: contain;
 }
 
 .onboarding-shell .sidebar-kicker {

@@ -4,7 +4,7 @@
 // Bump this token whenever a cached asset's contents change (icons, manifest).
 // The activate handler below purges every cache whose name doesn't match,
 // so existing PWAs pick up the new visuals on the next page load.
-const CACHE_NAME = 'pilotdeck-v2';
+const CACHE_NAME = 'pilotdeck-v3';
 const urlsToCache = [
   '/manifest.json'
 ];
@@ -202,7 +202,7 @@ async function showNotificationOnce(payload, forwardToClients = false) {
   }
   if (!show) return false;
   await self.registration.showNotification(payload.title || 'PilotDeck', {
-    body: payload.body || '', icon: '/logo-256.png', badge: '/logo-128.png', data,
+    body: payload.body || '', icon: '/logo-256.png?v=pico1', badge: '/icons/badge.png?v=pico1', data,
     tag: `${data.scope || ''}:${data.sessionId || 'global'}`, renotify: true, silent,
   });
   return true;
@@ -229,7 +229,7 @@ async function showTaskReminderOnce(payload, forwardToClients) {
   if (!show) return false;
   // A denied permission or failed show must not consume the recovery receipt.
   await self.registration.showNotification(payload.title || 'PilotDeck', {
-    body: payload.body, icon: '/logo-256.png', badge: '/logo-128.png', data,
+    body: payload.body, icon: '/logo-256.png?v=pico1', badge: '/icons/badge.png?v=pico1', data,
     tag: `${data.scope}:task-reminder:${data.reminderId}`, requireInteraction: true, silent,
   });
   await notificationState(state => {

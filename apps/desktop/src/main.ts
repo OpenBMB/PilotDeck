@@ -85,6 +85,11 @@ let desktopTray: ReturnType<typeof createDesktopTray> | null = null;
 let companion: ReturnType<typeof createDesktopCompanion> | undefined;
 
 const APP_ID = "cn.pilotdeck.desktop";
+const APP_ICONS: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "icon-mac.png",
+  win32: "icon.ico",
+  linux: "linux/512x512.png",
+};
 const EXTERNAL_NAVIGATION_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
 const PLAYWRIGHT_BROWSER_DIR = "playwright-browsers";
 const DEFAULT_UPDATE_REPOSITORY = "OpenBMB/PilotDeck";
@@ -679,6 +684,8 @@ async function createOrShowWindow(): Promise<void> {
   }
 
   const icon = resolveAppIcon();
+  // The packaged app gets its Dock icon from the bundle's multi-resolution ICNS.
+  if (process.platform === "darwin" && !app.isPackaged && icon) app.dock?.setIcon(icon);
 
   nativeTheme.themeSource = readAppearance().themeMode;
   desktopMenuState = { ...emptyMenuState };
@@ -951,12 +958,19 @@ function resolveBundledGitPaths(): BundledGitPaths | undefined {
   };
 }
 
-function resolveAppIcon(): string | undefined {
-  const fileName = process.platform === "win32" ? "icon.ico" : "icon.png";
+function resolveAppIcon(fileName = APP_ICONS[process.platform] ?? "icon.png"): string | undefined {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "icons", fileName)
     : path.resolve(__dirname, "..", "resources", "icons", fileName);
   return fs.existsSync(iconPath) ? iconPath : undefined;
+}
+
+function loadTrayImage(fileName: string) {
+  const iconPath = resolveAppIcon(fileName);
+  if (!iconPath) throw new Error(`PilotDeck tray icon is missing: ${fileName}`);
+  const image = nativeImage.createFromPath(iconPath);
+  if (image.isEmpty()) throw new Error(`PilotDeck tray icon is invalid: ${fileName}`);
+  return image;
 }
 
 function resolvePlaywrightBrowsersPath(runtimeRoot: string): string {
@@ -1421,28 +1435,19 @@ if (!ownsInstance) {
           platform: process.platform,
           createTray: () => {
             if (process.platform === "darwin") {
-              const iconPath = app.isPackaged
-                ? path.join(process.resourcesPath, "icons", "trayTemplate.png")
-                : path.resolve(__dirname, "..", "resources", "icons", "trayTemplate.png");
-              const image = nativeImage.createFromPath(iconPath);
-              if (image.isEmpty()) throw new Error("PilotDeck menu bar icon is missing");
+              const image = loadTrayImage("trayTemplate.png");
               image.setTemplateImage(true);
               return new Tray(image);
             }
+            if (process.platform === "linux") return new Tray(loadTrayImage("tray-linux.png"));
             const iconPath = resolveAppIcon();
             if (!iconPath) throw new Error("PilotDeck tray icon is missing");
-            if (process.platform === "linux") {
-              const image = nativeImage.createFromPath(iconPath).resize({ width: 24, height: 24 });
-              if (image.isEmpty()) throw new Error("PilotDeck tray icon is invalid");
-              return new Tray(image);
-            }
             return new Tray(iconPath);
           },
           buildMenu: items => Menu.buildFromTemplate(items),
           ...(process.platform === 'linux' ? { notificationImage: (count: number) => {
-            const base = nativeImage.createFromPath(resolveAppIcon()!).resize({ width: 32, height: 32 });
-            if (!count) return base;
-            const bitmap = base.toBitmap();
+            if (!count) return loadTrayImage("tray-linux.png");
+            const bitmap = loadTrayImage("tray-linux-badge-base.png").toBitmap();
             const badge = nativeImage.createFromBitmap(badgeBitmap(count), { width: 32, height: 32 }).resize({ width: 20, height: 20 }).toBitmap();
             for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
               const source = (y * 20 + x) * 4;

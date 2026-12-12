@@ -54,6 +54,7 @@ if (process.argv.includes('--tray-second-instance')) {
           assert.deepEqual(icon.getSize(), {width: 18, height: 18});
           assert.ok(icon.getScaleFactors().includes(2), 'Retina status icon is packaged');
         }
+        if (process.platform === 'linux') assert.deepEqual(icon.getSize(), {width: 24, height: 24});
         tray = new electron.Tray(icon);
         const setMenu = tray.setContextMenu.bind(tray);
         tray.setContextMenu = value => { menu = value; setMenu(value); };

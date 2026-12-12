@@ -37,7 +37,7 @@ test('backend and Windows path boundaries retain cross-platform regression', () 
 test('image inputs keep Docker verification, including shared desktop appearance sources', () => {
   for (const file of ['Dockerfile', '.dockerignore', 'docker-entrypoint.sh', 'ui/server/runtimeBootstrap.js',
     'ui/scripts/startup.js', 'scripts/prepare-computer-use.mjs', 'packages/config/index.cjs',
-    'apps/desktop/src/appearance.ts', 'apps/desktop/src/interfacePreferences.ts']) {
+    'apps/desktop/src/appearance.ts', 'apps/desktop/src/brand.ts', 'apps/desktop/src/interfacePreferences.ts']) {
     assert.equal(classifyCiChanges([file]).docker, true, file);
   }
   assert.equal(classifyCiChanges(['apps/desktop/src/appearance.ts']).web, true);

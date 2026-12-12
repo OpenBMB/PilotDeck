@@ -27,7 +27,8 @@ async function verify(scenario) {
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'pilotdeck-tray-test', version: '1.0.0', main: 'fixture.cjs' }));
     fs.writeFileSync(path.join(runtime, 'package.json'), '{"type":"module"}');
     fs.copyFileSync(path.join(__dirname, 'fixtures', 'desktop-lifecycle.cjs'), path.join(root, 'fixture.cjs'));
-    for (const name of ['icon.ico', 'icon.png', 'trayTemplate.png', 'trayTemplate@2x.png']) {
+    fs.mkdirSync(path.join(root, 'resources', 'icons', 'linux'));
+    for (const name of ['icon.ico', 'icon.png', 'icon-mac.png', 'tray-linux.png', 'tray-linux-badge-base.png', 'linux/512x512.png', 'trayTemplate.png', 'trayTemplate@2x.png']) {
       fs.copyFileSync(path.join(desktop, 'resources', 'icons', name), path.join(root, 'resources', 'icons', name));
     }
     for (const file of fs.readdirSync(path.join(desktop, 'src')).filter(name => name.endsWith('.ts'))) {

@@ -82,13 +82,18 @@ try {
       });
       await page.routeWebSocket('**/ws**', socket => socket.onMessage(() => {}));
       // Hold the application chunk so we can inspect the pre-React HTML too.
-      let releaseApp;
+      let releaseApp, activeLogo;
       const appGate = new Promise(resolve => { releaseApp = resolve; });
       await page.route(/\/assets\/App-[^/]+\.js$/, async route => { await appGate; await route.continue(); });
       try {
         await page.goto(url, { waitUntil: 'domcontentloaded' });
         await expect(page.locator('#startup')).toBeVisible();
         const expected = dark ? 'rgb(35, 37, 43)' : 'rgb(255, 255, 255)';
+        const headingLogo = page.locator('#startup .pd-startup-brand img:visible');
+        await expect(headingLogo).toHaveCount(1);
+        await expect(headingLogo).toHaveJSProperty('naturalWidth', 844);
+        activeLogo = await headingLogo.getAttribute('src');
+        expect(decodeURIComponent(activeLogo)).toContain(dark ? 'fill="#FFFBEB" fill-rule' : 'fill="#0B2353" fill-rule');
         await expect(page.locator('#startup')).toHaveCSS('background-color', expected);
         if (desktop) expect(await page.locator('#bar').evaluate(bar => bar.getBoundingClientRect().width / bar.parentElement.getBoundingClientRect().width * 100)).toBeGreaterThanOrEqual(96);
         await page.screenshot({ path: path.join(artifacts, `${name}-before-react.png`) });
@@ -109,6 +114,16 @@ try {
       } finally { releaseApp(); }
       await expect(page.getByRole('button', { name: 'Settings', exact: true })).toBeVisible({ timeout: 30000 });
       await expect(page.locator('.pd-startup-screen')).toHaveCount(0);
+      const sidebarLogo = page.locator('.sidebar-brand-row .brand-wordmark img:visible');
+      await expect(sidebarLogo).toHaveCount(1);
+      await expect(sidebarLogo).toHaveJSProperty('naturalWidth', 844);
+      expect(await sidebarLogo.getAttribute('src'), 'startup and sidebar must share the same artwork').toBe(activeLogo);
+      expect(await sidebarLogo.evaluate(img => {
+        const frame = img.parentElement.getBoundingClientRect();
+        const art = img.getBoundingClientRect();
+        return Math.abs(art.left - frame.left) < 1 && Math.abs(art.width - frame.width) < 1 &&
+          Math.abs(art.height - frame.height) < 1 && art.width >= 140;
+      }), 'the full horizontal logo must fit without cropping Pico').toBe(true);
       const samples = await page.evaluate(() => window.startupSamples);
       expect(samples.length).toBeGreaterThan(1);
       for (let i = 0; i < samples.length; i++) {
