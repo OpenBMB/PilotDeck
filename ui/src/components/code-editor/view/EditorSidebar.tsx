@@ -39,6 +39,7 @@ type EditorSidebarProps = {
   projectPath?: string;
   fillSpace?: boolean;
   workspaceMode?: boolean;
+  isVisible?: boolean;
 };
 
 // Keep enough of the Files split visible so the editor cannot cover the chat
@@ -67,6 +68,7 @@ export default function EditorSidebar({
   projectPath,
   fillSpace,
   workspaceMode = false,
+  isVisible = true,
 }: EditorSidebarProps) {
   const { t } = useTranslation('codeEditor');
   const confirm = useConfirm();
@@ -188,8 +190,10 @@ export default function EditorSidebar({
 
   const editors = editorTabs.map((tab) => {
     const file = tab.fileStack.at(-1);
-    if (!file) return null;
-    const active = tab.id === activeEditorTabId;
+    // Keep only dirty buffers while away. Clean files reload from disk on return
+    // and expensive document previews release their resources as before.
+    if (!file || (!isVisible && !tab.dirty)) return null;
+    const active = isVisible && tab.id === activeEditorTabId;
     const canGoBack = tab.fileStack.length > 1;
     const parentFile = canGoBack ? tab.fileStack.at(-2) ?? null : null;
 
@@ -226,7 +230,9 @@ export default function EditorSidebar({
     );
   });
 
-  if (isMobile || poppedOut) {
+  // The workspace uses the same embedded layout on both sides of the mobile
+  // breakpoint so resizing cannot remount editors with unsaved changes.
+  if (!workspaceMode && (isMobile || poppedOut)) {
     return <>{editors}</>;
   }
 

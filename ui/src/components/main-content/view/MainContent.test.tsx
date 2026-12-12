@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   handleFileOpen: vi.fn(),
   onMisroutedFileUrlHandled: vi.fn(),
   getFiles: vi.fn(),
+  readFile: vi.fn(),
   upload: vi.fn(),
   check: vi.fn(),
   subscribe: vi.fn(() => () => {}),
@@ -21,6 +22,7 @@ vi.mock('../../../utils/api', () => ({
   authenticatedFetch: async () => Response.json({ branch: 'main', repositoryRoot: '/workspace', hasCommits: true, entries: [] }),
   api: {
     getFiles: mocks.getFiles,
+    readFile: mocks.readFile,
     uploadLimits: async () => ({ ok: true, json: async () => ({ maxFiles: 500, maxFileBytes: 1024 ** 3, maxTaskBytes: 2 * 1024 ** 3 }) }),
     checkWorkspaceUpload: mocks.check,
     uploadFiles: mocks.upload,
@@ -125,9 +127,16 @@ vi.mock('../../code-editor/hooks/useEditorSidebar', () => ({
   }),
 }));
 
-vi.mock('../../code-editor/view/EditorSidebar', () => ({
-  default: () => <div data-testid="editor-sidebar" />,
-}));
+vi.mock('../../code-editor/view/EditorSidebar', async () => {
+  const { useCodeEditorDocument } = await import('../../code-editor/hooks/useCodeEditorDocument');
+  return {
+    default: function TestEditor({ isVisible = true }: { isVisible?: boolean }) {
+      const doc = useCodeEditorDocument({ file: { name: 'draft.txt', path: 'draft.txt', projectName: 'pilotdeck' } });
+      return <textarea aria-label="File buffer" data-active={isVisible} data-dirty={doc.isDirty}
+        value={doc.content} onChange={event => doc.setContent(event.target.value)} />;
+    },
+  };
+});
 
 vi.mock('../../chat/view/ChatInterface', () => ({
   default: ({ onFileOpen }: { onFileOpen: (filePath: string) => void }) => (
@@ -196,6 +205,7 @@ beforeEach(() => {
   mocks.handleFileOpen.mockReset();
   mocks.onMisroutedFileUrlHandled.mockReset();
   mocks.getFiles.mockReset().mockResolvedValue({ ok: true, json: async () => [] });
+  mocks.readFile.mockReset().mockImplementation(async () => Response.json({ content: 'On disk', hash: 'version-1' }));
   mocks.upload.mockReset();
   mocks.check.mockReset().mockResolvedValue({ ok: true, json: async () => ({ success: true }) });
 });
@@ -396,14 +406,33 @@ describe('MainContent file workspace routing', () => {
     } finally { rect.mockRestore(); }
   });
 
+  it.each([false, true])('keeps the unsaved file buffer across Files → Chat → Files (mobile %s)', async isMobile => {
+    const view = (tab: AppTab) => <MainContent {...propsFor(tab)} isMobile={isMobile} />;
+    const { rerender } = render(view('files'));
+    const editor = await screen.findByDisplayValue('On disk');
+    fireEvent.change(editor, { target: { value: 'Unsaved draft' } });
+    expect(editor.dataset.dirty).toBe('true');
+
+    rerender(view('chat'));
+    expect(screen.queryByRole('textbox', { name: 'File buffer' })).toBeNull();
+    expect(editor.dataset.active).toBe('false');
+
+    rerender(view('files'));
+    const restored = await screen.findByRole('textbox', { name: 'File buffer' });
+    expect(restored).toHaveProperty('value', 'Unsaved draft');
+    expect(restored.dataset.dirty).toBe('true');
+    expect(restored.dataset.active).toBe('true');
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
+  });
+
   it('routes every chat file open into the Files workbench', async () => {
     const setActiveTab = vi.fn();
     const { rerender } = render(<MainContent {...propsFor('files', setActiveTab)} />);
 
-    expect(await screen.findByTestId('editor-sidebar')).not.toBeNull();
+    expect(await screen.findByRole('textbox', { name: 'File buffer' })).not.toBeNull();
 
     rerender(<MainContent {...propsFor('chat', setActiveTab)} />);
-    expect(screen.queryByTestId('editor-sidebar')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'File buffer' })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Open workspace file' }));
     expect(mocks.handleFileOpen).toHaveBeenCalledWith(
@@ -411,7 +440,7 @@ describe('MainContent file workspace routing', () => {
       null,
     );
     expect(setActiveTab).toHaveBeenCalledWith('files');
-    expect(screen.queryByTestId('editor-sidebar')).toBeNull();
+    expect(screen.queryByRole('textbox', { name: 'File buffer' })).toBeNull();
   });
 
   it('routes a file-shaped session URL into Files instead of chat', async () => {

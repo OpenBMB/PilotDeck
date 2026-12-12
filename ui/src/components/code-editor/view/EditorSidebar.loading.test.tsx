@@ -79,3 +79,23 @@ it('keeps inactive editor instances and their unsaved text when switching tabs a
   expect((screen.getByLabelText('Draft second.txt') as HTMLInputElement).value).toBe('unsaved second');
   expect(load.mounts).toEqual(['first.txt', 'second.txt']);
 });
+
+it('retains only unsaved buffers while hidden and preserves drafts across the mobile breakpoint', async () => {
+  load.release();
+  const { default: Sidebar } = await import('./EditorSidebar');
+  const tabs = [{ ...tab('edited'), dirty: true }, tab('clean')];
+  const view = (isMobile: boolean, isVisible: boolean) => (
+    <Sidebar {...props} isMobile={isMobile} isVisible={isVisible} editorTabs={tabs} activeEditorTabId="edited" />
+  );
+  const { rerender } = render(view(false, true));
+  const edited = await screen.findByLabelText('Draft edited.txt');
+  fireEvent.change(edited, { target: { value: 'pending changes' } });
+  rerender(view(true, true));
+  expect(screen.getByLabelText('Draft edited.txt')).toBe(edited);
+  rerender(view(true, false));
+  expect(screen.queryByLabelText('Draft clean.txt')).toBeNull();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  rerender(view(false, true));
+  expect(screen.getByLabelText('Draft edited.txt')).toHaveProperty('value', 'pending changes');
+  expect(load.mounts).toEqual(['edited.txt', 'clean.txt', 'clean.txt']);
+});

@@ -37,7 +37,8 @@ test('production chat defers editors while text drafts and PDF navigation remain
       expect(sawPdf()).toBe(false);
     } else expect(sawCodeMirror(), 'Baseline captures the intentional eager-loading difference').toBe(true);
 
-    await page.locator('.workspace-actions').getByRole('button', { name: 'Files', exact: true }).click();
+    const toggleFiles = page.locator('.workspace-actions').getByRole('button', { name: 'Files', exact: true });
+    await toggleFiles.click();
     await page.getByRole('navigation', { name: 'Workbench panels' }).getByRole('button', { name: 'Files', exact: true }).click();
     await expect(page.getByText('first.ts', { exact: true })).toBeVisible();
     if (expectLazy) {
@@ -83,6 +84,18 @@ test('production chat defers editors while text drafts and PDF navigation remain
     snapshots.pdf = [...requested].sort();
     await page.getByRole('tab', { name: /first.ts/ }).click();
     await expect(page.locator('.cm-content:visible')).toContainText('// unsaved synthetic edit');
+    await toggleFiles.click();
+    await expect(toggleFiles).toHaveAttribute('aria-pressed', 'false');
+    await expect(editor).toHaveCount(0);
+    // A hidden editor must not consume the chat's keyboard shortcuts.
+    const intercepted = await page.evaluate(() => !document.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 's', ctrlKey: true, bubbles: true, cancelable: true,
+    })));
+    expect(intercepted).toBe(false);
+    await toggleFiles.click();
+    await expect(editor).toContainText('// unsaved synthetic edit');
+    await expect(page.getByRole('tab', { name: /first.ts/ }).getByLabel('Modified')).toBeVisible();
+    expect(textFiles.get('first.ts')).toBe(initialText);
     expect(foreignRequests, 'Production renderer must use only this isolated fixture server').toEqual([]);
     expect(errors).toEqual([]);
   } finally {
