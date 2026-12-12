@@ -188,6 +188,12 @@ async function openExplorer() {
   return toggle;
 }
 
+// Opening the first file lazy-loads the real editor and its language modules.
+// Let React commit that import before waiting for document-specific state.
+async function waitForEditorImport() {
+  await act(() => vi.dynamicImportSettled());
+}
+
 async function chooseFiles(container: HTMLElement, files: File[]) {
   const toggle = await openExplorer();
   const input = await waitFor(() => {
@@ -390,6 +396,7 @@ describe('MainContent file workspace routing', () => {
     const { rerender } = render(view('files'));
     if (!isMobile) await openExplorer();
     fireEvent.click(await screen.findByText('draft.txt'));
+    await waitForEditorImport();
     const editor = await screen.findByDisplayValue('On disk');
     expect(mocks.readFile).toHaveBeenCalledWith('pilotdeck', 'draft.txt');
     fireEvent.change(editor, { target: { value: 'Unsaved draft' } });
@@ -431,6 +438,7 @@ describe('MainContent file workspace routing', () => {
     expect(mocks.preview).not.toHaveBeenCalled();
 
     rerender(<MainContent {...propsFor('files', setActiveTab)} />);
+    await waitForEditorImport();
     expect(await screen.findByRole('tab', { name: `${name} — ${name}`, selected: true })).toBeTruthy();
     await waitFor(() => expect(mocks.preview).toHaveBeenCalledWith({
       name, path: name, projectName: 'pilotdeck', diffInfo: null,

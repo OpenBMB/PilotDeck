@@ -92,6 +92,8 @@ it('uses the current task workspace for file previews and handles save shortcuts
     workspaceCwd: '/current/task-worktree', lastRun: { runId: 'old', taskId: 'task-a', sessionKey: 'cron:task-a', startedAt: '2026-01-01', workspaceCwd: '/old/source' } }} /></I18nextProvider>;
   const { rerender } = render(view(true));
   act(() => mocks.chat.mock.lastCall?.[0].onFileOpen('/current/task-worktree/notes.txt'));
+  // Wait for the lazy editor chunk before checking the file read.
+  await act(() => vi.dynamicImportSettled());
   const editor = await screen.findByDisplayValue('Task notes');
   expect(mocks.readFile).toHaveBeenCalledWith('cron-task:task-a', 'notes.txt');
   expect(mocks.chat).toHaveBeenCalledWith(expect.objectContaining({ selectedProject: expect.objectContaining({
