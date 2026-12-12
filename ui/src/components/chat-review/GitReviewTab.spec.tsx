@@ -241,3 +241,19 @@ it('clears a Git diff when an updated status removes the reviewed side', async (
   await screen.findByRole('group', { name: '已暂存' });
   expect(screen.queryByText('Unstaged draft')).toBeNull();
 });
+
+it('keeps a new commit draft typed while the previous commit is pending', async () => {
+  renderRepository([gitEntry('file.txt', { staged: true, unstaged: false })]);
+  const input = await screen.findByLabelText('Git 提交说明');
+  const original = mocks.fetch.getMockImplementation()!;
+  let complete!: (response: Response) => void;
+  mocks.fetch.mockImplementation((url: string, options) => url === '/api/git/operation'
+    ? new Promise(resolve => { complete = resolve; }) : original(url, options));
+  fireEvent.change(input, { target: { value: 'First message' } });
+  fireEvent.click(screen.getByRole('button', { name: '提交' }));
+  expect(operations()[0]).toMatchObject({ operation: 'commit', message: 'First message' });
+  fireEvent.change(input, { target: { value: 'Next draft' } });
+  await act(async () => complete(Response.json({ success: true })));
+  expect(await screen.findByText('本地提交已创建。')).toBeTruthy();
+  expect(input).toHaveProperty('value', 'Next draft');
+});

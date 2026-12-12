@@ -46,7 +46,7 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
   const { project, sessionId, running, readOnly } = binding;
   const [panelOpen, setPanelOpen] = useState(false), [tab, setTab] = useState<ReviewTab>('changes');
   const [checkpointId, setCheckpointId] = useState<string | null>(null), [filePath, setFilePath] = useState<string | null>(null);
-  const [scope, setScope] = useState<'turn' | 'session'>('turn');
+  const [scope, setScopeState] = useState<'turn' | 'session'>('turn');
   const [data, setData] = useState<ReviewData>(EMPTY), [git, setGit] = useState<GitStatus | null>(null);
   const [loading, setLoading] = useState(false), [listError, setListError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -89,12 +89,24 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
     setPlan(null);
     setActionError(null);
   }, []);
+  const setScope = useCallback((next: 'turn' | 'session') => {
+    if (next === scope) return;
+    cancelPreview();
+    setScopeState(next);
+  }, [scope, cancelPreview]);
   const open = useCallback((nextTab: ReviewTab = 'changes', id?: string, relative?: string) => {
+    // Invalidate the old selection synchronously. A turn card may immediately
+    // request a preview for the new selection in the same click handler.
+    if (nextTab !== tab || (id && (id !== checkpointId || scope !== 'turn'))) cancelPreview();
     onOpen(); setTab(nextTab); setPanelOpen(true);
-    if (id) { setCheckpointId(id); setScope('turn'); }
+    if (id) { setCheckpointId(id); setScopeState('turn'); }
     if (relative) setFilePath(relative); else if (id) setFilePath(null);
-  }, [onOpen]);
-  useEffect(() => { if (openGit) open('git'); }, [openGit, open]);
+  }, [onOpen, tab, checkpointId, scope, cancelPreview]);
+  const previousOpenGit = useRef(false);
+  useEffect(() => {
+    if (openGit && !previousOpenGit.current) open('git');
+    previousOpenGit.current = openGit;
+  }, [openGit, open]);
   useEffect(() => {
     if (!openRequest || handledOpenRequest.current === openRequest) return;
     handledOpenRequest.current = openRequest;
@@ -103,7 +115,7 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
   useEffect(() => {
     generation.current++; gitGeneration.current++;
     setLoading(false); setData(EMPTY); setGit(null); setListError(null); cancelPreview();
-    setCheckpointId(null); setFilePath(null); setScope('turn');
+    setCheckpointId(null); setFilePath(null); setScopeState('turn');
   }, [bindingKey, cancelPreview]);
   useEffect(() => { void refresh(); }, [refresh, running]);
   const gitOpen = panelOpen && tab === 'git';
@@ -153,7 +165,7 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
   }, [plan, project, restoring, request, refresh, refreshGit, sessionId, bindingKey, cancelPreview, gitOpen]);
   const value = useMemo<ContextValue>(() => ({ project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, setScope,
     bind, open, close: () => { setPanelOpen(false); cancelPreview(); }, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring }),
-  [project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, bind, open, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring]);
+  [project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, setScope, bind, open, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 

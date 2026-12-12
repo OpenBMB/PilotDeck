@@ -274,3 +274,39 @@ it('clears the last repository draft and ignores its late branch response after 
   expect(screen.queryByText('old-branch')).toBeNull();
   expect((screen.getByLabelText('Git 提交说明') as HTMLTextAreaElement).value).toBe('');
 });
+
+it.each(['checkpoint', 'scope', 'tab'] as const)('ignores a pending restore preview after changing the %s', async target => {
+  setup(changes, plan, [], 500, undefined, [checkpoint, { ...checkpoint, id: 'other', turnId: 'other' }]);
+  const card = await screen.findByTestId('turn-changes-card');
+  const original = mocks.fetch.getMockImplementation()!;
+  let complete!: (response: Response) => void;
+  mocks.fetch.mockImplementation((url, options) => options?.body && JSON.parse(options.body).action === 'preview'
+    ? new Promise(resolve => { complete = resolve; }) : original(url, options));
+  fireEvent.click(within(card).getByText('撤销'));
+  if (target === 'tab') {
+    fireEvent.click(screen.getByRole('button', { name: 'Git' }));
+    await screen.findByTestId('git-review-tab');
+  } else {
+    const select = screen.getByLabelText('审阅范围');
+    const value = target === 'scope' ? 'session' : 'other';
+    fireEvent.change(select, { target: { value } });
+    expect(select).toHaveProperty('value', value);
+  }
+  await act(async () => complete(Response.json(plan)));
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+it.each(['preview', 'undo'])('keeps the pending %s across a background refresh in the same selection', async action => {
+  const operation = { id: 'restore', checkpointId: checkpoint.id, status: 'complete', mode: 'files', applied: ['ready.txt'], skipped: [] };
+  setup(changes, plan, action === 'undo' ? [operation] : []);
+  const card = await screen.findByTestId('turn-changes-card');
+  const original = mocks.fetch.getMockImplementation()!;
+  let complete!: (response: Response) => void;
+  mocks.fetch.mockImplementation((url, options) => options?.body && JSON.parse(options.body).action === action
+    ? new Promise(resolve => { complete = resolve; }) : original(url, options));
+  fireEvent.click(within(card).getByText(action === 'undo' ? '撤销此次恢复' : '撤销'));
+  fireEvent.click(screen.getByLabelText('刷新改动和 Git 状态'));
+  await waitFor(() => expect(mocks.fetch.mock.calls.filter(([, options]) => options?.body && JSON.parse(options.body).action === 'list')).toHaveLength(2));
+  await act(async () => complete(Response.json(plan)));
+  expect(await screen.findByRole('dialog')).toBeTruthy();
+});

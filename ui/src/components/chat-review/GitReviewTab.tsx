@@ -67,7 +67,10 @@ export default function GitReviewTab() {
     try {
       await readJson<{ output?: string }>(await authenticatedFetch('/api/git/operation', { method: 'POST', suppressServerErrorToast: true, body: JSON.stringify({ project: project.name, sessionId: review.sessionId, operation, ...(operation === 'stage' && status?.fileFingerprints ? { expectedFiles: status.fileFingerprints } : {}), ...extra }) }));
       setNotice(operation === 'commit' ? '本地提交已创建。' : operation === 'push' ? '推送完成。' : operation === 'init' ? 'Git 仓库已初始化，请选择文件创建首次提交。' : '操作完成。');
-      if (operation === 'commit') { setMessage(''); setSelected([]); }
+      if (operation === 'commit') {
+        setMessage(current => current === message ? '' : current);
+        setSelected([]);
+      }
       if (operation === 'remote') { setRemoteUrl(''); setRemoteSetupOpen(false); }
       await refresh(); await review.refresh();
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
