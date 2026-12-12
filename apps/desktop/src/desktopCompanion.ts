@@ -143,11 +143,13 @@ export function createDesktopCompanion(host: Host) {
     if (process.platform === 'darwin') pet.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true });
     pet.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     pet.webContents.on('will-navigate', event => event.preventDefault());
-    pet.once('ready-to-show', () => {
-      if (window !== pet) return;
-      if (wayland) pet.show();
-      else pet.showInactive();
-    });
+    // Weston can withhold the first frame until the surface is mapped.
+    // Waiting for ready-to-show there leaves a loaded, invisible companion.
+    if (wayland) {
+      pet.webContents.once('did-finish-load', () => { if (window === pet) pet.show(); });
+    } else {
+      pet.once('ready-to-show', () => { if (window === pet) pet.showInactive(); });
+    }
     pet.on('closed', () => {
       if (window !== pet) return;
       window = null;
