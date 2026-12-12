@@ -129,6 +129,25 @@ app.whenReady().then(async () => {
   const report = { ...activity.tasks[1],
     progress: { phase: 'writing', startedAt: now - 156000, updatedAt: now, checklist: { done: 3, total: 5 } } };
   const checkText = (id, value) => until(() => run(`document.querySelector('${id}').textContent.includes('${value}')`), value);
+  const step = progress => publish({ ...activity, tasks: [{ ...report,
+    progress: { startedAt: now - 24000, updatedAt: now - 3100, ...progress } }] });
+  await step({ phase: 'thinking' });
+  await checkText('#phase', '正在思考');
+  const thinking = await run("document.querySelector('#phase').textContent");
+  await until(() => run("document.querySelector('#phase').textContent !== " + JSON.stringify(thinking)), 'thinking clock');
+  await capture('thinking');
+  await step({ phase: 'thinking', outcome: 'done', durationMs: 4200 });
+  await checkText('#phase', '已思考 4 秒');
+  await step({ phase: 'searching', target: '北京今日天气' });
+  await checkText('#phase', '正在搜索 北京今日天气');
+  await capture('search');
+  await step({ phase: 'searching', outcome: 'done', target: '北京今日天气' });
+  await checkText('#phase', '已搜索 北京今日天气');
+  await step({ phase: 'browsing', target: 'example.com' });
+  await checkText('#phase', '正在读取网页 example.com');
+  await step({ phase: 'browsing', target: 'example.com', outcome: 'failed' });
+  await checkText('#phase', '网页读取失败 example.com');
+  observations.detailedSteps = true;
   await publish({ ...activity, tasks: [{ ...report, progress: { ...report.progress, phase: 'analyzing' } }] });
   await checkText('#phase', '正在分析');
   await publish({ ...activity, tasks: [report] });
@@ -136,6 +155,9 @@ app.whenReady().then(async () => {
   assert.equal(await run("document.querySelector('progress').position"), 0.6);
   await checkText('#signal time', '2:');
   await capture('progress');
+  await publish({ ...activity, tasks: [report, { ...research, status: 'completed', progress: undefined }] });
+  await until(() => visible('b'), 'unread result');
+  assert.equal(await run("document.querySelector('#more').textContent"), '');
   await publish({ ...activity, tasks: [{ ...report, progress: {
     ...report.progress, phase: 'reading', checklist: { done: 4, total: 5 },
   } }] });
@@ -183,6 +205,12 @@ app.whenReady().then(async () => {
   observations.liveProgress = observations.pinRestored = observations.privateMode = true;
   await publish({ ...activity, tasks: [{ ...activity.tasks[1], status: 'completed' }] });
   await until(() => run("document.querySelector('#home').dataset.status === 'completed'"), 'completed');
+  await checkText('#phase', '已完成，点击查看结果');
+  await capture('completed');
+  await wait(5100);
+  assert(!await visible('#signal'));
+  assert(await visible('b'));
+  observations.completedThenIdle = true;
   await click('#mini');
   await until(async () => !await visible('canvas'), 'mini mode');
   // Windows rounds 54 DIP up to 55 at 125% scale.

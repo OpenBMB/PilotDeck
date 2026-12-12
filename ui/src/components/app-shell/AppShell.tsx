@@ -191,6 +191,7 @@ function AppShellContent() {
     (project.sessions ?? []).map(session => [session.id, sessionDisplayTitle(session)]))), [sidebarSharedProps.projects]);
   const companionEnabled = useCompanionEnabled();
   const indicators = useSessionIndicators({
+    companion: Boolean(companionEnabled),
     scope: String(user?.id ?? 'local'),
     viewedSessionId: !isSettingsRoute && shellActiveTab === 'chat' && selectedSession?.id === readySessionId ? readySessionId : null,
     subscribe, sendMessage, isConnected,

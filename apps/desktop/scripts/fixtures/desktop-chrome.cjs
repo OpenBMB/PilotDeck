@@ -61,6 +61,7 @@ ipcMain.handle('pilotdeck:menu-state', (_e, value) => {
   refresh();
 });
 ipcMain.handle('pilotdeck:get-runtime-info', () => null);
+ipcMain.handle('pilotdeck:notification-scope', () => null);
 ipcMain.handle('pilotdeck:notification-status', () => ({ supported: false, permission: 'unknown',
   preferences: { enabled: false, sound: false, badge: false, preview: false } }));
 // Record native folder requests without launching the user's file manager.

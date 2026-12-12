@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Project } from '../../types/app';
 import { createSessionIndicatorStore } from '../app-shell/useSessionIndicators';
 import DesktopCompanion from './DesktopCompanion';
 import { companionTasks } from './useCompanionEnabled';
 
-const { sendMessage } = vi.hoisted(() => ({ sendMessage: vi.fn(() => true) }));
-vi.mock('../../contexts/WebSocketContext', () => ({ useWebSocket: () => ({ isConnected: true, sendMessage }) }));
+const { sendMessage, ws } = vi.hoisted(() => ({ sendMessage: vi.fn(() => true), ws: { url: 'ws://localhost/ws' } }));
+vi.mock('../../contexts/WebSocketContext', () => ({ useWebSocket: () => ({ isConnected: true, sendMessage, ws }) }));
 vi.mock('../chat/hooks/useChatModelSelection', () => ({
   useChatModelSelection: () => ({ isModelSelectionReady: true, modelSelection: { mode: 'auto' } }),
 }));
@@ -15,7 +15,41 @@ vi.mock('../chat/hooks/useChatPermissionMode', () => ({
   useChatPermissionMode: () => ({ isPermissionModeReady: true, permissionMode: 'default' }),
 }));
 
-afterEach(() => { cleanup(); delete window.pilotdeckDesktop; vi.clearAllMocks(); });
+afterEach(() => { cleanup(); delete window.pilotdeckDesktop; vi.clearAllMocks(); vi.unstubAllGlobals(); });
+
+it.each(['7', '8'])('uses the authenticated snapshot for local previews and rejects a mismatched observer (%s)', async observed => {
+  const outgoing: string[] = [];
+  let receive: (frame: object) => void;
+  const closed = vi.fn();
+  vi.stubGlobal('WebSocket', class {
+    onmessage!: (event: { data: string }) => void;
+    send(text: string) { outgoing.push(JSON.parse(text).type); }
+    close = closed;
+    constructor() { receive = frame => this.onmessage({ data: JSON.stringify(frame) }); }
+  });
+  const publish = vi.fn(async (_activity: any) => {});
+  window.pilotdeckDesktop = { publishCompanion: publish } as unknown as Window['pilotdeckDesktop'];
+  const store = createSessionIndicatorStore('local', undefined);
+  const activity = { sessionId: 'a', runId: 'r1', processing: true };
+  store.receive({ type: 'session-activity-snapshot', scope: '7', activities: [activity] });
+  const indicators = { ...store.getSnapshot(), unreadRun: store.unreadRun, progressStore: store.progressStore };
+  const { unmount } = render(<DesktopCompanion scope="local" names={{}} projects={[]} indicators={indicators} />);
+  act(() => {
+    receive({ type: 'session-activity-snapshot', scope: observed, activities: [activity] });
+    receive({ ...activity, kind: 'tool_use', toolName: 'web_search', toolInput: { query: '北京天气' } });
+    receive({ ...activity, runId: 'stale', kind: 'tool_use', toolName: 'Bash' });
+  });
+  const task = publish.mock.calls.at(-1)?.[0].tasks[0];
+  if (observed === '7') {
+    expect(outgoing).toEqual(['watch-session']);
+    expect(task.progress).toMatchObject({ phase: 'searching', target: '北京天气' });
+  } else {
+    expect(outgoing).toHaveLength(0);
+    expect(task.progress).toBeUndefined();
+  }
+  unmount();
+  expect(closed).toHaveBeenCalled();
+});
 
 it('prioritizes live decisions, deduplicates waiting/unread/processing and drops resolved prompts', () => {
   const store = createSessionIndicatorStore('test', undefined);

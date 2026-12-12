@@ -706,8 +706,6 @@ async function createOrShowWindow(): Promise<void> {
   const recoveryWindow = mainWindow;
   notifications.foreground(); // Clear stale OS badges when creating the main window.
   recoveryWindow.on('focus', () => notifications.foreground());
-  recoveryWindow.on('focus', () => companion?.publish());
-  recoveryWindow.on('blur', () => companion?.publish());
   const acknowledgeRestore = () => setImmediate(() => {
     // Window managers can deliver restoration and focus in different orders.
     // Confirm native foreground state after restore/show as well.
@@ -1383,7 +1381,7 @@ const lifecycle = createDesktopLifecycle({
     // Hide the window explicitly: app.hide() on macOS leaves its isVisible()
     // state unchanged. Also hide the app to cover a native full-screen Space.
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
-    if (process.platform === "darwin") app.hide();
+    if (process.platform === "darwin" && !companion?.enabled()) app.hide();
   },
   isChinese: () => readAppearance().language === "zh-CN",
   showDialog: (owner, options) => dialog.showMessageBox(owner, options),

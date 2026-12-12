@@ -14,9 +14,11 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
   // Progress has separate subscribers so a tool transition doesn't redraw
   // the entire workspace. Only read markers belong in persistent storage.
   let progress = new Map<string, CompanionProgress>();
+  let legacyScope: string | undefined;
   const progressListeners = new Set<() => void>();
   const progressStore = {
     getSnapshot: () => progress,
+    legacyScope: () => legacyScope,
     subscribe(listener: () => void) {
       progressListeners.add(listener);
       return () => { progressListeners.delete(listener); };
@@ -55,6 +57,9 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
     const fullSnapshot = message?.type === 'session-activity-snapshot';
     const activities: Activity[] = fullSnapshot ? message.activities : ['session-activity', 'session-attention'].includes(message?.type) ? [message.activity] : [];
     if (!Array.isArray(activities)) return;
+    if (fullSnapshot) {
+      legacyScope = message.companionProgress !== true && typeof message.scope === 'string' ? message.scope : undefined;
+    }
     let changed = fullSnapshot && (processing.size > 0 || waiting.size > 0);
     let recordsChanged = false;
     let nextProgress = fullSnapshot ? new Map<string, CompanionProgress>() : progress;
@@ -99,7 +104,8 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
   }};
 }
 
-export function useSessionIndicators({scope, viewedSessionId, subscribe, sendMessage, isConnected, sessionNames}: {
+export function useSessionIndicators({scope, viewedSessionId, subscribe, sendMessage, isConnected, sessionNames, companion}: {
+  companion?: boolean;
   scope: string;
   viewedSessionId: string | null;
   subscribe: (handler: (message: any) => void) => () => void;
@@ -127,8 +133,8 @@ export function useSessionIndicators({scope, viewedSessionId, subscribe, sendMes
     pendingView.current = id && runId ? {id, runId} : null;
   }, [store, acknowledge]);
   useEffect(() => {
-    if (isConnected) sendMessage({type: 'get-session-activity'});
-  }, [isConnected, sendMessage, store]);
+    if (isConnected) sendMessage({type: 'get-session-activity', ...(companion ? { companion: true } : {})});
+  }, [isConnected, sendMessage, store, companion]);
   useEffect(() => {
     const pending = pendingView.current;
     if (pending && pending.id === viewedSessionId) {

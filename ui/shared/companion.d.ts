@@ -1,7 +1,11 @@
-/** A projection of session indicators. Never include transcripts or tool arguments. */
+/** A projection of session indicators. Only short, sanitized display labels may cross IPC. */
 export type CompanionProgress = {
   phase: 'starting' | 'analyzing' | 'searching' | 'browsing' | 'reading' | 'finding' | 'editing' | 'writing'
-    | 'executing' | 'planning' | 'delegating' | 'compacting' | 'retrying' | 'image' | 'video' | 'tool';
+    | 'executing' | 'planning' | 'delegating' | 'compacting' | 'retrying' | 'image' | 'video' | 'tool'
+    | 'thinking' | 'replying' | 'skill' | 'opening' | 'interacting';
+  target?: string;
+  outcome?: 'done' | 'failed';
+  durationMs?: number;
   startedAt: number;
   updatedAt: number;
   checklist?: { done: number; total: number };

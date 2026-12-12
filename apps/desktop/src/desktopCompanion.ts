@@ -32,6 +32,8 @@ export function createDesktopCompanion(host: Host) {
   let pin: string | undefined;
   let alert: string | undefined;
   let alertTimer: NodeJS.Timeout | undefined;
+  let finished: string | undefined;
+  let finishTimer: NodeJS.Timeout | undefined;
   let detailed = false;
   let pending: { id: string; finish: (result: CompanionResult) => void } | undefined;
   const zh = () => host.appearance().language === 'zh-CN';
@@ -46,9 +48,8 @@ export function createDesktopCompanion(host: Host) {
   const publish = () => {
     if (!ready || !window || !activity) return;
     const { language, interfacePreferences } = host.appearance();
-    const featured = spotlight(activity, pin, alert);
-    const expand = Boolean(activity.connected && featured && !prefs.privateMode &&
-      (!host.main()?.isFocused() || pin || featured.status !== 'running'));
+    const featured = spotlight(activity, pin, alert, finished);
+    const expand = Boolean(activity.connected && featured && !prefs.privateMode);
     if (detailed !== expand && !drag) {
       detailed = expand;
       if (panel === 'home' && !prefs.mini) layout();
@@ -56,7 +57,7 @@ export function createDesktopCompanion(host: Host) {
     // Match the home layout in pico.css. Keep room for the wings,
     // bounce and shadows, but let clicks beside Pico reach the desktop.
     if (process.platform === 'linux' && !wayland && activity) {
-      const signal = !activity.connected || activity.tasks.length > 0;
+      const signal = !activity.connected || Boolean(featured) || activity.tasks.some(t => t.status !== 'completed');
       const shape = panel !== 'home' ? 'panel' : prefs.mini ? 'mini' : detailed ? 'detail' : signal ? 'active' : 'idle';
       if (shape !== lastShape) {
         const dx = detailed ? 44 : 0, dy = detailed ? 48 : 0;
@@ -117,7 +118,8 @@ export function createDesktopCompanion(host: Host) {
   function closeWindow() {
     ready = false;
     lastShape = '';
-    pin = alert = undefined;
+    pin = alert = finished = undefined;
+    clearTimeout(finishTimer);
     clearTimeout(alertTimer);
     detailed = false;
     pending?.finish('uncertain');
@@ -196,9 +198,24 @@ export function createDesktopCompanion(host: Host) {
     if (value === null) { reset(); return; }
     const next = normalizeActivity(value);
     if (activity && next.scope !== activity.scope) reset();
+    const previous = new Map(activity?.tasks.map(task => [task.sessionId, task]));
+    const completed = next.tasks.find(t => t.status === 'completed' &&
+      ['running', 'approval', 'question'].includes(previous.get(t.sessionId)?.status ?? ''));
+    if (completed && activity?.connected && next.connected) {
+      finished = completed.sessionId;
+      clearTimeout(finishTimer);
+      finishTimer = setTimeout(() => { finished = undefined; publish(); }, 5000);
+    }
+    for (const task of next.tasks) {
+      if (task.status !== 'completed' || task.sessionId !== finished) continue;
+      const prior = previous.get(task.sessionId);
+      if (prior?.progress) {
+        task.progress = { phase: 'starting', startedAt: prior.progress.startedAt,
+          updatedAt: prior.status === 'completed' ? prior.progress.updatedAt : Math.max(Date.now(), prior.progress.startedAt) };
+      }
+    }
     if (pin && !next.tasks.some(t => t.sessionId === pin && !['completed', 'error'].includes(t.status))) pin = undefined;
-    const failures = new Set(activity?.tasks.filter(t => t.status === 'error').map(t => t.sessionId));
-    const failure = next.tasks.find(t => t.status === 'error' && !failures.has(t.sessionId));
+    const failure = next.tasks.find(t => t.status === 'error' && previous.get(t.sessionId)?.status !== 'error');
     if (failure && activity?.connected && next.connected) {
       alert = failure.sessionId;
       clearTimeout(alertTimer);

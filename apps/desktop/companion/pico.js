@@ -23,6 +23,12 @@ const copy = {
     reading: 'Reading files', finding: 'Searching files', editing: 'Editing files', writing: 'Writing a file',
     executing: 'Running commands', planning: 'Updating the plan', delegating: 'Coordinating agents',
     compacting: 'Summarizing context', retrying: 'Retrying', image: 'Creating an image', video: 'Creating a video',
+    search: 'Searching', fetch: 'Reading', opening: 'Opening', interacting: 'Using the browser',
+    skill: 'Using skill', replying: 'Writing the reply', finished: 'Done · Click to view', failed: 'Step failed',
+    thought: 'Thought for', thinking: 'Thinking for', seconds: 's', fetchFailed: 'Could not read',
+    done: { searching: 'Searched', browsing: 'Read', reading: 'Read', editing: 'Edited', writing: 'Wrote',
+      opening: 'Opened', executing: 'Ran a command', planning: 'Updated the plan', skill: 'Used skill' },
+    stepDone: 'Step finished',
     tool: 'Using a tool', steps: 'steps', other: 'more',
   },
   'zh-CN': {
@@ -37,6 +43,12 @@ const copy = {
     reading: '正在读取文件', finding: '正在搜索文件', editing: '正在编辑文件', writing: '正在写入文件',
     executing: '正在执行命令', planning: '正在更新计划', delegating: '正在协调子任务',
     compacting: '正在整理上下文', retrying: '正在重试', image: '正在生成图片', video: '正在生成视频',
+    search: '正在搜索', fetch: '正在读取网页', opening: '正在打开网页', interacting: '正在操作浏览器',
+    skill: '正在使用技能', replying: '正在生成回复', finished: '已完成，点击查看结果', failed: '本步执行失败',
+    thought: '已思考', thinking: '正在思考', seconds: ' 秒', fetchFailed: '网页读取失败',
+    done: { searching: '已搜索', browsing: '已读取网页', reading: '已读取', editing: '已编辑', writing: '已写入',
+      opening: '已打开网页', executing: '已运行命令', planning: '已更新计划', skill: '已使用技能' },
+    stepDone: '已完成当前步骤',
     tool: '正在调用工具', steps: '步', other: '项',
   },
 };
@@ -81,48 +93,81 @@ function bounce() {
 const rows = new Map();
 let clock, nextPhaseTimer, lastHeadline;
 
+function elapsedText(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+}
+
 function updateClocks() {
   clearTimeout(clock);
   const times = document.querySelectorAll('time[data-start]');
-  for (const time of times) {
-    const elapsed = Math.max(0, Math.floor((Date.now() - Number(time.dataset.start)) / 1000));
-    time.textContent = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
+  const now = Date.now();
+  for (const time of times) time.textContent = elapsedText(now - Number(time.dataset.start));
+  for (const label of document.querySelectorAll('[data-thinking]')) {
+    const t = copy[state.language];
+    const seconds = Math.max(1, Math.floor((now - Number(label.dataset.thinking)) / 1000));
+    label.textContent = t.thinking + ' ' + seconds + t.seconds;
   }
   if (times.length) clock = setTimeout(updateClocks, 1000);
 }
 
-function setTime(time, progress) {
-  if (progress && state.activity.connected) time.dataset.start = progress.startedAt;
-  else { delete time.dataset.start; time.textContent = ''; }
+function setTime(time, task) {
+  const progress = task?.progress;
+  delete time.dataset.start;
+  time.textContent = '';
+  if (!progress || !state.activity.connected) return;
+  if (task.status === 'completed') time.textContent = elapsedText(progress.updatedAt - progress.startedAt);
+  else time.dataset.start = progress.startedAt;
 }
 
-function summary(task, t, phase = task.progress?.phase) {
-  if (!state.activity.connected) return t.offline;
-  if (task.status !== 'running' || !phase) return t[task.status];
-  const steps = task.progress.checklist;
-  return t[phase] + (steps ? ' · ' + steps.done + '/' + steps.total + ' ' + t.steps : '');
+function setSummary(node, task, t, progress, home = false) {
+  delete node.dataset.thinking;
+  if (!state.activity.connected) { node.textContent = t.offline; return; }
+  if (task.status !== 'running' || !progress) {
+    node.textContent = home && task.status === 'completed' ? t.finished : t[task.status];
+    return;
+  }
+  const { phase, target, outcome } = progress;
+  if (phase === 'thinking') {
+    if (outcome === 'done') {
+      const seconds = Math.max(1, Math.floor((progress.durationMs || 0) / 1000));
+      node.textContent = t.thought + ' ' + seconds + t.seconds;
+    } else node.dataset.thinking = progress.updatedAt;
+    return;
+  }
+  let text = t[phase];
+  if (outcome === 'failed') text = phase === 'browsing' ? t.fetchFailed : t.failed;
+  else if (outcome === 'done') text = t.done[phase] || t.stepDone;
+  else if (target && phase === 'searching') text = t.search;
+  else if (target && phase === 'browsing') text = t.fetch;
+  if (target) text += ' ' + target;
+  const steps = task.progress?.checklist;
+  node.textContent = text + (steps ? ' · ' + steps.done + '/' + steps.total + ' ' + t.steps : '');
 }
 
-// Coalesce noisy tool changes on the desktop. Explicitly opened rows are
-// always live. Decisions, new runs and accepted checklist counts bypass this.
-function headline(task, t) {
+// Keep brief actions readable without queuing a backlog. New actionable tools
+// take over from a generic model state immediately. Rows always show live data.
+function headline(task) {
   clearTimeout(nextPhaseTimer);
   const current = task?.progress;
   if (!current || task.status !== 'running') {
     lastHeadline = undefined;
-    return task ? summary(task, t) : '';
+    return;
   }
   const now = Date.now();
   const key = JSON.stringify([task.sessionId, current.startedAt]);
-  const concrete = !['starting', 'analyzing'].includes(current.phase);
-  if (lastHeadline?.key !== key || lastHeadline.phase === 'starting' ||
-      (!lastHeadline.hadAction && concrete) || now >= lastHeadline.until) {
-    const hadAction = concrete || (lastHeadline?.key === key && lastHeadline.hadAction);
-    lastHeadline = { key, phase: current.phase, until: now + 10000, hadAction };
-  } else if (current.phase !== lastHeadline.phase) {
+  const last = lastHeadline?.progress;
+  const same = last?.phase === current.phase && last.target === current.target;
+  const generic = phase => ['starting', 'analyzing', 'thinking', 'replying'].includes(phase);
+  if (lastHeadline?.key !== key || now >= lastHeadline.until || current.outcome === 'failed' ||
+      current.phase === 'retrying' || (generic(last.phase) && (!generic(current.phase) || last.phase !== 'thinking'))) {
+    lastHeadline = { key, progress: current, until: now + 1600 };
+  } else if (same) {
+    lastHeadline.progress = current;
+  } else {
     nextPhaseTimer = setTimeout(() => render(state), lastHeadline.until - now);
   }
-  return summary(task, t, lastHeadline.phase);
+  return lastHeadline.progress;
 }
 
 function renderList(tasks, t) {
@@ -150,8 +195,8 @@ function renderList(tasks, t) {
     index++;
     row.dataset.status = task.status;
     row.querySelector('strong').textContent = task.title || t.task + ' ' + index;
-    row.querySelector('span').textContent = summary(task, t);
-    setTime(row.querySelector('time'), task.progress);
+    setSummary(row.querySelector('span'), task, t, task.progress);
+    setTime(row.querySelector('time'), task);
     const pin = row.querySelector('.pin');
     pin.hidden = task.status !== 'running' || state.privateMode;
     pin.setAttribute('aria-pressed', String(id === state.pin));
@@ -172,7 +217,7 @@ function render(next) {
   const tasks = activity.tasks;
   const selected = tasks.find(task => task.sessionId === state.featured);
   const running = tasks.filter(task => task.status === 'running').length;
-  status = !activity.connected ? 'offline' : selected?.status || (running ? 'running' : tasks[0]?.status || 'idle');
+  status = !activity.connected ? 'offline' : selected?.status || (running ? 'running' : 'idle');
   document.documentElement.lang = language;
   document.body.classList.toggle('mini', mini);
   document.body.classList.toggle('wayland', state.wayland);
@@ -197,17 +242,20 @@ function render(next) {
   const description = n ? n + (language === 'zh-CN' ? ' 项' : ' · ') + t[status] : t[status];
   const detail = home && !mini && state.detailed && selected;
   const pinned = detail && selected.sessionId === state.pin;
-  const phase = headline(detail || null, t);
+  const progress = headline(detail || null);
   signal.classList.toggle('detail', Boolean(detail));
   find('#title').textContent = detail ? (pinned ? t.pinned + ' · ' : '') + (selected.title || t.task) : '';
-  find('#phase').textContent = detail ? phase : description;
-  find('#more').textContent = detail && tasks.length > 1 ? '+' + (tasks.length - 1) + ' ' + t.other : '';
+  const phase = find('#phase');
+  if (detail) setSummary(phase, selected, t, progress, true);
+  else { delete phase.dataset.thinking; phase.textContent = description; }
+  const others = tasks.filter(task => task !== selected && ['running', 'approval', 'question'].includes(task.status)).length;
+  find('#more').textContent = detail && others ? '+' + others + ' ' + t.other : '';
   const steps = detail && selected.status === 'running' && selected.progress?.checklist;
   const bar = find('progress');
   bar.hidden = !steps;
   if (steps) { bar.max = steps.total; bar.value = steps.done; }
   else { bar.removeAttribute('max'); bar.removeAttribute('value'); }
-  setTime(find('#signal time'), detail && selected.progress);
+  setTime(find('#signal time'), detail && selected);
   updateClocks();
   const attention = tasks.filter(row => row.status !== 'running').length;
   badge.hidden = !attention;

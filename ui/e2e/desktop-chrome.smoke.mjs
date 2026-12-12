@@ -42,6 +42,7 @@ try {
   ];
   let completedOnboarding = true;
   let chatSocket;
+  let companionSubscribed = false;
   const commands = [];
   const missing = new Set();
   const searchRequests = [];
@@ -89,6 +90,10 @@ try {
     socket.onMessage(message => {
       try {
         const parsed = JSON.parse(String(message));
+        if (parsed.type === 'get-session-activity') {
+          companionSubscribed = parsed.companion === true;
+          socket.send(JSON.stringify({ type: 'session-activity-snapshot', scope: '7', companionProgress: true, activities: [] }));
+        }
         if (parsed.type === 'pilotdeck-command') commands.push(parsed);
         if (parsed.type === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
       } catch {}
@@ -480,6 +485,7 @@ try {
   await expect.poll(() => app.windows().length).toBe(2);
   const pico = app.windows().find(other => other !== page);
   await expect(pico.locator('canvas')).toBeVisible();
+  await expect.poll(() => companionSubscribed).toBe(true);
   await page.evaluate(() => window.switchProject('general'));
   const draft = page.locator('textarea:visible').first();
   await draft.fill('Unsent draft');
@@ -523,6 +529,7 @@ try {
   await pico.locator('#list button', { hasText: 'Native title review' }).click();
   await expect.poll(() => page.url()).toContain('chrome-review');
   await page.evaluate(() => window.pilotdeckDesktop.companionEnabled(false));
+  await expect.poll(() => companionSubscribed).toBe(false);
   await expect.poll(() => app.windows().length).toBe(1);
   await page.unroute('**/api/models?*');
 

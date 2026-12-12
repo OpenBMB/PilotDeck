@@ -31,6 +31,7 @@ export function companionBounds(area: Rectangle, point: Point | undefined, panel
 const phases = new Set<CompanionProgress['phase']>([
   'starting', 'analyzing', 'searching', 'browsing', 'reading', 'finding', 'editing', 'writing',
   'executing', 'planning', 'delegating', 'compacting', 'retrying', 'image', 'video', 'tool',
+  'thinking', 'replying', 'skill', 'opening', 'interacting',
 ]);
 
 function normalizeProgress(raw?: CompanionProgress): CompanionProgress | undefined {
@@ -38,6 +39,13 @@ function normalizeProgress(raw?: CompanionProgress): CompanionProgress | undefin
       !Number.isSafeInteger(raw.updatedAt) || raw.updatedAt < raw.startedAt) return;
   const { phase, startedAt, updatedAt, checklist } = raw;
   const result: CompanionProgress = { phase, startedAt, updatedAt };
+  if (raw.outcome === 'done' || raw.outcome === 'failed') result.outcome = raw.outcome;
+  if (phase === 'thinking' && result.outcome === 'done' && typeof raw.durationMs === 'number' &&
+      Number.isSafeInteger(raw.durationMs) && raw.durationMs >= 0) result.durationMs = raw.durationMs;
+  if (typeof raw.target === 'string' && ['searching', 'reading', 'writing', 'editing', 'skill', 'browsing', 'opening'].includes(phase) &&
+      !/[\\/?#\p{Cc}\p{Cf}]/u.test(raw.target) && !/^(?:https?|file):/i.test(raw.target)) {
+    result.target = Array.from(raw.target).slice(0, 80).join('');
+  }
   if (checklist && Number.isSafeInteger(checklist.total) && Number.isSafeInteger(checklist.done) &&
       checklist.total > 0 && checklist.done >= 0 && checklist.done <= checklist.total) {
     result.checklist = { done: checklist.done, total: checklist.total };
@@ -47,13 +55,14 @@ function normalizeProgress(raw?: CompanionProgress): CompanionProgress | undefin
 
 // An outstanding decision interrupts a pin without clearing it. Ordinary
 // updates from another session never take the pin, even when they arrive last.
-export function spotlight(activity: CompanionActivity, pin?: string, alert?: string) {
+export function spotlight(activity: CompanionActivity, pin?: string, alert?: string, finished?: string) {
   const tasks = activity.tasks;
   const waiting = tasks.find(t => t.status === 'approval' || t.status === 'question');
   const running = tasks.filter(t => t.status === 'running');
   const selected = waiting ?? tasks.find(t => t.sessionId === alert && t.status === 'error')
     ?? running.find(t => t.sessionId === pin) ?? (running.length === 1 ? running[0] : undefined);
-  return selected ?? (!running.length && tasks.length === 1 ? tasks[0] : undefined);
+  return selected ?? (!running.length ? tasks.find(t => t.status === 'error')
+    ?? tasks.find(t => t.status === 'completed' && t.sessionId === finished) : undefined);
 }
 
 export function droppedPosition(area: Rectangle, bounds: Rectangle): Point {

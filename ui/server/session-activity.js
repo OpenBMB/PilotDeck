@@ -1,36 +1,11 @@
 import { sessionAttention } from './session-notifications.js';
+import { createProgressTracker, isProgressFrame } from '../shared/companionProgress.js';
 
-// Keep progress safe for all of the owner's windows, including a desktop
-// overlay. No free-form model output, tool arguments, filenames or commands.
-const toolPhases = new Map(Object.entries({
-    web_search: 'searching', web_fetch: 'browsing', read: 'reading', read_skill: 'reading',
-    grep: 'finding', glob: 'finding', edit: 'editing', edit_notebook: 'editing', write: 'writing',
-    bash: 'executing', execute_code: 'executing', todowrite: 'planning', todoread: 'planning',
-    task: 'delegating', generate_image: 'image', edit_image: 'image', generate_video: 'video',
-}));
-
-function progressPhase(frame) {
-    if (frame.kind === 'tool_use') return toolPhases.get(String(frame.toolName).toLowerCase()) || 'tool';
-    if (frame.kind === 'agent_activity' && frame.phase === 'file_input') return 'writing';
-    if (frame.kind === 'status' && frame.retryProgress) return 'retrying';
-    if (frame.kind === 'status' && frame.text === 'compacting') return 'compacting';
-    if (frame.kind === 'status' && frame.text === 'model_request_started') return 'analyzing';
-}
-
-function progressFor(previous, frame, phase) {
-    let checklist = previous?.checklist;
-    if (frame.kind === 'tool_result' && !frame.isError && frame.checklist !== undefined) {
-        const { done, total } = frame.checklist ?? {};
-        if (frame.checklist === null) checklist = undefined;
-        else if (Number.isSafeInteger(done) && Number.isSafeInteger(total) && done >= 0 && total > 0 && done <= total) {
-            checklist = { done, total };
-        }
-    }
-    phase ||= previous?.phase || 'starting';
-    if (previous?.phase === phase && previous.checklist?.total === checklist?.total &&
-        previous.checklist?.done === checklist?.done) return previous;
-    const now = Date.now();
-    return { phase, startedAt: previous?.startedAt ?? now, updatedAt: now, ...(checklist ? { checklist } : {}) };
+// Desktop-only labels should never appear in the regular sidebar feed.
+export function sessionActivityForClient(activity, companion) {
+    if (companion || !activity?.progress?.target) return activity;
+    const { target, ...progress } = activity.progress;
+    return { ...activity, progress };
 }
 
 /** Background quick chat is submitted by an authenticated socket. Keep its
@@ -52,11 +27,17 @@ export function backgroundChatWriter(userId, origin, broadcastActivity, forwardT
 export function createSessionActivityRegistry() {
     const users = new Map();
     const pendingRequests = new Map();
+    const trackers = new Map();
     let revision = 0;
     return {
-        remove(userId, sessionId) { users.get(userId)?.delete(sessionId); pendingRequests.delete(JSON.stringify([userId, sessionId])); },
-        snapshot(userId) {
-            return [...(users.get(userId)?.values() || [])];
+        remove(userId, sessionId) {
+            users.get(userId)?.delete(sessionId);
+            const key = JSON.stringify([userId, sessionId]);
+            pendingRequests.delete(key);
+            trackers.delete(key);
+        },
+        snapshot(userId, companion = false) {
+            return Array.from(users.get(userId)?.values() || [], item => sessionActivityForClient(item, companion));
         },
         receive(userId, frame) {
             const sessionId = frame?.sessionId;
@@ -65,7 +46,7 @@ export function createSessionActivityRegistry() {
             const sessions = users.get(userId) || new Map();
             const previous = sessions.get(sessionId);
             const startsRun = (frame.kind === 'status' && frame.text === 'started') || (frame.kind === 'text' && frame.role === 'user');
-            const phase = previous?.processing && progressPhase(frame);
+            const advances = previous?.processing && isProgressFrame(frame);
             if (!previous && frame.kind === 'permission_cancelled') return null;
             if (previous?.runId && frame.runId && previous.runId !== frame.runId && !startsRun) return null;
             const key = JSON.stringify([userId, sessionId]);
@@ -89,8 +70,7 @@ export function createSessionActivityRegistry() {
                 if (sending) { processing = true; runId = sending.runId || sending.id; }
                 else if (frame.items?.some(item => ['failed', 'delivery_uncertain'].includes(item.status) && item.id === previous?.runId)) processing = false;
                 else return null;
-            } else if (phase || attention || frame.kind === 'permission_cancelled' ||
-                (frame.kind === 'tool_result' && (pending.size || (previous?.processing && frame.checklist !== undefined)))) {
+            } else if (advances || attention || frame.kind === 'permission_cancelled') {
                 processing = previous?.processing ?? true;
             }
             else return null;
@@ -108,7 +88,9 @@ export function createSessionActivityRegistry() {
             if (pending.size) pendingRequests.set(key, pending); else pendingRequests.delete(key);
             const waitingFor = [...pending.values()].some(request => request.kind === 'question') ? 'question' : pending.size ? 'approval' : null;
             const attentionId = attention?.id || previous?.attentionId;
-            const progress = processing ? progressFor(previous?.runId === runId ? previous?.progress : undefined, frame, phase) : undefined;
+            if (!processing) trackers.delete(key);
+            else if (!trackers.has(key) || previous?.runId !== runId) trackers.set(key, createProgressTracker());
+            const progress = trackers.get(key)?.(frame);
             if (previous && previous.processing === processing && previous.runId === runId && previous.completedRunId === completedRunId && previous.attentionId === attentionId && previous.waitingFor === waitingFor && previous.progress === progress) return null;
             const attentionAt = attention && attention.id !== previous?.attentionId ? frame.timestamp || new Date().toISOString() : previous?.attentionAt;
             const activity = {sessionId, runId, processing, waitingFor, completedRunId, attentionId, attentionAt, progress, revision: ++revision};

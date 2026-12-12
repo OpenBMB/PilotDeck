@@ -283,6 +283,7 @@ if (process.argv.includes('--tray-second-instance')) {
     window.close();
     await until(() => !window.isVisible(), 'close hides the window');
     assert.equal(pico.isVisible(), true);
+    if (process.platform === 'darwin') assert.equal(app.isHidden(), false, 'hide the main window without hiding Pico');
     menu.getMenuItemById('pico').click();
     await until(() => pico.isDestroyed(), 'Pico disabled independently of the main window');
     assert.equal(window.isDestroyed(), false);
