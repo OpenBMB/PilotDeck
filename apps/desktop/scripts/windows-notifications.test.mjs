@@ -4,16 +4,24 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 import ts from 'typescript';
-const require = createRequire(import.meta.url);
-const source = fs.readFileSync(new URL('../src/windowsNotifications.ts', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, { compilerOptions: { esModuleInterop: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+const nodeRequire = createRequire(import.meta.url);
+function compile(name) {
+  const source = fs.readFileSync(new URL(`../src/${name}.ts`, import.meta.url), 'utf8');
+  return ts.transpileModule(source, { compilerOptions: { esModuleInterop: true, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+}
+const compiled = compile('windowsNotifications');
+const icons = {};
+new Function('exports', 'require', compile('windowsNotificationIcon'))(icons, nodeRequire);
+const require = name => name === './windowsNotificationIcon' ? icons : nodeRequire(name);
 test('packaged EXE identity registers the PNG asset, stable activator and shortcut even under Unicode paths', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-notification-图标 '));
   try {
     const resources = path.join(root, 'resources');
     fs.mkdirSync(path.join(resources, 'icons'), { recursive: true });
-    fs.copyFileSync(new URL('../resources/icons/icon.png', import.meta.url), path.join(resources, 'icons/icon.png'));
+    const png = path.join(resources, 'icons/icon.png');
+    fs.copyFileSync(new URL('../resources/icons/icon.png', import.meta.url), png);
     const registry = new Map(); let shortcut;
     const module = { exports: {} };
     const mockedRequire = name => name === 'electron' ? { app: { isPackaged: true, getPath: () => root }, shell: { writeShortcutLink: (...args) => { shortcut = args; return true; } } }
@@ -22,7 +30,16 @@ test('packaged EXE identity registers the PNG asset, stable activator and shortc
       } } : require(name);
     new Function('module', 'exports', 'require', 'process', '__dirname', compiled)(module, module.exports, mockedRequire, { ...process, env: { SystemRoot: process.env.SystemRoot }, execPath: path.join(root, 'PilotDeck.exe'), resourcesPath: resources }, root);
     await module.exports.registerWindowsNotifications('test.pilotdeck');
-    assert.deepEqual(registry.get('IconUri'), { type: 'REG_EXPAND_SZ', value: path.join(resources, 'icons/icon.png') });
+    assert.deepEqual(registry.get('IconUri'), { type: 'REG_EXPAND_SZ', value: png });
+    // Simulate two versions installed into the same path, retaining the old PNG.
+    for (const file of ['icon.png', 'icon-mac.png']) {
+      fs.copyFileSync(new URL(`../resources/icons/${file}`, import.meta.url), png);
+      const digest = createHash('sha256').update(fs.readFileSync(png)).digest('hex').slice(0, 16);
+      const expected = path.join(resources, 'icons', `notification-${digest}.png`);
+      fs.copyFileSync(png, expected);
+      await module.exports.registerWindowsNotifications('test.pilotdeck');
+      assert.deepEqual(registry.get('IconUri'), { type: 'REG_EXPAND_SZ', value: expected });
+    }
     assert.equal(registry.get('CustomActivator').value, module.exports.TOAST_ACTIVATOR_CLSID);
     assert.equal(shortcut[2].appUserModelId, 'test.pilotdeck');
     assert.equal(shortcut[2].icon, path.join(root, 'PilotDeck.exe'));

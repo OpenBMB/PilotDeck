@@ -1,5 +1,6 @@
 const {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -197,6 +198,11 @@ module.exports = async function afterPack(context) {
   }
   ensureMacSigningFallback(context);
   if (context.electronPlatformName === "win32") {
+    // Keep icon.png for VisualElementsManifest and package the toast image
+    // alongside it so the app never writes to its installation directory.
+    const { notificationIconPath } = require("../dist/windowsNotificationIcon.js");
+    const png = join(resourcesDir, "icons", "icon.png");
+    copyFileSync(png, notificationIconPath(png));
     await require("./prepare-windows-installer.cjs").prepareWindowsInstaller(desktopRoot);
   }
 };
