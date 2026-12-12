@@ -428,8 +428,8 @@ export function useChatSessionState({
 
   const storeMessages = activeSessionId ? sessionStore.getMessages(activeSessionId) : EMPTY_NORMALIZED_MESSAGES;
   const activityStoreMessages = activeSessionId
-    ? sessionStore.getActivityMessages?.(activeSessionId) ?? []
-    : [];
+    ? sessionStore.getActivityMessages?.(activeSessionId) ?? EMPTY_NORMALIZED_MESSAGES
+    : EMPTY_NORMALIZED_MESSAGES;
   const subagentLinks = activeSessionId
     ? sessionStore.getSessionSlot?.(activeSessionId)?.subagentLinks
     : undefined;
