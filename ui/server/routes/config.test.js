@@ -1,5 +1,6 @@
 import express from 'express';
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -13,6 +14,7 @@ import { webSearchConfigForProvider } from '../../src/components/settings/view/a
 
 const nativeFetch = globalThis.fetch;
 const tempDirs = [];
+const configServers = [];
 
 it('returns Python capability from the executing Gateway and handles disconnected hosts', async () => {
   const status = { enabled: true, state: 'ready', version: '3.12.16', executable: '/execution-host/python', packages: { numpy: '2' } };
@@ -42,11 +44,16 @@ it('normalizes the Python preference to true and rejects non-boolean values', ()
   }
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Drain requests before resetting the route mocks or deleting their config.
+  await Promise.all(configServers.splice(0).map(server => new Promise((resolve, reject) => {
+    server.close(error => error ? reject(error) : resolve());
+  })));
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   vi.doUnmock('child_process');
+  vi.doUnmock('../services/modelConnectionProbe.js');
   vi.resetModules();
   delete process.env.PILOT_HOME;
   delete process.env.PILOTDECK_CONFIG_PATH;
@@ -2775,32 +2782,13 @@ async function createConfigApp({ config = {}, probe, pythonStatus, gitStatus } =
     getPilotDeckGateway: vi.fn(async () => ({ reloadConfig: vi.fn(async () => undefined), getPythonRuntimeStatus: pythonStatus, getGitRuntimeStatus: gitStatus })),
   }));
 
-  const { default: configRoutes } = await import('./config.js');
-  const app = express();
-  app.use(express.json());
-  app.use((req, _res, next) => { req.user = { id: req.headers['x-user'] || 'one' }; next(); });
-  app.use('/api/config', configRoutes);
-
+  const requestStatus = await startConfigServer();
   return {
-    request: (path, init) => requestBodyJson(app, path, init),
-    requestStatus: (path, init) => requestStatusJson(app, path, init),
+    request: async (path, init) => (await requestStatus(path, init)).body,
+    requestStatus,
     writePilotDeckConfig,
     writeRawPilotDeckYaml,
   };
-}
-
-async function requestBodyJson(app, path, init = {}) {
-  const server = app.listen(0);
-  try {
-    const { port } = server.address();
-    const response = await nativeFetch(`http://127.0.0.1:${port}${path}`, {
-      ...init,
-      headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
-    });
-    return response.json();
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
 }
 
 async function createDiskConfigApp(initialRaw, overrides = {}) {
@@ -2825,30 +2813,28 @@ async function createDiskConfigApp(initialRaw, overrides = {}) {
   }));
 
   if (overrides.probe) vi.doMock('../services/modelConnectionProbe.js', () => ({ probeModelConnection: overrides.probe }));
+  return { configPath, request: await startConfigServer('disk-test-user') };
+}
+
+async function startConfigServer(fixedUser) {
   const { default: configRoutes } = await import('./config.js');
   const app = express();
   app.use(express.json());
-  app.use((req, _res, next) => { req.user = { id: 'disk-test-user' }; next(); });
+  app.use((req, _res, next) => { req.user = { id: fixedUser || req.headers['x-user'] || 'one' }; next(); });
   app.use('/api/config', configRoutes);
 
-  return {
-    configPath,
-    request: (path, init) => requestStatusJson(app, path, init),
-  };
-}
-
-async function requestStatusJson(app, path, init = {}) {
-  const server = app.listen(0);
-  try {
-    const { port } = server.address();
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  configServers.push(server);
+  const { port } = server.address();
+  return async (path, init = {}) => {
     const response = await nativeFetch(`http://127.0.0.1:${port}${path}`, {
       ...init,
-      headers: { 'Content-Type': 'application/json', ...(init.headers || {}) },
+      // A later fixture can be assigned the same port after teardown.
+      headers: { 'Content-Type': 'application/json', ...init.headers, Connection: 'close' },
     });
     return { status: response.status, body: await response.json() };
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
+  };
 }
 
 function jsonResponse(payload, overrides = {}) {
