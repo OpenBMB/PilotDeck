@@ -27,6 +27,11 @@ const errors = [];
 let page;
 try {
   page = await app.firstWindow();
+  const capturePage = async (filename) => {
+    // The shell is already interactive while the startup overlay fades out.
+    await expect(page.locator('.pd-startup-screen')).toHaveCount(0);
+    await page.screenshot({ path: path.join(artifactDir, filename) });
+  };
   page.on('crash', () => console.error('Desktop renderer crashed'));
   page.on('console', message => { if (message.type() === 'error') console.error('Renderer:', message.text()); });
   page.on('requestfailed', request => console.error('Request failed:', request.url(), request.failure()));
@@ -110,7 +115,7 @@ try {
   await expect(cache.locator('dd')).toHaveText(['6', '306K / 319K']);
   await expect(cache.getByText('95.9%', { exact: true })).toBeVisible();
   await expect(context.locator('button, input, pre, details')).toHaveCount(0);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-context-breakdown.png`) });
+  await capturePage(`${platformName}-context-breakdown.png`);
   await context.screenshot({ path: path.join(artifactDir, `${platformName}-context-summary-dark.png`) });
   await page.keyboard.press('Escape');
   await expect(context).toHaveCount(0);
@@ -187,7 +192,7 @@ try {
       expect(await page.locator('.workspace-title').evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(100);
       await verifyToolbarHitTargets();
       await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('width', `${Math.max(100, width)}px`);
-      if (width === 76) await page.screenshot({ path: path.join(artifactDir, 'mac-compact-sidebar.png') });
+      if (width === 76) await capturePage('mac-compact-sidebar.png');
     }
     await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     // The compact expansion control stays below the native window controls.
@@ -371,7 +376,7 @@ try {
   const previousChecks = await app.evaluate(() => global.chromeTest.checks());
   await command('check-updates');
   await expect.poll(() => app.evaluate(() => global.chromeTest.checks())).toBeGreaterThan(previousChecks);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-settings.png`) });
+  await capturePage(`${platformName}-settings.png`);
   await command('chat');
   await expect(page.locator('.app-shell')).toBeVisible();
   await page.goto('http://127.0.0.1:5187/p/demo');
@@ -383,7 +388,7 @@ try {
     hasSidebar: Boolean(document.querySelector('.project-sidebar')),
   }));
   const darkPageIdentity = await pageIdentity();
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-dark.png`) });
+  await capturePage(`${platformName}-dark.png`);
   await page.evaluate(() => window.pilotdeckDesktop.setAppearance({ language: 'en', themeMode: 'light' }));
   await expect(page.locator('html')).not.toHaveAttribute('data-desktop-dark');
   expect(await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors)).toBe(false);
@@ -393,7 +398,7 @@ try {
   await expect(page.locator('html')).not.toHaveClass(/dark/);
   await expect(page.locator('.workspace-header h1')).toHaveText('Desktop design review');
   expect(await pageIdentity()).toEqual(darkPageIdentity);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-light.png`) });
+  await capturePage(`${platformName}-light.png`);
   if (!mac) {
     await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('background-color', process.platform === 'win32' ? 'rgba(0, 0, 0, 0)' : 'rgb(244, 244, 245)');
     await verifyOriginalContentStyle();
@@ -419,7 +424,7 @@ try {
     await page.reload();
     await expect(page.locator('.app-shell')).toBeVisible();
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['文件', '编辑', '查看', '前往', '帮助']);
-    await page.screenshot({ path: path.join(artifactDir, `${platformName}-light-zh.png`) });
+    await capturePage(`${platformName}-light-zh.png`);
     await selectLanguage('显示语言', 'en');
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['File', 'Edit', 'View', 'Go', 'Help']);
     await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('menu-file').label)).toBe('&File');
@@ -504,7 +509,7 @@ try {
       expect(await page.locator(selector).evaluate(el => el.getBoundingClientRect().top)).toBe(0);
     }
   }
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-onboarding.png`) });
+  await capturePage(`${platformName}-onboarding.png`);
   await page.setViewportSize({ width: 960, height: 640 });
   const compactOnboardingGeometry = await page.evaluate(() => ({
     scrollHeight: document.scrollingElement.scrollHeight,
@@ -513,7 +518,7 @@ try {
   }));
   expect(compactOnboardingGeometry.scrollHeight).toBeLessThanOrEqual(compactOnboardingGeometry.viewportHeight + 1);
   expect(compactOnboardingGeometry.frameBottom).toBeLessThanOrEqual(compactOnboardingGeometry.viewportHeight + 1);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-onboarding-compact.png`) });
+  await capturePage(`${platformName}-onboarding-compact.png`);
   await page.locator('.welcome-action button').click();
   await page.locator('.provider-card.custom-provider').click();
   await page.locator('.content-page').getByRole('button', { name: /continue|继续/i }).click();
