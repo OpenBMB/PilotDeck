@@ -117,6 +117,32 @@ const emptyQueue = () => ({
 });
 
 describe('ChatInterface queue integration', () => {
+  it.each(['ctrlKey', 'metaKey'])('respects the send preference and IME composition with %s', async modifier => {
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState());
+    const queue = emptyQueue();
+    queue.enqueue.mockResolvedValue({ ok: true });
+    queueMocks.useSessionInputQueue.mockReturnValue(queue);
+    const props = {
+      selectedProject: { name: 'fixture', displayName: 'fixture', fullPath: '/fixture' },
+      selectedSession: { id: 'web:s_queue', provider: 'pilotdeck' as const },
+      ws: null, sendMessage: vi.fn(),
+    };
+    const view = render(<ChatInterface {...props} sendByCtrlEnter />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'Message draft' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter', [modifier]: true, shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', [modifier]: true, isComposing: true });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', [modifier]: true });
+    await waitFor(() => expect(queue.enqueue).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(input).toHaveProperty('value', ''));
+    view.rerender(<ChatInterface {...props} sendByCtrlEnter={false} />);
+    fireEvent.change(input, { target: { value: 'Next draft' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(queue.enqueue).toHaveBeenCalledTimes(2));
+  });
+
   it('uses the same composer and queue for a task, with task events and event-driven history', () => {
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({ isLoading: false, currentSessionId: 'cron:task' }));
     const props = {

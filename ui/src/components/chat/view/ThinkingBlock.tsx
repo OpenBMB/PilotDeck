@@ -5,12 +5,13 @@ import { AnimatedDisclosure } from '../../ui/AnimatedDisclosure';
 import { Markdown } from './subcomponents/Markdown';
 import { StreamingScrollViewport } from './StreamingScrollViewport';
 
-export function ThinkingBlock({ content, isStreaming, startedAt, durationMs, inline, projectName, onFileOpen }: {
+export function ThinkingBlock({ content, isStreaming, startedAt, durationMs, inline, autoScrollToBottom = true, projectName, onFileOpen }: {
   content: string;
   isStreaming: boolean;
   startedAt?: string;
   durationMs?: number | null;
   inline?: boolean;
+  autoScrollToBottom?: boolean;
   projectName?: string;
   onFileOpen?: (path: string) => void;
 }) {
@@ -63,7 +64,7 @@ export function ThinkingBlock({ content, isStreaming, startedAt, durationMs, inl
       <AnimatedDisclosure id={contentId} expanded={expanded} keepMounted>
           <StreamingScrollViewport
             label={t('thinking.liveContentLabel', { defaultValue: 'Live thinking content' })}
-            enabled={expanded && isStreaming}
+            enabled={expanded && isStreaming && autoScrollToBottom}
             className={`ml-[22px] mt-2 border-l-2 pl-3 text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-300 ${inline
               ? 'border-[var(--brand)]'
               : 'border-neutral-200 dark:border-neutral-700'}`}

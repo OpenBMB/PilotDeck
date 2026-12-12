@@ -373,7 +373,7 @@
       "inputSettings": "输入设置"
     },
     "darkMode": "深色模式",
-    "autoExpandTools": "显示调用工具",
+    "autoExpandTools": "自动展开工具详情",
     "showThinking": "显示思考过程",
     "inlineThinking": "内联思考（打字机动画）",
     "autoScrollToBottom": "自动滚动到底部",

@@ -88,6 +88,7 @@ type MessagesPaneProps = {
     suggestion: PilotDeckPermissionSuggestion,
   ) => SessionPermissionGrantResult | null | undefined;
   autoExpandTools?: boolean;
+  autoScrollToBottom?: boolean;
   showThinking?: boolean;
   inlineThinking?: boolean;
   setInput: Dispatch<SetStateAction<string>>;
@@ -391,6 +392,7 @@ function MessagesPane({
   onShowSettings,
   onGrantSessionToolPermission,
   autoExpandTools,
+  autoScrollToBottom,
   showThinking,
   inlineThinking,
   setInput,
@@ -535,7 +537,7 @@ function MessagesPane({
   }, [subagentActivities]);
   const subagentThinkingByIdRef = useRef(new Map<string, string>());
   const subagentThinkingById = (() => {
-    if (!sessionId || !sessionStore) {
+    if (!showThinking || !sessionId || !sessionStore) {
       if (subagentThinkingByIdRef.current.size === 0) return subagentThinkingByIdRef.current;
       subagentThinkingByIdRef.current = new Map();
       return subagentThinkingByIdRef.current;
@@ -1036,6 +1038,7 @@ function MessagesPane({
         autoExpandTools={Boolean(autoExpandTools && item.renderIndex > latestUserRenderIndex && !sendingInputs.length)}
         showThinking={showThinking}
         inlineThinking={inlineThinking}
+        autoScrollToBottom={autoScrollToBottom}
         isProcessExpanded={isProcessExpanded}
         onProcessExpandedChange={handleProcessExpandedChange}
         isToolSectionExpanded={isToolSectionExpanded}
@@ -1106,6 +1109,7 @@ function MessagesPane({
     latestUserRenderIndex,
     getMessageKey,
     autoExpandTools,
+    autoScrollToBottom,
     activeRunId,
     createDiff,
     handleMeasuredItemHeight,
@@ -1408,6 +1412,9 @@ function MessagesPane({
           createDiff={createDiff}
           onFileOpen={onFileOpen}
           showThinking={showThinking}
+          inlineThinking={inlineThinking}
+          autoScrollToBottom={autoScrollToBottom}
+          autoExpandTools={autoExpandTools}
           isRunning={isOpenSubagentRunning}
           onClose={() => setOpenSubagentId(null)}
         />

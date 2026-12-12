@@ -951,6 +951,7 @@ function ChatInterface({
           onShowSettings={onShowSettings}
           onGrantSessionToolPermission={handleGrantSessionToolPermission}
           autoExpandTools={autoExpandTools}
+          autoScrollToBottom={autoScrollToBottom}
           showThinking={showThinking}
           inlineThinking={inlineThinking}
           setInput={setInput}
