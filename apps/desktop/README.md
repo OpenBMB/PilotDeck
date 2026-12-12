@@ -71,6 +71,8 @@ Use palette tokens for interactive accents (links, selection, focus, switches, p
 
 After compiling, run [the companion smoke test](../../ui/e2e/desktop-companion.smoke.cjs) with the desktop Electron executable and a fresh, absolute `--user-data-dir` under ignored artifacts. The test writes synthetic window captures and `result.json` there. On Linux, use `--ozone-platform=wayland` and `--ozone-platform=x11` in their respective desktop sessions.
 
+After packaging, run `node apps/desktop/scripts/verify-companion.cjs <path-to-app.asar>` from the repository root. The macOS, Windows and Ubuntu jobs load Pico and its preloads from the archive in a disposable Electron profile. Ubuntu uses Xvfb and Openbox for focus and stacking checks. The Linux desktop chrome suite also exercises the settings and activity panel under Wayland.
+
 On macOS, the preload caption covers the sidebar's full top edge (or the native-controls width when collapsed). The workspace toolbar owns the remaining drag region; only session-title text and interactive controls opt out so double-click renaming and toolbar actions remain usable. Browser geometry coverage runs in `ui/e2e/desktop-drag-regions.spec.mjs`; native hit testing still requires the desktop chrome acceptance below on macOS.
 
 The Node helper suite is collected by the test command above. [Desktop chrome acceptance](../../ui/e2e/desktop-chrome.smoke.mjs), [lifecycle acceptance](scripts/verify-desktop-lifecycle.cjs) and native installer checks need their stated build/platform prerequisites and isolated profiles. They do not establish that a particular published package is signed; [release verification](../../docs/release.md) checks the actual payload.

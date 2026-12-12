@@ -1,17 +1,19 @@
 // Run with Electron, compiled desktop sources and an isolated --user-data-dir.
 const { app, BrowserWindow, ipcMain } = require('electron');
-const { createDesktopCompanion } = require('../../apps/desktop/dist/desktopCompanion');
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 const { setTimeout: wait } = require('node:timers/promises');
 
+const archive = process.env.PILOTDECK_PICO_ARCHIVE;
+const desktop = archive || path.resolve(__dirname, '../../apps/desktop');
+const { createDesktopCompanion } = require(path.join(desktop, 'dist', 'desktopCompanion.js'));
 const root = app.commandLine.getSwitchValue('user-data-dir');
 if (!root || !path.isAbsolute(root)) throw new Error('Pass an isolated --user-data-dir');
 app.setPath('userData', root);
 app.setPath('logs', root);
 app.setPath('crashDumps', root);
-const observations = { platform: process.platform, arch: process.arch, electron: process.versions.electron };
+const observations = { platform: process.platform, arch: process.arch, electron: process.versions.electron, packaged: Boolean(archive) };
 const finish = error => {
   fs.writeFileSync(path.join(root, 'result.json'), JSON.stringify({ ...observations, passed: !error, error: error?.stack }));
   if (error) console.error(error);
@@ -27,14 +29,14 @@ async function until(check, label) {
 }
 process.on('uncaughtException', finish);
 process.on('unhandledRejection', finish);
-setTimeout(() => finish(new Error('Timed out')), 30000).unref();
+setTimeout(() => finish(new Error('Timed out')), 60000).unref();
 app.whenReady().then(async () => {
   const appearance = { language: 'zh-CN', themeMode: 'system' };
   ipcMain.on('pilotdeck:get-appearance', event => { event.returnValue = appearance; });
   ipcMain.on('pilotdeck:get-window-state', event => { event.returnValue = { dark: false, fullscreen: false }; });
   const main = new BrowserWindow({ show: false, frame: false, width: 120, height: 80,
     webPreferences: { sandbox: false, nodeIntegration: false, contextIsolation: true,
-      preload: path.resolve(__dirname, '../../apps/desktop/dist/preload.js') } });
+      preload: path.join(desktop, 'dist', 'preload.js') } });
   await main.loadURL('data:text/html,<body>Test</body>');
   const call = code => main.webContents.executeJavaScript(code);
   const enable = value => call(`pilotdeckDesktop.companionEnabled(${value})`);
@@ -159,7 +161,7 @@ app.whenReady().then(async () => {
   const report = { ...activity.tasks[1],
     progress: { phase: 'writing', startedAt: now - 156000, updatedAt: now, checklist: { done: 3, total: 5 } } };
   const checkText = (id, value) => until(() => run(`document.querySelector('${id}').textContent.includes('${value}')`), value);
-  const step = progress => publish({ ...activity, tasks: [{ ...report,
+  const step = progress => publish({ ...activity, tasks: [{ ...report, title: '查询北京今日天气',
     progress: { startedAt: now - 24000, updatedAt: now - 3100, ...progress } }] });
   await step({ phase: 'thinking' });
   await checkText('#phase', '正在思考');

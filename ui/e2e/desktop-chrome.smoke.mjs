@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { createSessionActivityRegistry, sessionActivityForClient } from '../server/session-activity.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const mac = process.platform === 'darwin';
 const platformName = mac ? 'mac' : process.platform === 'linux' ? 'linux' : 'windows';
@@ -63,7 +64,6 @@ try {
     else if (url.pathname.includes('onboarding-status')) body = { hasCompletedOnboarding: completedOnboarding };
     else if (url.pathname === '/api/settings/general-workspace') body = { directory: '', defaultDirectory: '/fixture/general', effectiveDirectory: '/fixture/general' };
     else if (url.pathname === '/api/settings/permissions') body = { success: true, permissions: { skipPermissions: false, allowedTools: [], deniedTools: [] } };
-    else if (url.pathname === '/api/settings/general-workspace') body = { directory: '', effectiveDirectory: '/fixture/general', defaultDirectory: '/fixture/general' };
     else if (url.pathname.includes('/token-usage')) body = { used: 117000, total: 262144, effectiveTotal: 262144, state: 'ok' };
     else if (url.pathname.includes('/messages')) body = { messages: [], hasMore: false, total: 0,
       tokenUsage: { used: 117000, total: 262144, effectiveTotal: 262144, state: 'ok' },
@@ -518,32 +518,38 @@ try {
   await expect(pico.locator('#activity b')).toBeHidden();
   expect(page.url()).toBe(draftUrl);
   await expect(draft).toHaveValue('Unsent draft');
-  const now = Date.now();
-  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
-    sessionId: 'chrome-review', processing: true,
-    progress: { phase: 'reading', startedAt: now, updatedAt: now },
-  } }));
+  // Feed gateway events through the production registry. A local desktop
+  // profile must still see tool labels from its authenticated numeric scope.
+  const registry = createSessionActivityRegistry();
+  const advance = (frame, sessionId = 'chrome-review') => {
+    const activity = registry.receive(7, { sessionId, runId: 'run-' + sessionId, ...frame });
+    if (activity) chatSocket.send(JSON.stringify({
+      type: 'session-activity', activity: sessionActivityForClient(activity, companionSubscribed),
+    }));
+  };
+  advance({ kind: 'status', text: 'started' });
+  advance({ kind: 'thinking' });
+  await expect(pico.locator('#phase')).toContainText('Thinking for');
+  advance({ kind: 'tool_use', toolName: 'web_search', toolId: 'search', toolInput: { query: 'Beijing weather' } });
+  await expect(pico.locator('#phase')).toContainText('Searching Beijing weather');
+  advance({ kind: 'tool_result', toolId: 'search' });
+  await expect(pico.locator('#phase')).toContainText('Searched Beijing weather');
+  advance({ kind: 'tool_use', toolName: 'Read', toolId: 'read' });
   await pico.locator('#activity').click();
   await expect(pico.locator('#list')).toContainText('Reading files');
-  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
-    sessionId: 'chrome-review', processing: true,
-    progress: { phase: 'editing', startedAt: now, updatedAt: now, checklist: { done: 1, total: 3 } },
-  } }));
+  advance({ kind: 'tool_result', toolId: 'read', checklist: { done: 1, total: 3 } });
+  advance({ kind: 'tool_use', toolName: 'Edit', toolId: 'edit' });
   await expect(pico.locator('#list')).toContainText('Editing files · 1/3 steps');
   await pico.locator('.pin').click();
   await expect(pico.locator('#title')).toContainText('Pinned');
-  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
-    sessionId: 'parallel-task', processing: true,
-    progress: { phase: 'searching', startedAt: now, updatedAt: now },
-  } }));
+  advance({ kind: 'status', text: 'started' }, 'parallel-task');
+  advance({ kind: 'tool_use', toolName: 'web_search', toolId: 'lookup' }, 'parallel-task');
   await expect(pico.locator('#signal')).toContainText('+1 more');
   await pico.locator('#signal').hover();
   await expect(pico.locator('#list')).toContainText('Searching the web');
   await pico.locator('#close').click();
   await expect(pico.locator('#title')).toContainText('Pinned');
-  chatSocket.send(JSON.stringify({ type: 'session-activity', activity: {
-    sessionId: 'parallel-task', processing: true, waitingFor: 'approval', attentionId: 'approval:1',
-  } }));
+  advance({ kind: 'permission_request', requestId: '1', toolCallId: 'lookup' }, 'parallel-task');
   await expect(pico.locator('#signal')).toContainText('Approval');
   await pico.locator('#compose').click();
   await pico.locator('textarea').fill('Check the invoices.');
