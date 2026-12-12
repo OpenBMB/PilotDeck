@@ -134,9 +134,12 @@ jobs:
           --exclude 'server/services/desktopAutoUpdate.test.ts'
           --exclude 'server/services/jsonReleaseProvider.test.ts'
 
-      - name: Install Chromium for chat scrolling regressions
+      - name: Install Chromium and its headless shell
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
-        run: pnpm --dir ui exec playwright install --with-deps chromium
+        # The hosted Ubuntu image has the runtime libraries. Refreshing all
+        # APT sources here makes browser tests depend on unrelated mirrors.
+        # The standalone PWA test also needs the full Chromium executable.
+        run: pnpm --dir ui exec playwright install chromium
 
       - name: Test chat scrolling, history, search, media and settings
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
