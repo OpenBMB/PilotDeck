@@ -38,6 +38,12 @@ Settings > Advanced shows Git beside Python, including the executing host's sour
 
 Closing the window keeps background work running when a supported tray is available. Explicit Quit stops owned processes. Do not terminate unrelated user processes. Native update errors trigger one recovery attempt after runtime shutdown settles. A failed Linux uninstall restores the running client if the package is still installed. The standalone Linux uninstaller exits without launching services. After successful removal the client exits even if personal data cleanup fails.
 
+[Pico](src/desktopCompanion.ts) is an optional floating companion enabled under Settings > General or from the tray. Its sandboxed [local page](companion/index.html) receives session titles, status, progress and connection state through a dedicated preload. The main UI owns navigation and chat submission. The enabled flag, mini mode, privacy preference and bottom anchor persist in `userData/companion.json`. Privacy mode strips titles and progress before delivery to the overlay. On native Wayland, the compositor handles dragging, placement, stacking and focus. Position restoration and edge snapping are available on macOS, Windows and X11.
+
+The home bubble shows a single active task with its current action and elapsed time. Parallel sessions collapse to a count. Hover to preview them, or use the bell to pin a session. Pending decisions and new failures can temporarily take priority over the pin. Brief actions stay readable for about 1.6 seconds while expanded rows update immediately. Completed tasks return to the bell after five seconds. The pin lasts until the run ends, the companion closes or the user unpins it.
+
+In Activity, the double check marks all displayed completions and failures as read. Hover or focus a result to mark it individually. The main UI checks the current profile, session and unread event before updating its read markers. Running tasks, pending decisions and newer replies remain in the list.
+
 Runtime readiness owns its probe sockets, retry timers and process listeners. Success, process failure, cancellation and the startup deadline release them before a replacement attempt begins; failed starts do not leave background polling behind.
 Quit, update installation and runtime replacement cancel pending readiness before awaiting startup settlement. Gateway retry and configuration changes can cancel Gateway readiness independently while keeping the Web server alive. Each runtime coalesces launch and cleanup, prevents late startup stages from launching processes after shutdown, and retains failed cleanup for an explicit retry.
 
@@ -64,6 +70,10 @@ The six presets use paired 12-step sRGB scales exported from the [Radix custom p
 Use palette tokens for interactive accents (links, selection, focus, switches, progress and primary actions), including portalled menus and dark styles. Use `--pd-accent-strong` for colored text, `--pd-accent` / `--pd-button-hover` for solid buttons with white labels, and distinct soft/hover/selected tokens for their backgrounds. Permission bypass uses a separate amber warning pair. Success, errors, Git additions/deletions, file types, chart categories, product logos, document content and terminal/syntax colors retain their meanings across accents; their foreground/background pairs must still be readable in each mode. Editor chrome follows the palette while syntax categories remain distinct.
 
 ## Validation
+
+After compiling, run [the companion smoke test](../../ui/e2e/desktop-companion.smoke.cjs) with the desktop Electron executable and a fresh, absolute `--user-data-dir` under ignored artifacts. The test writes synthetic window captures and `result.json` there. On Linux, use `--ozone-platform=wayland` and `--ozone-platform=x11` in their respective desktop sessions.
+
+After packaging, run `node apps/desktop/scripts/verify-companion.cjs <path-to-app.asar>` from the repository root. The macOS, Windows and Ubuntu jobs load Pico and its preloads from the archive in a disposable Electron profile. Ubuntu uses Xvfb and Openbox for focus and stacking checks. The Linux desktop chrome suite also exercises the settings and activity panel under Wayland.
 
 On macOS, the preload caption covers the sidebar's full top edge (or the native-controls width when collapsed). The workspace toolbar owns the remaining drag region; only session-title text and interactive controls opt out so double-click renaming and toolbar actions remain usable. Browser geometry coverage runs in `ui/e2e/desktop-drag-regions.spec.mjs`; native hit testing still requires the desktop chrome acceptance below on macOS.
 

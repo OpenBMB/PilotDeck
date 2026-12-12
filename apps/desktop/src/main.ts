@@ -6,6 +6,7 @@ import { desktopAboutInfo, desktopAboutInformation, presentDesktopAbout } from "
 import { WindowsCaptionMenu, type CaptionMenuRequest } from "./windowsCaptionMenu";
 import { buildApplicationMenu } from "./applicationMenu";
 import { createDesktopTray } from "./desktopTray";
+import { createDesktopCompanion } from "./desktopCompanion";
 import { createDesktopLifecycle } from "./desktopLifecycle";
 import { RuntimeProcessDiagnostics, runtimeReportArguments } from './runtimeDiagnostics';
 import { desktopInstallationRoot, withRuntimeCommandPath } from './runtimeEnvironment';
@@ -81,6 +82,7 @@ let startupPageUrl = '';
 let rendererLog: RuntimeLogWriter | undefined;
 let updateOrigin: string | null = null;
 let desktopTray: ReturnType<typeof createDesktopTray> | null = null;
+let companion: ReturnType<typeof createDesktopCompanion> | undefined;
 
 const APP_ID = "cn.pilotdeck.desktop";
 const APP_ICONS: Partial<Record<NodeJS.Platform, string>> = {
@@ -734,10 +736,12 @@ async function createOrShowWindow(): Promise<void> {
   recoveryWindow.on("leave-full-screen", () => setImmediate(publishWindowState));
   recoveryWindow.webContents.on("did-start-navigation", (_event, _url, inPlace, isMainFrame) => {
     if (!isMainFrame || inPlace) return;
+    companion?.reset();
     desktopMenuState = { ...emptyMenuState };
     updateApplicationMenu();
   });
   recoveryWindow.webContents.on("render-process-gone", () => {
+    companion?.reset();
     desktopMenuState = { ...emptyMenuState };
     updateApplicationMenu();
   });
@@ -777,6 +781,7 @@ async function createOrShowWindow(): Promise<void> {
   });
 
   mainWindow.on("closed", () => {
+    companion?.reset();
     mainWindow = null;
     desktopMenuState = { ...emptyMenuState };
     updateApplicationMenu();
@@ -1062,10 +1067,12 @@ function getUpdateController() {
     compareVersions: releases.compareVersions,
     prepareToInstall: async () => {
       isQuitting = true;
+      companion?.pause(true);
       await stopRuntime();
     },
     recoverRuntime: async () => {
       isQuitting = false;
+      companion?.pause(false);
       await retryRuntime();
     },
   });
@@ -1270,6 +1277,7 @@ ipcMain.handle("pilotdeck:set-appearance", (event, value: unknown) => {
   if (current.themeMode !== appearance.themeMode) nativeTheme.themeSource = appearance.themeMode;
   const paletteChanged = JSON.stringify(windowPalette(nativeTheme.shouldUseDarkColors, process.platform, current.lightAppearance)) !== JSON.stringify(windowPalette(nativeTheme.shouldUseDarkColors, process.platform, appearance.lightAppearance));
   if (paletteChanged || current.themeMode !== appearance.themeMode) publishWindowState();
+  companion?.publish();
   if (current.language !== appearance.language) {
     updateApplicationMenu();
     desktopTray?.refreshMenu();
@@ -1380,14 +1388,14 @@ const lifecycle = createDesktopLifecycle({
   shouldConfirm: () => runtime?.hasRunningTasks() ?? false,
   canHide: () => process.platform === "darwin" || Boolean(desktopTray?.available()),
   isQuitting: () => isQuitting,
-  setQuitting: value => { isQuitting = value; desktopTray?.setQuitting(value); },
+  setQuitting: value => { isQuitting = value; desktopTray?.setQuitting(value); companion?.pause(value); },
   getWindow: () => mainWindow,
   restoreWindow: restoreMainWindow,
   hideWindow: () => {
     // Hide the window explicitly: app.hide() on macOS leaves its isVisible()
     // state unchanged. Also hide the app to cover a native full-screen Space.
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
-    if (process.platform === "darwin") app.hide();
+    if (process.platform === "darwin" && !companion?.enabled()) app.hide();
   },
   isChinese: () => readAppearance().language === "zh-CN",
   showDialog: (owner, options) => dialog.showMessageBox(owner, options),
@@ -1412,7 +1420,18 @@ if (!ownsInstance) {
         await registerWindowsNotifications(APP_ID).catch(error => console.warn("Windows notification registration failed", error));
       }
       if (process.platform === "win32" || process.platform === "darwin" || process.platform === "linux") {
+        companion = createDesktopCompanion({
+          main: () => mainWindow,
+          appearance: readAppearance,
+          authorize: requireUpdateSender,
+          refreshTray: () => desktopTray?.refreshMenu(),
+          navigate: async (sessionId, scope) => {
+            await restoreMainWindow();
+            if (sessionId) mainWindow?.webContents.send('pilotdeck:notification-navigate', { sessionId, scope });
+          },
+        });
         desktopTray = createDesktopTray({
+          companion,
           platform: process.platform,
           createTray: () => {
             if (process.platform === "darwin") {
@@ -1484,6 +1503,7 @@ app.on("activate", () => {
 
 app.on("before-quit", event => lifecycle.beforeQuit(event));
 app.on("will-quit", () => {
+  companion?.dispose();
   lifecycle.dispose();
   desktopTray?.dispose();
 });

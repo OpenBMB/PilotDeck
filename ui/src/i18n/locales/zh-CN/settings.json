@@ -95,6 +95,12 @@
     "modelRequired": "请填写图像模型名称。",
     "saveFailed": "保存失败，请重试。"
   },
+  "companion": {
+    "title": "桌面伙伴",
+    "enabled": "在桌面显示 Pico",
+    "description": "PilotDeck 运行时，在桌面查看任务动态、发起通用对话。右键点击 Pico 可隐藏。",
+    "saveError": "无法保存桌面伙伴设置。"
+  },
   "systemNotifications": {
     "title": "通知",
     "enabled": "启用系统通知",

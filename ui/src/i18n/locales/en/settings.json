@@ -95,6 +95,12 @@
     "modelRequired": "Enter an image model name.",
     "saveFailed": "Could not save. Please try again."
   },
+  "companion": {
+    "title": "Desktop companion",
+    "enabled": "Show Pico on the desktop",
+    "description": "Follow tasks and start chats in General while PilotDeck is running. Right-click Pico to hide it.",
+    "saveError": "Could not save the desktop companion setting."
+  },
   "systemNotifications": {
     "title": "Notifications",
     "enabled": "Enable system notifications",

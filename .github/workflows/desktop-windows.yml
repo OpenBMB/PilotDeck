@@ -235,6 +235,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Packaged updater validation failed.' }
           Remove-Item Env:ELECTRON_RUN_AS_NODE
 
+      - name: Verify packaged Pico in Electron
+        run: node apps/desktop/scripts/verify-companion.cjs "apps/desktop/dist-electron/${{ matrix.unpacked_dir }}/resources/app.asar"
+
       - name: Verify packaged Python and Gateway environment lifecycle
         shell: pwsh
         env:

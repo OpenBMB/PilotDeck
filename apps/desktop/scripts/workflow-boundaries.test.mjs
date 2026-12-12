@@ -102,6 +102,21 @@ test('Linux manual acceptance selects native ARM64 while shared builds default t
   assert.equal(linux.jobs.rpm.container.image, 'rockylinux:9');
 });
 
+test('desktop acceptance loads Pico from the archive produced by each platform', () => {
+  for (const job of [workflow('desktop-macos').jobs.macos, workflow('desktop-windows').jobs.build]) {
+    const verify = job.steps.findIndex(step => step.run?.includes('verify-companion.cjs'));
+    const pack = job.steps.findIndex(step => step.run?.includes('verify-updater.cjs'));
+    assert.ok(pack >= 0 && verify > pack);
+    assert.match(job.steps[verify].run, /verify-companion\.cjs .*app\.asar/);
+    assert.ok(!job.steps[verify]['continue-on-error']);
+  }
+  const deb = workflow('desktop-linux').jobs.deb;
+  assert.ok(deb.steps.some(step => step.run?.includes('run-linux-badge-smoke.sh')));
+  const display = readFileSync(new URL('./run-linux-badge-smoke.sh', import.meta.url), 'utf8');
+  assert.match(display, /verify-desktop-lifecycle\.cjs" notification-badge/);
+  assert.match(display, /verify-companion\.cjs" \/opt\/PilotDeck\/resources\/app\.asar/);
+});
+
 test('RPM container retains system command lookup after Actions prepends tool paths', {
   skip: process.platform === 'win32' ? 'Requires POSIX system commands' : false,
 }, () => {
