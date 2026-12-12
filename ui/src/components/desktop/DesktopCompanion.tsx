@@ -21,34 +21,36 @@ export default function DesktopCompanion({ indicators, scope, projects, names }:
   const { progressStore, markResultsRead } = indicators;
   const progress = useSyncExternalStore(progressStore.subscribe, progressStore.getSnapshot);
   const serverScope = progressStore.legacyScope();
-  const [legacy, setLegacy] = useState<{ scope: string; socket: WebSocket; updates: Map<string, CompanionProgress> }>();
+  const [legacy, setLegacy] = useState<{ scope: string; socket: WebSocket; updates: Map<string, CompanionProgress>;
+    submit?: (message: unknown) => boolean }>();
+  const observer = legacy?.scope === serverScope && legacy?.socket === ws ? legacy : undefined;
   useEffect(() => {
     if (!isConnected || !ws || !serverScope || (scope !== 'local' && scope !== serverScope)) return;
-    return followLegacyProgress(ws.url, serverScope, updates => setLegacy({ scope: serverScope, socket: ws, updates }));
+    return followLegacyProgress(ws.url, serverScope, (updates, submit) => setLegacy({ scope: serverScope, socket: ws, updates, submit }));
   }, [isConnected, ws, serverScope, scope]);
   const { processingSessions, waitingSessions, unreadSessionIds, unreadRun } = indicators;
   useEffect(() => {
     const tasks = companionTasks({ processingSessions, waitingSessions, unreadSessionIds, unreadRun }, names);
     for (const task of tasks) {
-      const current = progress.get(task.sessionId) ?? (legacy && legacy.scope === serverScope && legacy.socket === ws
-        ? legacy.updates.get(task.sessionId) : undefined);
+      const current = progress.get(task.sessionId) ?? observer?.updates.get(task.sessionId);
       if (current && processingSessions.has(task.sessionId)) task.progress = current;
     }
     void desktop.publishCompanion?.({ scope, connected: isConnected, tasks }).catch(() => {});
-  }, [scope, desktop, isConnected, names, processingSessions, waitingSessions, unreadSessionIds, unreadRun, progress, legacy, serverScope, ws]);
+  }, [scope, desktop, isConnected, names, processingSessions, waitingSessions, unreadSessionIds, unreadRun, progress, observer]);
   useEffect(() => () => { void desktop.publishCompanion?.(null).catch(() => {}); }, [desktop, scope]);
   useEffect(() => desktop.onCompanionRead?.((results, sourceScope) => {
     if (scope === sourceScope) markResultsRead(results);
   }), [desktop, scope, markResultsRead]);
+  const submit = progressStore.supportsBackgroundChat() ? sendMessage : observer?.submit;
   useEffect(() => desktop.onCompanionSubmit?.((text, sourceScope) => {
     const general = projects.find(project => project.kind === 'general' || project.name === 'general');
-    if (sourceScope !== scope || !general?.fullPath || general.workspaceUnavailable || !isConnected
+    if (!submit || sourceScope !== scope || !general?.fullPath || general.workspaceUnavailable || !isConnected
       || !isModelSelectionReady || !modelSelection || !isPermissionModeReady || hasBlockingDialog()) return false;
     return Boolean(startSessionCommand({
-      selectedProject: general, sendMessage, command: text, userVisibleInput: text, runId: createUserTurnRunId(),
+      selectedProject: general, sendMessage: submit, command: text, userVisibleInput: text, runId: createUserTurnRunId(),
       background: true, modelSelection, runMode: 'agent', permissionMode, basePermissionMode: permissionMode,
       sessionSummary: getNotificationSessionSummary(null, text),
     }));
-  }), [desktop, scope, projects, isConnected, isModelSelectionReady, modelSelection, isPermissionModeReady, permissionMode, sendMessage]);
+  }), [desktop, scope, projects, isConnected, isModelSelectionReady, modelSelection, isPermissionModeReady, permissionMode, submit]);
   return null;
 }

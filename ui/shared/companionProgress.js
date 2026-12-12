@@ -16,7 +16,7 @@ const tools = new Map(Object.entries({
     web_search: 'searching', websearch: 'searching', web_fetch: 'browsing', webfetch: 'browsing',
     read: 'reading', read_file: 'reading', read_skill: 'skill', skill_view: 'skill',
     grep: 'finding', glob: 'finding', edit: 'editing', edit_file: 'editing', edit_notebook: 'editing',
-    applypatch: 'editing', write: 'writing', write_file: 'writing', bash: 'executing', execute_code: 'executing',
+    applypatch: 'editing', apply_patch: 'editing', write: 'writing', write_file: 'writing', bash: 'executing', execute_code: 'executing',
     todowrite: 'planning', todoread: 'planning', todo_write: 'planning', todo_read: 'planning',
     task: 'delegating', agent: 'delegating', generate_image: 'image', edit_image: 'image', generate_video: 'video',
 }));
@@ -80,9 +80,19 @@ export function createProgressTracker(startedAt = Date.now()) {
                 outcome = active ? undefined : frame.isError ? 'failed' : 'done';
                 durationMs = undefined;
             }
-        } else if (frame.kind === 'tool_use' || (frame.kind === 'agent_activity' && frame.phase === 'file_input')) {
-            phase = frame.kind === 'tool_use' ? toolPhase(frame.toolName) : 'writing';
-            target = safeTarget(phase, frame.kind === 'tool_use' ? frame.toolInput : { path: frame.fileInputProgress?.filePath });
+        } else if (frame.kind === 'agent_activity' && frame.phase === 'file_input') {
+            // Streaming arguments are provisional. A discarded draft never
+            // emits a tool_result, so only tool_use belongs in pending.
+            if (frame.state === 'running') {
+                phase = toolPhase(frame.toolName) === 'editing' ? 'editing' : 'writing';
+                target = safeTarget(phase, { path: frame.fileInputProgress?.filePath });
+            } else {
+                ({ phase, target } = Array.from(pending.values()).at(-1) || { phase: 'analyzing' });
+            }
+            outcome = durationMs = undefined;
+        } else if (frame.kind === 'tool_use') {
+            phase = toolPhase(frame.toolName);
+            target = safeTarget(phase, frame.toolInput);
             outcome = durationMs = undefined;
             if (frame.toolId) pending.set(frame.toolId, { phase, target });
         } else if (frame.kind === 'thinking' || (frame.kind === 'stream_end' && phase === 'thinking')) {

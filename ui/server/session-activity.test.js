@@ -81,8 +81,9 @@ it('limits tool subjects to opted-in snapshots and matches overlapping results w
   frame({});
   const search = frame({ kind: 'tool_use', toolId: 'a', toolName: 'web_search', toolInput: { query: '北京今日天气', command: 'private' } });
   expect(search.progress.target).toBe('北京今日天气');
-  expect(sessionActivityForClient(search, false).progress.target).toBeUndefined();
-  expect(store.snapshot(7)[0].progress.target).toBeUndefined();
+  expect(sessionActivityForClient(search, false)).toBeNull();
+  expect(sessionActivityForClient(search, true).progress.target).toBe('北京今日天气');
+  expect(store.snapshot(7)[0].progress).toBeUndefined();
   expect(store.snapshot(7, true)[0].progress.target).toBe('北京今日天气');
   expect(store.snapshot(8, true)).toEqual([]);
   const web = frame({ kind: 'tool_use', toolId: 'b', toolName: 'web_fetch', toolInput: { url: 'https://private:private@example.com/secret?q=private' } });
@@ -97,6 +98,31 @@ it('limits tool subjects to opted-in snapshots and matches overlapping results w
   const query = frame({ kind: 'tool_use', toolName: 'web_search', toolInput: { query: 'token=private' } });
   expect(query.progress.target).toBeUndefined();
   expect(JSON.stringify([search, web, file, skill, query])).not.toContain('private');
+});
+
+it('keeps tool changes out of regular tabs but still delivers approval and resolution', () => {
+  const store = createSessionActivityRegistry();
+  const regular = data => sessionActivityForClient(store.receive(7, { ...started(), ...data }), false);
+  expect(regular({})).toMatchObject({ processing: true });
+  expect(regular({ kind: 'thinking' })).toBeNull();
+  expect(regular({ kind: 'tool_use', toolId: 'a', toolName: 'Bash' })).toBeNull();
+  expect(regular({ kind: 'permission_request', requestId: 'req', toolCallId: 'a' })).toMatchObject({ waitingFor: 'approval' });
+  const resolved = regular({ kind: 'tool_result', toolId: 'a' });
+  expect(resolved).toMatchObject({ processing: true, waitingFor: null });
+  expect(resolved).not.toHaveProperty('progress');
+  expect(regular(complete())).toMatchObject({ processing: false, completedRunId: 'r1' });
+});
+
+it('does not report a cancelled file draft as a pending write after the next tool finishes', () => {
+  const store = createSessionActivityRegistry();
+  const receive = data => store.receive(7, { ...started(), ...data });
+  receive({});
+  const draft = { kind: 'agent_activity', phase: 'file_input', toolName: 'edit_file', toolId: 'draft',
+    fileInputProgress: { filePath: '/fixture/plan.md' } };
+  expect(receive({ ...draft, state: 'running' }).progress).toMatchObject({ phase: 'editing', target: 'plan.md' });
+  expect(receive({ ...draft, state: 'cancelled' }).progress).toMatchObject({ phase: 'analyzing' });
+  receive({ kind: 'tool_use', toolId: 'search', toolName: 'web_search' });
+  expect(receive({ kind: 'tool_result', toolId: 'search' }).progress).toMatchObject({ phase: 'searching', outcome: 'done' });
 });
 
 it('times thinking independently of the overall run and ignores repeat deltas', () => {

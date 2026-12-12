@@ -15,10 +15,12 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
   // the entire workspace. Only read markers belong in persistent storage.
   let progress = new Map<string, CompanionProgress>();
   let legacyScope: string | undefined;
+  let supportsBackgroundChat = false;
   const progressListeners = new Set<() => void>();
   const progressStore = {
     getSnapshot: () => progress,
     legacyScope: () => legacyScope,
+    supportsBackgroundChat: () => supportsBackgroundChat,
     subscribe(listener: () => void) {
       progressListeners.add(listener);
       return () => { progressListeners.delete(listener); };
@@ -58,7 +60,8 @@ export function createSessionIndicatorStore(storageKey: string, storage: Storage
     const activities: Activity[] = fullSnapshot ? message.activities : ['session-activity', 'session-attention'].includes(message?.type) ? [message.activity] : [];
     if (!Array.isArray(activities)) return;
     if (fullSnapshot) {
-      legacyScope = message.companionProgress !== true && typeof message.scope === 'string' ? message.scope : undefined;
+      supportsBackgroundChat = message.companionProgress === true;
+      legacyScope = !supportsBackgroundChat && typeof message.scope === 'string' ? message.scope : undefined;
     }
     let changed = fullSnapshot && (processing.size > 0 || waiting.size > 0);
     let recordsChanged = false;

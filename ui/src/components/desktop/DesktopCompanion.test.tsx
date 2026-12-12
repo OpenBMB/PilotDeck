@@ -52,6 +52,36 @@ it.each(['7', '8'])('uses the authenticated snapshot for local previews and reje
   expect(closed).toHaveBeenCalled();
 });
 
+it('sends legacy quick chat only through the verified observer, never the foreground composer', () => {
+  const sent: any[] = [];
+  let submit: (text: string, scope: string) => boolean;
+  let receive: (frame: object) => void;
+  vi.stubGlobal('WebSocket', class {
+    static OPEN = 1;
+    readyState = 1;
+    onmessage!: (event: { data: string }) => void;
+    send(text: string) { sent.push(JSON.parse(text)); }
+    close() { this.readyState = 3; }
+    constructor() { receive = frame => this.onmessage({ data: JSON.stringify(frame) }); }
+  });
+  window.pilotdeckDesktop = {
+    publishCompanion: async () => {},
+    onCompanionSubmit: (callback: typeof submit) => { submit = callback; return () => {}; },
+  } as unknown as Window['pilotdeckDesktop'];
+  const store = createSessionIndicatorStore('local', undefined);
+  const snapshot = { type: 'session-activity-snapshot', scope: '7', activities: [] };
+  store.receive(snapshot);
+  const projects = [{ name: 'general', fullPath: '/fixture/general' }] as Project[];
+  render(<DesktopCompanion scope="local" names={{}} projects={projects} indicators={{ ...store, ...store.getSnapshot() }} />);
+  expect(submit!('before handshake', 'local')).toBe(false);
+  act(() => receive(snapshot));
+  expect(submit!('background', 'local')).toBe(true);
+  expect(sent).toEqual([expect.objectContaining({ type: 'pilotdeck-command', command: 'background' })]);
+  act(() => receive({ ...snapshot, scope: '8' }));
+  expect(submit!('wrong profile', 'local')).toBe(false);
+  expect(sendMessage).not.toHaveBeenCalled();
+});
+
 it('prioritizes live decisions, deduplicates waiting/unread/processing and drops resolved prompts', () => {
   const store = createSessionIndicatorStore('test', undefined);
   store.receive({ type: 'session-activity-snapshot', activities: [
@@ -120,6 +150,7 @@ it('starts a fresh background chat only in General, isolates profiles and clears
     onCompanionSubmit: (callback: typeof submit) => { submit = callback; return () => {}; },
   } as unknown as Window['pilotdeckDesktop'];
   const store = createSessionIndicatorStore('test', undefined);
+  store.receive({ type: 'session-activity-snapshot', companionProgress: true, scope: 'owner', activities: [] });
   const indicators = { ...store, ...store.getSnapshot() };
   const projects = [{ name: 'demo', fullPath: '/fixture/project' }, { name: 'general', fullPath: '/fixture/general' }] as Project[];
   const { unmount } = render(<DesktopCompanion scope="owner" names={{}} projects={projects} indicators={indicators} />);

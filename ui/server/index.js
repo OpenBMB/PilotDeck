@@ -220,12 +220,16 @@ function broadcastSessionActivity(frame, userId) {
         catch { /* A notification lookup must not interrupt the chat stream. */ }
     }
     if (!activity && !notification) return;
-    const payload = activity ? JSON.stringify({type: 'session-activity', activity: sessionActivityForClient(activity, false)}) : null;
-    const detail = activity?.progress?.target ? JSON.stringify({type: 'session-activity', activity}) : payload;
+    const summary = sessionActivityForClient(activity, false);
+    const payload = summary ? JSON.stringify({type: 'session-activity', activity: summary}) : null;
+    let detail;
     const reminder = notification ? JSON.stringify({type: 'session-notification', notification}) : null;
     for (const client of connectedClients) {
         if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) {
-            if (payload) client.send(client.__picoProgress ? detail : payload);
+            if (client.__picoProgress && activity?.progress) {
+                detail ??= JSON.stringify({type: 'session-activity', activity: sessionActivityForClient(activity, true)});
+                client.send(detail);
+            } else if (payload) client.send(payload);
             if (reminder) client.send(reminder);
         }
     }

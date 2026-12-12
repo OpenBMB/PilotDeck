@@ -1,11 +1,12 @@
 import { sessionAttention } from './session-notifications.js';
 import { createProgressTracker, isProgressFrame } from '../shared/companionProgress.js';
 
-// Desktop-only labels should never appear in the regular sidebar feed.
+// Keep normal sidebar subscriptions at their original update frequency.
 export function sessionActivityForClient(activity, companion) {
-    if (companion || !activity?.progress?.target) return activity;
-    const { target, ...progress } = activity.progress;
-    return { ...activity, progress };
+    if (!activity) return null;
+    const { progressOnly, progress, ...summary } = activity;
+    if (companion) return progressOnly ? { ...summary, progress } : activity;
+    return progressOnly ? null : summary;
 }
 
 /** Background quick chat is submitted by an authenticated socket. Keep its
@@ -91,7 +92,9 @@ export function createSessionActivityRegistry() {
             if (!processing) trackers.delete(key);
             else if (!trackers.has(key) || previous?.runId !== runId) trackers.set(key, createProgressTracker());
             const progress = trackers.get(key)?.(frame);
-            if (previous && previous.processing === processing && previous.runId === runId && previous.completedRunId === completedRunId && previous.attentionId === attentionId && previous.waitingFor === waitingFor && previous.progress === progress) return null;
+            const sameSummary = previous && previous.processing === processing && previous.runId === runId &&
+                previous.completedRunId === completedRunId && previous.attentionId === attentionId && previous.waitingFor === waitingFor;
+            if (sameSummary && previous.progress === progress) return null;
             const attentionAt = attention && attention.id !== previous?.attentionId ? frame.timestamp || new Date().toISOString() : previous?.attentionAt;
             const activity = {sessionId, runId, processing, waitingFor, completedRunId, attentionId, attentionAt, progress, revision: ++revision};
             sessions.delete(sessionId);
@@ -102,7 +105,9 @@ export function createSessionActivityRegistry() {
                 if (oldest) sessions.delete(oldest[0]);
             }
             users.set(userId, sessions);
-            return activity;
+            // A reconnect still needs this session even if its last update
+            // only changed the progress. Flag just the live emission.
+            return sameSummary ? { ...activity, progressOnly: true } : activity;
         },
     };
 }

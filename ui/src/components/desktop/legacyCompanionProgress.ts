@@ -1,11 +1,13 @@
 import type { CompanionProgress } from '../../../shared/companion';
 import { createProgressTracker, isProgressFrame } from '../../../shared/companionProgress.js';
+import { withClientRequestContext } from '../../utils/requestContext';
+import { globalModelSelectionStore } from '../chat/utils/globalModelSelection';
 
 // Older UI servers publish run state without progress. Keep watch-session
 // traffic off the composer socket, which may be displaying a different chat.
 // Both scopes come from authenticated server snapshots, never the local UI key.
 export function followLegacyProgress(url: string, serverScope: string,
-  publish: (updates: Map<string, CompanionProgress>) => void) {
+  publish: (updates: Map<string, CompanionProgress>, submit?: (message: unknown) => boolean) => void) {
   const active = new Map<string, { runId?: string; advance: ReturnType<typeof createProgressTracker> }>();
   const progress = new Map<string, CompanionProgress>();
   let socket: WebSocket;
@@ -14,7 +16,17 @@ export function followLegacyProgress(url: string, serverScope: string,
 
   function connect() {
     let verified = false;
-    socket = new WebSocket(url);
+    const observer = socket = new WebSocket(url);
+    // Old servers ignore background:true and echo session_created to the
+    // sender. A command on the composer socket would replace its draft.
+    const submit = (message: unknown) => {
+      if (stopped || !verified || observer.readyState !== WebSocket.OPEN) return false;
+      try {
+        observer.send(JSON.stringify(withClientRequestContext(message)));
+        globalModelSelectionStore.trackMessage(message);
+        return true;
+      } catch { return false; }
+    };
     const send = (type: string, sessionId?: string) => socket.send(JSON.stringify({ type, sessionId }));
     socket.onopen = () => send('get-session-activity');
     const track = (item: { sessionId: string; processing: boolean; runId?: string }) => {
@@ -31,7 +43,7 @@ export function followLegacyProgress(url: string, serverScope: string,
         send('unwatch-session', id);
         progress.delete(id);
       } else return;
-      publish(new Map(progress));
+      publish(new Map(progress), submit);
     };
     socket.onmessage = ({ data }) => {
       if (stopped || typeof data !== 'string') return;
@@ -45,9 +57,11 @@ export function followLegacyProgress(url: string, serverScope: string,
         }
         verified = true;
         frame.activities.forEach(track);
+        if (!active.size) publish(new Map(), submit);
         return;
       }
       if (!verified || !frame) return;
+      if (frame.type === 'model-selection-saved') return globalModelSelectionStore.receiveMessage(frame);
       if (frame.type === 'session-activity') return track(frame.activity);
       const item = active.get(frame.sessionId);
       if (!item || frame.isSubagentDetail || frame.parentToolUseId || frame.isSubagentContainer ||
@@ -55,9 +69,10 @@ export function followLegacyProgress(url: string, serverScope: string,
       const next = item.advance(frame) as CompanionProgress;
       if (next === progress.get(frame.sessionId)) return;
       progress.set(frame.sessionId, next);
-      publish(new Map(progress));
+      publish(new Map(progress), submit);
     };
     socket.onclose = () => {
+      verified = false;
       if (stopped) return;
       active.clear();
       progress.clear();
