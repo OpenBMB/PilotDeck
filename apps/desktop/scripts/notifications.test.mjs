@@ -133,7 +133,7 @@ test('first server scope binding keeps the startup baseline across IPC latency',
 
 const reminder = { ...payload, id: 'a'.repeat(64), persistent: true, data: { ...payload.data, kind: 'reminder', reminderId: 'a'.repeat(64), taskId: 'task-a', sessionId: 'cron:task-a', eventId: 'a'.repeat(64), createdAt: '2026-10-01T00:00:00Z' } };
 for (const platform of ['darwin', 'win32', 'linux']) test(`${platform}: scheduled reminders use the OS channel, recover once, and retain independent occurrences`, async () => {
-  const saved = { receipts: [] }; let { controller, state } = setup(platform, true, saved);
+  const saved = { receipts: [] }; const { controller, state } = setup(platform, true, saved);
   state.foreground = true; controller.foreground();
   assert.equal(await controller.show(reminder), true, 'scheduled recovery bypasses the ordinary focus/time baseline');
   assert.equal(await controller.show(reminder), true); assert.equal(state.created.length, 1);
@@ -146,8 +146,9 @@ for (const platform of ['darwin', 'win32', 'linux']) test(`${platform}: schedule
   const second = { ...reminder, id: 'b'.repeat(64), data: { ...reminder.data, reminderId: 'b'.repeat(64) } };
   await controller.show(second);
   assert.equal(state.created[0].shown, true); assert.equal(state.created.length, 2);
-  controller = setup(platform, true, saved).controller;
-  assert.equal(await controller.show(reminder), true, 'persisted OS receipt prevents a duplicate after process restart');
+  const restarted = setup(platform, true, saved);
+  assert.equal(await restarted.controller.show(reminder), true);
+  assert.equal(restarted.state.created.length, 0, 'persisted OS receipt prevents a duplicate after process restart');
 });
 test('does not consume a failed or disabled scheduled notification and distinguishes timeout from explicit dismissal', async () => {
   const { controller, state } = setup('win32');
@@ -186,21 +187,42 @@ test('restores native history navigation without redisplaying, and routes only r
   assert.match(toast.toastXml, /pdReminder=[a-f0-9]{32}/); assert.ok(!toast.toastXml.includes('cron:'));
 });
 
-test('macOS recovers pending notifications removed on app exit without resurrecting explicitly dismissed ones', async () => {
+test('macOS missing history never replays delivered reminders, even while the server still reports them pending', async () => {
   const saved = { receipts: [] }; const initial = setup('darwin', true, saved);
-  await initial.controller.show(reminder);
+  const batch = Array.from('abcdef123', digit => {
+    const id = digit.repeat(64);
+    return { ...reminder, id, data: { ...reminder.data, reminderId: id, eventId: id } };
+  });
+  for (const item of batch) await initial.controller.show(item);
+  initial.state.created[0].emit('click');
+  assert.equal(saved.receipts.length, batch.length);
   let attempts = 0;
   const options = { platform: 'darwin', read: () => ({}), save() {}, supported: () => true, isForeground: () => true,
     setBadge() {}, setOverlay() {}, showTimeoutMs: 100,
     create() { attempts++; const item = new EventEmitter(); Object.assign(item, { show() { queueMicrotask(() => item.emit('show')); }, close() {} }); return item; },
     reminderReceipts: { read: () => saved.receipts, write: receipts => { saved.receipts = structuredClone(receipts); } },
     restore: async () => [], navigate: async () => {}, report: error => { throw error; } };
-  const restarted = createDesktopNotifications(options); await restarted.restoreReminders(); restarted.setScope('1');
-  assert.equal(await restarted.show(reminder), true); assert.equal(attempts, 1, 'a pending server record can restore a missing system notification');
-  assert.equal(await restarted.show(reminder), true); assert.equal(attempts, 1);
+  const restart = async () => {
+    const controller = createDesktopNotifications(options);
+    await controller.restoreReminders();
+    controller.setScope('1');
+    controller.reconcileReminders({ scope: '1', ids: batch.map(item => item.id) });
+    for (const item of batch) assert.equal(await controller.show(item), true);
+    assert.equal(attempts, 0);
+    return controller;
+  };
+  await restart();
+  const restarted = await restart();
   restarted.dismissReminder({ scope: '1', id: reminder.id });
+  assert.equal(saved.receipts[0].dismissed, true);
   const afterDismiss = createDesktopNotifications(options); await afterDismiss.restoreReminders(); afterDismiss.setScope('1');
-  assert.equal(await afterDismiss.show(reminder), true); assert.equal(attempts, 1, 'confirmed close is durable even when the server acknowledgement was unavailable');
+  assert.equal(await afterDismiss.show(reminder), true); assert.equal(attempts, 0, 'confirmed close is durable even when the server acknowledgement was unavailable');
+  const id = '4'.repeat(64);
+  assert.equal(await afterDismiss.show({ ...reminder, id, data: { ...reminder.data, reminderId: id } }), true);
+  assert.equal(attempts, 1, 'a new occurrence of the same task must still notify');
+  afterDismiss.setScope('2');
+  assert.equal(await afterDismiss.show({ ...reminder, data: { ...reminder.data, scope: '2' } }), true);
+  assert.equal(attempts, 2, 'receipts are scoped to the account');
 });
 
 test('Windows View task activation is not mistaken for an explicit close', async () => {
@@ -319,6 +341,7 @@ test('a transient native history failure can be retried and successful reads are
   });
   controller.setScope('1');
   await assert.rejects(controller.restoreReminders(), /temporarily unavailable/);
+  assert.equal(await controller.show(reminder), true, 'receipt survives a native history failure');
   await Promise.all([controller.restoreReminders(), controller.restoreReminders()]);
   assert.equal(attempts, 2);
   assert.equal(await controller.show(reminder), true);

@@ -15,11 +15,13 @@ export function useTaskReminders() {
   const { i18n } = useTranslation();
   const { preferences, status } = useNotificationPreferences();
   useEffect(() => {
-    let active = true, request = 0, scopeVersion = 0;
+    let active = true, request = 0, scopeVersion = 0, recoveryPending = false;
     let scope: string | null = user?.id == null ? null : account;
     let delivered = new Set<string>(), dismissals = new Set<string>();
     const inFlight = new Map<string, Promise<void>>();
-    const changes = new Map<string, ScheduledTaskReminder | null>();
+    const pendingChanges = new Map<string, boolean>();
+    const deletedTasks = new Set<string>();
+    const taskKey = (task: Pick<ScheduledTaskReminder, 'projectKey' | 'taskId'>) => JSON.stringify([task.projectKey, task.taskId]);
     const key = () => `pilotdeck-task-system-notifications-v1:${scope}`;
     const read = () => {
       delivered = new Set(); dismissals = new Set();
@@ -40,7 +42,8 @@ export function useTaskReminders() {
         scope = value;
         scopeVersion++;
         inFlight.clear();
-        changes.clear();
+        pendingChanges.clear();
+        deletedTasks.clear();
         read();
       }
       return true;
@@ -60,18 +63,19 @@ export function useTaskReminders() {
         // Clear the worker outbox only after server acknowledgement. It may
         // outlive every page, this effect, and the worker's own JS instance.
         await notificationWorkerMessage('notification:task-acknowledged', value);
-        if (active && version === scopeVersion) { dismissals.delete(value.id); changes.set(value.id, null); save(); closeSystem(value.id); }
+        if (active && version === scopeVersion) { dismissals.delete(value.id); pendingChanges.set(value.id, false); save(); closeSystem(value.id); }
       } catch (error) { console.warn('Scheduled reminder acknowledgement deferred:', error); }
     };
     const deliver = (reminder: ScheduledTaskReminder, recovery: boolean) => {
-      if (!active || !scope || !preferences.enabled || (!window.pilotdeckDesktop && delivered.has(reminder.id)) || changes.get(reminder.id) === null) return Promise.resolve();
+      const withdrawn = () => pendingChanges.get(reminder.id) === false || deletedTasks.has(taskKey(reminder));
+      if (!active || !scope || !preferences.enabled || delivered.has(reminder.id) || withdrawn()) return Promise.resolve();
       if (inFlight.has(reminder.id)) return inFlight.get(reminder.id)!;
       const expectedScope = scope;
       const version = scopeVersion;
       const work = (async () => {
         try {
           await window.pilotdeckDesktop?.setNotificationScope?.(expectedScope);
-          if (!active || version !== scopeVersion || changes.get(reminder.id) === null) return;
+          if (!active || version !== scopeVersion || withdrawn()) return;
           const payload = buildTaskReminderNotification(reminder, preferences, i18n.language, expectedScope);
           if (recovery) payload.silent = true;
           const shown = await showSystemNotification(payload);
@@ -79,16 +83,18 @@ export function useTaskReminders() {
           // Permission denial/failed delivery stays retryable. OS-accepted records
           // remain delivered even if the OS later times out or the user closes them.
           if (shown) { delivered.add(reminder.id); save(); }
-          if (changes.get(reminder.id) === null) closeSystem(reminder.id);
+          if (withdrawn()) closeSystem(reminder.id);
         } catch (error) { console.warn('Scheduled notification delivery failed:', error); }
       })().finally(() => { if (version === scopeVersion) inFlight.delete(reminder.id); });
       inFlight.set(reminder.id, work);
       return work;
     };
-    const reload = async () => {
+    const reload = async (recover = true) => {
       const id = ++request;
       const initialVersion = scopeVersion;
-      changes.clear();
+      // A deletion may supersede an ongoing recovery, but should never start one.
+      recoveryPending ||= recover;
+      pendingChanges.clear();
       try {
         const response = await authenticatedFetch('/api/always-on/cron-reminders', { suppressServerErrorToast: true });
         if (!response.ok) throw new Error('Reminder synchronization failed');
@@ -108,28 +114,45 @@ export function useTaskReminders() {
           await acknowledge({ scope: snapshot.scope, id: pending });
           if (!current()) return;
         }
-        const merged = new Map<string, ScheduledTaskReminder>((snapshot.reminders || []).map((item: ScheduledTaskReminder) => [item.id, item]));
-        for (const [key, item] of changes) { if (item) merged.set(key, item); else merged.delete(key); }
-        const identities = { scope: snapshot.scope, ids: [...merged.keys()] };
+        const reminders: ScheduledTaskReminder[] = snapshot.reminders ?? [];
+        const ids = new Set<string>(snapshot.deferredIds ?? []);
+        for (const item of reminders) if (!deletedTasks.has(taskKey(item))) ids.add(item.id);
+        // Live events can arrive while waiting for either desktop IPC call.
+        const identities = () => {
+          for (const [key, pending] of pendingChanges) { if (pending) ids.add(key); else ids.delete(key); }
+          return { scope: snapshot.scope, ids: [...ids] };
+        };
         await window.pilotdeckDesktop?.setNotificationScope?.(snapshot.scope);
         if (!current()) return;
-        await window.pilotdeckDesktop?.reconcileSystemNotifications?.(identities);
+        await window.pilotdeckDesktop?.reconcileSystemNotifications?.(identities());
         if (!current()) return;
-        await notificationWorkerMessage('notification:task-reconcile', identities);
+        await notificationWorkerMessage('notification:task-reconcile', identities());
+        if (!current() || !recoveryPending) return;
         // Recover only notifications this client never successfully handed to the OS.
-        for (const item of merged.values()) {
+        for (const item of reminders) {
           if (!current()) return;
-          await deliver(item, true);
+          if (!pendingChanges.has(item.id)) await deliver(item, true);
         }
       } catch (error) { if (active) console.warn('Scheduled reminders will retry on reconnect:', error); }
+      finally { if (id === request) recoveryPending = false; }
     };
     const receive = (message: any) => {
       if (!active) return;
+      // Invalidate any older snapshot and close this task's outstanding notifications.
+      if (message?.type === 'cron-task-changed' && message.job === null && typeof message.taskId === 'string') {
+        deletedTasks.add(taskKey(message));
+        void reload(false);
+        return;
+      }
       if (message?.type === 'session-activity-snapshot' && typeof message.scope === 'string') bind(message.scope);
       if (message?.type !== 'cron-reminder-changed' || message.scope !== scope || typeof message.id !== 'string') return;
       if (message.dismissedScope === scope) {
-        changes.set(message.id, null); delivered.add(message.id); dismissals.delete(message.id); save(); closeSystem(message.id);
-      } else if (message.reminder) { changes.set(message.id, message.reminder); void deliver(message.reminder, false); }
+        pendingChanges.set(message.id, false); delivered.add(message.id); dismissals.delete(message.id); save(); closeSystem(message.id);
+      } else if (message.reminder && deletedTasks.has(taskKey(message.reminder))) {
+        // Push may already have shown the notification before forwarding it here.
+        pendingChanges.set(message.id, false);
+        closeSystem(message.id);
+      } else if (message.reminder) { pendingChanges.set(message.id, true); void deliver(message.reminder, false); }
     };
     const unsubscribe = subscribe(receive);
     const worker = (event: MessageEvent) => {

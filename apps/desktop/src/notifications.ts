@@ -99,14 +99,16 @@ export function createDesktopNotifications(options: {
   // Scheduled notifications use the same OS transport, but not chat read/focus expiry.
   const receipts = new Map<string, ReminderData>();
   const dismissed = new Set<string>();
-  const present = new Set<string>();
   let history: NativeNotification[] | null = null;
   let historyRequest: Promise<void> | null = null;
   try {
     const saved = options.reminderReceipts?.read();
     if (Array.isArray(saved)) for (const item of saved) {
       if (item?.data?.kind === 'reminder' && typeof item.data.scope === 'string' && typeof item.data.taskId === 'string'
-        && /^[a-f0-9]{64}$/.test(item.data.reminderId) && item.id === reminderNativeId(item.data)) { receipts.set(item.id, item.data); if (item.dismissed) dismissed.add(item.id); if (options.platform !== 'darwin' || !options.restore) present.add(item.id); }
+        && /^[a-f0-9]{64}$/.test(item.data.reminderId) && item.id === reminderNativeId(item.data)) {
+        receipts.set(item.id, item.data);
+        if (item.dismissed) dismissed.add(item.id);
+      }
     }
   } catch (error) { options.report(error); }
   const scheduled = new Map<string, { notification: NativeNotification; programmatic: boolean; clicked: boolean }>();
@@ -163,7 +165,8 @@ export function createDesktopNotifications(options: {
   function showReminder(payload: SystemNotification): Promise<boolean> {
     if (payload.data.scope !== scope || !preferences.enabled || !options.supported()) return Promise.resolve(false);
     const key = reminderNativeId(payload.data);
-    if (dismissed.has(key) || present.has(key)) return Promise.resolve(true);
+    // The OS may evict a banner at any time. Its delivery receipt survives eviction.
+    if (receipts.has(key)) return Promise.resolve(true);
     const pending = delivering.get(key);
     if (pending) return pending.promise;
     if (!preferences.preview) payload.body = payload.body.split('\n')[0];
@@ -179,7 +182,8 @@ export function createDesktopNotifications(options: {
         clearTimeout(timer);
         delivering.delete(key);
         if (shown) {
-          receipts.set(key, payload.data); present.add(key); persistReceipts();
+          receipts.set(key, payload.data);
+          persistReceipts();
         }
         resolve(shown);
       };
@@ -274,7 +278,6 @@ export function createDesktopNotifications(options: {
       // before ordinary live notifications exist; never query it for each delivery.
       if (!historyRequest) historyRequest = options.restore().then(items => {
         history = items;
-        for (const item of items) if (item.id && receipts.has(item.id)) present.add(item.id);
       }).catch(error => {
         historyRequest = null;
         throw error;

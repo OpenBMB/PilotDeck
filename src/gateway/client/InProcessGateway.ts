@@ -1,6 +1,6 @@
 import { prepareRemoteAttachments } from "../../runtime/workspace/remoteAttachments.js";
 import type { SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
-import type { CronReminder, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
+import type { CronReminderListResult, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
 import { readCronMessageHistory } from "../../cron/runtime/CronMessageHistory.js";
 import { ActiveTimeline } from "../stream/ActiveTimeline.js";
 import { FileInputProgress } from "../stream/FileInputProgress.js";
@@ -1067,7 +1067,7 @@ export class InProcessGateway implements Gateway {
     };
   }
 
-  async cronReminderList(input: CronReminderListInput): Promise<{ reminders: CronReminder[] }> {
+  async cronReminderList(input: CronReminderListInput): Promise<CronReminderListResult> {
     return await this.requireCron().listReminders?.(input) ?? { reminders: [] };
   }
 

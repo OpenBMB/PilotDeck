@@ -65,11 +65,115 @@ it('uses system delivery without cards, task-read acknowledgement or periodic qu
   await waitFor(() => expect(mock.fetch).toHaveBeenCalledTimes(2));
   expect(mock.show).toHaveBeenCalledOnce();
 });
-it('retries a failed OS delivery on focus without consuming its receipt', async () => {
+it('honors desktop delivery receipts across remounts and reconciles a deleted task without waiting for focus', async () => {
+  const reconcile = vi.fn(async () => {});
+  window.pilotdeckDesktop = { reconcileSystemNotifications: reconcile } as any;
+  const view = setup();
+  await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+  view.unmount();
+  render(<Probe />);
+  await waitFor(() => expect(reconcile).toHaveBeenCalledTimes(2));
+  await act(async () => {});
+  expect(mock.show).toHaveBeenCalledOnce();
+  mock.pending = [];
+  emit({ type: 'cron-task-changed', taskId: reminder.taskId, job: null });
+  await waitFor(() => expect(reconcile).toHaveBeenLastCalledWith({ scope: '1', ids: [] }));
+  expect(mock.worker).toHaveBeenCalledWith('notification:task-reconcile', { scope: '1', ids: [] });
+  expect(mock.fetch.mock.calls.some(call => call[1]?.method === 'POST')).toBe(false);
+});
+
+it('cancels a deleted task still waiting for the desktop bridge without suppressing another project', async () => {
+  let finish!: () => void;
+  const setScope = vi.fn(async () => {});
+  const reconcile = vi.fn(async () => {});
+  window.pilotdeckDesktop = { setNotificationScope: setScope, reconcileSystemNotifications: reconcile } as any;
+  setup([]);
+  await waitFor(() => expect(reconcile).toHaveBeenCalledOnce());
+  setScope.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  emit({ type: 'cron-reminder-changed', scope: '1', id: reminder.id, reminder });
+  emit({ type: 'cron-task-changed', projectKey: reminder.projectKey, taskId: reminder.taskId, job: null });
+  await waitFor(() => expect(reconcile).toHaveBeenCalledTimes(2));
+  await act(async () => finish());
+  expect(mock.show).not.toHaveBeenCalled();
+  const other = { ...reminder, projectKey: '/other', id: 'b'.repeat(64) };
+  emit({ type: 'cron-reminder-changed', scope: '1', id: other.id, reminder: other });
+  await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+  expect(mock.show.mock.calls[0][0].id).toBe(other.id);
+});
+
+it('ignores a pending snapshot that arrives after task deletion', async () => {
+  let finish!: (response: Response) => void;
+  mock.fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  setup([]);
+  emit({ type: 'cron-task-changed', projectKey: reminder.projectKey, taskId: reminder.taskId, job: null });
+  await waitFor(() => expect(mock.worker).toHaveBeenCalledWith('notification:task-reconcile', { scope: '1', ids: [] }));
+  await act(async () => finish(new Response(JSON.stringify({ scope: '1', reminders: [reminder] }))));
+  expect(mock.worker).not.toHaveBeenCalledWith('notification:task-reconcile', { scope: '1', ids: [reminder.id] });
+  expect(mock.show).not.toHaveBeenCalled();
+});
+
+it('continues initial recovery for other tasks if deletion supersedes the initial request', async () => {
+  let finish!: (response: Response) => void;
+  mock.fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+  setup();
+  emit({ type: 'cron-task-changed', projectKey: reminder.projectKey, taskId: 'deleted', job: null });
+  await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+  await act(async () => finish(new Response(JSON.stringify({ scope: '1', reminders: [] }))));
+  expect(mock.show.mock.calls[0][0]).toMatchObject({ id: reminder.id, silent: true });
+  expect(mock.worker).not.toHaveBeenCalledWith('notification:task-reconcile', { scope: '1', ids: [] });
+});
+
+it('retains a new reminder arriving while a deletion snapshot waits for the desktop scope', async () => {
+  let finish!: () => void;
+  const setScope = vi.fn(async () => {});
+  const reconcile = vi.fn(async () => {});
+  window.pilotdeckDesktop = { setNotificationScope: setScope, reconcileSystemNotifications: reconcile } as any;
+  setup([]);
+  await waitFor(() => expect(reconcile).toHaveBeenCalledOnce());
+  setScope.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  emit({ type: 'cron-task-changed', projectKey: reminder.projectKey, taskId: 'deleted', job: null });
+  await waitFor(() => expect(setScope).toHaveBeenCalledTimes(2));
+  emit({ type: 'cron-reminder-changed', scope: '1', id: reminder.id, reminder });
+  await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+  await act(async () => finish());
+  expect(reconcile).toHaveBeenLastCalledWith({ scope: '1', ids: [reminder.id] });
+  expect(mock.worker).toHaveBeenLastCalledWith('notification:task-reconcile', { scope: '1', ids: [reminder.id] });
+});
+
+it('closes a late worker push for a deleted task without acknowledging or keeping it in the snapshot', async () => {
+  setup([]);
+  await waitFor(() => expect(mock.worker).toHaveBeenCalledWith('notification:task-reconcile', { scope: '1', ids: [] }));
+  mock.worker.mockClear();
+  emit({ type: 'cron-task-changed', projectKey: reminder.projectKey, taskId: reminder.taskId, job: null });
+  emit({ type: 'cron-reminder-changed', scope: '1', id: reminder.id, reminder });
+  await act(async () => {});
+  expect(mock.worker).toHaveBeenCalledWith('notification:task-dismiss', { scope: '1', id: reminder.id });
+  expect(mock.worker).toHaveBeenCalledWith('notification:task-reconcile', { scope: '1', ids: [] });
+  expect(mock.show).not.toHaveBeenCalled();
+  expect(mock.fetch.mock.calls.some(call => call[1]?.method === 'POST')).toBe(false);
+});
+
+it('keeps existing notifications from an unreadable project without redelivering them', async () => {
+  const reconcile = vi.fn(async () => {});
+  window.pilotdeckDesktop = { reconcileSystemNotifications: reconcile } as any;
+  mock.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ scope: '1', reminders: [], deferredIds: [reminder.id] })));
+  setup();
+  await waitFor(() => expect(reconcile).toHaveBeenCalledOnce());
+  expect(reconcile).toHaveBeenCalledWith({ scope: '1', ids: [reminder.id] });
+  expect(mock.worker).toHaveBeenCalledWith('notification:task-reconcile', { scope: '1', ids: [reminder.id] });
+  expect(mock.show).not.toHaveBeenCalled();
+  focus();
+  await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+});
+
+it('does not retry another task on deletion, but retries a failed OS delivery on focus', async () => {
   setup(); mock.show.mockResolvedValueOnce(false).mockResolvedValue(true);
   await waitFor(() => expect(mock.show).toHaveBeenCalledOnce());
+  emit({ type: 'cron-task-changed', projectKey: reminder.projectKey, taskId: 'deleted', job: null });
+  await act(async () => {});
+  expect(mock.show).toHaveBeenCalledOnce();
   focus(); await waitFor(() => expect(mock.show).toHaveBeenCalledTimes(2));
-  focus(); await waitFor(() => expect(mock.fetch).toHaveBeenCalledTimes(3));
+  focus(); await waitFor(() => expect(mock.fetch).toHaveBeenCalledTimes(4));
   expect(mock.show).toHaveBeenCalledTimes(2);
 });
 it('deduplicates live events, ignores ordinary chat and other accounts, and closes only explicitly acknowledged reminders', async () => {
