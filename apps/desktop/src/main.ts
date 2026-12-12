@@ -1284,12 +1284,18 @@ ipcMain.handle('pilotdeck:delete-appearance-image', (event, id: unknown) => {
 
 ipcMain.handle("pilotdeck:get-runtime-info", () => runtime?.getInfo());
 const uninstallDataHelper = require(app.isPackaged ? path.join(process.resourcesPath, 'uninstall-data.cjs') : path.join(__dirname, '../resources/uninstall-data.cjs'));
+const uninstallOnly = process.platform === 'linux' && process.argv.includes('--uninstall');
 const desktopUninstaller = createDesktopUninstaller({
   platform: process.platform, packaged: app.isPackaged, chinese: () => readAppearance().language === 'zh-CN', exists: fs.existsSync,
   run: (file, args) => new Promise(resolve => execFile(file, args, { windowsHide: true }, (error, stdout) => resolve({ code: error ? 1 : 0, stdout }))),
   confirm: options => mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options),
   stop: async () => { isQuitting = true; await stopRuntime(); },
-  restore: async () => { isQuitting = false; await startRuntimeAndLoad(); },
+  restore: async () => {
+    isQuitting = false;
+    // A partial stop can leave stale runtime info. Finish cleanup before
+    // restarting, except in the standalone uninstaller which exits immediately.
+    if (!uninstallOnly) await retryRuntime();
+  },
   cleanup: () => {
     return uninstallDataHelper.cleanupPersonalData({ profile: os.homedir(), appData: app.getPath('appData'), localAppData: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), pilotHome: process.env.PILOT_HOME });
   },
@@ -1444,7 +1450,7 @@ if (!ownsInstance) {
       await createOrShowWindow();
     })
     .then(async () => {
-      if (process.platform === 'linux' && process.argv.includes('--uninstall')) {
+      if (uninstallOnly) {
         try { await desktopUninstaller.start(); }
         catch (error) { dialog.showErrorBox('PilotDeck', String(error)); }
         if (!isQuitting) app.exit(0);
