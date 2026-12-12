@@ -179,11 +179,10 @@ for (const [lang, mode] of [
       await expect(rows).toHaveCount(5);
       expect(readPermissionSettings(env).askTools).toContain('read_file:/work/demo/*');
       await page.setViewportSize({ width: 1265, height: 845 });
-      await root.locator('#security-global-mode').selectOption('full');
-      await expect(root.locator('.security-confirm')).toBeVisible();
-      expect(readPermissionSettings(env).skipPermissions).toBe(false);
-      await root.locator('.security-confirm button').last().click();
-      await expect(root.locator('#security-global-mode')).toHaveValue('full');
+      await access.selectOption('full');
+      await expect(access).toHaveValue('full');
+      await expect(root.getByRole('alert')).toHaveCount(0);
+      expect(readPermissionSettings(env).mode).toBe('bypassPermissions');
       await expect(rows).toHaveCount(0);
       await expect(reviewer).toHaveCount(0);
       await page.reload();

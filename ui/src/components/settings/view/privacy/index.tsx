@@ -26,7 +26,6 @@ export default function PrivacySections({ title }: { title: string }) {
   const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const [confirmFull, setConfirmFull] = useState(false);
 
   useEffect(() => {
     let revision = 0;
@@ -35,7 +34,6 @@ export default function PrivacySections({ title }: { title: string }) {
       if (writing.current) return;
       const request = ++revision;
       setLoadState('loading');
-      setConfirmFull(false);
       fetchPilotDeckPermissionSettings().then(next => {
         if (request !== revision) return;
         safeLocalStorage.setItem(PILOTDECK_SETTINGS_KEY, JSON.stringify(next));
@@ -78,7 +76,6 @@ export default function PrivacySections({ title }: { title: string }) {
     await globalPermissionModeStore.select(mode);
     if (globalPermissionModeStore.getSnapshot().mode !== mode) throw new Error('Access mode was not applied.');
     setSettings(current => current && { ...current, mode, skipPermissions: mode === 'bypassPermissions' });
-    setConfirmFull(false);
   });
 
   const full = settings?.skipPermissions;
@@ -106,7 +103,10 @@ export default function PrivacySections({ title }: { title: string }) {
                   { value: 'autoReview', label: t('permissions.autoReview') },
                   { value: 'full', label: t('permissions.fullMode') },
                 ]}
-                onChange={value => value === 'full' ? setConfirmFull(true) : void changeMode(value === 'autoReview' ? 'autoReview' : 'default')}
+                onChange={value => {
+                  if (value === 'full') void changeMode('bypassPermissions');
+                  else if (value === 'default' || value === 'autoReview') void changeMode(value);
+                }}
               />
             </GeneralSettingRow>
             {review && (
@@ -115,7 +115,7 @@ export default function PrivacySections({ title }: { title: string }) {
                   title={t('permissions.approvalModel')} htmlFor="security-approval-model"
                   detail={t(missing ? 'permissions.missingModel' : 'permissions.modelHint')}>
                   <GeneralSelectControl id="security-approval-model" value={selected}
-                    disabled={!config || loading || savingConfig || saving || confirmFull || loadState !== 'ready'}
+                    disabled={!config || loading || savingConfig || saving || loadState !== 'ready'}
                     options={[
                       { value: 'inherit', label: t('permissions.inherit') },
                       ...(missing ? [{ value: selected, label: selected || t('permissions.unavailable') }] : []),
@@ -130,18 +130,9 @@ export default function PrivacySections({ title }: { title: string }) {
                 </GeneralSettingRow>
               </div>
             )}
-            {confirmFull && (
-              <div className="security-confirm" role="alert">
-                <span>{t('permissions.confirmFull')}</span>
-                <button className="button compact secondary" type="button" disabled={saving}
-                  onClick={() => setConfirmFull(false)}>{t('settingsPage.actions.cancel')}</button>
-                <button className="button compact destructive-outline" type="button" disabled={saving}
-                  onClick={() => void changeMode('bypassPermissions')}>{t('permissions.enableFull')}</button>
-              </div>
-            )}
           </>
         ) : loadState === 'failed' ? (
-          <div className="security-confirm" role="alert">
+          <div className="security-load-error" role="alert">
             <span>{t('permissions.loadError')}</span>
             <button className="button compact secondary" type="button"
               onClick={() => setAttempt(n => n + 1)}>{t('permissions.retry')}</button>
@@ -150,7 +141,7 @@ export default function PrivacySections({ title }: { title: string }) {
       </section>
       {saveFailed && <ConfigSaveError error={t('permissions.saveError')} />}
       {settings && !full && (
-        <PermissionRulesSection rules={settings} busy={saving || confirmFull || loadState !== 'ready'}
+        <PermissionRulesSection rules={settings} busy={saving || loadState !== 'ready'}
           onSave={rules => save(async () => { setSettings(await savePilotDeckPermissionSettings(rules)); })}
         />
       )}

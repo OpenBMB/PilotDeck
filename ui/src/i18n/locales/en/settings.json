@@ -709,8 +709,6 @@
     "fullMode": "Full access",
     "defaultHint": "Synced with the chat composer. Tools use their own defaults unless a rule applies.",
     "fullHint": "Skips personal rules and approvals for all projects. Saved rules resume when you switch modes.",
-    "confirmFull": "This skips personal rules, even blocked actions, across all projects. Commands and file changes can run without confirmation.",
-    "enableFull": "Enable full access",
     "loadError": "Could not load your permissions.",
     "retry": "Reload",
     "loading": "Loading permissions…",

@@ -22,7 +22,7 @@
 }
 .security-page-content .general-select-wrap.compact { grid-column: auto; width: 180px; }
 .security-page-content .general-select-wrap select { font-size: 13px; height: 35px; }
-.security-heading, .security-toolbar, .security-confirm, .security-editor-actions {
+.security-heading, .security-toolbar, .security-load-error, .security-editor-actions {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -125,13 +125,13 @@
 .security-decision[data-policy=allowedTools]::before { background: #27ad81; }
 .security-decision[data-policy=askTools]::before { background: #ec9b33; }
 .security-decision[data-policy=disallowedTools]::before { background: #ec6571; }
-.security-confirm {
+.security-load-error {
   padding: 12px 20px;
   border-top: 1px solid var(--line);
   flex-wrap: wrap;
   font-size: 13px;
 }
-.security-confirm > span { flex: 1 1 260px; }
+.security-load-error > span { flex: 1 1 260px; }
 .security-page-content .security-warning { display: block; color: var(--pd-danger-ink, var(--danger)); }
 .security-empty { text-align: center; font-size: 13px; color: var(--muted); padding: 32px 16px; }
 .security-editor { display: grid; gap: 16px; padding: 20px; }

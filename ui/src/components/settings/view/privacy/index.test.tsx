@@ -129,14 +129,12 @@ it('refuses a duplicate instead of silently replacing a block and ignores Escape
   expect(permissions.disallowedTools).toEqual(['web_fetch']);
 });
 
-it('explicitly confirms full access before updating the composer preference and preserves rules', async () => {
+it('applies full access in one selection, syncs the composer and preserves rules', async () => {
   permissions.askTools = ['web_fetch'];
   await open();
   select('permissions.mode', 'full');
-  click('settingsPage.actions.cancel');
-  expect(writes()).toEqual([]);
-  select('permissions.mode', 'full');
-  click('permissions.enableFull');
+  expect(screen.queryByRole('alert')).toBeNull();
+  await waitFor(() => expect(writes()).toEqual([{ skipPermissions: true }]));
   await waitFor(() => expect(screen.queryByText('permissions.newRule')).toBeNull());
   expect(globalPermissionModeStore.getSnapshot().mode).toBe('bypassPermissions');
   select('permissions.mode', 'default');
