@@ -12,6 +12,23 @@ afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const settings = { directory: '', defaultDirectory: '/home/user/PilotDeckGeneral', effectiveDirectory: '/home/user/PilotDeckGeneral' };
 const reply = (data: unknown, ok = true) => ({ ok, json: async () => data });
 
+it('keeps malformed workspace responses out of the form and preserves an unsaved draft', async () => {
+  mocks.fetch.mockResolvedValueOnce(reply({}));
+  render(<GeneralWorkspaceSection />);
+  expect((await screen.findByRole('alert')).textContent).toBe('generalWorkspace.loadError');
+  const input = screen.getByRole('textbox') as HTMLInputElement;
+  expect(input.disabled).toBe(true);
+  mocks.fetch.mockResolvedValueOnce(reply(settings));
+  fireEvent.click(screen.getByRole('button', { name: 'generalWorkspace.retry' }));
+  await waitFor(() => expect(input.disabled).toBe(false));
+  fireEvent.change(input, { target: { value: '/selected/folder' } });
+  mocks.fetch.mockResolvedValueOnce(reply({ ...settings, directory: null }));
+  fireEvent.click(screen.getByRole('button', { name: 'generalWorkspace.save' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('generalWorkspace.saveError');
+  expect(input.value).toBe('/selected/folder');
+  expect(mocks.success).not.toHaveBeenCalled();
+});
+
 it('loads, browses, saves and restores the server default', async () => {
   mocks.fetch.mockResolvedValueOnce(reply(settings));
   render(<GeneralWorkspaceSection />);

@@ -7,6 +7,15 @@ import { GeneralCardHeader, GeneralSettingsIcon } from '../../shared/view/Genera
 import { showSettingsSuccess } from '../../shared/SettingsSuccessToast';
 
 type WorkspaceSettings = { directory: string; effectiveDirectory: string; defaultDirectory: string; unavailable?: boolean; notice?: { directory: string; originalDirectory: string } | null };
+
+function isWorkspaceSettings(data: unknown): data is WorkspaceSettings {
+  if (!data || typeof data !== 'object') return false;
+  const { directory, effectiveDirectory, defaultDirectory, notice, unavailable } = data as Partial<WorkspaceSettings>;
+  return typeof directory === 'string' && typeof effectiveDirectory === 'string' && typeof defaultDirectory === 'string'
+    && (unavailable === undefined || typeof unavailable === 'boolean')
+    && (notice == null || (typeof notice.directory === 'string' && typeof notice.originalDirectory === 'string'));
+}
+
 export default function GeneralWorkspaceSection() {
   const { t } = useTranslation('settings');
   const id = useId();
@@ -22,7 +31,8 @@ export default function GeneralWorkspaceSection() {
     void authenticatedFetch('/api/settings/general-workspace', { signal: controller.signal, suppressServerErrorToast: true })
       .then(async response => {
         if (!response.ok) throw new Error();
-        const data: WorkspaceSettings = await response.json();
+        const data: unknown = await response.json();
+        if (!isWorkspaceSettings(data)) throw new Error('Invalid workspace settings');
         if (!controller.signal.aborted) { setSettings(data); setDraft(data.directory); }
       }).catch(() => { if (!controller.signal.aborted) setError('loadError'); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
@@ -42,6 +52,7 @@ export default function GeneralWorkspaceSection() {
           : data.code === 'GENERAL_WORKSPACE_INVALID' ? 'invalidError' : 'saveError');
         return;
       }
+      if (!isWorkspaceSettings(data)) throw new Error('Invalid workspace settings');
       setSettings(data); setDraft(data.directory);
       showSettingsSuccess(t('generalWorkspace.saved'));
     } catch { setError('saveError'); }
