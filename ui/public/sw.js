@@ -1,19 +1,15 @@
 // Service Worker for PilotDeck PWA
 // Cache only manifest (needed for PWA install). HTML and JS are never pre-cached
 // so a rebuild + refresh always picks up the latest assets.
-// Bump this token whenever a cached asset's contents change (icons, manifest).
-// The activate handler below purges every cache whose name doesn't match,
-// so existing PWAs pick up the new visuals on the next page load.
-const CACHE_NAME = 'pilotdeck-v3';
-const urlsToCache = [
-  '/manifest.json'
-];
+// Vite stamps the same content revision into the page, manifest and worker.
+const CACHE_NAME = 'pilotdeck-v4-__PILOTDECK_ICONS__';
+const manifestUrl = '/manifest.json?v=__PILOTDECK_ICONS__';
 
 // Install event
 self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then(cache => cache.addAll(urlsToCache))
+      .then(cache => cache.addAll([manifestUrl]))
   );
   self.skipWaiting();
 });
@@ -32,7 +28,7 @@ self.addEventListener('fetch', event => {
   // Navigation requests (HTML) — always go to network, no caching
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request).catch(() => caches.match('/manifest.json').then(() =>
+      fetch(event.request).catch(() => caches.match(manifestUrl).then(() =>
         new Response('<h1>Offline</h1><p>Please check your connection.</p>', {
           headers: { 'Content-Type': 'text/html' }
         })
@@ -84,7 +80,7 @@ self.addEventListener('activate', event => {
     caches.keys().then(cacheNames =>
       Promise.all(
         cacheNames
-          .filter(name => name !== CACHE_NAME)
+          .filter(name => /^pilotdeck-v\d+(?:-|$)/.test(name) && name !== CACHE_NAME)
           .map(name => caches.delete(name))
       )
     ).then(() => updateNotificationBadge())
@@ -202,7 +198,7 @@ async function showNotificationOnce(payload, forwardToClients = false) {
   }
   if (!show) return false;
   await self.registration.showNotification(payload.title || 'PilotDeck', {
-    body: payload.body || '', icon: '/logo-256.png?v=pico1', badge: '/icons/badge.png?v=pico1', data,
+    body: payload.body || '', icon: '/logo-256.png?v=__PILOTDECK_ICONS__', badge: '/icons/badge.png?v=__PILOTDECK_ICONS__', data,
     tag: `${data.scope || ''}:${data.sessionId || 'global'}`, renotify: true, silent,
   });
   return true;
@@ -229,7 +225,7 @@ async function showTaskReminderOnce(payload, forwardToClients) {
   if (!show) return false;
   // A denied permission or failed show must not consume the recovery receipt.
   await self.registration.showNotification(payload.title || 'PilotDeck', {
-    body: payload.body, icon: '/logo-256.png?v=pico1', badge: '/icons/badge.png?v=pico1', data,
+    body: payload.body, icon: '/logo-256.png?v=__PILOTDECK_ICONS__', badge: '/icons/badge.png?v=__PILOTDECK_ICONS__', data,
     tag: `${data.scope}:task-reminder:${data.reminderId}`, requireInteraction: true, silent,
   });
   await notificationState(state => {

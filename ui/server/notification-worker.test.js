@@ -5,6 +5,23 @@ import { expect, it, vi } from 'vitest';
 import { buildSystemNotification, buildTaskReminderNotification } from '../shared/notifications.js';
 
 const source = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+
+it('retires previous PilotDeck icon caches without evicting other apps on the origin', async () => {
+  const handlers = {};
+  const caches = {
+    keys: async () => ['pilotdeck-v3', 'pilotdeck-v4-old', 'pilotdeck-v4-new', 'another-app'],
+    delete: vi.fn(async () => true),
+  };
+  vm.runInNewContext(source.replaceAll('__PILOTDECK_ICONS__', 'new'), {
+    caches,
+    self: { addEventListener: (name, fn) => { handlers[name] = fn; }, clients: { claim() {} }, navigator: {} },
+  });
+  let pending;
+  handlers.activate({ waitUntil: promise => { pending = promise; } });
+  await pending;
+  expect(caches.delete.mock.calls).toEqual([['pilotdeck-v3'], ['pilotdeck-v4-old']]);
+});
+
 // Only the IndexedDB request/transaction surface is faked. Execute the actual
 // worker and retain structured-cloned storage when replacing its JS context.
 function worker(database = {}, surfaces = { shown: [], forwarded: [], badge: 0, visible: false }) {
