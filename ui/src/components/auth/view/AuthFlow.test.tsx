@@ -4,6 +4,7 @@ import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestI18n } from '../../../i18n/testInstance';
+import enOnboarding from '../../../i18n/locales/en/onboarding.json';
 import enAuth from '../../../i18n/locales/en/auth.json';
 import { AuthProvider } from '../context/AuthContext';
 import ProtectedRoute from './ProtectedRoute';
@@ -19,9 +20,8 @@ vi.mock('../../../utils/api', () => ({
     auth: { status: mocks.status, user: mocks.user, login: mocks.login, register: mocks.register },
     user: { onboardingStatus: mocks.onboardingStatus, runtimeStatus: mocks.runtimeStatus },
   },
-  authenticatedFetch: vi.fn(),
+  authenticatedFetch: async () => Response.json({ exists: false }),
 }));
-vi.mock('../../onboarding/view/Onboarding', () => ({ default: () => <div>onboarding</div> }));
 
 const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const session = { token: 'test-session-token', user: { username: 'owner' } };
@@ -30,6 +30,7 @@ const configured = { configuration: { state: 'ready', modelRef: 'test/model' }, 
 async function mount() {
   const i18n = await createTestI18n();
   i18n.addResourceBundle('en', 'auth', enAuth);
+  i18n.addResourceBundle('en', 'onboarding', enOnboarding);
   render(<I18nextProvider i18n={i18n}><MemoryRouter><AuthProvider>
     <ProtectedRoute><main>workspace</main></ProtectedRoute>
   </AuthProvider></MemoryRouter></I18nextProvider>);
@@ -64,7 +65,8 @@ describe('active authentication entry points', () => {
     mocks.disableLocalAuth = true;
     mocks.onboardingStatus.mockImplementation(async () => response({ configuration: { state: 'needs_configuration' } }));
     await mount();
-    expect(await screen.findByText('onboarding')).toBeTruthy();
+    fireEvent.click(await screen.findByRole('button', { name: 'Start setup' }));
+    expect(screen.getByRole('heading', { name: 'Choose your model provider' })).toBeTruthy();
     expect(screen.queryByLabelText('Password')).toBeNull();
     expect(mocks.register).not.toHaveBeenCalled();
   });
