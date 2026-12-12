@@ -44,12 +44,13 @@ const DEFAULTS: UiPreferences = {
 const PREFERENCE_KEYS = Object.keys(DEFAULTS) as UiPreferenceKey[];
 const VALID_KEYS = new Set<UiPreferenceKey>(PREFERENCE_KEYS); // prevents unknown keys from being written
 const SYNC_EVENT = 'ui-preferences:sync';
+// A view can reopen while storage is full. Keep unsaved edits for this tab
+// until a successful write or a storage change from another window.
+const pendingPreferences = new Map<string, UiPreferences>();
 
 type SyncEventDetail = {
   storageKey: string;
-  sourceId: string;
-  persisted?: boolean;
-  value: Partial<Record<UiPreferenceKey, unknown>>;
+  value: UiPreferences;
 };
 
 const parseBoolean = (value: unknown, fallback: boolean): boolean => {
@@ -149,9 +150,9 @@ function reducer(state: UiPreferences, action: UiPreferencesAction): UiPreferenc
 }
 
 function createPreferenceSource(storageKey: string) {
-  let snapshot = readPreferences(storageKey);
-  let memoryOnly = false;
-  const sourceId = `ui-preferences-${Math.random().toString(36).slice(2)}`;
+  const readCurrent = (fallback?: UiPreferences) =>
+    pendingPreferences.get(storageKey) ?? readPreferences(storageKey, fallback);
+  let snapshot = readCurrent();
 
   const subscribe = (notify: () => void) => {
     const apply = (value: SyncEventDetail['value']) => {
@@ -166,13 +167,12 @@ function createPreferenceSource(storageKey: string) {
       // Other windows can issue another write before this event is delivered.
       // Read the current value and never echo a storage event back to disk.
       if (event.storageArea && event.storageArea !== window.localStorage) return;
-      memoryOnly = false;
+      pendingPreferences.delete(storageKey);
       apply(readPreferences(storageKey, event.newValue === null ? undefined : snapshot));
     };
     const handleSyncEvent = (event: Event) => {
       const detail = (event as CustomEvent<SyncEventDetail>).detail;
       if (detail?.storageKey === storageKey && detail.value && typeof detail.value === 'object') {
-        memoryOnly = detail.persisted === false;
         apply(detail.value);
       }
     };
@@ -180,7 +180,7 @@ function createPreferenceSource(storageKey: string) {
     window.addEventListener('storage', handleStorageChange);
     window.addEventListener(SYNC_EVENT, handleSyncEvent);
     // Cover changes between render and subscription without publishing on mount.
-    if (!memoryOnly) apply(readPreferences(storageKey));
+    apply(readCurrent());
     return () => {
       window.removeEventListener('storage', handleStorageChange);
       window.removeEventListener(SYNC_EVENT, handleSyncEvent);
@@ -190,21 +190,21 @@ function createPreferenceSource(storageKey: string) {
   const dispatch = (action: UiPreferencesAction) => {
     if (typeof window === 'undefined') return;
     // Merge an edit with writes that may still be queued as storage events.
-    const current = memoryOnly ? snapshot : readPreferences(storageKey, snapshot);
+    const current = readCurrent(snapshot);
     const next = reducer(current, action);
     if (next === current && PREFERENCE_KEYS.every(key => snapshot[key] === current[key])) return;
-    let persisted = true;
-    try {
-      if (next !== current) localStorage.setItem(storageKey, JSON.stringify(next));
-    } catch {
-      // Reading may still succeed after a quota error. Do not let a later edit
-      // restore the stale persisted value over the in-memory preferences.
-      persisted = false;
+    if (next !== current) {
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(next));
+        pendingPreferences.delete(storageKey);
+      } catch {
+        pendingPreferences.set(storageKey, next);
+      }
     }
     // Includes the initiating view, so consecutive actions in a single event
     // always reduce against the latest value, even before React renders again.
     window.dispatchEvent(new CustomEvent<SyncEventDetail>(SYNC_EVENT, {
-      detail: { storageKey, sourceId, value: next, persisted },
+      detail: { storageKey, value: next },
     }));
   };
   return { subscribe, getSnapshot: () => snapshot, dispatch };

@@ -61,15 +61,23 @@ it('combines same-turn changes from different views and keeps unrelated keys ind
   expect(JSON.parse(localStorage.getItem('uiPreferences')!)).toEqual(chat.result.current.preferences);
 });
 
-it('keeps mounted preferences usable if persistence is unavailable', () => {
+it('shares edits with reopened settings during quota errors and persists them together on recovery', () => {
   localStorage.setItem('uiPreferences', JSON.stringify({ showThinking: false }));
-  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
+  const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('Storage unavailable'); });
   const settings = renderHook(() => useUiPreferences());
   const chat = renderHook(() => useUiPreferences());
-  act(() => settings.result.current.setPreference('inlineThinking', true));
-  act(() => chat.result.current.setPreference('autoExpandTools', true));
-  expect(chat.result.current.preferences).toMatchObject({ showThinking: false, inlineThinking: true, autoExpandTools: true });
-  expect(settings.result.current.preferences).toEqual(chat.result.current.preferences);
+  act(() => settings.result.current.setPreference('sendByCtrlEnter', true));
+  settings.unmount();
+  const reopened = renderHook(() => useUiPreferences(), { wrapper: StrictMode });
+  expect(reopened.result.current.preferences.sendByCtrlEnter).toBe(true);
+  expect(renderHook(() => useUiPreferences('other')).result.current.preferences.sendByCtrlEnter).toBe(false);
+  act(() => reopened.result.current.setPreference('autoExpandTools', true));
+  expect(chat.result.current.preferences).toMatchObject({ showThinking: false, sendByCtrlEnter: true, autoExpandTools: true });
+  expect(write).toHaveBeenCalledTimes(2);
+  write.mockRestore();
+  act(() => chat.result.current.setPreference('inlineThinking', true));
+  expect(reopened.result.current.preferences).toEqual(chat.result.current.preferences);
+  expect(JSON.parse(localStorage.getItem('uiPreferences')!)).toEqual(chat.result.current.preferences);
 });
 
 it('preserves another window’s latest change when editing a different key before the storage event', () => {
