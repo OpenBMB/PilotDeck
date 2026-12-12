@@ -210,3 +210,116 @@ test('Windows View task activation is not mistaken for an explicit close', async
   state.created[0].emit('close', { reason: 'userCanceled' });
   assert.deepEqual(state.navigation, [reminder.data]); assert.deepEqual(state.dismissed, []);
 });
+
+test('switching accounts invalidates clicks and queued deliveries even after switching back', async () => {
+  const { controller, state } = setup();
+  assert.equal(controller.show(payload), true);
+  const previous = controller.show(reminder);
+  controller.setScope('2');
+  state.created[0].emit('click');
+  assert.deepEqual(state.navigation, []);
+  controller.setScope('1');
+  const current = controller.show(reminder);
+  assert.equal(await previous, false);
+  assert.equal(await current, true);
+  assert.equal(state.created.length, 2, 'only the new account binding can create a reminder');
+});
+
+for (const platform of ['win32', 'linux', 'darwin']) {
+  test(`${platform}: disabling notifications while native delivery is pending cannot consume a reminder`, async () => {
+    const saved = { receipts: [] };
+    const { controller, state } = setup(platform, true, saved);
+    const delivery = controller.show(reminder);
+    await Promise.resolve();
+    const old = state.created[0];
+    controller.preferences({ enabled: false });
+    assert.equal(await delivery, false);
+    old.emit('show');
+    old.emit('click');
+    assert.deepEqual(state.navigation, []);
+    assert.deepEqual(state.dismissed, []);
+    assert.deepEqual(saved.receipts, []);
+    controller.preferences({ enabled: true });
+    assert.equal(await controller.show(reminder), true);
+    assert.equal(state.created.length, 2);
+    assert.equal(saved.receipts.length, 1);
+  });
+}
+
+for (const action of ['dismiss', 'reconcile']) {
+  test(`${action} cancels an in-flight reminder and ignores late native callbacks`, async () => {
+    const saved = { receipts: [] };
+    const { controller, state } = setup('darwin', true, saved);
+    const delivery = controller.show(reminder);
+    await Promise.resolve();
+    if (action === 'dismiss') controller.dismissReminder({ scope: '1', id: reminder.id });
+    else controller.reconcileReminders({ scope: '1', ids: [] });
+    assert.equal(await delivery, false);
+    state.created[0].emit('show');
+    state.created[0].emit('click');
+    assert.deepEqual(state.navigation, []);
+    assert.deepEqual(state.dismissed, []);
+    assert.equal(saved.receipts.length, 1);
+    assert.equal(saved.receipts[0].dismissed, true);
+    assert.equal(await controller.show(reminder), true);
+    assert.equal(state.created.length, 1, 'a stale server replay cannot resurrect an explicit dismissal');
+  });
+}
+
+test('repeated focus synchronizations do not rewrite unchanged receipt data', async () => {
+  const saved = { receipts: [] };
+  const { controller } = setup('win32', true, saved);
+  await controller.show(reminder);
+  const initial = saved.receipts;
+  controller.reconcileReminders({ scope: '1', ids: [reminder.id] });
+  assert.equal(saved.receipts, initial);
+  controller.reconcileReminders({ scope: '1', ids: [] });
+  const dismissed = saved.receipts;
+  assert.equal(dismissed[0].dismissed, true);
+  controller.reconcileReminders({ scope: '1', ids: [] });
+  controller.dismissReminder({ scope: '1', id: reminder.id });
+  assert.equal(saved.receipts, dismissed);
+});
+
+test('a failed receipt write is retried on the next synchronization', async () => {
+  let writes = 0;
+  const saved = { get receipts() { return []; }, set receipts(value) {
+    if (++writes === 1) throw new Error('storage unavailable');
+    this.last = value;
+  } };
+  const { controller, state } = setup('linux', true, saved);
+  await controller.show(reminder);
+  assert.equal(state.errors.length, 1);
+  controller.reconcileReminders({ scope: '1', ids: [reminder.id] });
+  assert.equal(writes, 2);
+  assert.equal(saved.last[0].data.reminderId, reminder.id);
+});
+
+test('one task with multiple events updates the native badge only once', () => {
+  const { controller, state } = setup('linux');
+  controller.record(payload);
+  controller.record({ ...payload, id: 'another-event' });
+  assert.deepEqual(state.tray, [0, 1]);
+});
+
+test('a transient native history failure can be retried and successful reads are shared', async () => {
+  const saved = { receipts: [] };
+  await setup('darwin', true, saved).controller.show(reminder);
+  let attempts = 0;
+  const controller = createDesktopNotifications({
+    platform: 'darwin', read: () => ({}), save() {}, supported: () => true,
+    isForeground: () => true, setBadge() {}, setOverlay() {},
+    reminderReceipts: { read: () => saved.receipts, write() {} },
+    restore: async () => {
+      if (++attempts === 1) throw new Error('temporarily unavailable');
+      return [Object.assign(new EventEmitter(), { id: saved.receipts[0].id })];
+    },
+    create: () => assert.fail('retained notification should not be shown again'),
+    navigate: async () => {}, report: error => assert.fail(String(error)),
+  });
+  controller.setScope('1');
+  await assert.rejects(controller.restoreReminders(), /temporarily unavailable/);
+  await Promise.all([controller.restoreReminders(), controller.restoreReminders()]);
+  assert.equal(attempts, 2);
+  assert.equal(await controller.show(reminder), true);
+});
