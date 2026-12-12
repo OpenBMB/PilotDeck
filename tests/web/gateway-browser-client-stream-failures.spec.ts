@@ -5,7 +5,7 @@ import {
   GatewayBrowserClient,
   type WebSocketLike,
 } from "../../src/web/client/GatewayBrowserClient.js";
-import type { WebGatewayEvent, WebSubmitTurnInput } from "../../src/web/client/protocol.js";
+import type { WebEventFrame, WebGatewayEvent, WebHelloOk, WebSubmitTurnInput } from "../../src/web/client/protocol.js";
 
 type SocketEvent = { data?: unknown; code?: number; reason?: string };
 type Listener = (event: SocketEvent) => void;
@@ -20,7 +20,7 @@ class FakeSocket implements WebSocketLike {
   private readonly listeners = new Map<string, Listener[]>();
 
   send(data: string): void {
-    const frame = JSON.parse(data) as { type: string; protocolVersion?: number };
+    const frame = JSON.parse(data) as { type: string; protocolVersion: string };
     if (frame.type !== "hello") {
       return;
     }
@@ -29,9 +29,9 @@ class FakeSocket implements WebSocketLike {
         data: JSON.stringify({
           type: "hello_ok",
           protocolVersion: frame.protocolVersion,
-          serverInfo: { mode: "in_process" },
-          capabilities: [],
-        }),
+          serverVersion: "test",
+          serverInfo: { mode: "in_process", capabilities: [] },
+        } satisfies WebHelloOk),
       });
     });
   }
@@ -73,8 +73,8 @@ async function connectedClient(streamId: string): Promise<{
   return { client, socket };
 }
 
-function eventFrame(id: string, seq: number, final: boolean, event: unknown): SocketEvent {
-  return { data: JSON.stringify({ type: "event", id, seq, final, event }) };
+function eventFrame(id: string, seq: number, final: boolean, event: WebGatewayEvent): SocketEvent {
+  return { data: JSON.stringify({ type: "event", id, seq, final, event } satisfies WebEventFrame) };
 }
 
 /**
@@ -107,96 +107,57 @@ async function rejectsWithin(promise: Promise<unknown>, ms: number): Promise<Err
   }
 }
 
-test("a parked stream consumer sees a malformed transport close as a failure", async () => {
-  const { client, socket } = await connectedClient("req-close");
-  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
-
-  // Park a consumer on `next()` before the transport dies — the ordering the
-  // browser hits in production, and the one that used to resolve `done: true`.
-  const parked = iterator.next();
-  socket.emit("close", { code: 1002, reason: "protocol error" });
-
-  await assert.rejects(parked, /Gateway WebSocket closed \(code=1002/);
-});
-
-test("an error response addressed to a stream id fails that stream", async () => {
-  const { client, socket } = await connectedClient("req-error");
-  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
-  const parked = iterator.next();
-
-  // `GatewayWsConnection` reports a throwing turn as an error `response`
-  // carrying the stream's own id.
-  socket.emit("message", {
-    data: JSON.stringify({
-      type: "response",
-      id: "req-error",
-      ok: false,
-      error: { code: "gateway_request_failed", message: "upstream model error" },
-    }),
+// When a reader is already waiting, the failure must go directly to it.
+// Otherwise the next read receives it once, discarding any stale deltas.
+for (const [state, code, reason] of [
+  ["waiting", 1002, "protocol error"],
+  ["waiting", 1006, "abnormal closure"],
+  ["idle", 1006, "abnormal closure"],
+  ["buffered", 1006, "abnormal closure"],
+] as const) {
+  test(`browser stream (${state}) reports close ${code} exactly once`, async () => {
+    const { client, socket } = await connectedClient("req-close");
+    const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
+    if (state === "buffered") {
+      socket.emit("message", eventFrame("req-close", 1, false, { type: "assistant_text_delta", text: "pending" }));
+    }
+    const waiting = state === "waiting" ? iterator.next() : undefined;
+    socket.emit("close", { code, reason });
+    const error = await rejectsWithin(waiting ?? iterator.next(), 500);
+    assert.ok(error.message.startsWith(`Gateway WebSocket closed (code=${code}`));
+    assert.ok(error.message.includes(reason));
+    assert.deepEqual(await iterator.next(), { done: true, value: undefined });
   });
+}
 
-  const error = (await rejectsWithin(parked, 500)) as Error & { code?: string };
-  assert.equal(error.message, "upstream model error");
-  assert.equal(error.code, "gateway_request_failed");
-});
+for (const envelope of [{ code: "provider_error", message: "upstream model error" }, undefined]) {
+  test(`a browser stream settles on a ${envelope ? "structured" : "missing"} error envelope`, async () => {
+    const { client, socket } = await connectedClient("req-error");
+    const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
+    const parked = iterator.next();
+    socket.emit("message", {
+      data: JSON.stringify({ type: "response", id: "req-error", ok: false, error: envelope }),
+    });
+    const error = (await rejectsWithin(parked, 500)) as Error & { code?: string };
+    assert.equal(error.message, envelope?.message ?? "Gateway request failed.");
+    assert.equal(error.code, envelope?.code ?? "gateway_request_failed");
+    assert.deepEqual(await iterator.next(), { done: true, value: undefined });
+  });
+}
 
 test("a normally completed stream still ends without an error", async () => {
   const { client, socket } = await connectedClient("req-ok");
   const events: WebGatewayEvent[] = [];
 
   const stream = client.submitTurn(TURN);
-  socket.emit("message", eventFrame("req-ok", 1, false, { type: "assistant_delta", text: "hi" }));
+  socket.emit("message", eventFrame("req-ok", 1, false, { type: "assistant_text_delta", text: "hi" }));
   socket.emit("message", eventFrame("req-ok", 2, true, { type: "turn_completed", usage: {}, finishReason: "completed" }));
 
   for await (const event of stream) {
     events.push(event);
   }
 
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.type, "assistant_delta");
-});
-
-test("an unparked stream failure is delivered once, then reports completion", async () => {
-  // Locks in the single-delivery semantics kept deliberately in `next()`
-  // (OpenBMB/PilotDeck#128): the error must not be re-thrown forever by an
-  // iterator that outlives the loop which already observed it.
-  const { client, socket } = await connectedClient("req-once");
-  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
-
-  socket.emit("close", { code: 1006, reason: "abnormal closure" });
-
-  await assert.rejects(iterator.next(), /Gateway WebSocket closed \(code=1006/);
-  assert.deepEqual(await iterator.next(), { done: true, value: undefined });
-});
-
-test("a parked stream failure is delivered once, then reports completion", async () => {
-  // Same invariant on the ordering the browser actually hits: the rejection
-  // goes to the parked waiter, so it must not be queued up a second time for
-  // the following read.
-  const { client, socket } = await connectedClient("req-parked-once");
-  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
-
-  const parked = iterator.next();
-  socket.emit("close", { code: 1006, reason: "abnormal closure" });
-
-  await assert.rejects(parked, /Gateway WebSocket closed \(code=1006/);
-  assert.deepEqual(await iterator.next(), { done: true, value: undefined });
-});
-
-test("a malformed error envelope still settles the stream instead of throwing", async () => {
-  // `handleMessage` runs inside the socket's message listener, and this path
-  // now reads `frame.error` for stream ids — a missing envelope must degrade
-  // to a default error rather than throw out of the handler.
-  const { client, socket } = await connectedClient("req-malformed");
-  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
-  const parked = iterator.next();
-
-  socket.emit("message", {
-    data: JSON.stringify({ type: "response", id: "req-malformed", ok: false }),
-  });
-
-  const error = (await rejectsWithin(parked, 500)) as Error & { code?: string };
-  assert.equal(error.code, "gateway_request_failed");
+  assert.deepEqual(events, [{ type: "assistant_text_delta", text: "hi" }]);
 });
 
 test("concurrent connects share the same browser handshake and do not wait for a poll", async () => {
@@ -255,15 +216,6 @@ test("browser send failures release stream and request bookkeeping", async (t) =
   assert.equal(internals.pending.size, 0);
   assert.equal(internals.streams.size, 0);
   client.close();
-});
-
-test("a terminal browser stream failure never replays buffered events after rejection", async () => {
-  const { client, socket } = await connectedClient("buffered");
-  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
-  socket.emit("message", eventFrame("buffered", 1, false, { type: "assistant_text_delta", text: "pending" }));
-  socket.emit("close", { code: 1006 });
-  await assert.rejects(iterator.next(), /WebSocket closed/);
-  assert.deepEqual(await iterator.next(), { done: true, value: undefined });
 });
 
 test("returning a browser iterator cancels its own request exactly once", async (t) => {

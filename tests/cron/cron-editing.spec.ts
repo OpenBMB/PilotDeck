@@ -15,12 +15,8 @@ import { InProcessGateway } from "../../src/gateway/client/InProcessGateway.js";
 import { RemoteGateway } from "../../src/gateway/client/RemoteGateway.js";
 import type { GatewayWsClient } from "../../src/gateway/client/GatewayWsClient.js";
 import type { Gateway, GatewayCronController, GatewayEvent } from "../../src/gateway/index.js";
-import { PILOTDECK_GATEWAY_PROTOCOL_VERSION } from "../../src/gateway/protocol/version.js";
-import { GatewayWsConnection } from "../../src/gateway/server/GatewayWsConnection.js";
-import type { TextWebSocketConnection } from "../../src/gateway/server/websocket.js";
 import type { SessionRouter } from "../../src/gateway/SessionRouter.js";
-import { GatewayBrowserClient } from "../../src/web/client/GatewayBrowserClient.js";
-import type { WebGatewayMethod } from "../../src/web/client/protocol.js";
+import { connectBrowserGateway } from "../gateway/browser-connection.js";
 
 function createStore(pilotHome: string, projectKey: string): CronTaskStore {
   return new CronTaskStore(resolveCronPaths({ pilotHome, projectKey }));
@@ -69,31 +65,6 @@ function createFire(
     releaseTaskSession: async () => undefined,
     onTurnEvent,
   });
-}
-
-class FakeTextWebSocketConnection {
-  readonly sent: unknown[] = [];
-  private messageHandler?: (message: string) => void;
-
-  onMessage(handler: (message: string) => void): void {
-    this.messageHandler = handler;
-  }
-
-  onClose(_handler: () => void): void {}
-
-  sendText(message: string): void {
-    this.sent.push(JSON.parse(message));
-  }
-
-  close(): void {}
-
-  dispatch(frame: unknown): void {
-    this.messageHandler?.(JSON.stringify(frame));
-  }
-}
-
-async function flushAsyncWork(): Promise<void> {
-  await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 test("CronTaskStore normalizes legacy tasks without a revision to zero", async () => {
@@ -623,7 +594,7 @@ test("CronScheduler does not delay a task after the task was edited", async () =
   assert.equal(currentTask.revision, 1);
 });
 
-test("Cron update is forwarded by gateway dispatchers and clients", async () => {
+test("Cron update is forwarded by gateway dispatchers and clients", async (t) => {
   const input: CronUpdateInput = {
     taskId: "task-1",
     projectKey: "/tmp/projects/cron-editing",
@@ -658,37 +629,14 @@ test("Cron update is forwarded by gateway dispatchers and clients", async () => 
   assert.deepEqual(remoteInput, input);
 
   let websocketInput: CronUpdateInput | undefined;
-  const socket = new FakeTextWebSocketConnection();
-  new GatewayWsConnection(socket as unknown as TextWebSocketConnection, {
-    token: "secret",
-    serverVersion: "test",
-    gateway: {
-      describeServer: async () => ({ mode: "in_process" }),
-      cronUpdate: async (received: CronUpdateInput) => {
-        websocketInput = received;
-        return expected;
-      },
-    } as unknown as Gateway,
+  const { client, requests, replies } = await connectBrowserGateway(t, {
+    cronUpdate: async (received) => {
+      websocketInput = received;
+      return expected;
+    },
   });
-  socket.dispatch({
-    type: "hello",
-    protocolVersion: PILOTDECK_GATEWAY_PROTOCOL_VERSION,
-    clientName: "test",
-    clientVersion: "test",
-    token: "secret",
-  });
-  await flushAsyncWork();
-  socket.dispatch({ type: "request", id: "cron-update-1", method: "cron_update", params: input });
-  await flushAsyncWork();
+  assert.deepEqual(await client.cronUpdate(input), expected);
   assert.deepEqual(websocketInput, input);
-  assert.deepEqual(socket.sent.at(-1), {
-    type: "response",
-    id: "cron-update-1",
-    ok: true,
-    result: expected,
-  });
-
-  const browserMethod: WebGatewayMethod = "cron_update";
-  assert.equal(browserMethod, "cron_update");
-  assert.equal(typeof GatewayBrowserClient.prototype.cronUpdate, "function");
+  assert.deepEqual(requests, [{ type: "request", id: "1", method: "cron_update", params: input }]);
+  assert.deepEqual(replies.at(-1), { type: "response", id: "1", ok: true, result: expected });
 });
