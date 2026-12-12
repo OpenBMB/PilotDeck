@@ -684,8 +684,6 @@ async function createOrShowWindow(): Promise<void> {
   }
 
   const icon = resolveAppIcon();
-  // The packaged app gets its Dock icon from the bundle's multi-resolution ICNS.
-  if (process.platform === "darwin" && !app.isPackaged && icon) app.dock?.setIcon(icon);
 
   nativeTheme.themeSource = readAppearance().themeMode;
   desktopMenuState = { ...emptyMenuState };
@@ -1414,6 +1412,16 @@ if (!ownsInstance) {
   });
   app.whenReady()
     .then(async () => {
+      // Refresh only this running app. The signed ICNS remains the Finder and offline Dock icon.
+      if (process.platform === "darwin") {
+        try {
+          const file = resolveAppIcon();
+          const icon = file && nativeImage.createFromPath(file);
+          if (icon && !icon.isEmpty()) app.dock?.setIcon(icon);
+        } catch (error) {
+          console.warn("Could not refresh the Dock icon", error);
+        }
+      }
       await notifications.restoreReminders().catch(error => console.warn('Notification history recovery failed:', error));
       if (process.platform === "win32") Notification.handleActivation(details => notifications.activateReminder(details.arguments));
       if (process.platform === "win32" && app.isPackaged) {

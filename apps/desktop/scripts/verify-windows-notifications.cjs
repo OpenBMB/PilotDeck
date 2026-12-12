@@ -1,6 +1,7 @@
 // Run with Electron; uses a separate notification identity and cleans it up.
 const { app, Notification, shell } = require('electron');
 const { registerWindowsNotifications } = require('../dist/windowsNotifications');
+const { notificationIconPath } = require('../dist/windowsNotificationIcon');
 const { nativeNotificationOptions } = require('../dist/notifications');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -20,8 +21,11 @@ async function run() {
   const iconRegistration = execFileSync(path.join(process.env.SystemRoot, 'System32', 'reg.exe'),
     ['query', `HKCU\\Software\\Classes\\AppUserModelId\\${id}`, '/v', 'IconUri'], { encoding: 'utf8', windowsHide: true });
   assert.match(iconRegistration, /REG_EXPAND_SZ/);
-  assert.ok(iconRegistration.includes(path.resolve(__dirname, '../resources/icons/icon.png')));
-  assert.equal(fs.readFileSync(path.resolve(__dirname, '../resources/icons/icon.png')).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  const png = app.isPackaged
+    ? notificationIconPath(path.join(process.resourcesPath, 'icons/icon.png'))
+    : path.resolve(__dirname, '../resources/icons/icon.png');
+  assert.ok(iconRegistration.includes(png));
+  assert.equal(fs.readFileSync(png).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.equal(Notification.isSupported(), true);
   notification = new Notification(nativeNotificationOptions('win32', {
     title: 'PilotDeck 系统通知验证', body: 'Windows 原生通知接口投递验证。', silent: true,

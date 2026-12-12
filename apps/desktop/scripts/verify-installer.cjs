@@ -58,13 +58,16 @@ const { build } = require(path.join(projectDir, 'package.json'));
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro customHeader
 OutFile "${path.join(root, 'installer.exe')}"
+Var newStartMenuLink
 Section
+!insertmacro customInstall
 !macro doStartApp${launchSection}
 SectionEnd
 `;
     // Match NsisTarget.executeMakensis: stdin and the builder's template cwd.
     const options = { cwd: templates, input: script, env: { ...process.env, ...binary.env }, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 };
     const compiledLog = execFileSync(binary.path, ['-V4', '-INPUTCHARSET', 'UTF8', '-'], options);
+    assert.equal((compiledLog.match(/shell32::SHChangeNotify/ig) || []).length, 3, 'Explorer updates the EXE and existing Start and desktop links');
 
     assert.equal((compiledLog.match(/Exec: .*explorer\.exe/g) || []).length, 2, 'interactive and silent launches both use explorer');
     assert.ok(!/Plugin command: ExecShellAsUser/.test(compiledLog), 'no default user-launch call survives expansion');

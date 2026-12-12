@@ -38,15 +38,29 @@ OutFile "${output}"
 InstallDir "${app}"
 Section
   !insertmacro PilotDeckDesktopShortcut "${desktop}"
+  !insertmacro PilotDeckRefreshIcon "${app}\\PilotDeck.exe"
+  !insertmacro PilotDeckRefreshIcon "${desktop}\\PilotDeck.lnk"
+  !insertmacro PilotDeckRefreshIcon "${desktop}\\Missing.lnk"
 SectionEnd
 `;
     execFileSync(binary.path, ['-V2', '-INPUTCHARSET', 'UTF8', '-'], { cwd: path.join(lib, 'templates/nsis'), input: script, env: { ...process.env, ...binary.env }, stdio: 'pipe' });
     execFileSync(output, ['/S'], { windowsHide: true, timeout: 30000 });
     const link = path.join(desktop, 'PilotDeck.lnk');
+    assert.equal(fs.existsSync(path.join(desktop, 'Missing.lnk')), false);
     assert.ok(fs.statSync(link).size > 0);
-    const inspect = path.join(root, 'inspect.ps1');
-    fs.writeFileSync(inspect, "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n$linkPath = $env:PD_TEST_SHORTCUT\n$shell = New-Object -ComObject WScript.Shell\n$link = $shell.CreateShortcut($linkPath)\n$folder = (New-Object -ComObject Shell.Application).Namespace([IO.Path]::GetDirectoryName($linkPath))\n@{target=$link.TargetPath;icon=$link.IconLocation;id=$folder.ParseName([IO.Path]::GetFileName($linkPath)).ExtendedProperty('System.AppUserModel.ID')} | ConvertTo-Json -Compress\n");
-    const result = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', inspect], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PD_TEST_SHORTCUT: link }, timeout: 30000 }));
+    // Keep the read-only check inline so it also runs on hosts that disable .ps1 files.
+    const inspect = `
+      [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+      $linkPath = $env:PD_TEST_SHORTCUT
+      $shell = New-Object -ComObject WScript.Shell
+      $link = $shell.CreateShortcut($linkPath)
+      $folder = (New-Object -ComObject Shell.Application).Namespace([IO.Path]::GetDirectoryName($linkPath))
+      $id = $folder.ParseName([IO.Path]::GetFileName($linkPath)).ExtendedProperty('System.AppUserModel.ID')
+      @{target=$link.TargetPath;icon=$link.IconLocation;id=$id} | ConvertTo-Json -Compress
+    `;
+    const result = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', inspect], {
+      encoding: 'utf8', windowsHide: true, env: { ...process.env, PD_TEST_SHORTCUT: link }, timeout: 30000,
+    }));
     assert.equal(result.target.toLowerCase(), path.join(app, 'PilotDeck.exe').toLowerCase());
     assert.equal(result.id, 'cn.pilotdeck.test');
     assert.ok(result.icon.toLowerCase().startsWith(result.target.toLowerCase()));

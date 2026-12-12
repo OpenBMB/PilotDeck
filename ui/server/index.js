@@ -982,6 +982,12 @@ memoryDashboardRouter.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found in memory-dashboard.');
 });
 
+// Prefer the built worker and manifest with the same icon revision as the UI.
+// These stable URLs must revalidate instead of inheriting immutable JS caching.
+app.get(['/sw.js', '/manifest.json'], express.static(path.join(__dirname, '../dist'), {
+    setHeaders: res => res.setHeader('Cache-Control', 'no-cache'),
+}));
+
 // Serve public files (like api-docs.html)
 app.use(express.static(path.join(__dirname, '../public')));
 

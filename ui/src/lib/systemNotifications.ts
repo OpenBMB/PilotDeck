@@ -21,7 +21,8 @@ export async function showSystemNotification(payload: SystemNotification) {
   const handled = await notificationWorkerMessage('notification:show', payload);
   if (handled !== undefined) return handled;
   const notification = new Notification(payload.title, { body: payload.body, silent: payload.silent,
-    icon: '/logo-256.png?v=pico1', badge: '/icons/badge.png?v=pico1',
+    icon: `/logo-256.png?v=${import.meta.env.VITE_PILOTDECK_ICONS}`,
+    badge: `/icons/badge.png?v=${import.meta.env.VITE_PILOTDECK_ICONS}`,
     tag: payload.data.reminderId ? `${payload.data.scope}:reminder:${payload.data.reminderId}` : `${payload.data.scope}:${payload.data.sessionId}`,
     requireInteraction: payload.persistent === true, data: payload.data });
   notification.onclick = () => {

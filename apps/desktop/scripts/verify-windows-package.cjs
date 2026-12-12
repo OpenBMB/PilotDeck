@@ -18,7 +18,10 @@ assert.equal(fs.realpathSync(process.execPath), fs.realpathSync(path.join(resour
 assert.ok(fs.statSync(path.join(resources, 'app.asar')).size > 0);
 const visualElements = fs.readFileSync(path.join(appRoot, 'PilotDeck.VisualElementsManifest.xml'), 'utf8');
 assert.match(visualElements, /BackgroundColor="#CDE8FF"/);
-assert.ok(fs.statSync(path.join(resources, 'icons/icon.png')).size > 0);
+const icon = fs.readFileSync(path.join(resources, 'icons/icon.png'));
+assert.ok(icon.length > 0);
+const iconHash = createHash('sha256').update(icon).digest('hex').slice(0, 16);
+assert.deepEqual(fs.readFileSync(path.join(resources, 'icons', `notification-${iconHash}.png`)), icon);
 for (const file of ['PilotDeck.exe', 'resources/node/node.exe', 'resources/git/cmd/git.exe', 'resources/runtime/resources/cua-driver/cua-driver.exe']) {
   assert.equal(executableArchitecture(path.join(appRoot, file)), expectedArch, file);
 }
