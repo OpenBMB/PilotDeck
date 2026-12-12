@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>PilotDeck · Pico</title>
+  <link rel="stylesheet" href="pico.css">
+  <script defer src="bird.js"></script>
+  <script defer src="pico.js"></script>
+</head>
+<body>
+  <main id="home" hidden>
+    <button id="signal" class="glass">
+      <i></i><strong id="title"></strong><time aria-hidden="true"></time>
+      <span id="phase" aria-live="polite"></span><small id="more"></small>
+      <progress hidden></progress>
+    </button>
+    <canvas width="456" height="420" role="img" aria-label="Pico"></canvas>
+    <div id="tools" class="glass">
+      <button id="mini"><svg viewBox="0 0 24 24">
+        <path d="M4 14h6v6m-6 0 6-6M20 10h-6V4m6 0-6 6"/>
+        <path d="M4 14v6h6m-6 0 6-6M20 10V4h-6m6 0-6 6"/>
+      </svg></button>
+      <button id="compose"><svg viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4 8-8a2.1 2.1 0 0 1 3 3l-8 8z"/></svg></button>
+      <button id="activity"><svg viewBox="0 0 24 24"><path d="M5.5 10a6.5 6.5 0 0 1 13 0c0 4 2 5 2 7h-17c0-2 2-3 2-7M10 20a2.5 2.5 0 0 0 4 0"/></svg><b hidden></b></button>
+    </div>
+  </main>
+  <section id="panel" class="glass" hidden>
+    <header><strong>Pico</strong><span></span>
+      <button id="read-all" hidden><svg viewBox="0 0 24 24"><path d="m2 12 5 5L17.5 6.5M12 16l1 1 9-9"/></svg></button>
+      <button id="privacy"><svg viewBox="0 0 24 24"><path d="M2 12Q12-4 22 12Q12 28 2 12"/><circle cx="12" cy="12" r="3"/><path d="M3 3l18 18"/></svg></button>
+      <button id="close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button></header>
+    <div id="list" hidden></div>
+    <template id="task">
+      <div class="row">
+        <button class="open"><i></i><strong></strong><time></time><span></span></button>
+        <button class="read" hidden><svg viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></svg></button>
+        <button class="pin"><svg viewBox="0 0 24 24"><path d="M14 3l7 7-2 1-4 4-1 4-9-9 4-1 4-4zM10 14l-7 7"/></svg></button>
+      </div>
+    </template>
+    <form hidden>
+      <textarea rows="3" maxlength="8000"></textarea>
+      <footer><span role="status"></span><button id="send" type="submit"></button></footer>
+    </form>
+  </section>
+</body>
+</html>

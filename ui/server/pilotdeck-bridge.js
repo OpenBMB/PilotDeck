@@ -1435,6 +1435,14 @@ function createSubagentStatusFrames(event, base) {
 }
 
 function toolPresentationFields(toolName, data) {
+    // Only a successful tool's resulting list includes unchanged items in a
+    // merged update. Never infer a denominator from partial tool arguments.
+    if (toolName === 'todo_write' && Array.isArray(data?.todos)) {
+        const active = data.todos.filter(item => ['pending', 'in_progress', 'completed'].includes(item?.status));
+        return { checklist: active.length
+            ? { done: active.filter(item => item.status === 'completed').length, total: active.length }
+            : null };
+    }
     return data && (isSearchToolName(toolName) || ['ask_user_question', 'AskUserQuestion', 'generate_image', 'edit_image', 'save_generated_image', 'generate_video', 'save_generated_video'].includes(toolName))
         ? { toolUseResult: data }
         : {};

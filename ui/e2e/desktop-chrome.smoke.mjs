@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { createSessionActivityRegistry, sessionActivityForClient } from '../server/session-activity.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const mac = process.platform === 'darwin';
 const platformName = mac ? 'mac' : process.platform === 'linux' ? 'linux' : 'windows';
@@ -41,6 +42,9 @@ try {
     { name: 'demo', displayName: 'Desktop design review', kind: 'workspace', fullPath: '/fixture/demo', sessions: [{ id: 'chrome-review', title: 'Native title review', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }], capabilities: { files: true } },
   ];
   let completedOnboarding = true;
+  let chatSocket;
+  let companionSubscribed = false;
+  const commands = [];
   const missing = new Set();
   const searchRequests = [];
   await page.route('**/api/**', async route => {
@@ -82,9 +86,15 @@ try {
   });
   await page.route('**/sw.js', route => route.fulfill({ contentType: 'application/javascript', body: '' }));
   await page.routeWebSocket('**/ws**', socket => {
+    chatSocket = socket;
     socket.onMessage(message => {
       try {
         const parsed = JSON.parse(String(message));
+        if (parsed.type === 'get-session-activity') {
+          companionSubscribed = parsed.companion === true;
+          socket.send(JSON.stringify({ type: 'session-activity-snapshot', scope: '7', companionProgress: true, activities: [] }));
+        }
+        if (parsed.type === 'pilotdeck-command') commands.push(parsed);
         if (parsed.type === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
       } catch {}
     });
@@ -460,9 +470,6 @@ try {
   await expect(page.locator('html')).not.toHaveAttribute('data-desktop-fullscreen');
   if (!mac) await expect(page.locator('.app-root')).toHaveCSS('padding-top', '38px');
   if (mac) expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition())).toEqual({ x: 16, y: 18 });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
-  await expect(page.locator('.app-shell')).toBeVisible();
   completedOnboarding = false;
   await page.reload();
   await expect(page.locator('.desktop-prototype-shell')).toBeVisible();
@@ -561,6 +568,114 @@ try {
   await page.locator('.model-chip-input').press('Enter');
   await expect(page.locator('.selected-model-name', { hasText: 'example-model' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-desktop-platform', process.platform);
+
+  completedOnboarding = true;
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1));
+  await page.setViewportSize({ width: 1320, height: 900 });
+  // Exercise the real settings switch, both preloads, foreground draft and
+  // native session navigation. Only the model and transport are fixtures.
+  await page.route('**/api/models?*', route => route.fulfill({ json: {
+    items: [{ id: 'test/example', provider: 'test', model: 'example', available: true }],
+    defaultSelection: { mode: 'model', provider: 'test', model: 'example' },
+  } }));
+  projects[0].sessions.push({ ...projects[1].sessions[0], id: 'read-test', title: 'Background result' });
+  await page.goto('http://127.0.0.1:5187/settings/general');
+  await page.locator('[aria-label="Show Pico on the desktop"]').click();
+  await expect.poll(() => app.windows().length).toBe(2);
+  const pico = app.windows().find(other => other !== page);
+  const picoWindow = await app.browserWindow(pico);
+  await expect.poll(() => picoWindow.evaluate(win => win.isVisible())).toBe(true);
+  await expect(pico.locator('canvas')).toBeVisible();
+  await expect.poll(() => companionSubscribed).toBe(true);
+  await page.evaluate(() => window.switchProject('general'));
+  const draft = page.locator('textarea:visible').first();
+  await draft.fill('Unsent draft');
+  const draftUrl = page.url();
+  // The tray-hidden flow must keep Pico interactive and preserve the draft.
+  await app.evaluate(() => global.chromeTest.hideMain());
+  await expect.poll(() => app.evaluate(() => global.chromeTest.mainVisible())).toBe(false);
+  const result = (sessionId, attentionId) => chatSocket.send(JSON.stringify({
+    type: 'session-activity', activity: { sessionId, processing: false, attentionId },
+  }));
+  const indicator = page.locator('[data-session-indicator="read-test"]').first();
+  result('read-test', 'first-result');
+  result('failed-task', 'error:failed-result');
+  await expect(indicator).toHaveAttribute('data-status', 'unread');
+  await expect(pico.locator('#activity b')).toHaveText('2');
+  await pico.locator('#activity').click();
+  const completed = pico.locator('.row[data-status=completed]');
+  await completed.hover();
+  await expect(completed.locator('.read')).toHaveCSS('opacity', '1');
+  await completed.locator('.read').click();
+  await expect(indicator).toHaveAttribute('data-status', 'idle');
+  await expect(pico.locator('.row')).toHaveCount(1);
+  await expect(pico.locator('#list')).toContainText('Needs attention');
+  result('read-test', 'second-result');
+  await expect(indicator).toHaveAttribute('data-status', 'unread');
+  await expect(pico.locator('.row')).toHaveCount(2);
+  await pico.getByRole('button', { name: 'Mark all as read' }).click();
+  await expect(pico.locator('#list')).toHaveText('All caught up');
+  await expect(pico.locator('#read-all')).toBeHidden();
+  await expect(indicator).toHaveAttribute('data-status', 'idle');
+  await pico.locator('#close').click();
+  await expect(pico.locator('#activity b')).toBeHidden();
+  expect(page.url()).toBe(draftUrl);
+  await expect(draft).toHaveValue('Unsent draft');
+  // Feed gateway events through the production registry. A local desktop
+  // profile must still see tool labels from its authenticated numeric scope.
+  const registry = createSessionActivityRegistry();
+  const advance = (frame, sessionId = 'chrome-review') => {
+    const activity = registry.receive(7, { sessionId, runId: 'run-' + sessionId, ...frame });
+    if (activity) chatSocket.send(JSON.stringify({
+      type: 'session-activity', activity: sessionActivityForClient(activity, companionSubscribed),
+    }));
+  };
+  advance({ kind: 'status', text: 'started' });
+  advance({ kind: 'thinking' });
+  await expect(pico.locator('#phase')).toContainText('Thinking for');
+  advance({ kind: 'tool_use', toolName: 'web_search', toolId: 'search', toolInput: { query: 'Beijing weather' } });
+  await expect(pico.locator('#phase')).toContainText('Searching Beijing weather');
+  advance({ kind: 'tool_result', toolId: 'search' });
+  await expect(pico.locator('#phase')).toContainText('Searched Beijing weather');
+  advance({ kind: 'tool_use', toolName: 'Read', toolId: 'read' });
+  await pico.locator('#activity').click();
+  await expect(pico.locator('#list')).toContainText('Reading files');
+  advance({ kind: 'tool_result', toolId: 'read', checklist: { done: 1, total: 3 } });
+  advance({ kind: 'tool_use', toolName: 'Edit', toolId: 'edit' });
+  await expect(pico.locator('#list')).toContainText('Editing files · 1/3 steps');
+  await pico.locator('.pin').click();
+  await expect(pico.locator('#title')).toContainText('Pinned');
+  advance({ kind: 'status', text: 'started' }, 'parallel-task');
+  advance({ kind: 'tool_use', toolName: 'web_search', toolId: 'lookup' }, 'parallel-task');
+  await expect(pico.locator('#signal')).toContainText('+1 more');
+  await pico.locator('#signal').hover();
+  await expect(pico.locator('#list')).toContainText('Searching the web');
+  await pico.locator('#close').click();
+  await expect(pico.locator('#title')).toContainText('Pinned');
+  advance({ kind: 'permission_request', requestId: '1', toolCallId: 'lookup' }, 'parallel-task');
+  await expect(pico.locator('#signal')).toContainText('Approval');
+  await pico.locator('#compose').click();
+  await pico.locator('textarea').fill('Check the invoices.');
+  await pico.locator('textarea').press('Enter');
+  await expect.poll(() => commands.length).toBe(1);
+  expect(commands[0]).toMatchObject({ background: true, options: { projectPath: '/fixture/general' } });
+  expect(commands[0].options.sessionId).toBeUndefined();
+  expect(page.url()).toBe(draftUrl);
+  await expect(draft).toHaveValue('Unsent draft');
+  await pico.locator('#activity').click();
+  await pico.locator('#list button', { hasText: 'Native title review' }).click();
+  await expect.poll(() => app.evaluate(() => global.chromeTest.mainVisible())).toBe(true);
+  await expect.poll(() => page.url()).toContain('chrome-review');
+  await page.evaluate(() => window.pilotdeckDesktop.companionEnabled(false));
+  await expect.poll(() => companionSubscribed).toBe(false);
+  await expect.poll(() => app.windows().length).toBe(1);
+  await page.unroute('**/api/models?*');
+
+  // Headless Wayland has no task switcher to reactivate a minimized surface.
+  // Run this check after the pointer and animation-frame assertions.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
+  await expect(page.locator('.app-shell')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(JSON.stringify({ passed: true, geometry, unmappedFixtureEndpoints: [...missing], artifactDir }));
 } catch (error) {

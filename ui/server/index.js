@@ -7,7 +7,7 @@ import { remoteWorkspaceFor } from "../../src/runtime/workspace/SshWorkspace.js"
 import remoteWorkspaceRoutes from './routes/remoteWorkspaces.js';
 import { createErrorDiagnostics, handleUnexpectedError } from './middleware/errorDiagnostics.js';
 import { createWorkspaceFileUploadHandler, createWorkspaceUploadCheckHandler } from './services/workspaceFileUpload.js';
-import { createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
+import { backgroundChatWriter, createBackgroundSessionForwarder, createSessionActivityRegistry, sessionActivityForClient } from './session-activity.js';
 import { createSessionNotificationRegistry } from './session-notifications.js';
 import { notifySessionAttention, notifyTaskReminder } from './services/notification-orchestrator.js';
 import '../../scripts/check-node-runtime.mjs';
@@ -220,11 +220,16 @@ function broadcastSessionActivity(frame, userId) {
         catch { /* A notification lookup must not interrupt the chat stream. */ }
     }
     if (!activity && !notification) return;
-    const payload = activity ? JSON.stringify({type: 'session-activity', activity}) : null;
+    const summary = sessionActivityForClient(activity, false);
+    const payload = summary ? JSON.stringify({type: 'session-activity', activity: summary}) : null;
+    let detail;
     const reminder = notification ? JSON.stringify({type: 'session-notification', notification}) : null;
     for (const client of connectedClients) {
         if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) {
-            if (payload) client.send(payload);
+            if (client.__picoProgress && activity?.progress) {
+                detail ??= JSON.stringify({type: 'session-activity', activity: sessionActivityForClient(activity, true)});
+                client.send(detail);
+            } else if (payload) client.send(payload);
             if (reminder) client.send(reminder);
         }
     }
@@ -2479,7 +2484,9 @@ function handleChatConnection(ws, request) {
 
             if (data.type === 'ping') return;
             if (data.type === 'get-session-activity') {
-                writer.send({type: 'session-activity-snapshot', scope: String(userId ?? 'local'), activities: sessionActivityRegistry.snapshot(userId)});
+                ws.__picoProgress = data.companion === true;
+                writer.send({type: 'session-activity-snapshot', scope: String(userId ?? 'local'),
+                    companionProgress: true, activities: sessionActivityRegistry.snapshot(userId, ws.__picoProgress)});
                 return;
             }
             const requestSessionId = normalizeSessionId(data.sessionId);
@@ -2534,7 +2541,12 @@ function handleChatConnection(ws, request) {
                     }
                 }
                 const providerHint = data.options?.providerHint || data.type.replace('-command', '');
-                await runChatViaGateway(data.command, data.options, streamWriter, providerHint);
+                // A new background conversation must not replace the visible
+                // composer's temporary session or stream into unrelated tabs.
+                const destination = data.background === true && !commandSessionId && data.type === 'pilotdeck-command'
+                    ? backgroundChatWriter(userId, writer, broadcastSessionActivity, broadcastToSessionWatchers)
+                    : streamWriter;
+                await runChatViaGateway(data.command, data.options, destination, providerHint);
             } else if (data.type === 'get-input-queue') {
                 const queueState = await getInputQueueStateViaGateway(requestSessionId, data.options || {});
                 if (queueState) writer.send(queueState);

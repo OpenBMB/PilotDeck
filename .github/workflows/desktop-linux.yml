@@ -158,7 +158,7 @@ jobs:
       - name: Smoke installed app under X11
         run: bash apps/desktop/scripts/run-linux-display-smoke.sh x11
 
-      - name: Verify task badges and native foreground acknowledgement
+      - name: Verify task badges, native foreground acknowledgement and packaged Pico
         run: bash apps/desktop/scripts/run-linux-badge-smoke.sh
 
       - name: Smoke installed app under Wayland
