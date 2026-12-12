@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { getPilotProjectChatDir } from "../../pilot/paths.js";
 import { sanitizeSessionIdForPath } from "../storage/ProjectSessionStorage.js";
-import { isInternalSession, isSessionTranscriptFile } from "../storage/SessionCatalog.js";
+import { isInternalSession, listTranscriptPaths } from "../storage/SessionCatalog.js";
 import { readSessionInfo } from "../storage/SessionList.js";
 
 const DEFAULT_LIMIT = 20;
@@ -214,13 +214,10 @@ async function collectSessionFiles(options: {
   const sessions: SessionFileTarget[] = [];
   const target = options.sessionId ? sanitizeSessionIdForPath(options.sessionId) : undefined;
   const collect = async (chatDir: string, projectKey: string) => {
-    const entries = await readdir(chatDir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isFile() || !isSessionTranscriptFile(entry.name)) continue;
-      const sessionId = entry.name.slice(0, -".jsonl".length);
+    for (const { path, sessionId } of await listTranscriptPaths(options.pilotHome, chatDir)) {
       if (target && sessionId !== target) continue;
       if (!options.includeInternal && isInternalSession(sessionId)) continue;
-      sessions.push({ path: join(chatDir, entry.name), projectKey, sessionId });
+      sessions.push({ path, projectKey, sessionId });
     }
   };
 

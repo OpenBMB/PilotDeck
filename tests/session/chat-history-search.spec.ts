@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -58,6 +58,19 @@ test("history search skips partial records and active sidecars, including in all
   const scoped = await searchChatHistory({ pilotHome, query: "meeting", sessionId: "saved" });
   assert.deepEqual(scoped.matches, result.matches);
   assert.equal(scoped.sessionsScanned, 1);
+});
+
+test("both scoped and global searches follow the session catalog's directory boundary", async (t) => {
+  const { pilotHome, projectRoot, chatDir, save } = await fixture(t);
+  await save("saved", 1);
+  const archive = join(pilotHome, "archive");
+  await rename(chatDir, archive);
+  await symlink(archive, chatDir, "junction");
+  for (const scope of [projectRoot, undefined]) {
+    const result = await searchChatHistory({ pilotHome, projectRoot: scope, query: "meeting" });
+    assert.equal(result.sessionsScanned, 0);
+    assert.deepEqual(result.matches, []);
+  }
 });
 
 test("the chat search CLI keeps --pilot-home out of the search text", async (t) => {
