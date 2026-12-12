@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, GitBranch, Link, ArrowUpFromLine, RefreshCw, Loader2 } from 'lucide-react';
 import { authenticatedFetch } from '../../utils/api';
-import { readJson, useChatReview, type GitEntry } from './ChatReviewContext';
 import { getWorkspaceFileIdentity, getWorkspaceRelativePath } from '../../utils/workspaceFileMention';
+import { readJson, useChatReview, type GitEntry, type GitStatus } from './ChatReviewContext';
 import GitFileGroup from './GitFileGroup';
 
 type Remote = { hasRemote?: boolean; hasUpstream?: boolean; remoteName?: string; ahead?: number; behind?: number; error?: string };
@@ -13,11 +13,50 @@ const entryKeys = (file: GitEntry) => [
   ...(file.unstaged || file.conflicted ? [selectionKey('unstaged', file.path)] : []),
 ];
 
+// Polling can be faster than Git on large or remote workspaces. Keep one
+// request per endpoint alive and coalesce refreshes until it completes.
+function useGitDetail<T>(endpoint: 'branches' | 'remote-status', projectName: string | undefined, status: GitStatus | null) {
+  const [detail, setDetail] = useState<T>();
+  const pending = useRef<{ controller: AbortController; queued: boolean }>();
+  useEffect(() => {
+    setDetail(undefined);
+    return () => {
+      pending.current?.controller.abort();
+      pending.current = undefined;
+    };
+  }, [endpoint, projectName, status?.repositoryRoot, status?.branch]);
+  useEffect(() => {
+    if (!projectName || !status || status.error || status.isRepository === false) return;
+    if (pending.current) {
+      pending.current.queued = true;
+      return;
+    }
+    const request = { controller: new AbortController(), queued: false };
+    pending.current = request;
+    const { signal } = request.controller;
+    const url = `/api/git/${endpoint}?project=${encodeURIComponent(projectName)}`;
+    const load = async () => {
+      do {
+        request.queued = false;
+        try {
+          const result = await readJson<T>(await authenticatedFetch(url, { suppressServerErrorToast: true, signal }));
+          if (!signal.aborted) setDetail(result);
+        } catch {
+          // Keep the last successful result until the next status refresh.
+        }
+      } while (!signal.aborted && request.queued);
+      if (pending.current === request) pending.current = undefined;
+    };
+    void load();
+  }, [endpoint, projectName, status]);
+  return detail;
+}
+
 export default function GitReviewTab() {
   const review = useChatReview()!;
   const [selected, setSelected] = useState<string[]>([]), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
-  const [branches, setBranches] = useState<string[]>([]), [remote, setRemote] = useState<Remote>({}), [remoteUrl, setRemoteUrl] = useState('');
+  const [remoteUrl, setRemoteUrl] = useState('');
   const [remoteSetupOpen, setRemoteSetupOpen] = useState(false);
   const [diffTarget, setDiffTarget] = useState<{ path: string; side: 'staged' | 'unstaged' } | null>(null);
   const [diff, setDiff] = useState<string | null>(null);
@@ -25,21 +64,9 @@ export default function GitReviewTab() {
   const project = review.project, status = review.git;
   const projectName = project?.name;
   const refresh = review.refreshGit;
-  useEffect(() => {
-    if (!projectName || !status || status.error) return;
-    const controller = new AbortController();
-    const options = { suppressServerErrorToast: true, signal: controller.signal };
-    const query = '?project=' + encodeURIComponent(projectName);
-    void Promise.all([
-      authenticatedFetch('/api/git/branches' + query, options).then(response => response.json()).catch(() => ({})),
-      authenticatedFetch('/api/git/remote-status' + query, options).then(response => response.json()).catch(() => ({})),
-    ]).then(([branchResult, remoteResult]) => {
-      if (controller.signal.aborted) return;
-      setBranches(branchResult.localBranches ?? branchResult.branches ?? []);
-      setRemote(remoteResult);
-    });
-    return () => controller.abort();
-  }, [status, projectName]);
+  const branchResult = useGitDetail<{ localBranches?: string[]; branches?: string[] }>('branches', projectName, status);
+  const branches = branchResult?.localBranches ?? branchResult?.branches ?? [];
+  const remote = useGitDetail<Remote>('remote-status', projectName, status) ?? {};
   const checkpoint = review.data.checkpoints.find(item => item.id === review.checkpointId) ?? review.data.checkpoints.filter(item => item.phase === 'after').at(-1);
   useEffect(() => {
     const repository = status?.repositoryRoot ?? '', workspace = project?.fullPath || project?.path || '';

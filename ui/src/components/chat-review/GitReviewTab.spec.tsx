@@ -236,3 +236,50 @@ it('keeps a new commit draft typed while the previous commit is pending', async 
   expect(await screen.findByText('本地提交已创建。')).toBeTruthy();
   expect(input).toHaveProperty('value', 'Next draft');
 });
+
+it('keeps slow remote details in flight across status refreshes without delaying the branch list', async () => {
+  renderRepository([]);
+  const refresh = await screen.findByRole('button', { name: '刷新改动和 Git 状态' });
+  await screen.findByText('工作区干净');
+  const original = mocks.fetch.getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  const remote = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+  mocks.fetch.mockImplementation((url: string, options) => {
+    if (url.includes('/git/branches')) return Promise.resolve(Response.json({ localBranches: ['main', 'topic'] }));
+    if (url.includes('/git/remote-status')) return remote();
+    return original(url, options);
+  });
+  await act(async () => { fireEvent.click(refresh); });
+  expect(remote).toHaveBeenCalledTimes(1);
+  await act(async () => { fireEvent.click(refresh); });
+  expect(remote).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('option', { name: 'topic' })).toBeTruthy();
+  await act(async () => finish(Response.json({ hasRemote: true, remoteName: 'origin' })));
+  expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
+  expect(remote).toHaveBeenCalledTimes(2);
+  await act(async () => finish(Response.json({ hasRemote: false })));
+  expect(screen.queryByRole('button', { name: 'Fetch' })).toBeNull();
+});
+
+it('ignores late remote details after switching branches', async () => {
+  renderRepository([]);
+  await screen.findByText('工作区干净');
+  const refresh = screen.getByRole('button', { name: '刷新改动和 Git 状态' });
+  const original = mocks.fetch.getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  let branch = 'main';
+  mocks.fetch.mockImplementation((url: string, options) => {
+    if (url.includes('/git/status')) return Promise.resolve(Response.json({ branch, repositoryRoot: '/qa', entries: [] }));
+    if (url.includes('/git/remote-status')) {
+      if (branch === 'main') return new Promise(resolve => { finish = resolve; });
+      return Promise.resolve(Response.json({ hasRemote: true, remoteName: 'upstream', ahead: 3 }));
+    }
+    return original(url, options);
+  });
+  await act(async () => { fireEvent.click(refresh); });
+  branch = 'topic';
+  await act(async () => { fireEvent.click(refresh); });
+  await act(async () => finish(Response.json({ hasRemote: false })));
+  expect(screen.getByText(/upstream · ↑3/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
+});
