@@ -1,4 +1,4 @@
-// Run with Vite on 127.0.0.1:5187 and compiled apps/desktop/dist.
+// Run with Vite or the built SPA on 127.0.0.1:5187 and compiled apps/desktop/dist.
 // All app network traffic is synthetic; no real runtime or model is contacted.
 import { _electron as electron, expect } from '@playwright/test';
 import path from 'node:path';
@@ -53,6 +53,7 @@ try {
       };
     }
     else if (url.pathname.includes('onboarding-status')) body = { hasCompletedOnboarding: completedOnboarding };
+    else if (url.pathname === '/api/settings/general-workspace') body = { directory: '', defaultDirectory: '/fixture/general', effectiveDirectory: '/fixture/general' };
     else if (url.pathname === '/api/settings/permissions') body = { success: true, permissions: { skipPermissions: false, allowedTools: [], deniedTools: [] } };
     else if (url.pathname.includes('/token-usage')) body = { used: 117000, total: 262144, effectiveTotal: 262144, state: 'ok' };
     else if (url.pathname.includes('/messages')) body = { messages: [], hasMore: false, total: 0,
@@ -398,8 +399,15 @@ try {
     await verifyOriginalContentStyle();
     await expect(page.locator('.project-sidebar')).toHaveCSS('background-image', 'linear-gradient(rgb(251, 250, 255), rgb(244, 243, 255) 58%, rgb(240, 244, 255))');
 
-    // Exercise the actual i18n instance, including persistence across reload.
-    await page.evaluate(async () => { const { default: i18n } = await import('/src/i18n/config.js'); await i18n.changeLanguage('zh-CN'); });
+    // Drive the same preference that users change in packaged builds.
+    const selectLanguage = async (label, value) => {
+      await page.goto('http://127.0.0.1:5187/settings/general');
+      await page.getByRole('combobox', { name: label, exact: true }).selectOption(value);
+      await expect(page.locator('html')).toHaveAttribute('lang', value);
+      await command('chat');
+      await expect(page.locator('.app-shell')).toBeVisible();
+    };
+    await selectLanguage('Display Language', 'zh-CN');
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['文件', '编辑', '查看', '前往', '帮助']);
     await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('menu-file').label)).toBe('文件');
@@ -412,7 +420,7 @@ try {
     await expect(page.locator('.app-shell')).toBeVisible();
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['文件', '编辑', '查看', '前往', '帮助']);
     await page.screenshot({ path: path.join(artifactDir, `${platformName}-light-zh.png`) });
-    await page.evaluate(async () => { const { default: i18n } = await import('/src/i18n/config.js'); await i18n.changeLanguage('en'); });
+    await selectLanguage('显示语言', 'en');
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['File', 'Edit', 'View', 'Go', 'Help']);
     await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('menu-file').label)).toBe('&File');
     expect(await app.evaluate(({ Menu }) => [
