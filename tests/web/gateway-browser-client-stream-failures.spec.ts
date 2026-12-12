@@ -198,3 +198,98 @@ test("a malformed error envelope still settles the stream instead of throwing", 
   const error = (await rejectsWithin(parked, 500)) as Error & { code?: string };
   assert.equal(error.code, "gateway_request_failed");
 });
+
+test("concurrent connects share the same browser handshake and do not wait for a poll", async () => {
+  const socket = new FakeSocket();
+  let opens = 0;
+  const client = new GatewayBrowserClient({
+    url: "ws://gateway.test/ws",
+    token: "synthetic",
+    webSocketFactory: () => { opens++; return socket; },
+    helloTimeoutMs: 100,
+  });
+  const first = client.connect();
+  const second = client.connect();
+  socket.emit("open");
+  const results = await Promise.allSettled([first, second]);
+  client.close();
+  assert.equal(opens, 1);
+  assert.deepEqual(results.map(item => item.status), ["fulfilled", "fulfilled"]);
+});
+
+for (const stage of ["open", "hello"] as const) {
+  test(`browser socket timeouts include waiting for ${stage} and prevent late activation`, async (t) => {
+    const socket = new FakeSocket();
+    t.mock.method(socket, "send", () => {});
+    const close = t.mock.method(socket, "close", () => {});
+    const client = new GatewayBrowserClient({
+      url: "ws://gateway.test/ws", token: "synthetic", webSocketFactory: () => socket, helloTimeoutMs: 10,
+    });
+    const connecting = client.connect();
+    if (stage === "hello") socket.emit("open");
+    const error = await rejectsWithin(connecting, 500);
+    assert.match(error.message, /timed out/);
+    assert.equal(close.mock.callCount(), 1);
+    socket.emit("message", { data: JSON.stringify({ type: "hello_ok" }) });
+    assert.equal(client.connected, false);
+  });
+}
+
+test("closing while connecting rejects promptly even when the browser emits no close event", async () => {
+  const socket = new FakeSocket();
+  const client = new GatewayBrowserClient({
+    url: "ws://gateway.test/ws", token: "synthetic", webSocketFactory: () => socket,
+  });
+  const connecting = client.connect();
+  client.close();
+  const error = await rejectsWithin(connecting, 500);
+  assert.match(error.message, /closed/);
+});
+
+test("browser send failures release stream and request bookkeeping", async (t) => {
+  const { client, socket } = await connectedClient("bad-send");
+  t.mock.method(socket, "send", () => { throw new Error("synthetic send failure"); });
+  await assert.rejects(client.describeServer(), /send failure/);
+  assert.throws(() => client.submitTurn(TURN), /send failure/);
+  const internals = client as unknown as { streams: Map<string, unknown>; pending: Map<string, unknown> };
+  assert.equal(internals.pending.size, 0);
+  assert.equal(internals.streams.size, 0);
+  client.close();
+});
+
+test("a terminal browser stream failure never replays buffered events after rejection", async () => {
+  const { client, socket } = await connectedClient("buffered");
+  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
+  socket.emit("message", eventFrame("buffered", 1, false, { type: "assistant_text_delta", text: "pending" }));
+  socket.emit("close", { code: 1006 });
+  await assert.rejects(iterator.next(), /WebSocket closed/);
+  assert.deepEqual(await iterator.next(), { done: true, value: undefined });
+});
+
+test("returning a browser iterator cancels its own request exactly once", async (t) => {
+  const socket = new FakeSocket();
+  let id = 0;
+  const client = new GatewayBrowserClient({
+    url: "ws://gateway.test/ws", token: "synthetic", webSocketFactory: () => socket, newId: () => String(++id),
+  });
+  queueMicrotask(() => socket.emit("open"));
+  await client.connect();
+  const sent: Array<{ method: string; id: string; params: Record<string, unknown> }> = [];
+  t.mock.method(socket, "send", (data: string) => {
+    const frame = JSON.parse(data);
+    sent.push(frame);
+    if (frame.method === "abort_turn") {
+      socket.emit("message", { data: JSON.stringify({ type: "response", id: frame.id, ok: true }) });
+    }
+  });
+  const iterator = client.submitTurn(TURN)[Symbol.asyncIterator]();
+  const parked = iterator.next();
+  await iterator.return?.();
+  await iterator.return?.();
+  assert.deepEqual(sent.map(frame => frame.method), ["submit_turn", "abort_turn"]);
+  assert.equal(sent[1].params.requestId, sent[0].id);
+  assert.equal(sent[1].params.sessionKey, TURN.sessionKey);
+  assert.equal(sent[1].params.runId, sent[0].params.runId);
+  assert.deepEqual(await parked, { done: true, value: undefined });
+  client.close();
+});
