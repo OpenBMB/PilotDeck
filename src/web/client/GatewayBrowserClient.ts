@@ -81,7 +81,9 @@ export class GatewayBrowserClient {
       }),
       onMessage: (raw) => this.handleMessage(raw),
       onClose: (error) => {
-        this.closed = true;
+        // A failed handshake releases this attempt. Only an established
+        // connection or an explicit close() retires the client.
+        if (this.hello) this.closed = true;
         this.ws = undefined;
         this.connection = undefined;
         this.failPendingAndStreams(error);

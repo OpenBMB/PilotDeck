@@ -196,6 +196,31 @@ for (const stage of ["open", "hello"] as const) {
   });
 }
 
+test("a failed browser handshake can retry without reviving the previous socket", async () => {
+  const sockets: FakeSocket[] = [];
+  const client = new GatewayBrowserClient({
+    url: "ws://gateway.test/ws", token: "synthetic",
+    webSocketFactory: () => {
+      const socket = new FakeSocket();
+      sockets.push(socket);
+      return socket;
+    },
+  });
+  const first = client.connect();
+  sockets[0].emit("error");
+  await assert.rejects(first, /Failed to connect/);
+  const retry = client.connect();
+  sockets[0].emit("message", { data: JSON.stringify({ type: "hello_ok" }) });
+  assert.equal(client.connected, false);
+  sockets[1]?.emit("open");
+  assert.equal((await retry).serverVersion, "test");
+  sockets[0].emit("close", { code: 1006 });
+  assert.equal(client.connected, true);
+  sockets[1].emit("close", { code: 1000 });
+  await assert.rejects(client.connect(), /was closed/);
+  assert.equal(sockets.length, 2);
+});
+
 test("closing while connecting rejects promptly even when the browser emits no close event", async () => {
   const socket = new FakeSocket();
   const client = new GatewayBrowserClient({
@@ -205,6 +230,7 @@ test("closing while connecting rejects promptly even when the browser emits no c
   client.close();
   const error = await rejectsWithin(connecting, 500);
   assert.match(error.message, /closed/);
+  await assert.rejects(client.connect(), /was closed/);
 });
 
 test("browser send failures release stream and request bookkeeping", async (t) => {

@@ -6,7 +6,7 @@ Entry points: [Gateway.ts](Gateway.ts), [InProcessGateway.ts](client/InProcessGa
 
 Keep RPC compatibility, accepted-input identity and process ownership intact when changing execution paths.
 
-Concurrent connection attempts on one client share a socket. The handshake deadline includes both opening the WebSocket and receiving `hello_ok`. Failure or local closure releases the socket and rejects pending work. Node and browser iterators cancel their own active requests on return. A failed stream rejects waiting readers or the next read once, then finishes without replaying buffered events.
+Concurrent connection attempts on one client share a socket. The handshake deadline includes both opening the WebSocket and receiving `hello_ok`. Failure or local closure releases the socket and rejects pending work. A browser client can retry a failed handshake. Explicitly closing it or losing an established session requires a new client. Node and browser iterators cancel their own active requests on return. A failed stream rejects waiting readers or the next read once, then finishes without replaying buffered events.
 
 `submitTurn(input, { signal })` gives each caller cancellation ownership of its own submission. The optional signal stays local; remote clients translate it into cancellation of that connection's stream request. A rejected duplicate never owns the active turn, even when callers reuse a public `runId`. `abortTurn({ sessionKey, runId })` ignores stale run IDs. Cancellation during configuration, session, attachment or model preparation prevents agent execution.
 
