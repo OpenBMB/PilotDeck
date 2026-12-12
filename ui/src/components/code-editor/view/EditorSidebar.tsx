@@ -1,7 +1,7 @@
-import { useConfirm } from '../../ui/ConfirmDialog';
 import { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import type { MouseEvent, MutableRefObject, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useConfirm } from '../../ui/ConfirmDialog';
 import { useTheme } from '../../../contexts/ThemeContext';
 import type { CodeEditorTab } from '../types/types';
 import CodeEditorLoadingState from './subcomponents/CodeEditorLoadingState';
@@ -83,7 +83,7 @@ export default function EditorSidebar({
   // measured width rather than letting the editor's content influence flex
   // sizing while CodeMirror virtualizes long lines during scroll.
   useEffect(() => {
-    if (!editingFile || isMobile || poppedOut || workspaceMode) return;
+    if (!editingFile || !isVisible || isMobile || poppedOut || workspaceMode) return;
 
     const updateWidth = () => {
       if (!containerRef.current) return;
@@ -91,6 +91,8 @@ export default function EditorSidebar({
       if (!parentElement) return;
 
       const containerWidth = parentElement.clientWidth;
+      // A hidden task reports zero width before its observer disconnects.
+      if (!containerWidth) return;
 
       // Calculate maximum allowed editor width
       const maxEditorWidth = containerWidth - MIN_LEFT_CONTENT_WIDTH;
@@ -120,7 +122,7 @@ export default function EditorSidebar({
       window.removeEventListener('resize', updateWidth);
       resizeObserver.disconnect();
     };
-  }, [editingFile, fillSpace, hasManualWidth, isMobile, poppedOut, editorExpanded, editorWidth, workspaceMode]);
+  }, [editingFile, fillSpace, hasManualWidth, isMobile, isVisible, poppedOut, editorExpanded, editorWidth, workspaceMode]);
 
   if (!editingFile || !activeEditorTabId) {
     return null;
@@ -188,6 +190,9 @@ export default function EditorSidebar({
     />
   );
 
+  // Keep both wrappers mounted across layout changes. Reparenting an editor
+  // would discard its document buffer and undo history.
+  const detached = !workspaceMode && (isMobile || poppedOut);
   const editors = editorTabs.map((tab) => {
     const file = tab.fileStack.at(-1);
     // Keep only dirty buffers while away. Clean files reload from disk on return
@@ -207,7 +212,7 @@ export default function EditorSidebar({
         className={active ? 'h-full min-h-0 w-full' : 'hidden'}
       >
         <Suspense fallback={<EditorLoading fileName={file.name}
-          isSidebar={workspaceMode || (!isMobile && !poppedOut)} headerPrefix={active ? tabBar : null} />}>
+          isSidebar={!detached} headerPrefix={active ? tabBar : null} />}>
           <CodeEditor
             file={file}
             projectPath={projectPath}
@@ -216,7 +221,7 @@ export default function EditorSidebar({
             parentFileName={parentFile?.name ?? null}
             onGoBack={active && onGoBack ? () => requestGoBack(tab) : undefined}
             onClose={() => requestCloseTab(tab.id)}
-            isSidebar={workspaceMode || (!isMobile && !poppedOut)}
+            isSidebar={!detached}
             isExpanded={editorExpanded}
             onToggleExpand={onToggleEditorExpand}
             onPopOut={() => setPoppedOut(true)}
@@ -230,17 +235,11 @@ export default function EditorSidebar({
     );
   });
 
-  // The workspace uses the same embedded layout on both sides of the mobile
-  // breakpoint so resizing cannot remount editors with unsaved changes.
-  if (!workspaceMode && (isMobile || poppedOut)) {
-    return <>{editors}</>;
-  }
-
   const useAutoFilesWidth = fillSpace && !hasManualWidth && !editorExpanded;
   const containerClassName = editorExpanded || workspaceMode
     ? 'flex h-full min-w-0 flex-1 basis-0'
     : 'flex h-full min-w-0 flex-shrink-0';
-  const containerStyle = editorExpanded || workspaceMode
+  const containerStyle = detached || editorExpanded || workspaceMode
     ? undefined
     : {
         width: useAutoFilesWidth
@@ -250,8 +249,8 @@ export default function EditorSidebar({
       };
 
   return (
-    <div ref={containerRef} className={containerClassName} style={containerStyle}>
-      {!editorExpanded && !workspaceMode && (
+    <div ref={containerRef} className={detached ? 'contents' : containerClassName} style={containerStyle}>
+      {!detached && !editorExpanded && !workspaceMode && (
         <div
           ref={resizeHandleRef}
           onMouseDown={onResizeStart}
@@ -264,7 +263,7 @@ export default function EditorSidebar({
       )}
 
       <div
-        className={workspaceMode
+        className={detached ? 'contents' : workspaceMode
           ? 'h-full min-w-0 flex-1 overflow-hidden'
           : 'h-full min-w-0 flex-1 overflow-hidden border-l border-neutral-200 dark:border-neutral-800'}
       >
