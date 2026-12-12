@@ -1,6 +1,6 @@
 import RemoteWorkspaceControls from './RemoteWorkspaceControls';
 import WorkspaceProjectLabel from './WorkspaceProjectLabel';
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BarChart3,
@@ -38,46 +38,6 @@ import { isGeneralProject } from './appShellSelection';
 
 const CronPanel = lazy(() => import('../cron/view/CronPanel'));
 const SkillsPanel = lazy(() => import('../skills/view/SkillsPanel'));
-
-function DedicatedWorkspacePage({
-  title,
-  isSidebarCollapsed,
-  onOpenSidebar,
-  children,
-}: {
-  title: string;
-  isSidebarCollapsed?: boolean;
-  onOpenSidebar?: () => void;
-  children: ReactNode;
-}) {
-  const { t } = useTranslation();
-
-  return (
-    <div className="pd-workspace-content flex h-full min-w-0 flex-col bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
-      <header className="workspace-header relative z-[80] shrink-0 overflow-visible">
-        {isSidebarCollapsed ? (
-          <button
-            type="button"
-            onClick={onOpenSidebar}
-            aria-label={t('sidebar:tooltips.showSidebar', { defaultValue: 'Show sidebar' }) as string}
-            title={t('sidebar:tooltips.showSidebar', { defaultValue: 'Show sidebar' }) as string}
-            className="mr-4 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-          >
-            <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-        ) : null}
-        <div className="workspace-title flex-1">
-          <h1 className="min-w-0 truncate text-[15px] font-semibold leading-5 text-neutral-950 dark:text-neutral-50">
-            {title}
-          </h1>
-        </div>
-      </header>
-      <div className="relative z-0 min-h-0 flex-1 overflow-hidden">
-        {children}
-      </div>
-    </div>
-  );
-}
 
 function PageFallback() {
   return (
@@ -143,9 +103,6 @@ const DASHBOARD_TABS: Tab[] = [
   { id: 'memory',    labelKey: 'tabs.memory',    icon: Database },
   { id: 'always-on', labelKey: 'tabs.alwaysOn',  icon: Radio },
 ];
-
-const ACTIVE_TOOL_BUTTON_CLASS =
-  'bg-[var(--pd-accent-soft,#dbeafe)] text-[var(--pd-accent-strong,#1d4ed8)] hover:bg-[var(--pd-accent-hover,#bfdbfe)] dark:bg-[var(--pd-accent-selected,#172554)] dark:text-[var(--pd-accent-strong,#bfdbfe)] dark:hover:bg-[var(--pd-accent-hover,#1e3a8a)]';
 
 const ALWAYS_ON_EVENT_BADGE_POLL_INTERVAL_MS = 15_000;
 const ALWAYS_ON_LAST_VIEWED_MARKER_KEY = 'pilotdeck:always-on-last-viewed-marker';

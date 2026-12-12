@@ -1,7 +1,6 @@
 import ErrorBoundary from '../../main-content/view/ErrorBoundary';
-import { useContext } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { SessionViewReadyContext } from '../../app-shell/useSessionIndicators';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare } from 'lucide-react';
 import { useTasksSettings } from '../../../contexts/TasksSettingsContext';
