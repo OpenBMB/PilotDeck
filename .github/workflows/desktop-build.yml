@@ -65,26 +65,39 @@ env:
   PILOTDECK_UPDATE_REPOSITORY: ${{ github.repository }}
 
 jobs:
-  linux:
-    name: Linux
-    uses: ./.github/workflows/desktop-linux.yml
+  assets:
+    name: Desktop assets
+    uses: ./.github/workflows/desktop-assets.yml
     with:
       release_date: ${{ inputs.release_date }}
       revision: ${{ inputs.revision || '0' }}
 
+  linux:
+    name: Linux
+    needs: assets
+    uses: ./.github/workflows/desktop-linux.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
+      revision: ${{ inputs.revision || '0' }}
+
   macos:
     name: macOS
+    needs: assets
     uses: ./.github/workflows/desktop-macos.yml
     with:
-      release_date: ${{ inputs.release_date }}
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
       revision: ${{ inputs.revision || '0' }}
       require_macos_signing: ${{ inputs.require_macos_signing }}
     secrets: inherit
 
   windows:
     name: Windows
+    needs: assets
     uses: ./.github/workflows/desktop-windows.yml
     with:
-      release_date: ${{ inputs.release_date }}
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
       revision: ${{ inputs.revision || '0' }}
       require_windows_signing: ${{ inputs.require_windows_signing }}

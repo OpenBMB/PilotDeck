@@ -521,11 +521,17 @@ if (process.platform === "win32") {
 
 if (process.env.PILOTDECK_DESKTOP_SKIP_RUNTIME_BUILD !== "1") {
   runPnpm(["--dir", repoRoot, "run", "build"]);
-  runPnpm(
-    ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
-    repoRoot,
-    { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
-  );
+  if (process.env.PILOTDECK_DESKTOP_PREBUILT_UI === "true") {
+    // Cross-platform CI already verified the renderer for this SHA and version.
+    // The Gateway, computer use driver and native modules still build locally.
+    run(process.execPath, [resolve(repoRoot, "scripts/check-ui-build-graph.mjs")], repoRoot);
+  } else {
+    runPnpm(
+      ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
+      repoRoot,
+      { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
+    );
+  }
 }
 
 const sourceRequired = [

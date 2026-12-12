@@ -182,20 +182,35 @@ jobs:
 
   # Packaging changes and manual runs exercise every release target. Ordinary
   # app changes select the suites for their runtime/platform boundaries above.
-  linux:
-    name: Linux
+  assets:
+    name: Desktop assets
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
+    uses: ./.github/workflows/desktop-assets.yml
+
+  linux:
+    name: Linux
+    needs: [changes, assets]
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
     uses: ./.github/workflows/desktop-linux.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
 
   macos:
     name: macOS
-    needs: changes
+    needs: [changes, assets]
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
     uses: ./.github/workflows/desktop-macos.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
 
   windows:
     name: Windows
-    needs: changes
+    needs: [changes, assets]
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
     uses: ./.github/workflows/desktop-windows.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
