@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import type { GlobalSearchTarget } from '../../global-search/GlobalSearchContext';
+import { ThemeProvider } from '../../../contexts/ThemeContext';
 import CodeEditor from './CodeEditor';
+
+const render = (editor: React.ReactElement) => renderView(editor, { wrapper: ThemeProvider });
 
 const state = vi.hoisted(() => ({
   context: null as { target: GlobalSearchTarget } | null,
@@ -14,20 +17,12 @@ vi.mock('../../global-search/GlobalSearchContext', () => ({ useGlobalSearch: () 
 vi.mock('../../../utils/api', () => ({ api: {
   readFile: vi.fn(async () => ({ ok: true, json: async () => ({ content: state.content }) })),
 } }));
-vi.mock('../hooks/useCodeEditorSettings', () => ({ useCodeEditorSettings: () => ({
-  isDarkMode: false, wordWrap: false, minimapEnabled: false, showLineNumbers: true, fontSize: 14,
-}) }));
 vi.mock('../utils/editorExtensions', () => ({ getLanguageExtensions: () => [], createMinimapExtension: () => [], createScrollToFirstChunkExtension: () => [] }));
 vi.mock('../utils/editorToolbarPanel', () => ({ createEditorToolbarPanelExtension: () => [] }));
-vi.mock('./subcomponents/CodeEditorHeader', () => ({ default: ({ onToggleSearch }: { onToggleSearch?: () => void }) => <button onClick={onToggleSearch}>File search</button> }));
 vi.mock('./subcomponents/CodeEditorFooter', () => ({ default: ({ content }: { content: string }) => <output data-testid="raw-document">{content}</output> }));
 vi.mock('./subcomponents/CodeEditorBinaryFile', () => ({ default: () => null }));
 vi.mock('./subcomponents/HtmlDocumentPreview', () => ({ default: () => null }));
 vi.mock('./subcomponents/markdown/MarkdownPreview', () => ({ default: () => null }));
-vi.mock('./subcomponents/FloatingFileSearchControls', () => ({ default: ({ query, onQueryChange, onNext }: {
-  query: string; onQueryChange: (value: string) => void; onNext: () => void;
-}) => <><input aria-label="Find in file" value={query} onChange={event => onQueryChange(event.target.value)} /><button onClick={onNext}>Next match</button></> }));
-
 const file = { name: 'notes.txt', path: 'notes.txt', projectName: 'project' };
 const target = (requestId: string, line = 1): GlobalSearchTarget => ({
   requestId, query: 'needle', id: 'hit', kind: 'files', project: { name: 'project', displayName: 'Project', fullPath: '/workspace' },
@@ -110,20 +105,6 @@ describe('CodeEditor search navigation with a real CodeMirror editor', () => {
     await waitFor(() => expect(selected()).toBe('needle'));
   });
 
-  it('uses editor offsets for standalone CRLF search and next-match navigation', async () => {
-    state.content = 'first\r\nneedle one\r\nsecond\r\nneedle two';
-    state.context = null;
-    render(<CodeEditor {...props} />);
-    await waitFor(() => expect(document.querySelector('.cm-content')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'File search' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Find in file' }), { target: { value: 'needle' } });
-    await waitFor(() => expect(selected()).toBe('needle'));
-    expect(view().state.selection.main.from).toBe(6);
-    fireEvent.click(screen.getByRole('button', { name: 'Next match' }));
-    expect(selected()).toBe('needle');
-    expect(view().state.selection.main.from).toBe('first\nneedle one\nsecond\n'.length);
-  });
-
   it('navigates once, preserves typing and highlight updates, and accepts a new request for the same hit', async () => {
     const mounted = render(<CodeEditor {...props} />);
     await waitFor(() => expect(document.querySelector('.cm-content')).toBeTruthy());
@@ -166,15 +147,22 @@ describe('CodeEditor search navigation with a real CodeMirror editor', () => {
     expect(view().state.selection.main.empty).toBe(true);
   });
 
-  it('retains explicit next-match navigation in standalone file search without jumping on edits', async () => {
+  it.each([
+    ['LF', 'needle at the start\nsecond needle\nthe end'],
+    ['CRLF', 'first\r\nneedle one\r\nsecond\r\nneedle two'],
+  ])('uses editor offsets in standalone %s search and keeps the caret steady on edits', async (_, content) => {
+    state.content = content;
+    const normalized = content.replace(/\r\n/g, '\n');
     state.context = null;
     render(<CodeEditor {...props} />);
     await waitFor(() => expect(document.querySelector('.cm-content')).toBeTruthy());
-    fireEvent.click(screen.getByRole('button', { name: 'File search' }));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Find in file' }), { target: { value: 'needle' } });
+    fireEvent.click(screen.getByRole('button', { name: 'builtinOfficePreview.search' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'builtinOfficePreview.search' }), { target: { value: 'needle' } });
     await waitFor(() => expect(selected()).toBe('needle'));
-    fireEvent.click(screen.getByRole('button', { name: 'Next match' }));
-    expect(view().state.selection.main.from).toBe(state.content.lastIndexOf('needle'));
+    expect(view().state.selection.main.from).toBe(normalized.indexOf('needle'));
+    fireEvent.click(screen.getByRole('button', { name: 'pdfToolbar.nextResult' }));
+    expect(selected()).toBe('needle');
+    expect(view().state.selection.main.from).toBe(normalized.lastIndexOf('needle'));
     act(() => {
       view().dispatch({ selection: { anchor: view().state.doc.length } });
       view().dispatch(view().state.replaceSelection(' typed'));

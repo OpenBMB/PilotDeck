@@ -29,7 +29,6 @@ import {
   type AppTab,
   type Project,
   type ProjectSession,
-  type SessionProvider,
 } from '../../types/app';
 import { api } from '../../utils/api';
 import { useRejectExternalFileDropOutsideTargets } from '../../utils/externalFileDrop';

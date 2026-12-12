@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { TerminalTextStream } from "./TerminalTextStream.js";
 import type { IPty } from "node-pty";
 import { resolveDefaultCommandShell, terminalShellArgs } from "../commandShell.js";
@@ -185,7 +186,7 @@ export class PersistentTerminalRuntime {
           entry.ptyReady = true;
           // node-pty marks ConPTY ready after dispatching the first data event.
           // Killing its shell earlier can strand its deferred kill forever.
-          if (entry.status === "closed") queueMicrotask(() => this.killOwnedProcess(entry));
+          if (entry.status === "closed") queueMicrotask(() => this.killOwnedProcess(entry, true));
         }
         const chunk = text.write(raw);
         entry.totalChars += chunk.length;
@@ -219,10 +220,13 @@ export class PersistentTerminalRuntime {
     });
   }
 
-  private disposePty(entry: TerminalEntry): void {
+  private disposePty(entry: TerminalEntry, children: number[] = []): void {
     if (entry.ptyDisposed) return;
     entry.ptyDisposed = true;
-    try { entry.pty.kill(); } catch { /* Already exited. */ }
+    try {
+      if (process.platform === "win32") closeWindowsPty(entry.pty, children);
+      else entry.pty.kill();
+    } catch { /* Already exited. */ }
   }
 
   private terminate(entry: TerminalEntry, reason: string): void {
@@ -233,18 +237,28 @@ export class PersistentTerminalRuntime {
     for (const notify of entry.listeners) notify();
   }
 
-  private killOwnedProcess(entry: TerminalEntry): void {
+  private async killOwnedProcess(entry: TerminalEntry, closedDuringStartup = false): Promise<void> {
     if (entry.ptyDisposed) return;
+    if (process.platform === "win32") {
+      // node-pty 1.1 starts enumerating the console and closes it immediately.
+      // AttachConsole then races shell exit, leaving some foreground jobs alive.
+      const deadline = performance.now() + 2000;
+      let children = await windowsConsoleChildren(entry.pty, deadline);
+      // The first output can precede the actual program. Git Bash may have
+      // attached just its launcher and inner shell. Take at most one fresh
+      // snapshot and never combine PIDs from different points in time.
+      if (closedDuringStartup && !entry.ptyDisposed && (!children || children.length < 2)) {
+        children = await windowsConsoleChildren(entry.pty, deadline);
+      }
+      if (entry.ptyDisposed) return; // A natural exit invalidates the snapshot.
+      // Closing the console while the shell still owns it releases conhost.
+      this.disposePty(entry, children);
+      return;
+    }
     // Interactive shells give foreground jobs a separate process group; a
     // group kill of the launcher alone leaves jobs that ignore SIGHUP alive.
-    // ConPTY's kill closes its process tree on Windows.
-    if (process.platform !== "win32") {
-      killDescendants(entry.pty.pid);
-      try { process.kill(-entry.pty.pid, "SIGKILL"); } catch { /* Already exited. */ }
-    }
-    // On Windows close ConPTY while its shell is alive. Killing the shell
-    // first lets node-pty discard the native handle before it can close the
-    // console, leaking its working-directory handle.
+    killDescendants(entry.pty.pid);
+    try { process.kill(-entry.pty.pid, "SIGKILL"); } catch { /* Already exited. */ }
     this.disposePty(entry);
   }
 
@@ -302,6 +316,46 @@ function positive(value: number | undefined, fallback: number): number {
 }
 
 function isLowSurrogate(code: number): boolean { return code >= 0xdc00 && code <= 0xdfff; }
+
+type WindowsPty = IPty & {
+  _agent?: { _getConsoleProcessList?: () => Promise<number[]>; exitCode?: number };
+};
+
+function closeWindowsPty(pty: WindowsPty, children: number[]): void {
+  // node-pty 1.1 starts a console query inside kill(), then sends
+  // SIGKILL to the shell PID five seconds later if the query failed. By then
+  // the PID can belong to another terminal. Substitute only this instance's
+  // snapshot for this call, including an empty list after natural exit.
+  const agent = pty._agent;
+  if (typeof agent?._getConsoleProcessList !== "function" || Object.hasOwn(agent, "_getConsoleProcessList")) return pty.kill();
+  const live = agent.exitCode === undefined ? children : [];
+  if (!Reflect.set(agent, "_getConsoleProcessList", async () => live)) return pty.kill();
+  try { pty.kill(); }
+  finally { delete agent._getConsoleProcessList; }
+}
+
+function windowsConsoleChildren(pty: WindowsPty, deadline: number): Promise<number[] | undefined> {
+  // Query only this console. If node-pty's helper is missing or too slow,
+  // close the PTY without signalling any unverified PIDs.
+  return new Promise<number[] | undefined>((resolve, reject) => {
+    const timeout = Math.floor(deadline - performance.now());
+    // Native exit precedes onExit while node-pty drains the output socket.
+    if (timeout < 1 || pty._agent?.exitCode !== undefined) return resolve(undefined);
+    const shellPid = pty.pid;
+    const helper = createRequire(import.meta.url).resolve("node-pty/lib/conpty_console_list_agent.js");
+    const agent = spawn(process.execPath, [helper, String(shellPid)], {
+      windowsHide: true, timeout, stdio: ["ignore", "ignore", "ignore", "ipc"],
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+    });
+    agent.once("error", reject);
+    agent.once("close", () => resolve(undefined));
+    agent.once("message", message => {
+      const pids = (message as { consoleProcessList?: unknown } | null)?.consoleProcessList;
+      if (!Array.isArray(pids) || !pids.includes(shellPid)) return resolve(undefined);
+      resolve(pids.filter(pid => Number.isSafeInteger(pid) && pid > 0 && pid !== shellPid && pid !== agent.pid && pid !== process.pid));
+    });
+  }).catch(() => undefined);
+}
 
 function killDescendants(parentPid: number): void {
   // Snapshot only parent links; never match process names or command strings.

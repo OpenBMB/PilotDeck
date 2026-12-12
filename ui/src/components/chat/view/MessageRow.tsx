@@ -101,6 +101,7 @@ type MessageRowProps = {
   autoExpandTools?: boolean;
   showThinking?: boolean;
   inlineThinking?: boolean;
+  autoScrollToBottom?: boolean;
   animateTextOnMount?: boolean;
   presentedReplyKeys?: Set<string>;
   isProcessExpanded?: (processKey: string, defaultExpanded?: boolean) => boolean;
@@ -148,6 +149,7 @@ function MessageRow({
   autoExpandTools,
   showThinking,
   inlineThinking,
+  autoScrollToBottom,
   animateTextOnMount = false,
   presentedReplyKeys,
   isProcessExpanded,
@@ -174,13 +176,16 @@ function MessageRow({
     [message.content],
   );
   const replyKey = getIntrinsicMessageKey(message);
-  const contentDisplayText = useTypewriter(formattedContent, !!message.isStreaming && !message.isThinking, 6,
-    animateTextOnMount, Boolean(replyKey && presentedReplyKeys?.has(replyKey)));
+  const contentDisplayText = useTypewriter(formattedContent, Boolean(message.isStreaming), 6, {
+    enabled: !message.isThinking || Boolean(inlineThinking && message.isStreaming),
+    animateOnMount: animateTextOnMount,
+    restoreOnMount: Boolean(replyKey && presentedReplyKeys?.has(replyKey)),
+  });
   useEffect(() => {
     // Virtual rows may unmount while the run continues. Their next mount must
     // show the available text immediately instead of collapsing and replaying it.
-    if (replyKey && message.type === 'assistant' && !message.isThinking && !delegate) presentedReplyKeys?.add(replyKey);
-  }, [replyKey, message.type, message.isThinking, delegate, presentedReplyKeys]);
+    if (replyKey && message.type === 'assistant' && !delegate) presentedReplyKeys?.add(replyKey);
+  }, [replyKey, message.type, delegate, presentedReplyKeys]);
   const assistantArtifacts = useMemo(
     () => (Array.isArray(message.artifacts) ? message.artifacts : []),
     [message.artifacts],
@@ -299,6 +304,8 @@ function MessageRow({
           onGrantSessionToolPermission={onGrantSessionToolPermission}
           autoExpandTools={autoExpandTools}
           showThinking={showThinking}
+          inlineThinking={inlineThinking}
+          autoScrollToBottom={autoScrollToBottom}
           isProcessExpanded={isProcessExpanded}
           onProcessExpandedChange={onProcessExpandedChange}
           isToolSectionExpanded={isToolSectionExpanded}
@@ -571,7 +578,8 @@ function MessageRow({
     if (!showThinking) return null;
     return withProcessRows(
       <ThinkingBlock
-        content={formattedContent}
+        content={contentDisplayText}
+        autoScrollToBottom={autoScrollToBottom}
         isStreaming={Boolean(message.isStreaming)}
         startedAt={message.startedAt}
         durationMs={message.durationMs}

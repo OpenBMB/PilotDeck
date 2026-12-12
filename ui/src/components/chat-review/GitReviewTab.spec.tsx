@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ChatReviewProvider, useChatReview, type GitEntry } from './ChatReviewContext';
-import GitReviewTab from './GitReviewTab';
 import type { Project, ProjectSession } from '../../types/app';
+import { ChatReviewProvider, type GitEntry } from './ChatReviewContext';
+import ChatReviewSidePanel from './ChatReviewSidePanel';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('../../utils/api', () => ({ authenticatedFetch: mocks.fetch }));
@@ -14,53 +14,26 @@ it.each([
   ['POSIX', '/repo/subproject', '/repo', 'subproject/report.txt'],
   ['repository root', 'c:\\REPO', 'C:/Repo', 'Report.txt'],
 ])('preselects the round files using Git filenames in a %s workspace', async (_label, workspace, repository, file) => {
-  const checkpoint = { id: 'checkpoint', phase: 'after', turnId: 'turn', sessionId: 'session', createdAt: '2026-10-09T00:00:00Z', status: 'complete', changes: [{ path: 'report.txt' }] };
-  const entry = (path: string) => ({ path, indexStatus: '?', worktreeStatus: '?', untracked: true, unstaged: true });
-  mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
-    const input = options?.body ? JSON.parse(options.body) : {};
-    const body = input.action === 'list' ? { checkpoints: [checkpoint], sessionChanges: checkpoint.changes, operations: [], busy: false }
-      : url.includes('/git/status') ? { branch: 'main', repositoryRoot: repository, hasCommits: true, entries: [entry(file), entry('unrelated.txt')] }
-      : url.includes('/git/branches') ? { localBranches: ['main'] } : {};
-    return { ok: true, json: async () => body };
-  });
-  render(<ChatReviewProvider project={{ name: 'project', fullPath: workspace } as Project} session={{ id: 'session' } as ProjectSession} openGit onOpen={() => {}}>
-    <GitReviewTab />
-  </ChatReviewProvider>);
+  renderRepository([untracked(file), untracked('unrelated.txt')], { workspace, repository, changed: 'report.txt' });
   const selected = await screen.findByLabelText(`选择未暂存文件 ${file}`) as HTMLInputElement;
   await waitFor(() => expect(selected.checked).toBe(true));
   expect((screen.getByLabelText('选择未暂存文件 unrelated.txt') as HTMLInputElement).checked).toBe(false);
   fireEvent.click(screen.getByRole('button', { name: '暂存所选' }));
-  await waitFor(() => expect(mocks.fetch.mock.calls.some(([url]) => url === '/api/git/operation')).toBe(true));
-  const [, options] = mocks.fetch.mock.calls.find(([url]) => url === '/api/git/operation')!;
-  expect(JSON.parse(options.body)).toMatchObject({ operation: 'stage', files: [file] });
+  await waitFor(() => expect(operations()).toMatchObject([{ operation: 'stage', files: [file] }]));
 });
 
 it('keeps manual selections across fresh status/checkpoint responses, drops missing files, and stages the chosen files', async () => {
-  const checkpoint = { id: 'checkpoint', phase: 'after', turnId: 'turn', changes: [{ path: 'round.txt' }] };
-  let files = ['round.txt', 'manual.txt'];
-  const entry = (path: string) => ({ path, indexStatus: '?', worktreeStatus: '?', untracked: true, unstaged: true });
-  mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
-    const input = options?.body ? JSON.parse(options.body) : {};
-    const body = input.action === 'list' ? { checkpoints: [checkpoint], sessionChanges: checkpoint.changes, operations: [], busy: false }
-      : url.includes('/git/status') ? { branch: 'main', repositoryRoot: '/qa', hasCommits: true, entries: files.map(entry) }
-      : url.includes('/git/branches') ? { localBranches: ['main'] } : {};
-    return { ok: true, json: async () => JSON.parse(JSON.stringify(body)) };
-  });
-  function Controls() {
-    const review = useChatReview()!;
-    return <button onClick={() => { void review.refresh(); void review.refreshGit(); }}>Refresh test</button>;
-  }
-  render(<ChatReviewProvider project={{ name: 'qa', fullPath: '/qa' } as Project} session={{ id: 'session' } as ProjectSession} openGit onOpen={() => {}}><Controls /><GitReviewTab /></ChatReviewProvider>);
+  const fixture = renderRepository([untracked('round.txt'), untracked('manual.txt')], { changed: 'round.txt' });
   const round = await screen.findByLabelText('选择未暂存文件 round.txt') as HTMLInputElement;
   await waitFor(() => expect(round.checked).toBe(true));
   fireEvent.click(round); fireEvent.click(screen.getByLabelText('选择未暂存文件 manual.txt'));
-  fireEvent.click(screen.getByText('Refresh test'));
+  fireEvent.click(screen.getByRole('button', { name: '刷新改动和 Git 状态' }));
   await waitFor(() => expect(mocks.fetch.mock.calls.filter(([, options]) => options?.body && JSON.parse(options.body).action === 'list')).toHaveLength(2));
   expect(round.checked).toBe(false); expect((screen.getByLabelText('选择未暂存文件 manual.txt') as HTMLInputElement).checked).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: '暂存所选' }));
-  await waitFor(() => expect(mocks.fetch.mock.calls.some(([url]) => url === '/api/git/operation')).toBe(true));
-  expect(JSON.parse(mocks.fetch.mock.calls.find(([url]) => url === '/api/git/operation')![1].body)).toMatchObject({ files: ['manual.txt'] });
-  files = ['round.txt']; fireEvent.click(screen.getByText('Refresh test'));
+  await waitFor(() => expect(operations()).toMatchObject([{ operation: 'stage', files: ['manual.txt'] }]));
+  fixture.setEntries([untracked('round.txt')]);
+  fireEvent.click(screen.getByRole('button', { name: '刷新改动和 Git 状态' }));
   await waitFor(() => expect(screen.queryByLabelText('选择未暂存文件 manual.txt')).toBeNull());
   expect(round.checked).toBe(false);
 });
@@ -68,21 +41,27 @@ it('keeps manual selections across fresh status/checkpoint responses, drops miss
 function gitEntry(path: string, options: Partial<GitEntry> = {}): GitEntry {
   return { path, indexStatus: ' ', worktreeStatus: 'M', staged: false, unstaged: true, untracked: false, conflicted: false, ...options };
 }
-function renderRepository(initialEntries: GitEntry[], busy = false) {
+function untracked(path: string) {
+  return gitEntry(path, { indexStatus: '?', worktreeStatus: '?', untracked: true });
+}
+
+type RepositoryOptions = { busy?: boolean; workspace?: string; repository?: string; changed?: string };
+function renderRepository(initialEntries: GitEntry[], { busy = false, workspace = '/qa', repository = '/qa', changed }: RepositoryOptions = {}) {
+  const sessionChanges = changed ? [{ path: changed }] : [];
+  const checkpoints = changed ? [{
+    id: 'checkpoint', phase: 'after', turnId: 'turn', sessionId: 'session',
+    createdAt: '2026-10-09T00:00:00Z', status: 'complete', changes: sessionChanges,
+  }] : [];
   let entries = initialEntries;
   mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
     const input = options?.body ? JSON.parse(options.body) : {};
-    const body = input.action === 'list' ? { checkpoints: [], sessionChanges: [], operations: [], busy }
-      : url.includes('/git/status') ? { branch: 'main', repositoryRoot: '/qa', hasCommits: true, indexTree: 'reviewed-index', entries }
+    const body = input.action === 'list' ? { checkpoints, sessionChanges, operations: [], busy }
+      : url.includes('/git/status') ? { branch: 'main', repositoryRoot: repository, hasCommits: true, indexTree: 'reviewed-index', entries }
       : url.includes('/git/branches') ? { localBranches: ['main'] } : {};
-    return { ok: true, json: async () => JSON.parse(JSON.stringify(body)) };
+    return Response.json(body);
   });
-  function Controls() {
-    const review = useChatReview()!;
-    return <button onClick={() => { void review.refresh(); void review.refreshGit(); }}>Refresh test</button>;
-  }
-  render(<ChatReviewProvider project={{ name: 'qa', fullPath: '/qa' } as Project} session={{ id: 'session' } as ProjectSession} openGit onOpen={() => {}}>
-    <Controls /><GitReviewTab />
+  render(<ChatReviewProvider project={{ name: 'qa', fullPath: workspace } as Project} session={{ id: 'session' } as ProjectSession} openGit onOpen={() => {}}>
+    <ChatReviewSidePanel width={500} minWidth={300} maxWidth={800} isMobile={false} onResizeStart={() => {}} onResizeBy={() => {}} />
   </ChatReviewProvider>);
   return { setEntries: (next: GitEntry[]) => { entries = next; } };
 }
@@ -154,14 +133,14 @@ it('drops only the selection for a removed Git side during refresh', async () =>
   fireEvent.click(screen.getByLabelText('选择未暂存文件 mixed.txt'));
   fireEvent.click(screen.getByLabelText('选择已暂存文件 selected.txt'));
   fixture.setEntries([{ ...mixed, unstaged: false }, gitEntry('selected.txt', { staged: true, unstaged: false })]);
-  fireEvent.click(screen.getByText('Refresh test'));
+  fireEvent.click(screen.getByRole('button', { name: '刷新改动和 Git 状态' }));
   await waitFor(() => expect(screen.queryByRole('group', { name: '未暂存' })).toBeNull());
   expect((screen.getByLabelText('选择已暂存文件 mixed.txt') as HTMLInputElement).checked).toBe(false);
   expect((screen.getByLabelText('选择已暂存文件 selected.txt') as HTMLInputElement).checked).toBe(true);
 });
 
 it('disables both batch and individual mutations while the workspace is busy', async () => {
-  renderRepository([gitEntry('file.txt')], true);
+  renderRepository([gitEntry('file.txt')], { busy: true });
   const group = within(await screen.findByRole('group', { name: '未暂存' }));
   await waitFor(() => expect((group.getByRole('button', { name: '暂存全部' }) as HTMLButtonElement).disabled).toBe(true));
   expect((group.getByRole('button', { name: '暂存 file.txt' }) as HTMLButtonElement).disabled).toBe(true);
@@ -208,4 +187,99 @@ it('reveals remote setup on demand and associates the supplied existing reposito
   await waitFor(() => expect(operations()).toHaveLength(1));
   expect(operations()[0]).toMatchObject({ operation: 'remote', remoteUrl: 'https://github.com/example/existing.git' });
   await waitFor(() => expect(screen.queryByLabelText('远程仓库地址')).toBeNull());
+});
+
+it('shows only the latest Git diff even when the earlier response arrives last', async () => {
+  renderRepository([gitEntry('first.txt'), gitEntry('second.txt')]);
+  const first = await screen.findByLabelText('查看未暂存差异 first.txt');
+  let complete!: (response: Response) => void;
+  const original = mocks.fetch.getMockImplementation()!;
+  mocks.fetch.mockImplementation((url: string, options) => {
+    if (!url.includes('/git/review-diff')) return original(url, options);
+    if (url.includes('first.txt')) return new Promise(resolve => { complete = resolve; });
+    return Promise.resolve(Response.json({ diff: 'Diff two' }));
+  });
+  fireEvent.click(first);
+  fireEvent.click(screen.getByLabelText('查看未暂存差异 second.txt'));
+  expect(await screen.findByText('Diff two')).toBeTruthy();
+  await act(async () => complete(Response.json({ diff: 'Diff one' })));
+  expect(screen.queryByText('Diff one')).toBeNull();
+  expect(screen.getByText('Diff two')).toBeTruthy();
+});
+
+it('clears a Git diff when an updated status removes the reviewed side', async () => {
+  const fixture = renderRepository([gitEntry('draft.txt')]);
+  const show = await screen.findByLabelText('查看未暂存差异 draft.txt');
+  const original = mocks.fetch.getMockImplementation()!;
+  mocks.fetch.mockImplementation((url: string, options) => url.includes('/git/review-diff')
+    ? Promise.resolve(Response.json({ diff: 'Unstaged draft' })) : original(url, options));
+  fireEvent.click(show);
+  expect(await screen.findByText('Unstaged draft')).toBeTruthy();
+  fixture.setEntries([gitEntry('draft.txt', { staged: true, unstaged: false })]);
+  fireEvent.click(screen.getByRole('button', { name: '刷新改动和 Git 状态' }));
+  await screen.findByRole('group', { name: '已暂存' });
+  expect(screen.queryByText('Unstaged draft')).toBeNull();
+});
+
+it('keeps a new commit draft typed while the previous commit is pending', async () => {
+  renderRepository([gitEntry('file.txt', { staged: true, unstaged: false })]);
+  const input = await screen.findByLabelText('Git 提交说明');
+  const original = mocks.fetch.getMockImplementation()!;
+  let complete!: (response: Response) => void;
+  mocks.fetch.mockImplementation((url: string, options) => url === '/api/git/operation'
+    ? new Promise(resolve => { complete = resolve; }) : original(url, options));
+  fireEvent.change(input, { target: { value: 'First message' } });
+  fireEvent.click(screen.getByRole('button', { name: '提交' }));
+  expect(operations()[0]).toMatchObject({ operation: 'commit', message: 'First message' });
+  fireEvent.change(input, { target: { value: 'Next draft' } });
+  await act(async () => complete(Response.json({ success: true })));
+  expect(await screen.findByText('本地提交已创建。')).toBeTruthy();
+  expect(input).toHaveProperty('value', 'Next draft');
+});
+
+it('keeps slow remote details in flight across status refreshes without delaying the branch list', async () => {
+  renderRepository([]);
+  const refresh = await screen.findByRole('button', { name: '刷新改动和 Git 状态' });
+  await screen.findByText('工作区干净');
+  const original = mocks.fetch.getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  const remote = vi.fn(() => new Promise<Response>(resolve => { finish = resolve; }));
+  mocks.fetch.mockImplementation((url: string, options) => {
+    if (url.includes('/git/branches')) return Promise.resolve(Response.json({ localBranches: ['main', 'topic'] }));
+    if (url.includes('/git/remote-status')) return remote();
+    return original(url, options);
+  });
+  await act(async () => { fireEvent.click(refresh); });
+  expect(remote).toHaveBeenCalledTimes(1);
+  await act(async () => { fireEvent.click(refresh); });
+  expect(remote).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole('option', { name: 'topic' })).toBeTruthy();
+  await act(async () => finish(Response.json({ hasRemote: true, remoteName: 'origin' })));
+  expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
+  expect(remote).toHaveBeenCalledTimes(2);
+  await act(async () => finish(Response.json({ hasRemote: false })));
+  expect(screen.queryByRole('button', { name: 'Fetch' })).toBeNull();
+});
+
+it('ignores late remote details after switching branches', async () => {
+  renderRepository([]);
+  await screen.findByText('工作区干净');
+  const refresh = screen.getByRole('button', { name: '刷新改动和 Git 状态' });
+  const original = mocks.fetch.getMockImplementation()!;
+  let finish!: (response: Response) => void;
+  let branch = 'main';
+  mocks.fetch.mockImplementation((url: string, options) => {
+    if (url.includes('/git/status')) return Promise.resolve(Response.json({ branch, repositoryRoot: '/qa', entries: [] }));
+    if (url.includes('/git/remote-status')) {
+      if (branch === 'main') return new Promise(resolve => { finish = resolve; });
+      return Promise.resolve(Response.json({ hasRemote: true, remoteName: 'upstream', ahead: 3 }));
+    }
+    return original(url, options);
+  });
+  await act(async () => { fireEvent.click(refresh); });
+  branch = 'topic';
+  await act(async () => { fireEvent.click(refresh); });
+  await act(async () => finish(Response.json({ hasRemote: false })));
+  expect(screen.getByText(/upstream · ↑3/)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
 });

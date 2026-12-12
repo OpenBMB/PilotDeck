@@ -4,8 +4,8 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { getPilotProjectChatDir } from "../../pilot/paths.js";
 import { sanitizeSessionIdForPath } from "../storage/ProjectSessionStorage.js";
-import { isInternalSession } from "../storage/SessionCatalog.js";
-import { readSessionInfo, type SessionInfo } from "../storage/SessionList.js";
+import { isInternalSession, listTranscriptPaths } from "../storage/SessionCatalog.js";
+import { readSessionInfo } from "../storage/SessionList.js";
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -122,7 +122,10 @@ export async function searchChatHistory(options: SearchChatHistoryOptions): Prom
     return { query, matches: [], truncated: false, sessionsScanned: 0 };
   }
 
-  const limit = Math.min(Math.max(1, options.limit ?? DEFAULT_LIMIT), MAX_LIMIT);
+  const requestedLimit = options.limit ?? DEFAULT_LIMIT;
+  const limit = Number.isFinite(requestedLimit)
+    ? Math.min(Math.max(1, Math.floor(requestedLimit)), MAX_LIMIT)
+    : DEFAULT_LIMIT;
   const matcher = buildMatcher(query, {
     caseSensitive: options.caseSensitive ?? false,
     regex: options.regex ?? false,
@@ -137,38 +140,28 @@ export async function searchChatHistory(options: SearchChatHistoryOptions): Prom
     includeInternal,
   });
 
-  const titleBySession = await buildSessionTitleIndex(sessionFiles);
   const matches: ChatHistorySearchMatch[] = [];
-  let truncated = false;
-
+  let sessionsScanned = 0;
   for (const file of sessionFiles) {
-    const fileMatches = await searchSessionFile(file, matcher, roleFilter);
-    for (const match of fileMatches) {
-      const title = titleBySession.get(`${file.projectKey ?? ""}:${match.sessionId}`) ?? match.sessionId;
-      matches.push({
-        ...match,
-        sessionTitle: title,
-        projectKey: file.projectKey,
-      });
-      if (matches.length >= limit) {
-        truncated = true;
-        break;
-      }
+    sessionsScanned += 1;
+    let sessionTitle: string | undefined;
+    for await (const match of searchSessionFile(file, matcher, roleFilter)) {
+      // A full page is only truncated when at least one more match exists.
+      if (matches.length >= limit) return { query, matches, truncated: true, sessionsScanned };
+      // Resolve the title once per matching file. A persisted session key can
+      // differ from its on-disk filename (notably TUI paths and Windows).
+      sessionTitle ??= (await readSessionInfo(file.path, file.sessionId, file.projectKey))?.summary ?? match.sessionId;
+      matches.push({ ...match, sessionTitle, projectKey: file.projectKey });
     }
-    if (truncated) break;
   }
 
-  return {
-    query,
-    matches,
-    truncated,
-    sessionsScanned: sessionFiles.length,
-  };
+  return { query, matches, truncated: false, sessionsScanned };
 }
 
 type SessionFileTarget = {
   path: string;
-  projectKey?: string;
+  sessionId: string;
+  projectKey: string;
 };
 
 type SearchableLine = {
@@ -218,121 +211,62 @@ async function collectSessionFiles(options: {
   sessionId?: string;
   includeInternal: boolean;
 }): Promise<SessionFileTarget[]> {
-  if (options.sessionId) {
-    const projectRoot = options.projectRoot ?? process.cwd();
-    const chatDir = getPilotProjectChatDir(projectRoot, options.pilotHome);
-    if (!options.includeInternal && isInternalSession(options.sessionId)) {
-      return [];
+  const sessions: SessionFileTarget[] = [];
+  const target = options.sessionId ? sanitizeSessionIdForPath(options.sessionId) : undefined;
+  const collect = async (chatDir: string, projectKey: string) => {
+    for (const { path, sessionId } of await listTranscriptPaths(options.pilotHome, chatDir)) {
+      if (target && sessionId !== target) continue;
+      if (!options.includeInternal && isInternalSession(sessionId)) continue;
+      sessions.push({ path, projectKey, sessionId });
     }
-    return [{
-      path: join(chatDir, `${sanitizeSessionIdForPath(options.sessionId)}.jsonl`),
-      projectKey: projectRoot,
-    }];
-  }
+  };
 
   if (options.projectRoot) {
-    const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
-    return listJsonlFiles(chatDir, options.projectRoot, options.includeInternal);
+    await collect(getPilotProjectChatDir(options.projectRoot, options.pilotHome), options.projectRoot);
+  } else {
+    const projectsDir = resolve(options.pilotHome, "projects");
+    const projects = await readdir(projectsDir, { withFileTypes: true }).catch(() => []);
+    for (const project of projects) {
+      if (project.isDirectory()) await collect(join(projectsDir, project.name, "chats"), project.name);
+    }
   }
-
-  const projectsDir = resolve(options.pilotHome, "projects");
-  let projectIds: string[];
-  try {
-    projectIds = await readdir(projectsDir);
-  } catch {
-    return [];
-  }
-
-  const files: SessionFileTarget[] = [];
-  for (const projectId of projectIds) {
-    const chatDir = join(projectsDir, projectId, "chats");
-    files.push(...await listJsonlFiles(chatDir, projectId, options.includeInternal));
-  }
-  return files;
+  return sessions;
 }
 
-async function listJsonlFiles(
-  chatDir: string,
-  projectKey: string,
-  includeInternal: boolean,
-): Promise<SessionFileTarget[]> {
-  let names: string[];
-  try {
-    names = await readdir(chatDir);
-  } catch {
-    return [];
-  }
-
-  const files: SessionFileTarget[] = [];
-  for (const name of names) {
-    if (!name.endsWith(".jsonl")) continue;
-    const sessionId = name.slice(0, -".jsonl".length);
-    if (!includeInternal && isInternalSession(sessionId)) continue;
-    files.push({
-      path: join(chatDir, name),
-      projectKey,
-    });
-  }
-  return files;
-}
-
-async function buildSessionTitleIndex(files: SessionFileTarget[]): Promise<Map<string, string>> {
-  const titles = new Map<string, string>();
-
-  await Promise.all(files.map(async (file) => {
-    const sessionId = file.path.split(/[\\/]/).pop()?.replace(/\.jsonl$/, "");
-    if (!sessionId) return;
-    const info = await readSessionInfo(file.path, sessionId, file.projectKey);
-    if (!info) return;
-    titles.set(`${file.projectKey ?? ""}:${sessionId}`, formatSessionTitle(info));
-  }));
-
-  return titles;
-}
-
-function formatSessionTitle(session: SessionInfo): string {
-  return session.customTitle ?? session.aiTitle ?? session.summary ?? session.sessionId;
-}
-
-async function searchSessionFile(
+async function* searchSessionFile(
   file: SessionFileTarget,
   matcher: Matcher,
   roleFilter: ChatHistorySearchRole | "all",
-): Promise<Omit<ChatHistorySearchMatch, "sessionTitle" | "projectKey">[]> {
-  const matches: Omit<ChatHistorySearchMatch, "sessionTitle" | "projectKey">[] = [];
+): AsyncGenerator<Omit<ChatHistorySearchMatch, "sessionTitle" | "projectKey">> {
   const stream = createReadStream(file.path, { encoding: "utf8" });
   const reader = createInterface({ input: stream, crlfDelay: Infinity });
-
   let lineNumber = 0;
-  for await (const line of reader) {
-    lineNumber += 1;
-    if (!line.trim()) continue;
+  try {
+    for await (const line of reader) {
+      lineNumber += 1;
+      if (!line.trim()) continue;
 
-    let entry: Record<string, unknown>;
-    try {
-      entry = JSON.parse(line) as Record<string, unknown>;
-    } catch {
-      continue;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!isRecord(entry)) continue;
+      const sessionId = typeof entry.sessionId === "string" ? entry.sessionId : file.sessionId;
+      for (const item of extractSearchableLines(entry)) {
+        if (roleFilter !== "all" && item.role !== roleFilter) continue;
+        if (!matcher.test(item.text)) continue;
+        yield { ...item, sessionId, snippet: buildSnippet(item.text, matcher), lineNumber };
+      }
     }
-
-    const sessionId = typeof entry.sessionId === "string" ? entry.sessionId : file.path;
-    const createdAt = typeof entry.createdAt === "string" ? entry.createdAt : "";
-    const searchable = extractSearchableLines(entry);
-    for (const item of searchable) {
-      if (roleFilter !== "all" && item.role !== roleFilter) continue;
-      if (!matcher.test(item.text)) continue;
-      matches.push({
-        sessionId,
-        role: item.role,
-        text: item.text,
-        snippet: buildSnippet(item.text, matcher),
-        createdAt,
-        lineNumber,
-      });
-    }
+  } catch (error) {
+    // A concurrent deletion after directory enumeration is harmless.
+    if (!isRecord(error) || error.code !== "ENOENT") throw error;
+  } finally {
+    reader.close();
+    stream.destroy();
   }
-
-  return matches;
 }
 
 function extractSearchableLines(entry: Record<string, unknown>): SearchableLine[] {
@@ -350,7 +284,8 @@ function extractSearchableLines(entry: Record<string, unknown>): SearchableLine[
   if ((type === "assistant_message" || type === "durable_message") && isRecord(entry.message)) {
     const text = extractCanonicalText([entry.message]);
     if (text) {
-      return [{ role: "assistant", text, createdAt }];
+      const role = type === "durable_message" && entry.message.role === "user" ? "user" : "assistant";
+      return [{ role, text, createdAt }];
     }
   }
 

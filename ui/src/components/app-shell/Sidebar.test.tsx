@@ -1,30 +1,15 @@
 // @vitest-environment jsdom
 import type { ComponentProps, ReactNode } from 'react';
-import { cleanup, fireEvent, render, screen, within, waitFor, type RenderOptions } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within, waitFor, type RenderOptions } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createTestI18n } from '../../i18n/testInstance';
 import enSidebar from '../../i18n/locales/en/sidebar.json';
 import zhSidebar from '../../i18n/locales/zh-CN/sidebar.json';
-import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../../types/app';
-import Sidebar from './Sidebar';
 import { CronSidebarProvider, useCronSidebar } from '../cron/CronSidebarContext';
-
-vi.mock('react-router-dom', () => ({
-  useNavigate: () => vi.fn(),
-}));
-
-vi.mock('lucide-react', () => ({
-  ChevronRight: () => null,
-  Loader2: () => <svg data-testid="running-indicator" />,
-  Folder: () => null,
-  GitBranch: () => null,
-  MessageSquarePlus: () => null,
-  Plus: () => null,
-  Pencil: () => null,
-  PanelLeftOpen: () => null,
-  Trash2: () => null,
-}));
+import Sidebar from './Sidebar';
 
 const general: Project = {
   name: 'general',
@@ -58,7 +43,15 @@ function renderSidebar(selectedProject: Project | null, extra?: Partial<Componen
     ...extra,
   };
 
-  return { ...render(<Sidebar {...props} />, options), props };
+  const Wrapper = options?.wrapper;
+  return {
+    ...render(<Sidebar {...props} />, {
+      wrapper: ({ children }) => (
+        <MemoryRouter>{Wrapper ? <Wrapper>{children}</Wrapper> : children}</MemoryRouter>
+      ),
+    }),
+    props,
+  };
 }
 
 afterEach(() => {
@@ -66,6 +59,10 @@ afterEach(() => {
   localStorage.clear();
   delete window.pilotdeckDesktop;
 });
+
+function RouteProbe({ children }: { children: ReactNode }) {
+  return <>{children}<output data-testid="route">{useLocation().pathname}</output></>;
+}
 
 function TaskLayoutProbe() {
   const sidebar = useCronSidebar();
@@ -186,23 +183,16 @@ describe('Sidebar layout', () => {
     expect(screen.getByRole('img', { name: 'PILOTDECK' })).toBeTruthy();
   });
 
-  it('opens scheduled tasks from the sidebar quick action', () => {
-    const onSelectTab = vi.fn();
-    renderSidebar(null, { onSelectTab });
-
-    fireEvent.click(screen.getByText('Scheduled Tasks'));
-    expect(onSelectTab).toHaveBeenCalledWith('cron');
+  it.each([
+    ['Scheduled Tasks', 'cron'],
+    ['Skills', 'skills'],
+  ])('opens %s from the sidebar quick action', (label, tab) => {
+    const { props } = renderSidebar(null, { onSelectTab: vi.fn() });
+    fireEvent.click(screen.getByRole('button', { name: label }));
+    expect(props.onSelectTab).toHaveBeenCalledExactlyOnceWith(tab);
   });
 
-  it('opens skills from the sidebar quick action', () => {
-    const onSelectTab = vi.fn();
-    renderSidebar(null, { onSelectTab });
-
-    fireEvent.click(screen.getByText('Skills'));
-    expect(onSelectTab).toHaveBeenCalledWith('skills');
-  });
-
-  it('lists regular projects by lastActivity descending and excludes general', () => {
+  it('updates regular project order on preference changes and renames while excluding general', () => {
     const older: Project = {
       name: 'Users-wukai-test0806',
       displayName: 'test0806',
@@ -222,10 +212,22 @@ describe('Sidebar layout', () => {
 
     const list = document.querySelector('.project-tree-list') as HTMLElement;
     expect(list).toBeTruthy();
-    const labels = within(list)
+    const labels = () => within(list)
       .getAllByText(/test080[67]/)
       .map((node) => node.textContent?.trim());
-    expect(labels).toEqual(['test0807', 'test0806']);
+    expect(labels()).toEqual(['test0807', 'test0806']);
+    localStorage.setItem('pilotdeck-settings', JSON.stringify({ projectSortOrder: 'name' }));
+    act(() => { window.dispatchEvent(new Event('pilotdeck-settings-changed')); });
+    expect(labels()).toEqual(['test0806', 'test0807']);
+    localStorage.setItem('pilotdeck:customProjectNames', JSON.stringify({ [newer.name]: 'A test0807' }));
+    act(() => { window.dispatchEvent(new Event('customnames:changed')); });
+    expect(labels()).toEqual(['A test0807', 'test0806']);
+    localStorage.removeItem('pilotdeck:customProjectNames');
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'pilotdeck:customProjectNames' })); });
+    expect(labels()).toEqual(['test0806', 'test0807']);
+    localStorage.removeItem('pilotdeck-settings');
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'pilotdeck-settings' })); });
+    expect(labels()).toEqual(['test0807', 'test0806']);
     expect(within(list).queryByText('general')).toBeNull();
     expect(within(list).queryByText('General')).toBeNull();
   });
@@ -298,17 +300,19 @@ describe('Sidebar layout', () => {
 
   it('starts a project or general conversation from the adjacent action', () => {
     const onStartNewSession = vi.fn();
-    renderSidebar(null, { onStartNewSession });
+    renderSidebar(null, { onStartNewSession }, { wrapper: RouteProbe });
 
     fireEvent.click(screen.getByRole('button', {
       name: /Start a new conversation in PilotDeck|在 PilotDeck 中新建对话/,
     }));
     expect(onStartNewSession).toHaveBeenLastCalledWith(project);
+    expect(screen.getByTestId('route').textContent).toBe('/p/pilotdeck');
 
     fireEvent.click(screen.getByRole('button', {
       name: /Start a general conversation|新建通用对话/,
     }));
     expect(onStartNewSession).toHaveBeenLastCalledWith(general);
+    expect(screen.getByTestId('route').textContent).toBe('/p/general');
   });
 });
 
@@ -316,7 +320,7 @@ it('renders running, unread and idle indicators in the same slot', () => {
   const withSessions = {...project, sessions:[{id:'running',title:'Running'}, {id:'unread',title:'Unread'}, {id:'idle',title:'Idle'}]};
   const view = renderSidebar(withSessions, {projects:[withSessions],selectedSession:{id:'running'},processingSessions:new Set(['running']),unreadSessionIds:new Set(['running','unread'])});
   expect(view.container.querySelector('[data-session-indicator="running"]')?.getAttribute('data-status')).toBe('processing');
-  expect(screen.getByTestId('running-indicator')).toBeTruthy();
+  expect(screen.getByLabelText('Agent is running').querySelector('svg.animate-spin')).toBeTruthy();
   expect(view.container.querySelector('[data-session-indicator="unread"]')?.getAttribute('data-status')).toBe('unread');
   expect(view.container.querySelector('[data-session-indicator="idle"]')?.getAttribute('data-status')).toBe('idle');
 });
@@ -326,7 +330,8 @@ it('shows waiting questions and approvals ahead of running and unread indicators
   const view = renderSidebar(withSessions, {projects:[withSessions],processingSessions:new Set(['question','approval']),unreadSessionIds:new Set(['question','approval']),waitingSessions:new Map([['question','question'],['approval','approval']])});
   expect(view.container.querySelector('[data-session-indicator="question"]')?.getAttribute('aria-label')).toMatch(/Waiting for your answer|等待你回答/);
   expect(view.container.querySelector('[data-session-indicator="approval"]')?.getAttribute('aria-label')).toMatch(/Waiting for approval|等待你审批/);
-  expect(screen.queryByTestId('running-indicator')).toBeNull();
+  expect(screen.queryByLabelText('Agent is running')).toBeNull();
+  expect(view.container.querySelector('[data-session-indicator] svg.animate-spin')).toBeNull();
 });
 
 describe('desktop working-directory actions', () => {

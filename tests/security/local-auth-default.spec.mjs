@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import test from 'node:test';
+import { isLocalAuthDisabled } from '../../ui/shared/localAuth.js';
 
-const configSource = (await fs.readFile(new URL('../../ui/server/constants/config.js', import.meta.url), 'utf8'))
-  .replace("import '../load-env.js';", '');
 const authSource = (await fs.readFile(new URL('../../ui/server/middleware/auth.js', import.meta.url), 'utf8'))
   .replace(/^import .*;$/gm, '');
 
 // Isolate environment parsing and middleware without opening the production DB.
 function loadAuth(value) {
-  const env = value === undefined ? {} : { PILOTDECK_DISABLE_LOCAL_AUTH: value };
-  const flags = new Function('process', configSource.replaceAll('export const', 'const') + '\nreturn { IS_PLATFORM, DISABLE_LOCAL_AUTH };')({ env });
   const user = { id: 1, username: 'owner' };
   const jwt = {
     verify(token) {
@@ -18,19 +15,21 @@ function loadAuth(value) {
       return { userId: 1 };
     },
   };
-  return new Function('IS_PLATFORM', 'DISABLE_LOCAL_AUTH', 'jwt', 'userDb', 'appConfigDb', 'withAuthenticatedRequest',
+  return new Function('process', 'IS_PLATFORM', 'DISABLE_LOCAL_AUTH', 'jwt', 'userDb', 'appConfigDb', 'withAuthenticatedRequest',
     authSource.replace(/export \{[\s\S]*?\};/, '') + '\nreturn { authenticateToken, authenticateWebSocket };')(
-    flags.IS_PLATFORM, flags.DISABLE_LOCAL_AUTH, jwt,
+    { env: {} }, false, isLocalAuthDisabled(value), jwt,
     { getFirstUser: () => user, getUserById: id => id === 1 ? user : null },
     { getOrCreateJwtSecret: () => 'test-secret' },
     (req, res, next) => next(),
   );
 }
 
-for (const value of [undefined, '', '0', 'false', 'typo']) {
+// Mirror the account contract exercised through Express in auth.defaults.test.js.
+for (const value of ['0', 'false', 'typo', 'TRUE', ' ']) {
   test(`REST and WebSocket require credentials when flag is ${String(value)}`, async () => {
     const auth = loadAuth(value);
     assert.equal(auth.authenticateWebSocket(null), null);
+    assert.equal(auth.authenticateWebSocket('invalid-token'), null);
     assert.equal(auth.authenticateWebSocket('valid-token').userId, 1);
     let status;
     const res = { status(code) { status = code; return this; }, json() {} };
@@ -42,9 +41,15 @@ for (const value of [undefined, '', '0', 'false', 'typo']) {
   });
 }
 
-for (const value of ['1', 'true']) {
-  test(`Explicit bypass remains supported for ${value}`, () => {
-    assert.equal(loadAuth(value).authenticateWebSocket(null).userId, 1);
+for (const value of [undefined, '', '1', 'true']) {
+  test(`REST and WebSocket use the built-in user for flag ${String(value)}`, async () => {
+    const auth = loadAuth(value);
+    assert.equal(auth.authenticateWebSocket(null).userId, 1);
+    const request = { headers: {}, query: {} };
+    let accepted = false;
+    await auth.authenticateToken(request, {}, () => { accepted = true; });
+    assert.equal(accepted, true);
+    assert.equal(request.user.id, 1);
   });
 }
 

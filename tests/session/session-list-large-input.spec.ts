@@ -279,3 +279,132 @@ test("task transcripts stay out of ordinary lists, counts and search while remai
     assert.ok((await listProjectSessions({ projectRoot, pilotHome, includeInternal: true })).length > 1);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test("one invalid metadata record cannot interrupt listing or hide later inputs", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-metadata-recovery-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { pilotHome: join(root, "state"), projectRoot: join(root, "work") };
+  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  await mkdir(chatDir, { recursive: true });
+  await writeFile(join(chatDir, "valid.jsonl"), JSON.stringify(entry("session_metadata", "valid", 1, {
+    metadata: { title: "Valid title" },
+  })));
+  await writeFile(join(chatDir, "partial.jsonl"), [
+    String.raw`{"type":"session_metadata","metadata":{"title":"broken\q"}}`,
+    '{"type":"accepted_input","messages":[',
+    JSON.stringify(entry("accepted_input", "partial", 3, {
+      messages: [{ role: "user", content: [{ type: "text", text: "Recovered prompt" }] }],
+    })),
+  ].join("\n"));
+  const sessions = await listProjectSessions(options);
+  assert.deepEqual(sessions.map(item => item.summary).sort(), ["Recovered prompt", "Valid title"]);
+  assert.equal((await searchSessionsByTitle({ ...options, query: "Recovered" }))[0]?.sessionId, "partial");
+});
+
+for (const size of [0, 160 * 1024]) {
+  test(`session snapshots clear obsolete fields and ignore other record types (${size} bytes of filler)`, async (t) => {
+    const root = await mkdtemp(join(tmpdir(), "pilotdeck-metadata-snapshot-"));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { pilotHome: join(root, "state"), projectRoot: join(root, "work") };
+    const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+    await mkdir(chatDir, { recursive: true });
+    await writeFile(join(chatDir, "saved.jsonl"), [
+      entry("session_metadata", "saved", 1, { metadata: { title: "Old title", tag: "obsolete" } }),
+      entry("assistant_message", "saved", 2, { message: { content: [{ type: "text", text: "x".repeat(size) }] } }),
+      entry("session_metadata", "saved", 3, { metadata: { isSnapshot: true, aiTitle: "New title", firstPrompt: "Original prompt" } }),
+      entry("session_metadata", "saved", 4, { metadata: { tag: "updated" } }),
+      entry("assistant_message", "saved", 5, { message: { name: "session_metadata", title: "Tool title" } }),
+    ].map(value => JSON.stringify(value)).join("\r\n"));
+    const [session] = await listProjectSessions(options);
+    assert.equal(session.summary, "New title");
+    assert.equal(session.tag, "updated");
+    assert.equal(session.customTitle, undefined);
+    assert.equal((await searchSessionsByTitle({ ...options, query: "Original prompt" }))[0]?.sessionId, "saved");
+  });
+}
+
+test("a prompt-only snapshot supersedes an old input in the first preview window", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-latest-prompt-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { pilotHome: join(root, "state"), projectRoot: join(root, "work") };
+  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  await mkdir(chatDir, { recursive: true });
+  await writeFile(join(chatDir, "saved.jsonl"), [
+    entry("accepted_input", "saved", 1, { messages: [{ role: "user", content: [{ type: "text", text: "First" }] }] }),
+    entry("accepted_input", "saved", 2, {
+      messages: [{ role: "user", content: [{ type: "text", text: "Last" }, { type: "image", data: "x".repeat(160 * 1024) }] }],
+    }),
+    entry("session_metadata", "saved", 3, { metadata: { isSnapshot: true, firstPrompt: "First", lastPrompt: "Last" } }),
+  ].map(value => JSON.stringify(value)).join("\n"));
+  const [session] = await listProjectSessions(options);
+  assert.equal(session.summary, "Last");
+  assert.equal(session.firstPrompt, "First");
+});
+
+test("fork title search uses the branch prompt instead of the copied parent input", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-fork-prompt-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { pilotHome: join(root, "state"), projectRoot: join(root, "work") };
+  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  await mkdir(chatDir, { recursive: true });
+  await writeFile(join(chatDir, "fork.jsonl"), [
+    entry("accepted_input", "fork", 1, { messages: [{ role: "user", content: [{ type: "text", text: "Parent prompt" }] }] }),
+    entry("assistant_message", "fork", 2, { message: { content: [{ type: "text", text: "x".repeat(160 * 1024) }] } }),
+    entry("session_metadata", "fork", 3, { metadata: { parentSessionId: "parent", firstPrompt: "Branch prompt", title: "Fork" } }),
+  ].map(item => JSON.stringify(item)).join("\n"));
+  const [result] = await searchSessionsByTitle({ ...options, query: "Branch prompt" });
+  assert.equal(result?.sessionId, "fork");
+  assert.equal(result.firstPrompt, "Branch prompt");
+});
+
+test("session previews use the most recent prompt from either an input or metadata", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-prompt-order-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { pilotHome: join(root, "state"), projectRoot: join(root, "work") };
+  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  await mkdir(chatDir, { recursive: true });
+  const path = join(chatDir, "saved.jsonl");
+  const input = (sequence: number, text: string) => entry("accepted_input", "saved", sequence, {
+    messages: [{ role: "user", content: [{ type: "text", text }] }],
+  });
+  const records = [
+    input(1, "Original"),
+    entry("session_metadata", "saved", 2, { metadata: { isSnapshot: true, lastPrompt: "Snapshot prompt" } }),
+  ];
+  await writeFile(path, records.map(item => JSON.stringify(item)).join("\n"));
+  assert.equal((await listProjectSessions(options))[0].summary, "Snapshot prompt");
+  records.push(input(3, "Later input"));
+  await writeFile(path, records.map(item => JSON.stringify(item)).join("\n"));
+  assert.equal((await listProjectSessions(options))[0].summary, "Later input");
+});
+
+test("invalid records and nested metadata cannot overwrite the session creation date", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-bad-timestamp-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { pilotHome: join(root, "state"), projectRoot: join(root, "work") };
+  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  await mkdir(chatDir, { recursive: true });
+  await writeFile(join(chatDir, "saved.jsonl"), [
+    '{"type":"accepted_input","createdAt":"2000-01-01T12:00:00Z","messages":[',
+    JSON.stringify({ type: "session_metadata", metadata: { createdAt: "2001-01-01T12:00:00Z" } }),
+    JSON.stringify(entry("session_metadata", "saved", 3, { metadata: { title: "Valid title" } })),
+  ].join("\n"));
+  const [session] = await listProjectSessions(options);
+  assert.equal(session.createdAt, Date.parse(NOW));
+});
+
+test("a JSON-shaped tail fragment only counts if the preview starts at a line boundary", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pilotdeck-tail-fragment-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { pilotHome: join(root, "state"), projectRoot: join(root, "work") };
+  const chatDir = getPilotProjectChatDir(options.projectRoot, options.pilotHome);
+  await mkdir(chatDir, { recursive: true });
+  const prefix = "x".repeat(130 * 1024);
+  const suffix = JSON.stringify(entry("session_metadata", "saved", 1, {
+    metadata: { title: "Preview title", isSnapshot: true },
+  })).padEnd(65536);
+  await writeFile(join(chatDir, "broken.jsonl"), prefix + suffix);
+  await writeFile(join(chatDir, "clean.jsonl"), prefix + "\n" + suffix);
+  const sessions = await listProjectSessions(options);
+  assert.deepEqual(sessions.map(item => item.sessionId), ["clean"]);
+});

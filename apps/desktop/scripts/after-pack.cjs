@@ -185,10 +185,15 @@ module.exports = async function afterPack(context) {
     // restrictive build-shell umask make it unreadable to desktop users.
     process.umask(0o022);
     makePackagedLinuxFilesReadable(context.appOutDir);
+  }
+  if (context.electronPlatformName === "linux" || context.electronPlatformName === "darwin") {
     // Probe the copied payload too: staging checks cannot detect packaging loss.
+    // Rosetta can spend over 15 seconds preparing a freshly copied x64 Node.
+    // The probe itself still enforces a ten-second terminal deadline.
+    const timeout = context.electronPlatformName === "darwin" ? 60_000 : 15_000;
     execFileSync(join(nodeRoot, "bin", "node"), [
       join(__dirname, "verify-runtime-pty.cjs"), runtimeRoot,
-    ], { cwd: runtimeRoot, stdio: "inherit", timeout: 15_000 });
+    ], { cwd: runtimeRoot, stdio: "inherit", timeout });
   }
   ensureMacSigningFallback(context);
   if (context.electronPlatformName === "win32") {

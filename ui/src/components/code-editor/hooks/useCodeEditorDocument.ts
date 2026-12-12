@@ -18,6 +18,28 @@ const getErrorMessage = (error: unknown) => {
   return String(error);
 };
 
+type PendingSave = { requested: string; done?: Promise<void> };
+
+async function writeDocument(project: string, path: string, content: string, hash: string | undefined, previous: string) {
+  const response = hash
+    ? await api.saveFile(project, path, content, hash)
+    : await api.saveFile(project, path, content, undefined, previous);
+
+  if (!response.ok) {
+    const contentType = response.headers.get('content-type');
+    if (contentType?.includes('application/json')) {
+      const errorData = await response.json();
+      throw new Error(errorData.error || `Save failed: ${response.status}`);
+    }
+
+    const textError = await response.text();
+    console.error('Non-JSON error response:', textError);
+    throw new Error(`Save failed: ${response.status} ${response.statusText}`);
+  }
+
+  return response.json();
+}
+
 export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocumentParams) => {
   const { t } = useTranslation('common');
   // `content` is the editor's authoritative buffer. We never put an error
@@ -31,6 +53,8 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
   const [saving, setSaving] = useState(false);
+  const pendingSave = useRef<PendingSave | null>(null);
+  const successTimer = useRef<ReturnType<typeof setTimeout>>();
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isBinary, setIsBinary] = useState(false);
@@ -65,6 +89,18 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     window.addEventListener(REMOTE_FILES_CHANGED, changed);
     return () => { cancelled = true; clearTimeout(timer); window.removeEventListener(REMOTE_FILES_CHANGED, changed); };
   }, [fileProjectName, filePath, file.diffInfo, isBinary]);
+
+  // A preview tab reuses its editor while following links. A write can still
+  // finish on disk, but its response belongs only to the document that sent it.
+  useEffect(() => {
+    setSaving(false);
+    setSaveError(null);
+    setSaveSuccess(false);
+    return () => {
+      pendingSave.current = null;
+      clearTimeout(successTimer.current);
+    };
+  }, [fileProjectName, filePath, file.diffInfo, reloadToken]);
 
   useEffect(() => {
     const previousFilePath = loadedFilePathRef.current;
@@ -144,11 +180,13 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     setReloadToken((token) => token + 1);
   }, []);
 
+  const loaded = loadedDocument?.path === filePath && loadedDocument.projectName === fileProjectName;
   const handleSave = useCallback(async () => {
+    if (isBinary) return;
     // Guard against persisting a buffer that was never successfully loaded.
     // Without this, a transient read failure followed by Ctrl+S would write
     // empty/stale content to disk.
-    if (loading) {
+    if (loading || !loaded) {
       setSaveError(t('common:uiText.fileLoading'));
       return;
     }
@@ -157,44 +195,49 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
       return;
     }
 
+    // Only explicit save requests can replace the queued snapshot. Ordinary
+    // typing while a write is in flight must stay local and dirty.
+    if (pendingSave.current) {
+      pendingSave.current.requested = content;
+      return pendingSave.current.done;
+    }
+    const save: PendingSave = { requested: content };
+    pendingSave.current = save;
+    clearTimeout(successTimer.current);
+    setSaveSuccess(false);
     setSaving(true);
     setSaveError(null);
 
-    try {
-      if (!fileProjectName) {
-        throw new Error('Missing project identifier');
-      }
+    const flush = async () => {
+      try {
+        if (!fileProjectName) throw new Error('Missing project identifier');
+        let previous = savedContent;
+        do {
+          const next = save.requested;
+          const saved = await writeDocument(fileProjectName, filePath, next, savedHash.current, previous);
+          if (pendingSave.current !== save) return;
+          savedHash.current = saved.hash;
+          setSavedContent(next);
+          previous = next;
+        } while (save.requested !== previous);
 
-      const response = savedHash.current
-        ? await api.saveFile(fileProjectName, filePath, content, savedHash.current)
-        : await api.saveFile(fileProjectName, filePath, content, undefined, savedContent);
-
-      if (!response.ok) {
-        const contentType = response.headers.get('content-type');
-        if (contentType?.includes('application/json')) {
-          const errorData = await response.json();
-          throw new Error(errorData.error || `Save failed: ${response.status}`);
+        setSaveSuccess(true);
+        successTimer.current = setTimeout(() => setSaveSuccess(false), 2000);
+      } catch (error) {
+        if (pendingSave.current !== save) return;
+        const message = getErrorMessage(error);
+        console.error('Error saving file:', error);
+        setSaveError(message);
+      } finally {
+        if (pendingSave.current === save) {
+          pendingSave.current = null;
+          setSaving(false);
         }
-
-        const textError = await response.text();
-        console.error('Non-JSON error response:', textError);
-        throw new Error(`Save failed: ${response.status} ${response.statusText}`);
       }
-
-      const saved = await response.json();
-      savedHash.current = saved.hash;
-
-      setSavedContent(content);
-      setSaveSuccess(true);
-      setTimeout(() => setSaveSuccess(false), 2000);
-    } catch (error) {
-      const message = getErrorMessage(error);
-      console.error('Error saving file:', error);
-      setSaveError(message);
-    } finally {
-      setSaving(false);
-    }
-  }, [content, savedContent, filePath, fileProjectName, loadError, loading, t]);
+    };
+    save.done = flush();
+    return save.done;
+  }, [content, savedContent, filePath, fileProjectName, isBinary, loaded, loadError, loading, t]);
 
   const handleDownload = useCallback(() => {
     const blob = new Blob([content], { type: 'text/plain' });
@@ -215,14 +258,16 @@ export const useCodeEditorDocument = ({ file, projectPath }: UseCodeEditorDocume
     content,
     setContent,
     loading,
-    contentReady: !loading && !loadError && loadedDocument?.path === filePath && loadedDocument.projectName === fileProjectName,
+    contentReady: loaded && !loading && !loadError,
     loadError,
     reload,
     saving,
-    saveSuccess,
+    saveSuccess: saveSuccess && content === savedContent,
     saveError,
     isBinary,
-    isDirty: !loading && !loadError && !isBinary && content !== savedContent,
+    // Undoing to the old disk contents during a write still needs a live
+    // buffer until the final write succeeds or reports its error.
+    isDirty: !loading && !loadError && !isBinary && (saving || content !== savedContent),
     projectName: fileProjectName,
     handleSave,
     handleDownload,

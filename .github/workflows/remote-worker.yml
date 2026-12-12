@@ -40,6 +40,8 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-prefix }}-${{ matrix.arch }}
+          overwrite: true
+          if-no-files-found: error
           path: resources/remote-worker
   assets:
     needs: worker
@@ -65,4 +67,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ inputs.artifact-prefix }}
+          overwrite: true
+          if-no-files-found: error
           path: resources/remote-worker

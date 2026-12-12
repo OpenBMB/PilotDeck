@@ -37,7 +37,8 @@ test('production chat defers editors while text drafts and PDF navigation remain
       expect(sawPdf()).toBe(false);
     } else expect(sawCodeMirror(), 'Baseline captures the intentional eager-loading difference').toBe(true);
 
-    await page.locator('.workspace-actions').getByRole('button', { name: 'Files', exact: true }).click();
+    const toggleFiles = page.locator('.workspace-actions').getByRole('button', { name: 'Files', exact: true });
+    await toggleFiles.click();
     await page.getByRole('navigation', { name: 'Workbench panels' }).getByRole('button', { name: 'Files', exact: true }).click();
     await expect(page.getByText('first.ts', { exact: true })).toBeVisible();
     if (expectLazy) {
@@ -83,6 +84,18 @@ test('production chat defers editors while text drafts and PDF navigation remain
     snapshots.pdf = [...requested].sort();
     await page.getByRole('tab', { name: /first.ts/ }).click();
     await expect(page.locator('.cm-content:visible')).toContainText('// unsaved synthetic edit');
+    await toggleFiles.click();
+    await expect(toggleFiles).toHaveAttribute('aria-pressed', 'false');
+    await expect(editor).toHaveCount(0);
+    // A hidden editor must not consume the chat's keyboard shortcuts.
+    const intercepted = await page.evaluate(() => !document.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 's', ctrlKey: true, bubbles: true, cancelable: true,
+    })));
+    expect(intercepted).toBe(false);
+    await toggleFiles.click();
+    await expect(editor).toContainText('// unsaved synthetic edit');
+    await expect(page.getByRole('tab', { name: /first.ts/ }).getByLabel('Modified')).toBeVisible();
+    expect(textFiles.get('first.ts')).toBe(initialText);
     expect(foreignRequests, 'Production renderer must use only this isolated fixture server').toEqual([]);
     expect(errors).toEqual([]);
   } finally {
@@ -90,4 +103,51 @@ test('production chat defers editors while text drafts and PDF navigation remain
     await fs.writeFile(evidence, JSON.stringify({ expectLazy, snapshots, errors, foreignRequests }, null, 2));
     await testInfo.attach('production-request-stages', { path: evidence, contentType: 'application/json' });
   }
+});
+
+test('General preferences change the mounted editor and survive reopening it', async ({ page, baseURL }) => {
+  const settings = await page.context().newPage();
+  const reader = await installEditorFixture(page, baseURL);
+  const writer = await installEditorFixture(settings, baseURL);
+  const openEditor = async () => {
+    await page.goto('/');
+    const files = page.locator('.workspace-actions').getByRole('button', { name: 'Files', exact: true });
+    await expect(files).toBeVisible();
+    await expect(page.locator('.pd-startup-screen')).toHaveCount(0);
+    if (await files.getAttribute('aria-pressed') !== 'true') await files.click();
+    await page.getByRole('navigation', { name: 'Workbench panels' }).getByRole('button', { name: 'Files', exact: true }).click();
+    await page.getByText('first.ts', { exact: true }).click();
+    await expect(page.locator('.cm-content:visible')).toContainText(initialText.trim());
+  };
+  const line = page.locator('.cm-line:visible').first();
+  const numbers = page.locator('.cm-lineNumbers:visible');
+  const minimap = page.locator('.cm-minimap-overlay-container');
+  await openEditor();
+  await expect(line).toHaveCSS('font-size', '14px');
+  await expect(numbers).toBeVisible();
+  await expect(minimap).toHaveCount(1);
+  await settings.goto('/');
+  await settings.getByRole('button', { name: 'Settings', exact: true }).click();
+  const size = settings.getByRole('combobox', { name: 'Font Size' });
+  await expect(size).toHaveValue('14');
+  expect(await settings.evaluate(() => localStorage.getItem('codeEditorFontSize'))).toBeNull();
+  await size.selectOption('20');
+  await expect(line).toHaveCSS('font-size', '20px');
+  await expect(numbers).toHaveCSS('font-size', '20px');
+  for (const name of ['Word Wrap', 'Show Line Numbers', 'Show Minimap']) {
+    await settings.getByRole('switch', { name, exact: true }).click();
+  }
+  for (const reopen of [false, true]) {
+    if (reopen) await openEditor();
+    await expect(page.locator('.cm-content:visible')).toHaveClass(/cm-lineWrapping/);
+    await expect(line).toHaveCSS('font-size', '20px');
+    await expect(numbers).toHaveCount(0);
+    await expect(minimap).toHaveCount(0);
+  }
+  await settings.getByRole('button', { name: 'Back to projects' }).click();
+  await settings.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(size).toHaveValue('20');
+  await size.selectOption('10');
+  await expect(line).toHaveCSS('font-size', '10px');
+  expect([...reader.foreignRequests, ...writer.foreignRequests]).toEqual([]);
 });

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { createTestI18n } from '../../../i18n/testInstance';
@@ -9,6 +9,7 @@ import { FindShortcutProvider } from '../../../contexts/FindShortcutContext';
 import type { ChatMessage } from '../types/types';
 import * as api from '../../../utils/api';
 import SubagentDetailMessageFlow from './SubagentDetailMessageFlow';
+import SubagentDetailModal from './SubagentDetailModal';
 
 const baseTime = Date.parse('2026-05-18T08:00:00.000Z');
 
@@ -136,6 +137,42 @@ it.each(['generate_image', 'edit_image'])('loads a live %s result before the chi
   } finally {
     fetchImage.mockRestore(); URL.createObjectURL = previousCreate; URL.revokeObjectURL = previousRevoke;
   }
+});
+
+it('honors auto-scroll in the subagent conversation and its thinking viewport', async () => {
+  const modal = (autoScrollToBottom: boolean) => <FindShortcutProvider activeScope="chat">
+    <SubagentDetailModal subagentId="child" messages={[streamingThinking('Checking the latest result.')]}
+      isLoading={false} error={null} onClose={() => {}} provider="pilotdeck" selectedProject={null}
+      createDiff={() => []} autoScrollToBottom={autoScrollToBottom} isRunning />
+  </FindShortcutProvider>;
+  const view = render(modal(false));
+  const viewports = ['Conversation', 'Live thinking content'].map(name => screen.getByRole('region', { name }));
+  for (const viewport of viewports) {
+    Object.defineProperties(viewport, { scrollHeight: { value: 600 }, clientHeight: { value: 200 } });
+  }
+  await act(async () => { await new Promise(requestAnimationFrame); });
+  expect(viewports.map(node => node.scrollTop)).toEqual([0, 0]);
+  view.rerender(modal(true));
+  await waitFor(() => expect(viewports.map(node => node.scrollTop)).toEqual([400, 400]));
+});
+
+it('applies the tool expansion preference to live subagent details and keeps manual collapses', () => {
+  const call = tool('child-read', 'Read');
+  const modal = (messages: ChatMessage[]) => <FindShortcutProvider activeScope="chat">
+    <SubagentDetailModal subagentId="child" messages={messages} isLoading={false} error={null} onClose={() => {}}
+      provider="pilotdeck" selectedProject={null} createDiff={() => []} autoExpandTools isRunning />
+  </FindShortcutProvider>;
+  const prefix: ChatMessage[] = [
+    { ...assistant('activity-one', ''), isAgentActivity: true },
+    { ...assistant('activity-two', ''), isAgentActivity: true },
+    { ...assistant('user', 'Read the file'), type: 'user' },
+  ];
+  const view = render(modal([...prefix, call]));
+  const toggle = screen.getByRole('button', { name: /App\.tsx$/, expanded: true });
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(toggle);
+  view.rerender(modal([...prefix, { ...call, toolResult: { content: 'File contents' } }]));
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
 });
 
 describe('SubagentDetailMessageFlow', () => {

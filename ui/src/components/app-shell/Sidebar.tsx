@@ -28,15 +28,17 @@ import BrandWordmark from '../ui/BrandWordmark';
 import { cn } from '../../lib/utils.js';
 import { isImeEnterEvent } from '../../utils/ime';
 import {
-  projectDisplayName,
   sessionDisplayTitle,
   setProjectCustomName,
   setSessionCustomTitle,
-  useCustomNamesVersion,
 } from '../../lib/customNames';
-import { compareProjectsBySidebarOrder, isGeneralProject } from './appShellSelection';
+import { isGeneralProject } from './appShellSelection';
 import SidebarSectionHeading from './SidebarSectionHeading';
 import { useCronSidebar } from '../cron/CronSidebarContext';
+import { useProjectList } from './useProjectList';
+
+// Header + padding + three 35px conversation rows and two 2px gaps.
+const DEFAULT_CONVERSATIONS_HEIGHT = 34 + 12 + 3 * 35 + 2 * 2;
 
 const asTimestamp = (value: unknown): number => {
   if (typeof value === 'number') return value;
@@ -244,7 +246,6 @@ export default function Sidebar({
   const navigate = useNavigate();
   const desktopOpenDirectory = window.pilotdeckDesktop?.openDirectory;
   const desktopPlatform = window.pilotdeckDesktop?.platform;
-  useCustomNamesVersion();
   const safeProjects = useMemo(() => (Array.isArray(projects) ? projects : []), [projects]);
 
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
@@ -262,8 +263,6 @@ export default function Sidebar({
   const projectsConversationsSplitRef = useRef<HTMLDivElement | null>(null);
   const SIDEBAR_SPLITTER_HEIGHT = 1;
   const SIDEBAR_SECTION_MIN_HEIGHT = 120;
-  // Header + padding + three 35px conversation rows and two 2px gaps.
-  const DEFAULT_CONVERSATIONS_HEIGHT = 34 + 12 + 3 * 35 + 2 * 2;
   const SIDEBAR_SPLIT_STORAGE_KEY = 'sidebar-v2-projects-conversations-split-v2';
   const [savedProjectsSplitRatio, setProjectsSplitRatio] = useState<number | null>(() => {
     if (typeof window === 'undefined') return null;
@@ -466,15 +465,9 @@ export default function Sidebar({
   }, [draftSessionProjectName, selectedProject, selectedSession]);
 
   const generalProject =
-    safeProjects.find((project) => project.name === 'general' || project.displayName === 'general') ?? null;
+    safeProjects.find(isGeneralProject) ?? null;
 
-  const otherProjects = useMemo(() => {
-    // `general` lives in Conversations, so it is excluded from this list
-    // and from the lastActivity comparison. Remaining projects follow the
-    // projects API `lastActivity` descending (most recently updated first).
-    const remaining = safeProjects.filter((project) => project !== generalProject);
-    return [...remaining].sort(compareProjectsBySidebarOrder);
-  }, [safeProjects, generalProject]);
+  const { items: otherProjects, label: projectDisplayName } = useProjectList(safeProjects);
 
   const compactRecentItems = useMemo<CompactRecentItem[]>(() => {
     const items: CompactRecentItem[] = otherProjects.map((project) => ({
@@ -597,7 +590,7 @@ export default function Sidebar({
     setRenamingSession(null);
     setRenamingProject(project.name);
     setRenameDraft(projectDisplayName(project));
-  }, []);
+  }, [projectDisplayName]);
 
   const beginRenameSession = useCallback((session: ProjectSession) => {
     setContextMenu(null);

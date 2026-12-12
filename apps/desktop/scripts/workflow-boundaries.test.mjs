@@ -20,14 +20,16 @@ test('application PR suites honor selected boundaries while main and manual runs
   const web = workflow('web-regression');
   const evaluate = (job, event, outputs) => runInNewContext(job.if, { github: { event_name: event }, needs: { changes: { outputs } } });
   for (const [job, scope] of [[desktop.jobs['checkpoint-regression'], 'checkpoints'], [desktop.jobs['static-checks'], 'checks'],
-    [desktop.jobs.windows, 'packaging'], [desktop.jobs.macos, 'packaging'], [desktop.jobs.linux, 'packaging']]) {
-    assert.equal(job.needs, 'changes');
+    [desktop.jobs.assets, 'packaging'], [desktop.jobs.windows, 'packaging'], [desktop.jobs.macos, 'packaging'], [desktop.jobs.linux, 'packaging']]) {
+    if (job.uses?.match(/desktop-(linux|macos|windows)\.yml$/)) assert.deepEqual(job.needs, ['changes', 'assets']);
+    else assert.equal(job.needs, 'changes');
     assert.equal(evaluate(job, 'pull_request', { [scope]: 'false' }), false);
     assert.equal(evaluate(job, 'pull_request', { [scope]: 'true' }), true);
     assert.equal(evaluate(job, 'workflow_dispatch', {}), true);
   }
   for (const [job, scope] of [[web.jobs.web, 'web'], [web.jobs.docker, 'docker']]) {
-    assert.equal(job.needs, 'changes');
+    if (job.uses?.match(/desktop-(linux|macos|windows)\.yml$/)) assert.deepEqual(job.needs, ['changes', 'assets']);
+    else assert.equal(job.needs, 'changes');
     assert.equal(evaluate(job, 'pull_request', { [scope]: 'false' }), false);
     assert.equal(evaluate(job, 'pull_request', { [scope]: 'true' }), true);
     assert.equal(evaluate(job, 'push', {}), true);
@@ -208,4 +210,60 @@ test('Windows and macOS publish blockmaps and run real differential qualificatio
   }
   const createManifest = workflow('release').jobs.release.steps.find(step => step.name === 'Create release manifest and checksums');
   assert.equal(createManifest.env.PILOTDECK_DIFFERENTIAL_UPDATES, '${{ vars.PILOTDECK_DIFFERENTIAL_UPDATES }}');
+});
+
+test('each cross-platform build shares its own verified renderer and two Linux workers', () => {
+  const shared = workflow('desktop-assets');
+  assert.equal(shared.permissions.contents, 'read');
+  assert.equal(shared.jobs.worker.uses, './.github/workflows/remote-worker.yml');
+  assert.equal(shared.jobs.worker.with['artifact-prefix'], 'desktop-remote-worker');
+  const steps = shared.jobs.renderer.steps;
+  const build = steps.findIndex(step => step.run?.includes('pilotdeck-ui run build'));
+  const check = steps.findIndex(step => step.run?.includes('check-ui-build-graph.mjs'));
+  const upload = steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@'));
+  assert.ok(steps.findIndex(step => step.id === 'metadata') >= 0 && build > 0 && check > build && upload > check);
+  assert.equal(steps[build].env.VITE_PILOTDECK_DESKTOP_BUILD, '${{ steps.metadata.outputs.version }}');
+  assert.equal(steps[upload].with.name, 'desktop-renderer-${{ github.sha }}-${{ steps.metadata.outputs.version }}');
+  assert.equal(steps[upload].with['include-hidden-files'], true);
+  for (const name of ['release', 'desktop-build', 'desktop-smoke']) {
+    const { jobs } = workflow(name);
+    assert.equal(jobs.assets.uses, './.github/workflows/desktop-assets.yml');
+    assert.equal(jobs.assets.secrets, undefined);
+    for (const platform of ['macos', 'windows', 'linux']) {
+      const job = jobs[platform];
+      assert.ok([job.needs].flat().includes('assets'));
+      assert.equal(job.if, jobs.assets.if);
+      assert.equal(job.with.shared_assets, true);
+      assert.equal(job.with.release_date, '${{ needs.assets.outputs.release_date }}');
+      assert.equal(job.with.revision, jobs.assets.with?.revision);
+    }
+  }
+  for (const platform of ['macos', 'windows', 'linux']) {
+    const { jobs, on } = workflow(`desktop-${platform}`);
+    assert.equal(on.workflow_dispatch.inputs?.shared_assets, undefined);
+    assert.equal(on.workflow_call.inputs.shared_assets.default, false);
+    assert.equal(jobs['remote-worker'].if, '${{ !inputs.shared_assets }}');
+    assert.equal(jobs['remote-worker'].with['artifact-prefix'], shared.jobs.worker.with['artifact-prefix']);
+    for (const job of Object.values(jobs).filter(job => job.steps)) {
+      const enabled = (shared_assets, result, cancelled = false) => runInNewContext(job.if.slice(3, -2), {
+        inputs: { shared_assets }, needs: { 'remote-worker': { result } }, cancelled: () => cancelled,
+      });
+      assert.equal(enabled(false, 'success'), true);
+      assert.equal(enabled(false, 'failure'), false);
+      assert.equal(enabled(false, 'skipped'), false);
+      assert.equal(enabled(true, 'skipped'), true);
+      assert.equal(enabled(true, 'skipped', true), false);
+      const downloads = job.steps.filter(step => step.uses?.startsWith('actions/download-artifact@'));
+      assert.equal(downloads.find(step => step.with.path === 'resources/remote-worker').with.name, 'desktop-remote-worker');
+      const renderer = downloads.find(step => step.with.path === 'ui/dist');
+      assert.equal(renderer.if, '${{ inputs.shared_assets }}');
+      assert.equal(renderer.with.name, steps[upload].with.name);
+      assert.equal(renderer.with['run-id'], undefined);
+      assert.ok(job.steps.indexOf(renderer) > job.steps.findIndex(step => step.id === 'metadata'));
+      assert.equal(job.env.PILOTDECK_DESKTOP_PREBUILT_UI, '${{ inputs.shared_assets }}');
+      const installer = job.steps.find(step => step.with?.name?.startsWith('pilotdeck-desktop-'));
+      assert.equal(installer.with['compression-level'], 0);
+      assert.equal(installer.with['if-no-files-found'], 'error');
+    }
+  }
 });

@@ -101,6 +101,9 @@
         ]
       }
     ],
+    "dmg": {
+      "writeUpdateInfo": false
+    },
     "mac": {
       "category": "public.app-category.developer-tools",
       "icon": "resources/icons/icon.icns",

@@ -45,7 +45,9 @@ job-level conditions retain existing check names for unrelated changes.
 | Maintained documentation | Routing checks; runtime skills/resources Markdown still selects builds |
 | OBS scripts/workflows | Credential-free OBS tests; no live OBS access from PRs |
 
-The Web browser job pins Ubuntu 24.04 for the locked Playwright version. New PR
+The Web browser job installs the pinned Playwright Chromium and headless shell
+on the hosted Ubuntu 24.04 image. The standalone PWA test needs the full browser.
+The runner supplies the system libraries. New PR
 pushes cancel superseded Web runs. Web Regression owns the single Docker build,
 with GHA layer caching and isolated runtime-import verification. Main pushes
 still run full Web/browser and Docker checks; manual Desktop runs and formal

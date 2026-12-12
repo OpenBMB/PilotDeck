@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, Folder, MessageSquare, Plus, Search } from 'lucide-react';
 import type { Project } from '../../../types/app';
-import { isGeneralProject, compareProjectsBySidebarOrder } from '../../app-shell/appShellSelection';
-import { projectDisplayName } from '../../../lib/customNames';
+import { isGeneralProject } from '../../app-shell/appShellSelection';
+import { useProjectList } from '../../app-shell/useProjectList';
 import { cn } from '../../../lib/utils.js';
 
 const WORKSPACE_PICKER_LIST_PREFERRED_MAX = 128;
@@ -37,6 +37,8 @@ export default function WorkspacePickerBar({
   const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null);
   const [listMaxHeight, setListMaxHeight] = useState<number | null>(null);
 
+  const { items: workspaceProjects, label: projectDisplayName } = useProjectList(projects, selectedProject);
+
   // A missing selection is only possible briefly while projects are loading.
   // Present it as General instead of exposing a third, unusable null state.
   const isGeneralSelected = !selectedProject || isGeneralProject(selectedProject);
@@ -47,17 +49,6 @@ export default function WorkspacePickerBar({
       ? projectDisplayName(selectedProject as Project)
       : t('workspacePicker.select', { defaultValue: '选择工作空间' });
 
-  const workspaceProjects = useMemo(() => {
-    const remaining = projects.filter((project) => !isGeneralProject(project));
-    const selectedName = selectedProject && !isGeneralProject(selectedProject)
-      ? selectedProject.name
-      : null;
-    if (selectedName && !remaining.some((project) => project.name === selectedName)) {
-      remaining.unshift(selectedProject as Project);
-    }
-    return remaining.sort(compareProjectsBySidebarOrder);
-  }, [projects, selectedProject]);
-
   const filteredProjects = useMemo(() => {
     const needle = query.trim().toLowerCase();
     if (!needle) return workspaceProjects;
@@ -65,7 +56,7 @@ export default function WorkspacePickerBar({
       const label = projectDisplayName(project).toLowerCase();
       return label.includes(needle) || project.name.toLowerCase().includes(needle);
     });
-  }, [query, workspaceProjects]);
+  }, [query, workspaceProjects, projectDisplayName]);
 
   useEffect(() => {
     if (!forceOpen) return;

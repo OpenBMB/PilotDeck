@@ -57,13 +57,20 @@ jobs:
         run: node --test apps/desktop/scripts/classify-ci-changes.test.mjs
 
   checkpoint-regression:
-    name: Checkpoints (${{ matrix.os }})
+    name: ${{ matrix.label || format('Checkpoints ({0})', matrix.os) }}
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.checkpoints == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
+        # One extra Windows runner splits the full Web suite without repeating
+        # the native regressions or changing the existing checkpoint job names.
+        shard: [1]
+        include:
+          - os: windows-latest
+            shard: 2
+            label: Windows Web regression (2/2)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -83,34 +90,36 @@ jobs:
       - name: Build Gateway and regression tests
         run: pnpm run build
       - name: Test MCP transport, observations and managed computer use
+        if: matrix.shard == 1
         run: pnpm run test:mcp
-      - name: Test computer use permission state and platform isolation
+      - name: Test native computer use process and endpoint lifecycle
+        if: matrix.shard == 1
+        run: node --test apps/desktop/scripts/computer-use.test.mjs
+      - name: Test checkpoints, restore, Git operations and internal ignore rules
+        if: matrix.shard == 1
+        run: pnpm run test:checkpoints
+
+      - name: Test persistent terminal processes, permissions and session ownership
+        if: matrix.shard == 1
+        run: pnpm run test:terminal
+      - name: Test SSH tools, recovery, connection profiles and port forwarding
+        if: matrix.shard == 1
+        run: pnpm run test:remote
+
+      # All of these files are in the full Windows suite below.
+      - name: Test computer use, workspace upgrades, review UI and path matching
+        if: runner.os != 'Windows'
         run: >-
           pnpm --dir ui exec vitest run
           server/services/computerUse.test.js
           src/components/settings/view/computerUse/index.test.tsx
           server/routes/computer-use.test.js
-      - name: Test native computer use process and endpoint lifecycle
-        run: node --test apps/desktop/scripts/computer-use.test.mjs
-      - name: Test standalone macOS and Linux computer use
-        run: pnpm --dir ui exec vitest run server/services/standaloneComputerUse.test.js server/services/macComputerUseRuntime.test.js
-      - name: Test checkpoints, restore, Git operations and internal ignore rules
-        run: pnpm run test:checkpoints
-
-      - name: Test persistent terminal processes, permissions and session ownership
-        run: pnpm run test:terminal
-      - name: Test SSH tools, recovery, connection profiles and port forwarding
-        run: pnpm run test:remote
-      - name: Test General workspace upgrades and continued conversations
-        run: >-
-          pnpm --dir ui exec vitest run
+          server/services/standaloneComputerUse.test.js
+          server/services/macComputerUseRuntime.test.js
           server/utils/generalWorkspace.test.js
           server/utils/generalWorkspaceMigration.test.js
           server/projects.test.js
           server/pilotdeck-bridge.sending.test.js
-      - name: Test review UI and Windows path matching
-        run: >-
-          pnpm --dir ui exec vitest run
           src/components/chat-review/ChatReview.spec.tsx
           src/components/chat-review/ChangesReviewTab.spec.tsx
           src/components/chat-review/GitReviewTab.spec.tsx
@@ -120,11 +129,11 @@ jobs:
           server/utils/pilotPaths.test.js
           server/utils/pathSafety.test.js
 
-      - name: Test complete Windows Web UI and server regression
+      - name: Test Windows Web UI and server regression (${{ matrix.shard }}/2)
         if: runner.os == 'Windows'
         # The five updater suites require Desktop dependencies and run in Checks.
         run: >-
-          pnpm --dir ui exec vitest run
+          pnpm --dir ui exec vitest run --shard=${{ matrix.shard }}/2
           --exclude 'server/services/desktopUpdateNetwork.test.ts'
           --exclude 'server/services/desktopUpdateAvailability.test.ts'
           --exclude 'server/services/desktopUpdates.spec.ts'
@@ -173,20 +182,35 @@ jobs:
 
   # Packaging changes and manual runs exercise every release target. Ordinary
   # app changes select the suites for their runtime/platform boundaries above.
-  linux:
-    name: Linux
+  assets:
+    name: Desktop assets
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
+    uses: ./.github/workflows/desktop-assets.yml
+
+  linux:
+    name: Linux
+    needs: [changes, assets]
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
     uses: ./.github/workflows/desktop-linux.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
 
   macos:
     name: macOS
-    needs: changes
+    needs: [changes, assets]
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
     uses: ./.github/workflows/desktop-macos.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
 
   windows:
     name: Windows
-    needs: changes
+    needs: [changes, assets]
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.packaging == 'true'
     uses: ./.github/workflows/desktop-windows.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}

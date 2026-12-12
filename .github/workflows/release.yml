@@ -61,33 +61,45 @@ jobs:
           REQUESTED_REVISION: ${{ inputs.revision }}
         run: node apps/desktop/scripts/detect-release.mjs
 
-  linux:
-    name: Linux
+  assets:
+    name: Desktop assets
     needs: detect
     if: ${{ needs.detect.outputs.should_build == 'true' }}
-    uses: ./.github/workflows/desktop-linux.yml
+    uses: ./.github/workflows/desktop-assets.yml
     with:
       release_date: ${{ needs.detect.outputs.release_date }}
       revision: ${{ needs.detect.outputs.revision }}
 
+  linux:
+    name: Linux
+    needs: [detect, assets]
+    if: ${{ needs.detect.outputs.should_build == 'true' }}
+    uses: ./.github/workflows/desktop-linux.yml
+    with:
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
+      revision: ${{ needs.detect.outputs.revision }}
+
   macos:
     name: macOS
-    needs: detect
+    needs: [detect, assets]
     if: ${{ needs.detect.outputs.should_build == 'true' }}
     uses: ./.github/workflows/desktop-macos.yml
     with:
-      release_date: ${{ needs.detect.outputs.release_date }}
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
       revision: ${{ needs.detect.outputs.revision }}
       require_macos_signing: true
     secrets: inherit
 
   windows:
     name: Windows
-    needs: detect
+    needs: [detect, assets]
     if: ${{ needs.detect.outputs.should_build == 'true' }}
     uses: ./.github/workflows/desktop-windows.yml
     with:
-      release_date: ${{ needs.detect.outputs.release_date }}
+      shared_assets: true
+      release_date: ${{ needs.assets.outputs.release_date }}
       revision: ${{ needs.detect.outputs.revision }}
       require_windows_signing: true
     # The reusable job resolves Certum secrets from its windows-signing environment.

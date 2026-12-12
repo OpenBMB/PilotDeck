@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import { createTestI18n } from '../../../i18n/testInstance';
+import { FindShortcutProvider } from '../../../contexts/FindShortcutContext';
 import AttachmentPreview from './subcomponents/AttachmentPreview';
 import ImageLightbox from './subcomponents/ImageLightbox';
 import ChatInterface from './ChatInterface';
@@ -16,21 +19,23 @@ const queueMocks = vi.hoisted(() => ({
   useChatSessionState: vi.fn(),
   refreshFromServer: vi.fn(),
   handleAbortSession: vi.fn(),
-  messagesPane: vi.fn(),
 }));
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); });
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (key: string, options?: { defaultValue?: string; project?: string }) => {
-      if (key === 'welcome.greetingWithProject') {
-        return `What do you want us to build in ${options?.project}?`;
-      }
-      return options?.defaultValue || key;
-    },
-  }),
-}));
+let i18n: Awaited<ReturnType<typeof createTestI18n>>;
+beforeEach(async () => {
+  i18n = await createTestI18n();
+  queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ commands: [] })));
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+
+function render(element: React.ReactElement) {
+  return renderView(element, { wrapper: ({ children }) => (
+    <I18nextProvider i18n={i18n}><FindShortcutProvider activeScope="chat">{children}</FindShortcutProvider></I18nextProvider>
+  ) });
+}
 
 vi.mock('../../../contexts/TasksSettingsContext', () => ({
   useTasksSettings: () => ({ tasksEnabled: false, isTaskMasterInstalled: false }),
@@ -79,33 +84,16 @@ vi.mock('../hooks/useSessionInputQueue', () => ({
   useSessionInputQueue: queueMocks.useSessionInputQueue,
 }));
 
-vi.mock('../hooks/useChatComposerState', () => ({
-  useChatComposerState: () => ({
-    input: '', setInput: vi.fn(), textareaRef: { current: null }, inputHighlightRef: { current: null },
-    isTextareaExpanded: false, thinkingMode: 'default', slashCommandsCount: 0, filteredCommands: [],
-    frequentCommands: [], commandQuery: '', showCommandMenu: false, selectedCommandIndex: 0,
-    resetCommandMenuState: vi.fn(), dismissCommandMenu: vi.fn(), handleCommandSelect: vi.fn(),
-    handleToggleCommandMenu: vi.fn(), showFileDropdown: false, fileMentionQuery: '', filteredFiles: [],
-    selectedFileIndex: 0, isLoadingFiles: false, fileListError: null, hasMoreFiles: false,
-    loadMoreFiles: vi.fn(), selectedFileMentions: [], removeFileMention: vi.fn(), selectedSkills: [],
-    selectSkill: vi.fn(), removeSkill: vi.fn(), selectedCommands: [], removeSelectedCommand: vi.fn(),
-    renderInputWithMentions: () => null, selectFile: vi.fn(), attachedImages: [], removeAttachedImage: vi.fn(),
-    retryAttachmentUpload: vi.fn(), documentReferences: [], removeDocumentReference: vi.fn(),
-    uploadingImages: new Map(), imageErrors: new Map(), getRootProps: () => ({}), getInputProps: () => ({}),
-    isDragActive: false, openImagePicker: vi.fn(), addAttachmentFiles: vi.fn(), handleSubmit: vi.fn(),
-    handleInputChange: vi.fn(), insertAtCursor: vi.fn(), handleKeyDown: vi.fn(), handlePaste: vi.fn(),
-    handleTextareaClick: vi.fn(), handleTextareaInput: vi.fn(), syncInputOverlayScroll: vi.fn(),
-    handleAbortSession: queueMocks.handleAbortSession, handlePermissionDecision: vi.fn(), handleGrantToolPermission: vi.fn(),
-    handleGrantSessionToolPermission: vi.fn(), handleInputFocusChange: vi.fn(),
-  }),
-}));
-
-vi.mock('./MessagesPane', () => ({ default: (props: unknown) => { queueMocks.messagesPane(props); return <div data-testid="messages-pane" />; } }));
-vi.mock('./Composer', () => ({
-  default: ({ queueTray }: { queueTray?: React.ReactNode }) => (
-    <div data-testid="composer">{queueTray}</div>
-  ),
-}));
+vi.mock(import('../hooks/useChatComposerState'), async original => {
+  const actual = await original();
+  return {
+    ...actual,
+    useChatComposerState: options => ({
+      ...actual.useChatComposerState(options),
+      handleAbortSession: queueMocks.handleAbortSession,
+    }),
+  };
+});
 
 const createChatSessionState = (overrides: Record<string, unknown> = {}) => ({
   chatMessages: [], activityMessages: [], addMessage: vi.fn(), clearMessages: vi.fn(),
@@ -129,33 +117,67 @@ const emptyQueue = () => ({
 });
 
 describe('ChatInterface queue integration', () => {
+  it.each(['ctrlKey', 'metaKey'])('respects the send preference and IME composition with %s', async modifier => {
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState());
+    const queue = emptyQueue();
+    queue.enqueue.mockResolvedValue({ ok: true });
+    queueMocks.useSessionInputQueue.mockReturnValue(queue);
+    const props = {
+      selectedProject: { name: 'fixture', displayName: 'fixture', fullPath: '/fixture' },
+      selectedSession: { id: 'web:s_queue', provider: 'pilotdeck' as const },
+      ws: null, sendMessage: vi.fn(),
+    };
+    const view = render(<ChatInterface {...props} sendByCtrlEnter />);
+    const input = screen.getByRole('textbox');
+    fireEvent.change(input, { target: { value: 'Message draft' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Enter', [modifier]: true, shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', [modifier]: true, isComposing: true });
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter', [modifier]: true });
+    await waitFor(() => expect(queue.enqueue).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(input).toHaveProperty('value', ''));
+    view.rerender(<ChatInterface {...props} sendByCtrlEnter={false} />);
+    fireEvent.change(input, { target: { value: 'Next draft' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(queue.enqueue).toHaveBeenCalledTimes(2));
+  });
+
   it('uses the same composer and queue for a task, with task events and event-driven history', () => {
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({ isLoading: false, currentSessionId: 'cron:task' }));
-    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
-    const empty = <p>Waiting for the first run</p>;
-    render(<ChatInterface selectedProject={{ name: 'fixture', displayName: 'fixture', fullPath: '/fixture' }}
-      selectedSession={{ id: 'cron:task', provider: 'pilotdeck' }} sessionScope="task" emptyState={empty} ws={null} sendMessage={vi.fn()} />);
+    const props = {
+      selectedProject: { name: 'fixture', displayName: 'fixture', fullPath: '/fixture' },
+      selectedSession: { id: 'cron:task', provider: 'pilotdeck' as const },
+      ws: null, sendMessage: vi.fn(), sessionScope: 'task' as const,
+    };
+    const view = render(<ChatInterface {...props} emptyState={<p>Waiting for the first run</p>} />);
     expect(queueMocks.useChatSessionState).toHaveBeenCalledWith(expect.objectContaining({ eventDriven: true }));
     expect(useChatRealtimeHandlers).toHaveBeenCalledWith(expect.objectContaining({ sessionScope: 'task' }));
     expect(queueMocks.useSessionInputQueue).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'cron:task', projectPath: '/fixture' }));
-    expect(screen.getByTestId('composer')).toBeTruthy();
-    expect(queueMocks.messagesPane.mock.calls.at(-1)![0]).toMatchObject({ emptyState: empty, onFork: undefined, onRegenerate: undefined });
+    expect(screen.getByRole('textbox')).toBeTruthy();
+    expect(screen.getByText('Waiting for the first run')).toBeTruthy();
+    const messages = [{ id: 'task-input', entryId: 'task-entry', type: 'user', content: 'Scheduled input', timestamp: new Date().toISOString() }];
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
+      currentSessionId: 'cron:task', isLoading: false, chatMessages: messages, visibleMessages: messages,
+      visibleMessageCount: 1, totalMessages: 1,
+    }));
+    view.rerender(<ChatInterface {...props} />);
+    expect(screen.getByText('Scheduled input')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Fork from here|Edit message/ })).toBeNull();
   });
   it('routes history Retry to the scoped history loader', async () => {
     const state = createChatSessionState({ isLoading: false, sessionLoadError: 'History unavailable' });
     queueMocks.useChatSessionState.mockReturnValue(state);
-    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
     render(<ChatInterface {...({ selectedProject: { name: 'fixture', fullPath: '/fixture' },
       selectedSession: { id: 'web:s_queue' }, ws: null, sendMessage: vi.fn(),
     } as any)} />);
-    await act(async () => { await queueMocks.messagesPane.mock.calls.at(-1)![0].onRetrySessionLoad(); });
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(state.retrySessionMessages).toHaveBeenCalledTimes(1);
     expect(state.refreshSessionMessages).not.toHaveBeenCalled();
   });
   it('refreshes the cached restored session if the reader switches projects before the restore finishes', async () => {
     const state = createChatSessionState({ isLoading: false });
     queueMocks.useChatSessionState.mockReturnValue(state);
-    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
     const props = { selectedProject: { name: 'first', fullPath: '/first', displayName: 'First' }, selectedSession: { id: 'session-a' },
       ws: null, sendMessage: vi.fn() };
     const view = render(<ChatInterface {...props} />);
@@ -171,8 +193,10 @@ describe('ChatInterface queue integration', () => {
     });
   });
   it('opens a completed fork without waiting for a stalled sidebar refresh', async () => {
-    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({ isLoading: false }));
-    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
+    const messages = [{ id: 'm1', entryId: 'entry', type: 'user', content: 'Continue drawing', timestamp: new Date().toISOString() }];
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
+      isLoading: false, chatMessages: messages, visibleMessages: messages, visibleMessageCount: 1, totalMessages: 1,
+    }));
     const refresh = vi.fn(() => new Promise<void>(() => {}));
     vi.stubGlobal('refreshProjects', refresh);
     const fork = vi.spyOn(api, 'forkSession').mockResolvedValue({ ok: true, json: async () => ({ newSessionId: 'web:fork', prefillText: 'Continue drawing' }) } as Response);
@@ -181,15 +205,15 @@ describe('ChatInterface queue integration', () => {
       render(<ChatInterface {...({ selectedProject: { name: 'PilotDeck', fullPath: '/workspace/PilotDeck' },
         selectedSession: { id: 'web:s_queue' }, ws: { readyState: WebSocket.OPEN }, sendMessage: vi.fn(), onNavigateToSession: navigate,
       } as any)} />);
-      await act(async () => { void queueMocks.messagesPane.mock.calls.at(-1)![0].onFork({ entryId: 'entry', type: 'user', content: 'Continue drawing' }); });
+      expect(screen.getByRole('button', { name: 'Edit message' })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /Fork from here/ }));
       await waitFor(() => expect(navigate).toHaveBeenCalledWith('web:fork'));
       expect(refresh).toHaveBeenCalledTimes(1);
-      expect(queueMocks.messagesPane.mock.calls.at(-1)![0].forkDisabled).toBe(false);
+      expect(screen.getByRole('button', { name: /Fork from here/ })).toHaveProperty('disabled', false);
     } finally { fork.mockRestore(); }
   });
   it.each(['draft', 'sent'])('closes the %s preview with Escape without stopping the active reply', (kind) => {
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState());
-    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
     vi.stubGlobal('URL', class extends URL {
       static createObjectURL() { return 'blob:preview'; }
       static revokeObjectURL() {}
@@ -290,68 +314,34 @@ describe('ChatInterface queue integration', () => {
     } as React.ComponentProps<typeof ChatInterface>;
     const view = render(<ChatInterface {...props} />);
 
-    expect(queueMocks.messagesPane.mock.calls.at(-1)?.[0].sendingInputs).toEqual([
-      expect.objectContaining({ id: 'queued-1' }),
-    ]);
+    expect(screen.getByText('Review report.pdf').closest('[data-sending-input]')?.getAttribute('data-sending-input')).toBe('queued-1');
     const echoedMessages = [{
       type: 'user',
-      [identityKey]: 'queued-1',
+      id: 'echo-1', [identityKey]: 'queued-1',
       content: 'Review report.pdf',
       timestamp: new Date().toISOString(),
     }];
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
       chatMessages: echoedMessages,
-      visibleMessages: echoedMessages,
+      visibleMessages: echoedMessages, visibleMessageCount: 1, totalMessages: 1,
     }));
     // A parent update rerenders the memoized surface; the queue snapshot stays unchanged.
     view.rerender(<ChatInterface {...props} processingSessions={new Set(['web:s_queue'])} />);
-    expect(queueMocks.messagesPane.mock.calls.at(-1)?.[0].sendingInputs).toEqual([]);
+    expect(view.container.querySelector('[data-sending-input]')).toBeNull();
+    expect(screen.getAllByText('Review report.pdf')).toHaveLength(1);
   });
 
-  it('uses the workspace binding in the welcome greeting', () => {
-    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
-      isLoading: false,
-      currentSessionId: null,
-    }));
-    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
-
-    render(<ChatInterface {...({
-      selectedProject: null,
-      selectedSession: null,
-      workspaceBinding: {
-        name: 'pilotdeck',
-        displayName: 'PilotDeck',
-        fullPath: '/workspace/PilotDeck',
-      },
-      projects: [],
-      ws: null,
-      sendMessage: vi.fn(),
-    } as any)} />);
-
-    expect(screen.getByRole('heading', {
-      name: 'What do you want us to build in PilotDeck?',
-    })).toBeTruthy();
-  });
-
-  it('keeps the generic greeting for a general conversation', () => {
-    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({
-      isLoading: false,
-      currentSessionId: null,
-    }));
-    queueMocks.useSessionInputQueue.mockReturnValue(emptyQueue());
-
-    render(<ChatInterface {...({
-      selectedProject: {
-        name: 'general',
-        displayName: 'general',
-        fullPath: '/workspace/general',
-      },
-      selectedSession: null,
-      projects: [],
-      ws: null,
-      sendMessage: vi.fn(),
-    } as any)} />);
-
-    expect(screen.getByRole('heading', { name: "What's on the plan today?" })).toBeTruthy();
+  it.each([
+    { kind: 'bound workspace', selectedProject: null,
+      workspaceBinding: { name: 'pilotdeck', displayName: 'PilotDeck', fullPath: '/workspace/PilotDeck' },
+      greeting: 'What do you want us to build in PilotDeck?' },
+    { kind: 'general conversation',
+      selectedProject: { name: 'general', displayName: 'general', fullPath: '/workspace/general' },
+      workspaceBinding: undefined, greeting: "What's on the plan today?" },
+  ])('uses the current greeting for a $kind', ({ selectedProject, workspaceBinding, greeting }) => {
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({ isLoading: false, currentSessionId: null }));
+    render(<ChatInterface selectedProject={selectedProject} workspaceBinding={workspaceBinding}
+      selectedSession={null} projects={[]} ws={null} sendMessage={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: greeting })).toBeTruthy();
   });
 });

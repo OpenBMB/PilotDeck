@@ -10,6 +10,10 @@ on:
         default: arm64
   workflow_call:
     inputs:
+      shared_assets:
+        description: Use the current run's verified renderer and worker artifacts
+        type: boolean
+        default: false
       architecture:
         description: Native Linux architecture to validate (all, x64 or arm64)
         required: false
@@ -35,11 +39,13 @@ env:
 
 jobs:
   remote-worker:
+    if: ${{ !inputs.shared_assets }}
     uses: ./.github/workflows/remote-worker.yml
     with:
-      artifact-prefix: linux-remote-worker
+      artifact-prefix: desktop-remote-worker
   deb:
     needs: remote-worker
+    if: ${{ !cancelled() && (inputs.shared_assets || needs['remote-worker'].result == 'success') }}
     name: DEB ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -51,6 +57,7 @@ jobs:
       PILOTDECK_RELEASE_DATE: ${{ inputs.release_date }}
       PILOTDECK_RELEASE_REVISION: ${{ inputs.revision }}
       PILOTDECK_COMMIT_SHA: ${{ github.sha }}
+      PILOTDECK_DESKTOP_PREBUILT_UI: ${{ inputs.shared_assets }}
       PILOTDECK_DESKTOP_NODE_ARCH: ${{ matrix.arch }}
       NODE_OPTIONS: --max-old-space-size=2560
     steps:
@@ -61,7 +68,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: linux-remote-worker
+          name: desktop-remote-worker
           path: resources/remote-worker
 
       - uses: pnpm/action-setup@v6
@@ -94,7 +101,14 @@ jobs:
         run: node --test apps/desktop/scripts/computer-use.test.mjs
 
       - name: Set desktop release metadata
+        id: metadata
         run: node apps/desktop/scripts/set-ci-version.mjs
+
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.shared_assets }}
+        with:
+          name: desktop-renderer-${{ github.sha }}-${{ steps.metadata.outputs.version }}
+          path: ui/dist
 
       - name: Build Ubuntu ${{ matrix.arch }} DEB
         run: pnpm --filter pilotdeck-desktop run dist:linux:${{ matrix.arch }}
@@ -168,6 +182,7 @@ jobs:
       - name: Upload Ubuntu installer
         uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: pilotdeck-desktop-ubuntu-${{ matrix.arch }}
           overwrite: true
           path: |
@@ -178,6 +193,7 @@ jobs:
 
   rpm:
     needs: remote-worker
+    if: ${{ !cancelled() && (inputs.shared_assets || needs['remote-worker'].result == 'success') }}
     name: RPM ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -195,6 +211,7 @@ jobs:
       PILOTDECK_RELEASE_DATE: ${{ inputs.release_date }}
       PILOTDECK_RELEASE_REVISION: ${{ inputs.revision }}
       PILOTDECK_COMMIT_SHA: ${{ github.sha }}
+      PILOTDECK_DESKTOP_PREBUILT_UI: ${{ inputs.shared_assets }}
       PILOTDECK_DESKTOP_NODE_ARCH: ${{ matrix.arch }}
       USE_SYSTEM_FPM: "true"
       NODE_OPTIONS: --max-old-space-size=2560
@@ -213,7 +230,7 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@v8
         with:
-          name: linux-remote-worker
+          name: desktop-remote-worker
           path: resources/remote-worker
 
       - uses: pnpm/action-setup@v6
@@ -224,7 +241,14 @@ jobs:
       - name: Install workspace dependencies
         run: pnpm install --frozen-lockfile
       - name: Set desktop release metadata
+        id: metadata
         run: node apps/desktop/scripts/set-ci-version.mjs
+
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.shared_assets }}
+        with:
+          name: desktop-renderer-${{ github.sha }}-${{ steps.metadata.outputs.version }}
+          path: ui/dist
       - name: Build RPM
         run: pnpm --filter pilotdeck-desktop run dist:linux:rpm:${{ matrix.arch }}
       - name: Verify RPM architecture, updater and baseline installation
@@ -274,6 +298,7 @@ jobs:
       - name: Upload RPM installer and feed
         uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: pilotdeck-desktop-rpm-${{ matrix.arch }}
           path: |
             apps/desktop/dist-electron/*-linux-${{ matrix.arch }}.rpm

@@ -84,20 +84,6 @@ function clampMenuPosition(x: number, y: number) {
   };
 }
 
-function pathsReferToSameFile(left: string | null, right: string | null): boolean {
-  if (!left || !right) return false;
-  const normalize = (value: string) => value
-    .replace(/\\/g, '/')
-    .replace(/^\.\/+/, '')
-    .replace(/\/+$/, '')
-    .toLocaleLowerCase();
-  const normalizedLeft = normalize(left);
-  const normalizedRight = normalize(right);
-  return normalizedLeft === normalizedRight
-    || normalizedLeft.endsWith(`/${normalizedRight}`)
-    || normalizedRight.endsWith(`/${normalizedLeft}`);
-}
-
 function flatten(
   nodes: FileTreeNode[],
   expanded: Set<string>,

@@ -19,7 +19,6 @@ export function isSessionTranscriptFile(name: string): boolean {
   return name.endsWith(".jsonl") && !name.endsWith(".jsonl.active.jsonl");
 }
 
-/** File attributes only: project counts must never parse every transcript. */
 function isProjectChatDirectory(projectsRoot: string, chatDir: string): boolean {
   if (!chatDir.startsWith(projectsRoot + sep)) return false;
   const local = relative(projectsRoot, chatDir);
@@ -27,23 +26,16 @@ function isProjectChatDirectory(projectsRoot: string, chatDir: string): boolean 
   return !isAbsolute(local) && parts.length === 2 && parts[0] !== '..' && parts[1] === 'chats';
 }
 
-export function listSessionFiles(pilotHome: string, chatDir: string): Promise<SessionFile[]> {
+/** History search needs the same validated paths as the catalog, without a stat per file. */
+export async function listTranscriptPaths(
+  pilotHome: string,
+  chatDir: string,
+): Promise<Pick<SessionFile, "path" | "sessionId">[]> {
   const projectsRoot = resolve(pilotHome, 'projects');
-  const directory = resolve(chatDir);
-  if (!isProjectChatDirectory(projectsRoot, directory)) return Promise.resolve([]);
-  const projectId = basename(dirname(directory));
-  if (projectId === '.' || projectId === '..') return Promise.resolve([]);
-  const key = `${projectsRoot}\0${directory}`;
-  const running = scans.get(key);
-  if (running) return running;
-  const scan = scanSessionFiles(projectsRoot, projectId).finally(() => {
-    if (scans.get(key) === scan) scans.delete(key);
-  });
-  scans.set(key, scan);
-  return scan;
-}
-
-async function scanSessionFiles(projectsRoot: string, projectId: string): Promise<SessionFile[]> {
+  const requested = resolve(chatDir);
+  if (!isProjectChatDirectory(projectsRoot, requested)) return [];
+  const projectId = basename(dirname(requested));
+  if (projectId === '.' || projectId === '..') return [];
   const canonicalRoot = await realpath(projectsRoot).catch(() => null);
   if (!canonicalRoot) return [];
   // Build from the trusted storage root and a single project-name component;
@@ -54,15 +46,30 @@ async function scanSessionFiles(projectsRoot: string, projectId: string): Promis
   // A legacy name is allowed; a project/chats symlink escaping PilotHome is not.
   if (!canonicalDirectory || !isProjectChatDirectory(canonicalRoot, canonicalDirectory)) return [];
   const entries = await readdir(canonicalDirectory, { withFileTypes: true }).catch(() => []);
-  // Ignore subagent subdirectories, empty/unreadable files and symbolic links.
-  const names = entries.filter((entry) => entry.isFile() && isSessionTranscriptFile(entry.name));
+  return entries.filter((entry) => entry.isFile() && isSessionTranscriptFile(entry.name))
+    .map(({ name }) => ({ path: join(canonicalDirectory, name), sessionId: name.slice(0, -".jsonl".length) }));
+}
+
+/** File attributes only: project counts must never parse every transcript. */
+export function listSessionFiles(pilotHome: string, chatDir: string): Promise<SessionFile[]> {
+  const key = `${resolve(pilotHome, 'projects')}\0${resolve(chatDir)}`;
+  const running = scans.get(key);
+  if (running) return running;
+  const scan = scanSessionFiles(pilotHome, chatDir).finally(() => {
+    if (scans.get(key) === scan) scans.delete(key);
+  });
+  scans.set(key, scan);
+  return scan;
+}
+
+async function scanSessionFiles(pilotHome: string, chatDir: string): Promise<SessionFile[]> {
+  const names = await listTranscriptPaths(pilotHome, chatDir);
   const files: SessionFile[] = [];
   for (let start = 0; start < names.length; start += 16) {
-    const batch = await Promise.all(names.slice(start, start + 16).map(async ({ name }) => {
-      const path = join(canonicalDirectory, name);
+    const batch = await Promise.all(names.slice(start, start + 16).map(async ({ path, sessionId }) => {
       const info = await lstat(path).catch(() => null);
       return info?.isFile() && info.size > 0 ? {
-        path, sessionId: name.slice(0, -6), mtime: info.mtimeMs,
+        path, sessionId, mtime: info.mtimeMs,
         ctime: info.ctimeMs, size: info.size,
       } : null;
     }));

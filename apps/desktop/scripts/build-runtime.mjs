@@ -250,6 +250,13 @@ function prepareRuntimeTree(installEnv = process.env) {
     // node-pty ships no Linux prebuilds; do not rely on cached install side effects.
     runPnpm(["rebuild", "node-pty", "--ignore-workspace", "--config.node-linker=hoisted"],
       installRoot, withBundledPlaywrightEnv(installEnv));
+  } else if (process.platform === "darwin") {
+    // --ignore-workspace skips the root and UI postinstall hooks. Repair the
+    // staged dependency before copying and signing the app.
+    if (!existsSync(resolve(installRoot, "node_modules", "node-pty", "package.json"))) {
+      throw new Error("Missing node-pty in the desktop runtime install");
+    }
+    runRuntimeNode([resolve(repoRoot, "ui", "scripts", "fix-node-pty.js")], installRoot, withBundledNodeEnv(installEnv));
   }
   rmSync(runtimeRoot, { recursive: true, force: true });
   mkdirSync(dirname(runtimeRoot), { recursive: true });
@@ -521,11 +528,17 @@ if (process.platform === "win32") {
 
 if (process.env.PILOTDECK_DESKTOP_SKIP_RUNTIME_BUILD !== "1") {
   runPnpm(["--dir", repoRoot, "run", "build"]);
-  runPnpm(
-    ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
-    repoRoot,
-    { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
-  );
+  if (process.env.PILOTDECK_DESKTOP_PREBUILT_UI === "true") {
+    // Cross-platform CI already verified the renderer for this SHA and version.
+    // The Gateway, computer use driver and native modules still build locally.
+    run(process.execPath, [resolve(repoRoot, "scripts/check-ui-build-graph.mjs")], repoRoot);
+  } else {
+    runPnpm(
+      ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
+      repoRoot,
+      { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
+    );
+  }
 }
 
 const sourceRequired = [
@@ -595,7 +608,7 @@ function verifyRuntime(root, label = "runtime", runtimeArch = targetRuntimeArch)
   }
 
   verifyRuntimeNativeModule("better-sqlite3", label, runtimeArch);
-  if (process.platform === "linux") {
+  if (process.platform === "linux" || process.platform === "darwin") {
     const ptyCheck = spawnRuntimeNodeSync(
       [resolve(desktopRoot, "scripts", "verify-runtime-pty.cjs"), runtimeRoot],
       { cwd: runtimeRoot, encoding: "utf8", timeout: 15_000, env: withBundledNodeEnv() },

@@ -46,7 +46,6 @@ const AlwaysOnPanel = React.lazy(() => import("../../always-on/view/AlwaysOnPane
 const CronPanel = React.lazy(() => import("../../cron/view/CronPanel"));
 const FilesPanel = React.lazy(() => import("../../file-tree/view/FilesPanel"));
 const ShellWorkspace = React.lazy(() => import("../../shell/view/ShellWorkspace"));
-const GitWorkspace = React.lazy(() => import("../../git-panel/view/GitWorkspace"));
 const Dashboard = React.lazy(
   () => import("../../dashboard/view/Dashboard"),
 );
@@ -820,14 +819,15 @@ function SplitBody(props: SplitBodyProps) {
   }, [isFiles]);
 
   const openedFilesRequest = useRef<number>();
+  const toggleEditorExpand = editorSidebarProps.onToggleEditorExpand;
   useEffect(() => {
     if (!isFiles || filesOpenRequest?.projectName !== selectedProject?.name || openedFilesRequest.current === filesOpenRequest?.sequence) return;
     openedFilesRequest.current = filesOpenRequest?.sequence;
-    if (props.editorExpanded) props.editorSidebarProps.onToggleEditorExpand?.();
+    if (editorExpanded) toggleEditorExpand?.();
     setExplorerCollapsed(false);
     setActiveDockPanel("explorer");
     setAssistantOverlayOpen(true);
-  }, [isFiles, selectedProject?.name, filesOpenRequest]);
+  }, [isFiles, selectedProject?.name, filesOpenRequest, editorExpanded, toggleEditorExpand]);
 
   useEffect(() => {
     const container = filesSplitContainerRef.current;
@@ -1103,11 +1103,6 @@ function SplitBody(props: SplitBodyProps) {
         />
       );
     }
-    if (activeTab === "git") {
-      return (
-        <GitWorkspace selectedProject={selectedProject} onFileOpen={handleFileOpen} />
-      );
-    }
     if (activeTab === "always-on") {
       return (
         <AlwaysOnPanel
@@ -1156,6 +1151,7 @@ function SplitBody(props: SplitBodyProps) {
   const showFullScreenTool =
     isFullScreenTool && (activeTab !== "tasks" || shouldShowTasksTab);
   const showChat = !showFullScreenTool;
+  const editorVisible = isFiles && showChat;
   const singlePanelMode = !dockedHorizontally && workbenchHeight > 0
     && workbenchHeight < FILES_PANEL_SECTION_MIN_HEIGHT * 2 + FILES_PANEL_SPLITTER_HEIGHT;
   const explorerVisible =
@@ -1304,7 +1300,7 @@ function SplitBody(props: SplitBodyProps) {
       ref={filesSplitContainerRef}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
-      {/* Legacy full-screen surfaces (Shell, Git, Tasks, plugin tabs). */}
+      {/* Full-screen surfaces (Shell, Cron, Tasks, plugin tabs). */}
       {showFullScreenTool && (
         <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
           <Suspense fallback={<TabSkeleton />}>{renderTool()}</Suspense>
@@ -1329,11 +1325,14 @@ function SplitBody(props: SplitBodyProps) {
         </div>
       ) : null}
 
-      {/* Artifact canvas — the visual center and primary surface in Files. */}
-      {isFiles && showChat && (hasEditor || !isMobile) ? (
-        <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-neutral-50/40 dark:bg-neutral-950">
+      {/* The editor owns unsaved buffers. Keep its place across workbench switches. */}
+      {hasEditor || (editorVisible && !isMobile) ? (
+        <div
+          aria-hidden={!editorVisible}
+          className={editorVisible ? "flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-neutral-50/40 dark:bg-neutral-950" : "hidden"}
+        >
           {hasEditor && selectedProject ? (
-            <EditorSidebar {...editorSidebarProps} workspaceMode />
+            <EditorSidebar {...editorSidebarProps} workspaceMode isVisible={editorVisible} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center px-8 text-center">
               <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-400 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-500">

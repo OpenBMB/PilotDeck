@@ -17,3 +17,56 @@ it('shares a watch, publishes external changes, and releases the connection afte
   } finally { stop1(); stop2(); }
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
 });
+
+it('does not start a watch after the last subscriber leaves during connection', async () => {
+  let connected;
+  const release = vi.fn();
+  const workspace = {
+    connection: { retain: () => release, connect: () => new Promise(resolve => { connected = resolve; }) },
+    call: vi.fn(async () => ({ cursor: '1' })),
+  };
+  const stop = observeRemoteProject('/connecting', '/synthetic/home', vi.fn(), () => workspace);
+  stop();
+  connected();
+  await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+  expect(workspace.call).not.toHaveBeenCalled();
+});
+
+it('keeps the shared watch alive when one subscriber stops accepting events', async () => {
+  const release = vi.fn();
+  const workspace = {
+    connection: { retain: () => release, connect: async () => ({}) },
+    call: vi.fn(async () => ({ cursor: 'first', changed: true })),
+  };
+  const events = [];
+  const remove = observeRemoteProject('/shared', '/synthetic/home', event => {
+    if (event.state === 'connected') throw new Error('writer closed');
+  }, () => workspace);
+  const stop = observeRemoteProject('/shared', '/synthetic/home', event => events.push(event), () => workspace);
+  try {
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'files', revision: 'first' }));
+    expect(events.some(event => event.state === 'reconnecting')).toBe(false);
+  } finally { remove(); stop(); }
+  await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+});
+
+it('a repeated cleanup cannot detach the replacement monitor for the same project', async () => {
+  const release = vi.fn();
+  const workspace = {
+    connection: { retain: vi.fn(() => release), connect: async () => ({}) },
+    call: vi.fn(async () => ({ cursor: '1', changed: true })),
+  };
+  const listen = () => observeRemoteProject('/reopen', '/synthetic/home', vi.fn(), () => workspace);
+  const stale = listen();
+  stale();
+  const closeFirst = listen();
+  stale();
+  const closeSecond = listen();
+  try {
+    expect(workspace.connection.retain).toHaveBeenCalledTimes(2);
+  } finally {
+    closeFirst();
+    closeSecond();
+  }
+  await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
+});

@@ -3,6 +3,10 @@ name: Windows
 on:
   workflow_call:
     inputs:
+      shared_assets:
+        description: Use the current run's verified renderer and worker artifacts
+        type: boolean
+        default: false
       release_date:
         description: Optional release date in YYYY-MM-DD
         required: false
@@ -46,11 +50,13 @@ env:
 
 jobs:
   remote-worker:
+    if: ${{ !inputs.shared_assets }}
     uses: ./.github/workflows/remote-worker.yml
     with:
-      artifact-prefix: windows-remote-worker
+      artifact-prefix: desktop-remote-worker
   build:
     needs: remote-worker
+    if: ${{ !cancelled() && (inputs.shared_assets || needs['remote-worker'].result == 'success') }}
     name: ${{ matrix.arch }}
     strategy:
       fail-fast: false
@@ -72,6 +78,7 @@ jobs:
       PILOTDECK_RELEASE_DATE: ${{ inputs.release_date }}
       PILOTDECK_RELEASE_REVISION: ${{ inputs.revision }}
       PILOTDECK_COMMIT_SHA: ${{ github.sha }}
+      PILOTDECK_DESKTOP_PREBUILT_UI: ${{ inputs.shared_assets }}
       PILOTDECK_WINDOWS_SIGNING: off
     steps:
       - name: Restrict signing to trusted main-branch releases
@@ -93,7 +100,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: windows-remote-worker
+          name: desktop-remote-worker
           path: resources/remote-worker
 
       - uses: pnpm/action-setup@v6
@@ -145,7 +152,14 @@ jobs:
         run: node apps/desktop/scripts/verify-installer-e2e.cjs
 
       - name: Set desktop release metadata
+        id: metadata
         run: node apps/desktop/scripts/set-ci-version.mjs
+
+      - uses: actions/download-artifact@v8
+        if: ${{ inputs.shared_assets }}
+        with:
+          name: desktop-renderer-${{ github.sha }}-${{ steps.metadata.outputs.version }}
+          path: ui/dist
 
       - name: Disable Windows signing
         shell: pwsh
@@ -241,6 +255,7 @@ jobs:
       - name: Upload Windows installer
         uses: actions/upload-artifact@v7
         with:
+          compression-level: 0
           name: pilotdeck-desktop-windows-${{ matrix.arch }}
           overwrite: true
           path: |

@@ -38,6 +38,9 @@ interface SubagentDetailMessageFlowProps {
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   showThinking?: boolean;
+  inlineThinking?: boolean;
+  autoExpandTools?: boolean;
+  autoScrollToBottom?: boolean;
   isRunning?: boolean;
   runMode?: ChatRunMode;
 }
@@ -68,11 +71,14 @@ export default function SubagentDetailMessageFlow({
   createDiff,
   onFileOpen,
   showThinking = true,
+  inlineThinking,
+  autoExpandTools,
+  autoScrollToBottom = true,
   isRunning = false,
 }: SubagentDetailMessageFlowProps) {
   const { t } = useTranslation('chat');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const follow = useScrollFollow({ containerRef: scrollContainerRef, enabled: true, contentKey: messages.length > 0, contentSelector: '[data-chat-scroll-content]' });
+  const follow = useScrollFollow({ containerRef: scrollContainerRef, enabled: autoScrollToBottom, contentKey: messages.length > 0, contentSelector: '[data-chat-scroll-content]' });
   const [expandedProcessRows, setExpandedProcessRows] = useState<Map<string, ProcessExpansionChoice>>(() => new Map());
   const [expandedToolSections, setExpandedToolSections] = useState<Map<string, boolean>>(() => new Map());
   const currentTurnMessages = useMemo(() => {
@@ -121,6 +127,10 @@ export default function SubagentDetailMessageFlow({
     },
     [messages, showThinking],
   );
+  // originalIndex is relative to the filtered list, without hidden reasoning or activities.
+  const latestUserIndex = useMemo(() => renderableMessages.reduce(
+    (last, message, index) => message.type === 'user' ? index : last, -1,
+  ), [renderableMessages]);
   const liveReplyKeys = useLiveReplyKeys(renderableMessages, isRunning);
   const renderableItems = useMemo(
     () => groupProcessIntervals(renderableMessages, buildRenderableMessageItems(renderableMessages, { isAssistantWorking: isRunning }), isRunning),
@@ -198,7 +208,7 @@ export default function SubagentDetailMessageFlow({
     },
   });
 
-  const renderLiveProcessDetailMessages = useCallback((detailMessages: ChatMessage[]) => {
+  const renderLiveProcessDetailMessages = useCallback((detailMessages: ChatMessage[], latestTurn: boolean) => {
     return detailMessages.map((message, index) => (
       <div key={getMessageKey(message, index)} className="chat-message" data-message-key={getMessageKey(message, index)}>
       {message.isCompactBoundary ? <CompactProcessRow message={message} running={isRunning} /> : <MessageRow
@@ -210,6 +220,9 @@ export default function SubagentDetailMessageFlow({
         createDiff={createDiff}
         onFileOpen={onFileOpen}
         showThinking={showThinking}
+        inlineThinking={inlineThinking}
+        autoExpandTools={autoExpandTools && latestTurn}
+        autoScrollToBottom={autoScrollToBottom}
         isSessionRunning={isRunning}
         isProcessExpanded={isProcessExpanded}
         onProcessExpandedChange={handleProcessExpandedChange}
@@ -219,6 +232,9 @@ export default function SubagentDetailMessageFlow({
       </div>
     ));
   }, [
+    autoExpandTools,
+    autoScrollToBottom,
+    inlineThinking,
     createDiff,
     handleProcessExpandedChange,
     handleToolSectionExpandedChange,
@@ -263,10 +279,11 @@ export default function SubagentDetailMessageFlow({
               ? keyedItems[item.renderIndex + 1].message
               : null;
 
+            const latestTurn = item.originalIndex > latestUserIndex;
             const rowContent = item.turnTrace ? <ProcessBlock trace={item.turnTrace}
                     expanded={isProcessExpanded(`subagent:${item.turnTrace.id}`, item.turnTrace.defaultExpanded)}
                     onExpandedChange={expanded => handleProcessExpandedChange(`subagent:${item.turnTrace!.id}`, expanded)}>
-                    {renderLiveProcessDetailMessages(item.turnTrace.items.map(child => child.message))}
+                    {renderLiveProcessDetailMessages(item.turnTrace.items.map(child => child.message), latestTurn)}
                     {item.turnTrace.isLive && filePreparations.map(activity => <FileInputStatus key={activity.activityId} activity={activity} />)}
                   </ProcessBlock> : item.mediaArtifact ? (
                     <GeneratedMediaCard message={item.message} running={isRunning} visible={item.mediaExpanded} />
@@ -282,6 +299,9 @@ export default function SubagentDetailMessageFlow({
                     createDiff={createDiff}
                     onFileOpen={onFileOpen}
                     showThinking={showThinking}
+                    inlineThinking={inlineThinking}
+                    autoExpandTools={autoExpandTools && latestTurn}
+                    autoScrollToBottom={autoScrollToBottom}
                     isSessionRunning={isRunning}
                     isProcessExpanded={isProcessExpanded}
                     onProcessExpandedChange={handleProcessExpandedChange}

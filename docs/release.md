@@ -95,6 +95,14 @@ the latest unified release tag:
   dated GitHub Release;
 - repeated manual release on the same date: use `-r2`, `-r3`, and so on.
 
+Daily Release, Desktop Build and the packaging jobs in Desktop PR checks use
+`desktop-assets.yml`. The renderer and both Linux workspace workers build in
+parallel once per run. Each native job downloads the renderer for its exact
+commit and desktop version, checks its Vite manifest and builds the Gateway,
+computer use driver and native dependencies on the target host. Standalone
+platform dispatches still build their own renderer and workers. The macOS
+update feed and blockmap use the ZIP. The DMG remains the full installer.
+
 If the first Daily Release attempt fails only during builds,
 `.github/workflows/release-retry.yml` requests one automatic retry of the failed
 jobs on fresh runners. Successful platform builds and the original source SHA,
