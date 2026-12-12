@@ -32,10 +32,13 @@ import {
   setProjectCustomName,
   setSessionCustomTitle,
 } from '../../lib/customNames';
-import { useProjectList } from './useProjectList';
 import { isGeneralProject } from './appShellSelection';
 import SidebarSectionHeading from './SidebarSectionHeading';
 import { useCronSidebar } from '../cron/CronSidebarContext';
+import { useProjectList } from './useProjectList';
+
+// Header + padding + three 35px conversation rows and two 2px gaps.
+const DEFAULT_CONVERSATIONS_HEIGHT = 34 + 12 + 3 * 35 + 2 * 2;
 
 const asTimestamp = (value: unknown): number => {
   if (typeof value === 'number') return value;
@@ -260,8 +263,6 @@ export default function Sidebar({
   const projectsConversationsSplitRef = useRef<HTMLDivElement | null>(null);
   const SIDEBAR_SPLITTER_HEIGHT = 1;
   const SIDEBAR_SECTION_MIN_HEIGHT = 120;
-  // Header + padding + three 35px conversation rows and two 2px gaps.
-  const DEFAULT_CONVERSATIONS_HEIGHT = 34 + 12 + 3 * 35 + 2 * 2;
   const SIDEBAR_SPLIT_STORAGE_KEY = 'sidebar-v2-projects-conversations-split-v2';
   const [savedProjectsSplitRatio, setProjectsSplitRatio] = useState<number | null>(() => {
     if (typeof window === 'undefined') return null;
