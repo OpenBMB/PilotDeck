@@ -1,7 +1,7 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SettingsToggle } from "../../shared/view";
 import { GeneralSelectControl } from "../../shared/view/GeneralSettingsPrimitives";
-import { useState } from "react";
 import { editorFontSizes, saveCodeEditorSetting, useCodeEditorSettings } from "../../../code-editor/hooks/useCodeEditorSettings";
 import { showSettingsSuccess } from "../../shared/SettingsSuccessToast";
 import { GENERAL_CODE_EDITOR_ICON } from "./icons";

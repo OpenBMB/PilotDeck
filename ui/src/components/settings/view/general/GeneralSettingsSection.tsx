@@ -1,7 +1,7 @@
+import { useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { languages } from "../../../../i18n/languages";
-import { useState } from "react";
 import { useProjectSortOrder, saveProjectSortOrder } from "../../../../hooks/useProjectSortOrder";
 import { showSettingsSuccess } from "../../shared/SettingsSuccessToast";
 import { GeneralCardHeader, GeneralSettingsIcon, GeneralSelectControl as SelectControl, GeneralSettingRow as SelectRow } from "../../shared/view/GeneralSettingsPrimitives";

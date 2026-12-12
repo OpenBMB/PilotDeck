@@ -223,6 +223,8 @@ describe('Sidebar layout', () => {
     act(() => { window.dispatchEvent(new Event('customnames:changed')); });
     expect(labels()).toEqual(['A test0807', 'test0806']);
     localStorage.removeItem('pilotdeck:customProjectNames');
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'pilotdeck:customProjectNames' })); });
+    expect(labels()).toEqual(['test0806', 'test0807']);
     localStorage.removeItem('pilotdeck-settings');
     act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'pilotdeck-settings' })); });
     expect(labels()).toEqual(['test0807', 'test0806']);
