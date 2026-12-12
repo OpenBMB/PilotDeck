@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import type { GlobalSearchTarget } from '../../global-search/GlobalSearchContext';
+import { ThemeProvider } from '../../../contexts/ThemeContext';
 import CodeEditor from './CodeEditor';
+
+const render = (editor: React.ReactElement) => renderView(editor, { wrapper: ThemeProvider });
 
 const state = vi.hoisted(() => ({
   context: null as { target: GlobalSearchTarget } | null,
@@ -14,9 +17,6 @@ vi.mock('../../global-search/GlobalSearchContext', () => ({ useGlobalSearch: () 
 vi.mock('../../../utils/api', () => ({ api: {
   readFile: vi.fn(async () => ({ ok: true, json: async () => ({ content: state.content }) })),
 } }));
-vi.mock('../hooks/useCodeEditorSettings', () => ({ useCodeEditorSettings: () => ({
-  isDarkMode: false, wordWrap: false, minimapEnabled: false, showLineNumbers: true, fontSize: 14,
-}) }));
 vi.mock('../utils/editorExtensions', () => ({ getLanguageExtensions: () => [], createMinimapExtension: () => [], createScrollToFirstChunkExtension: () => [] }));
 vi.mock('../utils/editorToolbarPanel', () => ({ createEditorToolbarPanelExtension: () => [] }));
 vi.mock('./subcomponents/CodeEditorFooter', () => ({ default: ({ content }: { content: string }) => <output data-testid="raw-document">{content}</output> }));

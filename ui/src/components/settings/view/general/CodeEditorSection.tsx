@@ -1,48 +1,20 @@
 import { useTranslation } from "react-i18next";
 import { SettingsToggle } from "../../shared/view";
 import { GeneralSelectControl } from "../../shared/view/GeneralSettingsPrimitives";
-import type { CodeEditorSettingsState } from "../../shared/types";
+import { useState } from "react";
+import { editorFontSizes, saveCodeEditorSetting, useCodeEditorSettings } from "../../../code-editor/hooks/useCodeEditorSettings";
 import { showSettingsSuccess } from "../../shared/SettingsSuccessToast";
 import { GENERAL_CODE_EDITOR_ICON } from "./icons";
 
-type CodeEditorSectionProps = {
-  codeEditorSettings: CodeEditorSettingsState;
-  onWordWrapChange: (value: boolean) => void;
-  onShowMinimapChange: (value: boolean) => void;
-  onLineNumbersChange: (value: boolean) => void;
-  onFontSizeChange: (value: string) => void;
-};
-
-function ToggleRow({
-  label,
-  description,
-  checked,
-  onChange,
-}: {
-  label: string;
-  description?: string;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <div className="general-setting-row general-toggle-row">
-      <div className="general-setting-copy">
-        <strong className="general-setting-title">{label}</strong>
-        {description ? <p>{description}</p> : null}
-      </div>
-      <SettingsToggle checked={checked} onChange={onChange} ariaLabel={label} />
-    </div>
-  );
-}
-
-export default function CodeEditorSection({
-  codeEditorSettings,
-  onWordWrapChange,
-  onShowMinimapChange,
-  onLineNumbersChange,
-  onFontSizeChange,
-}: CodeEditorSectionProps) {
+export default function CodeEditorSection() {
   const { t } = useTranslation("settings");
+  const preferences = useCodeEditorSettings();
+  const [saveError, setSaveError] = useState(false);
+
+  const reportSave = (saved: boolean, message?: string) => {
+    setSaveError(!saved);
+    if (saved) showSettingsSuccess(message);
+  };
 
   return (
     <section className="general-section general-code-section">
@@ -56,24 +28,24 @@ export default function CodeEditorSection({
           <h2>{t("appearanceSettings.codeEditor.title")}</h2>
         </header>
 
-        <ToggleRow
-          label={t("appearanceSettings.codeEditor.wordWrap.label")}
-          description={t("appearanceSettings.codeEditor.wordWrap.description")}
-          checked={codeEditorSettings.wordWrap}
-          onChange={onWordWrapChange}
-        />
-        <ToggleRow
-          label={t("appearanceSettings.codeEditor.showMinimap.label")}
-          description={t("appearanceSettings.codeEditor.showMinimap.description")}
-          checked={codeEditorSettings.showMinimap}
-          onChange={onShowMinimapChange}
-        />
-        <ToggleRow
-          label={t("appearanceSettings.codeEditor.lineNumbers.label")}
-          description={t("appearanceSettings.codeEditor.lineNumbers.description")}
-          checked={codeEditorSettings.lineNumbers}
-          onChange={onLineNumbersChange}
-        />
+        {(["wordWrap", "showMinimap", "lineNumbers"] as const).map(key => {
+          const label = t(`appearanceSettings.codeEditor.${key}.label`);
+          return (
+            <div key={key} className="general-setting-row general-toggle-row">
+              <div className="general-setting-copy">
+                <strong className="general-setting-title">{label}</strong>
+                <p>{t(`appearanceSettings.codeEditor.${key}.description`)}</p>
+              </div>
+              <SettingsToggle
+                checked={preferences[key]}
+                ariaLabel={label}
+                showSuccessToast={false}
+                onChange={value => reportSave(saveCodeEditorSetting(key, value),
+                  t(value ? "saveStatus.enabled" : "saveStatus.disabled", { label }))}
+              />
+            </div>
+          );
+        })}
 
         <div className="general-setting-row general-font-row">
           <div className="general-setting-copy">
@@ -82,11 +54,15 @@ export default function CodeEditorSection({
             </strong>
             <p>{t("appearanceSettings.codeEditor.fontSize.description")}</p>
           </div>
-          <GeneralSelectControl compact ariaLabel={t("appearanceSettings.codeEditor.fontSize.label")}
-            value={codeEditorSettings.fontSize}
-            onChange={value => { onFontSizeChange(value); showSettingsSuccess(`编辑器字号已设为 ${value}px`); }}
-            options={["10", "11", "12", "13", "14", "15", "16", "18", "20"].map(size => ({ value: size, label: `${size}px` }))} />
+          <GeneralSelectControl
+            compact
+            ariaLabel={t("appearanceSettings.codeEditor.fontSize.label")}
+            value={preferences.fontSize}
+            onChange={value => reportSave(saveCodeEditorSetting("fontSize", value))}
+            options={editorFontSizes.map(size => ({ value: size, label: `${size}px` }))}
+          />
         </div>
+        {saveError && <p role="alert">{t("saveStatus.error")}</p>}
       </article>
     </section>
   );

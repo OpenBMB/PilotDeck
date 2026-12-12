@@ -34,6 +34,7 @@ import {
   setSessionCustomTitle,
   useCustomNamesVersion,
 } from '../../lib/customNames';
+import { useProjectSortOrder } from '../../hooks/useProjectSortOrder';
 import { compareProjectsBySidebarOrder, isGeneralProject } from './appShellSelection';
 import SidebarSectionHeading from './SidebarSectionHeading';
 import { useCronSidebar } from '../cron/CronSidebarContext';
@@ -244,7 +245,8 @@ export default function Sidebar({
   const navigate = useNavigate();
   const desktopOpenDirectory = window.pilotdeckDesktop?.openDirectory;
   const desktopPlatform = window.pilotdeckDesktop?.platform;
-  useCustomNamesVersion();
+  const namesVersion = useCustomNamesVersion();
+  const projectSortOrder = useProjectSortOrder();
   const safeProjects = useMemo(() => (Array.isArray(projects) ? projects : []), [projects]);
 
   const [renamingProject, setRenamingProject] = useState<string | null>(null);
@@ -466,15 +468,18 @@ export default function Sidebar({
   }, [draftSessionProjectName, selectedProject, selectedSession]);
 
   const generalProject =
-    safeProjects.find((project) => project.name === 'general' || project.displayName === 'general') ?? null;
+    safeProjects.find(isGeneralProject) ?? null;
 
   const otherProjects = useMemo(() => {
-    // `general` lives in Conversations, so it is excluded from this list
-    // and from the lastActivity comparison. Remaining projects follow the
-    // projects API `lastActivity` descending (most recently updated first).
-    const remaining = safeProjects.filter((project) => project !== generalProject);
-    return [...remaining].sort(compareProjectsBySidebarOrder);
-  }, [safeProjects, generalProject]);
+    const remaining = safeProjects.filter(project => project !== generalProject);
+    if (projectSortOrder === 'name') {
+      // Resolve custom labels once per project, outside the sort comparator.
+      return remaining.map(project => ({ project, label: projectDisplayName(project) }))
+        .sort((a, b) => a.label.localeCompare(b.label))
+        .map(({ project }) => project);
+    }
+    return remaining.sort(compareProjectsBySidebarOrder);
+  }, [safeProjects, generalProject, projectSortOrder, namesVersion]);
 
   const compactRecentItems = useMemo<CompactRecentItem[]>(() => {
     const items: CompactRecentItem[] = otherProjects.map((project) => ({

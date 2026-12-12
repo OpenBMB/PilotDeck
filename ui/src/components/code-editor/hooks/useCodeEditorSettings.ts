@@ -1,88 +1,65 @@
-import { useCallback, useEffect, useState } from 'react';
-import { useTheme } from '../../../contexts/ThemeContext';
-import {
-  CODE_EDITOR_DEFAULTS,
-  CODE_EDITOR_SETTINGS_CHANGED_EVENT,
-  CODE_EDITOR_STORAGE_KEYS,
-} from '../constants/settings';
+import { useSyncExternalStore } from 'react';
 
-const readBoolean = (storageKey: string, defaultValue: boolean, falseValue = 'false') => {
-  const value = localStorage.getItem(storageKey);
-  if (value === null) {
-    return defaultValue;
-  }
+const keys = {
+  wordWrap: 'codeEditorWordWrap',
+  showMinimap: 'codeEditorShowMinimap',
+  lineNumbers: 'codeEditorLineNumbers',
+  fontSize: 'codeEditorFontSize',
+} as const;
 
-  return value !== falseValue;
-};
+const changed = 'codeEditorSettingsChanged';
+export const editorFontSizes = ['10', '11', '12', '13', '14', '15', '16', '18', '20'];
+const defaults = { wordWrap: false, showMinimap: true, lineNumbers: true, fontSize: '14' };
+type Settings = typeof defaults;
 
-const readWordWrap = () => {
-  return localStorage.getItem(CODE_EDITOR_STORAGE_KEYS.wordWrap) === 'true';
-};
-
-const readFontSize = () => {
-  const stored = localStorage.getItem(CODE_EDITOR_STORAGE_KEYS.fontSize);
-  return Number(stored ?? CODE_EDITOR_DEFAULTS.fontSize);
-};
-
-type ThemeContextValue = { isDarkMode: boolean; toggleDarkMode: () => void };
-
-export const useCodeEditorSettings = () => {
-  // Editor theme mirrors the app theme — one source of truth prevents the editor
-  // from rendering dark after the user switches the app to light mode.
-  const { isDarkMode, toggleDarkMode } = useTheme() as ThemeContextValue;
-
-  const [wordWrap, setWordWrap] = useState(readWordWrap);
-  const [minimapEnabled, setMinimapEnabled] = useState(() => (
-    readBoolean(CODE_EDITOR_STORAGE_KEYS.showMinimap, CODE_EDITOR_DEFAULTS.minimapEnabled)
-  ));
-  const [showLineNumbers, setShowLineNumbers] = useState(() => (
-    readBoolean(CODE_EDITOR_STORAGE_KEYS.lineNumbers, CODE_EDITOR_DEFAULTS.showLineNumbers)
-  ));
-  const [fontSize, setFontSize] = useState(readFontSize);
-
-  // Mirror app theme into the legacy codeEditorTheme key so any remaining
-  // localStorage readers stay in sync.
-  useEffect(() => {
-    localStorage.setItem(CODE_EDITOR_STORAGE_KEYS.theme, isDarkMode ? 'dark' : 'light');
-  }, [isDarkMode]);
-
-  useEffect(() => {
-    localStorage.setItem(CODE_EDITOR_STORAGE_KEYS.wordWrap, String(wordWrap));
-  }, [wordWrap]);
-
-  useEffect(() => {
-    const refreshFromStorage = () => {
-      setWordWrap(readWordWrap());
-      setMinimapEnabled(readBoolean(CODE_EDITOR_STORAGE_KEYS.showMinimap, CODE_EDITOR_DEFAULTS.minimapEnabled));
-      setShowLineNumbers(readBoolean(CODE_EDITOR_STORAGE_KEYS.lineNumbers, CODE_EDITOR_DEFAULTS.showLineNumbers));
-      setFontSize(readFontSize());
-    };
-
-    window.addEventListener('storage', refreshFromStorage);
-    window.addEventListener(CODE_EDITOR_SETTINGS_CHANGED_EVENT, refreshFromStorage);
-
-    return () => {
-      window.removeEventListener('storage', refreshFromStorage);
-      window.removeEventListener(CODE_EDITOR_SETTINGS_CHANGED_EVENT, refreshFromStorage);
-    };
-  }, []);
-
-  const setIsDarkMode = useCallback((next: boolean) => {
-    if (next !== isDarkMode) {
-      toggleDarkMode();
-    }
-  }, [isDarkMode, toggleDarkMode]);
-
-  return {
-    isDarkMode,
-    setIsDarkMode,
-    wordWrap,
-    setWordWrap,
-    minimapEnabled,
-    setMinimapEnabled,
-    showLineNumbers,
-    setShowLineNumbers,
-    fontSize,
-    setFontSize,
+function subscribe(update: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || Object.values(keys).some(key => key === event.key)) update();
   };
-};
+  window.addEventListener('storage', onStorage);
+  window.addEventListener(changed, update);
+  return () => {
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener(changed, update);
+  };
+}
+
+function read(key: keyof Settings) {
+  try {
+    return localStorage.getItem(keys[key]);
+  } catch {
+    return null;
+  }
+}
+
+function useFlag(key: Exclude<keyof Settings, 'fontSize'>) {
+  return useSyncExternalStore(subscribe, () => {
+    const value = read(key);
+    return value === 'true' || (value !== 'false' && defaults[key]);
+  }, () => defaults[key]);
+}
+
+// Both the General page and the lazy editor read the same preferences.
+// Mounting a reader or receiving another window's change must never write.
+export function useCodeEditorSettings() {
+  const fontSize = useSyncExternalStore(subscribe, () => {
+    const value = read('fontSize');
+    return value && editorFontSizes.includes(value) ? value : defaults.fontSize;
+  }, () => defaults.fontSize);
+  return {
+    wordWrap: useFlag('wordWrap'),
+    showMinimap: useFlag('showMinimap'),
+    lineNumbers: useFlag('lineNumbers'),
+    fontSize,
+  };
+}
+
+export function saveCodeEditorSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+  try {
+    localStorage.setItem(keys[key], String(value));
+    window.dispatchEvent(new Event(changed));
+    return true;
+  } catch {
+    return false;
+  }
+}

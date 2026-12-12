@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { ComponentProps, ReactNode } from 'react';
-import { cleanup, fireEvent, render, screen, within, waitFor, type RenderOptions } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within, waitFor, type RenderOptions } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -192,7 +192,7 @@ describe('Sidebar layout', () => {
     expect(props.onSelectTab).toHaveBeenCalledExactlyOnceWith(tab);
   });
 
-  it('lists regular projects by lastActivity descending and excludes general', () => {
+  it('updates regular project order on preference changes and renames while excluding general', () => {
     const older: Project = {
       name: 'Users-wukai-test0806',
       displayName: 'test0806',
@@ -212,10 +212,20 @@ describe('Sidebar layout', () => {
 
     const list = document.querySelector('.project-tree-list') as HTMLElement;
     expect(list).toBeTruthy();
-    const labels = within(list)
+    const labels = () => within(list)
       .getAllByText(/test080[67]/)
       .map((node) => node.textContent?.trim());
-    expect(labels).toEqual(['test0807', 'test0806']);
+    expect(labels()).toEqual(['test0807', 'test0806']);
+    localStorage.setItem('pilotdeck-settings', JSON.stringify({ projectSortOrder: 'name' }));
+    act(() => { window.dispatchEvent(new Event('pilotdeck-settings-changed')); });
+    expect(labels()).toEqual(['test0806', 'test0807']);
+    localStorage.setItem('pilotdeck:customProjectNames', JSON.stringify({ [newer.name]: 'A test0807' }));
+    act(() => { window.dispatchEvent(new Event('customnames:changed')); });
+    expect(labels()).toEqual(['A test0807', 'test0806']);
+    localStorage.removeItem('pilotdeck:customProjectNames');
+    localStorage.removeItem('pilotdeck-settings');
+    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: 'pilotdeck-settings' })); });
+    expect(labels()).toEqual(['test0807', 'test0806']);
     expect(within(list).queryByText('general')).toBeNull();
     expect(within(list).queryByText('General')).toBeNull();
   });

@@ -13,6 +13,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { api } from '../../../utils/api';
 import { useCodeEditorDocument } from '../hooks/useCodeEditorDocument';
+import { useTheme } from '../../../contexts/ThemeContext';
 import { useCodeEditorSettings } from '../hooks/useCodeEditorSettings';
 import { useDomFileSearch } from '../hooks/useDomFileSearch';
 import { useFileSearchShortcut } from '../hooks/useFileSearchShortcut';
@@ -84,11 +85,11 @@ export default function CodeEditor({
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const markdownPreviewRootRef = useRef<HTMLDivElement | null>(null);
 
+  const { isDarkMode } = useTheme();
   const {
-    isDarkMode,
     wordWrap,
-    minimapEnabled,
-    showLineNumbers,
+    showMinimap: minimapEnabled,
+    lineNumbers: showLineNumbers,
     fontSize,
   } = useCodeEditorSettings();
 
@@ -523,7 +524,7 @@ export default function CodeEditor({
               htmlPreviewUrl={htmlPreviewUrl}
               fileName={file.name}
               isDarkMode={isDarkMode}
-              fontSize={fontSize}
+              fontSize={Number(fontSize)}
               showLineNumbers={showLineNumbers}
               extensions={extensions}
               baseFilePath={file.path}
