@@ -34,6 +34,11 @@ class DownloadGate extends Transform {
   }
 }
 
+type DifferentialTimeouts = {
+  blockmapMs?: number;
+  rangeMs?: number;
+};
+
 export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
   private paused = false;
   private downloading = false;
@@ -50,7 +55,7 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
   constructor(
     login: ConstructorParameters<typeof ElectronHttpExecutor>[0],
     private readonly metadataTimeoutMs = 15_000,
-    private readonly differentialTimeoutMs = metadataTimeoutMs,
+    private readonly timeouts: DifferentialTimeouts = {},
   ) {
     super(login);
   }
@@ -89,13 +94,14 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
     // size/deadline policy attached to the operation, not the redirected URL.
     const token = new CancellationToken(args[1].cancellationToken);
     let previousTick = Date.now(), elapsed = 0;
+    const timeoutMs = this.timeouts.blockmapMs ?? this.metadataTimeoutMs;
     this.blockmapDownloads++;
     const timer = setInterval(() => {
       const now = Date.now();
       if (!this.paused) elapsed += now - previousTick;
       previousTick = now;
-      if (elapsed >= this.differentialTimeoutMs) token.cancel();
-    }, Math.min(250, this.differentialTimeoutMs));
+      if (elapsed >= timeoutMs) token.cancel();
+    }, Math.min(250, timeoutMs));
     try {
       const bytes = await super.downloadToBuffer(args[0], { ...args[1], cancellationToken: token });
       // Bound expansion before upstream's synchronous, unbounded gunzip/parse.
@@ -200,7 +206,9 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
     const token = this.downloadToken;
     if (!token) return;
     const blockmap = this.blockmapRequests.has(request);
-    const timeoutMs = blockmap || this.rangeRequests.has(request) ? this.differentialTimeoutMs : this.metadataTimeoutMs;
+    const override = blockmap ? this.timeouts.blockmapMs
+      : this.rangeRequests.has(request) ? this.timeouts.rangeMs : undefined;
+    const timeoutMs = override ?? this.metadataTimeoutMs;
     let lastActivity = Date.now();
     let previousTick = lastActivity, elapsed = 0;
     let response: IncomingMessage | undefined;
@@ -240,8 +248,8 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
   }
 }
 
-export function installUpdateDownloadControl(updater: AppUpdater, differentialTimeoutMs?: number) {
-  const executor = new PausableUpdateHttpExecutor((auth, callback) => updater.emit("login", auth, callback), undefined, differentialTimeoutMs);
+export function installUpdateDownloadControl(updater: AppUpdater, timeouts?: DifferentialTimeouts) {
+  const executor = new PausableUpdateHttpExecutor((auth, callback) => updater.emit("login", auth, callback), undefined, timeouts);
   // electron-updater 6 uses this executor for both feed and payload requests.
   // Its declaration omits the field; keep this version-specific hook here and
   // exercise it with the real updater in the transport integration test.

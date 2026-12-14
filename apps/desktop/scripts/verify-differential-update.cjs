@@ -77,6 +77,11 @@ const timeout = setTimeout(() => { diagnostics?.(); console.error('Differential 
         : scenario === 'corrupt-map' ? Buffer.from('bad map')
         : scenario === 'invalid-map' ? gzipSync(JSON.stringify({ version: '2', files: [{ offset: 0, sizes: [-1], checksums: ['x'] }] }))
           : scenario === 'oversized-map' ? gzipSync(Buffer.alloc(33 * 1024 * 1024)) : old ? oldMap : newMap;
+      if (scenario === 'stalled-range') {
+        // Longer than the injected Range timeout, but a valid blockmap.
+        timer = setTimeout(() => { record.bytes = bytes.length; res.end(bytes); }, 250);
+        return;
+      }
       res.end(bytes); record.bytes = bytes.length; return;
     }
     if (req.url.startsWith('/bad/')) { res.writeHead(503); res.end(); return; }
@@ -127,9 +132,13 @@ const timeout = setTimeout(() => { diagnostics?.(); console.error('Differential 
     const logs = [];
     diagnostics = () => console.error({ scenario: name, platform, records, logs });
     updater.logger = { info: x => logs.push(String(x)), warn: x => logs.push(String(x)), error: x => logs.push(String(x)), debug() {} };
-    const shortDeadline = name.startsWith('stalled') || ['pause-deadline', 'trickle-map', 'redirect-loop-map'].includes(name);
-    const deadline = name === 'redirect-trickle-map' ? redirectedMapDeadline : shortDeadline ? 150 : undefined;
-    const control = installUpdateDownloadControl(updater, deadline);
+    // Keep healthy prerequisites on their normal deadline. A slow blockmap
+    // must not cause a full download before a Range fault is exercised.
+    const control = installUpdateDownloadControl(updater, {
+      blockmapMs: name === 'redirect-trickle-map' ? redirectedMapDeadline
+        : ['stalled-map', 'trickle-map', 'redirect-loop-map'].includes(name) ? 150 : undefined,
+      rangeMs: ['stalled-range', 'pause-deadline'].includes(name) ? 150 : undefined,
+    });
     const cache = path.join(directory, 'cache', 'fixture');
     await fs.mkdir(cache, { recursive: true });
     const oldFile = path.join(cache, platform === 'darwin' ? 'update.zip' : 'installer.exe');
@@ -219,6 +228,9 @@ const timeout = setTimeout(() => { diagnostics?.(); console.error('Differential 
         const transferred = payload.reduce((sum, r) => sum + r.bytes, 0);
         assert.ok(transferred < newBytes.length / 2, 'Differential path did not reduce transfer');
         assert.ok(!logs.some(line => line.includes('fallback to full download')), logs.join('\n'));
+      }
+      if (name === 'stalled-range') {
+        assert.ok(payload.some(r => r.range && r.aborted), 'Expected the stalled Range request to be aborted');
       }
       if (name === 'cached-map') assert.ok(!records.some(r => r.path.includes('2026.1105.0')));
       if (name === 'redirect-trickle-map') assert.ok(records.some(r => r.path.startsWith('/map-content/') && r.aborted));

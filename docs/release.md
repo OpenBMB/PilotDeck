@@ -473,8 +473,10 @@ the shared transport and NSIS scenarios (`--suite=windows`). Windows ARM64
 checks differential reconstruction, cache fallback and publisher rejection
 (`--suite=windows-native`). Both macOS architectures exercise MacUpdater ZIP
 reconstruction, cache recovery and slow redirected blockmaps (`--suite=macos`).
-The short fault deadline applies only to blockmaps and Range requests. The full
-fallback keeps its normal timeout. The fixture counts even aborted attempts to
+Each fault uses a short deadline only for the request under test. The stalled
+Range case waits for a slower, valid blockmap and verifies that the Range request
+actually starts and is aborted. Full fallback keeps its normal timeout.
+The fixture counts even aborted attempts to
 the healthy endpoint and verifies the completed file byte for byte.
 
 The differential check generates blockmaps with
