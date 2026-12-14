@@ -19,6 +19,9 @@ function nativeTargets(file) {
   if (documentation(file) || checksOnly(file)) return [];
   const workflow = /^\.github\/workflows\/desktop-(?:package-)?(linux|macos|windows)\.yml$/.exec(file);
   if (workflow) return [workflow[1]];
+  // These inputs execute against the installed interpreter on every target.
+  if (file === 'src/runtime/pythonRuntime.ts' || file === 'tests/runtime/python-native.spec.ts'
+    || file.startsWith('tests/runtime/fixtures/python-')) return platforms;
   if (file.startsWith('apps/desktop/')) {
     const path = file.slice('apps/desktop/'.length);
     if (/^resources\/(installer\/|installer[^/]*\.nsh$|PilotDeck\.VisualElementsManifest\.xml$)/.test(path)
@@ -59,6 +62,7 @@ export function classifyCiChanges(files) {
     linux: targets.has('linux'),
     macos: targets.has('macos'),
     windows: targets.has('windows'),
+    python_runtime: shared || changed.includes('tests/runtime/python-runtime.spec.ts'),
     checks: shared || changed.includes('tests/app-icons.spec.mjs') || targets.size > 0 || changed.some(checksOnly) || changed.some(file => /^ui\/(server\/services\/(desktop|jsonReleaseProvider)|shared\/(releaseArtifacts|desktopUpdate))/.test(file)),
     checkpoints: shared || changed.some(file => /^(src\/|tests\/|packages\/|scripts\/|ui\/(server\/|shared\/))/.test(file)
       || /^ui\/src\/(components\/(chat-review\/|settings\/view\/computerUse\/)|utils\/workspaceFileMention\.)/.test(file)

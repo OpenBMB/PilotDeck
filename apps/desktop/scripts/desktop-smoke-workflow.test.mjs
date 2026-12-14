@@ -102,6 +102,27 @@ test('checkpoint jobs defer only to selected Web, Checks and native suites', () 
   }
 });
 
+test('Python changes reach their suites without duplicating package or Windows shard work', () => {
+  for (const file of ['src/runtime/pythonRuntime.ts', 'tests/runtime/python-native.spec.ts',
+    'tests/runtime/fixtures/python-workload.py', 'tests/runtime/fixtures/python-mcp.py']) {
+    const values = context([file]);
+    for (const job of [jobs.assets, jobs.linux, jobs.macos, jobs.windows]) assert.ok(enabled(job.if, values), file);
+  }
+  const spec = 'tests/runtime/python-runtime.spec.ts';
+  const values = context([spec]);
+  assert.ok(enabled(regression.if, values));
+  assert.equal(enabled(jobs.assets.if, values), false);
+  const runtime = 'pnpm run test:python:runtime';
+  const mixed = context([spec, 'apps/desktop/resources/entitlements.mac.plist']);
+  for (const platform of os) {
+    assert.ok(runsFor(platform, 1, values).includes(runtime));
+    assert.equal(runsFor(platform, 1, mixed).includes(runtime), platform !== 'macos-latest');
+    assert.equal(runsFor(platform, 1, context(['src/session/store.ts'])).includes(runtime), false);
+    assert.equal(runsFor(platform, 1, context(['package.json'])).includes(runtime), false);
+  }
+  assert.equal(runsFor('windows-latest', 2, values).includes(runtime), false);
+});
+
 test('Python groups partition the local suite and retain native checks for each package', () => {
   const { scripts } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url)));
   const files = name => scripts[name].split(/\s+/).filter(arg => arg.endsWith('.spec.ts'));

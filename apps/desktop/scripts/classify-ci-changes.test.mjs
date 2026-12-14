@@ -13,13 +13,13 @@ test('ordinary UI, gateway and documentation changes keep fast regressions', () 
 
 test('chat UI keeps full Web and browser regression without unrelated native or image builds', () => {
   assert.deepEqual(classifyCiChanges(['ui/src/components/chat/hooks/useScrollFollow.ts', 'ui/e2e/chat-media-scroll.spec.mjs']),
-    { packaging: false, linux: false, macos: false, windows: false, checks: false, checkpoints: false, web: true, browser: true, docker: false });
+    { packaging: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: false, web: true, browser: true, docker: false });
 });
 
 test('maintained documentation and OBS-only changes do not select application builds', () => {
   for (const files of [['docs/testing.md', 'README_CN.md', 'ui/README.md'], ['.github/scripts/release_to_obs.py', '.github/workflows/obs-release-retention.yml', '.github/workflows/release-to-obs.yml']]) {
     // The OBS workflow owns its credential-free tests; it does not need Web or native builds.
-    assert.deepEqual(classifyCiChanges(files), { packaging: false, linux: false, macos: false, windows: false, checks: false, checkpoints: false, web: false, browser: false, docker: false });
+    assert.deepEqual(classifyCiChanges(files), { packaging: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: false, web: false, browser: false, docker: false });
   }
 });
 
@@ -79,7 +79,7 @@ test('CLI uses the PR merge-base and retains the removed side of a rename', () =
     const result = execFileSync(process.execPath, [fileURLToPath(new URL('./classify-ci-changes.mjs', import.meta.url)), base, git('rev-parse', 'HEAD')],
       { cwd: directory, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8' });
     const selected = JSON.parse(result);
-    assert.deepEqual(selected, { packaging: false, linux: false, macos: false, windows: false, checks: false, checkpoints: true, web: true, browser: false, docker: true });
+    assert.deepEqual(selected, { packaging: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: true, web: true, browser: false, docker: true });
     for (const [key, value] of Object.entries(selected)) assert.ok(readFileSync(output, 'utf8').includes(`${key}=${value}\n`));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });

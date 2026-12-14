@@ -48,6 +48,11 @@ job-level conditions retain existing check names for unrelated changes.
 | Maintained documentation | Routing checks; runtime skills/resources Markdown still selects builds |
 | OBS scripts/workflows | Credential-free OBS tests; no live OBS access from PRs |
 
+Changes to the Python runtime manager, native Python test or its workload
+fixtures select all native packages. Changes to the simulated runtime test
+alone use the three checkpoint hosts without building installers. If a package
+job already covers a host, that host skips the extra runtime step.
+
 The classifier combines targets across all changed files. For example, changes
 to NSIS and macOS entitlements select both Windows and macOS. Unknown desktop
 inputs keep the full matrix. Changes to the classifier itself exercise every

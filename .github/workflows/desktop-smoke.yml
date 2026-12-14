@@ -44,6 +44,7 @@ jobs:
       windows: ${{ steps.paths.outputs.windows }}
       checks: ${{ steps.paths.outputs.checks }}
       checkpoints: ${{ steps.paths.outputs.checkpoints }}
+      python_runtime: ${{ steps.paths.outputs.python_runtime }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -96,6 +97,13 @@ jobs:
       - name: Test MCP transport, observations and managed computer use
         if: matrix.shard == 1
         run: pnpm run test:mcp
+      - name: Test Python runtime changes on hosts without a package build
+        if: >-
+          matrix.shard == 1 && needs.changes.outputs.python_runtime == 'true' &&
+          ((runner.os == 'Linux' && needs.changes.outputs.linux != 'true') ||
+          (runner.os == 'macOS' && needs.changes.outputs.macos != 'true') ||
+          (runner.os == 'Windows' && needs.changes.outputs.windows != 'true'))
+        run: pnpm run test:python:runtime
       - name: Verify macOS node-pty postinstall permissions
         if: runner.os == 'macOS'
         run: node --test tests/scripts/node-pty-install.test.mjs
