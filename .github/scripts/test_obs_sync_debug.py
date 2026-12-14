@@ -143,7 +143,7 @@ class DiagnosticTests(unittest.TestCase):
             self.assertAlmostEqual(aws.deadline - before, expected, delta=1)
 
     def test_actual_child_timeout_and_heartbeat(self):
-        aws = debug.AWS(auth(), heartbeat=.02, object_seconds=.08, attempt_seconds=.08)
+        aws = debug.AWS(auth(), heartbeat=.02, object_seconds=.08)
         real_popen = subprocess.Popen
         def start(*args, **kwargs):
             return real_popen([sys.executable, "-c", "import time; time.sleep(10)"], **kwargs)
@@ -153,45 +153,91 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(aws.processes, set())
         self.assertIn("heartbeat", self.output._new_target.getvalue())
 
-    def test_network_timeout_retries_within_operation_budget(self):
-        aws = debug.AWS(auth(), heartbeat=.01, object_seconds=.2, attempt_seconds=.03,
-                        max_attempts=3, retry_backoff_seconds=.001)
-        calls = []
+    def test_readback_retries_transient_failures_with_backoff(self):
+        aws = debug.AWS(auth())
+        failures = iter(("timeout", "client-or-network", None))
 
-        def attempt(*args, **kwargs):
-            calls.append(len(calls) + 1)
-            if len(calls) < 3:
-                raise debug.OperationFailure("upload", "timeout")
-            return b"ok"
+        def attempt(stage, args, **kwargs):
+            category = next(failures)
+            if category:
+                raise debug.OperationFailure(stage, category)
+            Path(args[3]).write_bytes(self.files["app.exe"])
 
-        with patch.object(aws, "_run_attempt", side_effect=attempt):
-            self.assertEqual(aws.run("upload", []), b"ok")
-        self.assertEqual(calls, [1, 2, 3])
-        self.assertIn("retry", self.output._new_target.getvalue())
+        with patch.object(aws, "_run_attempt", side_effect=attempt) as run, \
+                patch.object(aws.stopped, "wait", return_value=False) as wait:
+            debug.verify_one(aws, "app.exe", self.hashes["app.exe"], len(self.files["app.exe"]))
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [5, 10])
 
     def test_service_failure_is_not_retried(self):
-        aws = debug.AWS(auth(), object_seconds=.2, attempt_seconds=.03, max_attempts=3)
+        aws = debug.AWS(auth())
         with patch.object(aws, "_run_attempt",
-                          side_effect=debug.OperationFailure("upload", "service", "AccessDenied")) as run:
+                          side_effect=debug.OperationFailure("readback", "service", "AccessDenied")) as run:
             with self.assertRaisesRegex(debug.OperationFailure, "AccessDenied"):
-                aws.run("upload", [])
+                aws.run("readback", [], retry=True)
         run.assert_called_once()
 
     def test_retry_rewinds_upload_stream(self):
-        aws = debug.AWS(auth(), object_seconds=.2, attempt_seconds=.03,
-                        max_attempts=2, retry_backoff_seconds=.001)
+        aws = debug.AWS(auth(), retry_backoff_seconds=0)
         stream = io.BytesIO(b"payload")
-        positions = []
+        reads = []
 
-        def attempt(*args, **kwargs):
-            positions.append(kwargs["stdin"].tell())
-            if len(positions) == 1:
-                raise debug.OperationFailure("upload", "timeout")
+        def attempt(stage, args, *, stdin, **kwargs):
+            if not reads:
+                reads.append(stdin.read(3))
+                raise debug.OperationFailure(stage, "timeout")
+            reads.append(stdin.read())
             return b"ok"
 
         with patch.object(aws, "_run_attempt", side_effect=attempt):
-            self.assertEqual(aws.run("upload", [], stdin=stream), b"ok")
-        self.assertEqual(positions, [0, 0])
+            self.assertEqual(aws.run("publish-debug-latest", [], stdin=stream, retry=True), b"ok")
+        self.assertEqual(reads, [b"pay", b"payload"])
+
+    def test_directory_sync_uses_remaining_budget_instead_of_single_object_timeout(self):
+        aws = debug.AWS(auth(), attempt_seconds=5)
+        aws.deadline = time.monotonic() + 60
+        with patch.object(aws, "_run_attempt", side_effect=debug.OperationFailure("upload", "service")) as run:
+            with self.assertRaisesRegex(debug.OperationFailure, "service"):
+                debug.sync_release(aws, "PilotDeck/_debug/v1/1/", self.directory, self.release, self.hashes)
+        self.assertEqual(run.call_args.args[1][:2], ["s3", "sync"])
+        self.assertEqual(run.call_args.kwargs["end"], aws.deadline)
+
+    def test_no_retry_after_backoff_exhausts_budget(self):
+        aws = debug.AWS(auth(), object_seconds=2)
+        clock = [time.monotonic()]
+
+        def wait(seconds):
+            self.assertEqual(seconds, 2)
+            clock[0] += seconds
+            return False
+
+        with patch.object(debug.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(aws.stopped, "wait", side_effect=wait), \
+                patch.object(aws, "_run_attempt", side_effect=debug.OperationFailure("readback", "timeout")) as run:
+            with self.assertRaisesRegex(debug.OperationFailure, "deadline"):
+                aws.run("readback", [], retry=True)
+        run.assert_called_once()
+
+    def test_cancel_interrupts_retry_backoff(self):
+        aws = debug.AWS(auth(), retry_backoff_seconds=10)
+        waiting = threading.Event()
+        wait = aws.stopped.wait
+
+        def backoff(seconds):
+            waiting.set()
+            return wait(seconds)
+
+        with patch.object(aws.stopped, "wait", side_effect=backoff), \
+                patch.object(aws, "_run_attempt", side_effect=debug.OperationFailure("readback", "timeout")) as run, \
+                concurrent.futures.ThreadPoolExecutor() as pool:
+            future = pool.submit(aws.run, "readback", [], retry=True)
+            try:
+                self.assertTrue(waiting.wait(2))
+            finally:
+                aws.stop()
+            with self.assertRaisesRegex(debug.OperationFailure, "cancelled"):
+                future.result(timeout=2)
+        run.assert_called_once()
 
     def test_global_deadline_starts_no_child(self):
         aws = debug.AWS(auth())

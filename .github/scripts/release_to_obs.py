@@ -48,7 +48,8 @@ def verify_production_assets(directory):
 
 
 def release_objects(aws, prefix, sizes, stage):
-    raw = aws.run(stage, s3("s3api", "list-objects-v2", "--bucket", BUCKET, "--prefix", prefix, "--output", "json"))
+    raw = aws.run(stage, s3("s3api", "list-objects-v2", "--bucket", BUCKET, "--prefix", prefix, "--output", "json"),
+                  retry=True)
     names = set()
     for item in json.loads(raw).get("Contents", []):
         name = item["Key"].removeprefix(prefix)
@@ -95,7 +96,8 @@ def publish(aws, release, directory, hashes):
     # Save the old public pointer before any writes, so acceptance can restore it.
     with tempfile.TemporaryDirectory() as temporary:
         previous = Path(temporary) / "latest.json"
-        aws.run("backup-latest", s3("s3", "cp", f"s3://{BUCKET}/{LATEST}", str(previous), "--only-show-errors"))
+        aws.run("backup-latest", s3("s3", "cp", f"s3://{BUCKET}/{LATEST}", str(previous), "--only-show-errors"),
+                retry=True)
         old_manifest = json.loads(previous.read_bytes())
         release_prefix({"tag_name": old_manifest["tag"], "assets": old_manifest["assets"]})
         Path("previous-latest.json").write_bytes(previous.read_bytes())

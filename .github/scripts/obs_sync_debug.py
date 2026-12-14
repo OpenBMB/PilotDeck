@@ -111,7 +111,7 @@ class AWS:
                  attempt_seconds=300, max_attempts=3, retry_backoff_seconds=5):
         if minutes not in (15, 45, 50) or not 1 <= workers <= 4:
             raise RuntimeError("Unsupported diagnostic budget or concurrency")
-        if (attempt_seconds <= 0 or object_seconds < attempt_seconds or max_attempts < 1
+        if (attempt_seconds <= 0 or object_seconds <= 0 or max_attempts < 1
                 or retry_backoff_seconds < 0):
             raise RuntimeError("Invalid OBS operation retry settings")
         self.deadline = time.monotonic() + min(minutes * 60, 50 * 60, credential_lifetime(auth) - 120)
@@ -145,6 +145,8 @@ class AWS:
             with self.lock:
                 if self.stopped.is_set():
                     raise OperationFailure(stage, "cancelled")
+                if time.monotonic() >= end:
+                    raise OperationFailure(stage, "deadline")
                 process = subprocess.Popen(["aws", *args], env=self.env, stdout=output or captured,
                                            stderr=errors, stdin=stdin or subprocess.DEVNULL)
                 self.processes.add(process)
@@ -183,35 +185,39 @@ class AWS:
                 with self.lock:
                     self.processes.discard(process)
 
-    def run(self, stage, args, *, output=None, stdin=None, file="", size=0, limit=None):
-        started = time.monotonic()
-        operation_end = min(self.deadline, started + (limit or self.object_seconds))
-        if self.stopped.is_set() or started >= operation_end:
-            raise OperationFailure(stage, "deadline")
-        last_failure = None
-        for attempt in range(1, self.max_attempts + 1):
+    def run(self, stage, args, *, output=None, stdin=None, file="", size=0, limit=None, retry=False):
+        # Production uploads must reconcile the remote object before replay.
+        # Only callers that can safely repeat the command opt in to retries.
+        attempts = self.max_attempts if retry else 1
+        # Directory sync supplies its own budget for the entire batch.
+        budget = self.object_seconds if limit is None else limit
+        operation_end = min(self.deadline, time.monotonic() + budget)
+        attempt = 1
+        while True:
             if self.stopped.is_set():
                 raise OperationFailure(stage, "cancelled")
-            attempt_end = min(operation_end, time.monotonic() + self.attempt_seconds)
+            now = time.monotonic()
+            if now >= operation_end:
+                raise OperationFailure(stage, "deadline")
+            end = min(operation_end, now + self.attempt_seconds) if limit is None else operation_end
+            if stdin is not None and stdin.seekable():
+                stdin.seek(0)
             try:
-                if stdin is not None and stdin.seekable():
-                    stdin.seek(0)
                 return self._run_attempt(stage, args, output=output, stdin=stdin, file=file,
-                                         size=size, end=attempt_end)
+                                         size=size, end=end)
             except OperationFailure as failure:
                 if self.stopped.is_set():
                     raise OperationFailure(stage, "cancelled") from failure
-                last_failure = failure
-                retryable = failure.category in ("timeout", "client-or-network")
-                if not retryable or attempt == self.max_attempts or time.monotonic() >= operation_end:
+                remaining = operation_end - time.monotonic()
+                if (failure.category not in ("timeout", "client-or-network")
+                        or attempt >= attempts or remaining <= 0):
                     raise
-                delay = min(self.retry_backoff_seconds * attempt,
-                            max(0, operation_end - time.monotonic()))
-                log(stage + "-retry", file=file, attempt=attempt + 1,
+                delay = min(self.retry_backoff_seconds * attempt, remaining)
+                attempt += 1
+                log(stage + "-retry", file=file, attempt=attempt,
                     reason=failure.category, delay_seconds=round(delay, 2))
-                if delay:
-                    time.sleep(delay)
-        raise last_failure
+                if self.stopped.wait(delay):
+                    raise OperationFailure(stage, "cancelled") from failure
 
 
 def s3(*args):
@@ -234,7 +240,7 @@ def verify_one(aws, key, expected, size):
     with tempfile.TemporaryDirectory() as temporary:
         path = Path(temporary) / "object"
         aws.run("readback", s3("s3", "cp", f"s3://{BUCKET}/{key}", str(path), "--only-show-errors"),
-                file=key.rsplit("/", 1)[-1], size=size)
+                file=key.rsplit("/", 1)[-1], size=size, retry=True)
         if path.stat().st_size != size:
             raise RuntimeError("OBS readback size mismatch: " + key.rsplit("/", 1)[-1])
         with path.open("rb") as stream:
@@ -273,7 +279,8 @@ def permission_smoke(aws, prefix, directory):
     smoke = directory / "permission-probe.txt"
     smoke.write_bytes(b"pilotdeck isolated debug permission probe\n")
     key = prefix + "_smoke/permission-probe.txt"
-    aws.run("smoke-upload", s3("s3", "cp", str(smoke), f"s3://{BUCKET}/{key}", "--only-show-errors"))
+    aws.run("smoke-upload", s3("s3", "cp", str(smoke), f"s3://{BUCKET}/{key}", "--only-show-errors"),
+            retry=True)
     with smoke.open("rb") as stream:
         expected = digest(stream)
     verify_one(aws, key, expected, smoke.stat().st_size)
@@ -283,8 +290,9 @@ def sync_release(aws, prefix, directory, release, hashes):
     require_debug_prefix(prefix)
     sizes = {a["name"]: a["size"] for a in release["assets"]}
     aws.run("upload", s3("s3", "sync", str(directory) + "/", f"s3://{BUCKET}/{prefix}", "--only-show-errors"),
-            size=sum(sizes.values()), limit=max(.001, aws.deadline - time.monotonic()))
-    raw = aws.run("list", s3("s3api", "list-objects-v2", "--bucket", BUCKET, "--prefix", prefix, "--output", "json"))
+            size=sum(sizes.values()), limit=aws.deadline - time.monotonic(), retry=True)
+    raw = aws.run("list", s3("s3api", "list-objects-v2", "--bucket", BUCKET, "--prefix", prefix, "--output", "json"),
+                  retry=True)
     objects = json.loads(raw).get("Contents", [])
     actual = {o["Key"][len(prefix):]: o["Size"] for o in objects
               if o["Key"] != prefix + "latest.json" and not o["Key"].startswith(prefix + "_smoke/")}
@@ -298,7 +306,8 @@ def sync_release(aws, prefix, directory, release, hashes):
         stream.write(manifest)
         stream.seek(0)
         aws.run("publish-debug-latest", s3("s3", "cp", "-", f"s3://{BUCKET}/{prefix}latest.json",
-                "--only-show-errors", "--content-type", "application/json", "--cache-control", "no-store"), stdin=stream)
+                "--only-show-errors", "--content-type", "application/json", "--cache-control", "no-store"),
+                stdin=stream, retry=True)
     verify_one(aws, prefix + "latest.json", hashlib.sha256(manifest).hexdigest(), len(manifest))
 
 
