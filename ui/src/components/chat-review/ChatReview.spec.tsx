@@ -1,5 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import { createTestI18n } from '../../i18n/testInstance';
 import type { Project, ProjectSession } from '../../types/app';
 import { ChatReviewProvider, REVIEW_RESTORED_EVENT, useChatReview, type ReviewOpenRequest } from './ChatReviewContext';
 import TurnChangesCard from './TurnChangesCard';
@@ -7,7 +9,7 @@ import ChatReviewSidePanel from './ChatReviewSidePanel';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('../../utils/api', () => ({ authenticatedFetch: mocks.fetch }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const zh = await createTestI18n('zh-CN');
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const changes = ['ready.txt', 'conflict.txt'].map(path => ({ path, operation: 'updated', source: 'file_tool', added: 1, removed: 1, restorable: true, binary: false }));
@@ -32,7 +34,7 @@ function setup(reviewChanges = changes, restorePlan = plan, operations: unknown[
     <textarea aria-label="聊天草稿" /><TurnChangesCard turnId="turn" />
     <ChatReviewSidePanel width={width} minWidth={300} maxWidth={800} isMobile={false} onResizeStart={() => {}} onResizeBy={() => {}} />
   </ChatReviewProvider>;
-  const view = render(content(openRequest));
+  const view = render(content(openRequest), { wrapper: ({ children }) => <I18nextProvider i18n={zh}>{children}</I18nextProvider> });
   return { openFromMenu: (request: ReviewOpenRequest) => view.rerender(content(request)) };
 }
 
@@ -91,7 +93,7 @@ it('interleaves all history events by time across dates and keeps each action bo
   await screen.findByRole('dialog');
   const [, preview] = mocks.fetch.mock.calls.find(([, options]) => options?.body && JSON.parse(options.body).action === 'preview')!;
   expect(JSON.parse(preview.body)).toMatchObject({ checkpointId: 'older-turn', scope: 'turn' });
-  fireEvent.click(within(screen.getByRole('dialog')).getByLabelText('confirmDialog.close'));
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭' }));
   fireEvent.click(within(events[0]).getByText('撤销此次操作'));
   await screen.findByRole('dialog');
   const [, undo] = mocks.fetch.mock.calls.find(([, options]) => options?.body && JSON.parse(options.body).action === 'undo')!;

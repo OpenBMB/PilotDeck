@@ -815,6 +815,30 @@
   "common": {
     "remove": "Remove"
   },
+  "turnChanges": {
+    "title": "Files this turn",
+    "processing": "Processing files",
+    "added": "Added",
+    "deleted": "Deleted",
+    "modified": "Modified",
+    "viewHistory": "View historical changes",
+    "preview": "Preview current file",
+    "download": "Download current file",
+    "undoRestore": "Undo this restore",
+    "undo": "Undo",
+    "viewChanges": "View changes",
+    "collapse": "Collapse file list",
+    "conversationRestored": "Conversation restored · Files unchanged",
+    "filesRestored": "Changes undone · Showing the original changes from this turn",
+    "unprotected": "Some files cannot be safely restored and will keep their current contents",
+    "incomplete": "This turn did not finish. Available file changes were recorded.",
+    "actions": "File actions for {{name}}",
+    "count": "Files this turn · {{count}}",
+    "changed_one": "{{count}} file changed",
+    "changed_other": "{{count}} files changed",
+    "expand_one": "Show {{count}} more file",
+    "expand_other": "Show {{count}} more files"
+  },
   "fileArtifacts": {
     "updatedSinceMessage": "This file has changed since this message. Open the current version?",
     "browseTitle": "Browse",
