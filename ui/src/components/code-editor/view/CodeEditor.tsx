@@ -405,6 +405,11 @@ export default function CodeEditor({
         projectName={projectName}
         isSidebar={isSidebar}
         isFullscreen={isFullscreen}
+        // Forward the file tab bar and dirty state so office documents keep
+        // the editor tab strip, the tab modified-dot, and the tab-close
+        // unsaved-changes guard (EditorSidebar passes both to every editor).
+        headerPrefix={headerPrefix}
+        onDirtyChange={onDirtyChange}
         onClose={onClose}
         onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
       />

@@ -1,5 +1,5 @@
 import { Download, Maximize2, Save, X } from 'lucide-react';
-import { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { CodeEditorFile } from '../code-editor/types/types';
 import { getOfficeFormat } from './types';
@@ -21,6 +21,10 @@ type DocumentViewerProps = {
   projectName?: string;
   isSidebar: boolean;
   isFullscreen: boolean;
+  /** The editor file tab bar (EditorSidebar passes it as headerPrefix). */
+  headerPrefix?: ReactNode | null;
+  /** Reports this document's dirty state to the editor tab system. */
+  onDirtyChange?: (dirty: boolean) => void;
   onClose: () => void;
   onToggleFullscreen: () => void;
 };
@@ -51,6 +55,8 @@ export default function DocumentViewer({
   projectName,
   isSidebar,
   isFullscreen,
+  headerPrefix,
+  onDirtyChange,
   onClose,
   onToggleFullscreen,
 }: DocumentViewerProps) {
@@ -92,6 +98,14 @@ export default function DocumentViewer({
   useEffect(() => {
     setDirty(false);
   }, [file.path, version]);
+
+  // Mirror dirty state into the editor tab system (tab modified-dot and the
+  // tab-close unsaved-changes guard); clear it on unmount so a remounted or
+  // replaced file never leaves a stale dot on its tab.
+  useEffect(() => {
+    onDirtyChange?.(dirty);
+    return () => onDirtyChange?.(false);
+  }, [dirty, onDirtyChange]);
 
   const handleSave = useCallback(async () => {
     await editorRef.current?.save();
@@ -300,9 +314,22 @@ export default function DocumentViewer({
     </>
   );
 
+  // The editor file tab strip (EditorSidebar's headerPrefix), rendered above
+  // the document header exactly like CodeEditorBinaryFile does, so office
+  // documents keep tab switching, the modified-dot, and the close guard.
+  const tabBarStrip = headerPrefix ? (
+    <div
+      className="shrink-0 border-b border-neutral-200 dark:border-neutral-800"
+      data-testid="editor-tab-bar-host"
+    >
+      {headerPrefix}
+    </div>
+  ) : null;
+
   if (isSidebar) {
     return (
       <div className="relative flex h-full w-full flex-col bg-white dark:bg-neutral-950">
+        {tabBarStrip}
         {header}
         {saveErrorBanner}
         <div className="flex-1 overflow-hidden">{body}</div>
@@ -318,6 +345,7 @@ export default function DocumentViewer({
   return (
     <div className="fixed inset-0 z-[9999] md:flex md:items-center md:justify-center md:bg-black/40 md:p-4 md:backdrop-blur-sm">
       <div className={`relative ${innerClassName}`}>
+        {tabBarStrip}
         {header}
         {saveErrorBanner}
         <div className="flex-1 overflow-hidden">{body}</div>
