@@ -187,25 +187,31 @@ class ProductionTests(unittest.TestCase):
                 self.assertEqual(aws.calls.count("readback"), len(aws.existing) + len(files) + 1)
                 self.assertIn("publish-latest", aws.calls)
 
+    def upload_runner(self):
+        # Keep the runner's retry policy in the test. Only fake the CLI attempt.
+        return AWS({"expiration": (datetime.now(timezone.utc) + timedelta(minutes=60)).isoformat(),
+                    "access_key_id": "test", "secret_access_key": "test", "security_token": "test"},
+                   minutes=50, retry_backoff_seconds=0)
+
     def test_upload_timeout_rechecks_remote_before_retrying(self):
         for result, attempts in ((None, 2), (b"installer", 1), (b"corrupted", 1), (b"short", 1)):
             with self.subTest(result=result):
                 aws = FakeAWS(self.files)
-                call = aws.run
+                runner = self.upload_runner()
                 def run(stage, args, **kwargs):
-                    response = call(stage, args, **kwargs)
+                    response = aws.run(stage, args, **kwargs)
                     if stage == "upload" and len(aws.uploads) == 1:
                         if result is not None:
                             aws.existing["installer.exe"] = result
                         raise OperationFailure(stage, "timeout")
                     return response
-                with patch.object(aws, "run", side_effect=run):
+                with patch.object(runner, "_run_attempt", side_effect=run):
                     if result in (None, b"installer"):
-                        production.publish(aws, self.release, Path("assets"), self.hashes)
+                        production.publish(runner, self.release, Path("assets"), self.hashes)
                         self.assertIn("publish-latest", aws.calls)
                     else:
                         with self.assertRaisesRegex(RuntimeError, "differs|mismatch"):
-                            production.publish(aws, self.release, Path("assets"), self.hashes)
+                            production.publish(runner, self.release, Path("assets"), self.hashes)
                         self.assertNotIn("publish-latest", aws.calls)
                 self.assertEqual(len(aws.uploads), attempts)
                 self.assertEqual(aws.calls.count("list-existing"), 2)
@@ -216,14 +222,14 @@ class ProductionTests(unittest.TestCase):
                                          ("cancelled", "Unknown", 1), ("deadline", "Unknown", 1)):
             with self.subTest(category=category, code=code):
                 aws = FakeAWS(self.files)
-                call = aws.run
+                runner = self.upload_runner()
                 def run(stage, args, **kwargs):
-                    response = call(stage, args, **kwargs)
+                    response = aws.run(stage, args, **kwargs)
                     if stage == "upload":
                         raise OperationFailure(stage, category, code)
                     return response
-                with patch.object(aws, "run", side_effect=run), self.assertRaises(OperationFailure):
-                    production.publish(aws, self.release, Path("assets"), self.hashes)
+                with patch.object(runner, "_run_attempt", side_effect=run), self.assertRaises(OperationFailure):
+                    production.publish(runner, self.release, Path("assets"), self.hashes)
                 self.assertEqual(len(aws.uploads), attempts)
                 self.assertEqual(aws.calls.count("list-existing"), attempts)
                 self.assertNotIn("publish-latest", aws.calls)
