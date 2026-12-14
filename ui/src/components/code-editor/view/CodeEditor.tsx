@@ -32,6 +32,8 @@ import CodeEditorLoadError from './subcomponents/CodeEditorLoadError';
 import CodeEditorLoadingState from './subcomponents/CodeEditorLoadingState';
 import CodeEditorSurface from './subcomponents/CodeEditorSurface';
 import FloatingFileSearchControls from './subcomponents/FloatingFileSearchControls';
+import { isBuiltinOfficeFile } from '../utils/binaryFile';
+import DocumentViewer from '../../document-viewer/DocumentViewer';
 
 type CodeEditorProps = {
   file: CodeEditorFile;
@@ -389,6 +391,22 @@ export default function CodeEditor({
           retry: t('loadError.retry'),
           close: t('actions.close'),
         }}
+      />
+    );
+  }
+
+  if (isBuiltinOfficeFile(file.name)) {
+    return (
+      <DocumentViewer
+        // Key by file path so switching files remounts a clean editor
+        // (viewers hold their own dirty/undo state).
+        key={file.path}
+        file={file}
+        projectName={projectName}
+        isSidebar={isSidebar}
+        isFullscreen={isFullscreen}
+        onClose={onClose}
+        onToggleFullscreen={() => setIsFullscreen((previous) => !previous)}
       />
     );
   }

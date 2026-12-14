@@ -1,0 +1,39 @@
+{
+  "header": {
+    "save": "保存",
+    "download": "下载",
+    "close": "关闭",
+    "fullscreen": "全屏",
+    "exitFullscreen": "退出全屏"
+  },
+  "loading": "正在加载 {{fileName}}…",
+  "loadError": {
+    "title": "无法打开文档",
+    "retry": "重试"
+  },
+  "unsupported": {
+    "title": "不支持的格式",
+    "message": "此文件无法作为 Office 文档预览。"
+  },
+  "viewer": {
+    "loading": "正在渲染文档…",
+    "error": "无法渲染该文档。"
+  },
+  "dirty": "有未保存的更改",
+  "saved": "已保存",
+  "saveError": {
+    "generic": "无法保存该文档。"
+  },
+  "conflict": {
+    "title": "文档已在其他位置更改",
+    "message": "此文件自您打开后已被修改。重新加载将放弃您未保存的更改；覆盖则会用您的版本替换磁盘上的文件。",
+    "reload": "重新加载文件",
+    "overwrite": "仍然覆盖"
+  },
+  "unsaved": {
+    "title": "放弃未保存的更改？",
+    "message": "此文档有未保存的更改。现在关闭将丢失它们。",
+    "stay": "继续编辑",
+    "discard": "放弃并关闭"
+  }
+}

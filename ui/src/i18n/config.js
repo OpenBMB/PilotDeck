@@ -29,6 +29,7 @@ import enRouting from './locales/en/routing.json';
 import enOnboarding from './locales/en/onboarding.json';
 // eslint-disable-next-line import-x/order
 import enTasks from './locales/en/tasks.json';
+import enDocuments from './locales/en/documents.json';
 
 import zhCommon from './locales/zh-CN/common.json';
 import zhSettings from './locales/zh-CN/settings.json';
@@ -40,6 +41,7 @@ import zhRouting from './locales/zh-CN/routing.json';
 import zhOnboarding from './locales/zh-CN/onboarding.json';
 // eslint-disable-next-line import-x/order
 import zhCodeEditor from './locales/zh-CN/codeEditor.json';
+import zhDocuments from './locales/zh-CN/documents.json';
 
 import { languages } from './languages.js';
 
@@ -73,6 +75,7 @@ i18n
         alwaysOn: enAlwaysOn,
         routing: enRouting,
         onboarding: enOnboarding,
+        documents: enDocuments,
       },
       'zh-CN': {
         common: zhCommon,
@@ -84,6 +87,7 @@ i18n
         alwaysOn: zhAlwaysOn,
         routing: zhRouting,
         onboarding: zhOnboarding,
+        documents: zhDocuments,
       },
     },
 
@@ -91,7 +95,7 @@ i18n
     fallbackLng: 'en',
     debug: import.meta.env.DEV,
 
-    ns: ['common', 'settings', 'auth', 'sidebar', 'chat', 'codeEditor', 'tasks', 'alwaysOn', 'routing', 'onboarding'],
+    ns: ['common', 'settings', 'auth', 'sidebar', 'chat', 'codeEditor', 'tasks', 'alwaysOn', 'routing', 'onboarding', 'documents'],
     defaultNS: 'common',
     keySeparator: '.',
     nsSeparator: ':',

@@ -42,7 +42,7 @@ RUN cd src/context/memory/edgeclaw-memory-core && npm run build
 RUN npm run build
 
 # Build UI frontend (Vite → ui/dist/)
-RUN cd ui && npm run build
+RUN cd ui && NODE_OPTIONS=--max-old-space-size=8192 npm run build
 
 
 # ── Stage 2: Runtime ─────────────────────────────────────────────────

@@ -309,6 +309,18 @@ export const api = {
   },
   readFileBlob: (projectName, filePath) =>
     authenticatedFetch(api.fileContentUrl(projectName, filePath), { suppressServerErrorToast: true }),
+  // OOXML document lane: persist viewer-serialized bytes with a concurrent-edit guard.
+  // baseSha256 is required (passed via the query for raw binary bodies); the server
+  // returns 412 when the file on disk drifted since it was loaded.
+  writeDocument: (projectName, filePath, bytes, baseSha256) =>
+    authenticatedFetch(
+      `/api/projects/${encodeURIComponent(projectName)}/documents/write?path=${encodeURIComponent(filePath)}&baseSha256=${encodeURIComponent(baseSha256 ?? '')}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: bytes,
+      },
+    ),
   fileMetadata: (projectName, filePath, { signal } = {}) =>
     authenticatedFetch(api.fileContentUrl(projectName, filePath), { method: 'HEAD', cache: 'no-store', signal, suppressServerErrorToast: true }),
   fileContentSha256: (projectName, filePath) => {
