@@ -67,9 +67,11 @@ External programs such as LibreOffice and Poppler remain separate dependencies.
 
 Run `pnpm run test:python` after preparing a native payload. Override
 `PILOTDECK_PYTHON_TEST_ROOT` to test an installed/copied payload; native checks are
-skipped only when no bundle is available in an ordinary source checkout. Desktop CI
-sets that path to the actual packaged payload on all six targets and additionally
-checks DEB and RPM installations. Tests cover offline documents/data/plots, writable
+skipped only when no bundle is available in an ordinary source checkout. CI runs `test:python:contracts`
+once in Web Regression or the shared Desktop renderer job. Each selected OS runs
+`test:python:runtime` once, including ARM64-only Linux builds. Every package runs
+`test:python:native` with an explicit payload path, covering both architectures
+on macOS, Windows, Linux DEB and Linux RPM. Tests cover offline documents/data/plots, writable
 package isolation, real shell and MCP execution, model context, and preference changes
 during a live Gateway turn. UI checks live beside the Advanced settings component.
 
@@ -99,9 +101,12 @@ Daily Release, Desktop Build and the packaging jobs in Desktop PR checks use
 `desktop-assets.yml`. The renderer and both Linux workspace workers build in
 parallel once per run. Each native job downloads the renderer for its exact
 commit and desktop version, checks its Vite manifest and builds the Gateway,
-computer use driver and native dependencies on the target host. Standalone
-platform dispatches still build their own renderer and workers. The macOS
-update feed and blockmap use the ZIP. The DMG remains the full installer.
+computer use driver and native dependencies on the target host.
+The standalone `desktop-linux.yml`, `desktop-macos.yml` and `desktop-windows.yml`
+dispatches prepare the same assets before calling their respective
+`desktop-package-*.yml` workflows. Only the caller prepares assets. A missing
+artifact fails packaging. The macOS update feed and blockmap use the ZIP.
+The DMG remains the full installer.
 
 If the first Daily Release attempt fails only during builds,
 `.github/workflows/release-retry.yml` requests one automatic retry of the failed
@@ -459,11 +464,22 @@ pnpm --filter pilotdeck-desktop exec electron scripts/verify-differential-update
 node apps/desktop/scripts/verify-installer.cjs
 ```
 
-The download check also runs in Windows CI. It uses local HTTP fixtures to test
+The shared download check runs once on Windows x64. It uses local HTTP fixtures to test
 pause/resume, cancellation, retry and a chunked transfer lasting more than 30 seconds
 without Content-Length or upstream progress events; installation is stubbed.
 
-The differential check runs in Windows and macOS CI. It generates blockmaps with
+The local differential command runs all scenarios by default. Windows x64 runs
+the shared transport and NSIS scenarios (`--suite=windows`). Windows ARM64
+checks differential reconstruction, cache fallback and publisher rejection
+(`--suite=windows-native`). Both macOS architectures exercise MacUpdater ZIP
+reconstruction, cache recovery and slow redirected blockmaps (`--suite=macos`).
+Each fault uses a short deadline only for the request under test. The stalled
+Range case waits for a slower, valid blockmap and verifies that the Range request
+actually starts and is aborted. Full fallback keeps its normal timeout.
+The fixture counts even aborted attempts to
+the healthy endpoint and verifies the completed file byte for byte.
+
+The differential check generates blockmaps with
 the installed builder and uses real Electron requests and NSIS/Mac updater download
 paths against an isolated loopback origin. It requires actual reduced transfer,
 byte-identical reconstruction, full fallback for cache/map/Range failures, bounded
@@ -503,6 +519,17 @@ The same Linux workflow builds RPMs on Rocky Linux 9 and verifies installation,
 native modules, the updater, and X11/Wayland startup within each RPM job. Linux
 checks are grouped by DEB and RPM, each with x64 and ARM64 variants.
 
+During packaging, the macOS hook identifies TZif data under the bundled
+Python `tzdata/zoneinfo` directory. These files are sealed as resources by
+the enclosing app signature. Executables and libraries keep their individual
+signatures. Signed CI builds retry the same `codesign --sign` invocation
+after two and four seconds only if a required timestamp is missing. The third
+failure and all other signing errors stop the build. Deep strict verification,
+Developer ID verification, notarization and Gatekeeper assessment remain required
+for release.
+
+The macOS permission service tests use injected drivers and run once on ARM64.
+Both architectures run the packaged permission probe and native lifecycle tests.
 The shared macOS workflow builds an ad-hoc signed application directory for PRs
 and checks its architecture, signature and packaged updater. PRs do not import
 Developer ID certificates, notarize, create DMGs/ZIPs or upload macOS release

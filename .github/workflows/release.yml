@@ -74,9 +74,8 @@ jobs:
     name: Linux
     needs: [detect, assets]
     if: ${{ needs.detect.outputs.should_build == 'true' }}
-    uses: ./.github/workflows/desktop-linux.yml
+    uses: ./.github/workflows/desktop-package-linux.yml
     with:
-      shared_assets: true
       release_date: ${{ needs.assets.outputs.release_date }}
       revision: ${{ needs.detect.outputs.revision }}
 
@@ -84,9 +83,8 @@ jobs:
     name: macOS
     needs: [detect, assets]
     if: ${{ needs.detect.outputs.should_build == 'true' }}
-    uses: ./.github/workflows/desktop-macos.yml
+    uses: ./.github/workflows/desktop-package-macos.yml
     with:
-      shared_assets: true
       release_date: ${{ needs.assets.outputs.release_date }}
       revision: ${{ needs.detect.outputs.revision }}
       require_macos_signing: true
@@ -96,9 +94,8 @@ jobs:
     name: Windows
     needs: [detect, assets]
     if: ${{ needs.detect.outputs.should_build == 'true' }}
-    uses: ./.github/workflows/desktop-windows.yml
+    uses: ./.github/workflows/desktop-package-windows.yml
     with:
-      shared_assets: true
       release_date: ${{ needs.assets.outputs.release_date }}
       revision: ${{ needs.detect.outputs.revision }}
       require_windows_signing: true

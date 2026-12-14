@@ -121,6 +121,27 @@ describe("WeixinChannelSection", () => {
     ).toBeTruthy();
   });
 
+  it("stops polling when no QR code arrives within 30 seconds", async () => {
+    vi.useFakeTimers();
+    mocks.authenticatedFetch
+      .mockResolvedValueOnce({ json: async () => ({ ok: true, requestedAt: new Date().toISOString() }) })
+      .mockResolvedValue({ json: async () => ({ pending: true }) });
+
+    render(<WeixinChannelSection status={{ enabled: false, hasCredentials: false, accountId: null }} onSaved={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: /gateway\.weixin\.title/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "gateway.weixin.qrLogin" }));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    expect(screen.queryByText("gateway.weixin.qrPreparing")).toBeNull();
+    expect(mocks.authenticatedFetch.mock.calls.length).toBeGreaterThan(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByText("gateway.weixin.qrPreparing")).toBeTruthy();
+    const count = mocks.authenticatedFetch.mock.calls.length;
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(mocks.authenticatedFetch).toHaveBeenCalledTimes(count);
+  });
+
   it("ignores a terminal runtime result left over from an older QR request", async () => {
     vi.useFakeTimers();
     mocks.authenticatedFetch

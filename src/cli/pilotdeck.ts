@@ -16,7 +16,7 @@ import {
 } from "../extension/skills/index.js";
 import { loadPilotConfig, resolvePilotHome } from "../pilot/index.js";
 import { createLocalGateway } from "./createLocalGateway.js";
-import { startPilotDeckServer } from "./pilotdeckServer.js";
+import { bindWeixinLogin, startPilotDeckServer } from "./pilotdeckServer.js";
 import { installGlobalProxy, reinstallGlobalProxy } from "./proxy.js";
 import { createShutdownAndExit } from "./shutdownCoordinator.js";
 import { createTelemetryCollector } from "../telemetry/index.js";
@@ -430,20 +430,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       config: snapshot.config,
     });
     serverRef = server;
-    (
-      gateway as {
-        setPrepareWeixinLogin?: (
-          handler: () => Promise<{ requested: boolean; requestedAt: string; reason?: "unsupported" }>
-        ) => void;
-      }
-    ).setPrepareWeixinLogin?.(async () => {
-      const requestedAt = new Date().toISOString();
-      if (!serverRef) {
-        return { requested: false, requestedAt, reason: "unsupported" };
-      }
-      await hotStartWeixinChannel();
-      return { requested: true, requestedAt };
-    });
+    bindWeixinLogin(gateway, hotStartWeixinChannel);
     bindServer(server);
     deferredBroadcast = (name, payload) => server.broadcastNotification(name, payload);
     console.log(`PilotDeck server listening: ${server.url}`);
