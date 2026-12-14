@@ -1,11 +1,31 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
-import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUsageStatsReader } from './usageStats.js';
 
 describe('daily usage reader', () => {
+    it('refreshes a replaced daily log even when a restore preserves size and modification time', async () => {
+        const home = await mkdtemp(join(tmpdir(), 'usage-restore-'));
+        try {
+            const directory = join(home, 'usage/daily');
+            const file = join(directory, '2026-01-01.jsonl');
+            const replacement = join(directory, 'restored.tmp');
+            await mkdir(directory, { recursive: true });
+            const timestamp = new Date('2026-01-02T00:00:00Z');
+            await writeFile(file, '123\n');
+            await utimes(file, timestamp, timestamp);
+            const reader = createUsageStatsReader(home);
+            expect(await reader()).toMatchObject({ totalTokens: 123, totalCalls: 1 });
+            await writeFile(replacement, '1\n2\n');
+            await utimes(replacement, timestamp, timestamp);
+            await rename(replacement, file);
+            expect(await reader()).toMatchObject({ totalTokens: 3, totalCalls: 2 });
+            await rm(file);
+            expect(await reader()).toMatchObject({ totalTokens: 0, totalCalls: 0, days: [] });
+        } finally { await rm(home, { recursive: true, force: true }); }
+    });
     it('preserves legacy history byte-for-byte across reader upgrades and restarts', async () => {
         const home = await mkdtemp(join(tmpdir(), 'usage-upgrade-'));
         try {

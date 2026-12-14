@@ -10,7 +10,6 @@ interface CollapsibleSectionProps {
   onTitleClick?: () => void;
   children: React.ReactNode;
   className?: string;
-  autoExpandable?: boolean;
 }
 
 /**
@@ -25,7 +24,6 @@ export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
   onTitleClick,
   children,
   className = '',
-  autoExpandable = true,
 }) => {
   const contentId = useId();
   const [local, setLocal] = useState({ source: open, expanded: open });
@@ -48,10 +46,9 @@ export const CollapsibleSection: React.FC<CollapsibleSectionProps> = ({
       className={`group/details relative ${className}`}
       open={nativeOpen || expanded}
       onToggle={event => {
-        // Preserve the existing global auto-expand consumer of native details.
+        // Browser search can open native details without clicking the summary.
         if (event.currentTarget.open && !nativeOpen && !expanded) toggle(true);
       }}
-      data-auto-expand={autoExpandable ? undefined : 'false'}
     >
       <summary
         aria-expanded={expanded} aria-controls={contentId}

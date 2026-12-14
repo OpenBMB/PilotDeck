@@ -1,4 +1,4 @@
-import type { CronReminder, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
+import type { CronReminderListResult, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
 import type {
   AlwaysOnApplyInput,
   AlwaysOnApplyResult,
@@ -169,8 +169,8 @@ export class RemoteGateway implements Gateway {
     return (await this.client.request("active_turn_snapshot", input)) as import("../protocol/types.js").GatewayActiveTurnSnapshot;
   }
 
-  async cronReminderList(input: CronReminderListInput): Promise<{ reminders: CronReminder[] }> {
-    return await this.client.request("cron_reminder_list", input) as { reminders: CronReminder[] };
+  async cronReminderList(input: CronReminderListInput): Promise<CronReminderListResult> {
+    return await this.client.request("cron_reminder_list", input) as CronReminderListResult;
   }
 
   async cronReminderDismiss(input: CronReminderDismissInput): Promise<{ dismissed: boolean }> {

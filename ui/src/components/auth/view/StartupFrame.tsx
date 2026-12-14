@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
+import BrandWordmark from '../../ui/BrandWordmark';
 import { startupStyle } from '../../../../../apps/desktop/src/startupStyle';
 
 export default function StartupFrame({ children, error = false, complete = false, leaving = false }: { children: ReactNode; error?: boolean; complete?: boolean; leaving?: boolean }) {
@@ -8,7 +9,7 @@ export default function StartupFrame({ children, error = false, complete = false
   } as CSSProperties}>
     <style>{startupStyle}</style>
     <main>
-      <h1 className="pd-startup-brand">PilotDeck</h1>
+      <h1 className="pd-startup-brand"><BrandWordmark className="w-full" /></h1>
       {children}
     </main>
   </div>;

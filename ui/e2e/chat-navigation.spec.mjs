@@ -38,6 +38,8 @@ test('chat scrollbars reveal only the scrolling viewport without changing its wi
   const chat = viewport(page);
   const color = locator => locator.evaluate(node => getComputedStyle(node).scrollbarColor);
   const hidden = 'rgba(0, 0, 0, 0) rgba(0, 0, 0, 0)';
+  await expect(chat.locator('[data-message-key]').last()).toBeInViewport();
+  await expect.poll(() => remaining(chat)).toBeLessThan(3);
   await expect.poll(() => color(chat)).toBe(hidden);
   const width = await chat.evaluate(node => node.clientWidth);
   await chat.hover({ position: { x: 65, y: 300 } });
@@ -51,7 +53,9 @@ test('chat scrollbars reveal only the scrolling viewport without changing its wi
     window.streamFixture.beginTurn();
     window.streamFixture.tool('scrollbars-code', 'read_file', { file_path: 'example.ts' });
     window.streamFixture.finishTool('scrollbars-code', Array.from({ length: 100 }, (_, i) => `const line${i} = "${'example'.repeat(60)}";`).join('\n'));
-    window.streamFixture.text('After the code.\n\n'.repeat(25) + '```javascript\nconst wide = "' + 'example'.repeat(100) + '";\n```');
+    // Leave prose below the code so the wheel target stays inside Chrome's
+    // native input area even on a short headless macOS display.
+    window.streamFixture.text('After the code.\n\n'.repeat(25) + '```javascript\nconst wide = "' + 'example'.repeat(100) + '";\n```\n\nThe full line is above.\n\nEnd of the sample.');
   });
   await page.locator('[data-process-block] > button[aria-expanded="false"]').evaluateAll(nodes => nodes.forEach(node => node.click()));
   await page.locator('[data-tool-id="scrollbars-code"] > div > button[aria-expanded="false"]').evaluateAll(nodes => nodes.forEach(node => node.click()));
@@ -81,6 +85,7 @@ test('chat scrollbars reveal only the scrolling viewport without changing its wi
   await expect.poll(() => color(chat)).toBe(hidden);
   await page.mouse.wheel(100, 0);
   await expect(horizontal).toHaveAttribute('data-chat-scrolling', '');
+  expect(await horizontal.evaluate(node => node.scrollLeft)).toBeGreaterThan(0);
   expect(await color(horizontal)).not.toBe(hidden);
   expect(await color(chat)).toBe(hidden);
   await expect.poll(() => color(horizontal)).toBe(hidden);

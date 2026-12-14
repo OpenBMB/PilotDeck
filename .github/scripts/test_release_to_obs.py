@@ -16,8 +16,10 @@ from obs_sync_debug import AWS, OperationFailure
 
 
 class FakeAWS:
-    def __init__(self, files, failure=None, corrupt=False):
+    def __init__(self, files, failure=None, corrupt=False, existing=None):
         self.files = files
+        self.existing = dict(existing or {})
+        self.uploads = []
         self.failure, self.corrupt = failure, corrupt
         self.deadline = time.monotonic() + 60
         self.calls = []
@@ -25,23 +27,25 @@ class FakeAWS:
 
     def run(self, stage, args, **kwargs):
         self.calls.append(stage)
+        if stage == "upload":
+            self.uploads.append((args[:4], kwargs))
         if stage == self.failure:
             raise OperationFailure(stage, "timeout")
         if stage == "backup-latest":
             Path(args[3]).write_bytes(self.latest)
-        if stage == 'list-existing':
-            return b'{}'
-        if stage == "list":
+        if stage in ("list-existing", "list"):
+            files = self.files if stage == "list" else self.existing
             prefix = args[args.index("--prefix") + 1]
             return json.dumps({"Contents": [{"Key": prefix + name, "Size": len(data)}
-                                            for name, data in self.files.items()]}).encode()
+                                            for name, data in files.items()]}).encode()
         if stage == "publish-latest":
             self.latest = kwargs["stdin"].read()
             if self.corrupt:
                 self.latest = b"X" * len(self.latest)
         if stage == "readback":
             key = args[2].removeprefix(f"s3://{production.BUCKET}/")
-            data = self.latest if key == production.LATEST else self.files[key.rsplit("/", 1)[-1]]
+            files = self.files if "list" in self.calls else self.existing
+            data = self.latest if key == production.LATEST else files[key.rsplit("/", 1)[-1]]
             Path(args[3]).write_bytes(data)
         return b""
 
@@ -161,33 +165,68 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(len(release['assets']), 5)
 
     def test_conflicting_existing_version_cannot_be_overwritten(self):
-        aws = FakeAWS(self.files)
-        call = aws.run
-        def run(stage, args, **kwargs):
-            if stage == 'list-existing':
-                return json.dumps({'Contents': [{'Key': production.release_prefix(self.release) + 'installer.exe', 'Size': 999}]}).encode()
-            return call(stage, args, **kwargs)
-        with patch.object(aws, 'run', side_effect=run), self.assertRaises(RuntimeError):
-            production.publish(aws, self.release, Path('assets'), self.hashes)
-        self.assertNotIn('upload', aws.calls)
-        self.assertNotIn('publish-latest', aws.calls)
+        for existing in ({"installer.exe": b"short"}, {"installer.exe": b"corrupted"}, {"other": b""}):
+            aws = FakeAWS(self.files, existing=existing)
+            with self.subTest(existing=existing), self.assertRaises(RuntimeError):
+                production.publish(aws, self.release, Path("assets"), self.hashes)
+            self.assertNotIn("upload", aws.calls)
+            self.assertNotIn("publish-latest", aws.calls)
 
-    def test_partial_sync_resumes_only_when_existing_bytes_match(self):
-        for contents in [b'installer', b'corrupted']:
-            aws = FakeAWS({'installer.exe': contents})
-            call = aws.run
-            def run(stage, args, **kwargs):
-                if stage == 'list-existing':
-                    return json.dumps({'Contents': [{'Key': production.release_prefix(self.release) + 'installer.exe', 'Size': 9}]}).encode()
-                return call(stage, args, **kwargs)
-            with patch.object(aws, 'run', side_effect=run):
-                if contents == b'installer':
-                    production.publish(aws, self.release, Path('assets'), self.hashes)
-                    self.assertIn('publish-latest', aws.calls)
-                else:
-                    with self.assertRaises(RuntimeError):
-                        production.publish(aws, self.release, Path('assets'), self.hashes)
-                    self.assertNotIn('upload', aws.calls)
+    def test_resume_uploads_only_missing_assets_with_per_object_budget(self):
+        files = {f"{i}.exe": bytes([i]) for i in range(24)}
+        hashes = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+        release = {**self.release, "assets": [{"name": name, "size": 1} for name in files]}
+        for missing in ([], ["1.exe", "21.exe"], list(files)):
+            with self.subTest(missing=len(missing)):
+                aws = FakeAWS(files, existing={k: v for k, v in files.items() if k not in missing})
+                production.publish(aws, release, Path("assets"), hashes)
+                prefix = f"s3://{production.BUCKET}/{production.release_prefix(release)}"
+                self.assertEqual(aws.uploads, [
+                    (["s3", "cp", str(Path("assets") / name), prefix + name], {"file": name, "size": 1})
+                    for name in missing])
+                self.assertEqual(aws.calls.count("readback"), len(aws.existing) + len(files) + 1)
+                self.assertIn("publish-latest", aws.calls)
+
+    def test_upload_timeout_rechecks_remote_before_retrying(self):
+        for result, attempts in ((None, 2), (b"installer", 1), (b"corrupted", 1), (b"short", 1)):
+            with self.subTest(result=result):
+                aws = FakeAWS(self.files)
+                call = aws.run
+                def run(stage, args, **kwargs):
+                    response = call(stage, args, **kwargs)
+                    if stage == "upload" and len(aws.uploads) == 1:
+                        if result is not None:
+                            aws.existing["installer.exe"] = result
+                        raise OperationFailure(stage, "timeout")
+                    return response
+                with patch.object(aws, "run", side_effect=run):
+                    if result in (None, b"installer"):
+                        production.publish(aws, self.release, Path("assets"), self.hashes)
+                        self.assertIn("publish-latest", aws.calls)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "differs|mismatch"):
+                            production.publish(aws, self.release, Path("assets"), self.hashes)
+                        self.assertNotIn("publish-latest", aws.calls)
+                self.assertEqual(len(aws.uploads), attempts)
+                self.assertEqual(aws.calls.count("list-existing"), 2)
+
+    def test_upload_retries_are_bounded_and_do_not_mask_permission_errors(self):
+        for category, code, attempts in (("timeout", "Unknown", 2), ("client-or-network", "Unknown", 2),
+                                         ("service", "SlowDown", 2), ("service", "AccessDenied", 1),
+                                         ("cancelled", "Unknown", 1), ("deadline", "Unknown", 1)):
+            with self.subTest(category=category, code=code):
+                aws = FakeAWS(self.files)
+                call = aws.run
+                def run(stage, args, **kwargs):
+                    response = call(stage, args, **kwargs)
+                    if stage == "upload":
+                        raise OperationFailure(stage, category, code)
+                    return response
+                with patch.object(aws, "run", side_effect=run), self.assertRaises(OperationFailure):
+                    production.publish(aws, self.release, Path("assets"), self.hashes)
+                self.assertEqual(len(aws.uploads), attempts)
+                self.assertEqual(aws.calls.count("list-existing"), attempts)
+                self.assertNotIn("publish-latest", aws.calls)
 
 
 if __name__ == "__main__":

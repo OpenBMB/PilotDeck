@@ -24,6 +24,14 @@ function makeProject(name: string, overrides: Partial<Project> = {}): Project {
 }
 
 describe('applyProjectsSocketUpdate', () => {
+  it('propagates a host rename without changing project or session identity', () => {
+    const before = makeProject('app', { executionHost: 'Old host' });
+    const after = { ...before, executionHost: 'New host' };
+    const merged = applyProjectsSocketUpdate([before], [after]);
+    expect(merged[0].executionHost).toBe('New host');
+    expect(merged[0].name).toBe(before.name);
+    expect(merged[0].sessions).toEqual(before.sessions);
+  });
   it('returns the same array reference when the socket payload is unchanged', () => {
     const prev = [makeProject('alpha')];
     const next = [makeProject('alpha')];

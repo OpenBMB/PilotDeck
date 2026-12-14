@@ -3,10 +3,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
 
 const source = fs.readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8');
+const require = createRequire(import.meta.url);
+const diagnostics = { exports: {} };
+new Function('module', 'exports', 'require', ts.transpileModule(fs.readFileSync(new URL('../src/runtimeDiagnostics.ts', import.meta.url), 'utf8'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true },
+}).outputText)(diagnostics, diagnostics.exports, require);
 // Exercise the real manager and coordinator without importing Electron's
 // application entry point, reading a profile or launching user processes.
 const managerSource = source.slice(source.indexOf('class RuntimeManager {'), source.indexOf('async function ensureRuntime('));
@@ -16,17 +23,24 @@ const coordinatorSource = source.includes('async function stopRuntime(')
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
-function fixture({ initialize, port, cleanup } = {}) {
-  const log = { spawns: [], stops: [], readiness: [], statuses: [], ports: [] };
+function fixture({ initialize, port, cleanup, pipes = false } = {}) {
+  const log = { spawns: [], stops: [], readiness: [], statuses: [], ports: [], lines: [] };
   const scope = {
-    AbortController, DOMException, Error, Promise, Date, path,
+    AbortController, AbortSignal, DOMException, Error, Promise, Date, path,
     process: { env: {}, platform: 'win32', arch: 'x64', resourcesPath: '/synthetic/resources', stdout: { write() {} } },
     os: { homedir: () => '/synthetic/home', EOL: '\n' },
     fs: { statSync() { throw new Error('No synthetic configuration'); }, existsSync: () => true },
     app: { isPackaged: true, getPath: name => `/synthetic/${name}`, setAppLogsPath() {}, getVersion: () => '0.0.0' },
     APP_ID: 'synthetic.desktop', DEFAULT_UPDATE_REPOSITORY: 'synthetic/repository', PROCESS_LAUNCH_CWD: '/synthetic',
-    setRuntimeLogRetention() {}, createRuntimeLogWriter: () => ({ write() {}, close() {} }), rendererLog: undefined,
-    publishRuntimeStatus: status => log.statuses.push(status), redactDiagnostic: value => value,
+    setRuntimeLogRetention() {}, createRuntimeLogWriter: () => ({ write: line => log.lines.push(line), close() {} }), rendererLog: undefined,
+    publishRuntimeStatus: status => log.statuses.push(status), redactDiagnostic: require('@pilotdeck/config').redactDiagnostic,
+    RuntimeProcessDiagnostics: diagnostics.exports.RuntimeProcessDiagnostics,
+    require(file) {
+      assert.equal(path.basename(file), 'processTree.js');
+      return { spawnManaged: () => Object.assign(new EventEmitter(), {
+        name: 'server', stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null, signalCode: null, connected: false,
+      }) };
+    },
     ensurePilotHome: () => ({ pilotHome: '/synthetic/profile' }),
     resolveBundledGitPaths: () => undefined, resolvePlaywrightBrowsersPath: () => '/synthetic/browsers', readBuildMetadata: () => ({}),
     runtimeReportArguments: () => [],
@@ -55,7 +69,7 @@ function fixture({ initialize, port, cleanup } = {}) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
   }).outputText, scope);
   const manager = new scope.Manager('/synthetic/runtime', '/synthetic/node');
-  manager.spawnRuntime = function(name) {
+  if (!pipes) manager.spawnRuntime = function(name) {
     const child = Object.assign(new EventEmitter(), { name, exitCode: null, signalCode: null, connected: false });
     this.processes.push({ name, child });
     log.spawns.push(child);
@@ -71,6 +85,30 @@ function fixture({ initialize, port, cleanup } = {}) {
   };
   return { manager, scope, log, start };
 }
+
+test('runtime logs join fragmented UTF-8 and redact complete lines independently for each child pipe', async () => {
+  const f = fixture({ pipes: true });
+  const startup = f.start();
+  await tick();
+  const { child, release } = f.log.readiness[0];
+  release();
+  await startup;
+  try {
+    const line = Buffer.from('启动完成🙂\r\n第二行');
+    child.stdout.write(line.subarray(0, 2));
+    child.stderr.write('Authorization: Bea');
+    child.stdout.write(line.subarray(2, -7));
+    child.stderr.end('rer synthetic-value\n最后一行');
+    child.stdout.end(line.subarray(-7));
+    await tick();
+    const output = f.log.lines.join('');
+    assert.match(output, /\[server\] 启动完成🙂\r?\n/);
+    assert.match(output, /\[server\] Authorization: Bearer \[redacted\]/);
+    assert.match(output, /\[server\] 第二行/);
+    assert.match(output, /\[server\] 最后一行/);
+    assert.doesNotMatch(output, /synthetic-value|\uFFFD/);
+  } finally { await f.scope.stopRuntime(); }
+});
 
 test('explicit Quit cancels a stalled Web startup before awaiting readiness', async () => {
   const f = fixture();
@@ -106,6 +144,62 @@ test('a Gateway started before Web readiness is canceled by the same stop', asyn
   assert.ok(f.log.readiness.every(item => item.signal.aborted));
   assert.deepEqual(f.log.stops, ['computer-use', 'gateway', 'server']);
   assert.equal(f.log.statuses.some(status => status.phase === 'error' || status.phase === 'ready'), false);
+});
+
+for (const reason of ['retry', 'configuration']) test(`Gateway ${reason} cancels pending readiness without waiting for the old exit event`, async () => {
+  const f = fixture();
+  const configure = state => f.manager.handleServerMessage({ type: 'pilotdeck:configuration-state', configuration: { state } });
+  const startup = f.start();
+  await tick();
+  f.log.readiness[0].release();
+  const info = await startup;
+  try {
+    configure('ready');
+    const old = f.log.readiness[1];
+    if (reason === 'retry') f.manager.handleServerMessage({ type: 'pilotdeck:retry-gateway' });
+    else { configure('invalid'); configure('ready'); }
+    await tick();
+    assert.equal(old.signal.aborted, true);
+    assert.deepEqual(f.log.readiness.map(item => item.name), ['server', 'gateway', 'gateway']);
+    assert.deepEqual(f.log.stops, ['gateway']);
+    assert.equal(info.gateway.state, 'starting');
+    old.release();
+    f.log.readiness[2].release();
+    await tick();
+    assert.equal(info.gateway.state, 'ready');
+    assert.equal(f.log.statuses.filter(status => status.phase === 'ready').length, 1);
+    assert.equal(f.log.statuses.some(status => status.phase === 'error'), false);
+  } finally { await f.scope.stopRuntime(); }
+});
+
+test('invalidating configuration during failed Gateway cleanup preserves the new setup screen', async () => {
+  const gate = deferred();
+  const f = fixture({ cleanup: () => gate.promise });
+  const startup = f.start();
+  await tick();
+  f.log.readiness[0].release();
+  const info = await startup;
+  f.manager.handleServerMessage({ type: 'pilotdeck:configuration-state', configuration: { state: 'ready' } });
+  f.log.readiness[1].reject(new Error('old gateway failed'));
+  await tick();
+  f.manager.handleServerMessage({ type: 'pilotdeck:configuration-state', configuration: { state: 'invalid' } });
+  gate.resolve();
+  await tick();
+  try {
+    assert.equal(f.log.statuses.at(-1).phase, 'awaiting_configuration');
+    assert.equal(info.gateway.state, 'stopped');
+  } finally { await f.scope.stopRuntime(); }
+});
+
+test('a stopped Web service cannot change the replacement runtime startup screen', async () => {
+  const f = fixture();
+  const startup = f.start();
+  await tick();
+  f.log.readiness[0].release();
+  await startup;
+  await f.scope.stopRuntime();
+  f.log.spawns[0].emit('message', { type: 'pilotdeck:configuration-state', configuration: { state: 'empty' } });
+  assert.equal(f.log.statuses.at(-1).phase, 'stopped');
 });
 
 test('Gateway startup failure cleanup cannot publish an error after shutdown begins', async () => {

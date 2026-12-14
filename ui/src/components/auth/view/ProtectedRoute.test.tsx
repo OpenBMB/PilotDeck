@@ -1,6 +1,7 @@
+// @vitest-environment jsdom
+import enSettings from '../../../i18n/locales/en/settings.json';
 import { I18nextProvider } from 'react-i18next';
 import { createTestI18n } from '../../../i18n/testInstance';
-// @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ProtectedRoute from './ProtectedRoute';
@@ -8,6 +9,10 @@ import { MemoryRouter, useNavigate } from 'react-router-dom';
 
 const mocks = vi.hoisted(() => ({
   auth: {},
+}));
+
+vi.mock('../../../utils/api', () => ({
+  authenticatedFetch: async () => Response.json({ logPath: '/web/runtime.log' }),
 }));
 
 vi.mock('../context/AuthContext', () => ({
@@ -100,13 +105,6 @@ describe('ProtectedRoute runtime states', () => {
     }
   });
 
-  it('allows authenticated users to repair invalid model config from settings', () => {
-    mocks.auth = authValue({ modelConfiguration: { state: 'invalid', errors: ['bad provider'] }, gatewayRuntime: { state: 'stopped' } });
-    render(<MemoryRouter initialEntries={['/settings/models']}><ProtectedRoute><div>model settings</div></ProtectedRoute></MemoryRouter>);
-    expect(screen.getByText('model settings')).toBeTruthy();
-    expect(screen.queryByText('Model configuration unavailable')).toBeNull();
-  });
-
   it('keeps the runtime log location outside the scrollable stack trace', async () => {
     const i18n = await createTestI18n();
     const logPath = 'C:\\用户\\PilotDeck\\logs\\runtime.log';
@@ -144,6 +142,7 @@ describe('ProtectedRoute runtime states', () => {
     render(<MemoryRouter initialEntries={[path]}><ProtectedRoute><div>model settings</div></ProtectedRoute></MemoryRouter>);
 
     expect(screen.getByText('model settings')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.queryByText('onboarding')).toBeNull();
   });
 
@@ -164,23 +163,25 @@ describe('ProtectedRoute runtime states', () => {
     expect(screen.queryByRole('button', { name: 'Nested settings link' })).toBeNull();
   });
 
-  it('links the model error screen to the repair settings', () => {
-    mocks.auth = authValue({ modelConfiguration: { state: 'invalid', errors: ['bad provider'] }, gatewayRuntime: { state: 'stopped' } });
-    render(<MemoryRouter><ProtectedRoute><div>application</div></ProtectedRoute></MemoryRouter>);
-    expect(screen.getByRole('link', { name: 'openModelSettings' }).getAttribute('href')).toBe('/settings/models');
-  });
-
-  it('shows configuration diagnostics without changing the configuration', async () => {
+  it.each([false, true])('shows diagnostics with a repair link for invalid configuration with desktop=%s', async desktop => {
     const i18n = await createTestI18n();
-    const saveRuntimeLogs = vi.fn();
-    Object.defineProperty(window, 'pilotdeckDesktop', { configurable: true, value: { getRuntimeInfo: vi.fn().mockResolvedValue({ logPath: '/logs/runtime.log' }), saveRuntimeLogs } });
+    i18n.addResourceBundle('en', 'settings', enSettings);
+    const saveRuntimeLogs = vi.fn().mockResolvedValue({ canceled: false });
+    if (desktop) {
+      Object.defineProperty(window, 'pilotdeckDesktop', { configurable: true, value: {
+        getRuntimeInfo: vi.fn().mockResolvedValue({ logPath: '/desktop/runtime.log' }), saveRuntimeLogs,
+      } });
+    }
     mocks.auth = authValue({ modelConfiguration: { state: 'invalid', errors: ['Invalid YAML'], configPath: '/config/pilotdeck.yaml', revision: 'original' }, gatewayRuntime: { state: 'stopped' } });
     render(<I18nextProvider i18n={i18n}><MemoryRouter><ProtectedRoute><div>application</div></ProtectedRoute></MemoryRouter></I18nextProvider>);
     expect(screen.getByText('PD_CONFIG_INVALID')).toBeTruthy();
     expect(screen.getByText('The model configuration could not be read. Check it in Settings and try again.')).toBeTruthy();
-    expect(await screen.findByText('Runtime log: /logs/runtime.log')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Download runtime logs' }));
-    expect(saveRuntimeLogs).toHaveBeenCalledOnce();
+    expect(screen.getByRole('link', { name: 'Open model settings' }).getAttribute('href')).toBe('/settings/models');
+    expect(await screen.findByText(desktop ? 'Runtime log: /desktop/runtime.log' : 'Runtime log: /web/runtime.log')).toBeTruthy();
+    if (desktop) {
+      fireEvent.click(screen.getByRole('button', { name: 'Download runtime logs' }));
+      expect(saveRuntimeLogs).toHaveBeenCalledOnce();
+    }
   });
 
   it('enters the application only after both states are ready', () => {

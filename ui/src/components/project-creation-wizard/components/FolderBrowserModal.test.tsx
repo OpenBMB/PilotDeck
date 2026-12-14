@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FolderBrowserModal from './FolderBrowserModal';
+import type { FolderBrowserSource } from '../types';
 
 const mocks = vi.hoisted(() => ({
   language: 'zh-CN',
@@ -36,6 +37,122 @@ vi.mock('../data/workspaceApi', () => ({
   browseFilesystemFolders: mocks.browseFilesystemFolders,
   createFolderInFilesystem: mocks.createFolderInFilesystem,
 }));
+
+describe('remote folder browsing', () => {
+  beforeEach(() => { localStorage.clear(); mocks.language = 'zh-CN'; });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+  const fixture = (): FolderBrowserSource => ({
+    key: 'ssh:fixture', label: 'Synthetic Linux',
+    browse: vi.fn(async path => {
+      if (path === '/missing') throw new Error('No such file');
+      return { path: path === '~' ? '/home/test' : path, suggestions: path === '~' || path === '/home/test' ? [
+        { name: 'project', path: '/home/test/project', type: 'directory' as const },
+        { name: 'README.md', path: '/home/test/README.md', type: 'file' as const, size: 12 },
+        { name: '.hidden', path: '/home/test/.hidden', type: 'file' as const },
+      ] : [] };
+    }),
+    createFolder: vi.fn(async path => path),
+    preview: vi.fn(async path => ({ path, name: 'README.md', size: 12, kind: 'text' as const, content: 'Remote preview content' })),
+  });
+  it('lists files, previews their contents and confirms the directory instead of the file', async () => {
+    const source = fixture(), selected = vi.fn();
+    localStorage.setItem('pilotdeck.folder-picker.v1:1', JSON.stringify({ recent: ['/local-only'] }));
+    render(<FolderBrowserModal isOpen source={source} autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={selected} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'README.md' }));
+    expect(await screen.findByText('Remote preview content')).toBeTruthy();
+    expect(source.preview).toHaveBeenCalledWith('/home/test/README.md');
+    expect(source.browse).not.toHaveBeenCalledWith('/local-only');
+    expect(screen.queryByRole('button', { name: '.hidden' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '使用此文件夹' }));
+    expect(selected).toHaveBeenCalledWith('/home/test', false);
+    expect(mocks.browseFilesystemFolders).not.toHaveBeenCalled();
+  });
+  it('keeps path and listing consistent and disables selection after an invalid address', async () => {
+    const source = fixture(), selected = vi.fn();
+    render(<FolderBrowserModal isOpen source={source} autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={selected} />);
+    await screen.findByRole('button', { name: 'README.md' });
+    fireEvent.click(screen.getByRole('button', { name: '输入文件夹路径' }));
+    const address = screen.getByRole('textbox', { name: '输入文件夹路径' });
+    fireEvent.change(address, { target: { value: '/missing' } }); fireEvent.keyDown(address, { key: 'Enter' });
+    await screen.findByRole('alert');
+    expect(document.querySelector('[data-current-path]')?.textContent).toBe('/home/test');
+    expect((screen.getByRole('button', { name: '使用此文件夹' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'project' }));
+    await screen.findByRole('region', { name: '/home/test/project' });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '使用此文件夹' }));
+    expect(selected).toHaveBeenCalledWith('/home/test/project', false);
+  });
+});
+
+describe('canonical remote directory navigation', () => {
+  beforeEach(() => { localStorage.clear(); mocks.language = 'en'; });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+  const renderPicker = () => {
+    const directories: Record<string, string[]> = {
+      '/': ['home', 'workspace', 'root-link'],
+      '/home': ['test'],
+      '/home/test': [],
+      '/workspace': ['alpha', 'beta', 'back-to-root', 'self'],
+      '/workspace/alpha': [],
+      '/workspace/beta': [],
+    };
+    const aliases: Record<string, string> = { '~': '/home/test', '/root-link': '/', '/workspace/back-to-root': '/', '/workspace/self': '/workspace' };
+    const source: FolderBrowserSource = {
+      key: 'ssh:navigation', label: 'Synthetic Linux',
+      browse: vi.fn(async requested => {
+        const path = aliases[requested] ?? requested;
+        return { path, suggestions: directories[path].map(name => ({ name, path: `${path === '/' ? '' : path}/${name}`, type: 'directory' as const })) };
+      }),
+      createFolder: vi.fn(), preview: vi.fn(),
+    };
+    const selected = vi.fn();
+    render(<StrictMode><FolderBrowserModal isOpen source={source} autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={selected} /></StrictMode>);
+    return selected;
+  };
+  const expectColumns = async (paths: string[]) => waitFor(() => {
+    expect(Array.from(document.querySelectorAll('.folder-picker-column'), column => column.getAttribute('aria-label'))).toEqual(paths);
+    expect(document.querySelector('[data-current-path]')?.textContent).toBe(paths.at(-1));
+    expect(document.querySelector('.folder-picker-columns')?.getAttribute('aria-busy')).toBe('false');
+  });
+  const open = (column: string, name: string) => fireEvent.click(within(screen.getByRole('region', { name: column })).getByRole('button', { name }));
+
+  it('replaces sibling columns and keeps root, home and history navigation stable', async () => {
+    const selected = renderPicker();
+    await expectColumns(['/home', '/home/test']);
+    for (let repeat = 0; repeat < 3; repeat++) {
+      fireEvent.click(screen.getByRole('button', { name: 'File system' }));
+      await expectColumns(['/']);
+      open('/', 'workspace'); await expectColumns(['/', '/workspace']);
+      open('/workspace', 'alpha'); await expectColumns(['/', '/workspace', '/workspace/alpha']);
+      open('/workspace', 'beta'); await expectColumns(['/', '/workspace', '/workspace/beta']);
+      expect(screen.queryByRole('region', { name: '/workspace/alpha' })).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      await expectColumns(['/workspace', '/workspace/alpha']);
+      fireEvent.click(screen.getByRole('button', { name: 'Forward' }));
+      await expectColumns(['/workspace', '/workspace/beta']);
+      fireEvent.click(screen.getByRole('button', { name: 'Home' }));
+      await expectColumns(['/home', '/home/test']);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+    expect(selected).toHaveBeenCalledWith('/home/test', false);
+  });
+
+  it('collapses aliases to the current or an ancestor directory without duplicate columns', async () => {
+    renderPicker(); await expectColumns(['/home', '/home/test']);
+    fireEvent.click(screen.getByRole('button', { name: 'File system' }));
+    await expectColumns(['/']);
+    for (let repeat = 0; repeat < 3; repeat++) {
+      open('/', 'root-link'); await expectColumns(['/']);
+      open('/', 'workspace'); await expectColumns(['/', '/workspace']);
+      open('/workspace', 'self'); await expectColumns(['/', '/workspace']);
+      open('/workspace', 'alpha'); await expectColumns(['/', '/workspace', '/workspace/alpha']);
+      open('/workspace', 'back-to-root'); await expectColumns(['/']);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Home' }));
+    await expectColumns(['/home', '/home/test']);
+  });
+});
 
 describe('FolderBrowserModal', () => {
   beforeEach(() => {

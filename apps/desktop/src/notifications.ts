@@ -99,28 +99,38 @@ export function createDesktopNotifications(options: {
   // Scheduled notifications use the same OS transport, but not chat read/focus expiry.
   const receipts = new Map<string, ReminderData>();
   const dismissed = new Set<string>();
-  const present = new Set<string>();
   let history: NativeNotification[] | null = null;
   let historyRequest: Promise<void> | null = null;
   try {
     const saved = options.reminderReceipts?.read();
     if (Array.isArray(saved)) for (const item of saved) {
       if (item?.data?.kind === 'reminder' && typeof item.data.scope === 'string' && typeof item.data.taskId === 'string'
-        && /^[a-f0-9]{64}$/.test(item.data.reminderId) && item.id === reminderNativeId(item.data)) { receipts.set(item.id, item.data); if (item.dismissed) dismissed.add(item.id); if (options.platform !== 'darwin' || !options.restore) present.add(item.id); }
+        && /^[a-f0-9]{64}$/.test(item.data.reminderId) && item.id === reminderNativeId(item.data)) {
+        receipts.set(item.id, item.data);
+        if (item.dismissed) dismissed.add(item.id);
+      }
     }
   } catch (error) { options.report(error); }
   const scheduled = new Map<string, { notification: NativeNotification; programmatic: boolean; clicked: boolean }>();
   let pendingActivation: string | null = null;
-  const delivering = new Map<string, Promise<boolean>>();
-  const persistReceipts = () => {
-    try { options.reminderReceipts?.write([...receipts].map(([id, data]) => ({ id, data, ...(dismissed.has(id) ? { dismissed: true } : {}) }))); }
-    catch (error) { options.report(error); }
+  const delivering = new Map<string, { data: ReminderData; promise: Promise<boolean>; cancel: () => void }>();
+  let receiptsDirty = false;
+  const persistReceipts = (changed = true) => {
+    if (!changed && !receiptsDirty) return;
+    try {
+      options.reminderReceipts?.write([...receipts].map(([id, data]) => ({ id, data, ...(dismissed.has(id) ? { dismissed: true } : {}) })));
+      receiptsDirty = false;
+    } catch (error) { receiptsDirty = true; options.report(error); }
   };
   function attachReminder(notification: NativeNotification, data: ReminderData) {
     const key = reminderNativeId(data);
     const entry = { notification, programmatic: false, clicked: false };
     scheduled.set(key, entry);
-    notification.on('click', () => { entry.clicked = true; if (!options.globalReminderActivation && data.scope === scope) void options.navigate(data).catch(options.report); });
+    notification.on('click', () => {
+      if (entry.programmatic) return;
+      entry.clicked = true;
+      if (!options.globalReminderActivation && data.scope === scope) void options.navigate(data).catch(options.report);
+    });
     notification.on('close', details => {
       if (scheduled.get(key) === entry) scheduled.delete(key);
       // Windows reports timeouts/programmatic hides too; Linux close reasons are not exposed.
@@ -130,42 +140,74 @@ export function createDesktopNotifications(options: {
         options.dismissReminder?.({ scope: data.scope, id: data.reminderId! });
       }
     });
-    return entry;
+  }
+  function closeReminder(key: string) {
+    delivering.get(key)?.cancel();
+    const entry = scheduled.get(key);
+    if (entry) {
+      entry.programmatic = true;
+      scheduled.delete(key);
+      try { entry.notification.close(); } catch (error) { options.report(error); }
+    }
+    try { options.removeReminder?.(key); } catch (error) { options.report(error); }
   }
   function closeReminders() {
-    for (const [id, entry] of scheduled) { entry.programmatic = true; entry.notification.close(); options.removeReminder?.(id); }
-    scheduled.clear();
+    for (const delivery of delivering.values()) delivery.cancel();
+    for (const key of scheduled.keys()) closeReminder(key);
+  }
+  function dismiss(key: string) {
+    if (dismissed.has(key)) return false;
+    const data = receipts.get(key) ?? delivering.get(key)?.data;
+    if (data) { receipts.set(key, data); dismissed.add(key); }
+    closeReminder(key);
+    return Boolean(data);
   }
   function showReminder(payload: SystemNotification): Promise<boolean> {
     if (payload.data.scope !== scope || !preferences.enabled || !options.supported()) return Promise.resolve(false);
     const key = reminderNativeId(payload.data);
-    if (dismissed.has(key) || present.has(key)) return Promise.resolve(true);
-    if (delivering.has(key)) return delivering.get(key)!;
+    // The OS may evict a banner at any time. Its delivery receipt survives eviction.
+    if (receipts.has(key)) return Promise.resolve(true);
+    const pending = delivering.get(key);
+    if (pending) return pending.promise;
     if (!preferences.preview) payload.body = payload.body.split('\n')[0];
     payload.silent = !preferences.sound || payload.silent || now() - lastSound < 2000;
-    const work = Promise.resolve().then(() => new Promise<boolean>(resolve => {
-      let settled = false, failed = false;
+    // Register cancellation before native creation. Scope changes and server
+    // dismissals can arrive before show(), or between show() and its OS event.
+    let cancel!: () => void;
+    const promise = new Promise<boolean>(resolve => {
+      let settled = false;
       const complete = (shown: boolean) => {
-        if (shown && !failed) {
-          receipts.set(key, payload.data); present.add(key); persistReceipts();
-        }
         if (settled) return;
-        settled = true; clearTimeout(timer);
+        settled = true;
+        clearTimeout(timer);
+        delivering.delete(key);
+        if (shown) {
+          receipts.set(key, payload.data);
+          persistReceipts();
+        }
         resolve(shown);
       };
-      const timer = setTimeout(() => complete(false), options.showTimeoutMs ?? 8000);
-      try {
-        if (!payload.silent) lastSound = now();
-        const notification = options.create(payload);
-        const entry = attachReminder(notification, payload.data);
-        notification.on('show', () => complete(true));
-        notification.on('failed', (_event, error) => { failed = true; if (scheduled.get(key) === entry) scheduled.delete(key); options.report(error); complete(false); });
-        notification.show();
-        if (!preferences.enabled || payload.data.scope !== scope) { entry.programmatic = true; notification.close(); complete(false); }
-      } catch (error) { failed = true; options.report(error); complete(false); }
-    })).finally(() => delivering.delete(key));
-    delivering.set(key, work);
-    return work;
+      cancel = () => complete(false);
+      const timer = setTimeout(() => closeReminder(key), options.showTimeoutMs ?? 8000);
+      queueMicrotask(() => {
+        if (settled) return;
+        const fail = (error: unknown) => {
+          if (settled) return;
+          closeReminder(key);
+          options.report(error);
+        };
+        try {
+          if (!payload.silent) lastSound = now();
+          const notification = options.create(payload);
+          attachReminder(notification, payload.data);
+          notification.on('show', () => complete(true));
+          notification.on('failed', (_event, error) => fail(error));
+          notification.show();
+        } catch (error) { fail(error); }
+      });
+    });
+    delivering.set(key, { data: payload.data, promise, cancel });
+    return promise;
   }
   function refreshBadge() {
     const displayed = preferences.badge ? backgroundTasks.size : 0;
@@ -190,10 +232,12 @@ export function createDesktopNotifications(options: {
     if (reminded.has(key)) return false;
     reminded.add(key);
     if (reminded.size > 4096) reminded.delete(reminded.values().next().value!);
-    if (!options.isForeground() && Number.isFinite(Date.parse(payload.data.createdAt || ''))) {
+    if (!options.isForeground() && backgroundTasks.size < 9999) {
       const task = JSON.stringify([scope, payload.data.sessionId, payload.data.taskId || payload.id]);
-      if (backgroundTasks.size < 9999) backgroundTasks.add(task);
-      refreshBadge();
+      if (!backgroundTasks.has(task)) {
+        backgroundTasks.add(task);
+        refreshBadge();
+      }
     }
     return true;
   }
@@ -234,7 +278,9 @@ export function createDesktopNotifications(options: {
       // before ordinary live notifications exist; never query it for each delivery.
       if (!historyRequest) historyRequest = options.restore().then(items => {
         history = items;
-        for (const item of items) if (item.id && receipts.has(item.id)) present.add(item.id);
+      }).catch(error => {
+        historyRequest = null;
+        throw error;
       });
       await historyRequest;
       for (const notification of history || []) {
@@ -245,22 +291,18 @@ export function createDesktopNotifications(options: {
     reconcileReminders(value: { scope: string; ids: string[] }) {
       if (!value || value.scope !== scope || !Array.isArray(value.ids) || !value.ids.every(id => /^[a-f0-9]{64}$/.test(id))) return;
       const pending = new Set(value.ids);
-      for (const [key, data] of receipts) {
-        if (data.scope !== scope || pending.has(data.reminderId!)) continue;
-        dismissed.add(key);
-        const entry = scheduled.get(key);
-        if (entry) { entry.programmatic = true; entry.notification.close(); }
-        options.removeReminder?.(key);
-      }
-      persistReceipts();
+      let changed = false;
+      const reconcile = (key: string, data: ReminderData) => {
+        if (data.scope === scope && !pending.has(data.reminderId!) && dismiss(key)) changed = true;
+      };
+      for (const [key, data] of receipts) reconcile(key, data);
+      for (const [key, delivery] of delivering) reconcile(key, delivery.data);
+      persistReceipts(changed);
     },
     dismissReminder(value: { scope: string; id: string }) {
       if (!value || value.scope !== scope || !/^[a-f0-9]{64}$/.test(value.id)) return;
       const key = reminderNativeId({ scope: value.scope, reminderId: value.id } as ReminderData);
-      if (receipts.has(key)) { dismissed.add(key); persistReceipts(); }
-      const entry = scheduled.get(key);
-      if (entry) { entry.programmatic = true; entry.notification.close(); }
-      options.removeReminder?.(key);
+      persistReceipts(dismiss(key));
     },
     status: () => ({ supported: options.supported(), permission: 'unknown' as const, preferences }),
     preferences(value: unknown) {
@@ -290,7 +332,11 @@ export function createDesktopNotifications(options: {
       active.get(sessionKey)?.close();
       const notification = options.create(payload);
       active.set(sessionKey, notification);
-      notification.on('click', () => { notification.close(); void options.navigate(payload.data).catch(options.report); });
+      notification.on('click', () => {
+        if (payload.data.scope !== scope || active.get(sessionKey) !== notification) return;
+        notification.close();
+        void options.navigate(payload.data).catch(options.report);
+      });
       notification.on('close', () => { if (active.get(sessionKey) === notification) active.delete(sessionKey); });
       notification.on('failed', (_event, error) => { options.report(error); });
       notification.show();

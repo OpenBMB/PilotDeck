@@ -475,16 +475,13 @@ export function useChatRealtimeHandlers({
     /* ---------------------------------------------------------------- */
 
     let msg: LatestChatMessage = latestMessage;
-    const clearAccumulators = () => {
-      thinkingBySessionRef.current.clear();
-    };
 
     if (!msg.kind) {
       const messageType = String(msg.type || '');
 
       switch (messageType) {
         case 'websocket-reconnected':
-          clearAccumulators();
+          thinkingBySessionRef.current.clear();
           for (const timer of sessionStatusRetryTimersRef.current.values()) {
             window.clearTimeout(timer);
           }
@@ -514,8 +511,7 @@ export function useChatRealtimeHandlers({
             : '';
           if (!replacedSessionId || !replacedTurnId || !replacementRunId) return;
 
-          clearAccumulators();
-          sessionStore.setActiveSession(replacedSessionId);
+          thinkingBySessionRef.current.delete(replacedSessionId);
           sessionStore.replaceLastTurn?.(
             replacedSessionId,
             replacedTurnId,
@@ -583,7 +579,7 @@ export function useChatRealtimeHandlers({
           }
 
           if (isCurrentSession && Array.isArray(msg.activeTurnMessages) && msg.activeTurnMessages.length > 0) {
-            clearAccumulators();
+            thinkingBySessionRef.current.delete(statusSessionId);
             const slot = sessionStore.getSessionSlot?.(statusSessionId);
             const hasLiveStreaming = Boolean(slot?.realtimeMessages?.some((message) => (
               message.id === `__streaming_${statusSessionId}`

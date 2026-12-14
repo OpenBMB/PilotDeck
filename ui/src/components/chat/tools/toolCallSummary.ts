@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { toolSubject } from '../../../../shared/companionProgress.js';
 import type { ChatMessage } from '../types/types';
 import { getProcessToolKind } from '../utils/processGrouping';
 import { getCanonicalToolName } from './configs/toolConfigs';
@@ -9,13 +10,13 @@ export function toolCallSummary(message: ChatMessage, running: boolean, t: TFunc
   const name = getCanonicalToolName(message.toolName || 'Tool');
   const input = objectValue(message.toolInput);
   const kind = getProcessToolKind(message);
-  const file = displayText(input.file_path || input.path || input.image_path || input.file || input.filepath);
+  const file = toolSubject(input, 'file');
   const isEdit = ['Edit', 'Write', 'ApplyPatch'].includes(name);
   const target = name === 'Bash' ? displayText(input.description || input.command)
     : name === 'CronCreate' || name === 'CronUpdate' ? displayText(input.name || input.taskId || input.message)
-    : name === 'read_skill' ? displayText(input.skillName || input.skill_name || input.name)
-    : isEdit || name === 'Read' || kind === 'image' ? file.split('/').pop() || file
-    : displayText(input.query || input.pattern || input.url || input.description || input.command || input.prompt || message.toolName);
+    : name === 'read_skill' ? displayText(toolSubject(input, 'skill'))
+    : isEdit || name === 'Read' || kind === 'image' ? displayText(file)
+    : displayText(toolSubject(input, 'search') || toolSubject(input, 'page') || input.description || input.command || input.prompt || message.toolName);
   const action = kind === 'image' ? 'viewImage' : kind === 'image-generation' ? 'generateImage'
     : kind === 'image-edit' ? 'editImage' : kind === 'video-generation' ? 'generateVideo'
     : kind === 'browse' ? 'browse' : kind === 'interaction' ? 'interact'

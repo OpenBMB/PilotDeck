@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
 import test from "node:test";
 import { mkdtemp, mkdir, readFile, rm, writeFile, unlink, symlink, chmod, stat, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -389,4 +390,28 @@ test("retention removes unused content but keeps backups referenced by restore o
   await assert.rejects(f.store.readObject(orphan), { code: "ENOENT" });
   const undo = await f.store.undoPreview("session", operation.id); await f.store.restore("session", undo.id);
   assert.equal(await readFile(f.file("a.txt"), "utf8"), "version-3");
+});
+
+
+test("Windows checkpoint updates survive temporary sharing violations without deleting the previous record", { skip: process.platform !== "win32" }, async t => {
+  const f = await fixture(t);
+  await writeFile(f.file("edit.txt"), "before");
+  await f.history.beginTurn("session", "locked-record", []);
+  await f.history.trackEdit(f.file("edit.txt"), "locked-record");
+  const renameFile = fs.rename;
+  let denied = 0;
+  t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (String(to).includes("edits") && denied < 2) {
+      const previous = JSON.parse(await readFile(to, "utf8"));
+      assert.ok(previous.id, "the previous checkpoint remains readable during retries");
+      denied++;
+      throw Object.assign(new Error("Synthetic Windows sharing violation"), { code: "EPERM" });
+    }
+    return renameFile(from, to);
+  });
+  await writeFile(f.file("edit.txt"), "after");
+  await f.history.recordEdit(f.file("edit.txt"), "locked-record");
+  const summary = (await f.history.finishTurn("complete"))!;
+  assert.equal(denied, 2);
+  assert.equal((await f.store.diff("session", summary.id, "edit.txt")).newContent, "after");
 });

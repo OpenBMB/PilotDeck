@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { Project, ProjectSession } from '../types/app';
 import { stripDocumentSelectionPromptBlock } from '../types/documentSelection';
 
@@ -47,8 +47,8 @@ function writeMap(key: string, map: NameMap): void {
 
 // ── Project names ────────────────────────────────────────────────────────
 
-export function getProjectCustomName(name: string): string | null {
-  const value = readMap(PROJECT_KEY)[name];
+function getProjectCustomName(name: string, names: NameMap): string | null {
+  const value = names[name];
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
@@ -68,9 +68,9 @@ export function setProjectCustomName(name: string, override: string | null): voi
 }
 
 /** Read the label any UI surface should show for a project row/breadcrumb. */
-export function projectDisplayName(project: Project): string {
+export function projectDisplayName(project: Project, names = readMap(PROJECT_KEY)): string {
   return (
-    getProjectCustomName(project.name) ||
+    getProjectCustomName(project.name, names) ||
     project.displayName ||
     project.name
   );
@@ -114,25 +114,27 @@ export function sessionDisplayTitle(session: ProjectSession): string {
 
 // ── React subscription hook ──────────────────────────────────────────────
 
-/**
- * Returns a monotonically increasing counter that bumps every time a custom
- * name is written (same-tab via `customnames:changed`, cross-tab via the
- * native `storage` event). Components that render display names should call
- * this hook so they re-read after a rename.
- */
+function subscribeToNames(handler: () => void) {
+  const storageHandler = (event: StorageEvent) => {
+    if (event.key === null || event.key === PROJECT_KEY || event.key === SESSION_KEY) handler();
+  };
+  window.addEventListener(CHANGE_EVENT, handler);
+  window.addEventListener('storage', storageHandler);
+  return () => {
+    window.removeEventListener(CHANGE_EVENT, handler);
+    window.removeEventListener('storage', storageHandler);
+  };
+}
+
 export function useCustomNamesVersion(): number {
   const [version, setVersion] = useState(0);
-  useEffect(() => {
-    const handler = () => setVersion((v) => v + 1);
-    const storageHandler = (event: StorageEvent) => {
-      if (event.key === PROJECT_KEY || event.key === SESSION_KEY) handler();
-    };
-    window.addEventListener(CHANGE_EVENT, handler);
-    window.addEventListener('storage', storageHandler);
-    return () => {
-      window.removeEventListener(CHANGE_EVENT, handler);
-      window.removeEventListener('storage', storageHandler);
-    };
-  }, []);
+  useEffect(() => subscribeToNames(() => setVersion(v => v + 1)), []);
   return version;
+}
+
+/** Reuse one name map across sorting, filtering and rendering a project list. */
+export function useProjectDisplayName() {
+  const [names, setNames] = useState(() => readMap(PROJECT_KEY));
+  useEffect(() => subscribeToNames(() => setNames(readMap(PROJECT_KEY))), []);
+  return useCallback((project: Project) => projectDisplayName(project, names), [names]);
 }

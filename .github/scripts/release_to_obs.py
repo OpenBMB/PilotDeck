@@ -11,7 +11,7 @@ import tempfile
 import time
 from urllib.parse import quote
 
-from obs_sync_debug import AWS, BUCKET, configure, credentials, local_hashes, log, s3, verify_one
+from obs_sync_debug import AWS, BUCKET, OperationFailure, configure, credentials, local_hashes, log, s3, verify_one
 
 LATEST = "PilotDeck/latest.json"
 
@@ -47,6 +47,48 @@ def verify_production_assets(directory):
     subprocess.run(['node', str(verifier), str(directory.resolve())], check=True)
 
 
+def release_objects(aws, prefix, sizes, stage):
+    raw = aws.run(stage, s3("s3api", "list-objects-v2", "--bucket", BUCKET, "--prefix", prefix, "--output", "json"))
+    names = set()
+    for item in json.loads(raw).get("Contents", []):
+        name = item["Key"].removeprefix(prefix)
+        if item["Key"] != prefix + name or name in names or name not in sizes or item["Size"] != sizes[name]:
+            raise RuntimeError("Existing version directory differs; publish a new revision")
+        names.add(name)
+    return names
+
+
+def upload_missing(aws, prefix, directory, sizes, hashes):
+    present = release_objects(aws, prefix, sizes, "list-existing")
+    for name in sorted(present):
+        verify_one(aws, prefix + name, hashes[name], sizes[name])
+    log("upload-plan", existing=len(present), missing=len(sizes) - len(present))
+    # A fresh GitHub download has a newer mtime even when the bytes match.
+    # Copy only missing keys, with the runner's normal per-object timeout.
+    for name, size in sizes.items():
+        if name in present:
+            continue
+        args = s3("s3", "cp", str(directory / name), f"s3://{BUCKET}/{prefix}{name}", "--only-show-errors")
+        try:
+            aws.run("upload", args, file=name, size=size)
+        except OperationFailure as error:
+            transient = error.category in ("timeout", "client-or-network") or error.code in (
+                "RequestTimeout", "SlowDown", "InternalError", "ServiceUnavailable")
+            if not transient or time.monotonic() >= aws.deadline:
+                raise
+            # A lost response may hide a completed write. Reconcile before a
+            # single retry, without overwriting any newly visible objects.
+            log("upload-recheck", file=name, category=error.category, code=error.code)
+            found = release_objects(aws, prefix, sizes, "list-existing")
+            for other in sorted(found - present):
+                verify_one(aws, prefix + other, hashes[other], sizes[other])
+            present.update(found)
+            if name not in present:
+                log("upload-retry", file=name)
+                aws.run("upload", args, file=name, size=size)
+        present.add(name)
+
+
 def publish(aws, release, directory, hashes):
     prefix = release_prefix(release)
     sizes = {asset["name"]: asset["size"] for asset in release["assets"]}
@@ -60,21 +102,8 @@ def publish(aws, release, directory, hashes):
         if release_order(release['tag_name']) < release_order(old_manifest['tag']):
             log('skip-older-release', requested=release['tag_name'], current=old_manifest['tag'])
             return
-    existing = json.loads(aws.run('list-existing', s3('s3api', 'list-objects-v2', '--bucket', BUCKET,
-        '--prefix', prefix, '--output', 'json'))).get('Contents', [])
-    for item in existing:
-        name = item['Key'].removeprefix(prefix)
-        if name not in sizes or item['Size'] != sizes[name]:
-            raise RuntimeError('Existing version directory differs; publish a new revision')
-        verify_one(aws, prefix + name, hashes[name], sizes[name])
-    # Never overwrite different bytes under a published version. Identical
-    # partial uploads may resume after a failed run.
-    aws.run("upload", s3("s3", "sync", str(directory) + "/", f"s3://{BUCKET}/{prefix}", "--only-show-errors"),
-            size=sum(sizes.values()), limit=max(.001, aws.deadline - time.monotonic()))
-    objects = json.loads(aws.run("list", s3("s3api", "list-objects-v2", "--bucket", BUCKET,
-                                          "--prefix", prefix, "--output", "json"))).get("Contents", [])
-    if len(objects) != len(sizes) or {item["Key"]: item["Size"] for item in objects} != {
-            prefix + name: size for name, size in sizes.items()}:
+    upload_missing(aws, prefix, directory, sizes, hashes)
+    if release_objects(aws, prefix, sizes, "list") != sizes.keys():
         raise RuntimeError("OBS release names or sizes differ")
     for name, expected in hashes.items():
         verify_one(aws, prefix + name, expected, sizes[name])

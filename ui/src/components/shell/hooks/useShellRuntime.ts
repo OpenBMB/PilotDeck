@@ -31,7 +31,8 @@ export function useShellRuntime({
   const isPlainShellRef = useRef(isPlainShell);
   const onProcessCompleteRef = useRef(onProcessComplete);
   const authUrlRef = useRef('');
-  const lastSessionIdRef = useRef<string | null>(selectedSession?.id ?? null);
+  const projectKey = selectedProject?.fullPath || selectedProject?.path || '';
+  const lastTargetRef = useRef({ projectKey, sessionId: selectedSession?.id ?? null });
 
   // Keep mutable values in refs so websocket handlers always read current data.
   useEffect(() => {
@@ -105,7 +106,7 @@ export function useShellRuntime({
     closeSocket,
   });
 
-  const { isConnected, isConnecting, connectToShell, disconnectFromShell } = useShellConnection({
+  const { remoteState, isConnected, isConnecting, connectToShell, disconnectFromShell } = useShellConnection({
     wsRef,
     terminalRef,
     fitAddonRef,
@@ -142,14 +143,16 @@ export function useShellRuntime({
 
   useEffect(() => {
     const currentSessionId = selectedSession?.id ?? null;
-    if (lastSessionIdRef.current !== currentSessionId && isInitialized) {
+    if (lastTargetRef.current.projectKey !== projectKey || lastTargetRef.current.sessionId !== currentSessionId) {
+      // Terminal cleanup clears wsRef before the old socket's asynchronous close
+      // event. Reset connection state explicitly when the execution target changes.
       disconnectFromShell();
     }
-
-    lastSessionIdRef.current = currentSessionId;
-  }, [disconnectFromShell, isInitialized, selectedSession?.id]);
+    lastTargetRef.current = { projectKey, sessionId: currentSessionId };
+  }, [disconnectFromShell, projectKey, selectedSession?.id]);
 
   return {
+    remoteState,
     terminalContainerRef,
     terminalRef,
     wsRef,

@@ -6,6 +6,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const ts = require('typescript');
+const { copyFilesSync } = require('./copy-files.cjs');
 const { copyDesktopFixtureDependencies } = require('./desktop-fixture-dependencies.cjs');
 
 if (!['win32', 'darwin'].includes(process.platform) && !(process.platform === 'linux' && process.argv.slice(2).length && process.argv.slice(2).every(arg => arg === 'notification-badge'))) {
@@ -20,11 +21,14 @@ async function verify(scenario) {
     const utils = path.join(runtime, 'ui', 'server', 'utils');
     fs.mkdirSync(utils, { recursive: true });
     fs.mkdirSync(path.join(root, 'dist'));
+    copyFilesSync(path.join(desktop, 'companion'), path.join(root, 'companion'), { recursive: true });
+    assert.ok(fs.existsSync(path.join(root, 'companion', 'index.html')), 'Pico page copied into the isolated app');
     fs.mkdirSync(path.join(root, 'resources', 'icons'), { recursive: true });
     fs.writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'pilotdeck-tray-test', version: '1.0.0', main: 'fixture.cjs' }));
     fs.writeFileSync(path.join(runtime, 'package.json'), '{"type":"module"}');
     fs.copyFileSync(path.join(__dirname, 'fixtures', 'desktop-lifecycle.cjs'), path.join(root, 'fixture.cjs'));
-    for (const name of ['icon.ico', 'icon.png', 'trayTemplate.png', 'trayTemplate@2x.png']) {
+    fs.mkdirSync(path.join(root, 'resources', 'icons', 'linux'));
+    for (const name of ['icon.ico', 'icon.png', 'icon-mac.png', 'tray-linux.png', 'tray-linux-badge-base.png', 'linux/512x512.png', 'trayTemplate.png', 'trayTemplate@2x.png']) {
       fs.copyFileSync(path.join(desktop, 'resources', 'icons', name), path.join(root, 'resources', 'icons', name));
     }
     for (const file of fs.readdirSync(path.join(desktop, 'src')).filter(name => name.endsWith('.ts'))) {

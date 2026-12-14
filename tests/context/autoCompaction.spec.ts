@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DefaultContextRuntime } from "../../src/context/DefaultContextRuntime.js";
+import { NullContextRuntime } from "../../src/context/NullContextRuntime.js";
 import { AutoCompactionPolicy } from "../../src/context/compaction/AutoCompactionPolicy.js";
 import {
   CompactionEngine,
@@ -13,6 +14,51 @@ import { isRealUserRequestMessage } from "../../src/context/compaction/toolPairI
 import { projectToolResults } from "../../src/agent/loop/projectToolResults.js";
 import { TokenBudgetManager } from "../../src/context/budget/TokenBudgetManager.js";
 import type { CanonicalMessage, CanonicalModelRequest } from "../../src/model/index.js";
+
+for (const mode of ["force", "maxMessages"] as const) {
+  test(`${mode} summarizes untouched history even below the token threshold`, async () => {
+    const tokenBudget = new TokenBudgetManager();
+    const messages = textMessages("task", "progress", "continue", "more progress", "latest request");
+    const original = structuredClone(messages);
+    let summaryCalls = 0;
+    const runtime = new DefaultContextRuntime({
+      tokenBudget,
+      maxContextTokens: 100_000,
+      autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+      compactionEngine: new CompactionEngine({
+        provider: "test", model_: "test",
+        model: { async *stream(request) {
+          summaryCalls++;
+          assert.deepEqual(request.messages.slice(0, -1), original);
+          yield { type: "text_delta", text: "## Objective\nContinue the task." };
+        } },
+      }),
+    });
+    const result = await runtime.tryAutoCompact({
+      messages,
+      ...(mode === "force" ? { force: true } : { maxMessages: 3 }),
+    });
+    assert.equal(summaryCalls, 1);
+    assert.equal(result.type, "compacted");
+    assert.deepEqual(messages, original);
+    if (result.type === "compacted") {
+      assert.match(textFrom(result.messages), /<compact-boundary/);
+      assert.match(textFrom(result.messages), /latest request/);
+      if (mode === "maxMessages") assert.ok(result.messages.length <= 3);
+    }
+  });
+}
+
+test("null context preserves history when a message limit is configured", async () => {
+  const messages = textMessages("task", "progress", "continue");
+  const result = await new NullContextRuntime({ maxMessages: 1 }).prepareForModel({
+    sessionId: "s", turnId: "t", cwd: "/tmp", provider: "test", model: "test",
+    permissionMode: "default", additionalWorkingDirectories: [], tools: [], messages,
+    maxMessages: 1,
+  });
+  assert.deepEqual(result.messages, messages);
+  assert.deepEqual(result.boundaries, []);
+});
 
 test("auto-compaction summarizes earlier work instead of deleting it", async () => {
   const tokenBudget = new TokenBudgetManager();
@@ -42,13 +88,13 @@ test("auto-compaction summarizes earlier work instead of deleting it", async () 
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 1,
+    maxContextTokens: 128,
   });
 
-  const result = await runtime.tryAutoCompact({ messages });
+  const result = await runtime.tryAutoCompact({ messages, force: true });
 
   assert.equal(result.type, "compacted");
-  assert.equal(result.tier, "emergency");
+  assert.equal(result.tier, "full");
   assert.equal(summaryRequests.some((request) => /\/tmp\/project\/output\.json/.test(textFrom(request.messages))), true);
   assert.match(textFrom(result.messages), /kept the workspace findings/);
 });
@@ -87,7 +133,7 @@ test("auto-compaction keeps the original transcript when summary generation fail
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 4096,
   });
 
   let evaluations = 0;
@@ -96,7 +142,7 @@ test("auto-compaction keeps the original transcript when summary generation fail
     budgetEvaluator: (candidate) => {
       evaluations += 1;
       assert.deepEqual(candidate, messages);
-      return Promise.resolve(tokenBudget.snapshotFromTokens(evaluations === 1 ? 95 : 85, 100));
+      return Promise.resolve(tokenBudget.snapshotFromTokens(evaluations === 1 ? 973 : 870, 1024));
     },
   });
 
@@ -107,7 +153,7 @@ test("auto-compaction keeps the original transcript when summary generation fail
   );
 });
 
-test("reactive summary failure uses emergency truncation without fabricating a checkpoint", async () => {
+test("reactive summary failure preserves history and reports overflow", async () => {
   const tokenBudget = new TokenBudgetManager();
   const engine = new CompactionEngine({
     provider: "test",
@@ -141,16 +187,47 @@ test("reactive summary failure uses emergency truncation without fabricating a c
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 1,
+    maxContextTokens: 64,
   });
 
-  const result = await runtime.tryAutoCompact({ messages, allowFallbackOnFailure: true });
+  const result = await runtime.tryAutoCompact({ messages, force: true, allowFallbackOnFailure: true });
 
   assert.equal(result.type, "compacted");
   assert.equal(result.tier, "emergency");
   assert.equal(result.result, undefined);
+  assert.deepEqual(result.messages, messages);
+  assert.equal(result.error, "context_overflow_after_emergency_compaction");
   assert.doesNotMatch(textFrom(result.messages), /<compact-boundary/);
   assert.match(textFrom(result.messages), /Final recent question: continue/);
+});
+
+test("an old checkpoint never authorizes pruning when the new summary fails", async () => {
+  const tokenBudget = new TokenBudgetManager();
+  const messages: CanonicalMessage[] = [
+    { role: "user", content: [{ type: "text", text: '<compact-boundary trigger="auto" />' }] },
+    { role: "assistant", content: [{ type: "text", text: "[CONTEXT COMPACTION - REFERENCE ONLY]\nOld summary" }] },
+    ...largeToolResultFixture(),
+  ];
+  const original = structuredClone(messages);
+  const runtime = new DefaultContextRuntime({
+    tokenBudget,
+    autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+    microCompaction: new MicroCompactionEngine(),
+    compactionEngine: new CompactionEngine({
+      provider: "test", model_: "test",
+      model: { async *stream() { throw new Error("summary unavailable"); } },
+    }),
+  });
+  const result = await runtime.tryAutoCompact({
+    messages, maxMessages: 3,
+    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(1126, 1024)),
+  });
+  assert.equal(result.type, "compacted");
+  if (result.type === "compacted") {
+    assert.equal(result.error, "context_overflow_after_emergency_compaction");
+    assert.deepEqual(result.messages, original);
+  }
+  assert.deepEqual(messages, original);
 });
 
 test("protected early tool turns do not bypass emergency compaction", async () => {
@@ -200,13 +277,13 @@ test("protected early tool turns do not bypass emergency compaction", async () =
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
     microCompaction: new MicroCompactionEngine(),
-    maxContextTokens: 100,
+    maxContextTokens: 1024,
   });
 
   const result = await runtime.tryAutoCompact({
     messages,
     budgetEvaluator: (candidate) => Promise.resolve(
-      tokenBudget.snapshotFromTokens(textFrom(candidate).includes("[CONTEXT COMPACTION - REFERENCE ONLY]") ? 70 : 120, 100),
+      tokenBudget.snapshotFromTokens(textFrom(candidate).includes("[CONTEXT COMPACTION - REFERENCE ONLY]") ? 717 : 973, 1024),
     ),
   });
 
@@ -215,7 +292,7 @@ test("protected early tool turns do not bypass emergency compaction", async () =
   assert.equal(textFrom(result.messages).includes("[CONTEXT COMPACTION - REFERENCE ONLY]"), true);
 });
 
-test("80% pre-summary prune can stay below 90% without calling the summary model", async () => {
+test("80% pressure summarizes before any tool-result pruning", async () => {
   const tokenBudget = new TokenBudgetManager();
   const summaryRequests: CanonicalModelRequest[] = [];
   const engine = new CompactionEngine({
@@ -233,18 +310,19 @@ test("80% pre-summary prune can stay below 90% without calling the summary model
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
     microCompaction: new MicroCompactionEngine(),
-    maxContextTokens: 100,
+    maxContextTokens: 4096,
   });
   const result = await runtime.tryAutoCompact({
     messages: largeToolResultFixture(),
     budgetEvaluator: (candidate) => Promise.resolve(
-      tokenBudget.snapshotFromTokens(hasMicroMarker(candidate) ? 84 : 86, 100),
+      tokenBudget.snapshotFromTokens(textFrom(candidate).includes("[CONTEXT COMPACTION - REFERENCE ONLY]") ? 2048 : 3523, 4096),
     ),
   });
 
   assert.equal(result.type, "compacted");
-  assert.equal(result.tier, "micro");
-  assert.equal(summaryRequests.length, 0);
+  assert.equal(result.tier, "full");
+  assert.equal(summaryRequests.length, 1);
+  assert.equal(hasMicroMarker(summaryRequests[0]!.messages), false);
 });
 
 test("summary runs before post-summary snip and keeps the compact checkpoint", async () => {
@@ -265,14 +343,14 @@ test("summary runs before post-summary snip and keeps the compact checkpoint", a
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
     snipEngine: new SnipEngine({ keepHeadTurns: 0, keepTailTurns: 1 }),
-    maxContextTokens: 100,
+    maxContextTokens: 4096,
   });
   const result = await runtime.tryAutoCompact({
     messages: textMessages(...Array.from({ length: 24 }, (_, index) => `turn-${index}`)),
     budgetEvaluator: (candidate) => Promise.resolve(
       tokenBudget.snapshotFromTokens(
-        hasSnipBoundary(candidate) ? 55 : hasCompactSummary(candidate) ? 95 : 100,
-        100,
+        hasSnipBoundary(candidate) ? 2253 : hasCompactSummary(candidate) ? 3891 : 4096,
+        4096,
       ),
     ),
   });
@@ -282,7 +360,7 @@ test("summary runs before post-summary snip and keeps the compact checkpoint", a
   assert.equal(summaryRequests.length, 1);
   assert.equal(hasSnipBoundary(result.messages), true);
   assert.match(textFrom(result.messages), /Keep the checkpoint/);
-  assert.equal(result.result?.targetPostTokens, 60);
+  assert.equal(result.result?.targetPostTokens, 2457);
 });
 
 test("targeted snip can prune tool cycles inside one user task", () => {
@@ -475,7 +553,7 @@ test("full compaction targets 60% of the effective input budget", async () => {
   assert.ok(currentDefault.snapshot.ratio <= 0.60);
 });
 
-test("zero-message summaries are skipped when compaction makes no effective change", async () => {
+test("a protected current request is summarized before any history reduction", async () => {
   const tokenBudget = new TokenBudgetManager();
   let summaryCalls = 0;
   const engine = new CompactionEngine({
@@ -492,18 +570,18 @@ test("zero-message summaries are skipped when compaction makes no effective chan
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 1024,
   });
   const result = await runtime.tryAutoCompact({
     messages: [{ role: "user", content: [{ type: "text", text: "Only protected current request" }] }],
     budgetEvaluator: (candidate) => Promise.resolve(tokenBudget.snapshotFromTokens(
-      textFrom(candidate).includes("<compact-boundary") ? 50 : 95,
-      100,
+      textFrom(candidate).includes("<compact-boundary") ? 512 : 973,
+      1024,
     )),
   });
 
-  assert.equal(result.type, "skipped");
-  assert.equal(summaryCalls, 0);
+  assert.equal(result.type, "compacted");
+  assert.equal(summaryCalls, 1);
 });
 
 test("rolling-summary replacement with no live history succeeds without emergency compaction", async () => {
@@ -540,7 +618,7 @@ test("rolling-summary replacement with no live history succeeds without emergenc
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 1024,
   });
 
   const result = await runtime.tryAutoCompact({
@@ -549,8 +627,8 @@ test("rolling-summary replacement with no live history succeeds without emergenc
       content: [{ type: "text", text: "Required current request" }],
     }],
     budgetEvaluator: (candidate) => Promise.resolve(tokenBudget.snapshotFromTokens(
-      textFrom(candidate).includes("Replacement checkpoint") ? 50 : 95,
-      100,
+      textFrom(candidate).includes("Replacement checkpoint") ? 512 : 973,
+      1024,
     )),
   });
 
@@ -576,17 +654,17 @@ test("zero-message compaction reports overflow instead of skipped above the hard
         },
       },
     }),
-    maxContextTokens: 100,
+    maxContextTokens: 1024,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: [{ role: "user", content: [{ type: "text", text: "Only protected current request" }] }],
-    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(110, 100)),
+    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(1126, 1024)),
   });
 
   assert.equal(result.type, "compacted");
   assert.equal(result.error, "context_overflow_after_emergency_compaction");
-  assert.equal(summaryCalls, 0);
+  assert.equal(summaryCalls, 1);
 });
 
 test("pre-summary tool projection is idempotent", () => {
@@ -633,12 +711,12 @@ test("emergency compaction reports an explicit overflow instead of permitting an
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 1024,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: textMessages(...Array.from({ length: 20 }, (_, index) => `turn-${index}`)),
-    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(120, 100)),
+    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(1229, 1024)),
   });
 
   assert.equal(result.type, "compacted");
@@ -664,12 +742,12 @@ test("emergency compaction keeps a sendable prompt below the hard budget", async
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 1024,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: textMessages(...Array.from({ length: 20 }, (_, index) => `turn-${index}`)),
-    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(95, 100)),
+    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(973, 1024)),
   });
 
   assert.equal(result.type, "compacted");
@@ -694,14 +772,14 @@ test("emergency summary remains persistable after a later head truncation", asyn
     tokenBudget,
     autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: engine,
-    maxContextTokens: 100,
+    maxContextTokens: 1024,
   });
 
   const result = await runtime.tryAutoCompact({
     messages: textMessages(...Array.from({ length: 20 }, (_, index) => `turn-${index}`)),
     // Keep the simulated routed request in emergency territory after the
     // summary so the emergency path continues through head truncation.
-    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(95, 100)),
+    budgetEvaluator: () => Promise.resolve(tokenBudget.snapshotFromTokens(973, 1024)),
   });
 
   assert.equal(result.type, "compacted");

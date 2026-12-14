@@ -15,10 +15,12 @@ derive YML from `release.json`; old releases remain valid if their files and
 checksums agree. Every asset, including ZIP, YML, JSON and checksums, is mirrored.
 Missing YML aborts before credentials or upload; it is never silently omitted.
 The production entry reuses the tested AWS runner, virtual-host settings and seekable
-temporary-file readback. Each attempt has a five-minute per-object limit; transient
-timeouts and client/network failures retry up to three times within one shared
-min(50 minutes, credential expiry minus two minutes) production budget. Retry
-backoff and all verification remain bounded by that same deadline.
+temporary-file readback. Operations remain serial, with a five-minute per-object
+limit and one shared min(50 minutes, credential expiry minus two minutes) budget.
+Uploads copy missing assets individually and skip byte-verified objects regardless
+of local timestamps. After a timeout or transient upload failure, the job lists
+the version directory again and verifies newly visible objects before retrying
+the missing asset once. A retry shares the original job and credential deadline.
 All object names, sizes and full content must pass before latest publication.
 No delete operations are used. Branch push/PR CI only runs credential-free tests;
 it cannot enter the production job or publish a pointer.

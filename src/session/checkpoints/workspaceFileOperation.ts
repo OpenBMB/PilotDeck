@@ -1,3 +1,4 @@
+import { remoteWorkspaceFor } from "../../runtime/workspace/SshWorkspace.js";
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -11,6 +12,7 @@ const requests = new Map<string, AbortController>();
 export async function runWorkspaceFileOperation(root: string, pilotHome: string, input: CheckpointRequest["fileOperation"]) {
   if (!input || !["save", "create", "mkdir", "rename", "delete", "upload"].includes(input.operation)) throw new CheckpointError("INVALID_ACTION", "Invalid file operation.");
   const store = await getCheckpointStore(root, pilotHome);
+  const remote = remoteWorkspaceFor(root, pilotHome);
   if (input.requestId !== undefined && !/^[a-f0-9-]{36}$/.test(input.requestId)) throw new CheckpointError("INVALID_ID", "Invalid file request.");
   const requestKey = `${store.workspace}\0${input.requestId ?? randomUUID()}`;
   if (input.cancel) {
@@ -28,6 +30,15 @@ export async function runWorkspaceFileOperation(root: string, pilotHome: string,
     if (typeof value !== "string" || !value || value.includes("\0")) throw new CheckpointError("INVALID_PATH", "Invalid project file path.");
     // Canonicalize parent aliases (/var on macOS, registered workspace aliases)
     // without following the final file symlink that save/rename/delete operate on.
+    if (remote) {
+      if (input.operation === "upload" && path.isAbsolute(value)) {
+        const stagedRelative = path.relative(root, value);
+        if (stagedRelative && !stagedRelative.startsWith("..") && !path.isAbsolute(stagedRelative)) return stagedRelative.split(path.sep).join("/");
+      }
+      const relative = path.posix.relative(remote.location.rootPath, path.posix.resolve(remote.location.rootPath, value));
+      if (relative === ".." || relative.startsWith("../")) throw new CheckpointError("INVALID_PATH", "Path is outside the remote workspace.");
+      return relative;
+    }
     return path.isAbsolute(value) ? path.relative(store.workspace,
       path.join(canonicalWorkspacePath(path.dirname(value)), path.basename(value))).split(path.sep).join("/") : value;
   };
@@ -49,6 +60,33 @@ export async function runWorkspaceFileOperation(root: string, pilotHome: string,
     const mutate = async () => {
       controller.signal.throwIfAborted();
       await store.resolveFile(name);
+      if (remote) {
+        if (name.split("/").some(segment => [".git", ".pilotdeck"].includes(segment))) throw new CheckpointError("INVALID_PATH", "Protected project path.");
+        if (fileMutation) await history.trackEdit(target, turnId);
+        if (input.operation === "save") {
+          if (typeof input.content !== "string") throw new CheckpointError("INVALID_CONTENT", "File content is required.");
+          const expected = input.expectedHash ?? (input.expectedContent === undefined ? undefined : createHash("sha256").update(input.expectedContent).digest("hex"));
+          if (!expected) throw new CheckpointError("FILE_CHANGED", "Read the file before saving to the remote workspace.");
+          await remote.write(name, Buffer.from(input.content), expected);
+        } else if (input.operation === "create") {
+          await remote.mkdir(path.posix.dirname(name)); await remote.write(name, Buffer.alloc(0), null);
+        } else if (input.operation === "mkdir") await remote.mkdir(name);
+        else if (input.operation === "rename") await remote.call("fs.rename", { path: name, destination: relative(input.newPath ?? "") });
+        else if (input.operation === "delete") {
+          const info = await remote.stat(name);
+          if (info.type === "directory") await remote.call("fs.removeTree", { path: name });
+          else { const current = await remote.read(name); await remote.call("fs.remove", { path: name, expectedVersion: current.version }); }
+        } else if (input.operation === "upload") {
+          const staged = relative(input.stagedPath ?? "");
+          if (!staged.startsWith(".tmp/workspace-upload-")) throw new CheckpointError("INVALID_PATH", "Invalid staged upload.");
+          const source = path.join(root, staged), canonical = await fs.realpath(source);
+          if (canonical !== source || !(await fs.lstat(source)).isFile() || (await fs.stat(source)).size > 10 * 1024 * 1024) throw new CheckpointError("INVALID_PATH", "Remote uploads require regular files up to 10 MiB.");
+          const bytes = await fs.readFile(source); controller.signal.throwIfAborted();
+          await remote.mkdir(path.posix.dirname(name)); await remote.write(name, bytes, null);
+        } else throw new CheckpointError("INVALID_ACTION", "Unsupported remote file operation.");
+        if (fileMutation) await history.recordEdit(target, turnId, input.operation === "save" ? input.content : undefined);
+        return;
+      }
       const info = await fs.lstat(target).catch(error => { if (error.code === "ENOENT") return undefined; throw error; });
       if (fileMutation && input.operation !== "save") await history.trackEdit(target, turnId, { allowUnprotected: true });
       if (input.operation === "save") {
@@ -85,6 +123,6 @@ export async function runWorkspaceFileOperation(root: string, pilotHome: string,
     };
     if (fileMutation) await history.runEdit(target, mutate, controller.signal); else await history.runCommand(mutate, { signal: controller.signal });
     complete = true;
-    return { success: true, path: target, ...(input.operation === "save" ? { hash: createHash("sha256").update(input.content!).digest("hex") } : {}) };
+    return { success: true, path: remote ? path.posix.join(remote.location.rootPath, name) : target, ...(input.operation === "save" ? { hash: createHash("sha256").update(input.content!).digest("hex") } : {}) };
   } finally { requests.delete(requestKey); await history.finishTurn(complete ? "complete" : "incomplete"); }
 }

@@ -88,9 +88,11 @@ test('Run Now and the following scheduled execution produce separate result remi
   const home = await mkdtemp(join(tmpdir(), 'pilotdeck-reminder-run-now-'));
   const project = join(home, 'project');
   const runs = new EventEmitter();
+  const emitted: string[] = [];
   let now = new Date('2026-06-01T08:00:00Z');
   const manager = createCronManager({
     config: defaultCronConfig(), pilotHome: home, now: () => now,
+    onReminderChange: change => { if (change.reminder) emitted.push(change.id); },
     onTurnEvent: (_sessionKey, _channelKey, event) => {
       if (event.type === 'agent_status' && event.event === 'cron_settled') runs.emit('settled', event.runId);
     },
@@ -131,7 +133,112 @@ test('Run Now and the following scheduled execution produce separate result remi
     assert.equal(reminders[0].occurrenceAt, runAt);
     assert.equal(reminders[0].runId, scheduledRunId);
     assert.notEqual(reminders[0].id, result.id);
+    assert.deepEqual(emitted, [result.id, reminders[0].id]);
+
+    assert.equal((await manager.deleteTask({ taskId: task.taskId, projectKey: project })).deleted, true);
+    assert.deepEqual((await manager.listReminders({ scope: '1' })).reminders, []);
+    assert.deepEqual((await manager.listReminders({ scope: '2' })).reminders, []);
+    assert.equal((await manager.listTasks({ includeHistory: true })).recentRuns?.length, 2);
   } finally { await manager.stop(); await rm(home, { recursive: true, force: true }); }
+});
+
+test('restart excludes legacy reminders without a matching project and task while retaining undelivered results', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-reminder-owners-'));
+  const project = join(home, 'project');
+  const other = join(home, 'other');
+  const now = () => new Date('2026-06-01T08:00:00Z');
+  const create = () => {
+    const manager = createCronManager({ config: defaultCronConfig(), pilotHome: home, now });
+    manager.bindGateway({ closeSession: async () => {} } as unknown as Gateway);
+    return manager;
+  };
+  let manager = create();
+  try {
+    for (const path of [project, other]) { await mkdir(path); await registerProject(home, path); }
+    await manager.start();
+    const { task } = await manager.createTask({ name: 'Meeting', message: 'Meeting',
+      projectKey: project, schedule: { type: 'once', runAt: '2026-06-01T09:00:00.000Z' }, timezone: 'UTC' });
+    await manager.stop();
+    const path = join(home, 'cron', 'reminders.json');
+    const store = new CronReminderStore(path);
+    const valid = { id: 'a'.repeat(64), taskId: task.taskId, projectKey: project, sessionKey: task.sessionKey,
+      title: 'Meeting', body: 'Ready', kind: 'completed' as const, createdAt: now().toISOString(), occurrenceAt: now().toISOString() };
+    await store.put(valid);
+    await store.put({ ...valid, id: 'b'.repeat(64), projectKey: other, kind: 'failed' });
+    await store.put({ ...valid, id: 'c'.repeat(64), taskId: 'removed', kind: 'due' });
+    await store.dismiss('2', valid.id, now().toISOString());
+    const original = await readFile(path);
+    manager = create();
+    await manager.start();
+    assert.deepEqual((await manager.listReminders({ scope: '1' })).reminders, [valid]);
+    assert.deepEqual((await manager.listReminders({ scope: '2' })).reminders, []);
+    assert.deepEqual(await readFile(path), original, 'recovery must not discard history or acknowledge on behalf of users');
+    assert.deepEqual((await manager.listTasks()).tasks.map(item => item.taskId), [task.taskId]);
+  } finally { await manager.stop(); await rm(home, { recursive: true, force: true }); }
+});
+
+test('an unreadable project defers only its own reminders until the store is readable again', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-reminder-recovery-'));
+  const now = () => new Date('2026-06-01T08:00:00Z');
+  const manager = createCronManager({ config: defaultCronConfig(), pilotHome: home, now });
+  manager.bindGateway({ closeSession: async () => {} } as unknown as Gateway);
+  try {
+    const store = new CronReminderStore(join(home, 'cron', 'reminders.json'));
+    const pending = [];
+    for (const name of ['a', 'b']) {
+      const projectKey = join(home, name);
+      await mkdir(projectKey);
+      await registerProject(home, projectKey);
+      const { task } = await manager.createTask({ name, message: name, projectKey,
+        schedule: { type: 'once', runAt: '2026-06-01T09:00:00Z' }, timezone: 'UTC' });
+      const item = { id: name.repeat(64), taskId: task.taskId, projectKey, sessionKey: task.sessionKey,
+        title: name, body: 'Ready', kind: 'completed' as const, createdAt: now().toISOString(), occurrenceAt: now().toISOString() };
+      await store.put(item);
+      pending.push(item);
+    }
+    await manager.stop();
+    const { tasksFile } = resolveCronPaths({ pilotHome: home, projectKey: pending[0].projectKey });
+    const original = await readFile(tasksFile);
+    await writeFile(tasksFile, '{"schemaVersion":2,"tasks":[]}');
+    assert.deepEqual(await manager.listReminders({ scope: '1' }), { reminders: [pending[1]], deferredIds: [pending[0].id] });
+    await writeFile(tasksFile, original);
+    assert.deepEqual(await manager.listReminders({ scope: '1' }), { reminders: pending });
+  } finally { await manager.stop(); await rm(home, { recursive: true, force: true }); }
+});
+
+test('deletion during execution suppresses the late live notification and keeps the run history', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-reminder-late-'));
+  const project = join(home, 'project');
+  const runs = new EventEmitter();
+  const finish = once(runs, 'finish');
+  const emitted: string[] = [];
+  const manager = createCronManager({
+    config: defaultCronConfig(), pilotHome: home, now: () => new Date('2026-06-01T08:00:00Z'),
+    onReminderChange: change => { if (change.reminder) emitted.push(change.id); },
+    onTurnEvent: (_sessionKey, _channelKey, event) => {
+      if (event.type === 'agent_status' && event.event === 'cron_settled') runs.emit('settled');
+    },
+  });
+  manager.bindGateway({ closeSession: async () => {}, async *submitTurn() {
+    runs.emit('started');
+    await finish;
+    yield { type: 'assistant_text_delta', text: 'Late result' };
+  } } as unknown as Gateway);
+  try {
+    await mkdir(project);
+    await registerProject(home, project);
+    await manager.start();
+    const { task } = await manager.createTask({ name: 'Meeting', message: 'Meeting', projectKey: project,
+      schedule: { type: 'once', runAt: '2026-06-01T09:00:00Z' }, timezone: 'UTC' });
+    await Promise.all([once(runs, 'started', { signal: AbortSignal.timeout(4000) }), manager.runTaskNow({ taskId: task.taskId })]);
+    assert.equal((await manager.deleteTask({ taskId: task.taskId, projectKey: project })).deleted, true);
+    const settled = once(runs, 'settled', { signal: AbortSignal.timeout(4000) });
+    runs.emit('finish');
+    await settled;
+    assert.deepEqual(emitted, []);
+    assert.deepEqual((await manager.listReminders({ scope: '1' })).reminders, []);
+    assert.equal((await manager.listTasks({ includeHistory: true })).recentRuns?.[0].output, 'Late result');
+  } finally { runs.emit('finish'); await manager.stop(); await rm(home, { recursive: true, force: true }); }
 });
 
 test('result notifications honor findings/failure policy and retain independent periodic occurrences', async () => {

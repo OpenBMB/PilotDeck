@@ -25,22 +25,22 @@ export function createDesktopUninstaller(deps: Dependencies) {
     if (deps.exists('/usr/bin/dpkg-query') && (await deps.run('/usr/bin/dpkg-query', ['-W', '-f=${Status}', name])).stdout?.trim() === 'install ok installed') command = ['/usr/bin/dpkg', '--remove', name];
     else if (deps.exists('/usr/bin/rpm') && (await deps.run('/usr/bin/rpm', ['-q', name])).code === 0) command = ['/usr/bin/rpm', '-e', name];
     if (!command) throw new Error(chinese ? '未找到已安装的 DEB 或 RPM 软件包，个人数据已保留。' : 'No supported installed DEB or RPM package was found. Personal data has been retained.');
-    await deps.stop();
     try {
+      await deps.stop();
       const result = await deps.run('/usr/bin/pkexec', command);
       if (result.code !== 0) throw new Error(chinese ? '系统取消或未能完成卸载，个人数据已保留。' : 'The system canceled or could not finish uninstalling. Personal data has been retained.');
     } catch (error) { await deps.restore(); throw error; }
-    if (answer.response === 1) {
-      const result = deps.cleanup();
-      if (result.skipped.length) {
-        // The package has already been removed. Never restart deleted binaries.
-        await deps.notify(chinese ? '部分个人数据无法清理，剩余文件已保留。' : 'Some personal data could not be removed. The remaining files have been preserved.');
-        deps.quit();
-        return { canceled: false };
+    // From here on, the binaries have been removed. Even a failed warning
+    // dialog must not strand a stopped application or try to restart it.
+    try {
+      if (answer.response === 1) {
+        let incomplete: boolean;
+        try { incomplete = deps.cleanup().skipped.length > 0; }
+        catch { incomplete = true; }
+        if (incomplete) await deps.notify(chinese ? '部分个人数据无法清理，剩余文件已保留。' : 'Some personal data could not be removed. The remaining files have been preserved.');
       }
-    }
-    deps.quit();
-    return { canceled: false };
+      return { canceled: false };
+    } finally { deps.quit(); }
   };
   return {
     supported,

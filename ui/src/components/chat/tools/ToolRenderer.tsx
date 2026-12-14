@@ -223,9 +223,7 @@ const ToolRendererInner: React.FC<ToolRendererProps> = ({
       t('uiText.toolDetails'),
     );
 
-    const defaultOpen = displayConfig.defaultOpen !== undefined
-      ? displayConfig.defaultOpen
-      : autoExpandTools;
+    const defaultOpen = autoExpandTools || Boolean(displayConfig.defaultOpen);
     const expanded = expansionKey
       ? isToolSectionExpanded?.(expansionKey, defaultOpen)
       : undefined;

@@ -20,10 +20,14 @@ assert.equal(execFileSync('ps', ['-p', String(process.pid), '-o', 'pid='], {
 assert.equal(fs.realpathSync(process.execPath), fs.realpathSync(path.join(resources, 'node/bin/node')));
 assert.equal(fs.readFileSync(path.join(resources, 'package-type'), 'utf8').trim(), packageType);
 assert.ok(fs.statSync(path.join(resources, 'app.asar')).size > 0);
-const iconPath = '/usr/share/icons/hicolor/256x256/apps/pilotdeck-desktop.png';
+for (const size of [16, 32, 48, 64, 128, 256, 512]) {
+  const dimensions = `${size}x${size}`;
+  const iconPath = `/usr/share/icons/hicolor/${dimensions}/apps/pilotdeck-desktop.png`;
+  assert.ok(fs.statSync(iconPath).mode & 0o004, 'installed icon must be readable by desktop users');
+  const artwork = fs.readFileSync(path.join(resources, 'icons/linux', `${dimensions}.png`));
+  assert.ok(artwork.length > 0 && fs.readFileSync(iconPath).equals(artwork), `stale ${dimensions} launcher icon`);
+}
 const launcherPath = '/usr/share/applications/pilotdeck-desktop.desktop';
-assert.ok(fs.statSync(iconPath).size > 0);
-assert.ok(fs.statSync(iconPath).mode & 0o004, 'installed icon must be readable by desktop users');
 assert.ok(fs.statSync(launcherPath).mode & 0o004, 'desktop launcher must be readable by desktop users');
 assert.match(fs.readFileSync(launcherPath, 'utf8'), /^Icon=pilotdeck-desktop$/m);
 

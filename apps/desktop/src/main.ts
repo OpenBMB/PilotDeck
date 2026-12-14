@@ -6,6 +6,7 @@ import { desktopAboutInfo, desktopAboutInformation, presentDesktopAbout } from "
 import { WindowsCaptionMenu, type CaptionMenuRequest } from "./windowsCaptionMenu";
 import { buildApplicationMenu } from "./applicationMenu";
 import { createDesktopTray } from "./desktopTray";
+import { createDesktopCompanion } from "./desktopCompanion";
 import { createDesktopLifecycle } from "./desktopLifecycle";
 import { RuntimeProcessDiagnostics, runtimeReportArguments } from './runtimeDiagnostics';
 import { desktopInstallationRoot, withRuntimeCommandPath } from './runtimeEnvironment';
@@ -19,6 +20,7 @@ import { badgeBitmap, createDesktopNotifications, nativeNotificationOptions } fr
 import { normalizeAppearance, renderLoadingHtml, startupText, type DesktopAppearance } from "./appearance";
 import { saveAppearancePatch, appearanceImagePath, writeAppearanceImage } from './appearanceStorage';
 import { createFilePicker } from './filePicker';
+import { createSshIdentityPicker } from './sshIdentityPicker';
 import { openDesktopDirectory } from './openDirectory';
 import { ComputerUseController } from './computerUse';
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, Tray, nativeImage, powerMonitor, nativeTheme, clipboard, screen, Notification } from "electron";
@@ -80,8 +82,14 @@ let startupPageUrl = '';
 let rendererLog: RuntimeLogWriter | undefined;
 let updateOrigin: string | null = null;
 let desktopTray: ReturnType<typeof createDesktopTray> | null = null;
+let companion: ReturnType<typeof createDesktopCompanion> | undefined;
 
 const APP_ID = "cn.pilotdeck.desktop";
+const APP_ICONS: Partial<Record<NodeJS.Platform, string>> = {
+  darwin: "icon-mac.png",
+  win32: "icon.ico",
+  linux: "linux/512x512.png",
+};
 const EXTERNAL_NAVIGATION_PROTOCOLS = new Set(["http:", "https:", "mailto:", "tel:"]);
 const PLAYWRIGHT_BROWSER_DIR = "playwright-browsers";
 const DEFAULT_UPDATE_REPOSITORY = "OpenBMB/PilotDeck";
@@ -109,6 +117,7 @@ class RuntimeManager {
   private serverProcess: ChildProcess | null = null;
   private gatewayProcess: ChildProcess | null = null;
   private gatewayStartPromise: Promise<void> | null = null;
+  private gatewayStartAbort: AbortController | null = null;
   private gatewayStopPromise: Promise<void> | null = null;
   private commonEnv: NodeJS.ProcessEnv | null = null;
   private pilotHome: string | null = null;
@@ -396,16 +405,12 @@ class RuntimeManager {
       windowsHide: process.platform === "win32",
     }, this.nodeBinary);
     this.processes.push({ name, child });
-    const diagnostics = new RuntimeProcessDiagnostics(name, this.logPath);
+    const diagnostics = new RuntimeProcessDiagnostics(name, this.logPath, line => this.log(`[${name}] ${line}`));
     this.processDiagnostics.set(child, diagnostics);
     this.log(`[${name}] spawn ${bin} ${args.join(" ")}`);
     this.log(`[${name}] diagnostic=${diagnostics.id}`);
 
-    child.stdout?.on("data", (chunk: Buffer) => this.logChunk(name, chunk));
-    child.stderr?.on("data", (chunk: Buffer) => {
-      diagnostics.captureStderr(chunk);
-      this.logChunk(name, chunk);
-    });
+    diagnostics.attach(child.stdout, child.stderr);
     child.on("managed-exit", (code, signal, startupError) => {
       // Retain the group record until stop() confirms all descendants exited.
       this.log(`[${name}] exited code=${code ?? "null"} signal=${signal ?? "null"}`);
@@ -439,6 +444,7 @@ class RuntimeManager {
 
   private handleServerMessage(message: unknown): void {
     if (!message || typeof message !== "object" || !("type" in message)) return;
+    if (this.stopping && message.type !== 'pilotdeck:computer-use-request') return;
     const runtimeMessage = message as {
       type?: string;
       configuration?: ModelConfigurationState;
@@ -495,22 +501,23 @@ class RuntimeManager {
       return this.gatewayStopPromise.then(() => this.startGateway());
     }
     if (this.gatewayProcess && this.gatewayProcess.exitCode === null) return Promise.resolve();
-    if (this.gatewayStartPromise) return this.gatewayStartPromise;
-
-    this.gatewayStartPromise = this.launchGateway().finally(() => {
+    if (this.gatewayStartPromise) {
+      // Only an explicit start following cancellation should queue a replacement.
+      // A Web startup failure also stops the Gateway and must not restart it.
+      return this.gatewayStartAbort?.signal.aborted
+        ? this.gatewayStartPromise.then(() => this.startGateway())
+        : this.gatewayStartPromise;
+    }
+    this.gatewayStartAbort = new AbortController();
+    const signal = AbortSignal.any([this.startupAbort.signal, this.gatewayStartAbort.signal]);
+    this.gatewayStartPromise = this.launchGateway(signal).finally(() => {
       this.gatewayStartPromise = null;
-      if (
-        this.configurationState?.state === "ready"
-        && this.gatewayState.state === "stopped"
-        && !this.gatewayProcess
-      ) {
-        void this.startGateway().catch(error => this.reportGatewayError(error));
-      }
+      this.gatewayStartAbort = null;
     });
     return this.gatewayStartPromise;
   }
 
-  private async launchGateway(): Promise<void> {
+  private async launchGateway(signal: AbortSignal): Promise<void> {
     if (!this.commonEnv || !this.pilotHome || !this.gatewayPort) return;
     this.setGatewayState({ state: "starting" });
     publishRuntimeStatus({
@@ -527,7 +534,7 @@ class RuntimeManager {
         this.expectedExits.add(proc.child);
         await this.stopManagedProcess(proc.child);
       }
-      if (this.stopping || this.configurationState?.state !== "ready") return;
+      if (signal.aborted || this.configurationState?.state !== "ready") return;
       gateway = this.spawnRuntime(
         "gateway",
         this.gatewayCommand(),
@@ -542,9 +549,9 @@ class RuntimeManager {
         "127.0.0.1",
         90_000,
         this.logPath,
-        { signal: this.startupAbort.signal },
+        { signal },
       );
-      if (this.stopping || this.gatewayProcess !== gateway) return;
+      if (signal.aborted || this.gatewayProcess !== gateway) return;
       this.processDiagnostics.get(gateway)?.markReady();
       this.setGatewayState({ state: "ready" });
       publishRuntimeStatus({
@@ -553,7 +560,7 @@ class RuntimeManager {
         logPath: this.logPath,
       });
     } catch (error) {
-      if (this.stopping) return;
+      if (signal.aborted) return;
       if (gateway && this.gatewayProcess !== gateway) return;
       if (gateway && this.gatewayProcess === gateway) {
         this.expectedExits.add(gateway);
@@ -562,7 +569,7 @@ class RuntimeManager {
           this.gatewayProcess = null;
         } catch (stopError) { error = stopError; }
       }
-      if (this.stopping) return;
+      if (signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       const detail = gateway ? this.processDiagnostics.get(gateway)?.failure(message) ?? message : message;
       this.log(`Gateway failed to start: ${detail}`);
@@ -578,6 +585,7 @@ class RuntimeManager {
 
   private async stopGateway(): Promise<void> {
     if (this.gatewayStopPromise) return this.gatewayStopPromise;
+    this.gatewayStartAbort?.abort();
     const gateway = this.gatewayProcess;
     this.gatewayStopPromise = (async () => {
       if (gateway) {
@@ -618,13 +626,6 @@ class RuntimeManager {
     }, (error) => {
       if (error) this.log(`Failed to publish Gateway state: ${error.message}`);
     });
-  }
-
-  private logChunk(name: string, chunk: Buffer): void {
-    const text = chunk.toString("utf8");
-    for (const line of text.split(/\r?\n/)) {
-      if (line.trim()) this.log(`[${name}] ${line}`);
-    }
   }
 
   private log(message: string): void {
@@ -733,10 +734,12 @@ async function createOrShowWindow(): Promise<void> {
   recoveryWindow.on("leave-full-screen", () => setImmediate(publishWindowState));
   recoveryWindow.webContents.on("did-start-navigation", (_event, _url, inPlace, isMainFrame) => {
     if (!isMainFrame || inPlace) return;
+    companion?.reset();
     desktopMenuState = { ...emptyMenuState };
     updateApplicationMenu();
   });
   recoveryWindow.webContents.on("render-process-gone", () => {
+    companion?.reset();
     desktopMenuState = { ...emptyMenuState };
     updateApplicationMenu();
   });
@@ -776,6 +779,7 @@ async function createOrShowWindow(): Promise<void> {
   });
 
   mainWindow.on("closed", () => {
+    companion?.reset();
     mainWindow = null;
     desktopMenuState = { ...emptyMenuState };
     updateApplicationMenu();
@@ -952,12 +956,19 @@ function resolveBundledGitPaths(): BundledGitPaths | undefined {
   };
 }
 
-function resolveAppIcon(): string | undefined {
-  const fileName = process.platform === "win32" ? "icon.ico" : "icon.png";
+function resolveAppIcon(fileName = APP_ICONS[process.platform] ?? "icon.png"): string | undefined {
   const iconPath = app.isPackaged
     ? path.join(process.resourcesPath, "icons", fileName)
     : path.resolve(__dirname, "..", "resources", "icons", fileName);
   return fs.existsSync(iconPath) ? iconPath : undefined;
+}
+
+function loadTrayImage(fileName: string) {
+  const iconPath = resolveAppIcon(fileName);
+  if (!iconPath) throw new Error(`PilotDeck tray icon is missing: ${fileName}`);
+  const image = nativeImage.createFromPath(iconPath);
+  if (image.isEmpty()) throw new Error(`PilotDeck tray icon is invalid: ${fileName}`);
+  return image;
 }
 
 function resolvePlaywrightBrowsersPath(runtimeRoot: string): string {
@@ -1054,10 +1065,12 @@ function getUpdateController() {
     compareVersions: releases.compareVersions,
     prepareToInstall: async () => {
       isQuitting = true;
+      companion?.pause(true);
       await stopRuntime();
     },
     recoverRuntime: async () => {
       isQuitting = false;
+      companion?.pause(false);
       await retryRuntime();
     },
   });
@@ -1262,6 +1275,7 @@ ipcMain.handle("pilotdeck:set-appearance", (event, value: unknown) => {
   if (current.themeMode !== appearance.themeMode) nativeTheme.themeSource = appearance.themeMode;
   const paletteChanged = JSON.stringify(windowPalette(nativeTheme.shouldUseDarkColors, process.platform, current.lightAppearance)) !== JSON.stringify(windowPalette(nativeTheme.shouldUseDarkColors, process.platform, appearance.lightAppearance));
   if (paletteChanged || current.themeMode !== appearance.themeMode) publishWindowState();
+  companion?.publish();
   if (current.language !== appearance.language) {
     updateApplicationMenu();
     desktopTray?.refreshMenu();
@@ -1290,12 +1304,18 @@ ipcMain.handle('pilotdeck:delete-appearance-image', (event, id: unknown) => {
 
 ipcMain.handle("pilotdeck:get-runtime-info", () => runtime?.getInfo());
 const uninstallDataHelper = require(app.isPackaged ? path.join(process.resourcesPath, 'uninstall-data.cjs') : path.join(__dirname, '../resources/uninstall-data.cjs'));
+const uninstallOnly = process.platform === 'linux' && process.argv.includes('--uninstall');
 const desktopUninstaller = createDesktopUninstaller({
   platform: process.platform, packaged: app.isPackaged, chinese: () => readAppearance().language === 'zh-CN', exists: fs.existsSync,
   run: (file, args) => new Promise(resolve => execFile(file, args, { windowsHide: true }, (error, stdout) => resolve({ code: error ? 1 : 0, stdout }))),
   confirm: options => mainWindow ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options),
   stop: async () => { isQuitting = true; await stopRuntime(); },
-  restore: async () => { isQuitting = false; await startRuntimeAndLoad(); },
+  restore: async () => {
+    isQuitting = false;
+    // A partial stop can leave stale runtime info. Finish cleanup before
+    // restarting, except in the standalone uninstaller which exits immediately.
+    if (!uninstallOnly) await retryRuntime();
+  },
   cleanup: () => {
     return uninstallDataHelper.cleanupPersonalData({ profile: os.homedir(), appData: app.getPath('appData'), localAppData: process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache'), pilotHome: process.env.PILOT_HOME });
   },
@@ -1343,6 +1363,14 @@ const pickFiles = createFilePicker({
   chinese: () => readAppearance().language === 'zh-CN',
   showDialog: (owner, options) => dialog.showOpenDialog(owner, options),
 });
+const pickSshIdentity = createSshIdentityPicker({
+  home: app.getPath('home'), chinese: () => readAppearance().language === 'zh-CN',
+  showDialog: (owner, options) => dialog.showOpenDialog(owner, options),
+});
+ipcMain.handle('pilotdeck:pick-ssh-identity', event => {
+  requireUpdateSender(event);
+  return pickSshIdentity(mainWindow!);
+});
 ipcMain.handle('pilotdeck:pick-files', (event, request: unknown) => {
   requireUpdateSender(event);
   return pickFiles(mainWindow!, request);
@@ -1358,14 +1386,14 @@ const lifecycle = createDesktopLifecycle({
   shouldConfirm: () => runtime?.hasRunningTasks() ?? false,
   canHide: () => process.platform === "darwin" || Boolean(desktopTray?.available()),
   isQuitting: () => isQuitting,
-  setQuitting: value => { isQuitting = value; desktopTray?.setQuitting(value); },
+  setQuitting: value => { isQuitting = value; desktopTray?.setQuitting(value); companion?.pause(value); },
   getWindow: () => mainWindow,
   restoreWindow: restoreMainWindow,
   hideWindow: () => {
     // Hide the window explicitly: app.hide() on macOS leaves its isVisible()
     // state unchanged. Also hide the app to cover a native full-screen Space.
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.hide();
-    if (process.platform === "darwin") app.hide();
+    if (process.platform === "darwin" && !companion?.enabled()) app.hide();
   },
   isChinese: () => readAppearance().language === "zh-CN",
   showDialog: (owner, options) => dialog.showMessageBox(owner, options),
@@ -1384,38 +1412,50 @@ if (!ownsInstance) {
   });
   app.whenReady()
     .then(async () => {
+      // Refresh only this running app. The signed ICNS remains the Finder and offline Dock icon.
+      if (process.platform === "darwin") {
+        try {
+          const file = resolveAppIcon();
+          const icon = file && nativeImage.createFromPath(file);
+          if (icon && !icon.isEmpty()) app.dock?.setIcon(icon);
+        } catch (error) {
+          console.warn("Could not refresh the Dock icon", error);
+        }
+      }
       await notifications.restoreReminders().catch(error => console.warn('Notification history recovery failed:', error));
       if (process.platform === "win32") Notification.handleActivation(details => notifications.activateReminder(details.arguments));
       if (process.platform === "win32" && app.isPackaged) {
         await registerWindowsNotifications(APP_ID).catch(error => console.warn("Windows notification registration failed", error));
       }
       if (process.platform === "win32" || process.platform === "darwin" || process.platform === "linux") {
+        companion = createDesktopCompanion({
+          main: () => mainWindow,
+          appearance: readAppearance,
+          authorize: requireUpdateSender,
+          refreshTray: () => desktopTray?.refreshMenu(),
+          navigate: async (sessionId, scope) => {
+            await restoreMainWindow();
+            if (sessionId) mainWindow?.webContents.send('pilotdeck:notification-navigate', { sessionId, scope });
+          },
+        });
         desktopTray = createDesktopTray({
+          companion,
           platform: process.platform,
           createTray: () => {
             if (process.platform === "darwin") {
-              const iconPath = app.isPackaged
-                ? path.join(process.resourcesPath, "icons", "trayTemplate.png")
-                : path.resolve(__dirname, "..", "resources", "icons", "trayTemplate.png");
-              const image = nativeImage.createFromPath(iconPath);
-              if (image.isEmpty()) throw new Error("PilotDeck menu bar icon is missing");
+              const image = loadTrayImage("trayTemplate.png");
               image.setTemplateImage(true);
               return new Tray(image);
             }
+            if (process.platform === "linux") return new Tray(loadTrayImage("tray-linux.png"));
             const iconPath = resolveAppIcon();
             if (!iconPath) throw new Error("PilotDeck tray icon is missing");
-            if (process.platform === "linux") {
-              const image = nativeImage.createFromPath(iconPath).resize({ width: 24, height: 24 });
-              if (image.isEmpty()) throw new Error("PilotDeck tray icon is invalid");
-              return new Tray(image);
-            }
             return new Tray(iconPath);
           },
           buildMenu: items => Menu.buildFromTemplate(items),
           ...(process.platform === 'linux' ? { notificationImage: (count: number) => {
-            const base = nativeImage.createFromPath(resolveAppIcon()!).resize({ width: 32, height: 32 });
-            if (!count) return base;
-            const bitmap = base.toBitmap();
+            if (!count) return loadTrayImage("tray-linux.png");
+            const bitmap = loadTrayImage("tray-linux-badge-base.png").toBitmap();
             const badge = nativeImage.createFromBitmap(badgeBitmap(count), { width: 32, height: 32 }).resize({ width: 20, height: 20 }).toBitmap();
             for (let y = 0; y < 20; y++) for (let x = 0; x < 20; x++) {
               const source = (y * 20 + x) * 4;
@@ -1442,7 +1482,7 @@ if (!ownsInstance) {
       await createOrShowWindow();
     })
     .then(async () => {
-      if (process.platform === 'linux' && process.argv.includes('--uninstall')) {
+      if (uninstallOnly) {
         try { await desktopUninstaller.start(); }
         catch (error) { dialog.showErrorBox('PilotDeck', String(error)); }
         if (!isQuitting) app.exit(0);
@@ -1471,6 +1511,7 @@ app.on("activate", () => {
 
 app.on("before-quit", event => lifecycle.beforeQuit(event));
 app.on("will-quit", () => {
+  companion?.dispose();
   lifecycle.dispose();
   desktopTray?.dispose();
 });

@@ -57,14 +57,16 @@ test('command exit is reported before inherited-group cleanup', { timeout: 12000
 
 test('business background launches and cancellation keep native command semantics', { skip: process.platform === 'win32', timeout: 15000 }, async () => {
   const runnerUrl = new URL('../../../src/tool/builtin/bash/commandRunner.ts', import.meta.url).href;
-  const script = `import {NodeShellCommandRunner} from ${JSON.stringify(runnerUrl)};
+  const script = `import assert from 'node:assert/strict';
+    import {NodeShellCommandRunner} from ${JSON.stringify(runnerUrl)};
     const runner=new NodeShellCommandRunner();
     const background=await runner.run('sleep 2 >/dev/null 2>&1 & echo launched',{cwd:process.cwd(),timeoutMs:500});
     const cancel=new AbortController();
     const first=runner.run('sleep 10',{cwd:process.cwd(),timeoutMs:5000,signal:cancel.signal});
     const second=runner.run('sleep 0.3; echo sibling',{cwd:process.cwd(),timeoutMs:5000});
     setTimeout(()=>cancel.abort(),50);
-    await first; console.log(JSON.stringify({background,sibling:await second}));`;
+    await assert.rejects(first, error => error.code === 'tool_aborted' && error.details.timedOut === false);
+    console.log(JSON.stringify({background,sibling:await second}));`;
   const child=spawnManaged(process.execPath,['--import','tsx','--input-type=module','-e',script],options);
   child.stderr.on('data',data=>process.stderr.write(data));
   try {

@@ -2,9 +2,12 @@
 import { webRuntimeLogging } from './runtimeBootstrap.js';
 // Configure paths before evaluating services with persistent storage.
 import { assertRequiredPilotDeckEnv } from './load-env.js';
+import { connectRemoteShell } from "./services/remoteShell.js";
+import { remoteWorkspaceFor } from "../../src/runtime/workspace/SshWorkspace.js";
+import remoteWorkspaceRoutes from './routes/remoteWorkspaces.js';
 import { createErrorDiagnostics, handleUnexpectedError } from './middleware/errorDiagnostics.js';
 import { createWorkspaceFileUploadHandler, createWorkspaceUploadCheckHandler } from './services/workspaceFileUpload.js';
-import { createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
+import { backgroundChatWriter, createBackgroundSessionForwarder, createSessionActivityRegistry, sessionActivityForClient } from './session-activity.js';
 import { createSessionNotificationRegistry } from './session-notifications.js';
 import { notifySessionAttention, notifyTaskReminder } from './services/notification-orchestrator.js';
 import '../../scripts/check-node-runtime.mjs';
@@ -56,7 +59,6 @@ import { requestLimiters } from './middleware/rateLimits.js';
 import searchRoutes from './routes/search.js';
 import { rateLimit } from 'express-rate-limit';
 import { WebSocketServer, WebSocket } from 'ws';
-import bcrypt from 'bcrypt';
 import os from 'os';
 import http from 'http';
 import cors from 'cors';
@@ -165,7 +167,7 @@ import { initializeDatabase, sessionNamesDb, applyCustomSessionNames, userDb } f
 import { configureWebPush } from './services/vapid-keys.js';
 import { runtimeCoordination } from './services/runtimeCoordination.js';
 
-import { runServerStartupBeforeListen, startServerAfterStartup } from './services/server-startup.js';
+import { createLocalUserIfNeeded, runServerStartupBeforeListen, startServerAfterStartup } from './services/server-startup.js';
 import { validateApiKey, authenticateToken, authenticateWebSocket } from './middleware/auth.js';
 import { DISABLE_LOCAL_AUTH, IS_PLATFORM } from './constants/config.js';
 import { getConnectableHost } from '../shared/networkHosts.js';
@@ -217,11 +219,16 @@ function broadcastSessionActivity(frame, userId) {
         catch { /* A notification lookup must not interrupt the chat stream. */ }
     }
     if (!activity && !notification) return;
-    const payload = activity ? JSON.stringify({type: 'session-activity', activity}) : null;
+    const summary = sessionActivityForClient(activity, false);
+    const payload = summary ? JSON.stringify({type: 'session-activity', activity: summary}) : null;
+    let detail;
     const reminder = notification ? JSON.stringify({type: 'session-notification', notification}) : null;
     for (const client of connectedClients) {
         if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) {
-            if (payload) client.send(payload);
+            if (client.__picoProgress && activity?.progress) {
+                detail ??= JSON.stringify({type: 'session-activity', activity: sessionActivityForClient(activity, true)});
+                client.send(detail);
+            } else if (payload) client.send(payload);
             if (reminder) client.send(reminder);
         }
     }
@@ -631,6 +638,7 @@ app.get('/api/projects/files', authenticateToken, async (req, res) => {
 });
 
 // Projects API Routes (protected)
+app.use('/api/remote', authenticateToken, remoteWorkspaceRoutes);
 app.use('/api/projects', authenticateToken, projectsRoutes);
 app.use('/api/search', authenticateToken, searchRoutes);
 // SearchWorkerClient starts on the first search. Warming here scans every
@@ -972,6 +980,12 @@ memoryDashboardRouter.use(authenticateToken, express.static(MEMORY_DASHBOARD_DIR
 memoryDashboardRouter.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found in memory-dashboard.');
 });
+
+// Prefer the built worker and manifest with the same icon revision as the UI.
+// These stable URLs must revalidate instead of inheriting immutable JS caching.
+app.get(['/sw.js', '/manifest.json'], express.static(path.join(__dirname, '../dist'), {
+    setHeaders: res => res.setHeader('Cache-Control', 'no-cache'),
+}));
 
 // Serve public files (like api-docs.html)
 app.use(express.static(path.join(__dirname, '../public')));
@@ -2475,7 +2489,9 @@ function handleChatConnection(ws, request) {
 
             if (data.type === 'ping') return;
             if (data.type === 'get-session-activity') {
-                writer.send({type: 'session-activity-snapshot', scope: String(userId ?? 'local'), activities: sessionActivityRegistry.snapshot(userId)});
+                ws.__picoProgress = data.companion === true;
+                writer.send({type: 'session-activity-snapshot', scope: String(userId ?? 'local'),
+                    companionProgress: true, activities: sessionActivityRegistry.snapshot(userId, ws.__picoProgress)});
                 return;
             }
             const requestSessionId = normalizeSessionId(data.sessionId);
@@ -2530,7 +2546,12 @@ function handleChatConnection(ws, request) {
                     }
                 }
                 const providerHint = data.options?.providerHint || data.type.replace('-command', '');
-                await runChatViaGateway(data.command, data.options, streamWriter, providerHint);
+                // A new background conversation must not replace the visible
+                // composer's temporary session or stream into unrelated tabs.
+                const destination = data.background === true && !commandSessionId && data.type === 'pilotdeck-command'
+                    ? backgroundChatWriter(userId, writer, broadcastSessionActivity, broadcastToSessionWatchers)
+                    : streamWriter;
+                await runChatViaGateway(data.command, data.options, destination, providerHint);
             } else if (data.type === 'get-input-queue') {
                 const queueState = await getInputQueueStateViaGateway(requestSessionId, data.options || {});
                 if (queueState) writer.send(queueState);
@@ -2760,6 +2781,8 @@ function handleChatConnection(ws, request) {
 // Handle shell WebSocket connections
 function handleShellConnection(ws) {
     console.log('🐚 Shell client connected');
+    let remoteShell;
+    let remoteInit;
     let shellProcess = null;
     let ptySessionKey = null;
     let urlDetectionBuffer = '';
@@ -2769,6 +2792,16 @@ function handleShellConnection(ws) {
         try {
             const data = JSON.parse(message);
             console.log('📨 Shell message received:', data.type);
+            if (remoteInit) await remoteInit;
+            if (remoteShell) { await remoteShell(data); return; }
+            if (data.type === 'init' && data.projectPath) {
+                const remote = remoteWorkspaceFor(data.projectPath, resolvePilotHome(process.env));
+                if (remote) {
+                    remoteInit = connectRemoteShell(ws, data);
+                    try { remoteShell = await remoteInit; } finally { remoteInit = undefined; }
+                    return;
+                }
+            }
 
             if (data.type === 'init') {
                 const projectPath = data.projectPath || process.cwd();
@@ -3230,6 +3263,7 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
         let attachmentDir = null;
         try {
             const projectRoot = await extractProjectDirectory(req.params.projectName);
+            const remote = remoteWorkspaceFor(projectRoot, resolvePilotHome(process.env));
             const targetDir = path.join(projectRoot, '.tmp', 'chat-attachments', `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
             const validation = validatePathInProject(projectRoot, targetDir);
             if (!validation.valid) {
@@ -3262,6 +3296,15 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
                 await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
             }
 
+            if (remote) {
+                for (const item of [...images, ...files]) {
+                    const bytes = await fsPromises.readFile(item.path);
+                    const remotePath = path.relative(projectRoot, item.path).split(path.sep).join('/');
+                    await remote.mkdir(path.posix.dirname(remotePath)); await remote.write(remotePath, bytes, null);
+                    item.path = path.posix.join(remote.location.rootPath, remotePath);
+                }
+                await fsPromises.rm(attachmentDir, { recursive: true, force: true }); attachmentDir = null;
+            }
             res.json({ images, files });
         } catch (error) {
             console.error('Error processing attachments:', error);
@@ -3727,11 +3770,8 @@ function listenWithPortFallback(srv, preferredPort, host) {
 }
 
 async function ensureLocalUserWhenAuthDisabled() {
-    if ((!IS_PLATFORM && !DISABLE_LOCAL_AUTH) || userDb.hasUsers()) {
-        return;
-    }
-    const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
-    userDb.createUser('local', passwordHash);
+    const created = await createLocalUserIfNeeded({ isPlatform: IS_PLATFORM, disableLocalAuth: DISABLE_LOCAL_AUTH, userDb });
+    if (!created) return;
     console.log(`${c.info('[INFO]')} Web UI login is disabled. Using built-in user. Set PILOTDECK_DISABLE_LOCAL_AUTH=0 to require username/password.`);
 }
 

@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FileText, Search, Settings } from 'lucide-react';
 import SessionProviderLogo from '../../../llm-logo-provider/SessionProviderLogo';
@@ -158,8 +158,6 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
       (prevMessage.type === 'user') ||
       (prevMessage.type === 'tool') ||
       (prevMessage.type === 'error'));
-  const messageRef = useRef<HTMLDivElement | null>(null);
-  const [isExpanded, setIsExpanded] = useState(false);
   const permissionSuggestion = getPilotDeckPermissionSuggestion(message, provider);
   const unifiedTool = usesUnifiedToolCall(message);
   const externalToolError = Boolean(permissionSuggestion || message.toolResult?.errorCode === 'setup_required');
@@ -215,6 +213,8 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
   const shouldShowAssistantCopyControl = message.type === 'assistant' &&
     assistantCopyContent.trim().length > 0 &&
     !message.isToolUse;
+  // Auto-expansion is a default. Only user actions should write to the
+  // per-turn disclosure map, otherwise switching the preference off cannot fold a tool.
   const toolSectionBaseKey = `${String(message.turnId || message.runId || 'legacy-turn')}:${String(
     message.toolId || message.toolCallId || message.id || message.toolName || 'tool',
   )}`;
@@ -227,51 +227,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
     setPermissionGrantState('idle');
   }, [permissionSuggestion?.entry, message.toolId]);
 
-  useEffect(() => {
-    const node = messageRef.current;
-    if (!autoExpandTools || !node || !message.isToolUse) return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (entry.isIntersecting && !isExpanded) {
-            setIsExpanded(true);
-            if (onToolSectionExpandedChange) {
-              if (message.toolInput) {
-                onToolSectionExpandedChange(`${toolSectionBaseKey}:input`, true);
-              }
-              if (message.toolResult && !message.toolResult.isError) {
-                onToolSectionExpandedChange(`${toolSectionBaseKey}:result`, true);
-              }
-            }
-            const details = node.querySelectorAll<HTMLDetailsElement>('details:not([data-auto-expand="false"])');
-            details.forEach((detail) => {
-              detail.open = true;
-            });
-          }
-        });
-      },
-      { threshold: 0.1 }
-    );
-
-    observer.observe(node);
-
-    return () => {
-      observer.unobserve(node);
-    };
-  }, [
-    autoExpandTools,
-    isExpanded,
-    message.isToolUse,
-    message.toolInput,
-    message.toolResult,
-    onToolSectionExpandedChange,
-    toolSectionBaseKey,
-  ]);
-
   const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString(), [message.timestamp]);
   if (message.type === 'error') {
-    return <div className="chat-message error px-3 sm:px-0" ref={messageRef}><ConversationError message={message} /></div>;
+    return <div className="chat-message error px-3 sm:px-0"><ConversationError message={message} /></div>;
   }
   const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
 
@@ -281,7 +239,6 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
 
   return (
     <div
-      ref={messageRef}
       data-message-timestamp={message.timestamp || undefined}
       className={`chat-message ${message.type} ${isGrouped ? 'grouped' : ''} ${message.isToolUse ? 'min-w-0' : message.type === 'user' ? 'flex justify-end px-3 sm:px-0' : 'px-3 sm:px-0'}`}
     >
@@ -603,7 +560,6 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                                 ? (expanded) => onToolSectionExpandedChange(toolSectionKey('error'), expanded)
                                 : undefined}
                               toolCategory="default"
-                              autoExpandable={false}
                             >
                               <Markdown className="prose prose-sm max-w-none dark:prose-invert" projectName={selectedProject?.name}
                       onFileOpen={onFileOpen}>

@@ -1,0 +1,49 @@
+import express from 'express';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+const mocks = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
+vi.mock('../../../src/runtime/workspace/SshWorkspace.js', () => ({
+  connectionFor: () => ({ connect: async () => ({ home: '/home/test' }) }),
+  SshWorkspace: class { constructor() { Object.assign(this, mocks); } },
+}));
+vi.mock('../projects.js', () => ({ addProjectManually: vi.fn() }));
+import router from './remoteWorkspaces.js';
+const servers = [];
+async function fixture() {
+  const app = express(); app.use(express.json()); app.use(router);
+  const server = app.listen(0, '127.0.0.1'); servers.push(server); await new Promise(r => server.once('listening', r));
+  return `http://127.0.0.1:${server.address().port}/connections/test`;
+}
+beforeEach(() => {
+  mocks.call.mockImplementation(async (_method, { path }) => ({ path }));
+  mocks.stat.mockResolvedValue({ type: 'file', size: 25 });
+  mocks.read.mockResolvedValue({ bytes: Buffer.from('<script>inert text</script>') });
+});
+afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(r => server.close(r)); } vi.clearAllMocks(); });
+describe('remote folder picker API', () => {
+  it('returns files and directories in one listing, with the canonical directory', async () => {
+    const url = await fixture(); mocks.call.mockResolvedValue({ path: '/srv/canonical' });
+    mocks.list.mockResolvedValue([{ name: 'a.md', type: 'file' }, { name: 'z-dir', type: 'directory' }]);
+    const result = await (await fetch(url + '/browse?path=~/project')).json();
+    expect(mocks.call).toHaveBeenCalledWith('fs.realpath', { path: '/home/test/project' });
+    expect(result).toEqual({ path: '/srv/canonical', entries: [{ name: 'z-dir', type: 'directory', path: '/srv/canonical/z-dir' }, { name: 'a.md', type: 'file', path: '/srv/canonical/a.md' }] });
+  });
+  it('returns HTML as inert text and bounds text and image previews', async () => {
+    const url = await fixture();
+    const result = await (await fetch(url + '/preview?path=/srv/example.html')).json();
+    expect(result.kind).toBe('text'); expect(result.content).toBe('<script>inert text</script>');
+    mocks.read.mockResolvedValue({ bytes: Buffer.alloc(150_000, 65) });
+    const large = await (await fetch(url + '/preview?path=/srv/large.txt')).json();
+    expect(large.truncated).toBe(true); expect(large.content.length).toBe(128 * 1024);
+    mocks.read.mockResolvedValue({ bytes: Buffer.from([137,80,78,71]) });
+    expect((await (await fetch(url + '/preview?path=/srv/image.png')).json()).content).toMatch(/^data:image\/png;base64,/);
+    mocks.stat.mockResolvedValue({ type: 'file', size: 11 * 1024 * 1024 }); mocks.read.mockClear();
+    expect((await (await fetch(url + '/preview?path=/srv/huge.bin')).json()).kind).toBe('unavailable');
+    expect(mocks.read).not.toHaveBeenCalled();
+  });
+  it('creates a child folder and rejects invalid names before any mutation', async () => {
+    const url = await fixture(); mocks.stat.mockResolvedValue({ type: 'directory' });
+    const create = name => fetch(url + '/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parentPath: '/srv', name }) });
+    expect((await create('../escape')).status).toBe(400); expect(mocks.mkdir).not.toHaveBeenCalled();
+    expect((await create('new folder')).status).toBe(200); expect(mocks.mkdir).toHaveBeenCalledWith('/srv/new folder');
+  });
+});

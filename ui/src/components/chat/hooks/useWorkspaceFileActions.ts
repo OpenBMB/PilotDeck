@@ -15,7 +15,7 @@ export function useWorkspaceFileActions(file: WorkspaceFileTarget, project: Proj
   const { t } = useTranslation('chat');
   const confirm = useConfirm();
   const fileOperationsKey = project?.fileOperationsKey || project?.name;
-  const root = (project?.fileOperationsKey && project.workspaceCwd) || project?.fullPath || project?.path || '';
+  const root = project?.location?.rootPath || (project?.fileOperationsKey && project.workspaceCwd) || project?.fullPath || project?.path || '';
   const relativePath = file.workspaceBacked === false ? null : root ? getWorkspaceRelativePath(file.path, root) : file.path.replace(/^\.\//, '') || null;
   const canBrowse = Boolean(onBrowse && file.workspaceBacked !== false);
   const canUseWorkspaceActions = Boolean(project?.name && relativePath);

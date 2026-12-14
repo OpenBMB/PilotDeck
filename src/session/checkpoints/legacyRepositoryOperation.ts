@@ -4,7 +4,7 @@ import type { RepositoryOperation } from "./types.js";
 import { CheckpointError } from "./WorkspaceCheckpoints.js";
 
 /** Compatibility endpoints execute under the same Gateway lease as modern Git operations. */
-export async function runLegacyRepositoryOperation(root: string, input: RepositoryOperation, git: (args: string[]) => Promise<{ stdout: string; stderr: string }>) {
+export async function runLegacyRepositoryOperation(root: string, input: RepositoryOperation, git: (args: string[]) => Promise<{ stdout: string; stderr: string }>, removeRemote?: (file: string) => Promise<void>) {
   const action = input.legacyAction;
   const branch = async () => {
     if (!input.branch || input.branch.startsWith("-") || input.branch.includes("\0")) throw new CheckpointError("INVALID_BRANCH", "Invalid branch.");
@@ -37,6 +37,7 @@ export async function runLegacyRepositoryOperation(root: string, input: Reposito
     if (selected.length !== 1) throw new CheckpointError("INVALID_FILES", "Select one file.");
     const file = selected[0], status = (await git(["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", file])).stdout.slice(0, 2);
     if (status === "??") {
+      if (removeRemote) { await removeRemote(file); return { success: true, output: "File deleted." }; }
       const target = path.resolve(root, file), parent = await fs.realpath(path.dirname(target));
       const relativeParent = path.relative(root, parent);
       if (relativeParent === ".." || relativeParent.startsWith(`..${path.sep}`) || path.isAbsolute(relativeParent)) throw new CheckpointError("INVALID_PATH", "File resolves outside the repository.");

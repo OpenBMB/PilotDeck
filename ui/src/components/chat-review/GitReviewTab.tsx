@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check, GitBranch, Link, ArrowUpFromLine, RefreshCw, Loader2 } from 'lucide-react';
 import { authenticatedFetch } from '../../utils/api';
-import { readJson, useChatReview, type GitEntry } from './ChatReviewContext';
 import { getWorkspaceFileIdentity, getWorkspaceRelativePath } from '../../utils/workspaceFileMention';
+import { readJson, useChatReview, type GitEntry, type GitStatus } from './ChatReviewContext';
 import GitFileGroup from './GitFileGroup';
 
 type Remote = { hasRemote?: boolean; hasUpstream?: boolean; remoteName?: string; ahead?: number; behind?: number; error?: string };
@@ -13,26 +13,60 @@ const entryKeys = (file: GitEntry) => [
   ...(file.unstaged || file.conflicted ? [selectionKey('unstaged', file.path)] : []),
 ];
 
+// Polling can be faster than Git on large or remote workspaces. Keep one
+// request per endpoint alive and coalesce refreshes until it completes.
+function useGitDetail<T>(endpoint: 'branches' | 'remote-status', projectName: string | undefined, status: GitStatus | null) {
+  const [detail, setDetail] = useState<T>();
+  const pending = useRef<{ controller: AbortController; queued: boolean }>();
+  useEffect(() => {
+    setDetail(undefined);
+    return () => {
+      pending.current?.controller.abort();
+      pending.current = undefined;
+    };
+  }, [endpoint, projectName, status?.repositoryRoot, status?.branch]);
+  useEffect(() => {
+    if (!projectName || !status || status.error || status.isRepository === false) return;
+    if (pending.current) {
+      pending.current.queued = true;
+      return;
+    }
+    const request = { controller: new AbortController(), queued: false };
+    pending.current = request;
+    const { signal } = request.controller;
+    const url = `/api/git/${endpoint}?project=${encodeURIComponent(projectName)}`;
+    const load = async () => {
+      do {
+        request.queued = false;
+        try {
+          const result = await readJson<T>(await authenticatedFetch(url, { suppressServerErrorToast: true, signal }));
+          if (!signal.aborted) setDetail(result);
+        } catch {
+          // Keep the last successful result until the next status refresh.
+        }
+      } while (!signal.aborted && request.queued);
+      if (pending.current === request) pending.current = undefined;
+    };
+    void load();
+  }, [endpoint, projectName, status]);
+  return detail;
+}
+
 export default function GitReviewTab() {
   const review = useChatReview()!;
   const [selected, setSelected] = useState<string[]>([]), [message, setMessage] = useState(''), [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null);
-  const [branches, setBranches] = useState<string[]>([]), [remote, setRemote] = useState<Remote>({}), [remoteUrl, setRemoteUrl] = useState('');
+  const [remoteUrl, setRemoteUrl] = useState('');
   const [remoteSetupOpen, setRemoteSetupOpen] = useState(false);
-  const [diff, setDiff] = useState<{ path: string; text: string; side: string } | null>(null);
+  const [diffTarget, setDiffTarget] = useState<{ path: string; side: 'staged' | 'unstaged' } | null>(null);
+  const [diff, setDiff] = useState<string | null>(null);
   const selectionTarget = useRef<string | null>(null);
   const project = review.project, status = review.git;
-  const refreshDetails = useCallback(async () => {
-    if (!project) return;
-    const options = { suppressServerErrorToast: true };
-    const [branchResult, remoteResult] = await Promise.all([
-      authenticatedFetch(`/api/git/branches?project=${encodeURIComponent(project.name)}`, options).then(response => response.json()).catch(() => ({})),
-      authenticatedFetch(`/api/git/remote-status?project=${encodeURIComponent(project.name)}`, options).then(response => response.json()).catch(() => ({})),
-    ]);
-    setBranches(branchResult.localBranches ?? branchResult.branches ?? []); setRemote(remoteResult);
-  }, [project]);
-  const refresh = useCallback(async () => { await review.refreshGit(); }, [review.refreshGit]);
-  useEffect(() => { if (status && !status.error) void refreshDetails(); }, [status, refreshDetails]);
+  const projectName = project?.name;
+  const refresh = review.refreshGit;
+  const branchResult = useGitDetail<{ localBranches?: string[]; branches?: string[] }>('branches', projectName, status);
+  const branches = branchResult?.localBranches ?? branchResult?.branches ?? [];
+  const remote = useGitDetail<Remote>('remote-status', projectName, status) ?? {};
   const checkpoint = review.data.checkpoints.find(item => item.id === review.checkpointId) ?? review.data.checkpoints.filter(item => item.phase === 'after').at(-1);
   useEffect(() => {
     const repository = status?.repositoryRoot ?? '', workspace = project?.fullPath || project?.path || '';
@@ -60,7 +94,10 @@ export default function GitReviewTab() {
     try {
       await readJson<{ output?: string }>(await authenticatedFetch('/api/git/operation', { method: 'POST', suppressServerErrorToast: true, body: JSON.stringify({ project: project.name, sessionId: review.sessionId, operation, ...(operation === 'stage' && status?.fileFingerprints ? { expectedFiles: status.fileFingerprints } : {}), ...extra }) }));
       setNotice(operation === 'commit' ? '本地提交已创建。' : operation === 'push' ? '推送完成。' : operation === 'init' ? 'Git 仓库已初始化，请选择文件创建首次提交。' : '操作完成。');
-      if (operation === 'commit') { setMessage(''); setSelected([]); }
+      if (operation === 'commit') {
+        setMessage(current => current === message ? '' : current);
+        setSelected([]);
+      }
       if (operation === 'remote') { setRemoteUrl(''); setRemoteSetupOpen(false); }
       await refresh(); await review.refresh();
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
@@ -68,22 +105,33 @@ export default function GitReviewTab() {
   };
   const blocked = busy || review.data.busy || review.readOnly;
   const entries = status?.entries ?? [], staged = entries.filter(file => file.staged && !file.conflicted), unstaged = entries.filter(file => file.unstaged && !file.conflicted), conflicted = entries.filter(file => file.conflicted);
-  const viewDiff = async (file: GitEntry, side: 'staged' | 'unstaged') => {
-    if (!project) return;
-    setError(null);
-    try {
-      const result = await readJson<{ diff: string }>(await authenticatedFetch(`/api/git/review-diff?project=${encodeURIComponent(project.name)}&file=${encodeURIComponent(file.path)}&side=${side}`, { suppressServerErrorToast: true }));
-      setDiff({ path: file.path, text: result.diff, side });
-    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
-  };
+  const diffFiles = diffTarget?.side === 'staged' ? staged : unstaged;
+  const hasDiffTarget = !!diffTarget && (diffFiles.some(file => file.path === diffTarget.path)
+    || (diffTarget.side === 'unstaged' && conflicted.some(file => file.path === diffTarget.path)));
+  const fingerprint = diffTarget && status?.fileFingerprints?.[diffTarget.path];
+  useEffect(() => {
+    setDiff(null);
+    if (!projectName || !diffTarget || !hasDiffTarget) {
+      if (diffTarget) setDiffTarget(null);
+      return;
+    }
+    const controller = new AbortController();
+    const query = new URLSearchParams({ project: projectName, ...diffTarget });
+    void authenticatedFetch('/api/git/review-diff?' + query, { suppressServerErrorToast: true, signal: controller.signal })
+      .then(response => readJson<{ diff: string }>(response))
+      .then(result => { if (!controller.signal.aborted) setDiff(result.diff); })
+      .catch(failure => { if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)); });
+    return () => controller.abort();
+  }, [projectName, diffTarget, hasDiffTarget, fingerprint, status?.indexTree, status?.branch]);
+  const selectedKeys = new Set(selected);
   const group = (label: string, files: GitEntry[], side: 'staged' | 'unstaged') => <GitFileGroup label={label} files={files} side={side} blocked={blocked}
-    selected={files.filter(file => selected.includes(selectionKey(side, file.path))).map(file => file.path)}
+    isSelected={path => selectedKeys.has(selectionKey(side, path))}
     onSelection={(paths, checked) => {
       const keys = new Set(paths.map(path => selectionKey(side, path)));
       setSelected(previous => checked ? [...new Set([...previous, ...keys])] : previous.filter(key => !keys.has(key)));
     }}
     onAction={files => void execute(side === 'staged' ? 'unstage' : 'stage', { files: [...new Set(files.flatMap(file => side === 'staged' && file.originalPath ? [file.path, file.originalPath] : [file.path]))] })}
-    onDiff={file => void viewDiff(file, side)} />;
+    onDiff={file => { setError(null); setDiff(null); setDiffTarget({ path: file.path, side }); }} />;
   if (!project) return <p className="p-4 text-xs text-neutral-500">选择项目后可管理 Git。</p>;
   const noRepository = status?.isRepository === false || (status?.error && /not a git repository|does not contain|initialize/i.test(status.error));
   return <div className="space-y-3 p-3.5 text-xs" data-testid="git-review-tab">
@@ -107,7 +155,7 @@ export default function GitReviewTab() {
       {staged.length > 0 && group('已暂存', staged, 'staged')}
       {unstaged.length > 0 && group('未暂存', unstaged, 'unstaged')}
       {!entries.length && <p className="py-3 text-neutral-500">工作区干净</p>}
-      {diff && <div className="overflow-hidden rounded border border-neutral-200 dark:border-neutral-700"><div className="break-all bg-neutral-100 p-2 dark:bg-neutral-900">{diff.path} · {diff.side === 'staged' ? '已暂存' : '未暂存'}</div><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all p-2 font-mono text-[11px] leading-5">{diff.text || '无文本差异。'}</pre></div>}
+      {hasDiffTarget && diff !== null && <div className="overflow-hidden rounded border border-neutral-200 dark:border-neutral-700"><div className="break-all bg-neutral-100 p-2 dark:bg-neutral-900">{diffTarget.path} · {diffTarget.side === 'staged' ? '已暂存' : '未暂存'}</div><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all p-2 font-mono text-[11px] leading-5">{diff || '无文本差异。'}</pre></div>}
     </>}
   </div>;
 }

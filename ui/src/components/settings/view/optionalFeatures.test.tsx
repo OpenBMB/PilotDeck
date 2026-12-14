@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parse } from 'yaml';
 import RouterSection from './agentRoute/components/RouterSection';
 import ToolsSection from './agentSearch/components/ToolsSection';
 import AgentMemorySections from './agentMemory';
@@ -11,7 +12,7 @@ vi.mock('../../../hooks/usePilotDeckConfig', () => ({
   usePilotDeckConfig: () => ({ raw: mocks.raw, commitRaw: mocks.commitRaw, loading: false, error: null }),
 }));
 vi.mock('./agentMemory/MemoryDataSection', () => ({ default: () => null }));
-afterEach(cleanup);
+afterEach(() => { cleanup(); mocks.commitRaw.mockClear(); });
 
 const base: PilotDeckConfig = {
   agent: { model: 'test/model' },
@@ -47,4 +48,18 @@ describe('optional feature switches', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'pilotDeckConfig.panels.tools.enabled.label' }));
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ tools: { webSearch: { enabled: true } } }));
   });
+});
+
+it.each([30, 90])('preserves an existing %i minute dream interval when opening and saving its editor', minutes => {
+  mocks.raw = JSON.stringify({ ...base, memory: { enabled: true, autoDreamIntervalMinutes: minutes } });
+  render(<AgentMemorySections title="Memory" projects={[]} />);
+  const name = 'pilotDeckConfig.panels.memory.autoDreamInterval.label';
+  const interval = screen.getByRole<HTMLInputElement>('spinbutton', { name });
+  const row = within(interval.closest<HTMLElement>('.general-setting-row')!);
+  fireEvent.click(row.getByRole('button', { name: 'settingsPage.actions.edit' }));
+  expect(interval.valueAsNumber).toBe(minutes);
+  expect(row.getByRole<HTMLSelectElement>('combobox', { name }).value).toBe('minutes');
+  fireEvent.click(row.getByRole('button', { name: 'settingsPage.actions.save' }));
+  expect(mocks.commitRaw).toHaveBeenCalledOnce();
+  expect(parse(mocks.commitRaw.mock.calls[0][0]).memory.autoDreamIntervalMinutes).toBe(minutes);
 });

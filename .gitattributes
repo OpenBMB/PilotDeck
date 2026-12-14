@@ -13,6 +13,7 @@ ui/src/assets/** !filter !diff !merge text=auto
 # Desktop app icon sources are tiny; avoid LFS (OpenBMB budget) and release-time smudge failures
 apps/desktop/assets/** !filter !diff !merge text=auto
 apps/desktop/resources/icons/** !filter !diff !merge text=auto
+scripts/computer-use/icon.png !filter !diff !merge -text
 
 # Onboarding ships these small runtime assets inside the Docker image. Keep
 # them as normal blobs so a checkout does not require the repository LFS quota.
@@ -22,6 +23,13 @@ ui/public/pilotdeck-p-mark-transparent.png !filter !diff !merge -text
 ui/public/pilotdeck-p-mark-transparent-v2.png !filter !diff !merge -text
 ui/public/pilotdeck-p-mark-compact.png !filter !diff !merge -text
 ui/public/pilotdeck-icon-128.png !filter !diff !merge -text
+
+# Generated Web icons must work in CI and Docker checkouts without an LFS pull.
+ui/public/favicon.png !filter !diff !merge -text
+ui/public/logo-*.png !filter !diff !merge -text
+ui/public/icons/icon-*.png !filter !diff !merge -text
+ui/public/icons/maskable-*.png !filter !diff !merge -text
+ui/public/icons/badge.png !filter !diff !merge -text
 
 # Shell scripts MUST stay LF — CRLF breaks the Docker entrypoint (`bash\r` not found)
 *.sh text eol=lf

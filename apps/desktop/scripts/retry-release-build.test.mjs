@@ -10,8 +10,11 @@ const run = {
 };
 const job = (name, conclusion) => ({ name, conclusion, status: 'completed' });
 const jobs = [
-  job('detect', 'success'), job('build / macOS arm64', 'success'),
-  job('build / macOS x64', 'success'), job('build / windows / build', 'failure'),
+  job('detect', 'success'), job('Desktop assets / renderer', 'success'),
+  job('Linux / DEB x64', 'success'), job('Linux / DEB arm64', 'success'),
+  job('Linux / RPM x64', 'success'), job('Linux / RPM arm64', 'success'),
+  job('Windows / arm64', 'success'), job('macOS / arm64', 'success'),
+  job('macOS / x64', 'success'), job('Windows / x64', 'failure'),
   job('release', 'skipped'), job('skipped', 'skipped'),
 ];
 
@@ -43,25 +46,27 @@ for (const event of ['schedule', 'workflow_dispatch']) {
   });
 }
 
+test('accepts the legacy build prefix for a run started before the workflow rename', async () => {
+  const f = fixture({ results: [job('detect', 'success'), job('build / macOS x64', 'failure'), job('release', 'skipped')] });
+  assert.equal((await f.execute()).retried, true);
+});
+
 test('multiple failed platforms are retried with one request', async () => {
-  const f = fixture({ results: jobs.map(j => j.name === 'build / macOS x64' ? { ...j, conclusion: 'timed_out' } : j) });
+  const f = fixture({ results: jobs.map(j => j.name === 'macOS / x64' ? { ...j, conclusion: 'timed_out' } : j) });
   assert.equal((await f.execute()).retried, true);
   assert.equal(f.calls.filter(c => c.route.startsWith('POST ')).length, 1);
 });
 
-test('retries the concise platform job names without retrying publication failures', async () => {
-  const results = [job('detect', 'success'), job('Linux / DEB x64', 'success'),
-    job('Linux / RPM arm64', 'success'), job('Linux / Fedora arm64', 'success'),
-    job('macOS / arm64', 'failure'), job('macOS / x64', 'timed_out'),
-    job('Windows / x64', 'success'), job('Windows / arm64', 'failure'),
-    job('release', 'skipped'), job('skipped', 'skipped')];
-  const f = fixture({ results });
-  assert.equal((await f.execute()).retried, true);
-  const failedPublication = fixture({ results: results.map(j => j.name === 'release' ? job('release', 'failure') : j) });
-  assert.equal((await failedPublication.execute()).retried, false);
-  const cancelled = fixture({ results: results.map(j => j.name === 'Windows / arm64' ? job(j.name, 'cancelled') : j) });
-  assert.equal((await cancelled.execute()).retried, false);
-});
+for (const name of ['Linux / RPM arm64', 'macOS / x64']) {
+  test(`retries an isolated timeout in ${name}`, async () => {
+    const results = jobs.map(j => {
+      if (j.name === name) return job(j.name, 'timed_out');
+      if (j.name === 'Windows / x64') return job(j.name, 'success');
+      return j;
+    });
+    assert.equal((await fixture({ results }).execute()).retried, true);
+  });
+}
 
 for (const [name, patch] of [
   ['second attempt', { run_attempt: 2 }], ['later manual attempt', { run_attempt: 3 }],
@@ -82,8 +87,8 @@ for (const [name, results] of [
   ['detection failure', jobs.map(j => j.name === 'detect' ? job(j.name, 'failure') : j)],
   ['publication failure', jobs.map(j => j.name === 'release' ? job(j.name, 'failure') : j)],
   ['publication already succeeded', jobs.map(j => j.name === 'release' ? job(j.name, 'success') : j)],
-  ['cancelled sibling build', jobs.map(j => j.name === 'build / macOS arm64' ? job(j.name, 'cancelled') : j)],
-  ['all builds succeeded', jobs.map(j => j.name === 'build / windows / build' ? job(j.name, 'success') : j)],
+  ['cancelled sibling build', jobs.map(j => j.name === 'macOS / arm64' ? job(j.name, 'cancelled') : j)],
+  ['all builds succeeded', jobs.map(j => j.name === 'Windows / x64' ? job(j.name, 'success') : j)],
   ['unknown failed job', [...jobs, job('new-stage', 'failure')]],
   ['unfinished job', jobs.map(j => j.name === 'release' ? { ...j, status: 'queued' } : j)],
   ['missing jobs', []], ['missing release job', jobs.filter(j => j.name !== 'release')],
@@ -115,4 +120,12 @@ test('API errors remain failures instead of reporting a successful retry', async
   const f = fixture();
   f.github.request = async () => { throw new Error('GitHub API unavailable'); };
   await assert.rejects(f.execute, /GitHub API unavailable/);
+});
+
+test('a failed shared desktop prerequisite can retry before publication', async () => {
+  for (const name of ['Desktop assets / renderer', 'Desktop assets / worker / worker (x64, ubuntu-24.04)']) {
+    const f = fixture({ results: [job('detect', 'success'), job(name, 'failure'),
+      job('macOS', 'skipped'), job('Windows', 'skipped'), job('Linux', 'skipped'), job('release', 'skipped')] });
+    assert.equal((await f.execute()).retried, true);
+  }
 });

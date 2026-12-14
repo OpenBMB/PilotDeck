@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import type { CanonicalModelError, CanonicalModelEvent, CanonicalModelRequest, ModelRuntime } from "../../src/model/index.js";
+import { createModelRuntime } from "../../src/model/ModelRuntime.js";
+import { parseModelConfig } from "../../src/model/config/parseModelConfig.js";
 import { createRouterRuntime } from "../../src/router/RouterRuntime.js";
 import type { RouterConfig } from "../../src/router/config/schema.js";
+import type { RouterRetryProgressEvent } from "../../src/router/protocol/events.js";
 import type { RouterTurnRouting } from "../../src/router/protocol/decision.js";
 import type { RouterModelPricingMap } from "../../src/router/utils/modelPricing.js";
 
@@ -220,3 +223,39 @@ test("pool pricing compares candidates within currencies and puts missing prices
   await collect(router.stream(request, ctx));
   assert.deepEqual(sent, [REASONING, usdCheap, cny, usdExpensive, noPrice]);
 });
+
+for (const [recovers, alternateLimit, expectedRetries] of [
+  [true, 5, 5], [false, 5, 5], [false, 2, 2], [false, 0, 1],
+] as const) {
+  test(`Auto shares retry progress when the alternate allows ${alternateLimit} retries (recovers: ${recovers})`, async t => {
+    const model = "synthetic";
+    const targets = ["first", "second"].map(provider => ref(`${provider}/${model}`));
+    const config = parseModelConfig({ providers: Object.fromEntries(targets.map(({ provider }) => [provider, {
+      protocol: "openai", url: `https://${provider}.example.test/v1`, apiKey: "synthetic",
+      retry: { baseDelayMs: 0, maxDelayMs: 0, streamMaxRetries: provider === "first" ? 5 : alternateLimit }, models: { [model]: {} },
+    }])) });
+    const hosts: string[] = [];
+    const modelRuntime = createModelRuntime(config, { fetch: async url => {
+      hosts.push(new URL(String(url)).hostname);
+      if (hosts.length === 6 && recovers) {
+        return new Response('data: {"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\n');
+      }
+      return new Response("Temporarily unavailable", { status: 503 });
+    } });
+    const progress: RouterRetryProgressEvent[] = [];
+    const router = createRouterRuntime({
+      scenarios: { default: targets[0]! }, stats: { enabled: false },
+    }, { modelRuntime, modelPool: targets, events: {
+      emit(event) { if (event.type === "pilotdeck_router_retry_progress") progress.push(event); },
+    } });
+    t.after(() => router.shutdown());
+    const events = await collect(router.stream({
+      provider: "first", model, messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
+    }, { sessionId: "auto-retry", turnId: "turn", isMainAgent: true }));
+    assert.deepEqual(hosts, ["first.example.test", ...Array(expectedRetries).fill("second.example.test")]);
+    assert.deepEqual(progress.map(p => [p.attempt, p.maxAttempts, p.provider]),
+      Array.from({ length: expectedRetries }, (_, index) => [index + 1, expectedRetries, "second"]));
+    assert.equal(progress[0]?.reason, "fallback");
+    assert.equal(events.some(event => event.type === "error"), !recovers);
+  });
+}

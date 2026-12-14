@@ -114,3 +114,14 @@ test("emergency compaction overflow points to context recovery, not provider set
   assert.equal(action.fixTarget, "prompt");
   assert.match(action.userHint, /compact|new session|larger-context/i);
 });
+
+test("network failures point to the connection and HTTP 429 billing failures to the provider account", () => {
+  const reset = normalizeModelError("provider", "openai", new Error("ECONNRESET"));
+  assert.equal(modelFailureAction(reset).userHintI18n.key, "chat:agentStatus.modelRequestFailed.actions.network");
+  const billing = normalizeModelError("provider", "openai", { error: { message: "insufficient balance" } }, 429);
+  assert.equal(billing.retryable, false);
+  assert.equal(modelFailureAction(billing).userHintI18n.key, "chat:agentStatus.modelRequestFailed.actions.billing");
+  const quota = normalizeModelError("provider", "openai", { error: { code: "insufficient_quota", message: "Too many requests" } }, 429);
+  assert.equal(quota.code, "billing");
+  assert.equal(quota.retryable, false);
+});

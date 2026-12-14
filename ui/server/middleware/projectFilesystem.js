@@ -1,3 +1,5 @@
+import { remoteWorkspaceFor } from '../../../src/runtime/workspace/SshWorkspace.js';
+import { handleRemoteProjectFiles } from '../services/remoteProjectFiles.js';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { resolveRegisteredProject } from '../services/projectRegistration.js';
@@ -18,6 +20,8 @@ export function createProjectFilesystemMiddleware({ env = process.env, resolveTa
                 if (!taskWorkspace?.root || !taskWorkspace.sourceRoot) return res.sendStatus(404);
             }
             const projectRoot = taskWorkspace?.root || await resolveRegisteredProject(req.params.projectName, pilotHome);
+            const remote = remoteWorkspaceFor(projectRoot, pilotHome);
+            if (remote) return handleRemoteProjectFiles(req, res, remote, projectRoot, next);
             const [realProjectRoot, realPilotHome] = await Promise.all([
                 realpath(projectRoot),
                 realpath(pilotHome),

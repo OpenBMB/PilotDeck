@@ -1,4 +1,5 @@
 import { startupLabels, startupVisualProgress } from './startupPresentation';
+import { wordmarkDark, wordmarkLight } from './brand';
 import { startupStyle } from './startupStyle';
 import { LEGACY_LIGHT_PRESETS, LIGHT_PRESETS, normalizeLightAppearance, deriveLightColors, type LightAppearance } from './lightAppearance';
 import { normalizeInterfacePreferences, type InterfacePreferences } from './interfacePreferences';
@@ -53,7 +54,7 @@ export function renderLoadingHtml(appearance: DesktopAppearance, web = false): s
 @media(prefers-color-scheme:dark){:root[data-theme="system"]{color-scheme:dark;--startup-bg:#23252b;--startup-fg:#f5f5f5;--startup-muted:#a3a3a3;--startup-line:#262626}}
 ${startupStyle}
 #failure{display:none}#startup[data-error=true] #loading{display:none}#startup[data-error=true] #failure{display:block}#saveStatus:empty{display:none}
-</style></head><body style="margin:0"><div class="pd-startup-screen" id="startup"><main><h1 class="pd-startup-brand">PilotDeck</h1>
+</style></head><body style="margin:0"><div class="pd-startup-screen" id="startup"><main><h1 class="pd-startup-brand"><img src="${wordmarkLight}" alt="PilotDeck"/><img src="${wordmarkDark}" alt="PilotDeck"/></h1>
 <div id="loading" role="status"><div class="pd-startup-track" role="progressbar" aria-label="PilotDeck" aria-valuemin="0" aria-valuemax="100" aria-valuenow="8"><div class="pd-startup-bar" id="bar" style="width:8%"></div></div><p class="pd-startup-message" id="message">${labels.starting}</p></div>
 <section class="pd-startup-failure" id="failure" role="alert"><h2>${labels.failed}</h2><p class="reason" id="reason"></p><div class="pd-startup-meta" id="code"></div><p class="pd-startup-meta" id="log"></p><div class="pd-startup-actions"><button id="retry">${labels.restart}</button><button id="saveLog" class="secondary">${labels.save}</button></div><p class="pd-startup-meta" id="saveStatus" role="status"></p></section>
 </main></div><script>(()=>{

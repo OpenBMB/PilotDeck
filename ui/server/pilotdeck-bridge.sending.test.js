@@ -9,7 +9,7 @@ const mock = await vi.hoisted(async () => {
     return { gateway: null, home, previousHome };
 });
 vi.mock('./services/gatewayConnectionCache.js', () => ({ createGatewayConnectionCache: () => ({ get: async () => mock.gateway, invalidate: () => {} }) }));
-import { enqueueInputViaGateway, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
+import { enqueueInputViaGateway, gatewayEventToFrames, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequestContextMiddleware, withAuthenticatedRequest } from './middleware/requestContext.js';
 import { anonymousRequestId, withRequestContext } from '../../src/network/requestContext.js';
 import { requestLimiters } from './middleware/rateLimits.js';
+import { backgroundChatWriter, createSessionActivityRegistry } from './session-activity.js';
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const item = id => ({ id, runId: id, command: 'fixture', displayText: id, options: { projectPath: '/tmp/sending-project' } });
 
@@ -172,6 +173,52 @@ it.each([false, true])('acknowledges a retry after execution without dispatching
     await vi.waitFor(() => expect(calls).toEqual([first.id, first.id + '-new']));
 });
 
+
+it('uses the resulting plan from Gateway, excluding cancelled steps and private todo text', () => {
+    const activity = createSessionActivityRegistry();
+    const forward = event => {
+        const [frame] = gatewayEventToFrames({ ...event, runId: 'run' }, 'session', 'pilotdeck');
+        return activity.receive('owner', frame);
+    };
+    forward({ type: 'turn_started' });
+    const start = forward({ type: 'tool_call_started', name: 'todo_write', toolCallId: 't1',
+        argsPreview: JSON.stringify({ todos: [{ status: 'completed' }] }) });
+    expect(start.progress.phase).toBe('planning');
+    expect(start.progress.checklist).toBeUndefined();
+    const todos = ['completed', 'in_progress', 'pending', 'cancelled'].map(status => ({ status, content: 'private' }));
+    const result = forward({ type: 'tool_call_finished', ok: true, toolName: 'todo_write', toolCallId: 't1',
+        data: { todos }, resultPreview: 'private' });
+    expect(result.progress.checklist).toEqual({ done: 1, total: 3 });
+    expect(JSON.stringify(result)).not.toContain('private');
+    const read = forward({ type: 'tool_call_started', name: 'read_file', toolCallId: 't2' });
+    expect(read.progress).toMatchObject({ phase: 'reading', checklist: { done: 1, total: 3 } });
+});
+
+it.each([true, false])('routes background chat results without taking over the foreground session (accepted: %s)', async accepted => {
+    const activity = createSessionActivityRegistry();
+    const foreground = [], watched = [];
+    const writer = backgroundChatWriter('owner', { send: frame => foreground.push(frame) },
+        (frame, owner) => activity.receive(owner, frame),
+        (id, frame, owner) => watched.push({ id, frame, owner }));
+    const runId = randomUUID();
+    const gateway = {
+        async *submitTurn() {
+            yield { type: 'input_accepted', runId };
+            yield { type: 'turn_completed', runId, finishReason: 'completed', usage: {} };
+        },
+    };
+    const result = await runChatViaGateway('Background test', { projectPath: '/tmp/sending-project', runId },
+        writer, 'pilotdeck', { getGateway: async () => {
+            if (!accepted) throw new Error('Gateway unavailable');
+            return gateway;
+        } });
+    expect(result.inputAccepted).toBe(accepted);
+    expect(foreground).toEqual([]);
+    expect(watched[0]).toMatchObject({ id: result.sessionKey, owner: 'owner', frame: { kind: 'session_created' } });
+    expect(activity.snapshot('owner')).toMatchObject([{
+        sessionId: result.sessionKey, processing: false, attentionId: accepted ? runId : `error:${runId}`,
+    }]);
+});
 
 it('assigns a real ID before startup failure without acknowledging the input', async () => {
     const frames = [];

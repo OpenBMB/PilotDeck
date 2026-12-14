@@ -58,6 +58,7 @@ describe("useGatewayStatus", () => {
   });
 
   it("keeps refreshing while Weixin login is starting or waiting", async () => {
+    let finishRefresh!: (response: Response) => void;
     mockedFetch
       .mockResolvedValueOnce({
         json: async () => gatewayStatus({
@@ -65,14 +66,10 @@ describe("useGatewayStatus", () => {
           qrUrl: "https://example.test/qr",
         }),
       } as Response)
-      .mockResolvedValueOnce({
-        json: async () => gatewayStatus({
-          state: "connected",
-          accountId: "wx-account",
-        }),
-      } as Response);
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishRefresh = resolve; }));
 
     const { result } = renderHook(() => useGatewayStatus());
+    expect(result.current.loading).toBe(true);
     await act(flushAsyncEffects);
 
     expect(result.current.loading).toBe(false);
@@ -85,6 +82,13 @@ describe("useGatewayStatus", () => {
     });
 
     expect(mockedFetch).toHaveBeenCalledTimes(2);
+    expect(result.current.loading).toBe(false);
+    expect(result.current.status?.weixin.runtime?.state).toBe("waiting_for_login");
+    await act(async () => {
+      finishRefresh({
+        json: async () => gatewayStatus({ state: "connected", accountId: "wx-account" }),
+      } as Response);
+    });
     expect(result.current.status?.weixin.runtime?.state).toBe("connected");
 
     await act(async () => {

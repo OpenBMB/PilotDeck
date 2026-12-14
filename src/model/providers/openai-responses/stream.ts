@@ -1,6 +1,7 @@
 import { jsonrepair } from "jsonrepair";
 import { randomUUID } from "node:crypto";
 import type { CanonicalModelEvent, CanonicalToolCall } from "../../protocol/canonical.js";
+import { normalizeModelError } from "../../errors/normalizeModelError.js";
 import { ModelProviderError } from "../../protocol/errors.js";
 import { normalizeOpenAIUsage } from "../../response/normalizeUsage.js";
 
@@ -70,32 +71,21 @@ export function normalizeOpenAIResponsesStreamEvent(
     events.push({ type: "tool_call_delta", id: toolCall.id ?? "", delta: event.delta, raw });
   }
 
-  if (type === "response.function_call_arguments.done") {
+  const item = asRecord(event.item);
+  if (type === "response.function_call_arguments.done" || (type === "response.output_item.done" && item.type === "function_call")) {
     ensureStarted(events, state, raw);
     if (isCompletedToolCall(event, state)) {
       return events;
     }
     const toolCall = ensureToolCall(event, state);
-    if (typeof event.arguments === "string") {
-      toolCall.argumentsBuffer = event.arguments;
-    }
-    events.push(finishToolCall(toolCall, raw));
-    completeToolCall(event, state);
-  }
-
-  if (type === "response.output_item.done") {
-    const item = asRecord(event.item);
-    if (item.type === "function_call") {
-      ensureStarted(events, state, raw);
-      if (isCompletedToolCall({ ...event, item }, state)) {
-        return events;
-      }
-      const toolCall = ensureToolCall({ ...event, item }, state);
-      if (typeof item.arguments === "string") {
-        toolCall.argumentsBuffer = item.arguments;
-      }
-      events.push(finishToolCall(toolCall, raw));
-      completeToolCall({ ...event, item }, state);
+    const args = type === "response.function_call_arguments.done" ? event.arguments : item.arguments;
+    if (typeof args === "string") toolCall.argumentsBuffer = args;
+    // Keep malformed calls pending until the response reports completion, a
+    // token limit, or a content filter. A later item can also supply final arguments.
+    const end = finishToolCall(toolCall, raw);
+    if (end) {
+      events.push(end);
+      completeToolCall(event, state);
     }
   }
 
@@ -106,7 +96,14 @@ export function normalizeOpenAIResponsesStreamEvent(
       events.push({ type: "usage", usage, raw });
     }
     for (const [key, toolCall] of state.toolCalls.entries()) {
-      events.push(finishToolCall(toolCall, raw));
+      const end = finishToolCall(toolCall, raw);
+      if (!end) {
+        throw new ModelProviderError({
+          provider: "openai-responses", protocol: "openai-responses", code: "invalid_tool_arguments",
+          message: "OpenAI Responses stream tool call arguments are not valid JSON.", retryable: true, raw,
+        });
+      }
+      events.push(end);
       state.toolCalls.delete(key);
     }
     events.push({ type: "message_end", finishReason: state.sawToolCall ? "tool_call" : "stop", raw });
@@ -114,7 +111,8 @@ export function normalizeOpenAIResponsesStreamEvent(
 
   if (type === "response.incomplete") {
     ensureStarted(events, state, raw);
-    events.push({ type: "message_end", finishReason: "length", raw });
+    const reason = asRecord(response.incomplete_details).reason;
+    events.push({ type: "message_end", finishReason: reason === "content_filter" ? "content_filter" : "length", raw });
   }
 
   if (type === "response.failed" || type === "error") {
@@ -123,17 +121,11 @@ export function normalizeOpenAIResponsesStreamEvent(
     }
     const responseError = asRecord(response.error);
     const eventError = asRecord(event.error);
-    const error = Object.keys(responseError).length > 0 ? responseError : eventError;
+    const error = Object.keys(responseError).length > 0 ? responseError
+      : Object.keys(eventError).length > 0 ? eventError : event;
     events.push({
       type: "error",
-      error: {
-        provider: "openai-responses",
-        protocol: "openai-responses",
-        code: readNonEmptyString(error.code) ?? "provider_error",
-        message: readNonEmptyString(error.message) ?? "OpenAI Responses request failed.",
-        retryable: false,
-        raw,
-      },
+      error: normalizeModelError("openai-responses", "openai-responses", error),
     });
     if (type === "response.failed") {
       events.push({ type: "message_end", finishReason: "error", raw });
@@ -196,7 +188,7 @@ function ensureToolCall(event: Record<string, unknown>, state: OpenAIResponsesSt
   return toolCall;
 }
 
-function finishToolCall(toolCall: ToolCallState, raw: unknown): CanonicalModelEvent {
+function finishToolCall(toolCall: ToolCallState, raw: unknown): CanonicalModelEvent | undefined {
   const rawArguments = toolCall.argumentsBuffer ?? "{}";
   let input: unknown;
   let wasRepaired = false;
@@ -211,14 +203,7 @@ function finishToolCall(toolCall: ToolCallState, raw: unknown): CanonicalModelEv
         + `(buf_len=${rawArguments.length})`,
       );
     } catch {
-      throw new ModelProviderError({
-        provider: "openai-responses",
-        protocol: "openai-responses",
-        code: "invalid_tool_arguments",
-        message: "OpenAI Responses stream tool call arguments are not valid JSON.",
-        retryable: true,
-        raw,
-      });
+      return undefined;
     }
   }
 

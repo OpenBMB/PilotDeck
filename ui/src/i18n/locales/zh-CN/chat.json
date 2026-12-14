@@ -26,6 +26,12 @@
   "conversationError": {
     "label": "请求未完成",
     "details": "错误详情",
+    "retryCount": "已重试 {{count}} 次。",
+    "outputLimit": { "title": "模型回复达到了输出上限", "hint": "可以让模型缩短回复或分步完成。如果模型支持更长的输出，也可以到模型设置中提高输出上限。" },
+    "invalidToolCall": { "title": "模型返回的工具参数格式有误", "hint": "本次无效调用已跳过。可以重试这一步，或切换到其他支持工具调用的模型。" },
+    "toolCall": { "title": "模型返回的工具参数不完整", "hint": "本次不完整的调用已跳过。可以让模型从上一步继续，每次只编辑一小段，或把工具输入拆成几步。" },
+    "stream": { "title": "接收模型回复时连接中断", "hint": "请检查到模型服务的网络连接，然后继续对话。已完成的工具结果保留在会话中。" },
+    "unknownFinish": { "title": "模型服务结束了回复，但未返回可识别的结束原因", "hint": "可以重试或切换模型。如果反复出现，请检查提供商的流式接口兼容性。" },
     "authDetails": "认证错误的提供商原文不在对话中显示，请检查 API 密钥与访问权限。",
     "generic": { "title": "这次请求未能完成", "hint": "可以重试，或在对话中切换模型。若持续出现，请展开详情排查。" },
     "auth": { "title": "模型服务的身份验证未通过", "hint": "请检查模型池中该提供商的 API 密钥和访问权限。" },
@@ -190,6 +196,7 @@
     "retrying": "重连中 {{attempt}}/{{max}}{{delay}}",
     "retryDelay": "（{{seconds}} 秒后）",
     "retryReasons": {
+      "fallback": "切换模型",
       "network_error": "网络连接中断",
       "server_error": "服务商暂时不可用",
       "continuation": "继续中断的回复",
@@ -732,6 +739,7 @@
         "payloadTooLarge": "请减少附件/上下文大小，运行 /compact，或开启新会话后重试。",
         "maxOutput": "请在“设置 → 模型 Provider”中增加最大输出 token，或让 agent 将回答拆成更小部分。",
         "imageTooLarge": "请缩小或移除大型图片后重试。",
+        "network": "请检查网络、代理和模型服务地址后重试。",
         "providerRetry": "请稍后重试、检查 provider API 状态，若反复出现则在设置中切换 provider/model。"
       }
     },
@@ -763,8 +771,8 @@
       "hint": "准备好后可重试。如果这不是预期行为，请检查是否点击了停止、运行中切换了会话，或 gateway 连接丢失。"
     },
     "toolCallRecoveryExhausted": {
-      "message": "{{message}}",
-      "hint": "请用更短 prompt 重试，让 agent 把大型工具输入拆成更小步骤，或在“设置 → 模型 Provider”中切换到工具调用能力更强的模型。"
+      "message": "$t(chat:conversationError.toolCall.title)",
+      "hint": "$t(chat:conversationError.toolCall.hint)"
     }
   },
   "fork": {

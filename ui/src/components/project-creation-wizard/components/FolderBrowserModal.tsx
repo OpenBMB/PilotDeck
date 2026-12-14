@@ -1,15 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ArrowRight, ArrowUp, ChevronRight, Clock, Eye, EyeOff, Folder, FolderPlus, HardDrive, Home, Loader2, Search, Star, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ArrowUp, ChevronRight, Clock, Eye, EyeOff, FileText, Folder, FolderPlus, HardDrive, Home, Loader2, RefreshCw, Search, Server, Star, X } from 'lucide-react';
+import type { FolderBrowserSource, FolderPreview, FolderSuggestion } from '../types';
 import { useAuth } from '../../auth/context/AuthContext';
 import { browseFilesystemFolders, createFolderInFilesystem } from '../data/workspaceApi';
 import { getParentPath, joinFolderPath } from '../utils/pathUtils';
 import { isImeEnterEvent } from '../../../utils/ime';
 import './FolderBrowserModal.css';
 
-type Props = { isOpen: boolean; initialPath?: string; autoAdvanceOnSelect: boolean; onClose: () => void; onFolderSelected: (path: string, advance: boolean) => void };
-type Column = Awaited<ReturnType<typeof browseFilesystemFolders>>;
+type Props = { isOpen: boolean; initialPath?: string; source?: FolderBrowserSource; autoAdvanceOnSelect: boolean; onClose: () => void; onFolderSelected: (path: string, advance: boolean) => void };
+type Column = Awaited<ReturnType<FolderBrowserSource['browse']>>;
 type Preferences = { recent: string[]; favorites: string[] };
 const basename = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 const ancestors = (path: string) => {
@@ -27,14 +28,14 @@ function readPreferences(key: string): Preferences {
 }
 
 export default function FolderBrowserModal(props: Props) {
-  return props.isOpen ? <FolderPicker {...props} /> : null;
+  return props.isOpen ? <FolderPicker key={props.source?.key || 'local'} {...props} /> : null;
 }
 
-function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelected }: Props) {
+function FolderPicker({ initialPath, source, autoAdvanceOnSelect, onClose, onFolderSelected }: Props) {
   const { t } = useTranslation();
   const label = (key: string) => t(`projectWizard.folderBrowser.${key}`);
   const { user } = useAuth();
-  const storageKey = `pilotdeck.folder-picker.v1:${user?.id ?? 'local'}`;
+  const storageKey = `pilotdeck.folder-picker.v1:${user?.id ?? 'local'}${source ? `:${source.key}` : ''}`;
   const [preferences, setPreferences] = useState(() => readPreferences(storageKey));
   const [columns, setColumns] = useState<Column[]>([]);
   const [home, setHome] = useState<Column>();
@@ -46,6 +47,10 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
   const [address, setAddress] = useState('');
   const [newFolder, setNewFolder] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [preview, setPreview] = useState<FolderPreview>();
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const previewSequence = useRef(0);
   const [history, setHistory] = useState<{ paths: string[]; index: number }>({ paths: [], index: -1 });
   const cache = useRef(new Map<string, Column>());
   const sequence = useRef(0);
@@ -69,13 +74,14 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
   const read = async (path: string) => {
     const saved = cache.current.get(path);
     if (saved) return saved;
-    const data = await browseFilesystemFolders(path, true);
+    const data = source ? await source.browse(path) : await browseFilesystemFolders(path, true);
     cache.current.set(path, data); cache.current.set(data.path, data);
     if (cache.current.size > 48) cache.current.delete(cache.current.keys().next().value!);
     return data;
   };
   const navigate = async (path: string, parentColumns?: Column[], historyIndex?: number) => {
     const request = ++sequence.current;
+    previewSequence.current++; setPreview(undefined); setPreviewBusy(false); setPreviewError('');
     setBusy(true); setError('');
     try {
       const data = await read(path);
@@ -85,11 +91,19 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
         try { next = parent ? [await read(parent)] : []; } catch { next = []; }
       }
       if (sequence.current !== request) return false;
-      setColumns([...next, data]); setSearch(''); setEditingPath(false); setAddress(data.path); setNewFolder(null);
+      // A symlink can resolve to this column or an ancestor. Keep one column
+      // per canonical directory, both for navigation and React's keyed rows.
+      const parents = next ?? [];
+      const ancestor = parents.findIndex(column => column.path === data.path);
+      setColumns([...(ancestor < 0 ? parents : parents.slice(0, ancestor)), data]); setSearch(''); setEditingPath(false); setAddress(data.path); setNewFolder(null);
       setHistory(previous => historyIndex !== undefined ? { ...previous, index: historyIndex } : previous.paths[previous.index] === data.path ? previous : { paths: [...previous.paths.slice(0, previous.index + 1), data.path], index: previous.index + 1 });
       return true;
     } catch {
-      if (sequence.current === request) setError(label('loadFailed'));
+      if (sequence.current === request) {
+        setError(source ? t('projectWizard.folderBrowser.failedPath', { path }) : label('loadFailed'));
+        // Keep the displayed path and listing together after a failed navigation.
+        setAddress(currentPath); setEditingPath(false);
+      }
       return false;
     } finally { if (sequence.current === request) setBusy(false); }
   };
@@ -122,7 +136,7 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
       }
     };
     document.addEventListener('keydown', keydown);
-    return () => { active = false; sequence.current++; document.removeEventListener('keydown', keydown); if (previousFocus?.isConnected) previousFocus.focus(); };
+    return () => { active = false; sequence.current++; previewSequence.current++; document.removeEventListener('keydown', keydown); if (previousFocus?.isConnected) previousFocus.focus(); };
   }, []);
   useEffect(() => {
     if (scroller.current) scroller.current.scrollLeft = scroller.current.scrollWidth;
@@ -137,7 +151,7 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
   }, [currentPath, editingPath]);
 
   const choose = () => {
-    if (!currentPath || busy || creating || driveView) return;
+    if (!currentPath || busy || creating || driveView || error) return;
     persist({ ...preferences, recent: [currentPath, ...preferences.recent.filter(p => p !== currentPath)].slice(0, 8) });
     onFolderSelected(currentPath, autoAdvanceOnSelect);
   };
@@ -145,21 +159,32 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
     if (!newFolder?.trim() || creating || /[\\/]/.test(newFolder) || ['.', '..'].includes(newFolder.trim())) return;
     setCreating(true); setError('');
     try {
-      const path = await createFolderInFilesystem(joinFolderPath(currentPath, newFolder));
+      const target = joinFolderPath(currentPath, newFolder);
+      const path = source ? await source.createFolder(target) : await createFolderInFilesystem(target);
       cache.current.clear();
       await navigate(path);
     } catch { setError(label('createFailed')); }
     finally { setCreating(false); }
+  };
+  const openFile = async (file: FolderSuggestion, columnIndex: number) => {
+    if (!source || busy) return;
+    if (columnIndex < columns.length - 1 && !await navigate(columns[columnIndex].path, columns.slice(0, columnIndex))) return;
+    const request = ++previewSequence.current;
+    setPreview({ name: file.name, path: file.path, size: file.size ?? 0, kind: 'unavailable' });
+    setPreviewBusy(true); setPreviewError('');
+    try { const data = await source.preview(file.path); if (request === previewSequence.current) setPreview(data); }
+    catch { if (request === previewSequence.current) setPreviewError(label('previewFailed')); }
+    finally { if (request === previewSequence.current) setPreviewBusy(false); }
   };
   const shortcut = (path: string, name: string, icon: React.ReactNode) => <button key={path} type="button" className={currentPath === path ? 'is-selected' : ''} title={path} disabled={creating} onClick={() => void navigate(path)}>{icon}<span>{name}</span></button>;
   const common = home?.suggestions.filter(f => ['desktop', 'documents', 'downloads', 'workspace', 'projects', '桌面', '文档', '下载'].includes(f.name.toLowerCase())) || [];
   const toolbarButton = (key: string, icon: React.ReactNode, action: () => void, disabled = false, pressed?: boolean) => <button type="button" title={label(key)} aria-label={label(key)} aria-pressed={pressed} onClick={action} disabled={disabled || creating}>{icon}</button>;
 
   return createPortal(<div data-modal-overlay className="folder-picker-overlay">
-    <div ref={panel} className="folder-picker" role="dialog" data-dialog-surface aria-modal="true" aria-labelledby={titleId} onKeyDown={event => {
+    <div ref={panel} className={`folder-picker${source ? ' folder-picker-remote' : ''}`} role="dialog" data-dialog-surface aria-modal="true" aria-labelledby={titleId} onKeyDown={event => {
       if (event.altKey && event.key === 'ArrowUp' && currentPath && !creating) { event.preventDefault(); const parent = getParentPath(currentPath); if (parent) void navigate(parent); }
     }}>
-      <header className="folder-picker-header"><Folder size={19} /><h2 id={titleId}>{label('title')}</h2>{toolbarButton('close', <X />, onClose)}</header>
+      <header className="folder-picker-header">{source ? <Server size={19} /> : <Folder size={19} />}<h2 id={titleId}>{label(source ? 'remoteTitle' : 'title')}{source && <small>{source.label}</small>}</h2>{toolbarButton('close', <X />, onClose)}</header>
       <div className="folder-picker-toolbar">
         <div className="folder-picker-navigation">
           {toolbarButton('back', <ArrowLeft />, () => void navigate(history.paths[history.index - 1], undefined, history.index - 1), history.index <= 0 || busy)}
@@ -177,6 +202,7 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
         </div>
         <label className="folder-picker-search"><Search size={15} /><input ref={searchInput} aria-label={label('search')} placeholder={label('search')} value={search} onChange={e => setSearch(e.target.value)} /></label>
         {toolbarButton(hidden ? 'hideHidden' : 'showHidden', hidden ? <Eye /> : <EyeOff />, () => setHidden(!hidden), false, hidden)}
+        {toolbarButton('refresh', <RefreshCw />, () => { cache.current.clear(); void navigate(currentPath); }, busy || !currentPath)}
         {toolbarButton('createFolder', <FolderPlus />, () => setNewFolder(newFolder === null ? '' : null), !currentPath || !!driveView || busy)}
       </div>
       <div className="folder-picker-content">
@@ -200,7 +226,7 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
           <div ref={scroller} className="folder-picker-columns" aria-busy={busy}>
             {columns.map((column, index) => {
               const last = index === columns.length - 1;
-              const folders = column.suggestions.filter(f => (hidden || !f.name.startsWith('.')) && (!last || f.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()))).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+              const folders = column.suggestions.filter(f => (hidden || !f.name.startsWith('.')) && (!last || f.name.toLocaleLowerCase().includes(search.toLocaleLowerCase()))).sort((a, b) => Number(b.type === 'directory' || !b.type) - Number(a.type === 'directory' || !a.type) || a.name.localeCompare(b.name, undefined, { numeric: true }));
               return <section key={column.path} tabIndex={-1} className={`folder-picker-column${last ? ' is-current' : ''}`} aria-label={column.path}>
                 <div className="folder-picker-column-title" title={column.path}>{basename(column.path)}</div>
                 <div className="folder-picker-entries" onKeyDown={e => {
@@ -213,22 +239,34 @@ function FolderPicker({ initialPath, autoAdvanceOnSelect, onClose, onFolderSelec
                     e.preventDefault(); focusAfterNavigation.current = folders[focused].path; buttons[focused].click();
                   }
                 }}>
-                  {folders.map(folder => <button type="button" key={folder.path} title={folder.path} aria-current={columns[index + 1]?.path === folder.path ? 'true' : undefined} disabled={creating} onClick={() => void navigate(folder.path, columns.slice(0, index + 1))}>
-                    {folder.type === 'drive' ? <HardDrive /> : <Folder />}<span>{folder.name}</span><ChevronRight className="folder-picker-chevron" />
-                  </button>)}
-                  {!folders.length && <p className="folder-picker-empty">{label(search && last ? 'noMatches' : 'noSubfolders')}</p>}
+                  {folders.map(folder => {
+                    const isFile = folder.type === 'file' || folder.type === 'other';
+                    return <button type="button" key={folder.path} title={folder.path} aria-current={columns[index + 1]?.path === folder.path || preview?.path === folder.path ? 'true' : undefined} disabled={creating || (isFile && (!source || busy))} onClick={() => { if (isFile) void openFile(folder, index); else void navigate(folder.path, columns.slice(0, index + 1)); }}>
+                      {isFile ? <FileText /> : folder.type === 'drive' ? <HardDrive /> : <Folder />}<span>{folder.name}</span>{!isFile && <ChevronRight className="folder-picker-chevron" />}
+                    </button>;
+                  })}
+                  {!folders.length && <p className="folder-picker-empty">{label(search && last ? 'noMatches' : source ? 'emptyDirectory' : 'noSubfolders')}</p>}
                 </div>
               </section>;
             })}
             {busy && <div className="folder-picker-loading" role="status" aria-label={label('loading')}><Loader2 className="animate-spin" size={20} /></div>}
           </div>
         </main>
+        {source && <aside className="folder-picker-preview" aria-label={label('preview')}>
+          <header><FileText size={16} /><span>{preview?.name || label('preview')}</span></header>
+          {preview && <small>{new Intl.NumberFormat().format(preview.size)} B</small>}
+          {previewBusy ? <div className="folder-picker-preview-placeholder" role="status"><Loader2 size={22} className="animate-spin" /></div>
+            : previewError ? <p role="alert">{previewError}</p>
+            : preview?.kind === 'text' ? <><pre tabIndex={0}>{preview.content}</pre>{preview.truncated && <small>{label('previewTruncated')}</small>}</>
+            : preview?.kind === 'image' ? <img src={preview.content} alt={preview.name} />
+            : <div className="folder-picker-preview-placeholder"><FileText size={32} /><p>{label(preview ? 'previewUnavailable' : 'previewHint')}</p></div>}
+        </aside>}
       </div>
       <footer className="folder-picker-footer">
         <div className="folder-picker-selection"><span>{label('path')}</span><code data-current-path title={currentPath}>{currentPath || '—'}</code>
           {toolbarButton(preferences.favorites.includes(currentPath) ? 'unfavorite' : 'favorite', <Star fill={preferences.favorites.includes(currentPath) ? 'currentColor' : 'none'} />, () => persist({ ...preferences, favorites: preferences.favorites.includes(currentPath) ? preferences.favorites.filter(p => p !== currentPath) : [...preferences.favorites, currentPath].slice(-12) }), !currentPath || !!driveView)}
         </div>
-        <div className="folder-picker-actions"><button type="button" disabled={creating} onClick={onClose}>{label('cancel')}</button><button className="folder-picker-confirm" type="button" disabled={!currentPath || busy || creating || !!driveView} onClick={choose}>{label('useThisFolder')}</button></div>
+        <div className="folder-picker-actions"><button type="button" disabled={creating} onClick={onClose}>{label('cancel')}</button><button className="folder-picker-confirm" type="button" disabled={!currentPath || busy || creating || !!driveView || !!error} onClick={choose}>{label('useThisFolder')}</button></div>
       </footer>
     </div>
   </div>, document.body);

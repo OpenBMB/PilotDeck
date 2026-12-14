@@ -1,7 +1,7 @@
-import { useConfirm } from '../../ui/ConfirmDialog';
 import { lazy, Suspense, useState, useEffect, useRef } from 'react';
 import type { MouseEvent, MutableRefObject, ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useConfirm } from '../../ui/ConfirmDialog';
 import { useTheme } from '../../../contexts/ThemeContext';
 import type { CodeEditorTab } from '../types/types';
 import CodeEditorLoadingState from './subcomponents/CodeEditorLoadingState';
@@ -35,10 +35,11 @@ type EditorSidebarProps = {
   onTabDirtyChange: (tabId: string, dirty: boolean) => void;
   onToggleEditorExpand: () => void;
   onPreviewFileOpen?: (filePath: string) => void;
-  onGoBack?: () => void;
+  onGoBack?: (expectedTab: CodeEditorTab) => void;
   projectPath?: string;
   fillSpace?: boolean;
   workspaceMode?: boolean;
+  isVisible?: boolean;
 };
 
 // Keep enough of the Files split visible so the editor cannot cover the chat
@@ -67,6 +68,7 @@ export default function EditorSidebar({
   projectPath,
   fillSpace,
   workspaceMode = false,
+  isVisible = true,
 }: EditorSidebarProps) {
   const { t } = useTranslation('codeEditor');
   const confirm = useConfirm();
@@ -81,7 +83,7 @@ export default function EditorSidebar({
   // measured width rather than letting the editor's content influence flex
   // sizing while CodeMirror virtualizes long lines during scroll.
   useEffect(() => {
-    if (!editingFile || isMobile || poppedOut || workspaceMode) return;
+    if (!editingFile || !isVisible || isMobile || poppedOut || workspaceMode) return;
 
     const updateWidth = () => {
       if (!containerRef.current) return;
@@ -89,6 +91,8 @@ export default function EditorSidebar({
       if (!parentElement) return;
 
       const containerWidth = parentElement.clientWidth;
+      // A hidden task reports zero width before its observer disconnects.
+      if (!containerWidth) return;
 
       // Calculate maximum allowed editor width
       const maxEditorWidth = containerWidth - MIN_LEFT_CONTENT_WIDTH;
@@ -118,19 +122,27 @@ export default function EditorSidebar({
       window.removeEventListener('resize', updateWidth);
       resizeObserver.disconnect();
     };
-  }, [editingFile, fillSpace, hasManualWidth, isMobile, poppedOut, editorExpanded, editorWidth, workspaceMode]);
+  }, [editingFile, fillSpace, hasManualWidth, isMobile, isVisible, poppedOut, editorExpanded, editorWidth, workspaceMode]);
 
   if (!editingFile || !activeEditorTabId) {
     return null;
   }
 
+  const confirmDiscard = (tab: CodeEditorTab) => confirm({
+    message: t('tabs.unsavedConfirm', { fileName: tab.fileStack.at(-1)?.name }),
+    destructive: true,
+    confirmLabel: t('common:confirmDialog.discard'),
+  });
+
+  const requestGoBack = async (tab: CodeEditorTab) => {
+    if (tab.dirty && !await confirmDiscard(tab)) return;
+    onGoBack?.(tab);
+  };
+
   const requestCloseTab = async (tabId: string) => {
     const tab = editorTabs.find((candidate) => candidate.id === tabId);
-    const file = tab?.fileStack.at(-1);
-    if (!tab || !file) return;
-    if (tab.dirty && !await confirm({ message: t('tabs.unsavedConfirm', { fileName: file.name }), destructive: true, confirmLabel: t('common:confirmDialog.discard') })) {
-      return;
-    }
+    if (!tab || !tab.fileStack.length) return;
+    if (tab.dirty && !await confirmDiscard(tab)) return;
     if (editorTabs.length === 1) {
       setPoppedOut(false);
     }
@@ -144,10 +156,7 @@ export default function EditorSidebar({
 
     const dirtyTabs = tabsToClose.filter((tab) => tab.dirty);
     if (dirtyTabs.length === 1) {
-      const fileName = dirtyTabs[0].fileStack.at(-1)?.name;
-      if (fileName && !await confirm({ message: t('tabs.unsavedConfirm', { fileName }), destructive: true, confirmLabel: t('common:confirmDialog.discard') })) {
-        return;
-      }
+      if (!await confirmDiscard(dirtyTabs[0])) return;
     } else if (
       dirtyTabs.length > 1
       && !await confirm({ message: t('tabs.unsavedBatchConfirm', { count: dirtyTabs.length }), destructive: true, confirmLabel: t('common:confirmDialog.discard') })
@@ -181,10 +190,15 @@ export default function EditorSidebar({
     />
   );
 
+  // Keep both wrappers mounted across layout changes. Reparenting an editor
+  // would discard its document buffer and undo history.
+  const detached = !workspaceMode && (isMobile || poppedOut);
   const editors = editorTabs.map((tab) => {
     const file = tab.fileStack.at(-1);
-    if (!file) return null;
-    const active = tab.id === activeEditorTabId;
+    // Keep only dirty buffers while away. Clean files reload from disk on return
+    // and expensive document previews release their resources as before.
+    if (!file || (!isVisible && !tab.dirty)) return null;
+    const active = isVisible && tab.id === activeEditorTabId;
     const canGoBack = tab.fileStack.length > 1;
     const parentFile = canGoBack ? tab.fileStack.at(-2) ?? null : null;
 
@@ -198,16 +212,16 @@ export default function EditorSidebar({
         className={active ? 'h-full min-h-0 w-full' : 'hidden'}
       >
         <Suspense fallback={<EditorLoading fileName={file.name}
-          isSidebar={workspaceMode || (!isMobile && !poppedOut)} headerPrefix={active ? tabBar : null} />}>
+          isSidebar={!detached} headerPrefix={active ? tabBar : null} />}>
           <CodeEditor
             file={file}
             projectPath={projectPath}
             onPreviewFileOpen={onPreviewFileOpen}
             canGoBack={canGoBack}
             parentFileName={parentFile?.name ?? null}
-            onGoBack={active ? onGoBack : undefined}
+            onGoBack={active && onGoBack ? () => requestGoBack(tab) : undefined}
             onClose={() => requestCloseTab(tab.id)}
-            isSidebar={workspaceMode || (!isMobile && !poppedOut)}
+            isSidebar={!detached}
             isExpanded={editorExpanded}
             onToggleExpand={onToggleEditorExpand}
             onPopOut={() => setPoppedOut(true)}
@@ -221,15 +235,11 @@ export default function EditorSidebar({
     );
   });
 
-  if (isMobile || poppedOut) {
-    return <>{editors}</>;
-  }
-
   const useAutoFilesWidth = fillSpace && !hasManualWidth && !editorExpanded;
   const containerClassName = editorExpanded || workspaceMode
     ? 'flex h-full min-w-0 flex-1 basis-0'
     : 'flex h-full min-w-0 flex-shrink-0';
-  const containerStyle = editorExpanded || workspaceMode
+  const containerStyle = detached || editorExpanded || workspaceMode
     ? undefined
     : {
         width: useAutoFilesWidth
@@ -239,8 +249,8 @@ export default function EditorSidebar({
       };
 
   return (
-    <div ref={containerRef} className={containerClassName} style={containerStyle}>
-      {!editorExpanded && !workspaceMode && (
+    <div ref={containerRef} className={detached ? 'contents' : containerClassName} style={containerStyle}>
+      {!detached && !editorExpanded && !workspaceMode && (
         <div
           ref={resizeHandleRef}
           onMouseDown={onResizeStart}
@@ -253,7 +263,7 @@ export default function EditorSidebar({
       )}
 
       <div
-        className={workspaceMode
+        className={detached ? 'contents' : workspaceMode
           ? 'h-full min-w-0 flex-1 overflow-hidden'
           : 'h-full min-w-0 flex-1 overflow-hidden border-l border-neutral-200 dark:border-neutral-800'}
       >

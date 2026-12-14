@@ -1,7 +1,8 @@
+import { useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { languages } from "../../../../i18n/languages";
-import type { ProjectSortOrder } from "../../shared/types";
+import { useProjectSortOrder, saveProjectSortOrder } from "../../../../hooks/useProjectSortOrder";
 import { showSettingsSuccess } from "../../shared/SettingsSuccessToast";
 import { GeneralCardHeader, GeneralSettingsIcon, GeneralSelectControl as SelectControl, GeneralSettingRow as SelectRow } from "../../shared/view/GeneralSettingsPrimitives";
 import {
@@ -10,15 +11,9 @@ import {
 } from "./icons";
 
 
-type GeneralSettingsSectionProps = {
-  projectSortOrder: ProjectSortOrder;
-  onProjectSortOrderChange: (value: ProjectSortOrder) => void;
-};
-
-export default function GeneralSettingsSection({
-  projectSortOrder,
-  onProjectSortOrderChange,
-}: GeneralSettingsSectionProps) {
+export default function GeneralSettingsSection() {
+  const projectSortOrder = useProjectSortOrder();
+  const [sortError, setSortError] = useState(false);
   const { t, i18n } = useTranslation("settings");
   const currentLanguage = languages.some(
     (language) => language.value === i18n.language,
@@ -73,11 +68,9 @@ export default function GeneralSettingsSection({
             ariaLabel={t("appearanceSettings.projectSorting.label")}
             value={projectSortOrder}
             onChange={(value) => {
-              onProjectSortOrderChange(value as ProjectSortOrder);
-              const label = value === "name"
-                ? t("appearanceSettings.projectSorting.alphabetical")
-                : t("appearanceSettings.projectSorting.recentActivity");
-              showSettingsSuccess(`项目排序已切换为${label}`);
+              const saved = saveProjectSortOrder(value === "name" ? "name" : "date");
+              setSortError(!saved);
+              if (saved) showSettingsSuccess();
             }}
             options={[
               {
@@ -91,6 +84,7 @@ export default function GeneralSettingsSection({
             ]}
           />
         </SelectRow>
+        {sortError && <p role="alert">{t("saveStatus.error")}</p>}
       </article>
     </section>
   );

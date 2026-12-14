@@ -17,9 +17,10 @@ import { ASK_MODE_DESCRIPTION_SUFFIX, isAskModeAllowedTool } from "../../tool/as
 import { buildAskModeAgentToolSchema } from "../../tool/builtin/agent.js";
 import type { AgentModelOverride } from "../protocol/input.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
+import { writeRecoveryTranscript } from "../../session/transcript/RecoveryTranscript.js";
 
 export type ModelRequestConfig = Pick<AgentRuntimeConfig,
-  "provider" | "model" | "cwd" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
+  "provider" | "model" | "cwd" | "transcriptPath" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
   "systemPrompt" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
 
 export type ModelRequestPreparationInput = {
@@ -56,6 +57,7 @@ export async function prepareModelRequest(
   const todoReminder = dependencies.getTodoReminder?.();
   const contextRuntime = dependencies.context ?? new NullContextRuntime();
   const contextInput = createContextInput(config, dependencies, input);
+  await prepareRecoveryTranscript(contextInput);
   const prepared = await contextRuntime.prepareForModel(contextInput);
   return finishRequest(config, dependencies, input, contextInput, prepared, { todoReminder });
 }
@@ -76,6 +78,7 @@ export async function prepareModelRequestAttempt(
   // The staged API defers mutation itself; it projects the eventual committed
   // prompt, including a new compaction date, rather than a legacy preview.
   const contextInput = createContextInput(config, dependencies, { ...input, previewOnly: undefined });
+  await prepareRecoveryTranscript(contextInput);
   const begin = dependencies.context?.prepareForModelAttempt;
   if (!begin) throw new Error("The context runtime does not support staged preparation.");
   const preparation = await begin.call(dependencies.context, contextInput);
@@ -122,6 +125,13 @@ export async function prepareModelRequestAttempt(
   };
 }
 
+async function prepareRecoveryTranscript(input: ContextPrepareInput): Promise<void> {
+  if (input.transcriptPath && input.messages.some(message => message.role === "user"
+    && message.content.some(block => block.type === "text" && block.text.startsWith("<compact-boundary")))) {
+    input.transcriptPath = await writeRecoveryTranscript(input.transcriptPath);
+  }
+}
+
 function createContextInput(config: ModelRequestConfig, dependencies: ModelRequestPreparationDependencies,
   input: ModelRequestPreparationInput): ContextPrepareInput {
   const canPrompt = input.canPrompt ?? config.permissionContext.canPrompt;
@@ -141,6 +151,7 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     sessionId: input.sessionId,
     turnId: input.turnId,
     cwd: config.cwd,
+    transcriptPath: config.transcriptPath,
     provider: requestProvider,
     model: requestModel,
     protocol: dependencies.getModelProtocol?.(requestProvider),

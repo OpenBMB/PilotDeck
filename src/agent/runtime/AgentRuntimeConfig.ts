@@ -8,6 +8,8 @@ export type AgentRuntimeConfig = {
   /** Multimodal constraints of the selected model (absent = text-only). */
   modelMultimodal?: MultimodalConstraints;
   cwd: string;
+  /** Durable JSONL transcript available for original-history lookup. */
+  readonly transcriptPath?: string;
   projectKey?: string;
   systemPrompt?: string;
   maxOutputTokens?: number;

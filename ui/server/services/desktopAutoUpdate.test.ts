@@ -439,6 +439,49 @@ describe('automatic update lifecycle', () => {
     const { controller, updater, recoverRuntime } = setup({ prepareToInstall: async () => { throw new Error('stop failed'); } });
     controller.start(); await controller.wait(); expect(recoverRuntime).toHaveBeenCalled(); expect(updater.quitAndInstall).not.toHaveBeenCalled();
   });
+  it.each([false, true])('serializes native errors with runtime shutdown (stop fails: %s)', async stopFails => {
+    const { controller, updater, prepareToInstall, recoverRuntime } = setup();
+    const events: string[] = [];
+    prepareToInstall.mockImplementation(async () => {
+      events.push('stopping');
+      updater.emit('error', new Error('native update rejected'));
+      await new Promise(resolve => setImmediate(resolve));
+      events.push('settled');
+      if (stopFails) throw new Error('cleanup failed');
+    });
+    recoverRuntime.mockImplementation(async () => { events.push('recover'); });
+    controller.start();
+    await controller.wait();
+    expect(events).toEqual(['stopping', 'settled', 'recover']);
+    expect(updater.quitAndInstall).not.toHaveBeenCalled();
+    expect(controller.status()).toMatchObject({ state: 'failed', reason: 'installFailed' });
+  });
+  it('recovers once when the installer both reports and throws the same error', async () => {
+    const { controller, updater, recoverRuntime } = setup();
+    updater.quitAndInstall.mockImplementation(() => {
+      const error = new Error('native installer failed');
+      updater.emit('error', error);
+      throw error;
+    });
+    controller.start();
+    await controller.wait();
+    expect(recoverRuntime).toHaveBeenCalledOnce();
+    expect(controller.status()).toMatchObject({ state: 'failed', reason: 'installFailed' });
+  });
+  it('disables the cached download action during asynchronous recovery', async () => {
+    const { controller, updater, recoverRuntime } = setup();
+    let finish!: () => void;
+    const recovery = new Promise<void>(resolve => { finish = resolve; });
+    recoverRuntime.mockReturnValue(recovery);
+    controller.start();
+    await controller.wait();
+    updater.emit('error', new Error('native installer failed'));
+    const check = await controller.check();
+    finish();
+    await controller.wait();
+    expect(check).toMatchObject({ canDownload: false, reason: 'installFailed' });
+    expect(controller.status()).toMatchObject({ state: 'failed', reason: 'installFailed' });
+  });
   it('keeps restart-required failure visible when runtime recovery also fails', async () => {
     const { controller, updater } = setup({
       prepareToInstall: async () => { throw new Error('stop failed'); },

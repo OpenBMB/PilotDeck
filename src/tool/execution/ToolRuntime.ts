@@ -553,6 +553,12 @@ function getPlanModeViolation(
     return undefined;
   }
 
+  if (toolName === "terminal") {
+    const record = input as { command?: unknown; terminal_id?: unknown; close?: unknown };
+    if (record?.command !== "" || !record?.terminal_id || record?.close) return buildPlanModeViolationMessage(toolName);
+    return undefined;
+  }
+
   if (toolName === "write_file" || toolName === "edit_file") {
     const filePath = readStringProperty(input, "file_path") ?? readStringProperty(input, "filePath");
     if (!isPlanMarkdownPath(filePath, context)) {

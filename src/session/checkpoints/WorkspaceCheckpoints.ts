@@ -1,6 +1,8 @@
+import { remoteWorkspaceFor, type SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, promises as fs, realpathSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type { CanonicalMessage } from "../../model/index.js";
 import { getPilotProjectChatDir } from "../../pilot/paths.js";
 import { buildStructuredPatch } from "../../tool/builtin/filesystem/structuredPatch.js";
@@ -50,17 +52,21 @@ export async function getCheckpointStore(workspace: string, pilotHome: string): 
       if ((await fs.stat(legacy).catch(() => undefined))?.isDirectory() && !await fs.stat(directory).catch(() => undefined)) {
         await fs.rename(legacy, directory).catch(async error => { if (!(await fs.stat(directory).catch(() => undefined))?.isDirectory()) throw error; });
       }
-      return new CheckpointStore(root, directory);
+      return new CheckpointStore(root, directory, remoteWorkspaceFor(root, pilotHome));
     })();
     stores.set(key, pending);
     void pending.catch(() => { if (stores.get(key) === pending) stores.delete(key); });
   }
-  return pending;
+  const store = await pending;
+  // Retain the current provider while a turn or background writer owns it.
+  if (!store.busy && !hasWorkspaceTurn(root)) store.refreshRemote(remoteWorkspaceFor(root, pilotHome));
+  return store;
 }
 
 /** Immutable objects and manifests. Directory leases protect mutations, never agent turns. */
 export class CheckpointStore {
-  constructor(public readonly workspace: string, public readonly directory: string) { this.workspace = canonicalPath(workspace); }
+  constructor(public readonly workspace: string, public readonly directory: string, private remote?: SshWorkspace) { this.workspace = canonicalPath(workspace); }
+  refreshRemote(remote?: SshWorkspace) { this.remote = remote; }
 
   get busy(): boolean { return workspaceOperationState(this.workspace).busy; }
   get busyReason(): string | undefined { return workspaceOperationState(this.workspace).reason; }
@@ -139,7 +145,17 @@ export class CheckpointStore {
     try {
       const handle = await fs.open(temporary, "wx", 0o600);
       try { await handle.writeFile(content); await handle.sync(); } finally { await handle.close(); }
-      if (update) await fs.rename(temporary, destination); else await fs.link(temporary, destination);
+      if (update) {
+        // Windows indexers/scanners can briefly lock an existing checkpoint.
+        // Retry the atomic rename; never remove or overwrite it non-atomically.
+        for (let attempt = 0; ; attempt++) {
+          try { await fs.rename(temporary, destination); break; }
+          catch (error) {
+            if (process.platform !== "win32" || attempt >= 10 || !["EPERM", "EACCES", "EBUSY"].some(code => hasCode(error, code))) throw error;
+            await delay(50 * (attempt + 1));
+          }
+        }
+      } else await fs.link(temporary, destination);
     } finally { await fs.unlink(temporary).catch(() => {}); }
   }
   async readCheckpoint(id: string, sessionId: string): Promise<Checkpoint> {
@@ -152,6 +168,7 @@ export class CheckpointStore {
   /** Resolve spelling through the filesystem, without following a file symlink. */
   async normalizeFilePath(relative: string): Promise<string> {
     const target = await this.resolveFile(relative);
+    if (this.remote) return relative.split(path.sep).join("/");
     const info = await fs.lstat(target).catch(error => { if (hasCode(error, "ENOENT")) return undefined; throw error; });
     const actual = info?.isSymbolicLink() ? target : canonicalPath(target);
     const normalized = path.relative(this.workspace, actual).split(path.sep).join("/");
@@ -193,6 +210,7 @@ export class CheckpointStore {
     }
     const target = path.resolve(this.workspace, relative);
     if (!inside(this.workspace, target) || relative.split(/[\\/]/).includes(".git")) throw new CheckpointError("INVALID_PATH", "Path is outside the protected directory.");
+    if (this.remote) return target;
     let parent = path.dirname(target);
     while (parent !== this.workspace) {
       try {
@@ -207,6 +225,16 @@ export class CheckpointStore {
   }
   async captureFile(relative: string, save = true): Promise<FileVersion> {
     const target = await this.resolveFile(relative);
+    if (this.remote) {
+      try {
+        const before = await this.remote.call("fs.lstat", { path: relative });
+        if (before.type !== "file" || before.size > MAX_FILE_BYTES) return { kind: "unprotected", reason: "Remote file is not a regular file within the checkpoint size limit." };
+        const content = await this.remote.read(relative), after = await this.remote.stat(relative);
+        if (before.mtimeMs !== after.mtimeMs || before.size !== after.size || before.mode !== after.mode) return { kind: "unprotected", reason: "Remote file changed during capture." };
+        return { kind: "file", hash: save ? await this.putObject(content.bytes) : content.version, size: content.bytes.length,
+          mode: before.mode & 0o777, binary: content.bytes.includes(0), fingerprint: digest(Buffer.from(JSON.stringify([content.version, before.mtimeMs, before.mode]))) };
+      } catch (error) { if (/No such file or directory|os error 2\b/.test(String(error))) return ABSENT; throw error; }
+    }
     for (let attempt = 0; attempt < 3; attempt++) {
       let before;
       try { before = await fs.lstat(target); }
@@ -263,7 +291,14 @@ export class CheckpointStore {
         if (files[relative].kind === "file") bytes += (files[relative] as Extract<FileVersion, { kind: "file" }>).size;
       }
     };
-    await walk(this.workspace);
+    if (this.remote) {
+      const result = await this.remote.call<{ entries: { path: string }[] }>("fs.scan");
+      for (const entry of result.entries) {
+        if (bytes >= MAX_WORKSPACE_BYTES) { files[entry.path] = { kind: "unprotected", reason: "Workspace exceeds the 256 MB checkpoint budget." }; continue; }
+        try { const version = await this.captureFile(entry.path); files[entry.path] = version; if (version.kind === "file") bytes += version.size; }
+        catch (error) { files[entry.path] = { kind: "unprotected", reason: String(error) }; }
+      }
+    } else await walk(this.workspace);
     return { version: 1, id: randomUUID(), sessionId, turnId, workspace: this.workspace, createdAt: new Date().toISOString(), phase, status: "complete", files,
       ...(context ? { contextHash: await this.putObject(Buffer.from(JSON.stringify(context))) } : {}) };
   }
@@ -431,7 +466,7 @@ export class CheckpointStore {
         if (!sameOnDisk(await this.captureFile(file.path, false), file.expected) || (file.expectedRevision !== undefined && file.expectedRevision !== await this.revision(file.path))) throw new CheckpointError("STALE_PLAN", `${file.path} changed during restore.`);
         operation.pendingPath = file.path;
         await this.writeRecord("operations", operation, true);
-        await this.applyFile(file.path, file.target);
+        await this.applyFile(file.path, file.target, file.expected);
         file.result = await this.captureFile(file.path);
         file.resultRevision = await this.advance(file.path);
         operation.applied.push(file.path);
@@ -460,9 +495,19 @@ export class CheckpointStore {
     }
     return { ...plan, files: [...files.values()] };
   }
-  private async applyFile(relative: string, version: FileVersion): Promise<void> {
+  private async applyFile(relative: string, version: FileVersion, expected?: FileVersion): Promise<void> {
     if (version.kind === "unprotected") throw new CheckpointError("UNPROTECTED", "Cannot restore an unprotected file.");
     const target = await this.resolveFile(relative);
+    if (this.remote) {
+      if (!expected || expected.kind === "unprotected") throw new CheckpointError("UNPROTECTED", "Remote restore requires an expected file version.");
+      if (version.kind === "absent") {
+        if (expected.kind === "file") await this.remote.call("fs.remove", { path: relative, expectedVersion: expected.hash });
+      } else {
+        await this.remote.mkdir(path.posix.dirname(relative));
+        await this.remote.call("fs.write", { path: relative, data: (await this.readObject(version.hash)).toString("base64"), expectedVersion: expected.kind === "file" ? expected.hash : null, mode: version.mode });
+      }
+      return;
+    }
     if (version.kind === "absent") { await fs.unlink(target).catch(error => { if (!hasCode(error, "ENOENT")) throw error; }); return; }
     const content = await this.readObject(version.hash);
     await fs.mkdir(path.dirname(target), { recursive: true });

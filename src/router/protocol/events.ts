@@ -83,7 +83,7 @@ export type RouterRetryProgressEvent = {
   attempt: number;
   maxAttempts: number;
   delayMs: number;
-  reason: "rate_limit" | "server_error" | "network_error" | "zero_usage" | "overloaded" | "continuation";
+  reason: "rate_limit" | "server_error" | "network_error" | "zero_usage" | "overloaded" | "continuation" | "fallback";
   provider: string;
   model: string;
 };

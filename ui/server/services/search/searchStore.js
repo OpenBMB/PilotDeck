@@ -51,10 +51,14 @@ export class SearchStore {
         if (!keep.has(row.name)) { this.db.prepare('DELETE FROM search_projects WHERE name=?').run(row.name); this.bump(); }
       }
       const statement = this.db.prepare('INSERT INTO search_projects(name,root,storage_id,data) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET root=excluded.root,storage_id=excluded.storage_id,data=excluded.data');
+      const previous = this.db.prepare('SELECT root,data FROM search_projects WHERE name=?');
       for (const project of projects) {
-        const old = this.db.prepare('SELECT root FROM search_projects WHERE name=?').get(project.name);
-        if (old && old.root !== project.fullPath) { this.db.prepare('DELETE FROM search_sources WHERE project_name=?').run(project.name); this.bump(); }
-        statement.run(project.name, project.fullPath, project.storageId || null, JSON.stringify(project));
+        const old = previous.get(project.name);
+        const data = JSON.stringify(project);
+        if (old?.data === data) continue;
+        if (old && old.root !== project.fullPath) this.db.prepare('DELETE FROM search_sources WHERE project_name=?').run(project.name);
+        statement.run(project.name, project.fullPath, project.storageId || null, data);
+        this.bump();
       }
     })();
   }

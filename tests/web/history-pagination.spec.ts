@@ -67,19 +67,24 @@ test('backward history pages retain complete turns, stable order and repeated pr
   }
 });
 
-test('backward pages keep mid-turn guidance with the initial request and authoritative timing', async () => {
-  const projectRoot = await mkdtemp(join(tmpdir(), 'pilotdeck-steer-page-project-'));
-  const pilotHome = await mkdtemp(join(tmpdir(), 'pilotdeck-steer-page-home-'));
-  try {
-    const sessionKey = 'web:steer-pagination';
+for (const [sessionKey, steps, limit] of [['web:steer-pagination', 110, 100], ['cron:task', 1, 1]] as const) {
+  test(`backward pages retain queued guidance identity and timing for ${sessionKey}`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'pilotdeck-steer-page-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const projectRoot = join(root, 'work');
+    const pilotHome = join(root, 'home');
     const storage = createAgentProjectSessionStorage({ projectRoot, pilotHome, sessionId: sessionKey });
     const input = (text: string) => ({ role: 'user' as const, content: [{ type: 'text' as const, text }] });
+    const timeline = sessionKey === 'cron:task'
+      ? { version: 1 as const, turnId: 'guided', id: 'steer:guidance-1', order: 4, revision: 12 }
+      : undefined;
     await storage.transcript.recordAcceptedInput(sessionKey, 'old', [input('Older task')]);
     await storage.transcript.recordAcceptedInput(sessionKey, 'guided', [input('Original task')]);
     await storage.transcript.recordDurableMessage(sessionKey, 'guided', {
-      ...input('Additional guidance'), metadata: { purpose: 'mid_turn_steer', queueItemId: 'guidance-1' },
+      role: 'user', content: [{ type: 'text', text: 'Additional guidance', timeline }],
+      metadata: { purpose: 'mid_turn_steer', queueItemId: 'guidance-1' },
     });
-    for (let index = 0; index < 110; index++) await storage.transcript.recordDurableMessage(sessionKey, 'guided', {
+    for (let index = 0; index < steps; index++) await storage.transcript.recordDurableMessage(sessionKey, 'guided', {
       role: 'assistant', content: [{ type: 'text', text: `Step ${index}` }],
     });
     const timing = { startedAt: '2026-09-01T00:00:00Z', completedAt: '2026-09-01T00:01:00Z' };
@@ -87,17 +92,24 @@ test('backward pages keep mid-turn guidance with the initial request and authori
       type: 'success', sessionId: sessionKey, turnId: 'guided', stopReason: 'completed',
       usage: {}, permissionDenials: [], turns: 1, ...timing,
     });
-    const page = await readWebSessionMessages({ sessionKey, direction: 'backward', limit: 100 }, { projectRoot, pilotHome });
+    await storage.transcript.close();
+    // Each page budget falls on an assistant reply. The complete turn must
+    // still include the original user message and its distinct guidance row.
+    const read = (cursor?: string) => readWebSessionMessages(
+      { sessionKey, direction: 'backward', limit, cursor }, { projectRoot, pilotHome },
+    );
+    const page = await read();
     assert.equal(page.messages[0].text, 'Original task');
     assert.deepEqual(page.messages[0].turnTiming, { ...timing, finishReason: 'completed' });
-    assert.equal(page.messages.filter(message => message.role === 'user').length, 2);
     assert.ok(page.messages.every(message => message.turnId === 'guided'));
-    const older = await readWebSessionMessages({ sessionKey, direction: 'backward', limit: 100, cursor: page.nextCursor }, { projectRoot, pilotHome });
+    const users = page.messages.filter(message => message.role === 'user');
+    assert.equal(users.length, 2);
+    assert.equal(users[1].text, 'Additional guidance');
+    assert.equal(users[1].queueItemId, 'guidance-1');
+    assert.equal(users[1].isSteer, true);
+    assert.deepEqual(users[1].timeline, timeline);
+    const older = await read(page.nextCursor);
     assert.equal(older.messages.filter(message => message.role === 'user').length, 1);
     assert.equal(older.messages[0].text, 'Older task');
-    await storage.transcript.close();
-  } finally {
-    await rm(projectRoot, { recursive: true, force: true });
-    await rm(pilotHome, { recursive: true, force: true });
-  }
-});
+  });
+}

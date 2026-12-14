@@ -123,7 +123,7 @@ export default function CronPanel({ isSidebarCollapsed, onOpenSidebar, projects:
       <header className="workspace-header relative z-[80] shrink-0 overflow-visible">
         {isSidebarCollapsed && <button type="button" className="icon-button mr-4" onClick={onOpenSidebar} aria-label={t('cron.workspace.showTasks')}><PanelLeftOpen size={18} /></button>}
         <div className="workspace-title flex-1"><h1 className="min-w-0 max-w-[34rem] truncate text-[15px] font-semibold leading-5 text-neutral-950 dark:text-neutral-50">{selected?.name || selected?.prompt.split('\n')[0] || t('cron.title')}</h1>
-          {selected && <WorkspaceProjectLabel label={projectLabel}><span className="min-w-0 truncate">· {cronScheduleLabel(selected.schedule, selected.timezone, t)}</span></WorkspaceProjectLabel>}
+          {selected && <WorkspaceProjectLabel label={projectLabel} host={project?.executionHost} title={project?.remoteLabel || project?.fullPath}><span className="min-w-0 truncate">· {cronScheduleLabel(selected.schedule, selected.timezone, t)}</span></WorkspaceProjectLabel>}
         </div>
         {selected && <div className="workspace-actions ml-4 h-9 shrink-0"><CronTaskActions key={selected.id} job={selected} onEdit={edit} onRefresh={noRefresh} onError={setError} onDeleted={deleted} /></div>}
       </header>

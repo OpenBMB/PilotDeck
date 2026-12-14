@@ -394,6 +394,8 @@ export type PilotDeckToolRuntimeContext = {
 };
 
 export type PilotDeckToolDefinition<Input = unknown, Output = unknown> = {
+  /** Explicit placement; workspace resources follow the registered project. */
+  executionLocation?: "workspace" | "local" | "service";
   name: string;
   aliases?: string[];
   title?: string;

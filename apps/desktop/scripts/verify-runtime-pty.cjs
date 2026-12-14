@@ -1,10 +1,9 @@
 const assert = require('node:assert/strict');
-const { createRequire } = require('node:module');
 const { resolve } = require('node:path');
 
 async function verifyRuntimePty(runtimeRoot) {
-  const runtimeRequire = createRequire(resolve(runtimeRoot, 'package.json'));
-  const pty = runtimeRequire('node-pty');
+  // Never let the checkout's node_modules mask a missing packaged dependency.
+  const pty = require(resolve(runtimeRoot, 'node_modules', 'node-pty'));
   const windows = process.platform === 'win32';
   const child = pty.spawn(windows ? (process.env.ComSpec || 'cmd.exe') : '/bin/sh',
     windows ? ['/d', '/s', '/c', 'echo pilotdeck-pty-ok'] : ['-c', 'printf pilotdeck-pty-ok'],

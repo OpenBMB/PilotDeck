@@ -76,6 +76,8 @@ export const projectsHaveChanges = (
     const baseChanged =
       nextProject.name !== prevProject.name ||
       nextProject.displayName !== prevProject.displayName ||
+      nextProject.executionHost !== prevProject.executionHost ||
+      nextProject.remoteLabel !== prevProject.remoteLabel ||
       nextProject.fullPath !== prevProject.fullPath ||
       nextProject.lastActivity !== prevProject.lastActivity ||
       serialize(nextProject.sessionMeta) !== serialize(prevProject.sessionMeta) ||
@@ -411,6 +413,16 @@ export function useProjectsState({
     // Keep chat view stable while still syncing sidebar/session metadata in background.
     await fetchProjects({ showLoadingState: false });
   }, [fetchProjects]);
+
+  // Host edits refresh presentation without replacing the selected session or
+  // its paginated history while a conversation is running.
+  useEffect(() => {
+    setSelectedProject(previous => {
+      const updated = previous && projects.find(project => project.name === previous.name);
+      if (!previous || !updated || (previous.executionHost === updated.executionHost && previous.remoteLabel === updated.remoteLabel)) return previous;
+      return { ...previous, executionHost: updated.executionHost, remoteLabel: updated.remoteLabel };
+    });
+  }, [projects]);
 
   const addCreatedProject = useCallback((project: Project) => {
     const revision = Number(project.projectListRevision) || 0;
