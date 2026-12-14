@@ -13,13 +13,13 @@ test('ordinary UI, gateway and documentation changes keep fast regressions', () 
 
 test('chat UI keeps full Web and browser regression without unrelated native or image builds', () => {
   assert.deepEqual(classifyCiChanges(['ui/src/components/chat/hooks/useScrollFollow.ts', 'ui/e2e/chat-media-scroll.spec.mjs']),
-    { packaging: false, checks: false, checkpoints: false, web: true, browser: true, docker: false });
+    { packaging: false, linux: false, macos: false, windows: false, checks: false, checkpoints: false, web: true, browser: true, docker: false });
 });
 
 test('maintained documentation and OBS-only changes do not select application builds', () => {
   for (const files of [['docs/testing.md', 'README_CN.md', 'ui/README.md'], ['.github/scripts/release_to_obs.py', '.github/workflows/obs-release-retention.yml', '.github/workflows/release-to-obs.yml']]) {
     // The OBS workflow owns its credential-free tests; it does not need Web or native builds.
-    assert.deepEqual(classifyCiChanges(files), { packaging: false, checks: false, checkpoints: false, web: false, browser: false, docker: false });
+    assert.deepEqual(classifyCiChanges(files), { packaging: false, linux: false, macos: false, windows: false, checks: false, checkpoints: false, web: false, browser: false, docker: false });
   }
 });
 
@@ -79,7 +79,7 @@ test('CLI uses the PR merge-base and retains the removed side of a rename', () =
     const result = execFileSync(process.execPath, [fileURLToPath(new URL('./classify-ci-changes.mjs', import.meta.url)), base, git('rev-parse', 'HEAD')],
       { cwd: directory, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8' });
     const selected = JSON.parse(result);
-    assert.deepEqual(selected, { packaging: false, checks: false, checkpoints: true, web: true, browser: false, docker: true });
+    assert.deepEqual(selected, { packaging: false, linux: false, macos: false, windows: false, checks: false, checkpoints: true, web: true, browser: false, docker: true });
     for (const [key, value] of Object.entries(selected)) assert.ok(readFileSync(output, 'utf8').includes(`${key}=${value}\n`));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -90,5 +90,41 @@ test('native dependencies, packaging, runtime bootstrap and release workflows re
     'scripts/computer-use/cua-driver.json', 'scripts/lib/mac-computer-use.mjs', 'resources/cua-driver/manifest.json', 'skills/pptx/runtime/package.json',
     '.github/workflows/desktop-linux.yml', '.github/workflows/release.yml']) {
     assert.equal(needsNativePackaging([file]), true, file);
+  }
+});
+
+test('native packaging follows the union of affected platforms and retains shared checks', () => {
+  const targets = files => {
+    const result = classifyCiChanges(files);
+    const selected = ['linux', 'macos', 'windows'].filter(key => result[key]);
+    assert.equal(result.packaging, selected.length > 0);
+    assert.equal(result.checks, true);
+    return selected;
+  };
+  const windows = 'apps/desktop/resources/installer/InstallPayload.cs';
+  const linux = 'apps/desktop/resources/rpm-posttrans.sh';
+  const mac = 'apps/desktop/scripts/macos-signing/codesign';
+  assert.deepEqual(targets([windows]), ['windows']);
+  assert.deepEqual(targets([linux]), ['linux']);
+  assert.deepEqual(targets([mac]), ['macos']);
+  assert.deepEqual(targets([windows, linux]), ['linux', 'windows']);
+  assert.deepEqual(targets([mac, 'apps/desktop/scripts/verify-differential-update.cjs']), ['macos', 'windows']);
+  assert.deepEqual(targets(['apps/desktop/scripts/release-version.test.mjs', 'scripts/benchmark-startup.mjs']), []);
+  for (const file of ['apps/desktop/scripts/new-helper.mjs', 'apps/desktop/scripts/computer-use.test.mjs',
+    'apps/desktop/src/updates.ts', 'apps/desktop/scripts/build-runtime.mjs', 'skills/example/SKILL.md',
+    '.github/workflows/desktop-assets.yml', 'pnpm-lock.yaml']) {
+    assert.deepEqual(targets([windows, file]), ['linux', 'macos', 'windows'], file);
+  }
+  for (const platform of ['linux', 'macos', 'windows']) {
+    for (const prefix of ['desktop-', 'desktop-package-']) {
+      assert.deepEqual(targets(['.github/workflows/' + prefix + platform + '.yml']), [platform]);
+    }
+  }
+});
+
+test('icon and PTY regressions select their host checks', () => {
+  assert.equal(classifyCiChanges(['tests/app-icons.spec.mjs']).checks, true);
+  for (const file of ['tests/scripts/node-pty-install.test.mjs', 'ui/scripts/fix-node-pty.js']) {
+    assert.equal(classifyCiChanges([file]).checkpoints, true);
   }
 });

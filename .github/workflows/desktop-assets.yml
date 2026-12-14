@@ -3,6 +3,10 @@ name: Desktop assets
 on:
   workflow_call:
     inputs:
+      web_contracts:
+        description: Web Regression already runs the shared Python contracts for this PR
+        type: boolean
+        default: false
       release_date:
         type: string
         default: ""
@@ -40,6 +44,11 @@ jobs:
           cache: pnpm
       - name: Install renderer dependencies
         run: pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
+      - name: Verify shared Python, Gateway and subagent contracts
+        if: ${{ !inputs.web_contracts }}
+        env:
+          PILOT_HOME: ${{ runner.temp }}/pilotdeck-python-contracts
+        run: pnpm run test:python:contracts
       - name: Set desktop release metadata
         id: metadata
         env:
