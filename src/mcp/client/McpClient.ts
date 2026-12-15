@@ -52,6 +52,8 @@ const DEFAULT_CALL_TIMEOUT_MS = parseInt(
 const LIST_TOOLS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export type McpClientOptions = {
+  /** Resolve the environment immediately before launching a local server. */
+  resolveStdioEnv?: (spec: Extract<PilotDeckMcpServerSpec, { transport: "stdio" }>) => Promise<Record<string, string> | undefined>;
   callTimeoutMs?: number;
   /** Connect handshake timeout. Default 10s. */
   handshakeTimeoutMs?: number;
@@ -117,7 +119,10 @@ export class McpClient {
     try {
       await pending;
     } catch (err) {
-      if (this.connectPromise === pending) this.connectPromise = null;
+      if (this.connectPromise === pending) {
+        this.connectPromise = null;
+        this.status = "error";
+      }
       throw err;
     }
   }
@@ -125,7 +130,12 @@ export class McpClient {
   private async runConnect(): Promise<void> {
     const closeVersion = this.closeVersion;
     this.status = "connecting";
-    const transport = this.buildTransport();
+    const env = this.spec.transport === "stdio" && this.options.resolveStdioEnv
+      ? await this.options.resolveStdioEnv(this.spec) : undefined;
+    if (closeVersion !== this.closeVersion) {
+      throw new McpClientError("MCP client closed before launch", "mcp_handshake_failed", this.spec.id);
+    }
+    const transport = this.buildTransport(env);
     const ownedDirectory = this.perSessionDir;
     const client = new Client(
       { name: "pilotdeck", version: "0.1.0" },
@@ -175,7 +185,7 @@ export class McpClient {
     this.serverInstructions = client.getInstructions() ?? "";
   }
 
-  private buildTransport(): Transport {
+  private buildTransport(env?: Record<string, string>): Transport {
     if (this.options.transportFactory) {
       return this.options.transportFactory(this.spec);
     }
@@ -189,7 +199,7 @@ export class McpClient {
       return new StdioClientTransport({
         command: this.spec.command,
         args,
-        env: this.spec.env,
+        env: env ?? this.spec.env,
         cwd: this.spec.cwd,
       });
     }

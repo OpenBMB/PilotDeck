@@ -21,7 +21,7 @@ import { writeRecoveryTranscript } from "../../session/transcript/RecoveryTransc
 
 export type ModelRequestConfig = Pick<AgentRuntimeConfig,
   "provider" | "model" | "cwd" | "transcriptPath" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
-  "systemPrompt" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
+  "systemPrompt" | "pythonLease" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
 
 export type ModelRequestPreparationInput = {
   sessionId: string;
@@ -164,7 +164,7 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     maxMessages: config.maxContextMessages,
     customSystemPrompt: config.systemPrompt,
     appendSystemPrompt: dependencies.getPromptAddendum?.(),
-    pythonRuntime: config.pythonRuntime,
+    pythonRuntime: config.pythonLease?.current().status ?? config.pythonRuntime,
     abortSignal: input.abortSignal,
   };
 }

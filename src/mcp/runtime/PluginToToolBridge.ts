@@ -20,6 +20,7 @@
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 
+import { awaitWithAbort } from "../../runtime/abort.js";
 import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
 import type {
   PilotDeckToolDefinition,
@@ -46,6 +47,27 @@ const toolOwners = new WeakMap<PilotDeckToolDefinition, McpRuntime>();
 
 export function getMcpToolOwner(tool: PilotDeckToolDefinition): McpRuntime | undefined {
   return toolOwners.get(tool);
+}
+
+/** Wait for existing discovery only. Tool invocation still requires the next
+ * request's filtered and permission-checked contracts. */
+export function createMcpDiscoveryWaiter(runtimes: readonly McpRuntime[]): PilotDeckToolDefinition | undefined {
+  const discovery = runtimes.flatMap(runtime => runtime.pendingDiscovery() ?? []);
+  if (!discovery.length) return undefined;
+  const tool: PilotDeckToolDefinition = {
+    name: "wait_for_mcp_tools",
+    kind: "session",
+    description: "Some configured MCP tools are still loading. If the task needs a missing integration, wait once and check the updated tool list. Skip this for ordinary chat.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    isReadOnly: () => true,
+    isConcurrencySafe: () => true,
+    async execute(_input, context) {
+      await awaitWithAbort(context.abortSignal, () => Promise.all(discovery));
+      return { content: [{ type: "text", text: "Discovery finished. Use only tools available in the updated list." }] };
+    },
+  };
+  toolOwners.set(tool, runtimes[0]!);
+  return tool;
 }
 
 export async function createMcpToolDefinitionsFromRuntime(

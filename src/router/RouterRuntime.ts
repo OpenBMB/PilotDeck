@@ -1,3 +1,4 @@
+import { recordDispatch } from "../runtime/turnTiming.js";
 import { StreamRetryBudget } from "../model/config/retryDefaults.js";
 import type {
   CanonicalModelError,
@@ -1331,6 +1332,7 @@ async function* streamAttempt(
   const abortSignal = ctx.abortSignal;
 
   try {
+    if (ctx.isMainAgent) recordDispatch(ctx.sessionId, ctx.turnId);
     for await (const event of modelRuntime.stream(request, {
       signal: abortSignal,
       retryBudget: ctx.retryBudget,

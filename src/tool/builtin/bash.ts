@@ -140,8 +140,9 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
             }
           }
         : undefined;
+      const env = context.resolveCommandEnv ? await context.resolveCommandEnv() : context.env;
       const run = () => runner.run(command, {
-        cwd: context.cwd, env: context.env, timeoutMs, signal: context.abortSignal,
+        cwd: context.cwd, env, timeoutMs, signal: context.abortSignal,
         onStdout: emitProgress?.("stdout"), onStderr: emitProgress?.("stderr"),
       });
       const result = isReadOnlyShellCommand(command) ? await run() : await withCommandMutation(context, run);

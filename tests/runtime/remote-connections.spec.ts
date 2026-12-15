@@ -91,12 +91,18 @@ test('late data and write errors from a disconnected SSH transport cannot interr
   Object.assign(connection, { install: async () => 'synthetic worker' });
   t.after(() => connection.dispose());
 
+  connection.preconnect();
+  connection.preconnect();
   const oldRequest = once(old, 'request');
   const interrupted = assert.rejects(connection.call('process.list', {}), /SSH disconnected/);
   const [, lateWriteError] = await oldRequest;
+  assert.equal(spawn.mock.callCount(), 1, "preconnect and the first operation must share the handshake");
   connection.disconnect();
   await interrupted;
 
+  connection.preconnect();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(spawn.mock.callCount(), 1, "only a foreground operation may reconnect an established worker");
   const nextRequest = once(next, 'request');
   const resumed = connection.call('process.list', {});
   const [id, acknowledge] = await nextRequest;

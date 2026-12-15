@@ -6,6 +6,8 @@ Entry points: [index.ts](index.ts), [McpClient.ts](client/McpClient.ts), [projec
 
 Tool catalogs refresh after `tools/list_changed`, reconnect or cache expiry. Discovery coalesces concurrent readers, follows pagination and retains the last complete server catalog on failure. Each session and child registry publishes schema, permission flags and scheduling flags together at its next request boundary; child allowlists and session exclusions remain in force. A queued call using an obsolete contract fails before dispatch and asks the model to retry with the refreshed schema. Already dispatched calls continue normally.
 
+Gateway sessions start discovery in parallel with request preparation. Each refresh shares a 750 ms deadline across readers and publishes complete catalogs in configuration order. While discovery is still pending, `wait_for_mcp_tools` lets a model wait for missing integrations within the same turn. It only joins existing work. The next request applies normal tool exclusions, child scopes and dispatch checks. A stdio server inheriting the bundled Python environment waits for verification before spawning.
+
 Per-session transports belong to the session resource lease. Disposal releases the captured instance even when initialization finishes late, without removing a newer same-key instance. Stopping a runtime prevents queued startup and discovery work from opening another connection.
 
 Built-in computer use is controlled in Settings > External integrations > Computer Use. It uses the pinned Driver manifest, the backend host desktop and the current task permissions; do not add a duplicate manual MCP entry.

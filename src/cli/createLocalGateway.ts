@@ -1,3 +1,4 @@
+import { startStage } from "../runtime/turnTiming.js";
 import { RemoteInstructionDiscovery } from "../runtime/workspace/RemoteInstructionDiscovery.js";
 import { changedRemoteProjects, remoteWorkspaceFor } from "../runtime/workspace/SshWorkspace.js";
 import { readRemoteProject } from "../runtime/workspace/registry.js";
@@ -5,7 +6,7 @@ import { bindRemoteTools } from "../runtime/workspace/remoteTools.js";
 import { generateCronTaskDetails } from "../cron/runtime/CronTaskDetails.js";
 import type { CreateCronRuntimeOptions } from "../cron/runtime/CronRuntime.js";
 import { VideoStore } from "../tool/builtin/videos/VideoStore.js";
-import { PythonRuntimeManager, withPythonMcpEnvironment, type PythonRuntimeSnapshot } from '../runtime/pythonRuntime.js';
+import { PythonRuntimeManager, inheritsPythonEnvironment, withPythonMcpEnvironment, type PythonRuntimeSnapshot } from '../runtime/pythonRuntime.js';
 import { getGitRuntimeStatus } from '../runtime/gitRuntime.js';
 import { VideoJobManager } from "../tool/builtin/videos/VideoJobManager.js";
 import { createSubagentVideoPreparation, createSubagentVideoInheritance } from "./subagentVideoInheritance.js";
@@ -75,7 +76,6 @@ import {
 } from "../gateway/permission/createGatewayPermissionHook.js";
 import {
   McpRuntime,
-  createMcpToolDefinitionsFromRuntime,
   loadMcpServerConfig,
   parsePluginMcpServers,
 } from "../mcp/index.js";
@@ -291,6 +291,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     onProjectActivated: (activeProjectRoot) => extensionWatchManager.watchProject(activeProjectRoot),
   });
   const defaultRuntime = registry.resolve();
+  registry.warmPython(defaultRuntime.snapshot.config.runtime?.python.enabled ?? true);
   const memoryDiagnosticsEnabled = isGatewayMemoryDiagnosticsEnabled(
     env,
     defaultRuntime.snapshot.config.gateway?.memoryDiagnostics,
@@ -517,6 +518,12 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     },
     async commandsList(input) {
       const projectKey = await dialogProjects.resolveProjectKey(input.projectKey);
+      if (input.preconnect === true && !input.cursor && !input.query) {
+        // Only the registered SSH target can be warmed. A normal turn still
+        // joins the handshake and reports any error without a local fallback.
+        try { remoteWorkspaceFor(projectKey, pilotHome)?.connection.preconnect(); }
+        catch { /* A turn reports configuration errors through the normal path. */ }
+      }
       return listCommands({ ...input, projectKey }, pilotHome);
     },
     async modelCatalogList(input) {
@@ -698,7 +705,9 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
         router?.markProjectDirty(projectKey, "ssh_connection_changed");
       }
       refreshManagedMcp();
-      const result = await registry.refreshPython(configStore.getSnapshot().config.runtime?.python.enabled ?? true);
+      const endPythonWait = startStage("pythonWaitMs");
+      const result = await registry.refreshPython(configStore.getSnapshot().config.runtime?.python.enabled ?? true, false);
+      endPythonWait();
       if (result.changed) router?.markAllDirty('python_environment_changed');
     },
     afterTurnCompleted: ({ sessionKey, projectKey, runId }) => {
@@ -794,6 +803,7 @@ type ProjectRuntimeRegistryOptions = {
 type ProjectRuntime = {
   users: number;
   python?: PythonRuntimeSnapshot;
+  pythonReady?: Promise<PythonRuntimeSnapshot>;
   projectRoot: string;
   snapshot: ReturnType<typeof loadPilotConfig>;
   model: ModelRuntime;
@@ -828,6 +838,22 @@ type ProjectRuntime = {
    */
   perSessionServerSpecs?: import("../mcp/protocol/types.js").PilotDeckMcpServerSpec[];
 };
+
+// Both shared and per-session discovery run concurrently at request boundaries.
+const MCP_CATALOG_WAIT_MS = 750;
+function createGatewayMcp(servers: McpRuntime["servers"], runtime: ProjectRuntime): McpRuntime {
+  return new McpRuntime(servers, {
+    catalogWaitMs: MCP_CATALOG_WAIT_MS,
+    clientOptions: {
+      async resolveStdioEnv(spec) {
+        if (!inheritsPythonEnvironment(spec)) return spec.env;
+        const python = await (runtime.pythonReady ?? runtime.python!);
+        const patched = withPythonMcpEnvironment(spec, python);
+        return patched.transport === "stdio" ? patched.env : spec.env;
+      },
+    },
+  });
+}
 
 const DEFAULT_BROWSER_ACTION_TIMEOUT_MS = 30_000;
 const DEFAULT_BROWSER_NAVIGATION_TIMEOUT_MS = 90_000;
@@ -924,8 +950,12 @@ class ProjectRuntimeRegistry {
     this.collectRetired();
   }
 
-  async refreshPython(enabled: boolean): Promise<{ snapshot: PythonRuntimeSnapshot; changed: boolean }> {
-    const snapshot = await this.python.resolve(enabled);
+  warmPython(enabled: boolean): void {
+    if (enabled) void this.python.resolve();
+  }
+
+  async refreshPython(enabled: boolean, wait = true): Promise<{ snapshot: PythonRuntimeSnapshot; changed: boolean }> {
+    const snapshot = await this.python.resolve(enabled, { wait });
     const changed = [...this.runtimes.values()].some(runtime => runtime.python
       && (runtime.python.status.state !== snapshot.status.state || runtime.python.status.executable !== snapshot.status.executable));
     if (changed) this.retire();
@@ -1264,11 +1294,7 @@ class ProjectRuntimeRegistry {
           if (managed) rawServers['pilotdeck-computer-use'] = managed;
         }
         const { servers: parsedServers } = parsePluginMcpServers(rawServers);
-        const servers = parsedServers.map((server) => withPythonMcpEnvironment(patchProjectScopedMcpSpec(
-          server,
-          runtime.projectRoot,
-          this.options.pilotHome,
-        ), runtime.python!));
+        const servers = parsedServers.map(server => patchProjectScopedMcpSpec(server, runtime.projectRoot, this.options.pilotHome));
         if (servers.length === 0) return;
 
         const sharedServers = servers.filter((s) => s.transport !== "stdio" || !s.perSession);
@@ -1277,25 +1303,8 @@ class ProjectRuntimeRegistry {
         runtime.perSessionServerSpecs = perSessionServers.length > 0 ? perSessionServers : undefined;
 
         if (sharedServers.length > 0) {
-          const mcp = new McpRuntime(sharedServers);
-          runtime.mcpRuntime = mcp;
-          const statuses = await mcp.start();
-          for (const status of statuses) {
-            if (status.status === "error") {
-              // eslint-disable-next-line no-console
-              console.warn(
-                `[pilotdeck] ${status.serverId === "funasr" ? "ASR unavailable" : "MCP server unavailable"} ` +
-                `(server=${status.serverId}): ${status.error ?? "unknown error"}`,
-              );
-            }
-          }
-          const defs = await createMcpToolDefinitionsFromRuntime(mcp);
-          for (const def of defs) {
-            // Bundled component updates and global Driver configuration belong
-            // to the application release, never to model-selected MCP tools.
-            if (/^mcp__pilotdeck-computer-use__(check_for_update|install_extension|install_ffmpeg|set_config|get_config|replay_trajectory)$/.test(def.name)) continue;
-            if (!runtime.tools.has(def.name)) runtime.tools.register(def);
-          }
+          runtime.mcpRuntime = createGatewayMcp(sharedServers, runtime);
+          runtime.mcpRuntime.warmCatalog();
         }
       } catch (err) {
         // eslint-disable-next-line no-console
@@ -1388,8 +1397,21 @@ class ProjectRuntimeRegistry {
 
   private async prepareLeasedSessionRuntime(context: GatewaySessionContext, runtime: ProjectRuntime, releaseSessionResources: () => void,
     ownResource: (dispose: () => void) => void) {
-    runtime.python ??= await this.python.resolve(runtime.snapshot.config.runtime?.python.enabled ?? true);
+    if (!runtime.python) {
+      const enabled = runtime.snapshot.config.runtime?.python.enabled ?? true;
+      const initial = await this.python.resolve(enabled, { wait: false });
+      runtime.python ??= initial;
+      if (runtime.python.status.state === 'initializing' && !runtime.pythonReady) {
+        // Capture the preference and preparation for this lease, including after reload.
+        runtime.pythonReady = this.python.resolve(enabled).then(result => {
+          runtime.python = result;
+          return result;
+        });
+      }
+    }
+    const endPluginRefresh = startStage("pluginRefreshMs");
     await runtime.pluginRuntime.refresh();
+    endPluginRefresh();
     await this.ensureMcpReady(runtime);
     const contributions = runtime.pluginRuntime.snapshotContributions();
 
@@ -1400,7 +1422,7 @@ class ProjectRuntimeRegistry {
       terminals.dispose();
       this.terminalRuntimes.delete(terminals);
     });
-    let sessionTools: ToolRegistry = runtime.tools.clone();
+    let sessionTools = runtime.tools.clone();
     sessionTools.register(createTerminalTool(terminals));
     // -- per-session MCP runtime (e.g. browser-use) --------------------
     let sessionMcp: McpRuntime | undefined;
@@ -1424,42 +1446,14 @@ class ProjectRuntimeRegistry {
         }
         return spec;
       });
-      sessionMcp = new McpRuntime(patchedPerSpecs);
+      sessionMcp = createGatewayMcp(patchedPerSpecs, runtime);
       this.sessionMcpRuntimes.set(context.sessionKey, sessionMcp);
       const ownedMcp = sessionMcp;
       ownResource(() => {
         if (this.sessionMcpRuntimes.get(context.sessionKey) === ownedMcp) this.sessionMcpRuntimes.delete(context.sessionKey);
         ownedMcp.stop().catch(() => {});
       });
-      try {
-        const statuses = await sessionMcp.start();
-        for (const status of statuses) {
-          if (status.status === "error") {
-            // eslint-disable-next-line no-console
-            console.warn(
-              `[pilotdeck] ${status.serverId === "funasr" ? "ASR unavailable" : "Per-session MCP unavailable"} ` +
-              `(server=${status.serverId}, session=${context.sessionKey}): ${status.error ?? "unknown error"}`,
-            );
-          }
-        }
-        const defs = await createMcpToolDefinitionsFromRuntime(sessionMcp);
-        if (defs.length > 0) {
-          sessionTools = sessionTools.clone();
-          for (const def of defs) {
-            if (sessionTools.has(def.name)) {
-              sessionTools.replace(def);
-            } else {
-              sessionTools.register(def);
-            }
-          }
-        }
-      } catch (err) {
-        // eslint-disable-next-line no-console
-        console.warn(
-          `[pilotdeck] Per-session MCP startup failed for ${context.sessionKey}:`,
-          (err as Error).message,
-        );
-      }
+      sessionMcp.warmCatalog();
     } else if (perSpecs && perSpecs.length > 0) {
       // eslint-disable-next-line no-console
       console.warn(
@@ -1471,9 +1465,6 @@ class ProjectRuntimeRegistry {
     // -- excludeTools filtering (unattended sessions) -------------------
     const override = this._sessionOverrides?.get(context.sessionKey);
     if (override?.excludeTools && override.excludeTools.length > 0) {
-      if (sessionTools === runtime.tools) {
-        sessionTools = runtime.tools.clone();
-      }
       for (const name of override.excludeTools) {
         sessionTools.unregister(name);
       }
@@ -1488,9 +1479,6 @@ class ProjectRuntimeRegistry {
         .filter((t) => t.name.startsWith("always_on_"))
         .map((t) => t.name);
       if (alwaysOnNames.length > 0) {
-        if (sessionTools === runtime.tools) {
-          sessionTools = runtime.tools.clone();
-        }
         for (const name of alwaysOnNames) {
           sessionTools.unregister(name);
         }
@@ -1499,7 +1487,9 @@ class ProjectRuntimeRegistry {
 
     const remoteWorkspace = remoteWorkspaceFor(runtime.projectRoot, this.options.pilotHome);
     if (remoteWorkspace) {
+      const endSshWait = startStage("sshWaitMs");
       await remoteWorkspace.connection.connect();
+      endSshWait();
       const remoteTools = bindRemoteTools(sessionTools, remoteWorkspace, runtime.projectRoot);
       this.remoteRuntimes.add(remoteTools);
       ownResource(() => { remoteTools(); this.remoteRuntimes.delete(remoteTools); });
@@ -1886,10 +1876,14 @@ class ProjectRuntimeRegistry {
           : {}),
       };
     }
+    const local = !readRemoteProject(runtime.projectRoot, this.options.pilotHome);
     return {
       provider: agent.model.provider,
-      env: readRemoteProject(runtime.projectRoot, this.options.pilotHome) ? undefined : runtime.python?.env,
-      pythonRuntime: readRemoteProject(runtime.projectRoot, this.options.pilotHome) ? undefined : runtime.python?.status,
+      env: local ? runtime.python?.env : undefined,
+      pythonRuntime: local ? runtime.python?.status : undefined,
+      ...(local && runtime.pythonReady ? {
+        pythonLease: { current: () => runtime.python!, ready: runtime.pythonReady },
+      } : {}),
       model: agent.model.model,
       modelMultimodal,
       cwd,

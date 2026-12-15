@@ -8,7 +8,7 @@
  * sharing is not in scope for this PR.
  */
 
-import { McpClient, McpClientError, type McpClientOptions } from "../client/McpClient.js";
+import { McpClient, type McpClientOptions } from "../client/McpClient.js";
 import { awaitWithAbort } from "../../runtime/abort.js";
 import type {
   PilotDeckMcpClientStatusEntry,
@@ -20,6 +20,8 @@ import type {
 export type McpRuntimeOptions = {
   /** Max parallel `connect()` calls during `start()`. M4. Default 5. */
   connectConcurrency?: number;
+  /** Gateway readers may continue with the last complete per-server contracts. */
+  catalogWaitMs?: number;
   /** Per-client options passed through to `McpClient`. */
   clientOptions?: McpClientOptions;
 };
@@ -28,11 +30,12 @@ export class McpRuntime {
   private readonly clients = new Map<string, McpClient>();
   private readonly catalogs = new Map<string, PilotDeckMcpToolSpec[]>();
   private refreshInFlight?: Promise<PilotDeckMcpToolSpec[]>;
+  private refreshDeadline = 0;
   private stopVersion = 0;
   private stopped = false;
   private stopInFlight?: Promise<void>;
   private readonly options: Required<Pick<McpRuntimeOptions, "connectConcurrency">> &
-    Pick<McpRuntimeOptions, "clientOptions">;
+    Pick<McpRuntimeOptions, "clientOptions" | "catalogWaitMs">;
 
   constructor(
     public readonly servers: PilotDeckMcpServerSpec[],
@@ -41,14 +44,39 @@ export class McpRuntime {
     this.options = {
       connectConcurrency: options.connectConcurrency ?? 5,
       clientOptions: options.clientOptions,
+      catalogWaitMs: options.catalogWaitMs,
     };
     for (const spec of servers) {
       this.clients.set(spec.id, new McpClient(spec, this.options.clientOptions));
     }
   }
 
+  /** Begin bounded parallel discovery without making every session await the slowest server. */
+  warmCatalog(): void {
+    if (this.stopped || this.refreshInFlight) return;
+    const pending = this.start(true).then(() => this.currentCatalog());
+    this.trackRefresh(pending);
+  }
+
+  /** A model that needs missing tools can join discovery in the same turn. */
+  pendingDiscovery(): Promise<unknown> | undefined {
+    return performance.now() >= this.refreshDeadline ? this.refreshInFlight : undefined;
+  }
+
+  private currentCatalog(): PilotDeckMcpToolSpec[] {
+    return this.servers.flatMap(server => this.catalogs.get(server.id) ?? []);
+  }
+
+  private trackRefresh(pending: Promise<PilotDeckMcpToolSpec[]>): void {
+    this.refreshDeadline = performance.now() + (this.options.catalogWaitMs ?? Infinity);
+    this.refreshInFlight = pending;
+    void pending.finally(() => {
+      if (this.refreshInFlight === pending) this.refreshInFlight = undefined;
+    }).catch(() => {});
+  }
+
   /** Start each client. Errors are captured per server (do not abort the rest). */
-  async start(): Promise<PilotDeckMcpClientStatusEntry[]> {
+  async start(discover = false): Promise<PilotDeckMcpClientStatusEntry[]> {
     this.stopped = false;
     const stopVersion = this.stopVersion;
     const queue = [...this.clients.values()];
@@ -65,22 +93,17 @@ export class McpRuntime {
             if (!client) break;
             try {
               await client.start();
+              if (discover && stopVersion === this.stopVersion) {
+                const tools = await client.listTools();
+                if (stopVersion === this.stopVersion) this.catalogs.set(client.spec.id, tools);
+              }
               results.push({ serverId: client.spec.id, status: client.getStatus() });
             } catch (err) {
-              results.push({
-                serverId: client.spec.id,
-                status: "error",
-                // `err` may not be an `Error` instance (throw strings, plain
-                // objects, `null`, etc.). Coerce defensively so the status
-                // entry always carries a human-readable message — otherwise
-                // `error` is `undefined` and downstream UI silently shows
-                // "unknown error".
-                error: err instanceof McpClientError
-                  ? err.message
-                  : err instanceof Error
-                    ? err.message
-                    : String(err),
-              });
+              const error = err instanceof Error ? err.message : String(err);
+              if (discover && stopVersion === this.stopVersion) {
+                console.warn(`[pilotdeck] MCP discovery failed (server=${client.spec.id}): ${error}`);
+              }
+              results.push({ serverId: client.spec.id, status: "error", error });
             }
           }
         })(),
@@ -99,6 +122,7 @@ export class McpRuntime {
     this.stopped = true;
     this.stopVersion++;
     this.refreshInFlight = undefined;
+    this.catalogs.clear();
     const pending = Promise.all([...this.clients.values()].map(c => c.close())).then(() => {});
     this.stopInFlight = pending;
     try { await pending; }
@@ -109,30 +133,45 @@ export class McpRuntime {
   async refreshToolCatalog(signal?: AbortSignal): Promise<PilotDeckMcpToolSpec[]> {
     signal?.throwIfAborted();
     if (this.stopped) throw new Error("MCP runtime is stopped");
-    if (!this.refreshInFlight) {
-      const pending = this.refreshCatalog();
-      this.refreshInFlight = pending;
-      void pending.finally(() => { if (this.refreshInFlight === pending) this.refreshInFlight = undefined; }).catch(() => {});
+    if (!this.refreshInFlight) this.trackRefresh(this.refreshCatalog());
+    const pending = this.refreshInFlight!;
+    const waitMs = this.refreshDeadline - performance.now();
+    if (waitMs <= 0) return structuredClone(this.currentCatalog());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const tools = await awaitWithAbort(signal, () => !Number.isFinite(waitMs) ? pending : Promise.race([
+        pending,
+        new Promise<PilotDeckMcpToolSpec[]>(resolve => {
+          timer = setTimeout(() => {
+            if (this.refreshInFlight === pending) this.refreshDeadline = 0;
+            resolve(this.currentCatalog());
+          }, waitMs);
+        }),
+      ]));
+      if (this.stopped) throw new Error("MCP runtime stopped during catalog refresh");
+      return structuredClone(tools);
+    } finally {
+      if (timer) clearTimeout(timer);
     }
-    return structuredClone(await awaitWithAbort(signal, () => this.refreshInFlight!));
   }
 
   private async refreshCatalog(): Promise<PilotDeckMcpToolSpec[]> {
     const stopVersion = this.stopVersion;
-    const next = new Map(this.catalogs);
-    const queue = [...this.clients.values()].filter(client => client.getStatus() === "ready" || next.has(client.spec.id));
+
+    const queue = [...this.clients.values()].filter(client => client.getStatus() === "ready" || this.catalogs.has(client.spec.id));
     await Promise.all(Array.from({ length: Math.max(1, Math.min(this.options.connectConcurrency, queue.length)) }, async () => {
       while (queue.length) {
         if (stopVersion !== this.stopVersion) return;
         const client = queue.shift()!;
-        try { next.set(client.spec.id, await client.listTools()); }
+        try {
+          const tools = await client.listTools();
+          if (stopVersion === this.stopVersion) this.catalogs.set(client.spec.id, tools);
+        }
         catch { /* Keep the last complete contract until this server recovers. */ }
       }
     }));
     if (stopVersion !== this.stopVersion) throw new Error("MCP runtime stopped during catalog refresh");
-    this.catalogs.clear();
-    for (const [id, tools] of next) this.catalogs.set(id, tools);
-    return [...next.values()].flat();
+    return this.currentCatalog();
   }
 
   /** Aggregate every advertised tool across every client. */
@@ -156,6 +195,7 @@ export class McpRuntime {
     const out: PilotDeckMcpServerInstructions[] = [];
     for (const client of this.clients.values()) {
       if (client.getStatus() !== "ready") continue;
+      if (this.options.catalogWaitMs !== undefined && !this.catalogs.has(client.spec.id)) continue;
       const instructions = client.getInstructions();
       if (instructions.trim().length === 0) continue;
       out.push({ serverId: client.spec.id, instructions });

@@ -1,3 +1,4 @@
+import { startStage } from "../runtime/turnTiming.js";
 import { createHash } from "node:crypto";
 import { awaitWithAbort } from "../runtime/abort.js";
 import type { CanonicalMessage, CanonicalModelRequest } from "../model/index.js";
@@ -105,7 +106,7 @@ export type DefaultContextRuntimeOptions = {
 const DEFAULT_MAX_CONTEXT_TOKENS = 8192;
 const DEFAULT_TRUNCATE_FIRST_RATIO = 0.5;
 const DEFAULT_TRUNCATE_SECOND_RATIO = 0.25;
-const DEFAULT_MEMORY_RETRIEVAL_TIMEOUT_MS = 30_000;
+const DEFAULT_MEMORY_RETRIEVAL_TIMEOUT_MS = 3_000;
 const POST_COMPACTION_TARGET_RATIO = 0.60;
 // Keep the emergency tail at the lower end of the plan's 5%-10% range. This
 // matches the previous relaxed compaction behaviour and leaves enough room
@@ -264,6 +265,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     input.abortSignal?.throwIfAborted();
     if (artifacts) requestMessages.push({ role: "user", content: [{ type: "text", text: artifacts }],
       metadata: { synthetic: true, purpose: "session_artifact_status" } });
+    const endPrompt = startStage("promptMs");
     const projectPrompt = this.promptAssembler.prepare({
       cwd: input.cwd,
       transcriptPath: input.transcriptPath,
@@ -280,9 +282,11 @@ export class DefaultContextRuntime implements ContextRuntime {
       pythonRuntime: input.pythonRuntime,
       now: () => new Date(promptTimestamp),
     });
+    endPrompt();
 
     const instructionParts: string[] = [];
     if (this.memoryAttachmentBuilder) {
+      const endMemoryWait = startStage("memoryWaitMs");
       const memory = await awaitWithAbort(input.abortSignal, () => this.memoryAttachmentBuilder!.build({
         query: extractRecentUserText(projection.messages) ?? "",
         sessionId: input.sessionId,
@@ -291,6 +295,7 @@ export class DefaultContextRuntime implements ContextRuntime {
         signal: input.abortSignal,
         timeoutMs: this.memoryRetrievalTimeoutMs,
       }));
+      endMemoryWait();
       // Retrieval varies with the live task. Keep it after history so stable
       // instructions and prior messages remain eligible for prefix reuse.
       requestMessages.push(...memory.attachments);

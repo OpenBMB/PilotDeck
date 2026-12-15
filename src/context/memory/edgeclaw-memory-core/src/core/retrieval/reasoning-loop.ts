@@ -27,6 +27,7 @@ const RECALL_FILE_MAX_LINES = 200;
 const GENERAL_RECALL_PROJECT_CANDIDATE_LIMIT = 30;
 
 export interface RetrievalOptions {
+  signal?: AbortSignal;
   retrievalMode?: "auto" | "explicit";
   recentMessages?: MemoryMessage[];
   workspaceHint?: string;
@@ -387,6 +388,7 @@ export class ReasoningRetriever {
   }
 
   async retrieve(query: string, options: RetrievalOptions = {}): Promise<RetrievalResult> {
+    options.signal?.throwIfAborted();
     const startedAtMs = Date.now();
     const mode = options.retrievalMode ?? "auto";
     const cacheKey = JSON.stringify({
@@ -442,6 +444,7 @@ export class ReasoningRetriever {
 
     let gateDebug: RetrievalPromptDebug | undefined;
     const route = await this.extractor.decideFileMemoryRoute({
+      signal: options.signal,
       query,
       recentMessages: options.recentMessages,
       debugTrace: (debug) => {
@@ -540,6 +543,7 @@ export class ReasoningRetriever {
       if (projectShortlist.length > 0) {
         let projectSelectionDebug: RetrievalPromptDebug | undefined;
         const projectSelection = await this.extractor.selectRecallProject({
+          signal: options.signal,
           query,
           recentUserMessages: recentUserMessages(options.recentMessages),
           shortlist: projectShortlist,
@@ -639,6 +643,7 @@ export class ReasoningRetriever {
     let selectionDebug: RetrievalPromptDebug | undefined;
     let selectedIds = manifest.length > 0
       ? await this.extractor.selectFileManifestEntries({
+          signal: options.signal,
           query,
           route,
           recentUserMessages: recentUserMessages(options.recentMessages),
@@ -782,6 +787,7 @@ export class ReasoningRetriever {
           },
         } satisfies RetrievalResult;
 
+    options.signal?.throwIfAborted();
     this.recallCache.set(cacheKey, {
       expiresAt: Date.now() + RECALL_CACHE_TTL_MS,
       result,

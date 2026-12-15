@@ -1,3 +1,4 @@
+import { startStage } from "../../runtime/turnTiming.js";
 import { agentError, normalizeAgentError } from "../protocol/errors.js";
 import { writeModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import type { AgentEvent } from "../protocol/events.js";
@@ -182,7 +183,9 @@ export class TurnRunner {
       yield { type: "input_accepted", sessionId: options.sessionId, turnId: options.turnId, messages: accepted.messages };
 
       try {
+        const endCheckpoint = startStage("checkpointMs");
         await this.turnDependencies.fileHistory?.beginTurn?.(options.sessionId, options.turnId, options.messages, options.abortSignal);
+        endCheckpoint();
       } catch (cause) {
         const error = agentError("agent_transcript_error", "Cannot save the file checkpoint before this turn.", cause);
         const result = this.createErrorResult(options, error);

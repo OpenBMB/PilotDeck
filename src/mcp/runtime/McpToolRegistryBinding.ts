@@ -1,6 +1,6 @@
 import type { ToolRegistry, PilotDeckToolDefinition } from "../../tool/index.js";
 import type { McpRuntime } from "./McpRuntime.js";
-import { createMcpToolDefinitionsFromRuntime, getMcpToolOwner } from "./PluginToToolBridge.js";
+import { createMcpDiscoveryWaiter, createMcpToolDefinitionsFromRuntime, getMcpToolOwner } from "./PluginToToolBridge.js";
 
 /** Publishes complete MCP contracts only at the owning session's request boundary. */
 export class McpToolRegistryBinding {
@@ -22,6 +22,8 @@ export class McpToolRegistryBinding {
       if (this.registry.get(name) !== tool) throw new Error(`MCP tool ownership changed for ${name}; the catalog was not replaced.`);
     }
     const tools = groups.flat().filter(this.include);
+    const waiter = createMcpDiscoveryWaiter(this.runtimes);
+    if (waiter && this.include(waiter) && (this.owned.has(waiter.name) || !this.registry.has(waiter.name))) tools.push(waiter);
     this.registry.replaceGroup([...this.owned.keys()], tools);
     this.owned = new Map(tools.map(tool => [tool.name, tool]));
   }

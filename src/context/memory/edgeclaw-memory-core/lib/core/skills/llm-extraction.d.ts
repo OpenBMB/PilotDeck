@@ -267,6 +267,7 @@ export declare class LlmMemoryExtractor {
         query: string;
         recentMessages?: MemoryMessage[];
         agentId?: string;
+        signal?: AbortSignal;
         timeoutMs?: number;
         debugTrace?: PromptDebugSink;
     }): Promise<MemoryRoute>;
@@ -276,6 +277,7 @@ export declare class LlmMemoryExtractor {
         shortlist: ProjectShortlistCandidate[];
         allowEmpty?: boolean;
         agentId?: string;
+        signal?: AbortSignal;
         timeoutMs?: number;
         debugTrace?: PromptDebugSink;
     }): Promise<{
@@ -304,6 +306,7 @@ export declare class LlmMemoryExtractor {
         manifest: RecallHeaderEntry[];
         limit?: number;
         agentId?: string;
+        signal?: AbortSignal;
         timeoutMs?: number;
         debugTrace?: PromptDebugSink;
     }): Promise<string[]>;

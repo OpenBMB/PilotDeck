@@ -1,3 +1,4 @@
+import { startStage } from "../../runtime/turnTiming.js";
 import { StreamRetryBudget } from "../../model/config/retryDefaults.js";
 import { TurnTimeline } from "../stream/TurnTimeline.js";
 import { recoveryTranscriptPath } from "../../session/transcript/RecoveryTranscript.js";
@@ -448,7 +449,9 @@ export class AgentLoop {
 
       if (this.dependencies.refreshToolCatalog) {
         try {
+          const endMcpWait = startStage("mcpWaitMs");
           await awaitWithAbort(input.abortSignal, () => this.dependencies.refreshToolCatalog!(this.dependencies.tools.registry, input.abortSignal));
+          endMcpWait();
         } catch {
           if (input.abortSignal?.aborted) continue;
           // Failed discovery leaves the last complete catalog available.
@@ -538,6 +541,7 @@ export class AgentLoop {
       // default model (the window used by the first tryAutoCompact above).
       let decision: RouterDecision;
       try {
+        const endRouting = startStage("routingMs");
         decision = input.modelOverride ? {
           provider: input.modelOverride.provider,
           model: input.modelOverride.model,
@@ -556,6 +560,7 @@ export class AgentLoop {
             ? { previousTier, previousProvider: stickyInfo.previousProvider, previousModel: stickyInfo.previousModel }
             : previousTier ? { previousTier } : undefined,
         }));
+        endRouting();
         input.abortSignal?.throwIfAborted();
         if (prepareCandidate) request = (await prepareCandidate(messages, decision)).request;
       } catch (error) {
@@ -1715,6 +1720,7 @@ export class AgentLoop {
               model: options.decision.model,
             };
       }
+      const endTokenBudget = startStage("tokenBudgetMs");
       const snapshot = await tokenAccounting.evaluateRequestBudget(candidateRequest, {
         maxContextTokens,
         reservedOutputTokens: options.reservedOutputTokens,
@@ -1724,6 +1730,7 @@ export class AgentLoop {
           candidateRequest.model,
         )),
       });
+      endTokenBudget();
       return snapshot;
     };
   }
@@ -1940,12 +1947,7 @@ export class AgentLoop {
       permissionContext,
       auditRecorder: this.dependencies.auditRecorder,
       now: this.now,
-      env: buildTurnEnvironment(
-        this.config.env,
-        this.config.cwd,
-        input.sessionId,
-        input.turnId,
-      ),
+      ...this.turnEnvironment(input),
       maxResultBytes: this.config.maxResultBytes,
       // Tools that need a secondary model call (e.g. `agent` subagents in
       // fallback mode, `web_fetch` extraction) get a thin adapter that
@@ -2154,6 +2156,18 @@ export class AgentLoop {
     };
   }
 
+  private turnEnvironment(input: AgentLoopInput) {
+    const { pythonLease, cwd, env } = this.config;
+    const build = (base?: NodeJS.ProcessEnv) => buildTurnEnvironment(base, cwd, input.sessionId, input.turnId);
+    return {
+      env: build(pythonLease?.current().env ?? env),
+      resolveCommandEnv: pythonLease && (async () => {
+        const python = await awaitWithAbort(input.abortSignal, () => pythonLease.ready);
+        return build(python.env);
+      }),
+    };
+  }
+
   private async dispatchLifecycle(
     input: AgentLoopInput,
     event: PilotDeckHookEvent,
@@ -2170,12 +2184,7 @@ export class AgentLoop {
       payload,
       matchQuery: event,
       signal: input.abortSignal,
-      env: buildTurnEnvironment(
-        this.config.env,
-        this.config.cwd,
-        input.sessionId,
-        input.turnId,
-      ),
+      ...this.turnEnvironment(input),
     }) ?? {
       effects: [],
       messages: [],

@@ -892,6 +892,7 @@ export class EdgeClawMemoryService {
       recentMessages?: MemoryMessage[];
       workspaceHint?: string;
       retrievalMode?: "auto" | "explicit";
+      signal?: AbortSignal;
     } = {},
   ): Promise<RetrievalResult> {
     return this.retriever.retrieve(query, options);
@@ -903,6 +904,7 @@ export class EdgeClawMemoryService {
       recentMessages?: MemoryMessage[];
       workspaceHint?: string;
       retrievalMode?: "auto" | "explicit";
+      signal?: AbortSignal;
     } = {},
   ): Promise<RetrieveContextResult> {
     const result = await this.retrieve(query, options);

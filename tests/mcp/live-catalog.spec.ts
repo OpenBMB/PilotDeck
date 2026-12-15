@@ -12,7 +12,7 @@ import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 const readTool = (name: string): Tool => ({ name, description: `Synthetic ${name}`, inputSchema: { type: "object", properties: {} },
   annotations: { readOnlyHint: true } });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, catalogWaitMs?: number) {
   let catalog = [readTool("read")];
   let lists = 0;
   let calls = 0;
@@ -20,7 +20,7 @@ async function fixture(t: TestContext) {
   let listGate: (() => Promise<void>) | undefined;
   let callGate: (() => Promise<void>) | undefined;
   const servers: Server[] = [];
-  const runtime = new McpRuntime([{ id: "synthetic", transport: "stdio", command: "unused" }], { clientOptions: {
+  const runtime = new McpRuntime([{ id: "synthetic", transport: "stdio", command: "unused" }], { catalogWaitMs, clientOptions: {
     transportFactory: () => {
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       const server = new Server({ name: "synthetic", version: "1" }, { capabilities: { tools: { listChanged: true } } });
@@ -198,4 +198,50 @@ test("paginated tool catalogs retain every page", async t => {
   f.setCatalog([readTool("first"), readTool("second")]);
   f.setPageSize(1);
   assert.deepEqual((await f.client.listTools()).map(tool => tool.toolName), ["first", "second"]);
+});
+
+test("bounded catalog readers share discovery and publish only complete contracts", { timeout: 5000 }, async t => {
+  const f = await fixture(t, 40);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.setListGate(() => gate);
+  f.runtime.warmCatalog();
+  f.runtime.warmCatalog();
+  const snapshot = () => f.runtime.refreshToolCatalog().then(tools => tools.map(tool => tool.toolName));
+  assert.deepEqual(await snapshot(), []);
+  assert.equal(f.lists, 1);
+  release();
+  await f.client.listTools();
+  await tick();
+  assert.deepEqual(await snapshot(), ["read"]);
+
+  f.setCatalog([readTool("next"), readTool("last")]);
+  f.setPageSize(1);
+  await f.changed();
+  const page = new Promise<void>(resolve => { release = resolve; });
+  f.setListGate(() => page);
+  assert.deepEqual(await snapshot(), ["read"]);
+  assert.deepEqual(await snapshot(), ["read"]);
+  assert.equal(f.lists, 2);
+  release();
+  await f.client.listTools();
+  await tick();
+  assert.deepEqual(await snapshot(), ["next", "last"]);
+});
+
+test("closing a deferred stdio client cannot spawn it after the environment becomes ready", async () => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  let spawned = false;
+  const runtime = new McpRuntime([{ id: "deferred", transport: "stdio", command: "unused" }], {
+    clientOptions: {
+      async resolveStdioEnv() { await ready; return {}; },
+      transportFactory() { spawned = true; throw new Error("unexpected spawn"); },
+    },
+  });
+  runtime.warmCatalog();
+  await runtime.stop();
+  release();
+  await tick();
+  assert.equal(spawned, false);
 });

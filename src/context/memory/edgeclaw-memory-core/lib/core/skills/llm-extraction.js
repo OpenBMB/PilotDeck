@@ -1,11 +1,9 @@
+import { setTimeout as sleep } from "node:timers/promises";
 const REQUEST_RETRYABLE_STATUS_CODES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 const DEFAULT_REQUEST_MAX_ATTEMPTS = 3;
 const DEFAULT_REQUEST_RETRY_BASE_DELAY_MS = 1_000;
 function isTimeoutError(error) {
     return error instanceof Error && (error.name === "AbortError" || /timeout/i.test(error.message));
-}
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
 }
 function getErrorStatusCode(error) {
     if (error
@@ -1874,7 +1872,7 @@ export class LlmMemoryExtractor {
                     method: "POST",
                     headers,
                     body: JSON.stringify(payloadBody),
-                    signal: controller.signal,
+                    signal: input.signal ? AbortSignal.any([controller.signal, input.signal]) : controller.signal,
                 });
             }
             catch (error) {
@@ -1892,6 +1890,7 @@ export class LlmMemoryExtractor {
             let lastError = null;
             for (let attempt = 0; attempt < DEFAULT_REQUEST_MAX_ATTEMPTS; attempt += 1) {
                 try {
+                    input.signal?.throwIfAborted();
                     const response = await executeOnce(payloadBody);
                     if (response.ok)
                         return response;
@@ -1908,7 +1907,7 @@ export class LlmMemoryExtractor {
                         throw error;
                     }
                 }
-                await sleep(computeRetryDelayMs(attempt));
+                await sleep(computeRetryDelayMs(attempt), undefined, { signal: input.signal });
             }
             throw lastError instanceof Error ? lastError : new Error(`${input.requestLabel} request failed`);
         };
@@ -1917,6 +1916,7 @@ export class LlmMemoryExtractor {
             response = await executeWithRetry(body);
         }
         catch (error) {
+            input.signal?.throwIfAborted();
             if (!("response_format" in body)) {
                 telemetry?.trackError?.(error, {
                     module: "memory",
@@ -2342,6 +2342,7 @@ export class LlmMemoryExtractor {
                     })),
                 }, null, 2),
                 requestLabel: "File memory gate",
+                signal: input.signal,
                 timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_GATE_TIMEOUT_MS,
                 ...(input.agentId ? { agentId: input.agentId } : {}),
                 ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2350,6 +2351,7 @@ export class LlmMemoryExtractor {
             return normalizeMemoryRoute(parsed.route) || "none";
         }
         catch (error) {
+            input.signal?.throwIfAborted();
             this.logger?.warn?.(`[clawxmemory] file memory gate fallback: ${String(error)}`);
             return "none";
         }
@@ -2404,6 +2406,7 @@ export class LlmMemoryExtractor {
                     })),
                 }, null, 2),
                 requestLabel: "File memory project selection",
+                signal: input.signal,
                 timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_PROJECT_SELECTION_TIMEOUT_MS,
                 ...(input.agentId ? { agentId: input.agentId } : {}),
                 ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2436,6 +2439,7 @@ export class LlmMemoryExtractor {
             };
         }
         catch (error) {
+            input.signal?.throwIfAborted();
             this.logger?.warn?.(`[clawxmemory] file memory project selection fallback: ${String(error)}`);
             if (allowEmpty) {
                 return {
@@ -2570,6 +2574,7 @@ export class LlmMemoryExtractor {
                     limit: Math.max(1, Math.min(5, input.limit ?? 5)),
                 }, null, 2),
                 requestLabel: "File memory selection",
+                signal: input.signal,
                 timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_SELECTION_TIMEOUT_MS,
                 ...(input.agentId ? { agentId: input.agentId } : {}),
                 ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2579,6 +2584,7 @@ export class LlmMemoryExtractor {
             return selected;
         }
         catch (error) {
+            input.signal?.throwIfAborted();
             this.logger?.warn?.(`[clawxmemory] file memory selection fallback: ${String(error)}`);
             return [];
         }
